@@ -4,6 +4,9 @@ use futures_util::FutureExt;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
+fn scope() -> History<String> {
+    History::new(&Default::default(), |s| s.into())
+}
 fn entry(id: &str) -> Entry {
     Entry {
         entry_id: id.into(),
@@ -46,6 +49,8 @@ fn history(id: &str, next: Option<Cursor>) -> Page {
 
 #[derive(Default)]
 struct Host {
+    reply: crate::test_support::Gate,
+    reject: Cell<bool>,
     cursors: RefCell<Vec<Option<String>>>,
     submitted: RefCell<Vec<serde_json::Value>>,
     pages: RefCell<VecDeque<Page>>,
@@ -63,16 +68,57 @@ impl Errors for Host {
         message.into()
     }
 }
-impl Versions for Host {
-    async fn list(&self, id: &str, before: Option<&Cursor>, limit: u32) -> Result<Page, String> {
-        assert_eq!(limit, 25);
-        self.cursors
-            .borrow_mut()
-            .push(before.map(|c| c.version_id.clone()));
-        Ok(self.pages.borrow_mut().pop_front().unwrap_or_else(|| Page {
-            versions: vec![version()],
-            ..history(id, None)
-        }))
+impl Transport for Host {
+    type Value = serde_json::Value;
+    fn decode<T: serde::de::DeserializeOwned>(value: Self::Value) -> Result<T, String> {
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+    async fn request(
+        &self,
+        kind: Request,
+        payload: &(impl Serialize + ?Sized),
+    ) -> Result<Self::Value, String> {
+        use serde_json::json;
+        let row = json!(payload);
+        let reply = match kind {
+            Request::Versions => {
+                assert_eq!(row["limit"], 25);
+                let id = row["entryId"].as_str().unwrap();
+                self.cursors
+                    .borrow_mut()
+                    .push(row["before"]["versionId"].as_str().map(str::to_owned));
+                json!(self.pages.borrow_mut().pop_front().unwrap_or_else(|| Page {
+                    versions: vec![version()],
+                    ..history(id, None)
+                }))
+            }
+            Request::Restore => {
+                self.submissions.set(self.submissions.get() + 1);
+                json!(self.single.take())
+            }
+            Request::RestoreMany => {
+                let rows = row.as_array().unwrap();
+                assert!(!rows.is_empty());
+                self.submitted.borrow_mut().extend_from_slice(rows);
+                self.submissions.set(self.submissions.get() + 1);
+                json!({"results":self.replies.take()})
+            }
+            Request::Deleted => {
+                assert_eq!(row["before"]["entryId"], "previous");
+                assert_eq!(row["limit"], 1);
+                json!({"entries":[{"entryId":"a","revision":3,"deletedAt":10,"encryptedMetadata":"sealed"}],"hasMore":true,"nextBefore":{"deletedAt":10,"entryId":"a"}})
+            }
+            Request::Purge => {
+                assert_eq!(row[0]["revision"], 3);
+                json!({"results":[{"status":"accepted","entryId":"a"}]})
+            }
+            _ => panic!("unexpected request {kind:?}"),
+        };
+        self.reply.wait().await;
+        if self.reject.get() {
+            return Err("transport failed".into());
+        }
+        Ok(reply)
     }
 }
 impl Prepare for Host {
@@ -94,21 +140,7 @@ impl Prepare for Host {
         Ok("rebound".into())
     }
 }
-impl Restore for Host {
-    async fn one(&self, _: &Payload) -> Result<Option<Confirmation>, String> {
-        self.submissions.set(self.submissions.get() + 1);
-        Ok(self.single.take())
-    }
-    async fn batch(&self, payloads: Vec<&Payload>) -> Result<Option<Vec<Reply>>, String> {
-        assert!(!payloads.is_empty());
-        self.submitted.borrow_mut().extend(
-            payloads
-                .into_iter()
-                .map(|p| serde_json::to_value(p).unwrap()),
-        );
-        self.submissions.set(self.submissions.get() + 1);
-        Ok(self.replies.take())
-    }
+impl Recovery for Host {
     async fn pull(&self) -> Result<(), String> {
         self.pulls.set(self.pulls.get() + 1);
         if self.fail_pull.get() {
@@ -141,7 +173,7 @@ fn rejects_wrong_entry_and_nonadvancing_cursor() {
         host.pages
             .borrow_mut()
             .extend([history("a", Some(cursor("x"))), bad]);
-        assert!(latest(&host, "a").now_or_never().unwrap().is_err());
+        assert!(scope().latest(&host, "a").now_or_never().unwrap().is_err());
     }
 }
 
@@ -156,7 +188,8 @@ fn rejects_dirty_and_unsafe_target_revisions_before_resealing() {
         },
     ] {
         assert!(
-            prepare_active(&host, target, version())
+            scope()
+                .prepare_active(&host, target, version())
                 .now_or_never()
                 .unwrap()
                 .is_err()
@@ -185,12 +218,14 @@ fn ambiguous_single_confirmation_recovers_once_without_resubmitting() {
     ] {
         let host = Host::default();
         host.single.replace(reply);
-        let prepared = prepare_active(&host, entry("a"), version())
+        let prepared = scope()
+            .prepare_active(&host, entry("a"), version())
             .now_or_never()
             .unwrap()
             .unwrap();
         assert!(
-            restore_active(&host, prepared)
+            scope()
+                .restore_active(&host, prepared)
                 .now_or_never()
                 .unwrap()
                 .is_err()
@@ -217,7 +252,8 @@ fn partial_batch_pulls_once_and_keeps_local_and_remote_failures() {
             message: "conflict".into(),
         },
     ]));
-    let result = restore_deleted(&host, &host, vec![entry("dirty"), entry("a"), entry("b")])
+    let result = scope()
+        .restore_deleted(&host, &host, vec![entry("dirty"), entry("a"), entry("b")])
         .now_or_never()
         .unwrap()
         .unwrap();
@@ -248,7 +284,8 @@ fn missing_or_reordered_batch_replies_trigger_recovery() {
         let host = Host::default();
         host.replies.replace(replies);
         assert!(
-            restore_deleted(&host, &host, vec![entry("a"), entry("b")])
+            scope()
+                .restore_deleted(&host, &host, vec![entry("a"), entry("b")])
                 .now_or_never()
                 .unwrap()
                 .is_err()
@@ -338,7 +375,8 @@ fn lists_only_synced_entries_and_reports_local_changes() {
     let local = Host::default();
     let sessions = TestSessions::default();
     let list = |path: &str| {
-        list_versions(&local, &sessions, path.into(), None, 25)
+        scope()
+            .list_versions(&local, &sessions, path.into(), None, 25)
             .now_or_never()
             .unwrap()
             .unwrap()
@@ -359,7 +397,8 @@ fn validates_active_restores_before_opening_a_session() {
     let local = Host::default();
     let sessions = TestSessions::default();
     let restore = |path: &str| {
-        restore_version(&local, &sessions, path, version())
+        scope()
+            .restore_listed(&local, &sessions, path, version())
             .now_or_never()
             .unwrap()
     };
@@ -377,11 +416,13 @@ fn ambiguous_isolated_restore_pulls_before_close_and_never_resubmits() {
         let host = Host::default();
         host.isolated.set(true);
         host.fail_pull.set(fail);
-        let prepared = prepare_active(&host, entry("a"), version())
+        let prepared = scope()
+            .prepare_active(&host, entry("a"), version())
             .now_or_never()
             .unwrap()
             .unwrap();
-        let error = restore_active(&host, prepared)
+        let error = scope()
+            .restore_active(&host, prepared)
             .now_or_never()
             .unwrap()
             .unwrap_err();
@@ -395,28 +436,6 @@ fn ambiguous_isolated_restore_pulls_before_close_and_never_resubmits() {
             ),
             (1, 1, 0)
         );
-    }
-}
-
-impl Trash for Host {
-    async fn list_deleted(
-        &self,
-        before: Option<&DeletedCursor>,
-        limit: u32,
-    ) -> Result<DeletedPage<Deleted>, String> {
-        assert_eq!(before.unwrap().entry_id, "previous");
-        assert_eq!(limit, 1);
-        serde_json::from_value(serde_json::json!({
-            "entries":[{"entryId":"a","revision":3,"deletedAt":10,"encryptedMetadata":"sealed"}],
-            "hasMore":true,"nextBefore":{"deletedAt":10,"entryId":"a"}
-        }))
-        .map_err(|e| e.to_string())
-    }
-    async fn purge(&self, entries: &[Entry]) -> Result<Option<Vec<PurgeReply>>, String> {
-        assert_eq!(entries[0].revision, 3);
-        Ok(Some(vec![PurgeReply::Accepted {
-            entry_id: "a".into(),
-        }]))
     }
 }
 
@@ -442,7 +461,8 @@ fn deleted_page_preserves_cursor_and_only_returns_decrypted_fields() {
         deleted_at: 11.,
         entry_id: "previous".into(),
     };
-    let page = list_deleted(&Host::default(), &sessions, Some(before), 1)
+    let page = scope()
+        .list_deleted(&Host::default(), &sessions, Some(before), 1)
         .now_or_never()
         .unwrap()
         .unwrap();
@@ -460,11 +480,96 @@ fn deleted_page_preserves_cursor_and_only_returns_decrypted_fields() {
 fn purge_checks_the_reply_in_the_history_session() {
     let sessions = TestSessions::default();
     let purge = |id| {
-        purge_entries(&sessions, vec![entry(id)])
+        scope()
+            .purge_entries(&sessions, vec![entry(id)])
             .now_or_never()
             .unwrap()
     };
     assert_eq!(purge("a").unwrap().purged, 1);
     assert!(purge("b").is_err());
     assert_eq!(sessions.opened.get(), 2);
+}
+
+#[test]
+fn replacement_between_pages_stops_before_the_next_request_or_restore() {
+    let ops = crate::operations::Operations::default();
+    let history_scope = History::new(&ops, Host::invalid);
+    let host = Host::default();
+    host.pages
+        .borrow_mut()
+        .push_back(history("a", Some(cursor("next"))));
+    host.reply.close();
+    let mut work = Box::pin(history_scope.restore_deleted(&host, &host, vec![entry("a")]));
+    assert!(work.as_mut().now_or_never().is_none());
+    ops.change_store();
+    host.reply.open();
+    assert_eq!(
+        work.now_or_never().unwrap().err().as_deref(),
+        Some(crate::operations::SESSION_STORE_CHANGED)
+    );
+    assert_eq!(host.cursors.borrow().len(), 1);
+    assert_eq!(host.submissions.get(), 0);
+    assert_eq!(host.pulls.get(), 0);
+}
+
+#[test]
+fn late_ambiguous_replies_never_start_recovery_and_transport_errors_keep_priority() {
+    for isolated in [false, true] {
+        for rejected in [false, true] {
+            let ops = crate::operations::Operations::default();
+            let history = History::new(&ops, Host::invalid);
+            let host = Host::default();
+            host.isolated.set(isolated);
+            host.reject.set(rejected);
+            let prepared = scope()
+                .prepare_active(&host, entry("a"), version())
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            host.reply.close();
+            let mut work = Box::pin(history.restore_active(&host, prepared));
+            assert!(work.as_mut().now_or_never().is_none());
+            ops.change_store();
+            host.reply.open();
+            let expected = if rejected {
+                "transport failed"
+            } else {
+                crate::operations::SESSION_STORE_CHANGED
+            };
+            assert_eq!(work.now_or_never().unwrap().unwrap_err(), expected);
+            assert_eq!(
+                (
+                    host.submissions.get(),
+                    host.pulls.get(),
+                    host.recoveries.get()
+                ),
+                (1, 0, 0)
+            );
+        }
+    }
+}
+
+#[test]
+fn stale_trash_actions_do_not_open_a_session() {
+    let ops = crate::operations::Operations::default();
+    let stale = History::new(&ops, Host::invalid);
+    let sessions = TestSessions::default();
+    ops.change_store();
+    let purge = stale
+        .purge_entries(&sessions, vec![entry("a")])
+        .now_or_never()
+        .unwrap();
+    assert_eq!(
+        purge.err().as_deref(),
+        Some(crate::operations::SESSION_STORE_CHANGED)
+    );
+    let listing = stale
+        .list_deleted(&Host::default(), &sessions, None, 1)
+        .now_or_never()
+        .unwrap();
+    assert_eq!(
+        listing.err().as_deref(),
+        Some(crate::operations::SESSION_STORE_CHANGED)
+    );
+    assert_eq!(sessions.opened.get(), 0);
 }

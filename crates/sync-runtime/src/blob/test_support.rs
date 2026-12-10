@@ -5,6 +5,7 @@ use sync_native::NativeCrypto;
 use zeroize::Zeroizing;
 
 pub(crate) struct Remote {
+    pub(crate) download_gate: std::rc::Rc<crate::test_support::Gate>,
     cipher: Cipher<Plain>,
     pub(super) blob: Vec<u8>,
 }
@@ -58,6 +59,7 @@ impl Fetch for Remote {
         &self.cipher
     }
     async fn download(&self, _: &str) -> Result<Vec<u8>, String> {
+        self.download_gate.wait().await;
         Ok(self.blob.clone())
     }
     async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
@@ -76,5 +78,9 @@ pub(crate) fn remote(id: &str, body: &[u8]) -> Remote {
         .now_or_never()
         .unwrap()
         .unwrap();
-    Remote { cipher, blob }
+    Remote {
+        cipher,
+        blob,
+        download_gate: Default::default(),
+    }
 }

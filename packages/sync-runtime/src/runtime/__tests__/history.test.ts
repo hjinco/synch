@@ -304,41 +304,6 @@ describe("Version history", () => {
     expect(listEntryVersions).toHaveBeenNthCalledWith(2, expect.objectContaining({ before: cursor }));
   });
 
-  it("never pulls the replacement store after a late restore acknowledgement", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    const session = testSession({
-      async restoreEntryVersion() {
-        service.detachStore();
-        service.setStore(store);
-        return {
-          entryId: "entry-active", restoredFromVersionId: "version-old",
-          restoredFromRevision: 2, revision: 4, cursor: 4,
-        };
-      },
-    });
-    const service = createService(store, { session });
-    await expect(service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion()))
-      .rejects.toThrow("Sync store changed during session.");
-    expect(session.listEntryStates).not.toHaveBeenCalled();
-  });
-
-  it("discards a verified preview if the store changes during download", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    const blobs = await encryptedBlobs({ "blob-old": "old body" });
-    const service = createService(store, {
-      blobClient: {
-        async downloadBlob(...args) {
-          const bytes = await blobs.downloadBlob(...args);
-          service.detachStore();
-          service.setStore(store);
-          return bytes;
-        },
-      },
-    });
-    await expect(service.previewEntryVersionForPath("Folder/active.md", await createEntryVersion()))
-      .rejects.toThrow("Sync store changed during session.");
-  });
-
   it("passes a listed version back through Wasm to the restore session", async ({ store }) => {
     await store.upsertEntry(activeEntry);
     const restoreEntryVersion = vi.fn(async () => ({

@@ -1,7 +1,7 @@
 //! Restore earlier encrypted commits through the history service, then pull the
 //! new revision through the same server and stores as ordinary sync.
 use super::*;
-use crate::{history as h, mutation::Context, operations::LocalHost};
+use crate::{history as h, mutation::Context};
 
 impl h::Errors for &Device {
     type Error = String;
@@ -10,17 +10,11 @@ impl h::Errors for &Device {
     }
 }
 
-impl h::Local for &Device {
-    async fn entry(&self, path: &str) -> Result<Option<h::Active>> {
-        store::query(self.disk().tables(), Query::EntryAt(path.into())).await
+impl h::Stored for &Device {
+    fn tables(&self) -> &impl crate::store::Tables<Error: Into<String>> {
+        self.disk().tables()
     }
-}
-
-impl h::Prepare for &Device {
-    async fn dirty(&self, id: &str) -> Result<bool> {
-        Ok(self.vault.dirty(id).await?.is_some())
-    }
-    async fn reseal(
+    async fn rebind(
         &self,
         envelope: &str,
         source: Context<'_>,
@@ -50,11 +44,10 @@ impl<'a> h::Sessions for &'a Device {
     }
 }
 
-impl h::Versions for &Device {
-    async fn list(&self, id: &str, before: Option<&h::Cursor>, limit: u32) -> Result<h::Page> {
+impl Device {
+    fn versions(&self, id: &str, limit: u64) -> h::Page {
         // Each scenario fits on one page. Use the original mutation ID as the
         // version ID so the server can find the exact source envelope.
-        assert!(before.is_none());
         let current = self.remote.entries.borrow()[id].revision;
         let mut versions = Vec::new();
         for (key, (row, receipt)) in self.remote.receipts.borrow().iter() {
@@ -73,18 +66,17 @@ impl h::Versions for &Device {
         }
         versions.sort_by_key(|v| std::cmp::Reverse(v.source_revision));
         assert!(versions.len() <= limit as usize);
-        Ok(h::Page {
+        h::Page {
             entry_id: id.into(),
             versions,
             has_more: false,
             next_before: None,
-        })
+        }
     }
 }
 
 impl Remote {
-    fn restore(&self, payload: &h::Payload) -> h::Reply {
-        let mut row = serde_json::to_value(payload).unwrap();
+    fn restore(&self, mut row: Value) -> h::Reply {
         let entry_id = row["entryId"].as_str().unwrap().to_owned();
         let version_id = row["versionId"].as_str().unwrap().to_owned();
         let source_revision = {
@@ -114,21 +106,47 @@ impl Remote {
     }
 }
 
-impl h::Restore for &Device {
-    async fn one(&self, payload: &h::Payload) -> Result<Option<h::Confirmation>> {
-        match self.remote.restore(payload) {
-            h::Reply::Accepted(reply) => Ok(Some(reply)),
-            h::Reply::Rejected { message, .. } => Err(message),
-        }
+impl h::Transport for &Device {
+    type Value = Value;
+    fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
+        serde_json::from_value(value).map_err(|e| e.to_string())
     }
-    async fn batch(&self, payloads: Vec<&h::Payload>) -> Result<Option<Vec<h::Reply>>> {
-        Ok(Some(
-            payloads
-                .into_iter()
-                .map(|p| self.remote.restore(p))
-                .collect(),
-        ))
+    async fn request(
+        &self,
+        kind: crate::realtime::Request,
+        payload: &(impl serde::Serialize + ?Sized),
+    ) -> Result<Value> {
+        use crate::realtime::Request as Method;
+        let row = json!(payload);
+        let reply = match kind {
+            Method::Versions => {
+                assert!(row["before"].is_null());
+                return Ok(json!(self.versions(
+                    row["entryId"].as_str().unwrap(),
+                    row["limit"].as_u64().unwrap()
+                )));
+            }
+            Method::Restore => match self.remote.restore(row) {
+                h::Reply::Accepted(reply) => json!(reply),
+                h::Reply::Rejected { message, .. } => return Err(message),
+            },
+            Method::RestoreMany => {
+                let results: Vec<_> = row
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .map(|row| self.remote.restore(row))
+                    .collect();
+                json!({"results":results})
+            }
+            _ => panic!("unexpected request {kind:?}"),
+        };
+        self.commit_reply().wait().await;
+        Ok(reply)
     }
+}
+impl h::Recovery for &Device {
     async fn pull(&self) -> Result<()> {
         Box::pin(Device::pull(self, PullMode::History)).await
     }
@@ -149,8 +167,12 @@ impl h::Restore for &Device {
 const NOTE: &str = "기록/note.md";
 const OLD: &str = "first line\n원본\n";
 
+fn history(device: &Device) -> h::History<String> {
+    h::History::new(&device.engine.core, |s| s.into())
+}
 async fn listed(device: &Device) -> Value {
-    let page = h::list_versions(&device, &device, NOTE.into(), None, 25)
+    let page = history(device)
+        .list_versions(&device, &device, NOTE.into(), None, 25)
         .await
         .unwrap()
         .unwrap();
@@ -158,14 +180,14 @@ async fn listed(device: &Device) -> Value {
 }
 
 async fn restore(device: &Device, version: h::Version) -> Result<()> {
-    device
-        .history_mutation(async |host| h::restore_version(host, host, NOTE, version).await)
+    history(device)
+        .restore_version(device, &device, NOTE, || Ok((device, version)))
         .await
 }
 
 async fn restore_deleted(device: &Device, entries: Vec<h::Entry>) -> Result<h::Restored> {
-    device
-        .history_mutation(async |host| h::restore_entries(host, host, entries).await)
+    history(device)
+        .restore_entries(device, &device, || Ok((device, entries)))
         .await
 }
 
@@ -365,5 +387,51 @@ fn restored_note_reaches_both_a_restarted_replica_and_one_that_missed_deletion()
             assert_eq!(d.disk().state(&id)["remote"]["revision"], 3);
             assert!(d.copies().is_empty());
         }
+    });
+}
+
+#[test]
+fn reattaching_the_same_store_after_remote_commit_requires_a_fresh_pull() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.publish(NOTE, OLD).await;
+        a.publish(NOTE, "current").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let version = serde_json::from_value(listed(&b).await["versions"][0].clone()).unwrap();
+        b.commit_reply().close();
+        let mut pending = Box::pin(restore(&b, version));
+        assert!(pending.as_mut().now_or_never().is_none());
+        assert_eq!(b.remote.cursor.get(), 3);
+        let store = b.engine.detach_store().unwrap();
+        b.engine.set_store(store, Default::default());
+        b.commit_reply().open();
+        assert_eq!(
+            pending.await.unwrap_err(),
+            operations::SESSION_STORE_CHANGED
+        );
+        assert_eq!(b.cursor(), 2);
+        assert_eq!(b.disk().text(NOTE).as_deref(), Some("current"));
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(NOTE).as_deref(), Some(OLD));
+        assert_eq!(b.cursor(), 3);
+        assert_eq!(b.remote.cursor.get(), 3);
+    });
+}
+
+#[test]
+fn stale_history_cannot_admit_a_restore_against_a_new_attachment() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        let stale = history(&a);
+        let store = a.engine.detach_store().unwrap();
+        a.engine.set_store(store, Default::default());
+        // The replacement needs a scan. An old restore must not start it.
+        a.engine.core.invalidate();
+        assert!(!a.engine.core.scanned());
+        let result = stale
+            .restore_version::<&Device>(&a, &&a, NOTE, || panic!("opened replacement store"))
+            .await;
+        assert_eq!(result.unwrap_err(), operations::SESSION_STORE_CHANGED);
+        assert!(!a.engine.core.scanned());
     });
 }

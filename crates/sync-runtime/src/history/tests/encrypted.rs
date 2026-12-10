@@ -103,12 +103,8 @@ fn restore_submits_only_authenticated_versions_bound_to_the_next_revision() {
     ]);
     host.replies
         .replace(Some(vec![Reply::Accepted(confirmation("good"))]));
-    let result = run(restore_deleted(
-        &vault,
-        &host,
-        vec![entry("bad"), entry("good")],
-    ))
-    .unwrap();
+    let result =
+        run(scope().restore_deleted(&vault, &host, vec![entry("bad"), entry("good")])).unwrap();
     assert_eq!(
         serde_json::to_value(result).unwrap(),
         json!({"restored":1,"failures":[{"entryId":"bad","message":"invalid metadata"}]})
@@ -138,6 +134,7 @@ fn restore_submits_only_authenticated_versions_bound_to_the_next_revision() {
 }
 
 struct PreviewVault {
+    download_gate: std::rc::Rc<crate::test_support::Gate>,
     vault: Vault,
     body: &'static [u8],
 }
@@ -151,7 +148,9 @@ impl PreviewHost for PreviewVault {
     type Fetch = Remote;
     type Text = String;
     fn fetch(&self) -> Result<Remote, String> {
-        Ok(remote("blob", self.body))
+        let mut source = remote("blob", self.body);
+        source.download_gate = self.download_gate.clone();
+        Ok(source)
     }
     fn text(&self, bytes: &Vec<u8>) -> Result<Option<String>, String> {
         Ok(std::str::from_utf8(bytes).ok().map(str::to_owned))
@@ -170,16 +169,12 @@ impl PreviewVault {
 fn active_preview_returns_the_authenticated_path_and_exact_text() {
     let body = "old body\n두 번째 줄";
     let io = PreviewVault {
+        download_gate: Default::default(),
         vault: vault(),
         body: body.as_bytes(),
     };
-    let result = run(preview_version(
-        &Host::default(),
-        &io,
-        "a".into(),
-        io.version(),
-    ))
-    .unwrap();
+    let result =
+        run(scope().preview_version(&Host::default(), &io, "a".into(), io.version())).unwrap();
     assert_eq!(result.path, "기록/note.md");
     assert_eq!(result.reason.as_deref(), Some("manual"));
     assert_eq!(result.captured_at, Some(10.));
@@ -190,22 +185,23 @@ fn active_preview_returns_the_authenticated_path_and_exact_text() {
 fn preview_verifies_content_before_returning_images_or_binary_fallbacks() {
     let local = Host::default();
     let mut io = PreviewVault {
+        download_gate: Default::default(),
         vault: vault(),
         body: b"GIF89a\xff",
     };
-    let result = run(preview_version(&local, &io, "a".into(), io.version())).unwrap();
+    let result = run(scope().preview_version(&local, &io, "a".into(), io.version())).unwrap();
     assert!(
         matches!(result.content, Content::Image { mime:"image/gif", bytes } if bytes == io.body)
     );
     let old = io.version();
     io.body = b"\xff";
     assert_eq!(
-        run(preview_version(&local, &io, "a".into(), old))
+        run(scope().preview_version(&local, &io, "a".into(), old))
             .err()
             .as_deref(),
         Some("Version preview hash does not match metadata.")
     );
-    let result = run(preview_version(&local, &io, "a".into(), io.version())).unwrap();
+    let result = run(scope().preview_version(&local, &io, "a".into(), io.version())).unwrap();
     assert!(matches!(
         result.content,
         Content::Unavailable("This version is not a UTF-8 text file.")
@@ -215,6 +211,7 @@ fn preview_verifies_content_before_returning_images_or_binary_fallbacks() {
 #[test]
 fn deleted_preview_uses_the_authenticated_path_and_hash_after_tied_pages() {
     let vault = PreviewVault {
+        download_gate: Default::default(),
         vault: vault(),
         body: b"hello",
     };
@@ -230,12 +227,12 @@ fn deleted_preview_uses_the_authenticated_path_and_hash_after_tied_pages() {
             ..history("a", None)
         },
     ]);
-    let found = run(latest(&host, "a")).unwrap();
+    let found = run(scope().latest(&host, "a")).unwrap();
     assert_eq!(
         *host.cursors.borrow(),
         [None, Some("z".into()), Some("y".into())]
     );
-    let result = run(preview::preview(&vault, "a", found, "fallback".into())).unwrap();
+    let result = run(scope().preview(&vault, "a", found, "fallback".into())).unwrap();
     assert_eq!(result.path, "기록/note.md");
     assert_eq!(result.reason.as_deref(), Some("manual"));
     assert_eq!(result.captured_at, Some(10.));
@@ -245,6 +242,7 @@ fn deleted_preview_uses_the_authenticated_path_and_hash_after_tied_pages() {
 #[test]
 fn unavailable_previews_keep_the_fallback_and_any_known_version_details() {
     let vault = PreviewVault {
+        download_gate: Default::default(),
         vault: vault(),
         body: b"",
     };
@@ -256,7 +254,7 @@ fn unavailable_previews_keep_the_fallback_and_any_known_version_details() {
         },
         history("a", None),
     ]);
-    let missing = run(latest(&host, "a")).unwrap();
+    let missing = run(scope().latest(&host, "a")).unwrap();
     assert!(missing.is_none());
     for v in [
         missing,
@@ -271,7 +269,7 @@ fn unavailable_previews_keep_the_fallback_and_any_known_version_details() {
         }),
     ] {
         let known = v.is_some();
-        let result = run(preview::preview(&vault, "a", v, "fallback.md".into())).unwrap();
+        let result = run(scope().preview(&vault, "a", v, "fallback.md".into())).unwrap();
         assert_eq!(result.path, "fallback.md");
         assert_eq!(result.reason.as_deref(), known.then_some("manual"));
         assert_eq!(result.captured_at, known.then_some(10.));
@@ -300,7 +298,7 @@ fn missing_content_and_rejected_restores_never_trigger_a_pull() {
                 message: "revision changed".into(),
             }]));
         }
-        let result = run(restore_deleted(&vault, &host, vec![entry("a")])).unwrap();
+        let result = run(scope().restore_deleted(&vault, &host, vec![entry("a")])).unwrap();
         let message = if rejected {
             "revision changed"
         } else {
@@ -313,4 +311,29 @@ fn missing_content_and_rejected_restores_never_trigger_a_pull() {
         assert_eq!(host.submissions.get(), usize::from(rejected));
         assert_eq!((host.pulls.get(), host.recoveries.get()), (0, 0));
     }
+}
+
+#[test]
+fn reattachment_during_an_encrypted_download_discards_the_preview() {
+    let ops = crate::operations::Operations::default();
+    let history = History::new(&ops, Host::invalid);
+    let local = Host::default();
+    let io = PreviewVault {
+        vault: vault(),
+        body: b"private content",
+        download_gate: Default::default(),
+    };
+    let version = io.version();
+    io.download_gate.close();
+    let mut preview = Box::pin(history.preview_version(&local, &io, "a".into(), version));
+    assert!(preview.as_mut().now_or_never().is_none());
+    ops.change_store();
+    io.download_gate.open();
+    assert_eq!(
+        run(preview).err().as_deref(),
+        Some(crate::operations::SESSION_STORE_CHANGED)
+    );
+    let fresh = History::new(&ops, Host::invalid);
+    let result = run(fresh.preview_version(&local, &io, "a".into(), io.version())).unwrap();
+    assert!(matches!(result.content,Content::Text(body) if body=="private content"));
 }

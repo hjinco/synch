@@ -1,8 +1,10 @@
+mod transport;
+pub use transport::Transport;
 mod preview;
 pub use preview::*;
 mod restore;
 mod service;
-use crate::{Operation, mutation::Context};
+use crate::{Operation, mutation::Context, realtime::Request};
 pub use restore::*;
 use serde::{Deserialize, Serialize};
 pub use service::*;
@@ -58,55 +60,88 @@ pub struct Page {
     pub next_before: Option<Cursor>,
 }
 
+/// Capture once, before queuing local work. Reattaching the same store also
+/// invalidates a request. A failed host call keeps its original error.
+pub struct History<E> {
+    store: crate::operations::StoreWatch,
+    invalid: fn(&str) -> E,
+}
+impl<E> History<E> {
+    pub fn new(ops: &crate::operations::Operations, invalid: fn(&str) -> E) -> Self {
+        Self {
+            store: ops.watch_store(),
+            invalid,
+        }
+    }
+    fn changed(&self) -> E {
+        (self.invalid)(crate::operations::SESSION_STORE_CHANGED)
+    }
+    fn check(&self) -> Result<(), E> {
+        self.store.check(|| self.changed())
+    }
+    async fn during<T>(&self, work: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+        self.store
+            .during(|| self.changed(), async || work.await)
+            .await
+    }
+    async fn session<S: Sessions<Error = E>, T>(
+        &self,
+        io: &S,
+        work: impl AsyncFnOnce(S::Session) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.during(io.with_session(work)).await
+    }
+}
+
 pub trait Errors {
     type Error;
     fn invalid(message: &str) -> Self::Error;
 }
-#[allow(async_fn_in_trait)]
-pub trait Versions: Errors {
-    async fn list(
+impl<E> History<E> {
+    async fn page<I: Transport<Error = E>>(
         &self,
+        io: &I,
         id: &str,
         before: Option<&Cursor>,
         limit: u32,
-    ) -> Result<Page, Self::Error>;
-}
-
-pub async fn page<I: Versions>(
-    io: &I,
-    id: &str,
-    before: Option<&Cursor>,
-    limit: u32,
-) -> Result<Page, I::Error> {
-    let page = io.list(id, before, limit).await?;
-    if page.entry_id != id {
-        return Err(I::invalid("Version history returned a different entry."));
-    }
-    if let (Some(previous), Some(next)) = (before, page.next_before.as_ref())
-        && next >= previous
-    {
-        return Err(I::invalid(
-            "Version history returned a cursor that did not advance.",
-        ));
-    }
-    Ok(page)
-}
-
-pub async fn latest<I: Versions>(io: &I, id: &str) -> Result<Option<Version>, I::Error> {
-    let mut before = None;
-    loop {
-        let page = page(io, id, before.as_ref(), 25).await?;
-        if let Some(version) = page
-            .versions
-            .into_iter()
-            .find(|v| v.content_blob().is_some())
-        {
-            return Ok(Some(version));
+    ) -> Result<Page, E> {
+        let payload = serde_json::json!({"entryId":id,"before":before,"limit":limit});
+        let page: Page = self
+            .request(io, Request::Versions, &payload, I::decode)
+            .await?;
+        if page.entry_id != id {
+            return Err(I::invalid("Version history returned a different entry."));
         }
-        let Some(next) = page.next_before else {
-            return Ok(None);
-        };
-        before = Some(next);
+        if let (Some(previous), Some(next)) = (before, page.next_before.as_ref())
+            && next >= previous
+        {
+            return Err(I::invalid(
+                "Version history returned a cursor that did not advance.",
+            ));
+        }
+        Ok(page)
+    }
+
+    async fn latest<I: Transport<Error = E>>(
+        &self,
+        io: &I,
+        id: &str,
+    ) -> Result<Option<Version>, E> {
+        let mut before = None;
+        loop {
+            let page = self.page(io, id, before.as_ref(), 25).await?;
+            if let Some(version) = page
+                .versions
+                .into_iter()
+                .find(|v| v.content_blob().is_some())
+            {
+                return Ok(Some(version));
+            }
+            let Some(next) = page.next_before else {
+                return Ok(None);
+            };
+            before = Some(next);
+        }
     }
 }
 
@@ -176,28 +211,34 @@ pub struct DeletedFile {
     deleted_at: f64,
 }
 
-pub async fn deleted<I: Reader>(io: &I, rows: Vec<Deleted>) -> Result<Vec<DeletedFile>, I::Error> {
-    let mut files = Vec::with_capacity(rows.len());
-    for row in rows {
-        let metadata = io
-            .decrypt(
-                &row.encrypted_metadata,
-                Context {
-                    entry_id: &row.entry_id,
-                    revision: row.revision,
-                    op: Operation::Delete,
-                    blob_id: None,
-                },
-            )
-            .await?;
-        files.push(DeletedFile {
-            entry_id: row.entry_id,
-            path: metadata.path,
-            revision: row.revision,
-            deleted_at: row.deleted_at,
-        });
+impl<E> History<E> {
+    async fn deleted<I: Reader<Error = E>>(
+        &self,
+        io: &I,
+        rows: Vec<Deleted>,
+    ) -> Result<Vec<DeletedFile>, E> {
+        let mut files = Vec::with_capacity(rows.len());
+        for row in rows {
+            let metadata = self
+                .during(io.decrypt(
+                    &row.encrypted_metadata,
+                    Context {
+                        entry_id: &row.entry_id,
+                        revision: row.revision,
+                        op: Operation::Delete,
+                        blob_id: None,
+                    },
+                ))
+                .await?;
+            files.push(DeletedFile {
+                entry_id: row.entry_id,
+                path: metadata.path,
+                revision: row.revision,
+                deleted_at: row.deleted_at,
+            });
+        }
+        Ok(files)
     }
-    Ok(files)
 }
 
 #[cfg(test)]

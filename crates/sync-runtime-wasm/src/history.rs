@@ -7,8 +7,7 @@ use crate::{
     scheduler::Run,
 };
 use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
-use serde::Deserialize;
-use sync_runtime::operations::{LocalHost, StoreWatch};
+use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{history::*, mutation::Context, operations::PullMode};
 use wasm_bindgen::prelude::*;
@@ -28,7 +27,7 @@ extern "C" {
 pub(crate) struct Io {
     host: Host,
     run: Run,
-    store_watch: StoreWatch,
+    history: History<JsValue>,
     cipher: crate::crypto::OperationCipher,
 }
 
@@ -37,7 +36,7 @@ impl Run {
         Io {
             host: self.vault.clone().into(),
             run: self.clone(),
-            store_watch: self.engine.core.watch_store(),
+            history: History::new(&self.engine.core, Session::invalid),
             cipher: Default::default(),
         }
     }
@@ -58,68 +57,41 @@ impl Io {
     pub(crate) fn cipher(&self) -> Result<SyncCipher, JsValue> {
         self.cipher.get(|| crate::crypto::open_cipher(&self.host))
     }
-    fn store(&self) -> Result<store::Store, JsValue> {
-        Ok(store::Store {
+    fn store(&self) -> Result<Store, JsValue> {
+        Ok(Store {
             tables: self.run.store()?.into(),
             cipher: self.cipher()?,
         })
     }
 }
 
-mod store {
-    use super::{Active, Context, Errors, Local, Prepare, SyncCipher};
-    use serde_json::Value;
-    use sync_runtime::store::Query;
-    use wasm_bindgen::prelude::*;
-
-    /// Reseals metadata with the vault cipher. Rows come from the host tables.
-    pub struct Store {
-        pub tables: crate::store::Tables,
-        pub cipher: SyncCipher,
+struct Store {
+    tables: crate::store::Tables,
+    cipher: SyncCipher,
+}
+impl Errors for Store {
+    type Error = JsValue;
+    fn invalid(message: &str) -> JsValue {
+        Error::new(message).into()
     }
-    impl Errors for Store {
-        type Error = JsValue;
-        fn invalid(message: &str) -> JsValue {
-            js_sys::Error::new(message).into()
-        }
+}
+impl Stored for Store {
+    fn tables(&self) -> &impl sync_runtime::store::Tables<Error: Into<JsValue>> {
+        &self.tables
     }
-    impl Local for Store {
-        async fn entry(&self, path: &str) -> Result<Option<Active>, JsValue> {
-            self.tables.query(Query::EntryAt(path.into())).await
-        }
-    }
-    impl Prepare for Store {
-        async fn dirty(&self, id: &str) -> Result<bool, JsValue> {
-            let row: Option<Value> = self.tables.query(Query::Dirty(id.into())).await?;
-            Ok(row.is_some())
-        }
-        async fn reseal(
-            &self,
-            envelope: &str,
-            source: Context<'_>,
-            target: Context<'_>,
-        ) -> Result<String, JsValue> {
-            self.cipher.rebind(envelope, &source, &target).await
-        }
+    async fn rebind(
+        &self,
+        envelope: &str,
+        source: Context<'_>,
+        target: Context<'_>,
+    ) -> Result<String, JsValue> {
+        self.cipher.rebind(envelope, &source, &target).await
     }
 }
 
 pub(crate) struct Session {
     run: Run,
     socket: Socket,
-    store_watch: StoreWatch,
-}
-
-fn changed() -> JsValue {
-    Error::new(sync_runtime::operations::SESSION_STORE_CHANGED).into()
-}
-
-impl Session {
-    async fn request(&self, kind: SocketRequest, payload: JsValue) -> Result<JsValue, JsValue> {
-        self.store_watch
-            .during(changed, async || self.socket.request(kind, payload).await)
-            .await
-    }
 }
 
 impl Sessions for Io {
@@ -130,12 +102,10 @@ impl Sessions for Io {
         &self,
         work: impl AsyncFnOnce(Session) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
-        self.store_watch.check(changed)?;
         self.run
             .with_history(async |socket| {
                 work(Session {
                     run: self.run.clone(),
-                    store_watch: self.store_watch.clone(),
                     socket,
                 })
                 .await
@@ -151,42 +121,21 @@ impl Errors for Session {
     }
 }
 
-impl Versions for Session {
-    async fn list(&self, id: &str, before: Option<&Cursor>, limit: u32) -> Result<Page, JsValue> {
-        let request = serde_json::json!({"entryId": id, "before": before, "limit": limit});
-        decode(
-            self.request(SocketRequest::Versions, encode(&request)?)
-                .await?,
-        )
+impl Transport for Session {
+    type Value = JsValue;
+    async fn request(
+        &self,
+        kind: SocketRequest,
+        payload: &(impl Serialize + ?Sized),
+    ) -> Result<JsValue, JsValue> {
+        self.socket.request(kind, encode(payload)?).await
+    }
+    fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
+        decode(value)
     }
 }
-
-#[derive(Deserialize)]
-struct Batch<T> {
-    results: Vec<T>,
-}
-
-impl Restore for Session {
-    // A malformed acknowledgement may follow a committed write. Transport
-    // failures still propagate without resubmitting or requesting a pull.
-    async fn one(&self, payload: &Payload) -> Result<Option<Confirmation>, JsValue> {
-        let reply = self
-            .request(SocketRequest::Restore, encode(payload)?)
-            .await?;
-        Ok(decode(reply).ok())
-    }
-
-    async fn batch(&self, payloads: Vec<&Payload>) -> Result<Option<Vec<Reply>>, JsValue> {
-        let reply = self
-            .request(SocketRequest::RestoreMany, encode(&payloads)?)
-            .await?;
-        Ok(decode::<Batch<Reply>>(reply)
-            .ok()
-            .map(|batch| batch.results))
-    }
-
+impl Recovery for Session {
     async fn pull(&self) -> Result<(), JsValue> {
-        self.store_watch.check(changed)?;
         self.run.pull_session(&self.socket, PullMode::History).await
     }
 
@@ -195,9 +144,7 @@ impl Restore for Session {
     }
 
     fn schedule_pull(&self) {
-        if self.store_watch.check(changed).is_ok() {
-            drop(self.run.request_pull());
-        }
+        drop(self.run.request_pull());
     }
 
     fn message(error: JsValue) -> String {
@@ -218,35 +165,11 @@ impl Restore for Session {
     }
 }
 
-impl Trash for Session {
-    async fn list_deleted(
-        &self,
-        before: Option<&DeletedCursor>,
-        limit: u32,
-    ) -> Result<DeletedPage<Deleted>, JsValue> {
-        let request = serde_json::json!({"before": before, "limit": limit});
-        decode(
-            self.request(SocketRequest::Deleted, encode(&request)?)
-                .await?,
-        )
-    }
-
-    async fn purge(&self, entries: &[Entry]) -> Result<Option<Vec<PurgeReply>>, JsValue> {
-        let reply = self
-            .request(SocketRequest::Purge, encode(&entries)?)
-            .await?;
-        Ok(decode::<Batch<PurgeReply>>(reply)
-            .ok()
-            .map(|batch| batch.results))
-    }
-}
-
 impl PreviewHost for Io {
     type Fetch = crate::blob::JsFetch;
     type Text = JsValue;
 
     fn fetch(&self) -> Result<Self::Fetch, JsValue> {
-        self.store_watch.check(changed)?;
         let js = crate::blob::BlobFetch::from(self.host.clone());
         Ok(crate::blob::JsFetch {
             transfers: self.run.transfers.clone(),
@@ -299,14 +222,11 @@ impl SyncRuntime {
         self.session_promise(async move |run| {
             let io = run.history();
             let path = valid(&path)?;
-            io.store_watch
-                .during(changed, async || {
-                    encode(
-                        &list_versions(&io.store()?, &io, path, decode(before)?, decode(limit)?)
-                            .await?,
-                    )
-                })
-                .await
+            encode(
+                &io.history
+                    .list_versions(&io.store()?, &io, path, decode(before)?, decode(limit)?)
+                    .await?,
+            )
         })
     }
 
@@ -320,11 +240,11 @@ impl SyncRuntime {
         let path = valid(&path)?;
         let run = self.run()?;
         let io = run.history();
-        io.store_watch
-            .during(changed, async || {
-                render(preview_version(&io.store()?, &io, path, decode(version)?).await?)
-            })
-            .await
+        render(
+            io.history
+                .preview_version(&io.store()?, &io, path, decode(version)?)
+                .await?,
+        )
     }
 
     #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('./history-contracts').SyncEntryVersionPreview>")]
@@ -332,11 +252,7 @@ impl SyncRuntime {
         self.session_promise(async move |run| {
             let io = run.history();
             let fallback = valid(&fallback)?;
-            io.store_watch
-                .during(changed, async || {
-                    render(preview_deleted(&io, &io, &id, fallback).await?)
-                })
-                .await
+            render(io.history.preview_deleted(&io, &io, &id, fallback).await?)
         })
     }
 
@@ -351,11 +267,11 @@ impl SyncRuntime {
     ) -> Promise {
         self.session_promise(async move |run| {
             let io = run.history();
-            io.store_watch
-                .during(changed, async || {
-                    encode(&list_deleted(&io, &io, decode(before)?, decode(limit)?).await?)
-                })
-                .await
+            encode(
+                &io.history
+                    .list_deleted(&io, &io, decode(before)?, decode(limit)?)
+                    .await?,
+            )
         })
     }
 
@@ -369,10 +285,9 @@ impl SyncRuntime {
         let path = valid(&path)?;
         let run = self.run()?;
         let io = run.history();
-        run.history_mutation(async move |_| {
-            restore_version(&io.store()?, &io, &path, decode(version)?).await
-        })
-        .await
+        io.history
+            .restore_version(run, &io, &path, || Ok((io.store()?, decode(version)?)))
+            .await
     }
 
     #[wasm_bindgen(js_name=restoreDeletedEntries,unchecked_return_type="import('./history-contracts').SyncDeletedEntriesRestoreResult")]
@@ -383,10 +298,11 @@ impl SyncRuntime {
     ) -> Result<JsValue, JsValue> {
         let run = self.run()?;
         let io = run.history();
-        run.history_mutation(async move |_| {
-            encode(&restore_entries(&io.store()?, &io, decode(entries)?).await?)
-        })
-        .await
+        encode(
+            &io.history
+                .restore_entries(run, &io, || Ok((io.store()?, decode(entries)?)))
+                .await?,
+        )
     }
 
     #[wasm_bindgen(js_name=purgeDeletedEntries,unchecked_return_type="Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>")]
@@ -398,7 +314,8 @@ impl SyncRuntime {
         entries: JsValue,
     ) -> Promise {
         self.session_promise(async move |run| {
-            encode(&purge_entries(&run.history(), decode(entries)?).await?)
+            let io = run.history();
+            encode(&io.history.purge_entries(&io, decode(entries)?).await?)
         })
     }
 }

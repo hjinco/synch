@@ -26,9 +26,16 @@ of file operations.
 Detaching and reattaching the same store changes its generation. Rust checks
 the generation during preparation, before sending mutations and before
 applying downloaded files. It also checks the store generation when opening
-a connection and before and after history requests. A late restore reply
-cannot trigger a pull in the replacement vault. The server may already have
-applied the restore in the original vault.
+a connection and before and after history requests. Each [history operation](../../crates/sync-runtime/src/history.rs)
+keeps the generation it started with across pages, preview downloads and
+restore acknowledgements. A late restore reply cannot trigger a pull in the
+replacement vault. The server may already have applied the restore in the
+original vault.
+
+The Rust history service builds requests and interprets replies for both
+native tests and Wasm. A transport failure propagates to the caller. An
+unreadable restore acknowledgement can follow a successful write, so the
+service requests a pull without resubmitting the restore.
 
 Rust applies the same live file and folder rules during scans, uploads,
 downloads and recovery. When two spellings could name the same folder,

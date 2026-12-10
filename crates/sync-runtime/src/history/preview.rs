@@ -28,60 +28,72 @@ pub enum Content<B, T> {
 
 type Output<H> = Rendered<<<H as PreviewHost>::Fetch as Fetch>::Bytes, <H as PreviewHost>::Text>;
 
-pub async fn preview_version<H: PreviewHost, L: Local<Error = H::Error>>(
-    local: &L,
-    host: &H,
-    path: String,
-    version: Version,
-) -> Result<Output<H>, H::Error> {
-    let entry = active(local.entry(&path).await?).map_err(L::invalid)?;
-    preview(host, &entry.entry_id, Some(version), path).await
-}
-
-pub async fn preview_deleted<H: PreviewHost>(
-    sessions: &impl Sessions<Error = H::Error>,
-    host: &H,
-    id: &str,
-    fallback: String,
-) -> Result<Output<H>, H::Error> {
-    let version = sessions
-        .with_session(async |session| latest(&session, id).await)
-        .await?;
-    preview(host, id, version, fallback).await
-}
-
-pub(super) async fn preview<H: PreviewHost>(
-    host: &H,
-    id: &str,
-    version: Option<Version>,
-    fallback: String,
-) -> Result<Output<H>, H::Error> {
-    if let Some(v) = version.as_ref()
-        && let Some(blob_id) = v.content_blob()
-    {
-        let metadata = host.decrypt(&v.encrypted_metadata, v.context(id)).await?;
-        let bytes = blob::download(
-            &host.fetch()?,
-            blob_id,
-            metadata.hash.as_deref(),
-            "Version preview hash does not match metadata.",
-            false,
-        )
-        .await?
-        .bytes;
-        return Ok(Rendered {
-            path: metadata.path,
-            reason: Some(v.reason.clone()),
-            captured_at: Some(v.captured_at),
-            content: classify(bytes, |bytes| host.text(bytes))?,
-        });
+impl<E> History<E> {
+    pub async fn preview_version<H: PreviewHost<Error = E>, L: Local<Error = E>>(
+        &self,
+        local: &L,
+        host: &H,
+        path: String,
+        version: Version,
+    ) -> Result<Output<H>, E> {
+        let entry = active(self.during(local.entry(&path)).await?).map_err(L::invalid)?;
+        self.preview(host, &entry.entry_id, Some(version), path)
+            .await
     }
-    Ok(Rendered {
-        path: fallback,
-        captured_at: version.as_ref().map(|v| v.captured_at),
-        reason: version.map(|v| v.reason),
-        content: Content::Unavailable("This version has no previewable content."),
-    })
+
+    pub async fn preview_deleted<H: PreviewHost<Error = E>>(
+        &self,
+        sessions: &impl Sessions<Error = E>,
+        host: &H,
+        id: &str,
+        fallback: String,
+    ) -> Result<Output<H>, E> {
+        let version = self
+            .session(sessions, async |session| self.latest(&session, id).await)
+            .await?;
+        self.preview(host, id, version, fallback).await
+    }
+
+    pub(super) async fn preview<H: PreviewHost<Error = E>>(
+        &self,
+        host: &H,
+        id: &str,
+        version: Option<Version>,
+        fallback: String,
+    ) -> Result<Output<H>, E> {
+        if let Some(v) = version.as_ref()
+            && let Some(blob_id) = v.content_blob()
+        {
+            let metadata = self
+                .during(host.decrypt(&v.encrypted_metadata, v.context(id)))
+                .await?;
+            let fetch = host.fetch()?;
+            let bytes = self
+                .during(blob::download(
+                    &fetch,
+                    blob_id,
+                    metadata.hash.as_deref(),
+                    "Version preview hash does not match metadata.",
+                    false,
+                ))
+                .await?
+                .bytes;
+            let content = classify(bytes, |bytes| host.text(bytes))?;
+            self.check()?;
+            return Ok(Rendered {
+                path: metadata.path,
+                reason: Some(v.reason.clone()),
+                captured_at: Some(v.captured_at),
+                content,
+            });
+        }
+        Ok(Rendered {
+            path: fallback,
+            captured_at: version.as_ref().map(|v| v.captured_at),
+            reason: version.map(|v| v.reason),
+            content: Content::Unavailable("This version has no previewable content."),
+        })
+    }
 }
 
 fn classify<B: Bytes, T, E>(
