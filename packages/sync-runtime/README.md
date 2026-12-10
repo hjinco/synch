@@ -141,7 +141,8 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Behavior | Rust examples |
 | --- | --- |
 | Edits during downloads, journal writes and scans | [Concurrent edits](../../crates/sync-runtime/src/concurrent_edits.rs) |
-| Interrupted merges, partial downloads and replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
+| Watcher and scan metadata, file stats and deletions | [Scan round trips](../../crates/sync-runtime/src/test_support/sync/roundtrip/scan.rs) |
+| Interrupted merges, competing conflict copies, partial UTF-8 writes and replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
 | Reordered batch replies, interrupted uploads and file size limits | [Push queue](../../crates/sync-runtime/src/test_support/sync/roundtrip/drain.rs) |
 | Missing blobs and stale revisions | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
 | Connection setup, reconnects, polling and in-flight uploads | [Scheduler sessions](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/sessions.rs) |

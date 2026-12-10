@@ -1,38 +1,20 @@
 import { describe, expect, vi } from "vitest";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncStateChangedError } from "../../errors";
-import { getLocalStateById } from "../../test-support/entries";
-import { decryptPendingMetadata, putTestBaseBlob, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { getLocalStateByPath } from "../../test-support/entries";
+import { decryptPendingMetadata, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { createRecorder } from "./event-helpers";
 import { createScan, localFile } from "./helpers";
 
 describe("Reconcile queueing", () => {
-  it.for(["event", "scan"] as const)("queues the same edited file state via %s", async (source, { store }) => {
-    const path = "Notes/edited.md";
-    const original = encodeUtf8("original");
-    const baseHash = await hashBytes(original);
-    const entry = syncedEntry({ ...testFile("edited", path), revision: 7, hash: baseHash });
-    await store.upsertEntry(entry);
-    await putTestBaseBlob(store, { blobId: "blob-edited", hash: baseHash, bytes: original });
-
-    const bytes = encodeUtf8("updated");
-    const hash = await hashBytes(bytes);
-    const file = localFile(path, bytes);
-    if (source === "event") {
-      // A host can pass a file object as the stat. Only its numeric fields belong in Wasm.
-      const hostFile = { ...file, toJSON() { throw new Error("Unexpected file serialization"); } };
-      await createRecorder(store).edit(path, file.readBytes, hostFile);
-    } else {
-      await createScan(store, { scanner: { listFiles: async () => [file] } }).reconcileOnce();
-    }
-
-    const dirty = await store.getDirtyEntryMutation(entry.entryId);
-    expect(dirty).toMatchObject({ entryId: entry.entryId, op: "upsert", baseRevision: 7, baseHash, hash });
-    await expect(decryptPendingMetadata(dirty)).resolves.toEqual({ path, hash });
-    expect(await getLocalStateById(store, entry.entryId)).toMatchObject({
-      path, hash, blobId: dirty?.blobId, localMtime: file.mtime, localSize: file.size,
+  it("passes only numeric stat fields from a host file to Wasm", async ({ store }) => {
+    const file = localFile("Notes/edited.md", encodeUtf8("updated"));
+    const hostFile = { ...file, toJSON() { throw new Error("Unexpected file serialization"); } };
+    await createRecorder(store).edit(file.path, file.readBytes, hostFile);
+    expect(await getLocalStateByPath(store, file.path)).toMatchObject({
+      localMtime: file.mtime, localSize: file.size,
     });
   });
 
@@ -57,7 +39,7 @@ describe("Reconcile queueing", () => {
     });
   });
 
-  it("persists decryptable scan mutations and reports the deleted path", async ({ store }) => {
+  it("reports mixed scan counts and the deleted path to host diagnostics", async ({ store }) => {
     await store.upsertEntry(
       syncedEntry({ ...testFile("deleted"), revision: 2, blobId: "blob-old", hash: "old-hash" }),
     );
@@ -73,29 +55,6 @@ describe("Reconcile queueing", () => {
     expect(result).toEqual({ filesScanned: 1, filesQueuedForUpsert: 1, filesQueuedForDelete: 1 });
     expect(record).toHaveBeenCalledWith({
       type: "local_file_queued", operation: "delete", path: "Folder/deleted.md", source: "scan",
-    });
-
-    const pending = await store.listDirtyEntries();
-    const upsertMutation = pending.find((item) => item.op === "upsert");
-    await expect(decryptPendingMetadata(upsertMutation)).resolves.toEqual({
-      path: "Folder/new.md",
-      hash: await hashBytes(encodeUtf8("new body")),
-    });
-    const deleteMutation = pending.find((item) => item.op === "delete");
-    await expect(decryptPendingMetadata(deleteMutation)).resolves.toEqual({
-      path: "Folder/deleted.md",
-      hash: null,
-    });
-    expect(await store.getEntryById("entry-deleted")).toEqual({
-      entryId: "entry-deleted",
-      path: null,
-      revision: 2,
-      blobId: null,
-      hash: null,
-      deleted: true,
-      updatedAt: expect.any(Number),
-      localMtime: null,
-      localSize: null,
     });
   });
 

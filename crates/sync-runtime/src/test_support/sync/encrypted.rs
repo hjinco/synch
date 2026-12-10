@@ -13,6 +13,7 @@ pub(super) struct Host<T> {
     pub context: T,
     pub files: disk::Files,
     pub cached: disk::Cache,
+    cannot_compare: std::rc::Rc<Cell<bool>>,
     tables: std::rc::Rc<store::fixture::Memory>,
     next: std::rc::Rc<Cell<usize>>,
     device: &'static str,
@@ -24,6 +25,7 @@ impl Disk {
             context,
             files: self.writer.files.clone(),
             cached: self.cached.clone(),
+            cannot_compare: self.cannot_compare.clone(),
             tables: self.tables.clone(),
             next: self.next.clone(),
             device: self.identity.as_ref().map_or("replica", |i| i.name),
@@ -100,7 +102,7 @@ impl<T> sync_platform::VaultContent for Host<T> {
             .ok_or_else(|| format!("Missing file {path}"))
     }
     fn comparable(&self, _: &Vec<u8>, path: &str) -> Result<bool> {
-        Ok(path.ends_with(".md"))
+        Ok(path.ends_with(".md") && !self.cannot_compare.get())
     }
 }
 

@@ -161,3 +161,82 @@ impl operations::LocalHost for &Device {
             .await
     }
 }
+
+#[test]
+fn scan_and_watcher_preserve_the_same_edit_base_and_file_stat() {
+    for watcher in [false, true] {
+        async {
+            let (a, b) = pair();
+            a.edit(PATH, "original").await;
+            a.push().await.unwrap();
+            b.pull(PullMode::Scheduled).await.unwrap();
+            let id = b.entry_id(PATH).await;
+            b.touch();
+            b.disk().put(PATH, "updated");
+            if watcher {
+                b.notify(PATH, crate::local::events::Change::Modify).await;
+            } else {
+                (&b).scan().await.unwrap();
+            }
+            let stat = b.disk().stat_for(PATH).unwrap();
+            let state = b.disk().state(&id);
+            let local = &state["local"];
+            let dirty = &state["dirty"];
+            assert_eq!(dirty["op"], "upsert");
+            assert_eq!(dirty["baseRevision"], 1);
+            assert_eq!(dirty["baseHash"], disk::hash(b"original"));
+            assert_eq!(dirty["hash"], disk::hash(b"updated"));
+            assert_eq!(local["path"], PATH);
+            assert_eq!(local["hash"], dirty["hash"]);
+            assert_eq!(local["blobId"], dirty["blobId"]);
+            assert_eq!(local["localMtime"].as_f64(), Some(stat.mtime));
+            assert_eq!(local["localSize"].as_f64(), Some(stat.size));
+            let pending = b.vault.dirty(&id).await.unwrap().unwrap();
+            let metadata = b.vault.pending_metadata(&pending).await.unwrap();
+            assert_eq!(metadata.path, PATH);
+            assert_eq!(metadata.hash, Some(disk::hash(b"updated")));
+            b.push().await.unwrap();
+            a.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(a.disk().text(PATH).as_deref(), Some("updated"));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn mixed_scan_encrypts_both_paths_and_replicates_the_deletion() {
+    async {
+        let (a, b) = pair();
+        a.edit(PATH, "old").await;
+        a.push().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let old = b.entry_id(PATH).await;
+        b.disk().writer.files.borrow_mut().remove(PATH);
+        let new = "Folder/new.md";
+        b.edit(new, "new body").await;
+        let state = b.disk().state(&old);
+        let deleted = &state["local"];
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(state["remote"]["revision"], 1);
+        for field in ["path", "hash", "blobId", "localMtime", "localSize"] {
+            assert_eq!(deleted.get(field), Some(&serde_json::Value::Null));
+        }
+        assert_eq!(state["dirty"]["op"], "delete");
+        for (id, path, hash) in [
+            (old, PATH, None),
+            (b.entry_id(new).await, new, Some(disk::hash(b"new body"))),
+        ] {
+            let pending = b.vault.dirty(&id).await.unwrap().unwrap();
+            let metadata = b.vault.pending_metadata(&pending).await.unwrap();
+            assert_eq!(metadata.path, path);
+            assert_eq!(metadata.hash, hash);
+        }
+        assert_eq!(b.push().await.unwrap().mutations_pushed, 2);
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(a.disk().text(PATH), None);
+        assert_eq!(a.disk().text(new).as_deref(), Some("new body"));
+    }
+    .now_or_never()
+    .unwrap()
+}

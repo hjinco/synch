@@ -126,3 +126,23 @@ fn stale_scan_cannot_replace_merge() {
         scan.await.unwrap();
     })
 }
+
+#[test]
+fn pull_waits_for_the_watcher_commit_before_rebasing_the_edit() {
+    check_merge(async |b| {
+        let id = b.entry_id(NOTE).await;
+        b.touch();
+        b.disk().put(NOTE, LOCAL);
+        let commit = &b.disk().event_commit;
+        commit.close();
+        let mut edit = Box::pin(b.notify(NOTE, Change::Modify));
+        assert!(edit.as_mut().now_or_never().is_none());
+        let mut pull = Box::pin(b.pull(Scheduled));
+        assert!(pull.as_mut().now_or_never().is_none());
+        assert_eq!(b.disk().state(&id)["remote"]["revision"], 1);
+        commit.open();
+        edit.await;
+        assert_eq!(b.disk().state(&id)["dirty"]["baseRevision"], 1);
+        pull.await.unwrap();
+    });
+}

@@ -58,19 +58,6 @@ export function encryptTestMetadata({
   return encryptSyncMetadata(TEST_VAULT_KEY, { path, hash }, context);
 }
 
-export async function putTestBaseBlob(
-  store: SyncStore,
-  input: { blobId: string; hash: string; bytes?: Uint8Array },
-): Promise<void> {
-  await store.putBlob({
-    blobId: input.blobId,
-    hash: input.hash,
-    encryptedBytes: input.bytes ?? new Uint8Array(),
-    role: "base",
-    cachedAt: 1,
-  });
-}
-
 /** Common identities for fixtures named "note", "a", etc. */
 export function testFile(name: string, path = `Folder/${name}.md`) {
   return { entryId: `entry-${name}`, blobId: `blob-${name}`, path };

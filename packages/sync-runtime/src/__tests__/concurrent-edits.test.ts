@@ -3,7 +3,6 @@ import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../test-support/fixtures/content-runtime";
 import { createDeferred } from "../test-support/clock/deferred";
-import { failEntryOp } from "../test-support/memory/entry-ops";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { syncedEntry } from "../test-support/fixtures/sync";
 import { decryptSyncBlob, decryptSyncMetadata } from "../test-support/crypto";
@@ -56,8 +55,8 @@ async function fixture(remote = "Remote title\n\noriginal line\n", path = "note.
   const pull = createPull();
   const recorder = testEvents(deps);
   const session = () => singlePageSession(90, [commit]);
-  async function recordEdit(body = local) {
-    const bytes = encode(body);
+  async function recordEdit() {
+    const bytes = encode(local);
     adapter.files.set(path, bytes);
     await recorder.edit(path, bytes);
   }
@@ -235,99 +234,19 @@ describe("local edits overlapping remote sync", () => {
     expect(discarded).toContain(staged[0]);
   });
 
-  it.each(["prefer-remote", "conflict-copy"] as const)(
-    "preserves a concurrent byte change when the host cannot compare the source (%s)",
-    async (policy) => {
-      const test = await fixture();
-      const local = "Title\n\nlocal \uFFFD line\n";
-      const merged = "Remote title\n\nlocal \uFFFD line\n";
-      await test.recordEdit(local);
-      const malformed = Uint8Array.from([...encode("Title\n\nlocal "), 255, ...encode(" line\n")]);
-      const write = test.adapter.writeBinary.bind(test.adapter);
-      vi.spyOn(test.adapter, "writeBinary").mockImplementationOnce(async (path, bytes) => {
-        test.adapter.files.set("note.md", malformed);
-        await write(path, bytes);
-      });
-      const pull = test.createPull({
-        getConflictPolicy: () => policy,
-        vaultAdapter: { ...test.adapter, canCompareTextForWrite: () => false },
-      });
-      await pull.pullOnce(test.session());
-      expect(await test.store.getCursor()).toBe(90);
-      expect(test.adapter.bytes("note.md")).toEqual(malformed);
-      const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
-      expect(copies.map((path) => test.adapter.text(path))).toEqual([merged]);
-      const pending = await test.store.getDirtyEntryMutation("note");
-      expect(pending).toMatchObject({
-        baseRevision: 3, hash: await test.deps.contentRuntime.hash(malformed.slice()),
-      });
-      await pull.pullOnce(test.session());
-      expect(await test.store.getDirtyEntryMutation("note")).toEqual(pending);
-      expect(test.adapter.files.size).toBe(2);
-    },
-  );
-
-  it("preserves a partial UTF-8 character when a text-only host cannot safely repair it", async () => {
+  it("passes the source bytes and path to the host comparison callback during replay", async () => {
     const test = await fixture("원격 제목\n\noriginal line\n");
-    await test.recordEdit();
-    const merged = "원격 제목\n\nlocal line\n";
-    const partial = encode(merged).slice(0, 1);
-    vi.spyOn(test.adapter, "writeText").mockImplementationOnce(async (path) => {
-      test.adapter.files.set(path, partial);
-      throw new Error("interrupted write");
-    });
-    await expect(test.pull.pullOnce(test.session())).rejects.toThrow("interrupted write");
+    const { partial } = await interruptMergeWrite(test, "원격 제목\n\nlocal line\n");
+    const canCompareTextForWrite = vi.fn(() => false);
     const restarted = test.createPull({
-      vaultAdapter: { ...test.adapter, canCompareTextForWrite: () => false },
+      vaultAdapter: { ...test.adapter, canCompareTextForWrite },
     });
     await restarted.pullOnce(test.session());
+    expect(canCompareTextForWrite).toHaveBeenCalledWith(partial, "note.md");
     expect(test.adapter.bytes("note.md")).toEqual(partial);
-    const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
-    expect(copies.map((path) => test.adapter.text(path))).toEqual([merged]);
-    expect(await test.store.getDirtyEntryMutation("note")).toMatchObject({
-      baseRevision: 3, hash: await test.deps.contentRuntime.hash(partial.slice()),
-    });
-    expect(await test.store.textMerges.listEntryIds()).toEqual([]);
   });
 
-  it("finishes a preserved-source merge after a save takes the conflict path and the DB commit fails", async () => {
-    const test = await fixture();
-    const local = "Title\n\nlocal \uFFFD\n";
-    const merged = "Remote title\n\nlocal \uFFFD\n";
-    await test.recordEdit(local);
-    const malformed = Uint8Array.of(255);
-    let raced = false;
-    const service = () =>
-      test.createPull({
-        getConflictPolicy: () => "prefer-remote",
-        vaultAdapter: {
-          ...test.adapter, canCompareTextForWrite: () => false,
-          async writeBytesIfAbsent(path, bytes) {
-            if (!raced) {
-              raced = true;
-              test.adapter.files.set(path, encode("other note"));
-              test.adapter.files.set("note.md", malformed);
-              return false;
-            }
-            if (await test.adapter.exists(path)) return false;
-            await test.adapter.writeBinary(path, bytes);
-            return true;
-          },
-        },
-      });
-    failEntryOp(test.store, "reconcile", new Error("interrupted commit"));
-    await expect(service().pullOnce(test.session())).rejects.toThrow("interrupted commit");
-    await service().pullOnce(test.session());
-    expect(test.adapter.bytes("note.md")).toEqual(malformed);
-    const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
-    expect(copies.map((path) => test.adapter.text(path))).toEqual(["other note", merged]);
-    expect(await test.store.getDirtyEntryMutation("note")).toMatchObject({
-      baseRevision: 3, hash: await test.deps.contentRuntime.hash(malformed.slice()),
-    });
-    expect(await test.store.textMerges.listEntryIds()).toEqual([]);
-  });
-
-  it("does not persist base 2 after pull applies revision 3 while a local mutation is being built", async () => {
+  it("shares path locks across JS writers on one store while unrelated edits proceed", async () => {
     const test = await fixture();
     test.adapter.files.set("note.md", encode(test.local));
     const saving = createDeferred();
@@ -336,11 +255,7 @@ describe("local edits overlapping remote sync", () => {
     vi.spyOn(test.store, "transactEntries").mockImplementationOnce(async (reads, decide) => {
       saving.resolve();
       await release.promise;
-      return await transact(reads, (rows, hashes) => {
-        const writes = decide(rows, hashes);
-        expect(writes?.put[0]?.pendingBaseRevision).toBe(2);
-        return writes;
-      });
+      return transact(reads, decide);
     });
     const edit = test.recorder.edit("note.md", encode(test.local));
     await saving.promise;

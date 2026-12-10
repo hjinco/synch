@@ -546,3 +546,102 @@ fn replay_repairs_the_renamed_partial_download_before_uploading_it() {
     .now_or_never()
     .unwrap()
 }
+
+async fn change_source_during_copy(b: &Device, bytes: &[u8]) -> Result<()> {
+    let disk = b.disk();
+    disk.copy_started.close();
+    let mut pull = Box::pin(b.pull(PullMode::Scheduled));
+    assert!(pull.as_mut().now_or_never().is_none());
+    disk.writer
+        .files
+        .borrow_mut()
+        .insert(NOTE.into(), bytes.to_vec());
+    disk.copy_started.open();
+    pull.await
+}
+
+async fn assert_preserved(b: &Device, id: &str, original: &[u8], copies: &[&[u8]]) {
+    let state = b.disk().state(id);
+    assert_eq!(state["dirty"]["baseRevision"], 2);
+    assert_eq!(state["dirty"]["hash"], disk::hash(original));
+    assert!(b.disk().journals.borrow().is_empty());
+    assert_eq!(b.vault.cursor.get(), 2);
+    b.pull(PullMode::Scheduled).await.unwrap();
+    assert_eq!(b.disk().state(id), state);
+    let files = b.disk().writer.files.borrow();
+    assert_eq!(files[NOTE], original);
+    assert_eq!(files.len(), copies.len() + 1);
+    for bytes in copies {
+        assert!(files.iter().any(
+            |(path, body)| crate::rules::conflict_original(path).as_deref() == Some(NOTE)
+                && body == bytes
+        ));
+    }
+}
+
+#[test]
+fn merge_preserves_bytes_that_decode_to_the_same_text_under_both_policies() {
+    for prefer_remote in [false, true] {
+        async {
+            let local = "Title\n\nlocal \u{fffd} line\n";
+            let (_, b, id) = divergent(BASE, local, REMOTE).await;
+            b.vault.prefer_remote.set(prefer_remote);
+            b.disk().cannot_compare.set(true);
+            let malformed = b"Title\n\nlocal \xff line\n";
+            assert_eq!(String::from_utf8_lossy(malformed), local);
+            change_source_during_copy(&b, malformed).await.unwrap();
+            assert_preserved(
+                &b,
+                &id,
+                malformed,
+                &["Remote title\n\nlocal \u{fffd} line\n".as_bytes()],
+            )
+            .await;
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn replay_preserves_an_incomplete_utf8_character_on_a_text_only_host() {
+    async {
+        let (_, mut b, id) = divergent(BASE, LOCAL, "원격 제목\n\noriginal line\n").await;
+        let merged = "원격 제목\n\nlocal line\n".as_bytes();
+        b.disk().truncate_write.set(Some(1));
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "interrupted write"
+        );
+        b.restart();
+        b.disk().cannot_compare.set(true);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_preserved(&b, &id, &merged[..1], &[merged]).await;
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn replay_keeps_a_competing_copy_and_changed_source_after_reconcile_fails() {
+    async {
+        let (_, mut b, id) = divergent(BASE, LOCAL, REMOTE).await;
+        b.vault.prefer_remote.set(true);
+        b.disk().cannot_compare.set(true);
+        b.disk()
+            .competing_copy
+            .replace(Some(b"other note".to_vec()));
+        b.disk().atomic_create.set(true);
+        b.disk().fail_reconcile.set(true);
+        assert_eq!(
+            change_source_during_copy(&b, &[255]).await.unwrap_err(),
+            "interrupted reconcile"
+        );
+        assert!(b.disk().journals.borrow().contains_key(&id));
+        b.restart();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_preserved(&b, &id, &[255], &[b"other note", MERGED.as_bytes()]).await;
+    }
+    .now_or_never()
+    .unwrap()
+}

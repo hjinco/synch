@@ -46,6 +46,10 @@ impl host::Host for encrypted::Host<&Disk> {
         unreachable!()
     }
     async fn write_if_absent(&self, path: &str, bytes: &Vec<u8>, _: &str) -> Result<bool> {
+        self.context.copy_started.wait().await;
+        if let Some(other) = self.context.competing_copy.take() {
+            self.files.borrow_mut().insert(path.into(), other);
+        }
         if self.exists(path).await? {
             return Ok(false);
         }
@@ -53,7 +57,7 @@ impl host::Host for encrypted::Host<&Disk> {
         Ok(true)
     }
     fn creates_atomically(&self) -> bool {
-        false
+        self.context.atomic_create.get()
     }
     async fn replace_if_unchanged(
         &self,
@@ -112,6 +116,9 @@ impl host::Host for encrypted::Host<&Disk> {
         Ok(())
     }
     async fn run(&self, op: store::Op) -> Result<()> {
+        if matches!(op, store::Op::Reconcile(_)) && self.context.fail_reconcile.replace(false) {
+            return Err("interrupted reconcile".into());
+        }
         // Simulate termination between store writes, including the attempted rollback.
         if self.context.interrupt_commit.get() && matches!(op, store::Op::ApplyLocal(_)) {
             self.context.tables.offline.set(true);
