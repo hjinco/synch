@@ -212,16 +212,7 @@ impl connection::Host for Run {
             .await
     }
     async fn newly_included(&self) -> Result<bool, JsValue> {
-        self.engine
-            .newly_included(self, async |store, policy| {
-                sync_runtime::pull::has_newly_included_files(&crate::pull::Selection::new(
-                    policy,
-                    store,
-                    (),
-                ))
-                .await
-            })
-            .await
+        self.engine.newly_included(self).await
     }
     fn scheduled(&self) -> Result<(), JsValue> {
         self.engine.scheduled(self)

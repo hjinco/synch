@@ -5,10 +5,11 @@ mod execute;
 use crate::operations::Store as SyncStore;
 
 use crate::connection::Socket;
+use crate::scheduler::Run;
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
+use sync_runtime::application::pull::{PullFiles, PullPlatform, PullWorkspace};
 use sync_runtime::pull::*;
-use sync_runtime::store::Query;
 use wasm_bindgen::prelude::*;
 
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<JsValue, JsValue> {
@@ -74,49 +75,18 @@ extern "C" {
 
 }
 
-// Reconnect checks selection without opening a pull or acquiring a cipher.
-pub(crate) struct Selection<T = ()> {
-    store: SyncStore,
-    policy: crate::rules::Policy,
-    selection: SelectionCheck<(u64, u32)>,
-    session: T,
-}
-
 pub(crate) struct Session {
     host: Host,
-
     cipher: crate::crypto::OperationCipher,
-    content: PullContent<content::JsHost>,
     socket: Socket,
-    activity: u64,
 }
-
-pub(crate) type Io = Selection<Session>;
-
-impl Io {
+pub(crate) type Io = PullWorkspace<Session>;
+impl Session {
     fn cipher(&self) -> Result<crate::crypto::SyncCipher, JsValue> {
-        self.session
-            .cipher
-            .get(|| crate::crypto::open_cipher(&self.session.host))
+        self.cipher.get(|| crate::crypto::open_cipher(&self.host))
     }
 }
-impl ContentSource for Io {
-    type Host = content::JsHost;
-    fn content_state(&self) -> &PullContent<Self::Host> {
-        &self.session.content
-    }
-    fn open_content(&self, vault: String) -> Result<Self::Host, JsValue> {
-        Ok(content::open(
-            self.session.host.clone().into(),
-            self.cipher()?,
-            self.store.clone(),
-            vault,
-            self.policy.clone(),
-        ))
-    }
-}
-
-impl crate::scheduler::Run {
+impl Run {
     pub(crate) fn open_pull(
         &self,
         store: SyncStore,
@@ -124,231 +94,137 @@ impl crate::scheduler::Run {
         socket: &Socket,
         activity: u64,
     ) -> (Io, Options) {
-        let host = Host::from(self.vault.clone());
-        let mut options = Options::new(
-            host.atomic_writes(),
-            host.check_hidden(),
-            host.concurrency(),
-            host.window(),
-        );
-        options.selection = policy.tracks_deferred();
-        let session = Session {
-            host,
-
-            cipher: Default::default(),
-            content: Default::default(),
-            socket: socket.clone(),
-            activity,
-        };
-        let io = Selection::new(policy, store, session);
-        (io, options)
-    }
-}
-
-impl<T> Selection<T> {
-    pub(crate) fn new(policy: crate::rules::Policy, store: SyncStore, session: T) -> Self {
-        let selection = policy.selection();
-        Self {
+        Io::open(
+            Session {
+                host: self.vault.clone().into(),
+                cipher: Default::default(),
+                socket: socket.clone(),
+            },
             store,
             policy,
-            selection,
-            session,
-        }
+            activity,
+        )
     }
 }
-
-impl<T> PathFilter for Selection<T> {
+impl PullPlatform for Session {
     type Error = JsValue;
-    async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
-        let decision = self.policy.excluded(path).await?;
-        Ok(self.selection.excluded(decision))
+    type Run = Run;
+    type Store = SyncStore;
+    type Content = content::JsHost;
+    type Target = execute::Io;
+    fn options(&self) -> Options {
+        Options::new(
+            self.host.atomic_writes(),
+            self.host.check_hidden(),
+            self.host.concurrency(),
+            self.host.window(),
+        )
     }
-}
-impl<T> SelectionStore for Selection<T> {
-    async fn markers(&self) -> Result<Vec<Marker>, JsValue> {
-        self.store.markers().await
+    async fn authorize(&self) -> Result<String, JsValue> {
+        let blobs: &crate::blob::BlobFetch = self.host.as_ref();
+        blobs.vault_id("download").await
     }
-    fn needs_scan(&self) -> bool {
-        self.selection.needs_scan()
-    }
-    fn remember(&self, pending: bool) {
-        self.selection.remember(pending)
-    }
-}
-
-impl QueryStore for Io {
-    async fn query<T: serde::de::DeserializeOwned>(
+    async fn metadata(
         &self,
-        query: Query,
-    ) -> std::result::Result<T, Self::Error> {
-        self.store.query(query).await
+        envelope: &str,
+        context: &sync_runtime::mutation::Context<'_>,
+    ) -> Result<Metadata, JsValue> {
+        self.cipher()?.open(envelope, context).await
     }
-}
-impl Lookup for Io {
-    async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, JsValue> {
-        self.store.lookup_markers(ids).await
-    }
-    fn invalid(message: &str) -> JsValue {
-        Error::new(message).into()
-    }
-}
-
-impl Store for Io {
-    async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
-        self.store.checkpoint(cursor as f64).await
-    }
-    async fn save_markers(&self, files: &[Marker]) -> Result<(), JsValue> {
-        self.store.save_markers(files).await
-    }
-    async fn remove_markers(&self, ids: &[String]) -> Result<(), JsValue> {
-        self.store.remove_markers(ids).await
-    }
-    async fn cursor(&self) -> Result<u64, JsValue> {
-        self.store.cursor().await
+    fn content(&self, files: &PullFiles<Run>, vault: String) -> Result<Self::Content, JsValue> {
+        Ok(content::open(
+            self.host.clone().into(),
+            self.cipher()?,
+            files.store.clone(),
+            vault,
+            files.policy.clone(),
+        ))
     }
     async fn recover(
         &self,
+        files: &PullFiles<Run>,
         state: &sync_runtime::coordinator::Coordinator,
-        _: Check<'_, JsValue>,
     ) -> Result<(), JsValue> {
-        // The shared replay task owns a clone of this policy beyond the caller’s lifetime.
-        self.policy
+        files
+            .policy
             .host
-            .replay_writes(
-                &self.policy,
-                self.session.host.clone().into(),
-                &self.store,
-                state,
-            )
+            .replay_writes(&files.policy, self.host.clone().into(), &files.store, state)
             .await
     }
-}
-
-impl Listing for Io {
-    async fn authorize(&self) -> Result<(), JsValue> {
-        let blobs: &crate::blob::BlobFetch = self.session.host.as_ref();
-        let vault = blobs.vault_id("download").await?;
-        self.session.content.authorize(vault)
+    fn local_events(
+        &self,
+        files: &PullFiles<Run>,
+    ) -> Result<impl sync_runtime::local::events::Events<Error = JsValue>, JsValue> {
+        Ok(crate::local::Io::with_cipher(
+            self.host.clone().into(),
+            files.store.clone().into(),
+            self.cipher()?,
+            &files.policy.host.live.budget,
+        ))
     }
-    async fn progress(&self, progress: &Progress) -> Result<(), JsValue> {
-        let host = &self.policy.host;
-        host.engine
-            .report_progress(&host.app, self.session.activity, *progress)
+    fn target(&self, files: &PullFiles<Run>, content: content::Content) -> Self::Target {
+        execute::Io {
+            store: files.store.clone(),
+            policy: files.policy.clone(),
+            host: self.host.clone().into(),
+            content,
+        }
+    }
+    fn queued(&self, run: &Run) -> Result<(), JsValue> {
+        run.notify_local()
+    }
+    fn conflict_policy(&self) -> Result<Option<String>, JsValue> {
+        self.host.policy()
     }
     async fn list(&self, request: &Request) -> Result<Page, JsValue> {
         let page = self
-            .session
             .socket
             .request(SocketRequest::States, encode(request)?)
             .await?;
         check_sizes(&page)?;
         decode(page)
     }
-    async fn decrypt(&self, state: &State) -> Result<Metadata, JsValue> {
-        self.cipher()?
-            .open(&state.encrypted_metadata, &state.context())
-            .await
-    }
     fn behind(&self) -> JsValue {
-        self.session.host.rejection(
+        self.host.rejection(
             sync_runtime::realtime::CURSOR_AHEAD,
             "Recovery snapshot is behind this device's sync history.",
         )
     }
     fn waiting(&self, ids: &[String]) -> JsValue {
-        self.session.host.waiting(ids.to_vec())
+        self.host.waiting(ids.to_vec())
     }
-    fn changed(&self) -> Result<(), JsValue> {
-        self.policy.host.app.notify_blocked()
-    }
-}
-
-impl Planning for Io {
     async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
-        self.session.host.hidden(path).await
+        self.host.hidden(path).await
     }
     async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
-        self.session.host.same(a, b).await
+        self.host.same(a, b).await
     }
     fn rollback(&self, event: Rollback<'_>) -> Result<(), JsValue> {
-        self.session.host.rollback(encode(&event)?)
-    }
-    fn allowed(&self, path: &str, deleted: bool) -> Result<bool, JsValue> {
-        Ok(self.policy.select(path, deleted)?.accept_remote)
-    }
-    fn managed(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(self.policy.select(path, false)?.prefer_remote)
+        self.host.rollback(encode(&event)?)
     }
     async fn exists(&self, path: &str) -> Result<bool, JsValue> {
-        self.session.host.exists(path).await
+        self.host.exists(path).await
     }
     fn local_time(&self) -> Result<sync_runtime::rules::LocalTime, JsValue> {
-        crate::rules::local_time(self.session.host.now())
+        crate::rules::local_time(self.host.now())
     }
-    async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, JsValue> {
-        let context = pending
-            .context()
-            .ok_or_else(|| Error::new("Invalid pending revision"))?;
-        self.cipher()?
-            .open(&pending.encrypted_metadata, &context)
-            .await
-    }
-}
-
-impl Preparation for Io {
-    fn local_events(
-        &self,
-    ) -> Result<impl sync_runtime::local::events::Events<Error = JsValue>, JsValue> {
-        Ok(crate::local::Io::with_cipher(
-            self.session.host.clone().into(),
-            self.store.clone().into(),
-            self.cipher()?,
-            &self.policy.host.live.budget,
-        ))
-    }
-    fn local_queued(&self) -> Result<(), JsValue> {
-        self.policy.host.notify_local()
-    }
-    fn local_failure(&self, error: &JsValue) -> LocalFailure {
-        if crate::recovery::RecoveryHost::is_changed(self.session.host.as_ref(), error) {
+    fn local_failure(&self, run: &Run, error: &JsValue) -> LocalFailure {
+        if crate::recovery::RecoveryHost::is_changed(self.host.as_ref(), error) {
             LocalFailure::FilesChanged
-        } else if self.policy.host.io.is_stale_local(error) {
+        } else if run.io.is_stale_local(error) {
             LocalFailure::Stale
         } else {
             LocalFailure::Other
         }
     }
     fn stale(&self) -> JsValue {
-        self.session.host.stale()
-    }
-    fn policy(&self) -> Result<sync_runtime::conflict::Policy, JsValue> {
-        Ok(sync_runtime::conflict::conflict_policy(
-            self.session.host.policy()?.as_deref().unwrap_or_default(),
-        ))
-    }
-}
-
-impl Workspace for Io {
-    async fn apply(
-        &self,
-        slot: usize,
-        application: &Application,
-        check: Check<'_, JsValue>,
-    ) -> Result<AppliedFiles, JsValue> {
-        let io = execute::Io {
-            store: self.store.clone(),
-            policy: self.policy.clone(),
-            host: self.session.host.clone().into(),
-            content: self.payloads()?.clone(),
-            slot,
-        };
-        sync_runtime::pull::execute(&io, application, check).await
+        self.host.stale()
     }
     fn changed_paths(&self, error: &JsValue) -> Result<Vec<String>, JsValue> {
-        decode(self.session.host.changed_paths(error)?)
+        decode(self.host.changed_paths(error)?)
     }
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
-        crate::platform::Primitives::download_log(self.session.host.as_ref()).event(
+        crate::platform::Primitives::download_log(self.host.as_ref()).event(
             file.operation,
             &file.path,
             sync_runtime::diagnostics::files::FileStatus::FileSyncFailed { reason },

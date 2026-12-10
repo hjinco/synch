@@ -1,13 +1,10 @@
 use super::{AbortController, Run, Signal, Socket, SyncRuntime};
-use crate::operations::Store;
-use js_sys::{Error, Promise};
+use js_sys::Promise;
 use std::rc::Rc;
-use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{
-    Replica,
-    application::activity::Kind,
-    pull::Options,
-    scheduler::connection::{self, Events, Isolated, IsolatedSessions},
+    application::AuxiliaryHost,
+    realtime::Request as SocketRequest,
+    scheduler::connection::{self, Events},
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -27,78 +24,25 @@ impl connection::Abort for AbortController {
         AbortController::abort(self)
     }
 }
-type Lifetime = connection::Lifetime<Socket, AbortController>;
-
-struct Session {
-    run: Run,
-    lifetime: Rc<Lifetime>,
-}
-
-impl Session {
-    fn new(run: &Run, lifetime: Rc<Lifetime>) -> Self {
-        Self {
-            run: run.clone(),
-            lifetime,
-        }
-    }
-}
-
-impl Isolated for Session {
-    type Error = JsValue;
-    type Socket = Socket;
+impl AuxiliaryHost<Socket> for Run {
     type Token = JsValue;
-    fn sessions(&self) -> &IsolatedSessions<Socket> {
-        self.lifetime.sessions()
-    }
-    fn invalid(message: &'static str) -> JsValue {
-        Error::new(message).into()
-    }
-    fn mismatch(&self, message: &str) -> JsValue {
-        connection::Host::mismatch(&self.run, message)
-    }
     async fn token(&self) -> Result<JsValue, JsValue> {
-        self.run.app.token().await
+        self.app.token().await
     }
-    async fn cursor(&self) -> Result<u64, JsValue> {
-        self.run.store()?.cursor().await
-    }
-    async fn open(
+    async fn open_isolated(
         &self,
         token: JsValue,
         cursor: u64,
+        signal: Signal,
         events: Rc<Events<Socket>>,
     ) -> Result<Socket, JsValue> {
-        self.run
-            .io
+        self.io
             .open(
                 token,
                 cursor as f64,
-                &self.lifetime.signal(),
+                &signal,
                 super::Events::Isolated(events),
             )
-            .await
-    }
-}
-
-impl Replica<Store> for Session {
-    type Workspace = crate::pull::Io;
-    async fn with_workspace(
-        &self,
-        store: Store,
-        socket: Socket,
-        work: impl AsyncFnOnce(
-            &Self::Workspace,
-            Options,
-            sync_runtime::pull::Check<'_, JsValue>,
-        ) -> Result<(), JsValue>,
-    ) -> Result<(), JsValue> {
-        self.run
-            .engine
-            .activity(&self.run.app, Kind::Pull, async |activity| {
-                let policy = crate::rules::Policy::new(&self.run, store.deferred_files().is_some());
-                let (io, options) = self.run.open_pull(store, policy.clone(), &socket, activity);
-                work(&io, options, &|phase| policy.check(phase)).await
-            })
             .await
     }
 }
@@ -114,26 +58,13 @@ impl SyncRuntime {
 
 impl SyncRuntime {
     fn begin_read_only(&self) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        let replica = Session::new(&run, run.live.connections.replica());
-        let work = self.engine.pull_only(replica)?;
+        let work = self.run()?.pull_only()?;
         Ok(future_to_promise(async move {
             work.await?;
             Ok(JsValue::UNDEFINED)
         }))
     }
 }
-impl Run {
-    pub(crate) async fn with_history<T>(
-        &self,
-        work: impl AsyncFnOnce(Socket) -> Result<T, JsValue>,
-    ) -> Result<T, JsValue> {
-        self.engine
-            .with_history(self, |lifetime| Session::new(self, lifetime), work)
-            .await
-    }
-}
-
 #[wasm_bindgen]
 impl SyncRuntime {
     #[wasm_bindgen(js_name=detachLocalVaultFromServer,unchecked_return_type="Promise<void>")]

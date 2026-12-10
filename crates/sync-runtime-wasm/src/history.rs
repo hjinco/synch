@@ -8,7 +8,7 @@ use crate::{
 };
 use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
 use serde::{Serialize, de::DeserializeOwned};
-use sync_runtime::application::TransferHost as _;
+use sync_runtime::application::{AuxiliaryHost as _, TransferHost as _};
 use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{history::*, mutation::Context, operations::PullMode};
 use wasm_bindgen::prelude::*;

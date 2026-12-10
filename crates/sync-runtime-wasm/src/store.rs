@@ -325,13 +325,6 @@ impl Store {
             .ok_or_else(|| js_sys::Error::new("Invalid unsigned integer from the host").into())
     }
 
-    pub(crate) async fn markers(&self) -> Result<Vec<Marker>, JsValue> {
-        match self.deferred_files() {
-            Some(files) => decode(files.list().await?),
-            None => Ok(Vec::new()),
-        }
-    }
-
     pub(crate) async fn lookup_markers<T: DeserializeOwned>(
         &self,
         ids: &[String],
@@ -345,15 +338,29 @@ impl Store {
             None => Ok(ids.iter().map(|_| None).collect()),
         }
     }
+}
+impl sync_runtime::application::pull::PullStore for Store {
+    async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
+        self.checkpoint(cursor as f64).await
+    }
+    async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, JsValue> {
+        self.lookup_markers(ids).await
+    }
+    async fn markers(&self) -> Result<Vec<Marker>, JsValue> {
+        match self.deferred_files() {
+            Some(files) => decode(files.list().await?),
+            None => Ok(Vec::new()),
+        }
+    }
 
-    pub(crate) async fn save_markers(&self, files: &[Marker]) -> Result<(), JsValue> {
+    async fn save(&self, files: &[Marker]) -> Result<(), JsValue> {
         if let Some(markers) = self.deferred_files() {
             markers.put(encode(files)?).await?;
         }
         Ok(())
     }
 
-    pub(crate) async fn remove_markers(&self, ids: &[String]) -> Result<(), JsValue> {
+    async fn remove(&self, ids: &[String]) -> Result<(), JsValue> {
         if let Some(markers) = self.deferred_files() {
             markers.remove(encode(ids)?).await?;
         }

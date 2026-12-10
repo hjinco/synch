@@ -594,3 +594,45 @@ struct Intent<'a, B> {
     merged_hash: &'a str,
     source_hash: &'a str,
 }
+
+/// A write sees only the slot reserved for its application. Keep host buffers
+/// in their original representation and release map borrows before file I/O.
+pub struct PreparedSlot<H: Host> {
+    pub(crate) content: Rc<Payloads<H>>,
+    pub(crate) slot: usize,
+}
+
+impl<H: Host> PreparedSlot<H> {
+    pub fn payload(&self) -> Result<Rc<Payload<H>>, H::Error> {
+        self.content.slot(self.slot)
+    }
+    pub async fn hash(&self, path: &str) -> Result<Option<String>, H::Error> {
+        self.content.hash(self.slot, path).await
+    }
+    pub fn destination(&self, id: &str) -> Result<super::ExpectedFile, H::Error> {
+        let blob = self.payload()?.blob(id)?;
+        Ok(super::ExpectedFile {
+            path: blob.path.clone(),
+            hash: Some(blob.hash.clone()),
+        })
+    }
+    pub fn conflict_copy(&self, path: &str) -> Result<H::Bytes, H::Error> {
+        self.payload()?
+            .copies
+            .borrow()
+            .get(path)
+            .cloned()
+            .ok_or_else(|| H::invalid("Missing conflict copy"))
+    }
+    pub async fn install(
+        &self,
+        id: &str,
+        write: impl AsyncFnOnce(&str, &H::Bytes) -> Result<(), H::Error>,
+    ) -> Result<(), H::Error> {
+        let blob = self.payload()?.blob(id)?;
+        let host = &self.content.host;
+        host.begin(&blob.transfer, "write").await?;
+        let result = write(&blob.path, &blob.bytes).await;
+        host.finish_stage(&blob.transfer, "write", result, |_| true)
+    }
+}

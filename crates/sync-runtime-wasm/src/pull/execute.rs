@@ -4,12 +4,9 @@ use crate::operations::Store;
 use crate::platform::{Primitives, boolean};
 use crate::recovery::JsRecovery;
 use js_sys::{Error, Reflect};
-use sync_platform::Content as _;
+
 use sync_runtime::diagnostics::files::FileStatus::*;
-use sync_runtime::pull::{
-    Apply, Conflict, ExpectedFile, FileEvent,
-    payload::{Loaded, Payload},
-};
+use sync_runtime::pull::{Apply, Conflict, ExpectedFile, FileEvent, payload::Payload};
 use sync_runtime::vault;
 use wasm_bindgen::prelude::*;
 
@@ -23,25 +20,18 @@ extern "C" {
 
 }
 
-pub(super) struct Io {
+pub(crate) struct Io {
     pub host: Host,
     pub store: Store,
     pub policy: crate::rules::Policy,
     pub content: super::content::Content,
-    pub slot: usize,
-}
-
-impl Io {
-    fn blob(&self, id: &str) -> Result<std::rc::Rc<Loaded<JsHost>>, JsValue> {
-        self.payload(id)?.blob(id)
-    }
 }
 
 impl Apply for Io {
     type Content = JsHost;
     type Recovery<'a> = JsRecovery<'a>;
     fn payload(&self, _: &str) -> Result<std::rc::Rc<Payload<JsHost>>, JsValue> {
-        self.content.slot(self.slot)
+        self.content.payload()
     }
     fn recovery_host<'a>(
         &'a self,
@@ -79,29 +69,17 @@ impl Apply for Io {
         &self.store
     }
     async fn hash(&self, path: &str) -> Result<Option<String>, JsValue> {
-        self.content.hash(self.slot, path).await
+        self.content.hash(path).await
     }
     async fn install(&self, id: &str) -> Result<(), JsValue> {
-        let blob = self.blob(id)?;
-        let host = &self.content.host;
-        host.begin(&blob.transfer, "write").await?;
-        let result = vault::write(
-            &Primitives::writer(self.host.as_ref()),
-            &blob.path,
-            &blob.bytes,
-        )
-        .await;
-        host.finish_stage(&blob.transfer, "write", result, |_| true)
+        self.content
+            .install(id, async |path, bytes| {
+                vault::write(&Primitives::writer(self.host.as_ref()), path, bytes).await
+            })
+            .await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool, JsValue> {
-        let bytes = {
-            let payload = self.content.slot(self.slot)?;
-            let copies = payload.copies.borrow();
-            copies
-                .get(path)
-                .cloned()
-                .ok_or_else(|| Error::new("Missing conflict copy"))?
-        };
+        let bytes = self.content.conflict_copy(path)?;
         vault::create(
             &Primitives::writer(self.host.as_ref()),
             path,
@@ -111,11 +89,7 @@ impl Apply for Io {
         .await
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile, JsValue> {
-        let blob = self.blob(id)?;
-        Ok(ExpectedFile {
-            path: blob.path.clone(),
-            hash: Some(blob.hash.clone()),
-        })
+        self.content.destination(id)
     }
     fn event_gate(&self) -> &sync_runtime::local::events::EventGate {
         self.policy.host.engine.event_gate()

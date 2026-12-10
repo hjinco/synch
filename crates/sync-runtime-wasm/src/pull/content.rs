@@ -1,13 +1,12 @@
 //! Pull content on JavaScript primitives. Bytes stay in `Uint8Array`s.
 
 use crate::operations::Store;
-use std::rc::Rc;
 
 use crate::platform::*;
 use js_sys::Error;
 use sync_runtime::{
     crypto::Cipher,
-    pull::payload::{Cached, Host, Payloads},
+    pull::payload::{Cached, Host, PreparedSlot},
 };
 use wasm_bindgen::{JsCast, prelude::*};
 
@@ -98,7 +97,7 @@ impl Host for JsHost {
     }
 }
 
-pub(super) type Content = Rc<Payloads<JsHost>>;
+pub(super) type Content = PreparedSlot<JsHost>;
 
 pub(super) fn open(
     host: ContentHost,

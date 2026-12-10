@@ -38,21 +38,6 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             epoch: self.links.epoch(),
         })
     }
-    pub async fn newly_included<R: FileHost<Error = S::Error>>(
-        &self,
-        host: &R,
-        check: impl AsyncFnOnce(T, crate::operations::FileOperation<R>) -> Result<bool, S::Error>,
-    ) -> Result<bool, S::Error> {
-        self.core
-            .newly_included(host, async || {
-                let Some(store) = self.store() else {
-                    return Ok(false);
-                };
-                let policy = crate::operations::FileOperation::new(host, store.deferred());
-                check(store, policy).await
-            })
-            .await
-    }
     pub fn listener_state(&self) -> ListenerState<'_, S> {
         ListenerState {
             connections: &self.links,
