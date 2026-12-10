@@ -8,7 +8,7 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
-impl<I: Workspace> PullService<'_, I> {
+impl<I: Preparation> PullService<'_, I> {
     pub(super) async fn estimate(&self, batch: &Batch) -> Result<f64, I::Error> {
         let mut sizes = vec![];
         for p in &batch.plans {

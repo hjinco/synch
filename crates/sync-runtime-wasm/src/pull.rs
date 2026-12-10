@@ -178,24 +178,30 @@ impl<T> SelectionStore for Selection<T> {
     }
 }
 
-impl Store for Io {
-    async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
-        self.store.checkpoint(cursor as f64).await
-    }
+impl ReadStore for Io {
     async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, JsValue> {
         self.store.lookup_markers(ids).await
-    }
-    async fn save_markers(&self, files: &[Marker]) -> Result<(), JsValue> {
-        self.store.save_markers(files).await
-    }
-    async fn remove_markers(&self, ids: &[String]) -> Result<(), JsValue> {
-        self.store.remove_markers(ids).await
     }
     async fn query<T: serde::de::DeserializeOwned>(
         &self,
         query: Query,
     ) -> std::result::Result<T, Self::Error> {
         self.store.query(query).await
+    }
+    fn invalid(message: &str) -> JsValue {
+        Error::new(message).into()
+    }
+}
+
+impl Store for Io {
+    async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
+        self.store.checkpoint(cursor as f64).await
+    }
+    async fn save_markers(&self, files: &[Marker]) -> Result<(), JsValue> {
+        self.store.save_markers(files).await
+    }
+    async fn remove_markers(&self, ids: &[String]) -> Result<(), JsValue> {
+        self.store.remove_markers(ids).await
     }
     async fn cursor(&self) -> Result<u64, JsValue> {
         self.store.cursor().await
@@ -216,18 +222,9 @@ impl Store for Io {
             )
             .await
     }
-    fn invalid(message: &str) -> JsValue {
-        Error::new(message).into()
-    }
 }
 
 impl Listing for Io {
-    async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
-        self.session.host.hidden(path).await
-    }
-    async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
-        self.session.host.same(a, b).await
-    }
     async fn authorize(&self) -> Result<(), JsValue> {
         let blobs: &crate::blob::BlobFetch = self.session.host.as_ref();
         let vault = blobs.vault_id("download").await?;
@@ -267,6 +264,15 @@ impl Listing for Io {
     fn changed(&self) -> Result<(), JsValue> {
         self.policy.host.app.notify_blocked()
     }
+}
+
+impl Planning for Io {
+    async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
+        self.session.host.hidden(path).await
+    }
+    async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
+        self.session.host.same(a, b).await
+    }
     fn rollback(&self, event: Rollback<'_>) -> Result<(), JsValue> {
         self.session.host.rollback(encode(&event)?)
     }
@@ -276,20 +282,25 @@ impl Listing for Io {
     fn managed(&self, path: &str) -> Result<bool, JsValue> {
         Ok(self.policy.select(path, false)?.prefer_remote)
     }
-}
-
-impl Workspace for Io {
     async fn exists(&self, path: &str) -> Result<bool, JsValue> {
         self.session.host.exists(path).await
     }
     fn local_time(&self) -> Result<sync_runtime::rules::LocalTime, JsValue> {
         crate::rules::local_time(self.session.host.now())
     }
+    async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, JsValue> {
+        let context = pending
+            .context()
+            .ok_or_else(|| Error::new("Invalid pending revision"))?;
+        self.cipher()?
+            .open(&pending.encrypted_metadata, &context)
+            .await
+    }
+}
+
+impl Preparation for Io {
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, JsValue> {
         self.payloads()?.estimate(sizes, paths).await
-    }
-    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), JsValue> {
-        self.payloads()?.reserve(slot, bytes).await
     }
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, JsValue> {
         self.payloads()?.hash(slot, path).await
@@ -304,29 +315,6 @@ impl Workspace for Io {
     }
     async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), JsValue> {
         self.payloads()?.copy(slot, path, destination).await
-    }
-    async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, JsValue> {
-        let context = pending
-            .context()
-            .ok_or_else(|| Error::new("Invalid pending revision"))?;
-        self.cipher()?
-            .open(&pending.encrypted_metadata, &context)
-            .await
-    }
-    async fn apply(
-        &self,
-        slot: usize,
-        application: &Application,
-        check: Check<'_, JsValue>,
-    ) -> Result<AppliedFiles, JsValue> {
-        let io = execute::Io {
-            store: self.store.clone(),
-            policy: self.policy.clone(),
-            host: self.session.host.clone().into(),
-            content: self.payloads()?.clone(),
-            slot,
-        };
-        sync_runtime::pull::execute(&io, application, check).await
     }
     async fn merge(
         &self,
@@ -359,21 +347,42 @@ impl Workspace for Io {
             LocalFailure::Other
         }
     }
-    fn changed_paths(&self, error: &JsValue) -> Result<Vec<String>, JsValue> {
-        decode(self.session.host.changed_paths(error)?)
-    }
     fn stale(&self) -> JsValue {
         self.session.host.stale()
-    }
-    fn release(&self, slot: usize) {
-        if let Some(content) = self.session.content.get() {
-            content.release(slot);
-        }
     }
     fn policy(&self) -> Result<sync_runtime::conflict::Policy, JsValue> {
         Ok(sync_runtime::rules::conflict_policy(
             self.session.host.policy()?.as_deref().unwrap_or_default(),
         ))
+    }
+}
+
+impl Workspace for Io {
+    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), JsValue> {
+        self.payloads()?.reserve(slot, bytes).await
+    }
+    async fn apply(
+        &self,
+        slot: usize,
+        application: &Application,
+        check: Check<'_, JsValue>,
+    ) -> Result<AppliedFiles, JsValue> {
+        let io = execute::Io {
+            store: self.store.clone(),
+            policy: self.policy.clone(),
+            host: self.session.host.clone().into(),
+            content: self.payloads()?.clone(),
+            slot,
+        };
+        sync_runtime::pull::execute(&io, application, check).await
+    }
+    fn changed_paths(&self, error: &JsValue) -> Result<Vec<String>, JsValue> {
+        decode(self.session.host.changed_paths(error)?)
+    }
+    fn release(&self, slot: usize) {
+        if let Some(content) = self.session.content.get() {
+            content.release(slot);
+        }
     }
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
         crate::platform::Primitives::download_log(self.session.host.as_ref()).event(

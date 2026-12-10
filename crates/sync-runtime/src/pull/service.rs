@@ -30,7 +30,7 @@ impl SnapshotRevisions {
     }
 }
 
-pub struct PullService<'a, I: Listing> {
+pub struct PullService<'a, I: ReadStore> {
     pub(super) check: Check<'a, I::Error>,
     pub(super) coordinator: crate::coordinator::Coordinator,
     pub(super) io: &'a I,
@@ -54,7 +54,7 @@ impl Work {
         .await
     }
 }
-impl<'a, I: Listing> PullService<'a, I> {
+impl<'a, I: ReadStore> PullService<'a, I> {
     #[cfg(test)]
     pub fn new(coordinator: crate::coordinator::Coordinator, io: &'a I, options: Options) -> Self {
         Self::guarded(coordinator, io, options, &|_| Ok(()))
@@ -76,6 +76,8 @@ impl<'a, I: Listing> PullService<'a, I> {
     pub(super) fn check_pull(&self) -> Result<(), I::Error> {
         (self.check)("pull")
     }
+}
+impl<I: Listing> PullService<'_, I> {
     pub(super) async fn recover_writes(&self) -> Result<(), I::Error> {
         self.check_pull()?;
         self.io.recover(&self.coordinator, self.check).await?;
@@ -129,7 +131,7 @@ impl<'a, I: Listing> PullService<'a, I> {
         Ok((page, self.decode(states).await?))
     }
 }
-impl<I: Workspace> PullService<'_, I> {
+impl<I: Planning> PullService<'_, I> {
     /// Names a free conflict copy beside `path` and claims it for this attempt.
     /// Remote collisions also skip names the host hides from sync.
     pub(super) async fn conflict_path(
@@ -152,6 +154,8 @@ impl<I: Workspace> PullService<'_, I> {
     pub(super) fn reset_claims(&self) {
         self.claims.borrow_mut().clear();
     }
+}
+impl<I: Workspace> PullService<'_, I> {
     pub async fn recover_entry_states(&self, ids: Vec<String>) -> Result<(), I::Error> {
         if ids.is_empty() {
             return Ok(());

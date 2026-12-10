@@ -16,7 +16,7 @@ fn advances(after: &Option<After>, next: &Option<After>) -> bool {
         })
     })
 }
-impl<I: Listing> PullService<'_, I> {
+impl<I: Listing + Planning> PullService<'_, I> {
     pub(super) async fn include(
         &self,
         included: &[String],

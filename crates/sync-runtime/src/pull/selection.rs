@@ -86,7 +86,7 @@ impl Selection {
         }
         Ok(s)
     }
-    async fn lookup<I: Listing>(&mut self, io: &I, ids: Vec<String>) -> Result<(), I::Error> {
+    async fn lookup<I: ReadStore>(&mut self, io: &I, ids: Vec<String>) -> Result<(), I::Error> {
         if self.all || ids.is_empty() {
             return Ok(());
         }
@@ -97,7 +97,7 @@ impl Selection {
         self.known.extend(ids.into_iter().zip(files));
         Ok(())
     }
-    pub async fn moved<I: Listing>(
+    pub async fn moved<I: ReadStore>(
         &mut self,
         io: &I,
         id: &str,
@@ -111,7 +111,7 @@ impl Selection {
             _ => Ok(false),
         }
     }
-    pub async fn filter<I: Listing>(
+    pub async fn filter<I: Planning + Store>(
         &mut self,
         io: &I,
         items: Vec<Entry>,
@@ -170,7 +170,7 @@ impl Selection {
         }
         Ok(allowed)
     }
-    pub async fn finish<I: Listing>(
+    pub async fn finish<I: Store>(
         &mut self,
         io: &I,
         completed: &HashSet<String>,
@@ -193,7 +193,7 @@ impl Selection {
     }
 }
 
-pub(super) async fn needs_replay<I: Listing>(io: &I) -> Result<bool, I::Error> {
+pub(super) async fn needs_replay<I: Planning>(io: &I) -> Result<bool, I::Error> {
     for r in io.remotes().await? {
         let Some(path) = r.path.as_deref().filter(|p| !p.is_empty()) else {
             continue;

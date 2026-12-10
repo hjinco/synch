@@ -35,7 +35,7 @@ fn move_source<'a>(row: &'a Row, to: &str) -> Option<&'a str> {
         .filter(|p| !p.is_empty() && *p != to && !row.deleted)
 }
 
-impl<I: Workspace> PullService<'_, I> {
+impl<I: Planning> PullService<'_, I> {
     async fn committed(&self, item: &Entry) -> Result<bool, I::Error> {
         let io = self.io;
         if !io

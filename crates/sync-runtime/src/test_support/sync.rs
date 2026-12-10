@@ -211,21 +211,9 @@ impl SelectionStore for Vault {
         })
     }
 }
-impl Store for Vault {
+impl ReadStore for Vault {
     fn invalid(message: &str) -> String {
         message.into()
-    }
-    async fn cursor(&self) -> Result<u64> {
-        Ok(self.cursor.get())
-    }
-    async fn checkpoint(&self, cursor: u64) -> Result<()> {
-        self.disk.tables.faults.hit(Point::BeforeCheckpoint).await?;
-        if Some(cursor) == self.fail_checkpoint {
-            return Err("checkpoint".into());
-        }
-        self.checkpoints.borrow_mut().push(cursor);
-        self.cursor.set(cursor);
-        self.disk.tables.faults.hit(Point::CheckpointSaved).await
     }
     async fn query<T: serde::de::DeserializeOwned>(
         &self,
@@ -245,6 +233,21 @@ impl Store for Vault {
                     .cloned()
             })
             .collect())
+    }
+}
+
+impl Store for Vault {
+    async fn cursor(&self) -> Result<u64> {
+        Ok(self.cursor.get())
+    }
+    async fn checkpoint(&self, cursor: u64) -> Result<()> {
+        self.disk.tables.faults.hit(Point::BeforeCheckpoint).await?;
+        if Some(cursor) == self.fail_checkpoint {
+            return Err("checkpoint".into());
+        }
+        self.checkpoints.borrow_mut().push(cursor);
+        self.cursor.set(cursor);
+        self.disk.tables.faults.hit(Point::CheckpointSaved).await
     }
     async fn save_markers(&self, files: &[Marker]) -> Result<()> {
         let mut markers = self.markers.borrow_mut();
@@ -267,6 +270,7 @@ impl Store for Vault {
         self.replay(state, check).await
     }
 }
+
 impl Listing for Vault {
     async fn authorize(&self) -> Result<()> {
         self.authorizing.wait().await;
@@ -340,6 +344,9 @@ impl Listing for Vault {
         self.change_notices.set(self.change_notices.get() + 1);
         Ok(())
     }
+}
+
+impl Planning for Vault {
     fn rollback(&self, e: Rollback<'_>) -> Result<()> {
         self.rollbacks.borrow_mut().push(json!([
             e.entry_id,
@@ -367,8 +374,6 @@ impl Listing for Vault {
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
         Ok(self.disk.spellings.same(a, b))
     }
-}
-impl Workspace for Vault {
     async fn pending_metadata(&self, p: &Pending) -> Result<Metadata> {
         if let Some(payloads) = &self.encrypted {
             return payloads
@@ -393,6 +398,9 @@ impl Workspace for Vault {
     fn local_time(&self) -> Result<crate::rules::LocalTime> {
         Ok(TEST_TIME)
     }
+}
+
+impl Preparation for Vault {
     fn local_failure(&self, error: &String) -> LocalFailure {
         if error != "stale" {
             LocalFailure::Other
@@ -402,9 +410,6 @@ impl Workspace for Vault {
             LocalFailure::FilesChanged
         }
     }
-    fn changed_paths(&self, _: &String) -> Result<Vec<String>> {
-        Ok(self.disk.changed_paths.take())
-    }
     fn stale(&self) -> String {
         "stale".into()
     }
@@ -413,21 +418,6 @@ impl Workspace for Vault {
             Some(payloads) => payloads.estimate(sizes, paths).await,
             None => Ok(1.),
         }
-    }
-    async fn reserve(&self, slot: usize, bytes: f64) -> Result<()> {
-        if let Some(payloads) = &self.encrypted {
-            payloads.reserve(slot, bytes).await?;
-        }
-        assert!(self.reserved.borrow_mut().insert(slot));
-        self.peak
-            .set(self.peak.get().max(self.reserved.borrow().len()));
-        Ok(())
-    }
-    fn release(&self, slot: usize) {
-        if let Some(payloads) = &self.encrypted {
-            payloads.release(slot);
-        }
-        assert!(self.reserved.borrow_mut().remove(&slot))
     }
     async fn hash(&self, _: usize, path: &str) -> Result<Option<String>> {
         self.disk.hash(path).await
@@ -497,6 +487,27 @@ impl Workspace for Vault {
     async fn copy(&self, _: usize, from: &str, to: &str) -> Result<()> {
         self.disk.copy(from, to);
         Ok(())
+    }
+}
+
+impl Workspace for Vault {
+    fn changed_paths(&self, _: &String) -> Result<Vec<String>> {
+        Ok(self.disk.changed_paths.take())
+    }
+    async fn reserve(&self, slot: usize, bytes: f64) -> Result<()> {
+        if let Some(payloads) = &self.encrypted {
+            payloads.reserve(slot, bytes).await?;
+        }
+        assert!(self.reserved.borrow_mut().insert(slot));
+        self.peak
+            .set(self.peak.get().max(self.reserved.borrow().len()));
+        Ok(())
+    }
+    fn release(&self, slot: usize) {
+        if let Some(payloads) = &self.encrypted {
+            payloads.release(slot);
+        }
+        assert!(self.reserved.borrow_mut().remove(&slot))
     }
     fn failed(&self, _: &FileEvent, _: &str) -> Result<()> {
         Ok(())

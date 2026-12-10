@@ -2,7 +2,7 @@ use super::run::Totals;
 use crate::coordinator::{self, Resources, Watch};
 
 pub(crate) struct Owners<'a, I>(pub(crate) &'a I);
-impl<I: Workspace> coordinator::Store for Owners<'_, I> {
+impl<I: Preparation> coordinator::Store for Owners<'_, I> {
     type Error = I::Error;
     async fn owner(&self, path: &str) -> Result<Option<String>, Self::Error> {
         Ok(self.0.owner(path).await?.map(|row| row.entry_id))
@@ -39,7 +39,7 @@ struct Ready<'a, I: Workspace> {
     application: Option<Application>,
 }
 
-impl<I: Workspace> PullService<'_, I> {
+impl<I: Preparation> PullService<'_, I> {
     // Hash only after observe_pull acquires the path lock. A notification
     // can enqueue another edit, so release the lock before calling the host.
     pub(super) async fn record_edits(&self, slot: usize, paths: &[String]) -> Result<(), I::Error> {
@@ -60,7 +60,8 @@ impl<I: Workspace> PullService<'_, I> {
         }
         Ok(())
     }
-
+}
+impl<I: Workspace> PullService<'_, I> {
     pub(super) async fn window(
         &self,
         selection: &mut Selection,
