@@ -1,0 +1,154 @@
+use super::*;
+use crate::scheduler::{Timer, connection::Change};
+use requests::Job;
+
+impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
+    pub fn periodic_busy(&self) -> bool {
+        self.session.periodic.get().is_some()
+    }
+    pub async fn wait_periodic(&self) -> Result<(), S::Error> {
+        if let Some(job) = self.session.periodic.get() {
+            job.join().await?;
+        }
+        Ok(())
+    }
+    pub fn schedule_periodic(&self, h: &impl ApplicationHost<S>) {
+        let delay = h.interval_ms();
+        if self.session.enabled.get()
+            && !self.session.changing.get()
+            && delay > 0.
+            && !h.armed(Timer::Periodic)
+        {
+            h.timer(Timer::Periodic, Some(delay));
+        }
+    }
+    pub async fn start_auto_sync(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
+        self.activate(h, false).await
+    }
+    pub async fn resume_auto_sync(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
+        self.activate(h, true).await
+    }
+    async fn activate(&self, h: &impl ApplicationHost<S>, resume: bool) -> Result<(), S::Error> {
+        let state = &self.session;
+        let epoch = state.epoch.get();
+        let periodic = h.interval_ms() > 0.;
+        let was_periodic = state.enabled.replace(periodic);
+        if !periodic {
+            h.timer(Timer::Periodic, None);
+            self.wait_periodic().await?;
+            if !state.current(epoch) {
+                return Ok(());
+            }
+            if !resume {
+                return self.realtime(h, true, was_periodic).await;
+            }
+        }
+        let result = async {
+            self.links.change(h, Change::Storage(true))?;
+            if periodic
+                && resume
+                && (h.armed(Timer::Periodic)
+                    || state.periodic.get().is_some_and(|j| j.epoch == epoch))
+            {
+                return Ok(());
+            }
+            let started = self.start(h).await?;
+            if !state.current(epoch) || !h.can_sync() {
+                return Ok(());
+            }
+            if resume && !started {
+                self.resume(h).await?;
+            }
+            if !state.current(epoch) || !h.can_sync() {
+                return Ok(());
+            }
+            if periodic && state.enabled.get() {
+                self.periodic_cycle(h).await?;
+            } else if !periodic && was_periodic {
+                self.core.sync_now(h).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = result
+            && state.current(epoch)
+        {
+            h.failure(
+                e,
+                if resume {
+                    "auto_sync_resume"
+                } else {
+                    "auto_sync_initialization"
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    pub async fn sync_now(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
+        if !h.can_sync() {
+            return Ok(());
+        }
+        if h.interval_ms() > 0. {
+            self.session.enabled.set(true);
+            self.periodic_cycle(h).await
+        } else {
+            self.realtime(h, false, true).await
+        }
+    }
+    pub(crate) async fn periodic_cycle(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
+        let state = &self.session;
+        let epoch = state.epoch.get();
+        while let Some(previous) = state.periodic.get() {
+            if previous.epoch == epoch {
+                return previous.join().await;
+            }
+            let _ = previous.join().await;
+            if !state.current(epoch) || !state.enabled.get() {
+                return Ok(());
+            }
+        }
+        h.timer(Timer::Periodic, None);
+        let job = Job::new(epoch);
+        state.periodic.set(&job);
+        let result = job
+            .run(async {
+                let result = async {
+                    self.scan_cycle(h, Source::Periodic).await?;
+                    if state.current(epoch)
+                        && h.can_sync()
+                        && self.core.sync_now(h).await?
+                        && state.current(epoch)
+                    {
+                        h.report(Event::SyncCompleted {
+                            source: Source::Periodic,
+                        })?;
+                    }
+                    Ok(())
+                }
+                .await;
+                if let Err(e) = result
+                    && state.current(epoch)
+                    && state.enabled.get()
+                {
+                    h.failure(e, "auto_sync").await?;
+                }
+                Ok(())
+            })
+            .await;
+        state.periodic.remove(&job);
+        if state.current(epoch) {
+            self.schedule_periodic(h);
+        }
+        result
+    }
+    pub fn changing_rules(&self, h: &impl ApplicationHost<S>, changing: bool) {
+        self.session.changing.set(changing);
+        if changing {
+            h.timer(Timer::Periodic, None);
+            self.forget_scans();
+        } else {
+            self.schedule_periodic(h);
+        }
+    }
+}

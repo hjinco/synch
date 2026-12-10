@@ -6,6 +6,9 @@ impl ApplicationHost<Rc<replica::Server>> for Device {
         self.live.errors.borrow_mut().push(error);
         Ok(())
     }
+    fn interval_ms(&self) -> f64 {
+        self.live.interval.get()
+    }
     fn can_sync(&self) -> bool {
         self.engine.store().is_some()
     }
@@ -145,6 +148,73 @@ fn stopped_startup_cannot_open_a_connection() {
         a.live.scanning.open();
         first.await.unwrap();
         assert_eq!(a.live.opens.get(), 0);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn periodic_timer_is_rearmed_after_completion_and_ignored_after_switch() {
+    async {
+        let (a, _) = pair();
+        a.live.interval.set(500.);
+        a.engine.start_auto_sync(&a).await.unwrap();
+        let tick = a.timers().tick(Timer::Periodic);
+        a.engine.tick(&a, tick.clone()).await.unwrap();
+        assert_eq!(scans(&a), 2);
+        a.engine.tick(&a, tick).await.unwrap();
+        assert_eq!(scans(&a), 2);
+        let pending = a.timers().tick(Timer::Periodic);
+        a.live.interval.set(0.);
+        a.engine.start_auto_sync(&a).await.unwrap();
+        a.engine.tick(&a, pending).await.unwrap();
+        assert_eq!(scans(&a), 3);
+        assert!(!a.armed(Timer::Periodic));
+        assert_eq!(a.live.opens.get(), 1);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn switching_to_realtime_waits_for_the_running_periodic_scan() {
+    async {
+        let (a, _) = pair();
+        a.live.interval.set(500.);
+        a.live.scanning.close();
+        let mut periodic = Box::pin(a.engine.start_auto_sync(&a));
+        assert!(periodic.as_mut().now_or_never().is_none());
+        a.live.interval.set(0.);
+        let mut realtime = Box::pin(a.engine.start_auto_sync(&a));
+        assert!(realtime.as_mut().now_or_never().is_none());
+        assert_eq!(scans(&a), 1);
+        a.live.scanning.open();
+        periodic.await.unwrap();
+        realtime.await.unwrap();
+        assert_eq!(scans(&a), 2);
+        assert!(!a.armed(Timer::Periodic));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn replacement_periodic_session_waits_without_reusing_the_old_scan() {
+    async {
+        let (a, _) = pair();
+        a.live.interval.set(500.);
+        a.live.scanning.close();
+        let mut old = Box::pin(a.engine.sync_now(&a));
+        assert!(old.as_mut().now_or_never().is_none());
+        a.engine.stop(&a, true).unwrap();
+        let mut next = Box::pin(a.engine.sync_now(&a));
+        assert!(next.as_mut().now_or_never().is_none());
+        a.live.scanning.open();
+        old.await.unwrap();
+        assert_eq!(a.live.opens.get(), 0);
+        next.await.unwrap();
+        assert_eq!(scans(&a), 2);
+        assert!(a.armed(Timer::Periodic));
     }
     .now_or_never()
     .unwrap()

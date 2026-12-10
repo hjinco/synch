@@ -75,26 +75,23 @@ describe("SyncRuntime", () => {
     expect(drain).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps realtime connected and reschedules file sync cycles in periodic mode", async () => {
+  it("keeps one connection across periodic scans and cancels the host timer on stop", async () => {
     vi.useFakeTimers();
-    vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan);
-    vi.spyOn(engine, "waitForLocalMutationWork").mockResolvedValue();
-    const syncNow = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
-    const startAutoSync = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-    vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
-    vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
-    const runtime = createRuntime({ getSyncIntervalMs: () => 180_000 });
-
+    const platform = testPlatform();
+    const scan = vi.spyOn(platform.vaultAdapter, "listFiles");
+    const runtime = createRuntime({ ...platform, getSyncIntervalMs: () => 180_000 });
+    runtime.setStore(createTestSyncStore());
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(
+      createRealtimeSession({ pages: Array.from({ length: 4 }, () => ({ cursor: 0, commits: [], hasMore: false })) }),
+    );
     await runtime.startAutoSync();
-    expect(syncNow).toHaveBeenCalledTimes(1);
-    expect(startAutoSync).toHaveBeenCalledTimes(1);
-
+    expect(scan).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(180_000);
-    expect(syncNow).toHaveBeenCalledTimes(2);
-
+    expect(scan).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledOnce();
     runtime.stopAutoSync();
     await vi.advanceTimersByTimeAsync(180_000);
-    expect(syncNow).toHaveBeenCalledTimes(2);
+    expect(scan).toHaveBeenCalledTimes(2);
   });
 
   it("runs a queued manual scan even when reporting the first failure throws", async () => {
@@ -126,67 +123,14 @@ describe("SyncRuntime", () => {
     expect(open).toHaveBeenCalledOnce();
   });
 
-  it("resumes an already active auto sync loop without forcing reconnect", async () => {
-    vi.spyOn(engine, "startAutoSync").mockResolvedValue(false);
-    const resumeAutoSyncConnection = vi.spyOn(engine, "resumeAutoSyncConnection").mockResolvedValue();
-
+  it("resumes an existing connection without reconnecting", async () => {
     const runtime = createRuntime();
-
+    runtime.setStore(createTestSyncStore());
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(
+      createRealtimeSession({ pages: [{ cursor: 0, commits: [], hasMore: false }] }),
+    );
     await runtime.resumeAutoSync();
-
-    expect(resumeAutoSyncConnection).toHaveBeenCalledTimes(1);
-  });
-
-  it("starts auto sync on resume when the loop is not active", async () => {
-    const startAutoSync = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-    const resumeAutoSyncConnection = vi.spyOn(engine, "resumeAutoSyncConnection").mockResolvedValue();
-
-    const runtime = createRuntime();
-
     await runtime.resumeAutoSync();
-
-    expect(startAutoSync).toHaveBeenCalledTimes(1);
-    expect(resumeAutoSyncConnection).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledOnce();
   });
-
-  it.each([1000])("discards a stopped scan before transfer (interval %i)", async (interval) => {
-    const started = createDeferred<void>();
-    const release = createDeferred<void>();
-    vi.spyOn(engine, "reconcileOnce").mockImplementation(async () => {
-      started.resolve();
-      await release.promise;
-      return unchangedScan;
-    });
-    const sync = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
-    const runtime = createRuntime({ getSyncIntervalMs: () => interval });
-    const request = runtime.syncNow();
-    await started.promise;
-    runtime.stopAutoSync();
-    release.resolve();
-    await request;
-    expect(sync).not.toHaveBeenCalled();
-  });
-
-  it("runs a new session's periodic request after the old scan drains", async () => {
-    const started = createDeferred();
-    const release = createDeferred();
-    const scan = vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan)
-      .mockImplementationOnce(async () => {
-        started.resolve();
-        await release.promise;
-        return unchangedScan;
-      });
-    const sync = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
-    const runtime = createRuntime({ getSyncIntervalMs: () => 1000 });
-    const old = runtime.syncNow();
-    await started.promise;
-    runtime.stopAutoSync();
-    const current = runtime.syncNow();
-    release.resolve();
-    await Promise.all([old, current]);
-    expect(scan).toHaveBeenCalledTimes(2);
-    expect(sync).toHaveBeenCalledOnce();
-  });
-
-
 });

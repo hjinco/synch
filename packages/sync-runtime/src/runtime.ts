@@ -1,4 +1,3 @@
-import { hostTimers } from "@synch/sync-transport/platform";
 import { createSyncEngine, type SyncEngine } from "./engine";
 import type { SyncEngineDeps } from "./host/platform";
 import type { ReconcileOnceResult } from "./host/local";
@@ -34,17 +33,13 @@ export class SyncRuntime {
   private changingFileRules = false;
   private pendingFileRuleChange: symbol | null = null;
   private fileRuleSaves: Promise<void> = Promise.resolve();
-  private fileRuleUpdates: Promise<void> = Promise.resolve();
-  private cancelPeriodicTimer: (() => void) | null = null;
-  private periodic: { session: SyncSession; done: Promise<void> } | null = null;
-  private periodicSyncEnabled = false;
-
+  private fileRuleUpdates?: Promise<void>;
   constructor(private readonly deps: SyncRuntimeDeps) {
     this.engine = createSyncEngine({
       ...deps,
       shouldDeferSyncWork: () => this.changingFileRules || this.intervalMs > 0,
       onLocalChangeQueued: () => {
-        if (this.intervalMs > 0 && !this.periodic) deps.onPendingChange?.();
+        if (this.intervalMs > 0 && !this.engine.periodicBusy()) deps.onPendingChange?.();
       },
     });
   }
@@ -94,7 +89,7 @@ export class SyncRuntime {
     this.stopAutoSync();
     try {
       if (drain) await this.drain();
-      else await Promise.allSettled([this.periodic?.done, this.engine.waitRescans()]);
+      else await Promise.allSettled([this.engine.waitPeriodic(), this.engine.waitRescans()]);
     } finally {
       try {
         await this.closeStore();
@@ -105,11 +100,11 @@ export class SyncRuntime {
   }
 
   hasInFlightSync(): boolean {
-    return this.periodic !== null || this.engine.hasInFlightSyncWork();
+    return this.engine.periodicBusy() || this.engine.hasInFlightSyncWork();
   }
 
   async drain(): Promise<void> {
-    await Promise.all([this.engine.flushDebouncedPushAndWaitForInFlight(), this.periodic?.done, this.engine.waitRescans()]);
+    await Promise.all([this.engine.flushDebouncedPushAndWaitForInFlight(), this.engine.waitPeriodic(), this.engine.waitRescans()]);
   }
 
   /** Run a complete cycle and release its connection before returning to a one-shot caller. */
@@ -130,59 +125,13 @@ export class SyncRuntime {
 
   requestReconcile() { return this.engine.requestReconcile(); }
 
-  startAutoSync(): Promise<void> {
-    return this.activate("startup");
-  }
-
-  resumeAutoSync(): Promise<void> {
-    return this.activate("resume");
-  }
-
-  private async activate(reason: "startup" | "resume"): Promise<void> {
-    const session = this.session;
-    const resume = reason === "resume";
-    const periodic = this.intervalMs > 0;
-    const wasPeriodic = this.periodicSyncEnabled;
-    if (!periodic) {
-      this.stopPeriodicSync();
-      await this.periodic?.done;
-      if (session !== this.session) return;
-      if (!resume) return this.engine.realtime(true, wasPeriodic);
-    }
-
-    try {
-      this.engine.setStorageStatusWatching(true);
-      if (periodic) {
-        this.periodicSyncEnabled = true;
-        if (resume && (this.cancelPeriodicTimer || this.periodic?.session === session)) return;
-      }
-      const started = await this.engine.startAutoSync();
-      if (session !== this.session || !this.canSync()) return;
-      if (resume && !started) {
-        await this.engine.resumeAutoSyncConnection();
-        if (session !== this.session || !this.canSync()) return;
-      }
-      if (periodic && this.periodicSyncEnabled) await this.runPeriodicSyncAndSchedule();
-      else if (!periodic && wasPeriodic) await this.engine.syncNow();
-    } catch (error) {
-      if (session === this.session) {
-        await this.deps.onSyncError(error, resume ? "auto_sync_resume" : "auto_sync_initialization");
-      }
-    }
-  }
+  startAutoSync() { return this.engine.activate(false); }
+  resumeAutoSync() { return this.engine.activate(true); }
 
   async syncNow(): Promise<void> {
     const session = this.session;
-    await this.fileRuleUpdates;
-    if (session !== this.session || !this.canSync()) return;
-
-    if (this.intervalMs > 0) {
-      this.periodicSyncEnabled = true;
-      await this.runPeriodicSyncAndSchedule();
-      return;
-    }
-
-    await this.engine.realtime(false, true);
+    if (this.fileRuleUpdates) await this.fileRuleUpdates;
+    if (session === this.session) await this.engine.syncFiles();
   }
 
   updateDeviceFileRules(save: (onChange: () => void) => Promise<boolean>): Promise<void> {
@@ -194,21 +143,20 @@ export class SyncRuntime {
         changed = true;
         this.pendingFileRuleChange = Symbol();
         this.changingFileRules = true;
-        this.clearPeriodicSyncTimer();
-        this.engine.forgetScans();
+        this.engine.changingRules(true);
         this.engine.invalidateDeviceFileRules();
       });
       if (changed && !syncEnabled) this.pendingFileRuleChange = null;
     });
     const latestSave = saved.then(() => {}, () => {});
     this.fileRuleSaves = latestSave;
-    const update = this.fileRuleUpdates.then(async () => {
+    const update = (this.fileRuleUpdates ?? Promise.resolve()).then(async () => {
       try {
         await saved;
         const change = this.pendingFileRuleChange;
         if (session !== this.session || this.fileRuleSaves !== latestSave || !change) return;
         if (!this.canSync() || !this.engine.hasStore()) return;
-        await this.periodic?.done;
+        await this.engine.waitPeriodic();
         if (session !== this.session) return;
         await this.engine.flushDebouncedPushAndWaitForInFlight();
         if (session !== this.session) return;
@@ -224,7 +172,8 @@ export class SyncRuntime {
         if (this.fileRuleSaves === latestSave) {
           this.pendingFileRuleChange = null;
           this.changingFileRules = false;
-          this.scheduleNextPeriodicSync();
+          this.fileRuleUpdates = undefined;
+          this.engine.changingRules(false);
         }
       }
     });
@@ -245,8 +194,7 @@ export class SyncRuntime {
       await this.engine.reapplyAllowedRemoteVaultConfig();
       if (session !== this.session || !this.canSync()) return;
       if (this.intervalMs > 0) {
-        this.periodicSyncEnabled = true;
-        await this.runPeriodicSyncAndSchedule();
+        await this.engine.syncFiles();
         return;
       }
       this.recordSyncStarted("local_change");
@@ -288,26 +236,6 @@ export class SyncRuntime {
     });
   }
 
-  private async runPeriodicSyncAndSchedule(): Promise<void> {
-    const session = this.session;
-    this.clearPeriodicSyncTimer();
-    if (this.periodic) {
-      if (this.periodic.session === session) return this.periodic.done;
-      await this.periodic.done;
-      if (session === this.session && this.periodicSyncEnabled) return this.runPeriodicSyncAndSchedule();
-      return;
-    }
-
-    const done = this.runPeriodicSyncCycle(session);
-    this.periodic = { session, done };
-    try {
-      await done;
-    } finally {
-      this.periodic = null;
-      if (session === this.session) this.scheduleNextPeriodicSync();
-    }
-  }
-
   private async reconcileForSync(
     source: "startup" | "manual" | "periodic" | "local_change",
   ): Promise<ReconcileOnceResult> {
@@ -317,33 +245,6 @@ export class SyncRuntime {
     this.recordSyncReconciled(source, reconcile);
     await this.engine.waitForLocalMutationWork();
     return reconcile;
-  }
-
-  private async runPeriodicSyncCycle(session: SyncSession): Promise<void> {
-    try {
-      await this.reconcileForSync("periodic");
-      if (session !== this.session || !this.canSync()) return;
-      if (await this.engine.syncNow() && session === this.session) this.recordSyncCompleted("periodic");
-    } catch (error) {
-      if (session !== this.session || !this.periodicSyncEnabled) {
-        return;
-      }
-      await this.deps.onSyncError(error, "auto_sync");
-    }
-  }
-
-  private scheduleNextPeriodicSync(): void {
-    const intervalMs = this.intervalMs;
-    if (this.changingFileRules || !this.periodicSyncEnabled || intervalMs <= 0 || this.cancelPeriodicTimer) {
-      return;
-    }
-
-    const clock = hostTimers();
-    const timer = clock.setTimeout(() => {
-      this.cancelPeriodicTimer = null;
-      void this.runPeriodicSyncAndSchedule();
-    }, intervalMs);
-    this.cancelPeriodicTimer = () => clock.clearTimeout(timer);
   }
 
   stopAutoSync(scope: SyncStopScope = "all-sessions"): void {
@@ -356,16 +257,5 @@ export class SyncRuntime {
 
   private endSession(): void {
     this.session = {};
-    this.stopPeriodicSync();
-  }
-
-  private stopPeriodicSync(): void {
-    this.periodicSyncEnabled = false;
-    this.clearPeriodicSyncTimer();
-  }
-
-  private clearPeriodicSyncTimer(): void {
-    this.cancelPeriodicTimer?.();
-    this.cancelPeriodicTimer = null;
   }
 }

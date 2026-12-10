@@ -235,6 +235,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
 
     fn change_store(&self) {
         self.session.invalidate();
+        self.core.timers.cancel(Timer::Periodic);
         self.activities.borrow_mut().invalidate();
         self.core.change_store();
     }
@@ -418,11 +419,19 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         )
     }
 
-    pub async fn tick<H: SessionHost<S>>(&self, host: &H, tick: Tick) -> Result<(), S::Error> {
+    pub async fn tick<H: crate::application::ApplicationHost<S>>(
+        &self,
+        host: &H,
+        tick: Tick,
+    ) -> Result<(), S::Error>
+    where
+        T: SessionStore<Error = S::Error>,
+    {
         let Some(timer) = host.timers().accept(tick) else {
             return Ok(());
         };
         match timer {
+            Timer::Periodic => self.periodic_cycle(host).await?,
             Timer::Push => self.core.push_due(host).await?,
             Timer::SyncRetry => self.core.retry_due(host).await?,
             Timer::Reconnect => self.links.ensure(&self.core, host).await?,

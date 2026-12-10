@@ -36,6 +36,7 @@ pub(super) struct Network {
     initializing: Gate,
     last_socket: RefCell<Option<Rc<replica::Server>>>,
     fail_unblock: Cell<bool>,
+    interval: Cell<f64>,
     polling: Cell<bool>,
     scanning: Gate,
     errors: RefCell<Vec<String>>,

@@ -4,6 +4,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Timer {
     Poll,
+    Periodic,
     Push,
     SyncRetry,
     Reconnect,
@@ -51,6 +52,12 @@ impl Timers {
             self.0.borrow_mut().remove(&tick.0.timer);
         }
         Some(tick.0.timer)
+    }
+    pub(crate) fn cancel(&self, timer: Timer) {
+        let pending = self.0.borrow_mut().remove(&timer);
+        if let Some(cancel) = pending.and_then(|p| p.cancel) {
+            cancel();
+        }
     }
     pub(super) fn cancel_all(&self) {
         // Detach the whole set before any cancellation callback can reenter.

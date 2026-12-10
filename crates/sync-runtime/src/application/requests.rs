@@ -56,7 +56,7 @@ impl<E> Slot<E> {
     pub(super) fn clear(&self) {
         self.0.take();
     }
-    fn remove(&self, j: &Rc<Job<E>>) {
+    pub(super) fn remove(&self, j: &Rc<Job<E>>) {
         if self.0.borrow().ptr_eq(&Rc::downgrade(j)) {
             self.clear();
         }

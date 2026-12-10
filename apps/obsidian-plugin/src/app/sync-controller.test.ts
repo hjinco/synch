@@ -22,7 +22,6 @@ import { SyncController } from "./sync-controller";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 
 const engine = WasmRuntime.prototype;
-const unchangedScan = { filesScanned: 1, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 };
 
 describe("SyncController", () => {
   afterEach(() => {
@@ -183,21 +182,26 @@ describe("SyncController", () => {
   });
 
   it("stops periodic sync on a server pause without disconnecting or deleting the store", async () => {
-    vi.useFakeTimers();
-    vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-    vi.spyOn(engine, "reconcileOnce").mockRejectedValue(new ApiRequestError(503, "sync_paused", "paused"));
-    const stop = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    const scan = vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(new ApiRequestError(503, "sync_paused", "paused"));
+    const stop = vi.spyOn(engine, "stopAutoSync");
     const detach = vi.spyOn(engine, "detachStore");
     const onSyncPaused = vi.fn();
     const onRemoteVaultUnavailable = vi.fn();
     const controller = createController({ getSyncIntervalMs: () => 1_000, onSyncPaused, onRemoteVaultUnavailable });
-    await controller.ensureAutoSyncState();
+    mockPeer();
+    await controller.initializeStore("vault-1", new AbortController().signal);
+    vi.useFakeTimers();
+    const startup = controller.ensureAutoSyncState();
+    await vi.waitFor(() => expect(onSyncPaused).toHaveBeenCalled());
+    await startup;
     expect(onSyncPaused).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(300_000);
-    expect(engine.reconcileOnce).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(1);
     expect(detach).not.toHaveBeenCalled();
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    await controller.stop();
   });
 
   it("records a sync failure once before showing the existing error notice", async () => {
@@ -443,19 +447,19 @@ describe("SyncController", () => {
   });
 
   it("enqueues a quit wait while a periodic sync is in flight", async () => {
-    vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan);
-    vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-    vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
+    mockPeer();
     const flush = vi.spyOn(engine, "flushDebouncedPushAndWaitForInFlight").mockResolvedValue();
-    const sync = Promise.withResolvers<boolean>();
-    vi.spyOn(engine, "syncNow").mockReturnValue(sync.promise);
+    const sync = Promise.withResolvers<[]>();
+    const scan = vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockReturnValue(sync.promise);
     const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
     const closeStore = vi.spyOn(engine, "closeStore").mockResolvedValue();
     const controller = createController({ getSyncIntervalMs: () => 180_000 });
 
+    await controller.initializeStore("vault-1", new AbortController().signal);
+    closeStore.mockClear();
     const started = controller.ensureAutoSyncState();
     await vi.waitFor(() => {
-      expect(engine.syncNow).toHaveBeenCalledTimes(1);
+      expect(scan).toHaveBeenCalledTimes(1);
     });
     expect(controller.hasInFlightSync()).toBe(true);
 
@@ -474,12 +478,15 @@ describe("SyncController", () => {
     expect(stopAutoSync).not.toHaveBeenCalled();
     expect(closeStore).not.toHaveBeenCalled();
 
-    sync.resolve(true);
+    sync.resolve([]);
     await expect(queued).resolves.toBeUndefined();
     expect(settled).toBe(true);
     await started;
     expect(stopAutoSync).not.toHaveBeenCalled();
     expect(closeStore).not.toHaveBeenCalled();
+    closeStore.mockRestore();
+    stopAutoSync.mockRestore();
+    await controller.stop();
   });
 
   it("enqueues a quit wait when the engine has in-flight local work", () => {
