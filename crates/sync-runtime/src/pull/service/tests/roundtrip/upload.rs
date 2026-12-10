@@ -53,6 +53,7 @@ impl Host for &Device {
     fn observe(&self, _: &(), _: f64) {}
     async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &()) -> Result<Uploaded> {
         self.remote.uploads.set(self.remote.uploads.get() + 1);
+        self.live.upload()?;
         self.remote.blobs.borrow_mut().insert(id.into(), b.clone());
         Ok(Uploaded::Ready)
     }
@@ -162,7 +163,7 @@ impl<'a> adapter::Host for Session<'a> {
             owners: self.writer,
             store: self.writer,
             files: self.writer,
-            limit: 1_000_000,
+            limit: self.device.live.limit.get().unwrap_or(1_000_000),
         }
     }
     fn uploads(&self) -> &&'a Device {
@@ -234,14 +235,15 @@ impl<'a> adapter::Host for Session<'a> {
         self.policy.check("push")?;
         dispatch
             .send(self.writer, async || {
+                self.device.live.commit()?;
                 let remote = &self.device.remote;
                 let replies = rows
                     .into_iter()
                     .map(|r| serde_json::from_value(remote.commit(r)).unwrap())
                     .collect();
                 remote.reply.wait().await;
-                if remote.lose_reply.replace(false) {
-                    return Err("reply lost".into());
+                if self.device.live.lose_reply.replace(false) {
+                    return Err(live::REPLY_LOST.into());
                 }
                 Ok(replies)
             })

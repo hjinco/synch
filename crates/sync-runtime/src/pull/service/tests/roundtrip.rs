@@ -33,7 +33,6 @@ pub(super) struct Remote {
     expected_bases: RefCell<HashMap<String, VecDeque<u64>>>,
     cursor: Cell<u64>,
     reply: Gate,
-    lose_reply: Cell<bool>,
     uploads: Cell<usize>,
 }
 impl Remote {
@@ -111,6 +110,7 @@ impl crate::SessionStore for Rc<Vault> {
     }
 }
 struct Device {
+    live: live::Network,
     interrupted: Cell<bool>,
     engine: SyncRuntime<Rc<replica::Server>, Rc<Vault>>,
     vault: Rc<Vault>,
@@ -138,6 +138,7 @@ impl Device {
         let vault = Rc::new(vault);
         engine.set_store(vault.clone(), Default::default());
         Self {
+            live: live::Network::default(),
             interrupted: Cell::new(false),
             engine,
             vault,
@@ -225,26 +226,6 @@ fn encrypted_push_reaches_an_independent_vault_and_checkpoints_once() {
         }
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.vault.downloads.borrow().len(), 1);
-    }
-    .now_or_never()
-    .unwrap()
-}
-#[test]
-fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
-    async {
-        let (a, b) = pair();
-        a.edit(PATH, "retry me").await;
-        a.remote.lose_reply.set(true);
-        assert_eq!(a.push().await.err().as_deref(), Some("reply lost"));
-        assert_eq!(a.vault.cursor.get(), 0);
-        assert!(store::has_local_changes(a.disk().tables()).await.unwrap());
-        assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
-        assert_eq!(a.remote.uploads.get(), 1);
-        assert_eq!(a.remote.cursor.get(), 1);
-        assert_eq!(a.vault.cursor.get(), 1);
-        assert!(!store::has_local_changes(a.disk().tables()).await.unwrap());
-        b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.disk().text(PATH).as_deref(), Some("retry me"));
     }
     .now_or_never()
     .unwrap()

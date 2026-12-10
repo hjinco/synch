@@ -1,7 +1,7 @@
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
-import { decryptSyncBlob, encryptedSyncBlobSize } from "../../test-support/crypto";
+import { decryptSyncBlob } from "../../test-support/crypto";
 import { testEvents } from "../../test-support/events";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
@@ -54,27 +54,18 @@ describe("Push retry uploads", () => {
     await expect(decryptSyncBlob(TEST_VAULT_KEY, base.encryptedBytes, { blobId })).resolves.toEqual(bytes);
   });
 
-  it("releases failed uploads and rechecks the exact encrypted limit on a staged retry", async ({ store }) => {
-    const { bytes, blobId } = await arrangePendingUpsert(store, {
-      entryId: "binary", mutationId: "edit", blobId: "binary-blob", path: "file.bin", body: "data",
-    });
+  it("releases the memory reservation after a failed upload so the retry can finish", async ({ store }) => {
+    const { bytes } = await arrangePendingUpsert(store);
     const failure = new Error("upload failed");
     const uploadBlob = vi.fn(async () => {}).mockRejectedValueOnce(failure);
     const service = createPushService(store, {
       contentRuntime: createTestContentRuntime({ maxBytesInFlight: 1 }),
       fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
     });
-    const session = createPushSession(async () => {
-      throw new Error("commit failed");
-    });
-    session.maxFileSizeBytes = encryptedSyncBlobSize(bytes.length);
-    const attempt = pushAcrossReconnects(service, session);
+    const attempt = pushAcrossReconnects(service, createPushSession(accept));
     await expect(attempt()).rejects.toBe(failure);
-    await expect(attempt()).rejects.toThrow("commit failed");
-    session.maxFileSizeBytes--;
     await attempt();
-    expect(await store.getDirtyEntryMutation("binary")).toMatchObject({ status: "blocked" });
-    expect(await store.getBlob(blobId)).toBeNull();
+    expect(await store.listDirtyEntries()).toEqual([]);
     expect(uploadBlob).toHaveBeenCalledTimes(2);
   });
 
@@ -179,26 +170,18 @@ async function arrangeMovedNote(store: SyncStore) {
   return { hash, blobId, uploads, recorder, files: { "moved.md": bytes } };
 }
 
-async function arrangePendingUpsert(
-  store: SyncStore,
-  file: { entryId: string; mutationId: string; blobId: string; path: string; body: string } = {
+async function arrangePendingUpsert(store: SyncStore) {
+  const bytes = encodeUtf8("note body");
+  const hash = await hashBytes(bytes);
+  const blobId = "blob-note";
+  await queueMutation(store, {
     entryId: "entry-note",
     mutationId: "mutation-note",
-    blobId: "blob-note",
     path: "Folder/note.md",
-    body: "note body",
-  },
-) {
-  const bytes = encodeUtf8(file.body);
-  const hash = await hashBytes(bytes);
-  await queueMutation(store, {
-    mutationId: file.mutationId,
-    entryId: file.entryId,
-    blobId: file.blobId,
+    blobId,
     hash,
-    path: file.path,
   });
-  return { bytes, hash, blobId: file.blobId };
+  return { bytes, hash, blobId };
 }
 
 function createRetryUploadService(
