@@ -322,3 +322,51 @@ fn deleted_batch_restores_the_accepted_file_and_keeps_a_newer_remote_change() {
     .now_or_never()
     .expect("batch restore stalled")
 }
+
+#[test]
+fn restored_note_reaches_both_a_restarted_replica_and_one_that_missed_deletion() {
+    crate::test_support::run_ready(async {
+        let [a, mut b, c] = convergence::three();
+        a.publish(NOTE, OLD).await;
+        let id = a.entry_id(NOTE).await;
+        for d in [&b, &c] {
+            d.pull(PullMode::Scheduled).await.unwrap();
+        }
+        a.remove(NOTE).await;
+        a.push().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(NOTE), None);
+        c.edit("offline.md", "pending").await;
+        let result = restore_deleted(
+            &a,
+            vec![h::Entry {
+                entry_id: id.clone(),
+                revision: 2,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.restored, 1);
+        b.disk().fail_write.set(Some(NOTE));
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "write failed"
+        );
+        assert_eq!(b.disk().journals.borrow().len(), 1);
+        b.restart();
+        convergence::converge(
+            [&b, &c, &a],
+            &[
+                (NOTE.into(), OLD.into()),
+                ("offline.md".into(), "pending".into()),
+            ]
+            .into(),
+        )
+        .await;
+        for d in [&a, &b, &c] {
+            assert_eq!(d.entry_id(NOTE).await, id);
+            assert_eq!(d.disk().state(&id)["remote"]["revision"], 3);
+            assert!(d.copies().is_empty());
+        }
+    });
+}

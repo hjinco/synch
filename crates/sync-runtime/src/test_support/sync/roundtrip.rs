@@ -1,6 +1,7 @@
-//! Two independent vaults share only the server's encrypted protocol state.
+//! Independent vaults share only the server's encrypted protocol state.
 pub(super) mod aliases;
 mod config;
+mod convergence;
 mod drain;
 mod history;
 mod live;

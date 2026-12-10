@@ -142,7 +142,11 @@ Test sync decisions, ordering and recovery in Rust. The shared
 same transaction plans as the platform stores. Use controlled futures to
 exercise concurrent edits and interrupted writes.
 
-For multi-device tests, use [pair()](../../crates/sync-runtime/src/test_support/sync/roundtrip.rs).
+For multi-device tests, use [pair()](../../crates/sync-runtime/src/test_support/sync/roundtrip.rs)
+or [three()](../../crates/sync-runtime/src/test_support/sync/roundtrip/convergence.rs).
+The three-device fixture limits each page to one entry and reverses batch replies.
+Run `cargo test -p sync-runtime --lib seeded_offline -- --nocapture` to replay the
+fixed seeds and print each edit and sync in order.
 Each device has its own Rust runtime, files, store and recovery journals.
 Uploads, downloads and journal replay share the same byte budget on a device.
 Use `run_ready` when releasing a reservation wakes another task during a poll.
@@ -153,6 +157,7 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Behavior | Rust examples |
 | --- | --- |
 | Edits during downloads, journal writes and scans | [Concurrent edits](../../crates/sync-runtime/src/concurrent_edits.rs) |
+| Three-device convergence, seeded offline edits, reconnect order and repeated sync | [Convergence](../../crates/sync-runtime/src/test_support/sync/roundtrip/convergence.rs) |
 | Watcher and scan metadata, file stats and deletions | [Scan round trips](../../crates/sync-runtime/src/test_support/sync/roundtrip/scan.rs) |
 | Interrupted merges, competing conflict copies, partial UTF-8 writes and replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
 | Memory pressure, retry cache eviction and journal admission | [Shared byte budget](../../crates/sync-runtime/src/test_support/sync/roundtrip/memory.rs) |
