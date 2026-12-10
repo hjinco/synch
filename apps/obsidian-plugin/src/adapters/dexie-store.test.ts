@@ -1,11 +1,19 @@
-import { pushWithConcurrentEdit } from "@synch/sync-runtime/testing/engine";
-import { createPullService, createVaultAdapter, remotePage } from "@synch/sync-runtime/testing/scenarios";
-import { testSyncStore } from "@synch/sync-runtime/testing/contracts";
+import {
+  createPullService,
+  createVaultAdapter,
+  pushWithConcurrentEdit,
+  remotePage,
+  testSyncStore,
+} from "@synch/sync-runtime/testing/integration";
 import Dexie from "dexie/dist/dexie.mjs";
 import { getOrCreateLocalVaultId } from "./dexie-store/local-vault";
 import { decryptSyncMetadata, encryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
-import type { PendingMutationRow, SyncEntryRow, TextMergeIntent } from "@synch/sync-runtime/store";
-import { createEmptyEntryRecord } from "@synch/sync-runtime/store/entry-record";
+import {
+  createEmptyEntryRecord,
+  type PendingMutationRow,
+  type SyncEntryRow,
+  type TextMergeIntent,
+} from "@synch/sync-runtime/store";
 import { SyncDexieDatabase, syncStoreDbName, METADATA_ID } from "./dexie-store/database";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 

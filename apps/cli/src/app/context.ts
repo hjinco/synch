@@ -5,7 +5,7 @@ import {
   type VaultConfigSyncRules,
 } from "@synch/sync-runtime/rules";
 import { totalmem } from "node:os";
-import { resolveSyncMemoryBudget } from "@synch/sync-runtime/core";
+import { resolveSyncMemoryBudget } from "@synch/sync-runtime/content";
 import { createSyncAccess } from "@synch/sync-client/access";
 import { AuthClient, AuthManager, type AuthReadiness } from "@synch/sync-client/auth";
 

@@ -1,4 +1,4 @@
-//! Shared vectors from `packages/sync-runtime/fixtures/crypto.json`, checked
+//! Shared vectors from `packages/sync-runtime/tests/fixtures/crypto.json`, checked
 //! with the native primitives. The TypeScript suite checks the same vectors
 //! through the Wasm build.
 
@@ -23,7 +23,7 @@ use sync_runtime::{
 };
 use zeroize::Zeroizing;
 
-const VECTORS: &str = include_str!("../../../packages/sync-runtime/fixtures/crypto.json");
+const VECTORS: &str = include_str!("../../../packages/sync-runtime/tests/fixtures/crypto.json");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

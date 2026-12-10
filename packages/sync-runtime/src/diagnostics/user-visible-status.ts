@@ -1,4 +1,4 @@
-import { syncPercent } from "../bindings.js";
+import { syncPercent } from "../wasm/bindings.js";
 import type { SyncOperationProgress } from "./types";
 export type UserVisibleSyncState =
   | "not_ready"

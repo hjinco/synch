@@ -56,7 +56,7 @@ fn config_dir(dir: Option<JsString>) -> Result<String, JsValue> {
 #[wasm_bindgen(js_name = shouldSyncPath)]
 pub fn should_sync_path(
     path: &JsString,
-    #[wasm_bindgen(unchecked_param_type = "import('./rules/types').SyncFileRules")] rules: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').SyncFileRules")] rules: JsValue,
     dir: Option<JsString>,
 ) -> Result<bool, JsValue> {
     Ok(decode::<core::FileRules>(rules)?.includes(&self::path(path)?, &config_dir(dir)?))
@@ -65,7 +65,7 @@ pub fn should_sync_path(
 #[wasm_bindgen(js_name = shouldSyncVaultConfigPath)]
 pub fn should_sync_config(
     path: &JsString,
-    #[wasm_bindgen(unchecked_param_type = "import('./rules/types').VaultConfigSyncRules")]
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').VaultConfigSyncRules")]
     rules: JsValue,
     dir: &JsString,
 ) -> Result<bool, JsValue> {
@@ -134,7 +134,7 @@ fn folders(entries: JsValue) -> Result<Vec<String>, JsValue> {
         .collect()
 }
 
-#[wasm_bindgen(js_name=normalizeSyncFileRules,unchecked_return_type="import('./rules/types').SyncFileRules")]
+#[wasm_bindgen(js_name=normalizeSyncFileRules,unchecked_return_type="import('../rules/types').SyncFileRules")]
 pub fn normalize_file_rules(
     #[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue,
     dir: Option<JsString>,
@@ -154,7 +154,7 @@ pub fn normalize_file_rules(
     crate::local::encode(&rules)
 }
 
-#[wasm_bindgen(js_name=normalizeVaultConfigSyncRules,unchecked_return_type="import('./rules/types').VaultConfigSyncRules")]
+#[wasm_bindgen(js_name=normalizeVaultConfigSyncRules,unchecked_return_type="import('../rules/types').VaultConfigSyncRules")]
 pub fn normalize_config_rules(
     #[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue,
 ) -> Result<JsValue, JsValue> {
@@ -173,7 +173,7 @@ pub fn original(path: &JsString) -> Result<JsValue, JsValue> {
 
 #[wasm_bindgen(
     js_name = normalizeSyncConflictPolicy,
-    unchecked_return_type = "import('./rules/types').SyncConflictPolicy"
+    unchecked_return_type = "import('../rules/types').SyncConflictPolicy"
 )]
 pub fn conflict_policy(#[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue) -> String {
     use sync_runtime::conflict::Policy;

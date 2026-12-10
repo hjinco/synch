@@ -15,7 +15,7 @@ import type {
   SyncEntryRow,
   SyncProgressCounts,
 } from "./records";
-import { queryEntries, runEntryOp } from "../bindings.js";
+import { queryEntries, runEntryOp } from "../wasm/bindings.js";
 
 /**
  * Every entry operation of a sync store, decided in Rust. A store supplies
@@ -71,4 +71,4 @@ export abstract class EntryStore implements SyncEntryTables {
   }
 }
 
-export { countEntryProgress } from "../bindings.js";
+export { countEntryProgress } from "../wasm/bindings.js";

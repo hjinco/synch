@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { CliCredentialsStore } from "../host/secrets";
 import { SqliteSyncStore } from "../host/sqlite-store";
-import { SyncContentRuntime } from "@synch/sync-runtime/core";
+import { SyncContentRuntime } from "@synch/sync-runtime/content";
 import { CliAppContext } from "./context";
 import { getLocalStateByPath } from "@synch/sync-runtime/testing";
 

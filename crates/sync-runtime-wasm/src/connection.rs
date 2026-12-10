@@ -13,7 +13,7 @@ use wasm_bindgen_futures::future_to_promise;
 #[wasm_bindgen]
 extern "C" {
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('./runtime/host').RuntimeHost")]
+    #[wasm_bindgen(typescript_type = "import('../host/index').RuntimeHost")]
     pub type Io;
     #[wasm_bindgen(method, catch, js_name=getSyncToken)]
     async fn token(this: &crate::app::App) -> Result<JsValue, JsValue>;
@@ -295,7 +295,9 @@ impl SyncRuntime {
     pub fn publish_presence(
         &self,
         id: String,
-        #[wasm_bindgen(unchecked_param_type = "import('./remote/realtime/contracts').PresenceSelection")]
+        #[wasm_bindgen(
+            unchecked_param_type = "import('../transport/realtime/contracts').PresenceSelection"
+        )]
         selection: JsValue,
     ) -> Result<(), JsValue> {
         self.engine

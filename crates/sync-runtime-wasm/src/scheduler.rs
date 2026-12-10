@@ -17,7 +17,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./scheduler/contracts').SyncStopScope")]
+    #[wasm_bindgen(typescript_type = "import('../types').SyncStopScope")]
     pub type StopScope;
     #[wasm_bindgen(method)]
     fn timer(this: &Io, repeat: bool, delay: f64, fire: JsValue) -> js_sys::Function;

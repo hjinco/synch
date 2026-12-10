@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { getAvailableConflictCopyPath } from "@synch/sync-runtime/core";
+import { getAvailableConflictCopyPath } from "@synch/sync-runtime/vault";
 
 import { isMissingPathError } from "./filesystem-errors";
 import type { VaultPathResolver } from "./vault-path";

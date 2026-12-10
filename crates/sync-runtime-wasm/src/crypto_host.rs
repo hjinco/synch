@@ -7,7 +7,7 @@ use wasm_bindgen_futures::JsFuture;
 #[wasm_bindgen]
 extern "C" {
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('./crypto/web-crypto').CryptoHost")]
+    #[wasm_bindgen(typescript_type = "import('../../src/crypto/web-crypto').CryptoHost")]
     pub type CryptoHost;
     #[wasm_bindgen(method, catch, js_name = sealFile)]
     fn js_seal_file(

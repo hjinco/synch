@@ -1,11 +1,30 @@
-import { pushWithConcurrentEdit } from "@synch/sync-runtime/testing/engine";
-import { testSyncStore } from "@synch/sync-runtime/testing/contracts";
+import { pushWithConcurrentEdit, testSyncStore } from "@synch/sync-runtime/testing/integration";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { InMemorySyncStore, clearLocalState, clearRemoteState, getLocalStateById, getLocalStateByPath, getRemoteStateById, listLocalStates, listRemoteStates, markEntryDirty } from "@synch/sync-runtime/testing";
+import {
+  InMemorySyncStore,
+  applyLocalState,
+  applyReconcileEntryUpdates,
+  applyRemoteState,
+  clearDirtyEntryByMutationId,
+  clearLocalState,
+  clearRemoteState,
+  getEntryStateById,
+  getLocalStateById,
+  getLocalStateByPath,
+  getRemoteStateById,
+  getRemoteStateByPath,
+  listEntries,
+  listLocalStates,
+  listRemoteStates,
+  markEntryClean,
+  markEntryDirty,
+  replaceDirtyEntry,
+  unblockDirtyEntriesByReason,
+} from "@synch/sync-runtime/testing";
 import { encryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
 import type {
   PendingMutationRow,
@@ -13,7 +32,6 @@ import type {
   SyncStore,
 } from "@synch/sync-runtime/store";
 import { SqliteSyncStore } from "./store";
-import { applyLocalState, applyReconcileEntryUpdates, applyRemoteState, clearDirtyEntryByMutationId, getEntryStateById, getRemoteStateByPath, listEntries, markEntryClean, replaceDirtyEntry, unblockDirtyEntriesByReason } from "@synch/sync-runtime/testing";
 
 let tempDir: string;
 let store: SqliteSyncStore;

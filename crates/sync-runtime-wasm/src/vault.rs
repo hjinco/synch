@@ -12,7 +12,7 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./vault/ports').SyncVaultAccess")]
+    #[wasm_bindgen(typescript_type = "import('../host/vault-ports').SyncVaultAccess")]
     pub type Writer;
     #[wasm_bindgen(method, catch, getter, js_name = isProtectedVaultPath)]
     fn protection(this: &Writer) -> Result<Option<Function>, JsValue>;
@@ -120,7 +120,7 @@ impl vault::Writer for Writer {
 #[wasm_bindgen(js_name = writeVaultBytes)]
 pub async fn write(
     #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeText' | 'writeBinary'>"
+        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeText' | 'writeBinary'>"
     )]
     writer: Writer,
     name: JsString,
@@ -131,7 +131,7 @@ pub async fn write(
 #[wasm_bindgen(js_name = writeVaultBinary)]
 pub async fn binary(
     #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeBinary'>"
+        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeBinary'>"
     )]
     writer: Writer,
     name: JsString,
@@ -166,7 +166,7 @@ pub async fn replace(
 #[wasm_bindgen(js_name = renameVaultPath)]
 pub async fn rename(
     #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'rename'>"
+        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'rename'>"
     )]
     writer: Writer,
     from: JsString,
@@ -177,7 +177,7 @@ pub async fn rename(
 #[wasm_bindgen(js_name = removeVaultPathIfExists)]
 pub async fn remove(
     #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'remove' | 'isProtectedVaultPath'>"
+        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'remove' | 'isProtectedVaultPath'>"
     )]
     writer: Writer,
     name: Option<JsString>,
@@ -188,7 +188,7 @@ pub async fn remove(
 #[wasm_bindgen(js_name = assertWritableVaultPath)]
 pub fn writable(
     #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('./vault/ports').SyncVaultWriter, 'isProtectedVaultPath'>"
+        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'isProtectedVaultPath'>"
     )]
     writer: &Writer,
     name: &JsString,
@@ -198,7 +198,7 @@ pub fn writable(
 #[wasm_bindgen(js_name = ensureParentDirectories)]
 pub async fn parents(
     #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'mkdir'>"
+        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir'>"
     )]
     writer: Writer,
     name: JsString,

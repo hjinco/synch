@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sync_runtime::{checkpoint, merge_text3};
 
-const VECTORS: &str = include_str!("../../../packages/sync-runtime/fixtures/decisions.json");
+const VECTORS: &str = include_str!("../../../packages/sync-runtime/tests/fixtures/decisions.json");
 
 #[derive(Deserialize)]
 struct Cursor {

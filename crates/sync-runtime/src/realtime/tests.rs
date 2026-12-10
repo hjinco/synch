@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn frames() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../packages/sync-runtime/fixtures/realtime.json"
+        "../../../../packages/sync-runtime/tests/fixtures/realtime.json"
     ))
     .unwrap()
 }

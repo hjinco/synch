@@ -1,0 +1,79 @@
+import { createAutoLoop, createRealtimeClient, pushNow } from "../scheduler";
+import { hashBytes, SyncContentRuntime } from "@synch/sync-runtime/content";
+import { encryptSyncMetadata } from "../crypto";
+import type { SyncStore, SyncEntryStateRow } from "@synch/sync-runtime/store";
+import { createToken } from "./sync";
+import { getEntryStateById, markEntryDirty } from "../entries";
+
+// Pause after the first server reply so a concurrent edit stays observable.
+export async function pushWithConcurrentEdit(
+  store: SyncStore,
+  key: Uint8Array,
+  file: { entryId: string; path: string; blobId: string; baseRevision: number },
+  duringCommit: () => Promise<void>,
+): Promise<{ hash: string; before: SyncEntryStateRow | null }> {
+  const { entryId, path, blobId, baseRevision } = file;
+  const bytes = new TextEncoder().encode("uploaded version");
+  const hash = await hashBytes(bytes);
+  const revision = baseRevision + 1;
+  const encryptedMetadata = await encryptSyncMetadata(
+    key,
+    { path, hash },
+    { entryId, revision, op: "upsert", blobId },
+  );
+  await markEntryDirty(store, {
+    entryId,
+    mutationId: "sent",
+    op: "upsert",
+    baseRevision,
+    blobId,
+    hash,
+    encryptedMetadata,
+    createdAt: 1,
+  });
+  const contentRuntime = new SyncContentRuntime();
+  let before: SyncEntryStateRow | null = null;
+  const errors: unknown[] = [];
+  let completed = 0;
+  const loop = createAutoLoop(store, {
+    onError: (error) => {
+      errors.push(error);
+    },
+    realtimeClient: createRealtimeClient(
+      undefined,
+      (session) => {
+        session.commitMutations = async (batch) => {
+          if (batch.length !== 1 || batch[0].entryId !== entryId) throw new Error("Unexpected test batch");
+          await duringCommit();
+          before = await getEntryStateById(store, entryId);
+          return {
+            cursor: 2,
+            results: [{ status: "accepted", mutationId: batch[0].mutationId, entryId, revision, cursor: 2 }],
+          };
+        };
+      },
+      await store.getCursor(),
+    ),
+    pushDeps: {
+      contentRuntime,
+      getSyncToken: async () => createToken(),
+      getRemoteVaultKey: () => key,
+      blobClient: { uploadBlob: async () => {} },
+      fileReader: { readBytes: async () => bytes },
+      onFileSyncCompleted: () => {
+        completed++;
+        loop.stopAutoSync();
+      },
+    },
+  });
+  try {
+    await loop.startAutoSync();
+    await pushNow(loop);
+    if (errors.length) throw errors[0];
+    if (completed !== 1) throw new Error("Expected one accepted mutation");
+    return { hash, before };
+  } finally {
+    loop.stopAutoSync();
+    await contentRuntime.dispose();
+  }
+}

@@ -237,8 +237,7 @@ fn local_hash(value: JsValue) -> Result<String, JsValue> {
 #[wasm_bindgen(js_name = hashLocalFile)]
 pub async fn hash_local_file(
     shared: &crate::memory::SharedBudget,
-    #[wasm_bindgen(unchecked_param_type = "import('./content/content-runtime').LocalReader")]
-    io: Listing,
+    #[wasm_bindgen(unchecked_param_type = "import('../content/runtime').LocalReader")] io: Listing,
     path: String,
     size: f64,
 ) -> Result<String, JsValue> {

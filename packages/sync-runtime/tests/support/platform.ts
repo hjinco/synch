@@ -1,0 +1,126 @@
+import type { VaultPlatform } from "../../src/host/vault";
+import { createTestContentRuntime } from "./fixtures/content-runtime";
+import { createRuntimeHost } from "../../src/host/index";
+import type { SyncStore } from "@synch/sync-runtime/store";
+import { runtimeBudget } from "../../src/content/runtime";
+import { SyncRuntime } from "../../src/wasm/bindings.js";
+import type { SessionClient } from "../../src/host/connection";
+import { createSyncAccess } from "@synch/sync-transport/access";
+import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
+import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
+import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
+import { InMemoryVaultAdapter } from "./memory/in-memory-vault-adapter";
+import type { SyncChangeSourceContext, SyncRuntimeDeps } from "@synch/sync-runtime";
+
+export const CONFIG_DIR = ".obsidian";
+
+export interface TestSelection {
+  fileRules?: Partial<typeof DEFAULT_SYNC_FILE_RULES>;
+  vaultConfigRules?: Partial<typeof DEFAULT_VAULT_CONFIG_SYNC_RULES>;
+  resolvePath?: (path: string) => Promise<string>;
+}
+
+export function testSelection(
+  deps: TestSelection = {},
+  lookup?: (path: string) => Promise<{ path: string } | null>,
+) {
+  return {
+    rules: () => JSON.stringify({
+      configDir: CONFIG_DIR,
+      fileRules: { ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true, ...deps.fileRules },
+      vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, ...deps.vaultConfigRules },
+    }),
+    resolvePath: deps.resolvePath ?? (lookup && (async (path: string) => (await lookup(path))?.path ?? path)),
+  };
+}
+
+export function testPlatform(
+  overrides: Partial<SyncRuntimeDeps> = {},
+  vault = new InMemoryVaultAdapter(),
+  httpHandler: (input: HttpRequestInput) => Promise<HttpResponseLike> = async () => {
+    throw new Error("http mock is not configured");
+  },
+): SyncRuntimeDeps {
+  return {
+    vaultAdapter: vault,
+    vaultConfigSource: { listFiles: () => vault.listFilesUnder(CONFIG_DIR) },
+    changeSource: { start() {} },
+    getConfigDir: () => CONFIG_DIR,
+    ...createSyncAccess({
+      httpClient: { request: httpHandler },
+      getApiBaseUrl: overrides.getApiBaseUrl ?? (() => "http://127.0.0.1:8787"),
+      getSyncToken: overrides.getSyncToken ?? (async () => createToken()),
+      invalidateSyncToken: () => {},
+    }),
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    getSyncFileRules: () => DEFAULT_SYNC_FILE_RULES,
+    getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
+    shouldDeferSyncWork: () => false,
+    hasActiveRemoteVaultSession: () => true,
+    diagnostics: new InMemorySyncDiagnostics("test"),
+    onSyncError: () => {},
+    notifySyncConflict: () => {},
+    notifyRollbackDetected: () => {},
+    setSyncProgress: () => {},
+    setSyncStatus: () => {},
+    setStorageStatus: () => {},
+    ...overrides,
+  };
+}
+
+function unexpected(): never {
+  throw new Error("Unexpected session operation");
+}
+
+export type RuntimeHost = ConstructorParameters<typeof SyncRuntime>[0];
+
+export function attachTestStore(runtime: SyncRuntime, store: SyncStore | null) {
+  if (!store) throw new Error("Sync store is not initialized.");
+  runtime.setStore(store);
+}
+
+export type TestVault = Partial<Omit<VaultPlatform, "blobs">> & {
+  blobs?: Partial<VaultPlatform["blobs"]>;
+};
+
+type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncRuntimeDeps, "contentRuntime"> & {
+  vault?: TestVault;
+};
+
+export function testSessionRuntime(
+  { contentRuntime, vault, ...io }: TestHost = {},
+  app = testPlatform(),
+  client: SessionClient = { openSession: unexpected },
+): SyncRuntime {
+  const content = contentRuntime ?? app.contentRuntime ?? createTestContentRuntime();
+  const host = createRuntimeHost(app, content, client, async () => {});
+  const blobs = vault?.blobs;
+  return new SyncRuntime({
+    ...host,
+    // Tests opt into path lookup and watcher callbacks explicitly.
+    resolvePath: undefined,
+    rules: testSelection().rules,
+    scanning() {},
+    vault: {
+      ...host.vault, ...vault,
+      blobs: blobs ? {
+        uploadBlob: (...args) => blobs.uploadBlob ? blobs.uploadBlob(...args) : unexpected(),
+        downloadBlob: (...args) => blobs.downloadBlob ? blobs.downloadBlob(...args) : unexpected(),
+      } : host.vault.blobs,
+    },
+    registerVaultEvents() {},
+    ...io,
+  }, content[runtimeBudget]);
+}
+
+export function testEventRuntime(host: TestHost) {
+  let handleLocalChange: SyncChangeSourceContext["handleLocalChange"] | undefined;
+  const ops = testSessionRuntime({
+    ...host,
+    registerVaultEvents(handle) { handleLocalChange = handle; },
+  });
+  ops.registerVaultEvents();
+  if (!handleLocalChange) throw new Error("Vault events were not registered.");
+  return { ops, handleLocalChange };
+}

@@ -11,7 +11,7 @@ fn row(id: &str, blocked: bool) -> Candidate {
 #[test]
 fn shared_selection_and_batch_vectors() {
     let cases: Value = serde_json::from_str(include_str!(
-        "../../../../../packages/sync-runtime/fixtures/decisions.json"
+        "../../../../../packages/sync-runtime/tests/fixtures/decisions.json"
     ))
     .unwrap();
     for case in cases["pushSelection"].as_array().unwrap() {

@@ -2,29 +2,41 @@
 
 The Obsidian plugin and the TypeScript CLI each pass one
 [SyncRuntimeDeps](src/host/platform.ts) object to
-[createSyncRuntime](src/runtime/host.ts). The factory registers one host with Wasm and
+[createSyncRuntime](src/runtime.ts). The factory registers one host with Wasm and
 returns the generated instance typed with the application operations in `SyncRuntime`. The host keeps the original
 application callbacks.
 
-## TypeScript layout
+## JavaScript host
 
-The [package exports](package.json) define the public entry points. Start in
-[the runtime factory](src/runtime/host.ts) to trace how an app reaches Wasm.
+The [factory](src/runtime.ts) owns the lifetime of the content runtime it creates.
+The [host adapter](src/host/index.ts) supplies JavaScript callbacks to Wasm.
+The [Rust engine](../../crates/sync-runtime) owns scheduling, recovery and sync decisions.
+Native clients can use that crate directly.
 
-| Directory | Responsibility |
+Import the [public entry points](package.json) from applications.
+
+| Entry point | Purpose |
 | --- | --- |
-| [runtime](src/runtime) | Assemble the host, manage content ownership and expose application operations and history results. |
-| [host](src/host) | Adapt app callbacks, file events, timers and connections for Rust. |
-| [remote](src/remote) | Open sockets, transfer encrypted blobs and describe realtime messages. |
-| [store](src/store) | Define persisted records, entry transactions and recovery journals. |
-| [vault](src/vault) | Define the filesystem operations each app supplies. |
-| [content](src/content) and [crypto](src/crypto) | Read and hash files, manage memory budgets and provide cryptography. |
-| [test-support](src/test-support) | Build test hosts and simulate peers. Keep test-only wire formats in [remote fixtures](src/test-support/remote). |
+| `@synch/sync-runtime` | Create a runtime and use its application, history and presence types. |
+| `/content` | Read and hash content, manage memory budgets and use workers. |
+| `/vault` | Implement vault access, write files safely and claim conflict paths. |
+| `/store` | Implement transactions and convert persisted entry and blob records. |
+| `/rules` | Normalize settings and check path selection. |
+| `/diagnostics` | Collect and format sync diagnostics. |
 
-Wasm declarations reference internal TypeScript paths. When moving those types,
-update the annotations in [sync-runtime-wasm](../../crates/sync-runtime-wasm)
-and run `pnpm build:wasm`. Run `pnpm -C packages/sync-testkit test` to check
-module boundaries and import cycles.
+The [transport adapters](src/transport) connect sockets and transfer encrypted blobs.
+The [crypto host](src/crypto) supplies Web Crypto operations. The generated runtime lives in [src/wasm](src/wasm) and the test cipher in
+[tests/wasm](tests/wasm). Their declarations reference internal TypeScript paths.
+When moving those types, update the annotations in
+[sync-runtime-wasm](../../crates/sync-runtime-wasm) and run `pnpm build:wasm`.
+Run `pnpm -C packages/sync-testkit test` to check module boundaries and import cycles.
+
+Keep JavaScript tests under [tests](tests). Use [integration](tests/integration)
+for runtime calls, [host](tests/host) for adapters and [compatibility](tests/compatibility)
+for bindings and cross-language checks. Shared vectors live in [fixtures](tests/fixtures).
+The `/testing` export supplies in-memory stores and vaults for tests and benchmarks.
+Use `/testing/integration` for Vitest contracts and scripted sessions, and
+`/testing/crypto` for encryption fixtures.
 
 ## Runtime lifecycle
 
@@ -246,9 +258,9 @@ For example, Rust checks that a quota rejection preserves every pending edit
 through restart. TypeScript checks that an HTTP 413 with the quota code reaches
 the app as `storage_quota_exceeded`.
 
-The [store contract](src/test-support/contracts/store.ts) runs against both the
+The [store contract](tests/support/contracts/store.ts) runs against both the
 in-memory adapter and the [Obsidian Dexie adapter](../../apps/obsidian-plugin/src/adapters/dexie-store.test.ts).
-Keep those transaction checks shared. The [crypto vectors](fixtures/README.md)
+Keep those transaction checks shared. The [crypto vectors](tests/fixtures/README.md)
 exercise both native Rust and Web Crypto. Rust covers malformed envelopes and
 the host suite checks interoperability with the archived bytes.
 

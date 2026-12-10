@@ -1,11 +1,11 @@
 import { hostTimers } from "@synch/sync-transport/platform";
-import type { SyncContentRuntime } from "../content/content-runtime";
+import type { SyncContentRuntime } from "../content/runtime";
 import { webCryptoHost } from "../crypto/web-crypto";
 import type { PushConflictEvent, PullConflictEvent, PullRollbackEvent } from "./events";
 import type { SyncDiagnosticEvent } from "../diagnostics/types";
 import { LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, localStateErrors } from "../errors";
-import { SyncRealtimeError } from "../remote/realtime/contracts";
-import { SyncBlobClient, SyncBlobUploadError } from "../remote/transfer/blob-client";
+import { SyncRealtimeError } from "../transport/realtime/contracts";
+import { SyncBlobClient, SyncBlobUploadError } from "../transport/transfer/blob-client";
 import { fileReads, vaultFiles } from "./files";
 import { splitJournal } from "../store/journal";
 import { openEvent, listing, type ChangedFile } from "./local";

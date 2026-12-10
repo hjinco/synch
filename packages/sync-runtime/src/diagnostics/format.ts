@@ -1,9 +1,9 @@
-import { formatDiagnosticError as wasmFormatDiagnosticError, formatDiagnosticText as wasmFormatDiagnosticText } from "../bindings.js";
+import { formatDiagnosticError as wasmFormatDiagnosticError, formatDiagnosticText as wasmFormatDiagnosticText } from "../wasm/bindings.js";
 import type { SyncDiagnosticError, SyncDiagnosticRecord } from "./types";
 
 export type { SyncDiagnosticLevel, SyncDiagnosticRecord } from "./types";
 
-export { formatDiagnosticEvent } from "../bindings.js";
+export { formatDiagnosticEvent } from "../wasm/bindings.js";
 
 /** Only the error's name, code, status and message cross into Rust, which redacts and bounds them. */
 export function formatDiagnosticError(input: SyncDiagnosticError, timestamp: string): SyncDiagnosticRecord {

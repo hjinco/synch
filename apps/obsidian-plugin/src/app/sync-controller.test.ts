@@ -8,7 +8,7 @@ import { ApiRequestError } from "@synch/sync-client/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SyncTokenResponse } from "@synch/sync-client/remote";
-import { hashBytes } from "@synch/sync-runtime/core";
+import { hashBytes } from "@synch/sync-runtime/content";
 import { InMemoryVaultAdapter, SyncRuntime } from "@synch/sync-runtime/testing";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";

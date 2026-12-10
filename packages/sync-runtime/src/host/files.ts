@@ -1,7 +1,12 @@
-import type { ConflictFileWriter } from "../conflict/conflict-file";
-import type { SyncContentRuntime } from "../content/content-runtime";
-import type { LocalFileStat } from "../vault/stat";
-import type { SyncVaultAccess, SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
+import type { ConflictFileWriter } from "./conflict";
+import type { SyncContentRuntime } from "../content/runtime";
+import type {
+  LocalFileStat,
+  SyncVaultAccess,
+  SyncVaultFile,
+  SyncVaultPathAliases,
+  SyncVaultPathExclusions,
+} from "./vault-ports";
 
 export function pathAccess(vault: SyncVaultPathAliases & SyncVaultPathExclusions) {
   return {

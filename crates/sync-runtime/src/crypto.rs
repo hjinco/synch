@@ -1,6 +1,6 @@
 //! Sync envelope formats. Each format derives its own key from the vault key
 //! and binds the ciphertext to its location with authenticated data. See
-//! `packages/sync-runtime/fixtures/README.md` for the wire layout.
+//! `packages/sync-runtime/tests/fixtures/README.md` for the wire layout.
 
 use std::cell::{OnceCell, RefCell};
 

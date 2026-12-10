@@ -93,7 +93,7 @@ fn a_late_reservation_uses_the_managed_path_policy() {
 #[test]
 fn shared_window_dependencies() {
     let cases: Value = serde_json::from_str(include_str!(
-        "../../../../packages/sync-runtime/fixtures/decisions.json"
+        "../../../../packages/sync-runtime/tests/fixtures/decisions.json"
     ))
     .unwrap();
     for case in cases["pullWindows"].as_array().unwrap() {

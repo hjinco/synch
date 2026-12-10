@@ -1,17 +1,23 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { testPull } from "@synch/sync-runtime/testing/engine";
+import {
+  TEST_VAULT_KEY,
+  createBlobClient,
+  createCommit,
+  createRealtimeSession,
+  createToken,
+  encryptRemoteMetadata,
+  encryptTestBlob,
+  hashText,
+  testPull,
+} from "@synch/sync-runtime/testing/integration";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { SyncContentRuntime } from "@synch/sync-runtime/core";
+import { SyncContentRuntime } from "@synch/sync-runtime/content";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { SqliteSyncStore } from "./sqlite-store";
-import {
-  createBlobClient, createCommit, createRealtimeSession, createToken, encryptRemoteMetadata,
-  encryptTestBlob, hashText, TEST_VAULT_KEY,
-} from "@synch/sync-runtime/testing/scenarios";
 
 let vaultPath: string;
 let note: string;

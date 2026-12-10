@@ -1,4 +1,4 @@
-import { fileChunkBytes } from "../bindings.js";
+import { fileChunkBytes } from "../wasm/bindings.js";
 import { LocalFilesChangedError } from "../errors";
 
 interface FileIdentity {

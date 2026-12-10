@@ -193,7 +193,7 @@ Whole encrypted requests and responses still scale with file size.
 
 Use the [memory benchmark suite](../benchmarks/sync/README.md) for repeatable
 Node comparisons. It verifies the receiving vault and records scan and transfer
-memory separately. See the [native file tests](../packages/sync-runtime/src/content/native-files.test.ts)
+memory separately. See the [native file tests](../packages/sync-runtime/tests/host/content/native-files.test.ts)
 for buffer reuse, replacement detection and WebCrypto compatibility.
 
 For release testing, use a disposable vault with synthetic attachments and

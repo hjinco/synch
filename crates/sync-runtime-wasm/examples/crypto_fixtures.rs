@@ -61,7 +61,7 @@ impl SyncCipher {
 
     #[wasm_bindgen(
         js_name = decryptMetadata,
-        unchecked_return_type = "import('./store/entries').SyncedEntryMetadata"
+        unchecked_return_type = "import('../../src/store/entries').SyncedEntryMetadata"
     )]
     pub async fn decrypt_metadata(
         &self,
@@ -119,7 +119,9 @@ impl SyncCipher {
     #[wasm_bindgen(js_name = encryptFile, unchecked_return_type = "{ hash: string; encryptedBytes: Uint8Array }")]
     pub async fn encrypt_file(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./content/native-files').NativeFileAccess")]
+        #[wasm_bindgen(
+            unchecked_param_type = "import('../../src/content/native-files').NativeFileAccess"
+        )]
         reader: JsValue,
         path: String,
         size: f64,

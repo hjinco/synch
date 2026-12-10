@@ -33,7 +33,7 @@ JavaScript callers can join the queue through Wasm. Dropping a
 pending Rust request removes it from the queue and lets the next file proceed.
 
 The runtime is defined in
-packages/sync-runtime/src/content/content-runtime.ts. Its default components
+packages/sync-runtime/src/content/runtime.ts. Its default components
 are a browser SHA-256 worker pool when Web Workers are available and a direct
 WebCrypto implementation otherwise.
 
@@ -56,7 +56,7 @@ reads against an existing reservation, including growth since the last stat.
 ## SHA-256 worker pool
 
 The implementation in
-packages/sync-runtime/src/content/sha256-worker-pool.ts has these properties:
+packages/sync-runtime/src/content/worker-pool.ts has these properties:
 
 - The default concurrency is `max(1, min(4, floor(hardwareConcurrency / 2)))`.
   Explicit concurrency values are clamped to the same range.
@@ -199,11 +199,11 @@ for remaining limits and device verification.
 
 The behavior is covered by:
 
-- `packages/sync-runtime/src/content/native-files.test.ts`
-- `packages/sync-runtime/src/content/sha256-worker-pool.test.ts`
-- `packages/sync-runtime/src/content/bytes-in-flight.test.ts`
+- `packages/sync-runtime/tests/host/content/native-files.test.ts`
+- `packages/sync-runtime/tests/host/content/worker-pool.test.ts`
+- `packages/sync-runtime/tests/host/content/bytes-in-flight.test.ts`
 - `crates/sync-runtime/src/memory/budget_tests.rs`
-- `packages/sync-runtime/src/runtime/__tests__/retry-uploads.test.ts`
+- `packages/sync-runtime/tests/integration/retry-uploads.test.ts`
 
 Useful verification commands are:
 

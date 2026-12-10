@@ -21,7 +21,7 @@ pub struct SyncRuntime {
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::store::Tables, typescript_type = "import('./store/ports').SyncStore")]
+    #[wasm_bindgen(extends = crate::store::Tables, typescript_type = "import('../store/ports').SyncStore")]
     #[derive(Clone)]
     pub type Store;
     #[wasm_bindgen(method, catch)]
@@ -80,7 +80,7 @@ impl SyncRuntime {
         self.store().is_some()
     }
 
-    #[wasm_bindgen(js_name=detachStore, unchecked_return_type="import('./store/ports').SyncStore | null")]
+    #[wasm_bindgen(js_name=detachStore, unchecked_return_type="import('../store/ports').SyncStore | null")]
     pub fn detach_store(&self) -> JsValue {
         self.engine
             .detach_store()
@@ -127,7 +127,7 @@ impl SyncRuntime {
             .select(&valid(path)?, false)
             .included)
     }
-    #[wasm_bindgen(js_name=reconcileOnce, unchecked_return_type="Promise<import('./host/local').ScanResult>")]
+    #[wasm_bindgen(js_name=reconcileOnce, unchecked_return_type="Promise<import('../host/local').ScanResult>")]
     pub fn reconcile(&self) -> Promise {
         // Reserve the local queue synchronously, even when the caller does not await.
         let scan = self.assert_open().and_then(|_| self.run()?.reconcile());

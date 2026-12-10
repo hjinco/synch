@@ -9,8 +9,8 @@ on:
       - "rust-toolchain.toml"
       - "scripts/build-sync-wasm.mjs"
       - "packages/sync-runtime/src/**"
-      - "packages/sync-runtime/fixtures/decisions.json"
-      - "packages/sync-runtime/fixtures/crypto.json"
+      - "packages/sync-runtime/tests/fixtures/**"
+      - "packages/sync-runtime/tests/wasm/**"
       - ".github/workflows/sync-wasm.yml"
   push:
     branches: [main]
@@ -29,4 +29,4 @@ jobs:
       - name: Verify the bundled module matches the Rust sources
         run: |
           node scripts/build-sync-wasm.mjs
-          git diff --exit-code -- packages/sync-runtime/src/{bindings,crypto-fixtures}.{js,d.ts}
+          git diff --exit-code -- packages/sync-runtime/{src/wasm,tests/wasm,src/rules/defaults.ts}

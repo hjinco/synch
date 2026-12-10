@@ -1,15 +1,17 @@
-import type {
-  CachedSyncBlobRow,
-  DeferredSyncFileStore,
-  EntryLookup,
-  EntryReads,
-  SyncConnection,
-  SyncProgressCounts,
-  SyncStore,
-  TextMergeJournal,
+import {
+  EntryStore,
+  countEntryProgress,
+  toBlobRecord,
+  toCachedBlobRow,
+  type CachedSyncBlobRow,
+  type DeferredSyncFileStore,
+  type EntryLookup,
+  type EntryReads,
+  type SyncConnection,
+  type SyncProgressCounts,
+  type SyncStore,
+  type TextMergeJournal,
 } from "@synch/sync-runtime/store";
-import { countEntryProgress, EntryStore } from "@synch/sync-runtime/store";
-import { toBlobRecord, toCachedBlobRow } from "@synch/sync-runtime/store/entry-record";
 import {
   METADATA_ID,
   MIN_PENDING_CREATED_AT,

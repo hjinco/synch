@@ -10,7 +10,7 @@ use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-#[wasm_bindgen(js_name=createEmptyEntryRecord,unchecked_return_type="import('./store/entry-record').EntryRecord")]
+#[wasm_bindgen(js_name=createEmptyEntryRecord,unchecked_return_type="import('../store/entry-record').EntryRecord")]
 pub fn empty_entry(entry_id: &js_sys::JsString) -> Result<JsValue, JsValue> {
     // Keep the caller's exact JS identifier, including any unpaired UTF-16 units.
     let row = encode(&Record::default())?;
@@ -25,7 +25,7 @@ extern "C" {
     fn answer(this: &ReadPromise, callback: js_sys::Function) -> Result<Promise, JsValue>;
 
     /// A host store. Rust reads and writes its records directly.
-    #[wasm_bindgen(typescript_type = "import('./store/ports').SyncEntryTables")]
+    #[wasm_bindgen(typescript_type = "import('../store/ports').SyncEntryTables")]
     #[derive(Clone)]
     pub type Tables;
     #[wasm_bindgen(method, catch, js_name = readEntries)]
@@ -163,7 +163,7 @@ fn invalid(error: sync_runtime::store::Invalid) -> JsValue {
 #[wasm_bindgen(js_name=queryEntries,unchecked_return_type="Promise<unknown>")]
 pub fn query_entries(
     tables: Tables,
-    #[wasm_bindgen(unchecked_param_type = "import('./store/ports').EntryQueryInput")]
+    #[wasm_bindgen(unchecked_param_type = "import('../store/ports').EntryQueryInput")]
     query: JsValue,
 ) -> Result<Promise, JsValue> {
     let query: Query = decode(query)?;
@@ -177,9 +177,9 @@ pub fn query_entries(
 #[wasm_bindgen(js_name=runEntryOp,unchecked_return_type="Promise<boolean>")]
 pub fn run_entry_op(
     tables: Tables,
-    #[wasm_bindgen(unchecked_param_type = "import('./store/ports').EntryOp")] op: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "import('../store/ports').EntryOp")] op: JsValue,
     #[wasm_bindgen(
-        unchecked_param_type = "readonly (import('./store/records').CachedSyncBlobRow | null)[]"
+        unchecked_param_type = "readonly (import('../store/records').CachedSyncBlobRow | null)[]"
     )]
     blobs: Array,
 ) -> Result<Promise, JsValue> {
@@ -190,9 +190,9 @@ pub fn run_entry_op(
     Ok(promise)
 }
 
-#[wasm_bindgen(js_name=countEntryProgress,unchecked_return_type="import('./store/records').SyncProgressCounts")]
+#[wasm_bindgen(js_name=countEntryProgress,unchecked_return_type="import('../store/records').SyncProgressCounts")]
 pub fn count_entry_progress(
-    #[wasm_bindgen(unchecked_param_type = "import('./store/entry-record').EntryRecord[]")]
+    #[wasm_bindgen(unchecked_param_type = "import('../store/entry-record').EntryRecord[]")]
     rows: JsValue,
 ) -> Result<JsValue, JsValue> {
     encode(
@@ -204,7 +204,7 @@ pub fn count_entry_progress(
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./store/ports').SyncConnectionStore")]
+    #[wasm_bindgen(typescript_type = "import('../store/ports').SyncConnectionStore")]
     pub type ConnectionStore;
     #[wasm_bindgen(method, catch, js_name = readSyncConnection)]
     async fn read_connection(this: &ConnectionStore) -> Result<JsValue, JsValue>;

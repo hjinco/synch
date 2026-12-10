@@ -51,7 +51,7 @@ function localPath(file: string) {
 }
 
 function testOnly(path: string) {
-  return /(^|\/)(__tests__|test-support|test)\/|\.test\.tsx?$|^testing\.ts$/.test(path);
+  return /(^|\/)(__tests__|test-support|tests|test)\/|\.test\.tsx?$|^testing\.ts$/.test(path);
 }
 
 interface Dependency {
@@ -129,7 +129,7 @@ const runtimeGraph = packageGraph(src);
 const clientGraph = packageGraph(client);
 const transportImports = ["@synch/sync-transport/access", "@synch/sync-transport/http", "@synch/sync-transport/platform"];
 const decisions = new Set([
-  "bindings.js",
+  "wasm/bindings.js",
   "store/entries.ts", "rules.ts",
   ...Array.from(runtimeGraph.keys()).filter(path => path.startsWith("rules/")),
 ]);
@@ -169,15 +169,21 @@ function checkCycles(edges: Map<string, Set<string>>) {
   for (const path of edges.keys()) visit(path, []);
 }
 
+// The generated declarations describe the host types that JS supplies to Wasm.
+// Keep their dependencies separate from the executable module's imports.
+function feature(path: string) {
+  return path === "wasm/bindings.d.ts" ? path : path.split("/")[0];
+}
+
 it.each(packages)("keeps $name files and feature modules acyclic, including type imports", ({ graph }) => {
   const files = new Map<string, Set<string>>();
   const modules = new Map<string, Set<string>>();
   for (const [path, deps] of graph) {
     files.set(path, new Set(deps.map((dep) => dep.name)));
-    const owner = path.split("/")[0];
+    const owner = feature(path);
     const imports = modules.get(owner) ?? new Set<string>();
     for (const dep of deps) {
-      const other = dep.name.split("/")[0];
+      const other = feature(dep.name);
       if (other !== owner) imports.add(other);
     }
     modules.set(owner, imports);
@@ -192,20 +198,19 @@ it.each(packages)("enforces package and feature boundaries in $name", ({ root, g
     for (const { name } of deps) {
       const external = !graph.has(name) && !allowed.has(name) && !/^@synch\/vault-crypto(\/|$)/.test(name);
       const facade = path.includes("/") && !name.includes("/") && publicFiles.has(resolve(root, name));
-      const wiring =
-        path.includes("/") && !path.startsWith("runtime/") && name.startsWith("runtime/");
-      const pull = path.startsWith("recovery/") && name.startsWith("pull/");
-      if (external || facade || wiring || pull) violations.push(path + " -> " + name);
+      const wiring = root === src && path.includes("/") && name === "runtime.ts";
+      if (external || facade || wiring) violations.push(path + " -> " + name);
     }
   }
   expect(violations).toEqual([]);
 });
 
-it("keeps scheduler state and execution inside the scheduler", () => {
-  for (const [path, deps] of runtimeGraph) {
-    if (path.startsWith("scheduler/")) continue;
-    expect(deps.filter(dep => dep.name.startsWith("scheduler/") &&
-      dep.name !== "scheduler/contracts.ts"), path).toEqual([]);
+it("keeps runtime tests outside src and exposes test helpers only through testing exports", () => {
+  expect(globSync("**/*.test.ts", { cwd: src })).toEqual([]);
+  for (const [name, file] of entries) {
+    if (!name.startsWith("@synch/sync-runtime")) continue;
+    expect(existsSync(file), name).toBe(true);
+    expect(testOnly(localPath(file)), name).toBe(name.startsWith("@synch/sync-runtime/testing"));
   }
 });
 
@@ -238,7 +243,7 @@ it("limits hosts to exported entry points and reserves testing exports for tests
     for (const { name } of dependencies(absolute, source)) {
       const resolved = target(absolute, name);
       const packageImport = /^@synch\/sync-(client|runtime|transport)(\/|$)/.test(name);
-      if (!packageImport && !roots.some(root => resolved?.startsWith(root + sep))) continue;
+      if (!packageImport && !roots.some(root => resolved?.startsWith(resolve(root, "..") + sep))) continue;
       if (
         !resolved ||
         !publicFiles.has(resolved) ||

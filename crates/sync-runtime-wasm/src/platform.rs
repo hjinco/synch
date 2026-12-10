@@ -19,7 +19,7 @@ extern "C" {
         extends = crate::config::Io,
         extends = crate::history::Host,
         extends = crate::recovery::RecoveryHost,
-        typescript_type = "import('./host/vault').VaultPlatform"
+        typescript_type = "import('../host/vault').VaultPlatform"
     )]
     #[derive(Clone)]
     pub type Vault;

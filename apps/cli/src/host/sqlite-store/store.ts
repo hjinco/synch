@@ -3,26 +3,23 @@ import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 import {
-  type BlobRecord,
-  type EntryRecord,
+  EntryStore,
   toBlobRecord,
   toCachedBlobRow,
-} from "@synch/sync-runtime/store/entry-record";
-
-import type {
-  CachedSyncBlobRow,
-  EntryLookup,
-  EntryReads,
-  SyncConnection,
-  SyncProgressCounts,
-  SyncStore,
-  JournalBlob,
-  PullWriteIntent,
-  TextMergeJournal,
+  type BlobRecord,
+  type CachedSyncBlobRow,
+  type EntryLookup,
+  type EntryReads,
+  type EntryRecord,
+  type JournalBlob,
+  type PullWriteIntent,
+  type SyncConnection,
+  type SyncProgressCounts,
+  type SyncStore,
+  type TextMergeJournal,
 } from "@synch/sync-runtime/store";
-import { EntryStore } from "@synch/sync-runtime/store";
-import { SQLITE_STORE_SCHEMA } from "./schema";
 
+import { SQLITE_STORE_SCHEMA } from "./schema";
 
 const ENTRY_COLUMNS = [
   "entry_id",

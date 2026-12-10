@@ -67,7 +67,7 @@ export interface BlobRecord extends CachedSyncBlobRow {
   refEntryId: string | null;
 }
 
-export { createEmptyEntryRecord } from "../bindings.js";
+export { createEmptyEntryRecord } from "../wasm/bindings.js";
 
 export function toBlobRecord(blob: CachedSyncBlobRow): BlobRecord {
   return {

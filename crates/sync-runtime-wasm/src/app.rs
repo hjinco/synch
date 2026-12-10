@@ -8,7 +8,7 @@ use wasm_bindgen_futures::JsFuture;
 #[wasm_bindgen]
 extern "C" {
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('./host/platform').SyncRuntimeDeps")]
+    #[wasm_bindgen(typescript_type = "import('../host/platform').SyncRuntimeDeps")]
     pub type App;
     #[wasm_bindgen(method, js_name=shouldDeferSyncWork)]
     pub(crate) fn defer(this: &App) -> bool;

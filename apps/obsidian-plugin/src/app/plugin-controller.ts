@@ -8,7 +8,7 @@ import {
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { SharingModal } from "../ui/sharing/sharing-modal";
-import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
+import type { PresenceSelection, UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
 
 import { SynchReadinessCoordinator } from "./readiness-coordinator";
@@ -70,7 +70,6 @@ import type {
   SynchSyncState,
   SynchVersionPreview,
 } from "../ui/contracts";
-import type { PresenceSelection } from "@synch/sync-runtime/core";
 
 import { ObsidianSyncDiagnostics } from "../adapters/sync-diagnostics";
 import type { SyncFailurePhase } from "@synch/sync-runtime/diagnostics";

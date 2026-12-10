@@ -1,0 +1,208 @@
+import { describe, expect, it, vi } from "vitest";
+import frames from "../../../fixtures/realtime.json";
+import { createTestSyncStore } from "../../../support/memory/in-memory-sync-store";
+import { testPlatform } from "../../../support/platform";
+import { createSyncRuntime } from "@synch/sync-runtime";
+import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../../../src/transport/realtime/contracts";
+import {
+  MockWebSocket,
+  openRealtimeSession,
+  wireRuntime,
+  waitForSentMessage,
+} from "../../../support/remote/socket";
+
+describe("SyncRealtimeClient connection health", () => {
+  it("uses the negotiated URL, protocols and stored cursor and aborts a pending hello", async () => {
+    const socket = new MockWebSocket();
+    const create = vi.fn(() => socket);
+    const store = createTestSyncStore();
+    await store.setCursor(frames.hello.lastKnownCursor);
+    const runtime = createSyncRuntime(testPlatform({
+      createWebSocket: create,
+      getApiBaseUrl: () => frames.apiBaseUrl,
+      getSyncToken: async () => ({ vaultId: frames.vaultId, token: frames.token, expiresAt: 100, localVaultId: "local" }),
+    }));
+    runtime.setStore(store);
+    const opening = runtime.startAutoSync();
+    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+    expect(create).toHaveBeenCalledWith(frames.url, frames.protocols);
+    socket.emit("open", undefined);
+    await waitForSentMessage(socket, 0);
+    expect(socket.sentMessageAt(0)).toEqual(frames.hello);
+    runtime.stopAutoSync();
+    await opening;
+    expect(socket.closed).toBe(true);
+    await runtime.dispose();
+    await store.close();
+  });
+
+  it("settles a reply delivered synchronously by send and cancels its deadline", async () => {
+    vi.useFakeTimers();
+    const { socket, session } = await openRealtimeSession();
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      send(data);
+      socket.emitMessage({ type: "local_vault_detached", requestId: socket.sentMessageAt(1).requestId });
+    };
+    await expect(session.detachLocalVaultFromServer()).resolves.toBeUndefined();
+    expect(socket.sentMessageAt(1)).toMatchObject({ type: "detach_local_vault" });
+    expect(vi.getTimerCount()).toBe(0);
+    session.stopAutoSync();
+  });
+
+  it("allows a push callback to close the session while a request is being sent", async () => {
+    vi.useFakeTimers();
+    const { socket, session } = await openRealtimeSession({
+      clientOptions: { heartbeatIntervalMs: 10 },
+      callbacks: { onPresenceCleared: () => session.stopAutoSync() },
+    });
+    socket.send = () => socket.emitMessage({ type: "presence_cleared", presenceId: "peer" });
+    await expect(session.detachLocalVaultFromServer()).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
+    expect(vi.getTimerCount()).toBe(0);
+    session.notifyLocalChange();
+    expect(session.hasInFlightSyncWork()).toBe(false);
+  });
+
+  it.each(["connecting", "open"] as const)("preserves a replacement close before hello while %s", async phase => {
+    const socket = new MockWebSocket();
+    const { errors, states } = await openRealtimeSession({
+      socket, closeBeforeHello: { phase, code: 4409, reason: "replaced" },
+    });
+    expect(errors[0]).toMatchObject({ code: "local_vault_replaced" });
+    expect(states).not.toContain("live");
+    expect(socket.sent).toEqual([]);
+  });
+
+  it("keeps the server close code when a session error interrupts a heartbeat", async () => {
+    vi.useFakeTimers();
+    const onError = vi.fn();
+    const { socket, session } = await openRealtimeSession({
+      clientOptions: { heartbeatIntervalMs: 10 },
+      callbacks: { onError },
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    const failed = expect(session.detachLocalVaultFromServer()).rejects.toMatchObject({ code: "local_vault_replaced" });
+    await waitForSentMessage(socket, 2);
+    socket.emitMessage({ type: "session_error", code: "local_vault_replaced", message: "replaced" });
+    await failed;
+    socket.emit("close", { code: 4409, reason: "replaced" });
+    expect(onError).toHaveBeenCalledOnce();
+    session.stopAutoSync();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ignores non-text frames and detaches listeners on close", async () => {
+    const onError = vi.fn();
+    const store = createTestSyncStore();
+    const { runtime, sockets } = wireRuntime(store, { onSyncError: onError });
+    await runtime.startAutoSync();
+    const socket = sockets[0]!;
+    socket.emit("message", { data: new Uint8Array([1]) });
+    expect(onError).toHaveBeenCalledOnce();
+    socket.emitMessage(frames.push);
+    await waitForSentMessage(socket, 1);
+    expect(socket.sentMessageAt(1).type).toBe("list_entry_states");
+    runtime.stopAutoSync();
+    socket.emitMessage(frames.push);
+    socket.emit("message", { data: new Uint8Array([1]) });
+    expect(onError).toHaveBeenCalledOnce();
+    expect(socket.sent).toHaveLength(2);
+    await store.close();
+  });
+
+  it("rejects pending requests and closes the session when a request times out", async () => {
+    vi.useFakeTimers();
+
+    const errors: Error[] = [];
+    const { socket, session } = await openRealtimeSession({
+      clientOptions: { requestTimeoutMs: 100 },
+      callbacks: {
+        onError(error) {
+          errors.push(error);
+        },
+      },
+    });
+
+    const pending = session.detachLocalVaultFromServer();
+    const failure = expect(pending).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
+    await vi.advanceTimersByTimeAsync(100);
+
+    await failure;
+    expect(errors).toEqual([]);
+    expect(socket.closed).toBe(true);
+  });
+
+  it("closes the session when a websocket send fails", async () => {
+    const errors: Error[] = [];
+    const { socket, session } = await openRealtimeSession({
+      callbacks: {
+        onError(error) {
+          errors.push(error);
+        },
+      },
+    });
+
+    socket.failNextSend = true;
+    const pending = session.detachLocalVaultFromServer();
+
+    await expect(pending).rejects.toThrow("send failed");
+    expect(errors).toEqual([]);
+    expect(socket.closed).toBe(true);
+  });
+
+  it("reports local vault replacement from the websocket close code", async () => {
+    const errors: Error[] = [];
+    const { socket, session } = await openRealtimeSession({
+      callbacks: {
+        onError(error) {
+          errors.push(error);
+        },
+      },
+    });
+
+    const pending = session.detachLocalVaultFromServer();
+    await waitForSentMessage(socket, 1);
+    socket.emit("close", { code: 4409, reason: "superseded by newer connection" });
+
+    await expect(pending).rejects.toMatchObject({
+      code: "local_vault_replaced",
+      message: "superseded by newer connection",
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(SyncRealtimeError);
+    expect(errors[0]).toMatchObject({
+      code: "local_vault_replaced",
+      message: "superseded by newer connection",
+    });
+  });
+
+  it("sends identical frames for Cloudflare auto-response across heartbeat ticks", async () => {
+    vi.useFakeTimers();
+
+    const errors: Error[] = [];
+    const { socket, session } = await openRealtimeSession({
+      clientOptions: { heartbeatIntervalMs: 1_000, heartbeatTimeoutMs: 250 },
+      callbacks: {
+        onError(error) {
+          errors.push(error);
+        },
+      },
+    });
+
+    for (const index of [1, 2]) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(socket.sent[index]).toBe(frames.heartbeat);
+      socket.emit("message", { data: frames.heartbeatAck });
+    }
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(errors).toEqual([]);
+    expect(socket.closed).toBe(false);
+
+    // Leave the next heartbeat unanswered to exercise the host deadline.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(socket.closed).toBe(true);
+    expect(errors).toEqual([]);
+    session.stopAutoSync();
+  });
+});

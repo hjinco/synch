@@ -1,12 +1,12 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { type RemoteEntryState, type SyncRealtimeSession, testPull, testScan, createAutoLoop, pushNow, createRealtimeClient, testEvents } from "@synch/sync-runtime/testing/engine";
+import { type RemoteEntryState, type SyncRealtimeSession, testPull, testScan, createAutoLoop, pushNow, createRealtimeClient, testEvents } from "@synch/sync-runtime/testing/integration";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { encryptSyncBlob, encryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
-import { SyncContentRuntime, hashBytes } from "@synch/sync-runtime/core";
+import { SyncContentRuntime, hashBytes } from "@synch/sync-runtime/content";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { SqliteSyncStore } from "./sqlite-store";
 import { getLocalStateById, getRemoteStateById, markEntryDirty } from "@synch/sync-runtime/testing";

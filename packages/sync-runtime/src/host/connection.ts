@@ -1,11 +1,11 @@
 import type { SyncRuntimeDeps } from "./platform";
 import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose, type SyncTokenResponse } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
-import { serverErrorFields } from "../remote/sync-pause";
+import { serverErrorFields } from "../transport/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { SyncRealtimeConnectionError, SyncRealtimeError, type SyncStorageStatus } from "../remote/realtime/contracts";
+import { SyncRealtimeConnectionError, SyncRealtimeError, type SyncStorageStatus } from "../transport/realtime/contracts";
 import { hostTimers } from "@synch/sync-transport/platform";
-import type { SyncRealtimeClient } from "../remote/realtime/client";
+import type { SyncRealtimeClient } from "../transport/realtime/client";
 import { isOffline } from "@synch/sync-transport/http";
 
 function mismatch(message: string) {

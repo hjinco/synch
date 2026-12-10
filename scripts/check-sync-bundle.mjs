@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { wasmBase64 } from "../packages/sync-runtime/src/bindings.js";
-import { wasmBase64 as fixtures } from "../packages/sync-runtime/src/crypto-fixtures.js";
+import { wasmBase64 } from "../packages/sync-runtime/src/wasm/bindings.js";
+import { wasmBase64 as fixtures } from "../packages/sync-runtime/tests/wasm/crypto-fixtures.js";
 
 const wasm = new WebAssembly.Module(Buffer.from(wasmBase64, "base64"));
 const exports = WebAssembly.Module.exports(wasm).map(item => item.name);

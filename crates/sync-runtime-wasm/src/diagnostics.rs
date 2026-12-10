@@ -59,9 +59,9 @@ fn from_js(row: &JsValue) -> Result<Record, JsValue> {
     })
 }
 
-#[wasm_bindgen(js_name = formatDiagnosticEvent, unchecked_return_type = "import('./diagnostics/types').SyncDiagnosticRecord")]
+#[wasm_bindgen(js_name = formatDiagnosticEvent, unchecked_return_type = "import('../diagnostics/types').SyncDiagnosticRecord")]
 pub fn format_event(
-    #[wasm_bindgen(unchecked_param_type = "import('./diagnostics/types').SyncDiagnosticEvent")]
+    #[wasm_bindgen(unchecked_param_type = "import('../diagnostics/types').SyncDiagnosticEvent")]
     event: JsValue,
     timestamp: &str,
 ) -> Result<JsValue, JsValue> {
@@ -71,7 +71,7 @@ pub fn format_event(
     to_js(&record)
 }
 
-#[wasm_bindgen(js_name = formatDiagnosticError, unchecked_return_type = "import('./diagnostics/types').SyncDiagnosticRecord")]
+#[wasm_bindgen(js_name = formatDiagnosticError, unchecked_return_type = "import('../diagnostics/types').SyncDiagnosticRecord")]
 #[allow(clippy::too_many_arguments)]
 pub fn format_error(
     phase: &str,
@@ -100,7 +100,7 @@ pub fn format_error(
 pub fn format_text(
     version: &str,
     #[wasm_bindgen(
-        unchecked_param_type = "readonly import('./diagnostics/types').SyncDiagnosticRecord[]"
+        unchecked_param_type = "readonly import('../diagnostics/types').SyncDiagnosticRecord[]"
     )]
     records: Array,
 ) -> Result<String, JsValue> {

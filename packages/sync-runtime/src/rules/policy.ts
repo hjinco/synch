@@ -1,4 +1,4 @@
-import { isReservedSyncPath } from "../bindings.js";
+import { isReservedSyncPath } from "../wasm/bindings.js";
 
 export { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "./defaults";
 export {
@@ -15,7 +15,7 @@ export {
   shouldSyncPath,
   shouldSyncVaultConfigPath,
   vaultPathAliasKey,
-} from "../bindings.js";
+} from "../wasm/bindings.js";
 
 export function isNeverSyncReservedPath(path: string): boolean {
   // Without a config directory only permanently excluded paths are reserved.

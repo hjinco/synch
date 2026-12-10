@@ -1,4 +1,5 @@
-export * from "./vault/ports";
+export { getAvailableConflictCopyPath } from "./host/conflict";
+export * from "./host/vault-ports";
 export {
   assertWritableVaultPath,
   ensureParentDirectories,
@@ -8,4 +9,4 @@ export {
   writeVaultBinary,
   writeVaultBinaryIfAbsent,
   writeVaultBytes,
-} from "./bindings.js";
+} from "./wasm/bindings.js";

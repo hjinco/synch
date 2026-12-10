@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { vaultPathAliasKey } from "../packages/sync-runtime/src/bindings.js";
+import { vaultPathAliasKey } from "../packages/sync-runtime/src/wasm/bindings.js";
 
 // Compare the shipped Wasm module with the JS implementation used before migration.
 // Run on Node with Unicode 16 when checking the compatibility baseline.
