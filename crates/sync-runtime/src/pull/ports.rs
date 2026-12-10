@@ -106,21 +106,16 @@ pub trait Planning: ReadStore {
     fn local_time(&self) -> Result<crate::rules::LocalTime, Self::Error>;
 }
 
-pub trait Preparation: Planning + QueryStore {
-    fn local_failure(&self, error: &Self::Error) -> LocalFailure;
-    fn stale(&self) -> Self::Error;
+pub trait PayloadIo: PathFilter {
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, Self::Error>;
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, Self::Error>;
-    fn local_events(
-        &self,
-    ) -> Result<impl crate::local::events::Events<Error = Self::Error>, Self::Error>;
-    fn local_queued(&self) -> Result<(), Self::Error>;
     async fn content(
         &self,
         slot: usize,
         request: &Download<'_>,
         check: Check<'_, Self::Error>,
     ) -> Result<(), Self::Error>;
+    async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), Self::Error>;
     async fn merge(
         &self,
         slot: usize,
@@ -128,14 +123,22 @@ pub trait Preparation: Planning + QueryStore {
         pending: &Pending,
         base: &Base,
     ) -> Result<Option<Merge>, Self::Error>;
+    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), Self::Error>;
+    fn release(&self, slot: usize);
+}
+
+pub trait Preparation: Planning + QueryStore + PayloadIo {
+    fn local_failure(&self, error: &Self::Error) -> LocalFailure;
+    fn stale(&self) -> Self::Error;
+    fn local_events(
+        &self,
+    ) -> Result<impl crate::local::events::Events<Error = Self::Error>, Self::Error>;
+    fn local_queued(&self) -> Result<(), Self::Error>;
     fn policy(&self) -> Result<crate::conflict::Policy, Self::Error>;
-    async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), Self::Error>;
 }
 
 pub trait Workspace: Listing + Preparation {
     fn changed_paths(&self, error: &Self::Error) -> Result<Vec<String>, Self::Error>;
-    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), Self::Error>;
-    fn release(&self, slot: usize);
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), Self::Error>;
     async fn apply(
         &self,

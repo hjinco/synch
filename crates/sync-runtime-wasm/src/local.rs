@@ -15,7 +15,7 @@ use sync_runtime::{
     },
     mutation::Metadata,
     mutation::*,
-    reconcile::{FileSource, Listed, Scan, ScanRules},
+    reconcile::{FileSource, Listed, Scan},
     store::{Op, Query},
 };
 use wasm_bindgen::prelude::*;
@@ -159,19 +159,12 @@ impl<P> Events for Io<P> {
     }
 }
 
-pub(crate) struct ScanSource {
-    pub listing: Listing,
-    pub policy: crate::rules::Policy,
-}
-type Scanner = Io<ScanSource>;
+type Scanner = Io<Listing>;
 impl Scan for Scanner {
     type Error = JsValue;
     type Local = Self;
     fn local(&self) -> &Self {
         self
-    }
-    fn rules(&self) -> &impl ScanRules<JsValue> {
-        &self.source.policy
     }
     async fn files(
         &self,
@@ -181,7 +174,6 @@ impl Scan for Scanner {
     ) -> Result<Vec<Listed>, JsValue> {
         decode(
             self.source
-                .listing
                 .files(source == FileSource::Config, offset as f64, count as f64)
                 .await?,
         )
@@ -190,7 +182,7 @@ impl Scan for Scanner {
         self.host.hidden(path).await
     }
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, JsValue> {
-        decode(self.source.listing.lookup(path).await?)
+        decode(self.source.lookup(path).await?)
     }
     type Budget = ByteBudget;
     fn budget(&self) -> ByteBudget {
@@ -198,7 +190,6 @@ impl Scan for Scanner {
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         self.source
-            .listing
             .hash_local(budget, file.handle, &file.path, file.stat.size)
             .await
     }
@@ -241,7 +232,8 @@ pub async fn hash_local_file(
     path: String,
     size: f64,
 ) -> Result<String, JsValue> {
-    let budget = shared.open()?;
+    let budget = shared.budget();
+    budget.check()?;
     io.hash_local(&budget, 0, &path, size).await
 }
 

@@ -11,3 +11,6 @@ getrandom = "0.3"
 hkdf = "0.12"
 sha2 = "0.10"
 zeroize = "1"
+futures-executor = "0.3"
+futures-util = { version = "0.3", default-features = false }
+sync-runtime = { path = "../sync-runtime" }

@@ -21,14 +21,14 @@ impl Files {
     }
     // A later source can override a file across page boundaries. Evaluate
     // live rules once per path, in the order of its first appearance.
-    pub async fn exclude<S: Scan>(
+    pub async fn exclude<E>(
         &mut self,
-        io: &S,
+        rules: &impl ScanRules<E>,
         exclusions: &mut selection::Exclusions,
-    ) -> Result<(), S::Error> {
+    ) -> Result<(), E> {
         for slot in &mut self.order {
             if let Some(file) = slot
-                && exclusions.excluded(io, &file.path).await?
+                && exclusions.excluded(rules, &file.path).await?
             {
                 self.indices.remove(&file.path);
                 *slot = None;
@@ -87,7 +87,8 @@ enum Resolution {
     Missing,
     Found(String),
 }
-struct Lookup<'a, S> {
+struct Lookup<'a, S, R> {
+    rules: &'a R,
     io: &'a S,
     options: Options,
     files: &'a mut Files,
@@ -95,7 +96,7 @@ struct Lookup<'a, S> {
     changes: &'a mut Changes,
     aliases: Option<Spellings>,
 }
-impl<S: Scan> Lookup<'_, S> {
+impl<S: Scan, R: ScanRules<S::Error>> Lookup<'_, S, R> {
     async fn alias(&mut self, path: &str) -> Result<Option<String>, S::Error> {
         if !self.options.aliases {
             return Ok(None);
@@ -127,7 +128,7 @@ impl<S: Scan> Lookup<'_, S> {
                 Missing
             });
         }
-        if !io.rules().included(path)? || io.rules().device(path)? {
+        if !self.rules.included(path)? || self.rules.device(path)? {
             return Ok(Missing);
         }
         let file = io.lookup(path).await?;
@@ -135,19 +136,19 @@ impl<S: Scan> Lookup<'_, S> {
             self.files.remove(path);
         }
         let Some(file) = file else {
-            return Ok(if io.rules().excluded_alias(path).await?.excluded() {
+            return Ok(if self.rules.excluded_alias(path).await?.excluded() {
                 Excluded
             } else {
                 Missing
             });
         };
-        if io.rules().device(&file.path)? {
+        if self.rules.device(&file.path)? {
             return Ok(Excluded);
         }
         if e.local.is_none() && file.path == path {
             return Ok(Missing);
         }
-        if !io.rules().included(&file.path)?
+        if !self.rules.included(&file.path)?
             || (self.options.exclusions && io.hidden(&file.path).await?)
         {
             if e.local.is_some() || e.dirty.is_some() {
@@ -175,12 +176,14 @@ fn live(row: Option<&Row>) -> Option<&str> {
 }
 pub(super) async fn index<S: Scan>(
     io: &S,
+    rules: &impl ScanRules<S::Error>,
     options: Options,
     files: &mut Files,
     entries: &[Entry],
     changes: &mut Changes,
 ) -> Result<Owners, S::Error> {
     let mut scan = Lookup {
+        rules,
         io,
         options,
         files,

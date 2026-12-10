@@ -552,3 +552,87 @@ fn one_shot_pull_commits_each_page_and_resumes_after_a_failed_write() {
     .now_or_never()
     .unwrap()
 }
+
+impl crate::application::CommandHost<Rc<replica::Server>> for Device {
+    type Executor = sync_native::LocalTasks<String>;
+
+    fn transfers(&self) -> crate::transfer::Driver<Self::Executor> {
+        self.session.transfers.clone()
+    }
+
+    async fn close_store(store: Rc<Vault>) -> Result<()> {
+        store.command_events.borrow_mut().push("close");
+        if store.fail_close.get() {
+            return Err("close failed".into());
+        }
+        Ok(())
+    }
+
+    fn release(&self) -> impl AsyncFnOnce() -> Result<()> + use<> {
+        let events = self.vault.command_events.clone();
+        async move || {
+            events.borrow_mut().push("release");
+            Ok(())
+        }
+    }
+}
+
+fn command(mut device: Device) -> Result<crate::application::SyncResult> {
+    let mut executor = std::mem::take(&mut device.executor);
+    let engine = device.engine.clone();
+    let events = device.vault.command_events.clone();
+    let transfers = device.session.transfers.clone();
+    let result = executor.run(crate::application::sync_once(device, |_| Ok(())));
+    assert_eq!(*events.borrow(), ["close", "release"]);
+    assert!(engine.store().is_none());
+    assert!(engine.links.session().is_none());
+    assert!(
+        executor
+            .run(transfers.download((), async { Ok(vec![1u8]) }))
+            .is_err()
+    );
+    result
+}
+
+#[test]
+fn native_commands_exchange_encrypted_files_and_release_both_sessions() {
+    let (a, b) = pair();
+    a.disk().put("from-a.md", "private sender content");
+    b.disk().put("from-b.md", "private receiver content");
+    let remote = a.remote.clone();
+    let receiver = b.vault.clone();
+    assert!(command(a).unwrap().complete);
+    let blobs = remote.blobs.borrow();
+    assert_eq!(blobs.len(), 1);
+    let plaintext = b"private sender content";
+    assert!(
+        !blobs
+            .values()
+            .next()
+            .unwrap()
+            .windows(plaintext.len())
+            .any(|bytes| bytes == plaintext)
+    );
+    drop(blobs);
+    assert!(command(b).unwrap().complete);
+    assert_eq!(
+        receiver.disk.text("from-a.md").as_deref(),
+        Some("private sender content")
+    );
+    let c = Device::new("fresh", &remote);
+    let fresh = c.vault.clone();
+    assert!(command(c).unwrap().complete);
+    assert_eq!(
+        fresh.disk.text("from-b.md").as_deref(),
+        Some("private receiver content")
+    );
+}
+
+#[test]
+fn native_command_closes_after_scan_failure_and_surfaces_close_failure() {
+    let (a, b) = pair();
+    a.live.fail_scan.set(true);
+    assert_eq!(command(a).err().as_deref(), Some("scan failed"));
+    b.vault.fail_close.set(true);
+    assert_eq!(command(b).err().as_deref(), Some("close failed"));
+}

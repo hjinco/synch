@@ -48,7 +48,7 @@ impl Host for JsHost {
         self.cipher.inner()
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
-        self.context.policy.host.budget.request(bytes).await
+        self.context.policy.host.live.budget.request(bytes).await
     }
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<Transfer, JsValue> {
         Ok(Primitives::download_log(self.js.as_ref()).transfer(path, size))
@@ -58,7 +58,7 @@ impl Host for JsHost {
     }
     async fn download(&self, blob_id: &str, transfer: &Transfer) -> Result<JsBytes, JsValue> {
         let policy = self.context.policy.clone();
-        let transfers = policy.host.transfers.clone();
+        let transfers = policy.host.live.transfers.clone();
         let js = crate::blob::BlobFetch::blobs(self.js.as_ref());
         let vault = self.context.vault.clone();
         let id = blob_id.to_owned();
@@ -106,8 +106,8 @@ pub(super) fn open(
     store: Store,
     vault: String,
     policy: crate::rules::Policy,
-) -> Content {
-    Rc::new(Payloads::new(JsHost {
+) -> JsHost {
+    JsHost {
         context: Download {
             store,
             vault,
@@ -115,5 +115,5 @@ pub(super) fn open(
         },
         js: host,
         cipher,
-    }))
+    }
 }

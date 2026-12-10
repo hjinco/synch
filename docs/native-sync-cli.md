@@ -6,11 +6,46 @@ Keep command parsing, account selection, prompts and exit codes in the CLI.
 Put reusable OS adapters alongside [NativeCrypto](../crates/sync-native/src/crypto.rs).
 The Obsidian plugin continues to use the JS host.
 
-Implement [ApplicationHost](../crates/sync-runtime/src/application.rs) for the
-native session. Supply file scans, watcher registration, session availability
-and diagnostic callbacks. Deliver timer callbacks to `SyncRuntime::tick`.
-The [native tests](../crates/sync-runtime/src/test_support/sync/roundtrip/live/application.rs)
-exercise the same operations that the TypeScript CLI calls through Wasm.
+## Run a single sync
+
+The native crate provides a local executor, cryptography and the
+[`sync_once` command](../crates/sync-runtime/src/application/command.rs).
+The caller supplies an open vault host. The
+[native round-trip tests](../crates/sync-runtime/src/test_support/sync/roundtrip/live/application.rs)
+use in-memory files, storage and a scripted peer. The production filesystem,
+SQLite, account and network adapters still live in the TypeScript CLI.
+
+```rust
+let result = executor.run(sync_native::sync_once(host, |_| Ok(())))?;
+```
+
+Check `result.complete` before reporting success. The callback receives the
+scan before the connection opens. The command consumes the host, closes the
+store and releases the session even if sync returns an error. Drive the future
+to completion so cleanup can finish. If sync and cleanup both fail, the
+command returns the sync error.
+
+Build the host around these shared components.
+
+- [LiveSession](../crates/sync-runtime/src/application/resources.rs) owns
+  connection lifetimes, transfers, the retry cache and journal replay. Pass
+  the vault byte budget and tasks from the same native executor that runs
+  the command. Keep file bytes in `Vec<u8>` on native and `Uint8Array` on Wasm.
+- [TransferHost](../crates/sync-runtime/src/application/driver.rs) supplies
+  the socket, store, file access and upload and pull adapters. The shared
+  driver selects the pull mode, checks stale revisions and tracks progress.
+  Use [PullContent](../crates/sync-runtime/src/pull/session.rs) for lazy
+  payload creation after authorization. The runtime binds scan rules to
+  the store attachment before opening the first listing.
+- [ApplicationHost](../crates/sync-runtime/src/application.rs) supplies scans,
+  event registration, session availability and diagnostics. Deliver timers
+  to `SyncRuntime::tick`. Implement `CommandHost` for one-shot cleanup.
+
+Run `cargo test -p sync-runtime --lib native_command` to exercise encrypted
+exchange and cleanup. Run `cargo test -p sync-native` to check detached
+transfer execution and shutdown.
+
+For a long-lived host, call the runtime methods directly.
 
 | Command | Rust entry point |
 | --- | --- |

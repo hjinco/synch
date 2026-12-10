@@ -50,8 +50,7 @@ impl SharedBudget {
 }
 
 impl SharedBudget {
-    pub(crate) fn open(&self) -> Result<ByteBudget, JsValue> {
-        self.budget.check()?;
-        Ok(self.budget.clone())
+    pub(crate) fn budget(&self) -> ByteBudget {
+        self.budget.clone()
     }
 }

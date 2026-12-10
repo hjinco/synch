@@ -41,9 +41,6 @@ impl Scan for Vault {
     fn local(&self) -> &Self {
         self
     }
-    fn rules(&self) -> &impl ScanRules<Self::Error> {
-        self
-    }
     fn stale(&self) -> &'static str {
         "stale"
     }
@@ -171,6 +168,7 @@ fn options(v: &Vault) -> Options {
 }
 fn run(v: &Vault) -> Summary {
     attempt(
+        v,
         v,
         options(v),
         crate::coordinator::Coordinator::default().watch(),
@@ -340,6 +338,7 @@ fn completed_hashes_wait_for_listing_order_before_any_write() {
     v.defer_first.set(true);
     let mut work = std::pin::pin!(attempt(
         &v,
+        &v,
         options(&v),
         crate::coordinator::Coordinator::default().watch(),
         || Ok(()),
@@ -413,6 +412,7 @@ fn failed_hash_drains_admitted_reads_without_starting_more_or_committing() {
     v.fail_second = true;
     let mut run = Box::pin(attempt(
         &v,
+        &v,
         options(&v),
         crate::coordinator::Coordinator::default().watch(),
         || Ok(()),
@@ -443,6 +443,7 @@ fn a_scan_rechecks_the_attachment_before_sending_the_next_batch() {
     };
     let state = crate::coordinator::Coordinator::default();
     let result = attempt(
+        &v,
         &v,
         options(&v),
         state.watch(),
@@ -479,7 +480,7 @@ fn a_discarded_rows_original_path_still_invalidates_the_scan() {
             .unwrap()
             .unwrap(),
     );
-    let result = attempt(&v, options(&v), watch, || Ok(()), || {})
+    let result = attempt(&v, &v, options(&v), watch, || Ok(()), || {})
         .now_or_never()
         .unwrap();
     assert_eq!(result.err(), Some("stale"));
@@ -507,7 +508,7 @@ fn operations_rebuild_a_stale_snapshot_but_do_not_repeat_a_failed_commit() {
             || "rules changed",
             || "store changed",
             || {
-                Ok((options(&Vault::default()), async || {
+                Ok((options(&Vault::default()), Vault::default(), async || {
                     attempts.set(attempts.get() + 1);
                     if attempts.get() == 1 {
                         let keys = Resources {
@@ -543,7 +544,7 @@ fn rejects_a_snapshot_invalidated_by_rules_or_store_changes_and_accepts_a_fresh_
                 || "rules changed",
                 || "store changed",
                 || {
-                    Ok((options(&Vault::default()), async || {
+                    Ok((options(&Vault::default()), Vault::default(), async || {
                         let mut v = vault(&["new.md"], vec![]);
                         v.listing = gate.clone();
                         v.log = log.clone();
@@ -592,6 +593,7 @@ fn invalidation_drains_the_running_hash_without_reading_the_next_file() {
     v.defer_first.set(true);
     let current = Cell::new(true);
     let mut scan = Box::pin(attempt(
+        &v,
         &v,
         Options {
             concurrency: 1,

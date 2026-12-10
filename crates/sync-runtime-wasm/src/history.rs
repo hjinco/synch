@@ -8,6 +8,7 @@ use crate::{
 };
 use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
 use serde::{Serialize, de::DeserializeOwned};
+use sync_runtime::application::TransferHost as _;
 use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{history::*, mutation::Context, operations::PullMode};
 use wasm_bindgen::prelude::*;
@@ -172,7 +173,7 @@ impl PreviewHost for Io {
     fn fetch(&self) -> Result<Self::Fetch, JsValue> {
         let js = crate::blob::BlobFetch::from(self.host.clone());
         Ok(crate::blob::JsFetch {
-            transfers: self.run.transfers.clone(),
+            transfers: self.run.live.transfers.clone(),
             cipher: self.cipher()?,
             authorization: js.authorize("download")?,
             js,

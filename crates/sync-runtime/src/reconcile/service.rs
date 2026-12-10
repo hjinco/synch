@@ -73,7 +73,7 @@ pub trait Scan {
     type Error;
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
-    fn rules(&self) -> &impl ScanRules<Self::Error>;
+
     fn stale(&self) -> Self::Error;
     async fn files(
         &self,
@@ -231,6 +231,7 @@ async fn hashes<S: Scan>(
 
 pub(crate) async fn attempt<S: Scan>(
     io: &S,
+    rules: &impl ScanRules<S::Error>,
     options: Options,
     watch: Watch,
     check: impl Fn() -> Result<(), S::Error>,
@@ -253,13 +254,21 @@ pub(crate) async fn attempt<S: Scan>(
             }
         }
     }
-    files.exclude(io, &mut exclusions).await?;
+    files.exclude(rules, &mut exclusions).await?;
     check()?;
     let entries = io.local().query(Query::ReconcileStates).await?;
     let mut changes = Changes::default();
-    let entries =
-        selection::select(io, options, &files, entries, &mut changes, &mut exclusions).await?;
-    let owners = owners::index(io, options, &mut files, &entries, &mut changes).await?;
+    let entries = selection::select(
+        io,
+        rules,
+        options,
+        &files,
+        entries,
+        &mut changes,
+        &mut exclusions,
+    )
+    .await?;
+    let owners = owners::index(io, rules, options, &mut files, &entries, &mut changes).await?;
     let mut summary = Summary::default();
     let mut requested = vec![];
     for file in files.ordered() {

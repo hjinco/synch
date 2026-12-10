@@ -2,9 +2,8 @@ use super::*;
 use push::payload::{Host, Uploaded};
 pub(super) struct Session<'a> {
     pub device: &'a Device,
-    pub live: Option<(u64, Rc<replica::Server>)>,
+    pub live: Option<Rc<replica::Server>>,
     pub writer: &'a Disk,
-    pub state: coordinator::Coordinator,
     pub vault: String,
 }
 impl sync_platform::Content for &Device {
@@ -151,19 +150,20 @@ impl<'a> adapter::Host for Session<'a> {
     type Owners = Disk;
     type Files = Disk;
     type Writer = &'a Disk;
-    fn workspace<'b>(
-        &'b self,
-        guard: &'b dyn workspace::Guard<String>,
-    ) -> workspace::Workspace<'b, Disk, Disk, Disk, Self::Writer> {
-        workspace::Workspace {
-            guard,
-            writer: &self.writer,
-            state: &self.state,
-            owners: self.writer,
-            store: self.writer,
-            files: self.writer,
-            limit: self.device.live.limit.get().unwrap_or(1_000_000),
-        }
+    fn writer(&self) -> &Self::Writer {
+        &self.writer
+    }
+    fn owners(&self) -> &Disk {
+        self.writer
+    }
+    fn store(&self) -> &Disk {
+        self.writer
+    }
+    fn files(&self) -> &Disk {
+        self.writer
+    }
+    fn limit(&self) -> u64 {
+        self.device.live.limit.get().unwrap_or(1_000_000)
     }
     fn uploads(&self) -> &&'a Device {
         &self.device
@@ -208,15 +208,6 @@ impl<'a> adapter::Host for Session<'a> {
     }
     fn interrupted(&self) -> bool {
         self.device.interrupted.get()
-            || self.live.as_ref().is_some_and(|(run, _)| {
-                self.device
-                    .engine
-                    .core
-                    .scheduler
-                    .schedule
-                    .borrow()
-                    .should_yield_push(*run)
-            })
     }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>> {
         Ok(self
@@ -248,7 +239,7 @@ impl<'a> adapter::Host for Session<'a> {
         if self
             .live
             .as_ref()
-            .is_some_and(|(_, socket)| socket.closed.get() != 0)
+            .is_some_and(|socket| socket.closed.get() != 0)
         {
             return Err("closed".into());
         }

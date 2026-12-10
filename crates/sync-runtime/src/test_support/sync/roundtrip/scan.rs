@@ -55,7 +55,6 @@ impl Disk {
 }
 struct Scanner<'a> {
     disk: &'a Disk,
-    policy: operations::FileOperation<&'a Device>,
 }
 impl<'a> reconcile::Scan for Scanner<'a> {
     type Error = String;
@@ -63,9 +62,7 @@ impl<'a> reconcile::Scan for Scanner<'a> {
     fn local(&self) -> &Self::Local {
         &self.disk
     }
-    fn rules(&self) -> &impl reconcile::ScanRules<String> {
-        &self.policy
-    }
+
     fn stale(&self) -> String {
         "stale".into()
     }
@@ -142,16 +139,11 @@ impl operations::LocalHost for &Device {
         self.engine
             .scan(
                 self,
-                |_, policy| {
+                |_| {
                     let disk = self.disk();
                     let options =
                         reconcile::Options::new(true, true, !disk.hidden.is_empty(), None);
-                    Ok((options, async move || {
-                        Ok(Scanner {
-                            disk,
-                            policy: policy.clone(),
-                        })
-                    }))
+                    Ok((options, async move || Ok(Scanner { disk })))
                 },
                 |e| e == "stale",
             )
@@ -248,17 +240,12 @@ fn scan_setup_cannot_attach_an_old_listing_to_a_new_operation() {
                 .engine
                 .scan(
                     &&a,
-                    |_, policy| {
+                    |_| {
                         invalidate(&a, reattach);
                         let disk = a.disk();
                         Ok((
                             reconcile::Options::new(true, true, false, None),
-                            async move || {
-                                Ok(Scanner {
-                                    disk,
-                                    policy: policy.clone(),
-                                })
-                            },
+                            async move || Ok(Scanner { disk }),
                         ))
                     },
                     |_| false,

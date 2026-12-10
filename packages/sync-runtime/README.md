@@ -250,10 +250,9 @@ runtime, read or reservation to finish releases the budget.
 
 ## Native CLI
 
-When porting the CLI to Rust, implement the
-[sync-platform](../../crates/sync-platform) interfaces in
-[sync-native](../../crates/sync-native) so the CLI can call the Rust runtime
-directly. Obsidian will continue to use Wasm.
+The [native adapter guide](../../docs/native-sync-cli.md) covers the shared
+session, transfer driver and one-shot command. The current CLI and Obsidian
+plugin both use Wasm. Native tests run the Rust engine with a scripted peer.
 
 ## Tests
 

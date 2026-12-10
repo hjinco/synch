@@ -27,7 +27,11 @@ fn reattachment_while_hashing_discards_the_scan_before_any_write() {
             &state,
             || "rules",
             || "store",
-            || Ok((opts, async || Ok(next.borrow_mut().take().unwrap()))),
+            || {
+                Ok((opts, Vault::default(), async || {
+                    Ok(next.borrow_mut().take().unwrap())
+                }))
+            },
             |_| false,
         )
     };
@@ -130,6 +134,7 @@ fn lookup_failure_never_turns_into_a_delete() {
     let mut v = vault(&[], vec![entry("a", "photo.jpg", 2)]);
     v.fail_lookup = true;
     let result = attempt(
+        &v,
         &v,
         options(&v),
         Coordinator::default().watch(),

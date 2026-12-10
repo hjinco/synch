@@ -40,7 +40,9 @@ struct Waiting {
 }
 
 #[derive(Default)]
-struct Vault {
+pub(crate) struct Vault {
+    command_events: std::rc::Rc<RefCell<Vec<&'static str>>>,
+    fail_close: Cell<bool>,
     queued_edits: Cell<usize>,
     remote: Option<std::rc::Rc<roundtrip::Remote>>,
     pages: RefCell<VecDeque<Result<Page>>>,
@@ -404,19 +406,7 @@ impl Planning for Vault {
     }
 }
 
-impl Preparation for Vault {
-    fn local_failure(&self, error: &String) -> LocalFailure {
-        if error != "stale" {
-            LocalFailure::Other
-        } else if self.disk.changed_paths.borrow().is_empty() {
-            LocalFailure::Stale
-        } else {
-            LocalFailure::FilesChanged
-        }
-    }
-    fn stale(&self) -> String {
-        "stale".into()
-    }
+impl PayloadIo for Vault {
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64> {
         match &self.encrypted {
             Some(payloads) => payloads.estimate(sizes, paths).await,
@@ -425,13 +415,6 @@ impl Preparation for Vault {
     }
     async fn hash(&self, _: usize, path: &str) -> Result<Option<String>> {
         self.disk.hash(path).await
-    }
-    fn local_events(&self) -> Result<impl crate::local::events::Events<Error = String>> {
-        Ok(&self.disk)
-    }
-    fn local_queued(&self) -> Result<()> {
-        self.queued_edits.set(self.queued_edits.get() + 1);
-        Ok(())
     }
     async fn content(&self, slot: usize, r: &Download<'_>, check: Check<'_, String>) -> Result<()> {
         assert!(self.reserved.borrow().contains(&slot));
@@ -467,6 +450,10 @@ impl Preparation for Vault {
         }
         Ok(())
     }
+    async fn copy(&self, _: usize, from: &str, to: &str) -> Result<()> {
+        self.disk.copy(from, to);
+        Ok(())
+    }
     async fn merge(
         &self,
         slot: usize,
@@ -478,25 +465,6 @@ impl Preparation for Vault {
             Some(payloads) => payloads.merge(slot, id, dirty, base).await,
             None => Ok(None),
         }
-    }
-    fn policy(&self) -> Result<crate::conflict::Policy> {
-        use crate::conflict::Policy;
-        self.policy_reads.set(self.policy_reads.get() + 1);
-        Ok(if self.prefer_remote.get() {
-            Policy::PreferRemote
-        } else {
-            Policy::ConflictCopy
-        })
-    }
-    async fn copy(&self, _: usize, from: &str, to: &str) -> Result<()> {
-        self.disk.copy(from, to);
-        Ok(())
-    }
-}
-
-impl Workspace for Vault {
-    fn changed_paths(&self, _: &String) -> Result<Vec<String>> {
-        Ok(self.disk.changed_paths.take())
     }
     async fn reserve(&self, slot: usize, bytes: f64) -> Result<()> {
         if let Some(payloads) = &self.encrypted {
@@ -512,6 +480,43 @@ impl Workspace for Vault {
             payloads.release(slot);
         }
         assert!(self.reserved.borrow_mut().remove(&slot))
+    }
+}
+
+impl Preparation for Vault {
+    fn local_failure(&self, error: &String) -> LocalFailure {
+        if error != "stale" {
+            LocalFailure::Other
+        } else if self.disk.changed_paths.borrow().is_empty() {
+            LocalFailure::Stale
+        } else {
+            LocalFailure::FilesChanged
+        }
+    }
+    fn stale(&self) -> String {
+        "stale".into()
+    }
+    fn local_events(&self) -> Result<impl crate::local::events::Events<Error = String>> {
+        Ok(&self.disk)
+    }
+    fn local_queued(&self) -> Result<()> {
+        self.queued_edits.set(self.queued_edits.get() + 1);
+        Ok(())
+    }
+    fn policy(&self) -> Result<crate::conflict::Policy> {
+        use crate::conflict::Policy;
+        self.policy_reads.set(self.policy_reads.get() + 1);
+        Ok(if self.prefer_remote.get() {
+            Policy::PreferRemote
+        } else {
+            Policy::ConflictCopy
+        })
+    }
+}
+
+impl Workspace for Vault {
+    fn changed_paths(&self, _: &String) -> Result<Vec<String>> {
+        Ok(self.disk.changed_paths.take())
     }
     fn failed(&self, _: &FileEvent, _: &str) -> Result<()> {
         Ok(())

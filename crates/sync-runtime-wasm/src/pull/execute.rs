@@ -159,7 +159,7 @@ impl Apply for Io {
         combined.into()
     }
     fn invalidate(&self) {
-        self.policy.host.resources.invalidate_replay(&self.policy)
+        self.policy.host.live.invalidate_replay(&self.policy)
     }
     fn queued(&self) -> Result<(), JsValue> {
         self.policy.host.notify_local()

@@ -86,3 +86,17 @@ pub trait Crypto {
     /// Fills `out` from a cryptographically secure source.
     fn random(&self, out: &mut [u8]) -> Result<(), Self::Error>;
 }
+
+#[allow(async_fn_in_trait)]
+pub trait TransferExecutor: Clone + 'static {
+    type Error: 'static;
+    type Log: 'static;
+    /// Monotonic milliseconds.
+    fn now(&self) -> f64;
+    /// Schedule on a later turn of the runtime thread.
+    fn spawn(&self, task: impl Future<Output = ()> + 'static);
+    fn closed(&self) -> Self::Error;
+    fn congested(&self, error: &Self::Error) -> bool;
+    async fn begin(log: &Self::Log, stage: &str) -> Result<(), Self::Error>;
+    fn end(log: &Self::Log, stage: &str, success: bool) -> Result<(), Self::Error>;
+}

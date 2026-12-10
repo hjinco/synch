@@ -5,19 +5,7 @@ use crate::{push::payload::Uploaded, reply::Reply};
 use std::{cell::RefCell, rc::Rc};
 use sync_platform::Bytes;
 
-#[allow(async_fn_in_trait)]
-pub trait Host: Clone + 'static {
-    type Error: 'static;
-    type Log: 'static;
-    /// Monotonic milliseconds.
-    fn now(&self) -> f64;
-    /// Schedule on a later turn of the runtime thread.
-    fn spawn(&self, task: impl Future<Output = ()> + 'static);
-    fn closed() -> Self::Error;
-    fn congested(error: &Self::Error) -> bool;
-    async fn begin(log: &Self::Log, stage: &str) -> Result<(), Self::Error>;
-    fn end(log: &Self::Log, stage: &str, success: bool) -> Result<(), Self::Error>;
-}
+pub use sync_platform::TransferExecutor as Host;
 
 /// Only a server rejection can mean a duplicate, a quota limit or an oversized
 /// file. Host failures retain their identity even if they carry an HTTP status.
@@ -122,7 +110,7 @@ impl<H: Host> Driver<H> {
     }
 
     fn failed(&self, direction: Direction, now: f64, error: &H::Error) {
-        let congested = H::congested(error);
+        let congested = self.host.congested(error);
         self.state
             .borrow_mut()
             .queue
@@ -161,7 +149,7 @@ impl<H: Host> Driver<H> {
                     job(Ok(self.clone()));
                 }
             }
-            Err(job) => job(Err(H::closed())),
+            Err(job) => job(Err(self.host.closed())),
         }
         reply.wait().await
     }
@@ -220,7 +208,7 @@ impl<H: Host> Driver<H> {
             (queued, waiter)
         };
         for job in queued {
-            job(Err(H::closed()));
+            job(Err(self.host.closed()));
         }
         async move {
             if let Some(waiter) = waiter {

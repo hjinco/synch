@@ -5,7 +5,8 @@ mod local;
 pub use crate::scheduler::{SESSION_STORE_CHANGED, StoreWatch};
 pub use local::{LocalHost, ScanResult};
 mod selection;
-pub use execution::{FileHost, FileOperation, SessionResources};
+pub(crate) use execution::SessionResources;
+pub use execution::{FileHost, FileOperation};
 pub use selection::FileSelection;
 
 use crate::{coordinator::Coordinator, pull, reconcile, rules::PathRules};
@@ -146,19 +147,23 @@ impl Operations {
         Ok(())
     }
 
-    pub(crate) async fn reconcile<I: reconcile::Scan, F: AsyncFn() -> Result<I, I::Error>>(
+    pub(crate) async fn reconcile<
+        I: reconcile::Scan,
+        R: reconcile::ScanRules<I::Error>,
+        F: AsyncFn() -> Result<I, I::Error>,
+    >(
         &self,
         state: &Coordinator,
         rules_changed: impl Fn() -> I::Error,
         store_changed: impl Fn() -> I::Error,
-        prepare: impl FnOnce() -> Result<(reconcile::Options, F), I::Error>,
+        prepare: impl FnOnce() -> Result<(reconcile::Options, R, F), I::Error>,
         changed: impl Fn(&I::Error) -> bool,
     ) -> Result<reconcile::Summary, I::Error> {
         // Only rebuild snapshots before the first write. A failed commit may
         // already have persisted part of the batch.
         let version = self.file_version();
         let check = || version.check(self, &store_changed, &rules_changed);
-        let (options, open) = prepare()?;
+        let (options, rules, open) = prepare()?;
         let writing = Cell::new(false);
         let mut summary = crate::coordinator::retry(
             async || {
@@ -166,7 +171,7 @@ impl Operations {
                 let watch = state.watch();
                 let io = open().await?;
                 check()?;
-                reconcile::attempt(&io, options, watch, check, || writing.set(true)).await
+                reconcile::attempt(&io, &rules, options, watch, check, || writing.set(true)).await
             },
             |error| !writing.get() && changed(error),
         )

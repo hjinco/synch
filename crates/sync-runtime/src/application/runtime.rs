@@ -99,7 +99,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub async fn scan<R, I, F>(
         &self,
         host: &R,
-        prepare: impl FnOnce(T, FileOperation<R>) -> Result<(crate::reconcile::Options, F), S::Error>,
+        prepare: impl FnOnce(T) -> Result<(crate::reconcile::Options, F), S::Error>,
         stale: impl Fn(&S::Error) -> bool,
     ) -> Result<crate::reconcile::Summary, S::Error>
     where
@@ -115,7 +115,8 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 || host.store_changed("local work"),
                 || {
                     let policy = FileOperation::new(host, store.deferred());
-                    prepare(store, policy)
+                    let (options, open) = prepare(store)?;
+                    Ok((options, policy, open))
                 },
                 stale,
             )
@@ -142,11 +143,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     >(
         &self,
         host: &R,
-        priority: Vec<String>,
-        workers: Option<usize>,
+        batch: crate::push::adapter::Batch,
         started: impl FnOnce() -> Result<(), S::Error>,
         authorize: impl AsyncFnOnce() -> Result<String, S::Error>,
-        open: impl FnOnce(T, Coordinator, FileOperation<R>, String) -> Result<H, S::Error>,
+        open: impl FnOnce(T, FileOperation<R>, String) -> Result<H, S::Error>,
     ) -> Result<crate::push::service::PushResult, S::Error> {
         let epoch = self.core.scheduler.store_epoch();
         let (store, state) = self.attachment()?;
@@ -164,10 +164,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let (vault, cursor) = policy
             .prepare_push(authorize, async || store.cursor().await)
             .await?;
-        let io = open(store, state, policy.clone(), vault)?;
+        let io = open(store, policy.clone(), vault)?;
         self.core.check_store(host, epoch, "push")?;
-        let service = crate::push::service::PushService::new(cursor, priority, workers);
-        crate::push::adapter::drain(io, service, policy, &self.uploads).await
+        crate::push::adapter::drain(io, cursor, batch, state, policy, &self.uploads).await
     }
 }
 

@@ -29,7 +29,7 @@ impl Scan {
             .engine
             .scan(
                 runtime,
-                |store, policy| {
+                |store| {
                     let cipher = crate::crypto::open_cipher(self)?;
                     let options = sync_runtime::reconcile::Options::new(
                         self.lookup(),
@@ -43,12 +43,9 @@ impl Scan {
                             self.clone().into(),
                             store.clone().into(),
                             cipher.clone(),
-                            &runtime.budget,
+                            &runtime.live.budget,
                         )
-                        .with_source(crate::local::ScanSource {
-                            listing,
-                            policy: policy.clone(),
-                        }))
+                        .with_source(listing))
                     }))
                 },
                 |error| runtime.io.is_stale_local(error),

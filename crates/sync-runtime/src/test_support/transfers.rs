@@ -46,10 +46,10 @@ impl Host for Runtime {
     fn spawn(&self, task: impl Future<Output = ()> + 'static) {
         self.0.borrow_mut().push_back(task.boxed_local());
     }
-    fn closed() -> Self::Error {
+    fn closed(&self) -> Self::Error {
         "closed"
     }
-    fn congested(error: &Self::Error) -> bool {
+    fn congested(&self, error: &Self::Error) -> bool {
         crate::transfer::congested(error.parse().ok(), None, Some(error))
     }
     async fn begin(log: &Log, _: &str) -> Result<(), Self::Error> {

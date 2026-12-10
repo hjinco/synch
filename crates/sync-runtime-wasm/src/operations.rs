@@ -44,16 +44,13 @@ impl SyncRuntime {
         io: crate::connection::Io,
         shared: &crate::memory::SharedBudget,
     ) -> Result<Self, JsValue> {
-        let budget = shared.open()?;
+        let live = crate::scheduler::Live::open(shared.budget(), crate::transfer::Browser)?;
         let app = io.app();
         let engine = Rc::new(Engine::default());
         let session = Rc::new(RefCell::new(None));
         let run = Run {
             session: Rc::downgrade(&session),
-            budget,
-            transfers: crate::transfer::BlobTransfers::new(crate::transfer::Browser),
-            resources: Default::default(),
-            connections: Default::default(),
+            live,
             engine: engine.clone(),
             app,
             vault: io.vault(),

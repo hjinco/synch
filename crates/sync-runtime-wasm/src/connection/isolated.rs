@@ -115,7 +115,7 @@ impl SyncRuntime {
 impl SyncRuntime {
     fn begin_read_only(&self) -> Result<Promise, JsValue> {
         let run = self.run()?;
-        let replica = Session::new(&run, run.connections.replica());
+        let replica = Session::new(&run, run.live.connections.replica());
         let work = self.engine.pull_only(replica)?;
         Ok(future_to_promise(async move {
             work.await?;

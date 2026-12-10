@@ -146,7 +146,7 @@ impl connection::Host for Run {
     async fn credentials(&self) -> Result<Credentials, JsValue> {
         Ok(Credentials {
             store: self.store()?,
-            signal: self.connections.signal(),
+            signal: self.live.connections.signal(),
             connection_epoch: self.engine.links.epoch(),
             token: self.app.token().await?,
         })
@@ -169,7 +169,7 @@ impl connection::Host for Run {
             .await
     }
     fn abort(&self) {
-        self.connections.cancel_auto()
+        self.live.connections.cancel_auto()
     }
     fn mismatch(&self, message: &str) -> JsValue {
         self.io

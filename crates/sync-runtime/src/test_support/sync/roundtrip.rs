@@ -199,10 +199,19 @@ impl crate::SessionStore for Rc<Vault> {
 }
 const VAULT_ID: &str = "vault";
 
+type Live = crate::application::LiveSession<
+    Rc<replica::Server>,
+    replica::NoAbort,
+    sync_native::LocalTasks<String>,
+    Vec<u8>,
+>;
+
 pub(crate) struct Device {
+    executor: sync_native::Executor,
+    session: Rc<Live>,
     key: Zeroizing<[u8; 32]>,
     limit: Option<f64>,
-    retry_cache: crate::memory::RetryCache<Vec<u8>, String>,
+    retry_cache: Rc<crate::memory::RetryCache<Vec<u8>, String>>,
     live: live::Network,
     interrupted: Cell<bool>,
     upload_reads: Cell<usize>,
@@ -259,10 +268,18 @@ impl Device {
         )));
         let vault = Rc::new(vault);
         engine.set_store(vault.clone(), Default::default());
+        let executor = sync_native::Executor::default();
+        let session = Live::open(
+            vault.disk.budget().clone(),
+            executor.tasks(|| "closed".into(), |_| false),
+        )
+        .unwrap();
         Self {
             key: Zeroizing::new(key),
             limit,
-            retry_cache: vault.disk.budget().create_retry_cache().unwrap(),
+            retry_cache: session.retry_cache().unwrap(),
+            executor,
+            session,
             live: live::Network::default(),
             interrupted: Cell::new(false),
             upload_reads: Cell::default(),
@@ -281,7 +298,12 @@ impl Device {
         self.vault.owner(path).await.unwrap().unwrap().entry_id
     }
     pub(crate) fn restart(&mut self) {
-        self.retry_cache = self.disk().budget().create_retry_cache().unwrap();
+        self.session = Live::open(
+            self.disk().budget().clone(),
+            self.executor.tasks(|| "closed".into(), |_| false),
+        )
+        .unwrap();
+        self.retry_cache = self.session.retry_cache().unwrap();
         self.engine = Rc::new(SyncRuntime::default());
         Rc::get_mut(&mut self.vault)
             .expect("no active operations")
@@ -309,29 +331,24 @@ impl Device {
         self.scan().await.unwrap()
     }
     pub(crate) async fn push(&self) -> Result<push::service::PushResult> {
-        self.push_priority(vec![], None).await
-    }
-    async fn push_priority(
-        &self,
-        priority: Vec<String>,
-        live: Option<(u64, Rc<replica::Server>)>,
-    ) -> Result<push::service::PushResult> {
         self.engine
             .push(
                 &self,
-                priority,
-                None,
+                adapter::Batch {
+                    priority: vec![],
+                    workers: None,
+                    generation: None,
+                },
                 || Ok(()),
                 async || {
                     self.vault.authorizing.wait().await;
                     Ok(VAULT_ID.into())
                 },
-                |_, state, _, vault| {
+                |_, _, vault| {
                     Ok(upload::Session {
                         device: self,
-                        live,
+                        live: None,
                         writer: self.disk(),
-                        state,
                         vault,
                     })
                 },

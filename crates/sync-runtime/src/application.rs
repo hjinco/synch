@@ -2,9 +2,15 @@
 use crate::{SessionStore, operations::ScanResult, scheduler::connection::Socket};
 use std::cell::Cell;
 pub mod activity;
+mod driver;
+pub use driver::{TransferHost, Upload};
+mod resources;
+pub use resources::LiveSession;
 mod runtime;
 pub use runtime::{Replica, SessionHost, SyncRuntime};
+mod command;
 mod lifecycle;
+pub use command::{CommandHost, sync_once};
 mod periodic;
 mod requests;
 mod rules;

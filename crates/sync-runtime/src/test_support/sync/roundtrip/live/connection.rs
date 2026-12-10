@@ -34,7 +34,7 @@ impl Device {
 impl SessionHost<Socket> for Device {
     type Abort = replica::NoAbort;
     fn lifetimes(&self) -> &scheduler::connection::Lifetimes<Socket, Self::Abort> {
-        &self.live.lifetimes
+        &self.session.connections
     }
 }
 impl Host for Device {
@@ -64,7 +64,7 @@ impl Host for Device {
         Ok(socket)
     }
     fn abort(&self) {
-        self.live.lifetimes.cancel_auto();
+        self.session.connections.cancel_auto();
     }
     fn mismatch(&self, _: &str) -> String {
         "history".into()

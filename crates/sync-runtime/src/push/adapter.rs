@@ -21,11 +21,20 @@ use sync_platform::Content as _;
 /// Before sending, validate both the attachment and live selection. After
 /// a server commit, persist the reply even if the selection has changed.
 pub(crate) trait Policy<E>: Guard<E> {
+    fn should_yield(&self, generation: u64) -> bool;
     fn check_attachment(&self) -> Result<(), E>;
     fn admit_upload(&self, path: &str) -> Result<(), E>;
 }
 
+pub struct Batch {
+    pub priority: Vec<String>,
+    pub workers: Option<usize>,
+    pub generation: Option<u64>,
+}
+
 struct Drain<'a, H, R> {
+    state: crate::coordinator::Coordinator,
+    generation: Option<u64>,
     policy: R,
     uploads: &'a super::uploads::Uploads,
     host: H,
@@ -33,17 +42,30 @@ struct Drain<'a, H, R> {
 }
 impl<H: Host, R: Policy<H::Error>> Drain<'_, H, R> {
     fn workspace(&self) -> Workspace<'_, H::Store, H::Owners, H::Files, H::Writer> {
-        self.host.workspace(&self.policy)
+        Workspace {
+            guard: &self.policy,
+            state: &self.state,
+            writer: self.host.writer(),
+            owners: self.host.owners(),
+            store: self.host.store(),
+            files: self.host.files(),
+            limit: self.host.limit(),
+        }
     }
 }
 pub(crate) async fn drain<H: Host, R: Policy<H::Error>>(
     host: H,
-    service: PushService,
+    cursor: u64,
+    batch: Batch,
+    state: crate::coordinator::Coordinator,
     policy: R,
     uploads: &super::uploads::Uploads,
 ) -> Result<PushResult, H::Error> {
     policy.check_push()?;
+    let service = PushService::new(cursor, batch.priority, batch.workers);
     let io = Drain {
+        state,
+        generation: batch.generation,
         uploads,
         policy,
         host,
@@ -73,10 +95,11 @@ pub trait Host: Sized {
     type Owners: crate::coordinator::Store<Error = Self::Error>;
     type Files: Files<Error = Self::Error>;
     type Writer: Writer<Error = Self::Error>;
-    fn workspace<'a>(
-        &'a self,
-        guard: &'a dyn Guard<Self::Error>,
-    ) -> Workspace<'a, Self::Store, Self::Owners, Self::Files, Self::Writer>;
+    fn writer(&self) -> &Self::Writer;
+    fn owners(&self) -> &Self::Owners;
+    fn store(&self) -> &Self::Store;
+    fn files(&self) -> &Self::Files;
+    fn limit(&self) -> u64;
     fn uploads(&self) -> &Self::Uploads;
     fn vault(&self) -> &str;
     fn check_hidden(&self) -> bool;
@@ -87,7 +110,9 @@ pub trait Host: Sized {
     fn failed(&self, file: &File<Self::Uploads>, reason: &str) -> Result<(), Self::Error>;
     fn completed(&self, file: &File<Self::Uploads>, revision: u64) -> Result<(), Self::Error>;
     fn notify_blocked(&self) -> Result<(), Self::Error>;
-    fn interrupted(&self) -> bool;
+    fn interrupted(&self) -> bool {
+        false
+    }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
     fn delay(&self, ms: u32) -> futures_util::future::LocalBoxFuture<'_, ()>;
     async fn reconcile(&self) -> Result<(), Self::Error>;
@@ -281,7 +306,10 @@ impl<H: Host, R: Policy<H::Error>> Upload for Drain<'_, H, R> {
 impl<H: Host, R: Policy<H::Error>> QueueIo for Drain<'_, H, R> {
     fn interrupted(&self) -> Result<bool, H::Error> {
         self.policy.check_push()?;
-        Ok(self.host.interrupted())
+        Ok(self.host.interrupted()
+            || self
+                .generation
+                .is_some_and(|run| self.policy.should_yield(run)))
     }
     fn memory_waiting(&self) -> Result<bool, H::Error> {
         Ok(self.host.uploads().retry_cache().budget().pending() != 0)

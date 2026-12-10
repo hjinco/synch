@@ -8,10 +8,10 @@ use js_sys::Promise;
 use serde_json::Value;
 use sync_runtime::diagnostics::files::FileStatus::*;
 
-use sync_runtime::push::progress::Progress;
-use sync_runtime::push::{commit, service::*};
+use sync_runtime::local::Stat;
+
+use sync_runtime::push::commit;
 use sync_runtime::realtime::Request as SocketRequest;
-use sync_runtime::{local::Stat, push::workspace::*};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -58,8 +58,7 @@ type File = sync_runtime::push::adapter::File<JsUploads>;
 struct Adapter<'a> {
     writer: local::Io,
     runtime: &'a Run,
-    state: sync_runtime::coordinator::Coordinator,
-    generation: u64,
+
     owners: crate::coordinator::Owners,
     store: Store,
     files: Vault,
@@ -81,22 +80,21 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
     type Owners = crate::coordinator::Owners;
     type Files = Vault;
     type Writer = local::Io;
-    fn workspace<'a>(
-        &'a self,
-        guard: &'a dyn Guard<JsValue>,
-    ) -> Workspace<'a, crate::store::Tables, crate::coordinator::Owners, Vault, crate::local::Io>
-    {
-        Workspace {
-            guard,
-            writer: &self.writer,
-            state: &self.state,
-            owners: &self.owners,
-            store: &self.store,
-            files: &self.files,
-            limit: self.limit,
-        }
+    fn writer(&self) -> &Self::Writer {
+        &self.writer
     }
-
+    fn owners(&self) -> &Self::Owners {
+        &self.owners
+    }
+    fn store(&self) -> &Self::Store {
+        &self.store
+    }
+    fn files(&self) -> &Self::Files {
+        &self.files
+    }
+    fn limit(&self) -> u64 {
+        self.limit
+    }
     fn uploads(&self) -> &JsUploads {
         &self.uploads
     }
@@ -128,15 +126,6 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
         self.io()
             .upload_log()
             .event(file.op(), file.path(), FileSyncFailed { reason })
-    }
-    fn interrupted(&self) -> bool {
-        self.runtime
-            .engine
-            .core
-            .scheduler
-            .schedule
-            .borrow()
-            .should_yield_push(self.generation)
     }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, JsValue> {
         let found: Vec<Option<Value>> = self.store.lookup_markers(ids).await?;
@@ -194,65 +183,48 @@ impl Drop for PendingTimer {
 }
 
 impl Io {
-    pub(crate) async fn execute(
+    pub(crate) fn workers(&self) -> Option<usize> {
+        self.concurrency()
+            .map(|n| if n.is_finite() { n as usize } else { 1 })
+    }
+    pub(crate) fn open<'a>(
         &self,
-        runtime: &Run,
-        socket: &Socket,
-        activity: u64,
-        priority: Vec<String>,
-        generation: u64,
-    ) -> Result<PushResult, JsValue> {
-        let limit = socket.file_limit();
-        let workers = self
-            .concurrency()
-            .map(|n| if n.is_finite() { n as usize } else { 1 });
-        runtime
-            .engine
-            .push(
-                runtime,
-                priority,
-                workers,
-                || {
-                    runtime.engine.report_progress(
-                        &runtime.app,
-                        activity,
-                        Progress::default().snapshot(),
-                    )
-                },
-                async || {
-                    let blobs: &crate::blob::BlobFetch = self.as_ref();
-                    blobs.vault_id("upload").await
-                },
-                |store, state, policy, vault| {
-                    let writer =
-                        local::Io::new(self.clone().into(), store.clone().into(), &runtime.budget);
-                    let cache = runtime
-                        .resources
-                        .retry_cache(|| runtime.budget.create_retry_cache())?;
-                    let uploads = JsUploads {
-                        js: self.clone(),
-                        cipher: writer.cipher()?,
-                        context: Uploads {
-                            cache,
-                            vault,
-                            policy: policy.clone(),
-                        },
-                    };
-                    Ok(Adapter {
-                        writer,
-                        runtime,
-                        state,
-                        generation,
-                        owners: runtime.io.owners(&store),
-                        files: Vault::new(self.clone(), policy),
-                        store,
-                        uploads,
-                        socket,
-                        activity,
-                        limit,
-                    })
-                },
-            )
-            .await
+        runtime: &'a Run,
+        socket: &'a Socket,
+        upload: sync_runtime::application::Upload<Store, Run>,
+    ) -> Result<impl sync_runtime::push::adapter::Host<Error = JsValue> + 'a, JsValue> {
+        let sync_runtime::application::Upload {
+            activity,
+            limit,
+            store,
+            policy,
+            vault,
+        } = upload;
+        let writer = local::Io::new(
+            self.clone().into(),
+            store.clone().into(),
+            &runtime.live.budget,
+        );
+        let cache = runtime.live.retry_cache()?;
+        let uploads = JsUploads {
+            js: self.clone(),
+            cipher: writer.cipher()?,
+            context: Uploads {
+                cache,
+                vault,
+                policy: policy.clone(),
+            },
+        };
+        Ok(Adapter {
+            writer,
+            runtime,
+            owners: runtime.io.owners(&store),
+            files: Vault::new(self.clone(), policy),
+            store,
+            uploads,
+            socket,
+            activity,
+            limit,
+        })
     }
 }

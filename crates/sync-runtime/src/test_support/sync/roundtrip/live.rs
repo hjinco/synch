@@ -17,7 +17,6 @@ const COMMIT_FAILED: &str = "commit failed";
 
 #[derive(Default)]
 pub(super) struct Network {
-    lifetimes: scheduler::connection::Lifetimes<Rc<replica::Server>, replica::NoAbort>,
     pub(super) limit: Cell<Option<u64>>,
     fail_credentials: Cell<Option<&'static str>>,
     fail_pull: Cell<Option<&'static str>>,
@@ -121,7 +120,7 @@ impl Device {
     }
 
     fn replica_session(&self, socket: &Rc<replica::Server>) -> replica::Session {
-        replica::Session::new(&self.engine, socket, self.live.lifetimes.replica())
+        replica::Session::new(&self.engine, socket, self.session.connections.replica())
     }
 
     async fn retry_after(&self, delay_ms: f64) {
@@ -235,46 +234,86 @@ impl FailureHost<String> for Device {
         unreachable!()
     }
 }
-impl scheduler::Driver for Device {
-    type Session = Rc<replica::Server>;
-    async fn connect(&self) -> Result<Option<Self::Session>> {
-        self.engine
-            .links
-            .ensure(&self.engine.core.scheduler, self)
-            .await?;
-        Ok(self.engine.links.session())
+use crate::application::activity;
+impl activity::Host<Rc<Vault>> for Device {
+    type Error = String;
+    async fn counts(&self, _: &Rc<Vault>) -> Result<crate::store::Progress> {
+        Ok(Default::default())
     }
-    async fn pull(&self, socket: &Self::Session) -> Result<()> {
-        self.record_work("pull", socket);
-        if let Some(error) = self.live.fail_pull.take() {
-            return Err(error.into());
+    fn publish(&self, _: activity::Snapshot) -> Result<()> {
+        Ok(())
+    }
+}
+impl crate::application::TransferHost for Device {
+    type Store = Rc<Vault>;
+    type Files<'a> = &'a Device;
+    type Workspace = Vault;
+    fn runtime(&self) -> &Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>> {
+        &self.engine
+    }
+    fn files(&self) -> &Device {
+        self
+    }
+    fn progress(&self) -> &impl activity::Host<Self::Store, Error = String> {
+        self
+    }
+    fn scheduled_transfer(&self, socket: &Rc<replica::Server>, kind: activity::Kind) -> Result<()> {
+        match kind {
+            activity::Kind::Pull => {
+                self.record_work("pull", socket);
+                if let Some(error) = self.live.fail_pull.take() {
+                    return Err(error.into());
+                }
+            }
+            activity::Kind::Push => self.record_work("push", socket),
+            activity::Kind::Local => unreachable!(),
         }
-        self.pull(PullMode::Scheduled).await
+        Ok(())
     }
-    async fn push(
+    fn pull_workspace(
         &self,
-        socket: &Self::Session,
-        run: u64,
-        priority: Vec<String>,
-    ) -> Result<scheduler::PushResult> {
-        self.record_work("push", socket);
-        self.push_priority(priority, Some((run, socket.clone())))
-            .await
+        store: Rc<Vault>,
+        policy: operations::FileOperation<Self::Files<'_>>,
+        _: &Rc<replica::Server>,
+        _: u64,
+    ) -> (impl std::borrow::Borrow<Vault>, Options) {
+        store.selection.replace(Some(policy.selection()));
+        (
+            store,
+            Options {
+                atomic_writes: false,
+                check_exclusions: !self.disk().hidden.is_empty(),
+                ..options()
+            },
+        )
     }
-    async fn quota(&self) -> Result<()> {
+    fn upload_limits(&self, _: &Rc<replica::Server>) -> (u64, Option<usize>) {
+        (self.live.limit.get().unwrap_or(1_000_000), None)
+    }
+    async fn upload_vault(&self) -> Result<String> {
+        self.vault.authorizing.wait().await;
+        Ok(VAULT_ID.into())
+    }
+    fn open_upload<'a>(
+        &'a self,
+        socket: &'a Rc<replica::Server>,
+        upload: crate::application::Upload<Self::Store, Self::Files<'a>>,
+    ) -> Result<impl adapter::Host<Error = String> + 'a> {
+        Ok(upload::Session {
+            device: self,
+            live: Some(socket.clone()),
+            writer: self.disk(),
+            vault: upload.vault,
+        })
+    }
+    async fn quota_exceeded(&self) -> Result<()> {
         self.live.events.borrow_mut().push("quota".into());
         Ok(())
     }
-    async fn base(&self, id: &str) -> Result<Option<u64>> {
-        Ok(self.vault.dirty(id).await?.map(|m| m.base_revision))
-    }
-    async fn deferred(&self, id: &str) -> Result<bool> {
+    async fn is_deferred(&self, id: &str) -> Result<bool> {
         Ok(self.vault.lookup_markers(&[id.into()]).await?[0].is_some())
     }
-    async fn recover(&self, _: &Self::Session, ids: Vec<String>) -> Result<()> {
-        self.pull(PullMode::Recover(ids)).await
-    }
-    fn stale(&self) -> String {
+    fn stale_revision(&self) -> String {
         "unresolved stale revision".into()
     }
 }

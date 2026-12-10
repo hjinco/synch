@@ -87,7 +87,7 @@ impl SyncRuntime {
         let promise = Promise::new(&mut |done, _| resolve = Some(done));
         self.disposal.replace(Some(promise.clone()));
         let io = run.io.clone();
-        let transfers = run.transfers.clone();
+        let transfers = run.live.transfers.clone();
         let engine = self.engine.clone();
         let work = async move {
             match drain {

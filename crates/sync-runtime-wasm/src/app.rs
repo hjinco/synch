@@ -77,7 +77,7 @@ impl Run {
         Ok(())
     }
 
-    pub(crate) async fn quota_exceeded(&self) -> Result<(), JsValue> {
+    pub(crate) async fn notify_quota(&self) -> Result<(), JsValue> {
         self.publish(Notice::StorageQuotaExceeded)?;
         let result = match self.app.quota() {
             Some(callback) => callback.call0(&self.app)?,

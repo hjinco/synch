@@ -4,12 +4,12 @@ use crate::{
 };
 use js_sys::Promise;
 use std::rc::Rc;
-use sync_runtime::application::activity::Kind as ActivityKind;
+
 use sync_runtime::operations::Runtime as _;
 use sync_runtime::{
     operations,
     scheduler::{
-        self, Clock, Control, Driver, PushResult,
+        self, Clock, Control,
         status::{Mode, Notice},
     },
 };
@@ -29,14 +29,17 @@ extern "C" {
     fn stale(this: &Io) -> JsValue;
 }
 
+pub(crate) type Live = sync_runtime::application::LiveSession<
+    Socket,
+    crate::connection::AbortController,
+    crate::transfer::Browser,
+    crate::crypto::JsBytes,
+>;
+
 #[derive(Clone)]
 pub(crate) struct Run {
     pub(crate) session: std::rc::Weak<std::cell::RefCell<Option<Run>>>,
-    pub(crate) budget: crate::memory::ByteBudget,
-    pub(crate) transfers: crate::transfer::BlobTransfers,
-    pub(crate) resources:
-        Rc<sync_runtime::operations::SessionResources<crate::memory::RetryCache, Promise>>,
-    pub(crate) connections: Rc<crate::connection::Lifetimes>,
+    pub(crate) live: Rc<Live>,
     pub(crate) engine: Rc<Engine>,
     pub(crate) app: crate::app::App,
     pub(crate) vault: crate::platform::Vault,
@@ -74,7 +77,7 @@ impl Run {
 impl sync_runtime::SessionHost<Socket> for Run {
     type Abort = crate::connection::AbortController;
     fn lifetimes(&self) -> &crate::connection::Lifetimes {
-        &self.connections
+        &self.live.connections
     }
 }
 
@@ -153,78 +156,60 @@ impl Control for Run {
     }
 }
 
-impl Run {
-    pub(crate) async fn pull_session(
+impl sync_runtime::application::TransferHost for Run {
+    type Store = crate::operations::Store;
+    type Files<'a> = Self;
+    type Workspace = crate::pull::Io;
+    fn runtime(&self) -> &Rc<Engine> {
+        &self.engine
+    }
+    fn files(&self) -> Self {
+        self.clone()
+    }
+    fn progress(
         &self,
-        session: &Socket,
-        mode: operations::PullMode,
-    ) -> Result<(), JsValue> {
-        self.engine
-            .activity(&self.app, ActivityKind::Pull, async |activity| {
-                self.engine
-                    .pull(self, mode, |store, policy| {
-                        self.open_pull(store, policy, session, activity)
-                    })
-                    .await
-            })
-            .await
+    ) -> &impl sync_runtime::application::activity::Host<Self::Store, Error = JsValue> {
+        &self.app
     }
-}
-
-impl Driver for Run {
-    type Session = Socket;
-    async fn connect(&self) -> Result<Option<Socket>, JsValue> {
-        self.engine
-            .links
-            .ensure(&self.engine.core.scheduler, self)
-            .await?;
-        Ok(self.engine.links.session())
-    }
-    async fn pull(&self, session: &Socket) -> Result<(), JsValue> {
-        self.pull_session(session, operations::PullMode::Scheduled)
-            .await
-    }
-    async fn push(
+    fn pull_workspace(
         &self,
-        session: &Socket,
-        run: u64,
-        priority: Vec<String>,
-    ) -> Result<PushResult, JsValue> {
-        self.engine
-            .activity(&self.app, ActivityKind::Push, async |activity| {
-                crate::push::PushHost::execute(
-                    self.vault.as_ref(),
-                    self,
-                    session,
-                    activity,
-                    priority,
-                    run,
-                )
-                .await
-            })
-            .await
+        store: Self::Store,
+        policy: operations::FileOperation<Self::Files<'_>>,
+        socket: &Socket,
+        activity: u64,
+    ) -> (
+        impl std::borrow::Borrow<Self::Workspace>,
+        sync_runtime::pull::Options,
+    ) {
+        self.open_pull(store, policy, socket, activity)
     }
-    async fn quota(&self) -> Result<(), JsValue> {
-        self.quota_exceeded().await
+    fn upload_limits(&self, socket: &Socket) -> (u64, Option<usize>) {
+        let io: &crate::push::PushHost = self.vault.as_ref();
+        (socket.file_limit(), io.workers())
     }
-    async fn base(&self, id: &str) -> Result<Option<u64>, JsValue> {
-        let pending: Option<sync_runtime::mutation::Pending> = self
-            .store()?
-            .query(sync_runtime::store::Query::Dirty(id.into()))
-            .await?;
-        Ok(pending.map(|pending| pending.base_revision))
+    async fn upload_vault(&self) -> Result<String, JsValue> {
+        let io: &crate::push::PushHost = self.vault.as_ref();
+        let blobs: &crate::blob::BlobFetch = io.as_ref();
+        blobs.vault_id("upload").await
     }
-    async fn deferred(&self, id: &str) -> Result<bool, JsValue> {
+    fn open_upload<'a>(
+        &'a self,
+        socket: &'a Socket,
+        upload: sync_runtime::application::Upload<Self::Store, Self::Files<'a>>,
+    ) -> Result<impl sync_runtime::push::adapter::Host<Error = JsValue> + 'a, JsValue> {
+        let io: &crate::push::PushHost = self.vault.as_ref();
+        io.open(self, socket, upload)
+    }
+    async fn quota_exceeded(&self) -> Result<(), JsValue> {
+        self.notify_quota().await
+    }
+    async fn is_deferred(&self, id: &str) -> Result<bool, JsValue> {
         let Some(markers) = self.store()?.deferred_files() else {
             return Ok(false);
         };
         Ok(markers.get(id).await?.is_truthy())
     }
-    async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<(), JsValue> {
-        self.pull_session(session, operations::PullMode::Recover(ids))
-            .await
-    }
-    fn stale(&self) -> JsValue {
+    fn stale_revision(&self) -> JsValue {
         self.io.stale()
     }
 }

@@ -13,6 +13,8 @@ mod recovery;
 mod run;
 mod selection;
 mod service;
+mod session;
+pub use session::{ContentSource, PullContent};
 mod window;
 
 pub use application::{

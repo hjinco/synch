@@ -10,14 +10,14 @@ use crate::{
 pub(super) struct Exclusions(HashMap<String, bool>);
 
 impl Exclusions {
-    pub async fn excluded<S: Scan>(&mut self, io: &S, path: &str) -> Result<bool, S::Error> {
-        if io.rules().device(path)? {
+    pub async fn excluded<E>(&mut self, rules: &impl ScanRules<E>, path: &str) -> Result<bool, E> {
+        if rules.device(path)? {
             return Ok(true);
         }
         if let Some(&known) = self.0.get(path) {
             return Ok(known);
         }
-        let excluded = match io.rules().excluded_alias(path).await? {
+        let excluded = match rules.excluded_alias(path).await? {
             Exclusion::Rule(value) => return Ok(value),
             Exclusion::Storage(value) => value,
         };
@@ -39,6 +39,7 @@ fn cancel(changes: &mut Changes, e: &Entry) {
 }
 pub(super) async fn select<S: Scan>(
     io: &S,
+    rules: &impl ScanRules<S::Error>,
     options: Options,
     files: &Files,
     entries: Vec<Entry>,
@@ -82,11 +83,11 @@ pub(super) async fn select<S: Scan>(
                 .or(mutation.as_deref())
                 .filter(|s| !s.is_empty())
             && !files.contains(path)
-            && exclusions.excluded(io, path).await?
+            && exclusions.excluded(rules, path).await?
         {
             excluded.insert(e.entry_id.clone());
         } else if let Some(path) = delete.filter(|s| !s.is_empty())
-            && !io.rules().included(path)?
+            && !rules.included(path)?
         {
             changes.clear(&e, false);
             cancel(changes, &e);
@@ -141,8 +142,8 @@ pub(super) async fn select<S: Scan>(
             .filter(|r| !r.deleted)
             .and_then(|r| r.path.as_deref())
             .filter(|s| !s.is_empty())
-            && (!io.rules().included(path)?
-                || (!files.contains(path) && exclusions.excluded(io, path).await?))
+            && (!rules.included(path)?
+                || (!files.contains(path) && exclusions.excluded(rules, path).await?))
         {
             if e.dirty.is_some() || e.remote.as_ref().and_then(|r| r.revision).unwrap_or(0) == 0 {
                 changes.clear(&e, false)

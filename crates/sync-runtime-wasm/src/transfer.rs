@@ -53,10 +53,10 @@ impl transfer::Host for Browser {
     fn spawn(&self, task: impl Future<Output = ()> + 'static) {
         wasm_bindgen_futures::spawn_local(task);
     }
-    fn closed() -> JsValue {
+    fn closed(&self) -> JsValue {
         Error::new("Transfer scheduler is closed.").into()
     }
-    fn congested(error: &JsValue) -> bool {
+    fn congested(&self, error: &JsValue) -> bool {
         // A rejected request may carry any JS value, including throwing getters.
         let field = |key| get(error, key).ok().and_then(|value| value.as_string());
         transfer::congested(

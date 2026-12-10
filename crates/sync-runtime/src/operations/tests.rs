@@ -269,31 +269,23 @@ fn replay_is_shared_only_until_the_store_changes_and_failed_work_can_retry() {
     let host = Rc::new(Host::default());
     let session = SessionResources::<(), _>::default();
     let calls = Rc::new(Cell::new(0));
-    let replay = || {
+    let mut executor = sync_native::Executor::default();
+    let tasks = executor.tasks(|| "closed", |_| false);
+    let mut replay = || {
         let operation = FileOperation::new(&host, true);
         let count = calls.clone();
-        session
-            .replay(
-                &operation,
-                async move |_| {
-                    count.set(count.get() + 1);
-                    if count.get() == 1 {
-                        Err("interrupted")
-                    } else {
-                        Ok(true)
-                    }
-                },
-                |work| Rc::new(RefCell::new(Some(work))),
-                async |task| {
-                    let work = task.take();
-                    match work {
-                        Some(work) => work.await,
-                        None => Ok(()),
-                    }
-                },
-            )
-            .now_or_never()
-            .unwrap()
+        executor.run(session.replay(
+            &operation,
+            async move |_| {
+                count.set(count.get() + 1);
+                if count.get() == 1 {
+                    Err("interrupted")
+                } else {
+                    Ok(true)
+                }
+            },
+            &tasks,
+        ))
     };
     assert_eq!(replay(), Err("interrupted"));
     assert_eq!(replay(), Ok(()));
@@ -302,4 +294,40 @@ fn replay_is_shared_only_until_the_store_changes_and_failed_work_can_retry() {
     host.ops.change_store();
     assert_eq!(replay(), Ok(()));
     assert_eq!(calls.get(), 3);
+}
+
+#[test]
+fn dropping_the_first_replay_waiter_keeps_the_producer_alive() {
+    let host = Rc::new(Host::default());
+    let operation = FileOperation::new(&host, true);
+    let session = SessionResources::<(), _>::default();
+    let mut executor = sync_native::Executor::default();
+    let tasks = executor.tasks(|| "closed", |_| false);
+    let first = session.replay(&operation, async |_| Err("journal failed"), &tasks);
+    assert!(first.now_or_never().is_none());
+    let joined = session.replay(&operation, async |_| panic!("duplicate replay"), &tasks);
+    assert_eq!(executor.run(joined), Err("journal failed"));
+}
+
+#[test]
+fn shutdown_waits_for_a_detached_replay_before_releasing_the_store() {
+    let host = Rc::new(Host::default());
+    let operation = FileOperation::new(&host, true);
+    let session = SessionResources::<(), _>::default();
+    let mut executor = sync_native::Executor::default();
+    let tasks = executor.tasks(|| "closed", |_| false);
+    let replay = session.replay(&operation, async |_| Ok(true), &tasks);
+    assert!(replay.now_or_never().is_none());
+    let released = Cell::new(false);
+    let mut shutdown = std::pin::pin!(host.ops.scheduler.shutdown(
+        || async { Ok::<_, ()>(()) },
+        async || {
+            released.set(true);
+            Ok(())
+        },
+    ));
+    assert!(shutdown.as_mut().now_or_never().is_none());
+    assert!(!released.get());
+    executor.run(shutdown).unwrap();
+    assert!(released.get());
 }

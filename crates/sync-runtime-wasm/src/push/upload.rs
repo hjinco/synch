@@ -65,7 +65,7 @@ impl Host for JsUploads {
         transfer: &Transfer,
     ) -> Result<Uploaded, JsValue> {
         let policy = self.context.policy.clone();
-        let transfers = policy.host.transfers.clone();
+        let transfers = policy.host.live.transfers.clone();
         let js = self.js.clone();
         let vault = self.context.vault.clone();
         let path = path.to_owned();

@@ -1,0 +1,85 @@
+use super::{
+    payload::{Host, Payloads},
+    *,
+};
+use std::{cell::OnceCell, rc::Rc};
+
+/// Authorization precedes content access. A metadata-only pull need not open
+/// a cipher or allocate slots. Releasing a failed slot must never open either.
+pub struct PullContent<H: Host> {
+    vault: OnceCell<String>,
+    payloads: OnceCell<Rc<Payloads<H>>>,
+}
+
+impl<H: Host> Default for PullContent<H> {
+    fn default() -> Self {
+        Self {
+            vault: OnceCell::new(),
+            payloads: OnceCell::new(),
+        }
+    }
+}
+
+impl<H: Host> PullContent<H> {
+    pub fn authorize(&self, vault: String) -> Result<(), H::Error> {
+        self.vault
+            .set(vault)
+            .map_err(|_| H::invalid("Pull already authorized"))
+    }
+}
+
+pub trait ContentSource: PathFilter {
+    type Host: Host<Error = Self::Error>;
+    fn content_state(&self) -> &PullContent<Self::Host>;
+    fn open_content(&self, vault: String) -> Result<Self::Host, Self::Error>;
+
+    fn payloads(&self) -> Result<&Rc<Payloads<Self::Host>>, Self::Error> {
+        let state = self.content_state();
+        if let Some(payloads) = state.payloads.get() {
+            return Ok(payloads);
+        }
+        let vault = state
+            .vault
+            .get()
+            .ok_or_else(|| Self::Host::invalid("Pull is not authorized."))?;
+        let host = self.open_content(vault.clone())?;
+        Ok(state.payloads.get_or_init(|| Rc::new(Payloads::new(host))))
+    }
+}
+
+impl<S: ContentSource> PayloadIo for S {
+    async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, Self::Error> {
+        self.payloads()?.estimate(sizes, paths).await
+    }
+    async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, Self::Error> {
+        self.payloads()?.hash(slot, path).await
+    }
+    async fn content(
+        &self,
+        slot: usize,
+        request: &Download<'_>,
+        check: Check<'_, Self::Error>,
+    ) -> Result<(), Self::Error> {
+        self.payloads()?.content(slot, request, check).await
+    }
+    async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), Self::Error> {
+        self.payloads()?.copy(slot, path, destination).await
+    }
+    async fn merge(
+        &self,
+        slot: usize,
+        id: &str,
+        pending: &Pending,
+        base: &Base,
+    ) -> Result<Option<Merge>, Self::Error> {
+        self.payloads()?.merge(slot, id, pending, base).await
+    }
+    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), Self::Error> {
+        self.payloads()?.reserve(slot, bytes).await
+    }
+    fn release(&self, slot: usize) {
+        if let Some(content) = self.content_state().payloads.get() {
+            content.release(slot);
+        }
+    }
+}

@@ -3,7 +3,6 @@ mod content;
 mod execute;
 
 use crate::operations::Store as SyncStore;
-use std::cell::OnceCell;
 
 use crate::connection::Socket;
 use js_sys::{Error, JSON};
@@ -85,9 +84,9 @@ pub(crate) struct Selection<T = ()> {
 
 pub(crate) struct Session {
     host: Host,
-    vault: OnceCell<String>,
+
     cipher: crate::crypto::OperationCipher,
-    content: OnceCell<content::Content>,
+    content: PullContent<content::JsHost>,
     socket: Socket,
     activity: u64,
 }
@@ -100,23 +99,20 @@ impl Io {
             .cipher
             .get(|| crate::crypto::open_cipher(&self.session.host))
     }
-
-    fn payloads(&self) -> Result<&content::Content, JsValue> {
-        let cipher = self.cipher()?;
-        let vault = self
-            .session
-            .vault
-            .get()
-            .ok_or_else(|| Error::new("Pull is not authorized."))?;
-        Ok(self.session.content.get_or_init(|| {
-            content::open(
-                self.session.host.clone().into(),
-                cipher,
-                self.store.clone(),
-                vault.clone(),
-                self.policy.clone(),
-            )
-        }))
+}
+impl ContentSource for Io {
+    type Host = content::JsHost;
+    fn content_state(&self) -> &PullContent<Self::Host> {
+        &self.session.content
+    }
+    fn open_content(&self, vault: String) -> Result<Self::Host, JsValue> {
+        Ok(content::open(
+            self.session.host.clone().into(),
+            self.cipher()?,
+            self.store.clone(),
+            vault,
+            self.policy.clone(),
+        ))
     }
 }
 
@@ -138,9 +134,9 @@ impl crate::scheduler::Run {
         options.selection = policy.tracks_deferred();
         let session = Session {
             host,
-            vault: OnceCell::new(),
+
             cipher: Default::default(),
-            content: OnceCell::new(),
+            content: Default::default(),
             socket: socket.clone(),
             activity,
         };
@@ -232,10 +228,7 @@ impl Listing for Io {
     async fn authorize(&self) -> Result<(), JsValue> {
         let blobs: &crate::blob::BlobFetch = self.session.host.as_ref();
         let vault = blobs.vault_id("download").await?;
-        self.session
-            .vault
-            .set(vault)
-            .map_err(|_| Error::new("Pull already authorized").into())
+        self.session.content.authorize(vault)
     }
     async fn progress(&self, progress: &Progress) -> Result<(), JsValue> {
         let host = &self.policy.host;
@@ -303,32 +296,6 @@ impl Planning for Io {
 }
 
 impl Preparation for Io {
-    async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, JsValue> {
-        self.payloads()?.estimate(sizes, paths).await
-    }
-    async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, JsValue> {
-        self.payloads()?.hash(slot, path).await
-    }
-    async fn content(
-        &self,
-        slot: usize,
-        request: &Download<'_>,
-        check: Check<'_, JsValue>,
-    ) -> Result<(), JsValue> {
-        self.payloads()?.content(slot, request, check).await
-    }
-    async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), JsValue> {
-        self.payloads()?.copy(slot, path, destination).await
-    }
-    async fn merge(
-        &self,
-        slot: usize,
-        id: &str,
-        pending: &Pending,
-        base: &Base,
-    ) -> Result<Option<Merge>, JsValue> {
-        self.payloads()?.merge(slot, id, pending, base).await
-    }
     fn local_events(
         &self,
     ) -> Result<impl sync_runtime::local::events::Events<Error = JsValue>, JsValue> {
@@ -336,7 +303,7 @@ impl Preparation for Io {
             self.session.host.clone().into(),
             self.store.clone().into(),
             self.cipher()?,
-            &self.policy.host.budget,
+            &self.policy.host.live.budget,
         ))
     }
     fn local_queued(&self) -> Result<(), JsValue> {
@@ -362,9 +329,6 @@ impl Preparation for Io {
 }
 
 impl Workspace for Io {
-    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), JsValue> {
-        self.payloads()?.reserve(slot, bytes).await
-    }
     async fn apply(
         &self,
         slot: usize,
@@ -382,11 +346,6 @@ impl Workspace for Io {
     }
     fn changed_paths(&self, error: &JsValue) -> Result<Vec<String>, JsValue> {
         decode(self.session.host.changed_paths(error)?)
-    }
-    fn release(&self, slot: usize) {
-        if let Some(content) = self.session.content.get() {
-            content.release(slot);
-        }
     }
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
         crate::platform::Primitives::download_log(self.session.host.as_ref()).event(

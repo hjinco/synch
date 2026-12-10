@@ -264,7 +264,7 @@ impl BlobIo for JsRecovery<'_> {
 
 impl Host for JsRecovery<'_> {
     async fn reserve_exclusive(&self) -> Result<Self::Reservation, JsValue> {
-        self.context.policy.host.budget.exclusive().await
+        self.context.policy.host.live.budget.exclusive().await
     }
     async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
         Ok(self.context.policy.excludes_recovery(path).await?
@@ -287,22 +287,16 @@ impl crate::scheduler::Run {
         state: &sync_runtime::coordinator::Coordinator,
     ) -> Result<(), JsValue> {
         use sync_runtime::recovery::{host::Journals, recover};
-        use wasm_bindgen_futures::{JsFuture, future_to_promise};
         let store = store.clone();
         let state = state.clone();
-        self.resources
-            .replay(
-                operation,
-                async move |policy| {
-                    let owners = policy.host.io.owners(&store);
-                    // Replay runs independently of its caller. Borrow the operation held by this task.
-                    let check = |phase: &str| policy.check(phase);
-                    let journals = Journals::new(JsRecovery::new(host, store, &policy, &check)?);
-                    recover(&state, &owners, &&journals).await
-                },
-                |work| future_to_promise(async move { work.await.map(|_| JsValue::UNDEFINED) }),
-                async |pending| JsFuture::from(pending).await.map(drop),
-            )
+        self.live
+            .replay(operation, async move |policy| {
+                let owners = policy.host.io.owners(&store);
+                // Replay runs independently of its caller. Borrow the operation held by this task.
+                let check = |phase: &str| policy.check(phase);
+                let journals = Journals::new(JsRecovery::new(host, store, &policy, &check)?);
+                recover(&state, &owners, &&journals).await
+            })
             .await
     }
 }

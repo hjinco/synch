@@ -95,7 +95,7 @@ impl EventHost for Run {
         events::observe(
             state,
             self.io.owners(&store),
-            Io::new(source.clone().into(), store.into(), &self.budget)
+            Io::new(source.clone().into(), store.into(), &self.live.budget)
                 .with_source(source.open_event(file.unwrap_or(JsValue::NULL))?),
             path,
             change,
