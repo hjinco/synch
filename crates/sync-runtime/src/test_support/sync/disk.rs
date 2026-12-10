@@ -13,24 +13,25 @@ pub(super) type Files = Rc<RefCell<HashMap<String, Vec<u8>>>>;
 
 pub(super) type Cache = Rc<RefCell<HashMap<String, (String, Vec<u8>)>>>;
 
+type Slot = payload::Payload<encrypted::Host<encrypted::Downloads>>;
 type Loaded = payload::Loaded<encrypted::Host<encrypted::Downloads>>;
 enum Prepared {
     Plain(String, Vec<u8>),
     // The pull slot owns the buffers and releases them with its reservation.
-    Encrypted(Weak<Loaded>),
+    Encrypted(Weak<Slot>),
 }
 impl Prepared {
-    fn loaded(&self) -> Rc<Loaded> {
+    fn slot(&self) -> Rc<Slot> {
         let Self::Encrypted(blob) = self else {
             panic!("expected encrypted download")
         };
         blob.upgrade().expect("active pull slot")
     }
-    fn read<T>(&self, f: impl FnOnce(&str, &[u8]) -> T) -> T {
+    fn read<T>(&self, id: &str, f: impl FnOnce(&str, &[u8]) -> T) -> T {
         match self {
             Self::Plain(path, bytes) => f(path, bytes),
             Self::Encrypted(_) => {
-                let blob = self.loaded();
+                let blob = self.slot().blob(id).unwrap();
                 f(&blob.path, &blob.bytes)
             }
         }
@@ -38,6 +39,7 @@ impl Prepared {
 }
 #[derive(Default)]
 pub(crate) struct Disk {
+    budget: std::cell::OnceCell<encrypted::Budget>,
     pub tables: Rc<Memory>,
     pub(super) identity: Option<roundtrip::Identity>,
     pub schedule: Option<Rc<RefCell<crate::scheduler::Schedule>>>,
@@ -45,6 +47,7 @@ pub(crate) struct Disk {
     pub interrupt_commit: Cell<bool>,
     pub fail_rebase: Cell<bool>,
     pub journal_saved: Gate,
+    pub journal_reads: Cell<usize>,
     pub atomic_create: Cell<bool>,
     pub copy_started: Gate,
     pub cannot_compare: Rc<Cell<bool>>,
@@ -134,13 +137,27 @@ impl Disk {
             Prepared::Plain(r.final_path.into(), bytes),
         );
     }
-    pub(super) fn encrypted(&self, id: &str, blob: &Rc<Loaded>) {
+    pub(super) fn encrypted(&self, id: &str, blob: &Rc<Slot>) {
         self.prepared
             .borrow_mut()
             .insert(id.into(), Prepared::Encrypted(Rc::downgrade(blob)));
     }
+    pub(super) fn budget(&self) -> &encrypted::Budget {
+        self.budget
+            .get_or_init(|| encrypted::Budget::new(None, str::to_owned).unwrap())
+    }
+    pub(super) fn limit(&self, bytes: f64) {
+        assert!(
+            self.budget
+                .set(encrypted::Budget::new(Some(bytes), str::to_owned).unwrap())
+                .is_ok()
+        );
+    }
+    fn slot(&self, id: &str) -> Rc<Slot> {
+        self.prepared.borrow()[id].slot()
+    }
     fn loaded(&self, id: &str) -> Rc<Loaded> {
-        self.prepared.borrow()[id].loaded()
+        self.slot(id).blob(id).unwrap()
     }
     pub fn copy(&self, from: &str, to: &str) {
         self.copies
@@ -199,7 +216,7 @@ impl Apply for Disk {
         unreachable!("case-sensitive disk")
     }
     async fn install(&self, id: &str) -> Result<()> {
-        self.prepared.borrow()[id].read(|path, bytes| {
+        self.prepared.borrow()[id].read(id, |path, bytes| {
             assert!(self.gate.contains(path), "unsuppressed download to {path}");
             self.write(path.into(), bytes.to_vec())
         })
@@ -216,10 +233,17 @@ impl Apply for Disk {
             let blob = self.loaded(id);
             assert!(self.gate.contains(&blob.path));
             return blob
-                .journal(&self.host(self), &(), expected, pending, local_path, text)
+                .journal(
+                    &self.host(self),
+                    &self.slot(id).reservation,
+                    expected,
+                    pending,
+                    local_path,
+                    text,
+                )
                 .await;
         }
-        let path = self.prepared.borrow()[id].read(|path, _| path.to_owned());
+        let path = self.prepared.borrow()[id].read(id, |path, _| path.to_owned());
         assert_eq!(self.hash(&path).await?.as_deref(), expected);
         self.install(id).await
     }
@@ -227,7 +251,9 @@ impl Apply for Disk {
         self.loaded(id).replace(&self.host(self), local).await
     }
     async fn preserve(&self, id: &str) -> Result<bool> {
-        self.loaded(id).preserve(&self.host(self), ()).await
+        self.loaded(id)
+            .preserve(&self.host(self), self.slot(id).reservation.clone())
+            .await
     }
     async fn commit_merge(&self, id: &str) -> Result<()> {
         self.loaded(id).commit_merge(&self.host(self)).await
@@ -246,10 +272,12 @@ impl Apply for Disk {
         Ok(true)
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile> {
-        Ok(self.prepared.borrow()[id].read(|path, bytes| ExpectedFile {
-            path: path.into(),
-            hash: Some(hash(bytes)),
-        }))
+        Ok(
+            self.prepared.borrow()[id].read(id, |path, bytes| ExpectedFile {
+                path: path.into(),
+                hash: Some(hash(bytes)),
+            }),
+        )
     }
     fn event_gate(&self) -> &crate::local::events::EventGate {
         &self.gate
@@ -370,5 +398,23 @@ impl crate::local::events::Events for &Disk {
     }
     async fn commit(&self, op: store::Op) -> Result<()> {
         store::run(self.tables(), op).await.map(drop)
+    }
+}
+
+impl store::RemoteWrites for Disk {
+    type Error = String;
+    type Bytes = Vec<u8>;
+    async fn commit_remote(
+        &self,
+        op: store::Op,
+        blobs: store::RemoteBlobs<Vec<u8>>,
+    ) -> Result<bool> {
+        self.tables.transact_with(store::Plan::new(op), |indices| {
+            for &i in indices {
+                let base = blobs[i].as_ref().unwrap();
+                self.host(self)
+                    .cache_blob(&base.blob_id, &base.hash, &base.bytes);
+            }
+        })
     }
 }

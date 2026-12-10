@@ -286,3 +286,44 @@ fn replay_preserves_an_edit_made_after_an_interrupted_download() {
     .now_or_never()
     .unwrap()
 }
+
+#[test]
+fn paged_pull_restarts_at_the_last_committed_window_after_a_write_failure() {
+    crate::test_support::run_ready(async {
+        let (a, mut b) = pair();
+        a.remote.page_limit.set(Some(1));
+        let paths = ["first.md", "second.md", "third.md"];
+        for path in paths {
+            a.edit(path, path).await;
+            a.push().await.unwrap();
+        }
+        b.disk().fail_write.set(Some(paths[1]));
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "write failed"
+        );
+        assert_eq!(b.cursor(), 1);
+        assert_eq!(b.disk().text(paths[0]).as_deref(), Some(paths[0]));
+        assert!(b.disk().text(paths[2]).is_none());
+        let first = b.entry_id(paths[0]).await;
+        let restart = b.vault.requests.borrow().len();
+        b.restart();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.vault.requests.borrow()[restart]["sinceCursor"], 1);
+        assert_eq!(b.cursor(), 3);
+        assert_eq!(
+            b.vault
+                .downloads
+                .borrow()
+                .iter()
+                .filter(|id| **id == first)
+                .count(),
+            1
+        );
+        for path in paths {
+            assert_eq!(b.entry_id(path).await, a.entry_id(path).await);
+            assert_eq!(b.disk().text(path).as_deref(), Some(path));
+        }
+        assert!(b.disk().journals.borrow().is_empty());
+    });
+}

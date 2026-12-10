@@ -3,6 +3,9 @@
 use super::*;
 use crate::{crypto::Cipher, test_support::TestCrypto};
 
+pub(super) type Budget = crate::memory::ByteBudget<Vec<u8>, String>;
+pub(super) type Reservation = crate::memory::ContentReservation<Vec<u8>, String>;
+
 pub(super) struct Downloads {
     pub cipher: Cipher<TestCrypto>,
     pub blobs: std::rc::Rc<RefCell<HashMap<String, Vec<u8>>>>,
@@ -11,6 +14,7 @@ pub(super) struct Downloads {
 // Downloads and journal replay see the same local files and encrypted base cache.
 pub(super) struct Host<T> {
     pub context: T,
+    pub budget: Budget,
     pub files: disk::Files,
     pub cached: disk::Cache,
     cannot_compare: std::rc::Rc<Cell<bool>>,
@@ -23,6 +27,7 @@ impl Disk {
     pub(super) fn host<T>(&self, context: T) -> Host<T> {
         Host {
             context,
+            budget: self.budget().clone(),
             files: self.writer.files.clone(),
             cached: self.cached.clone(),
             cannot_compare: self.cannot_compare.clone(),
@@ -54,7 +59,7 @@ impl<T> Host<T> {
 impl<T> sync_platform::Content for Host<T> {
     type Error = String;
     type Bytes = Vec<u8>;
-    type Reservation = ();
+    type Reservation = encrypted::Reservation;
     type Transfer = ();
     type Reader = ();
     async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
@@ -68,10 +73,12 @@ impl<T> sync_platform::Content for Host<T> {
     ) -> std::result::Result<String, Self::Error> {
         unreachable!()
     }
-    fn retain(&self, _: &(), _: f64) -> Result<()> {
-        Ok(())
+    fn retain(&self, r: &Self::Reservation, bytes: f64) -> Result<()> {
+        r.retain(bytes)
     }
-    fn release(&self, _: &()) {}
+    fn release(&self, r: &Self::Reservation) {
+        r.release()
+    }
     async fn read(&self, path: &str) -> Result<Vec<u8>> {
         self.files
             .borrow()
@@ -117,8 +124,8 @@ impl payload::Host for Host<Downloads> {
     fn cipher(&self) -> &Cipher<TestCrypto> {
         &self.context.cipher
     }
-    async fn reserve(&self, _: f64) -> Result<()> {
-        Ok(())
+    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation> {
+        self.budget.request(bytes).await
     }
     fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
         Ok(())

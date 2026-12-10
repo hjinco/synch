@@ -6,7 +6,7 @@ use sync_runtime::{
     blob::Verified,
     operations::config::{self, Vault},
     rules::PathRules,
-    store::{EntryRow, Op, Query},
+    store::{EntryRow, Query},
 };
 use wasm_bindgen::prelude::*;
 
@@ -86,34 +86,15 @@ impl Vault for Adapter {
         self.runtime.check_store(self.epoch)?;
         vault::write(&self.io.writer(), path, bytes).await
     }
-    async fn commit(&self, entry: EntryRow, ciphertext: Option<JsBytes>) -> Result<(), JsValue> {
-        let mut blobs = Vec::new();
-        if let Some(bytes) = ciphertext {
-            let id = entry
-                .blob_id
-                .as_deref()
-                .ok_or_else(|| js_sys::Error::new("Missing config blob ID"))?;
-            let hash = entry
-                .hash
-                .as_deref()
-                .ok_or_else(|| js_sys::Error::new("Missing config hash"))?;
-            blobs.push(crate::blob::remote_blob(
-                id,
-                hash,
-                &entry.entry_id,
-                &bytes,
-                js_sys::Date::now(),
-            )?);
-        }
-        let op = Op::Upsert {
-            entry,
-            local_path: None,
-            with_blob: !blobs.is_empty(),
-        };
-        if !self.store.run_with(op, blobs).await? {
-            return Err(js_sys::Error::new("Could not save restored vault config").into());
-        }
-        Ok(())
+    type Tables = crate::store::Tables;
+    fn tables(&self) -> &Self::Tables {
+        self.store.as_ref()
+    }
+    fn now(&self) -> f64 {
+        js_sys::Date::now()
+    }
+    fn invalid(message: &'static str) -> JsValue {
+        js_sys::Error::new(message).into()
     }
 }
 

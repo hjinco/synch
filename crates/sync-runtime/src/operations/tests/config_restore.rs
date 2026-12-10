@@ -22,6 +22,7 @@ struct Vault {
     writes: Cell<usize>,
     during_download: Cell<Option<fn(&Vault)>>,
     fail_write: Cell<bool>,
+    reject_commit: Cell<bool>,
     create_collision: Cell<bool>,
 }
 
@@ -90,7 +91,35 @@ impl config::Vault for Vault {
         self.files.borrow_mut().insert(path.into(), bytes.clone());
         Ok(())
     }
-    async fn commit(&self, row: EntryRow, ciphertext: Option<String>) -> Result<()> {
+    type Tables = Self;
+    fn tables(&self) -> &Self {
+        self
+    }
+    fn now(&self) -> f64 {
+        123.
+    }
+    fn invalid(message: &'static str) -> &'static str {
+        message
+    }
+}
+impl store::RemoteWrites for Vault {
+    type Error = &'static str;
+    type Bytes = String;
+    async fn commit_remote(
+        &self,
+        op: store::Op,
+        blobs: store::RemoteBlobs<String>,
+    ) -> Result<bool> {
+        let ciphertext = blobs.first().and_then(Option::as_ref);
+        let store::Op::Upsert {
+            entry: ref row,
+            local_path: None,
+            with_blob,
+        } = op
+        else {
+            panic!("expected config upsert")
+        };
+        assert_eq!(with_blob, ciphertext.is_some());
         assert!(self.gate.contains(row.path.as_deref().unwrap()));
         assert_eq!(ciphertext.is_none(), row.deleted);
         assert_eq!(row.blob_id.is_none(), row.deleted);
@@ -99,9 +128,23 @@ impl config::Vault for Vault {
         if self.fail_write.get() {
             return Err("stale");
         }
-        apply(&self.tables, json!({"upsert":{"entry":row}})).unwrap();
-        self.cached.borrow_mut().extend(ciphertext);
-        Ok(())
+        if self.reject_commit.take() {
+            return Ok(false);
+        }
+        self.tables
+            .transact_with(store::Plan::new(op), |indices| {
+                for &index in indices {
+                    assert_eq!(index, 0);
+                    let blob = blobs[index].as_ref().unwrap();
+                    assert_eq!(blob.cached_at, 123.);
+                    assert_eq!(
+                        (&*blob.blob_id, &*blob.hash, &*blob.entry_id),
+                        ("new-blob", "new", "a")
+                    );
+                    self.cached.borrow_mut().push(blob.bytes.clone());
+                }
+            })
+            .map_err(|_| "commit failed")
     }
 }
 impl Vault {
@@ -235,4 +278,17 @@ fn never_replays_a_partial_install() {
     assert_eq!(v.apply(false), Err("stale"));
     assert!(v.gate.is_empty());
     assert_eq!(v.writes.get(), 1);
+}
+
+#[test]
+fn rejected_config_transaction_keeps_the_previous_local_hash_until_retry() {
+    let v = Vault::setup(true);
+    v.reject_commit.set(true);
+    assert_eq!(v.apply(false), Err("Could not save restored vault config"));
+    assert!(v.gate.is_empty());
+    assert!(v.cached.borrow().is_empty());
+    assert_eq!(ask(&v.tables, json!({"local":"a"}))["hash"], "old");
+    assert_eq!(v.apply(false), Ok(1));
+    assert_eq!(*v.cached.borrow(), ["encrypted"]);
+    assert_eq!(ask(&v.tables, json!({"local":"a"}))["hash"], "new");
 }

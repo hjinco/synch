@@ -61,30 +61,15 @@ impl operations::config::Vault for Device {
     async fn write(&self, path: &str, bytes: &Vec<u8>) -> Result<()> {
         vault::write(&self.disk().writer, path, bytes).await
     }
-    async fn commit(&self, entry: EntryRow, ciphertext: Option<Vec<u8>>) -> Result<()> {
-        let base = ciphertext.map(|bytes| {
-            (
-                entry.blob_id.clone().unwrap(),
-                entry.hash.clone().unwrap(),
-                bytes,
-            )
-        });
-        let plan = store::Plan::new(Op::Upsert {
-            entry,
-            local_path: None,
-            with_blob: base.is_some(),
-        });
-        let saved = self.disk().tables().transact_with(plan, |indices| {
-            for &index in indices {
-                assert_eq!(index, 0);
-                let (id, hash, bytes) = base.as_ref().unwrap();
-                self.disk().host(()).cache_blob(id, hash, bytes);
-            }
-        })?;
-        if !saved {
-            return Err("config commit failed".into());
-        }
-        Ok(())
+    type Tables = Disk;
+    fn tables(&self) -> &Disk {
+        self.disk()
+    }
+    fn now(&self) -> f64 {
+        crate::mutation::Writer::now(&self.disk())
+    }
+    fn invalid(message: &'static str) -> String {
+        message.into()
     }
 }
 

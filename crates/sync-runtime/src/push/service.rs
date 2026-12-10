@@ -214,7 +214,7 @@ impl<'a, I: QueueIo> Workers<'a, I> {
         Ok(())
     }
 
-    async fn event(&mut self) -> Result<(), I::Error> {
+    async fn event(&mut self, can_commit: bool) -> Result<(), I::Error> {
         poll_fn(|cx| {
             if let Some(timer) = &mut self.timer
                 && timer.as_mut().poll(cx).is_ready()
@@ -224,6 +224,11 @@ impl<'a, I: QueueIo> Workers<'a, I> {
                 return Poll::Ready(Ok(()));
             }
             let Poll::Ready(Some((id, file, result))) = self.jobs.poll_next_unpin(cx) else {
+                // Polling can queue a memory reservation without completing a job.
+                // Only the outer driver can commit ready files to unblock it.
+                if can_commit && !self.ready.is_empty() && self.io.memory_waiting()? {
+                    return Poll::Ready(Ok(()));
+                }
                 return Poll::Pending;
             };
             let outcome = match result {
@@ -256,7 +261,7 @@ impl<'a, I: QueueIo> Workers<'a, I> {
     ) -> Result<T, I::Error> {
         let mut work = std::pin::pin!(work);
         loop {
-            let error = match select(work.as_mut(), Box::pin(self.event())).await {
+            let error = match select(work.as_mut(), Box::pin(self.event(false))).await {
                 Either::Left((result, _)) => return result,
                 Either::Right((Ok(()), _)) => continue,
                 Either::Right((Err(e), _)) => e,
@@ -348,7 +353,7 @@ impl PushService {
                         }
                         workers.start()?;
                     }
-                    Step::Wait => workers.event().await?,
+                    Step::Wait => workers.event(true).await?,
                     Step::Commit => {
                         workers.timer = None;
                         workers.expired = false;

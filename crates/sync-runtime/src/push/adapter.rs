@@ -7,7 +7,7 @@ use super::{
     ports::{MetadataContext, MetadataCrypto},
     prepare,
     service::*,
-    storage::{Backend, BatchStore, MergeBase},
+    storage::{Backend, BatchStore},
     uploads::Uploads,
     workspace::*,
 };
@@ -350,7 +350,7 @@ impl<H: Host> Commit for Drain<H> {
                     input.blob_id(),
                     input.hash(),
                 ) {
-                    (Some(bytes), Some(blob), Some(hash)) => Some(MergeBase {
+                    (Some(bytes), Some(blob), Some(hash)) => Some(crate::store::RemoteBlob {
                         blob_id: blob.into(),
                         hash: hash.into(),
                         entry_id: input.entry_id().into(),
@@ -363,7 +363,7 @@ impl<H: Host> Commit for Drain<H> {
         }
         let store = BatchStore {
             tables: workspace.store,
-            blobs,
+            blobs: blobs.into(),
         };
         acceptance::apply_accepted(
             workspace.state,

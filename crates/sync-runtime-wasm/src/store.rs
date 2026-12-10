@@ -75,12 +75,7 @@ impl store::Tables for Tables {
     }
 }
 
-enum Bytes {
-    Owned,
-    Borrowed,
-}
-
-fn blob_record(blob: &JsValue, bytes: Bytes) -> Result<JsValue, JsValue> {
+fn borrowed_blob_record(blob: &JsValue) -> Result<JsValue, JsValue> {
     if blob.is_null() || blob.is_undefined() {
         return Err(js_sys::Error::new("Missing transaction blob").into());
     }
@@ -94,11 +89,8 @@ fn blob_record(blob: &JsValue, bytes: Bytes) -> Result<JsValue, JsValue> {
     };
     let record = js_sys::Object::new();
     let encrypted = get("encryptedBytes")?;
-    let encrypted = match bytes {
-        Bytes::Owned => encrypted,
-        // Copy only accepted host views, directly in JS and inside the transaction.
-        Bytes::Borrowed => js_sys::Uint8Array::new(&encrypted).into(),
-    };
+    // Copy only accepted host views, directly in JS and inside the transaction.
+    let encrypted = js_sys::Uint8Array::new(&encrypted);
     js_sys::Reflect::set(&record, &"encryptedBytes".into(), &encrypted)?;
     for key in ["blobId", "hash", "cachedAt"] {
         js_sys::Reflect::set(&record, &key.into(), &get(key)?)?;
@@ -162,18 +154,6 @@ impl Tables {
     pub(crate) async fn run(&self, op: Op) -> Result<bool, JsValue> {
         store::run(self, op).await.map_err(|Failure(error)| error)
     }
-    pub(crate) async fn run_with(&self, op: Op, blobs: Vec<JsValue>) -> Result<bool, JsValue> {
-        self.transact_with(Plan::new(op), move |index| {
-            blob_record(
-                blobs
-                    .get(index)
-                    .ok_or_else(|| js_sys::Error::new("Missing transaction blob"))?,
-                Bytes::Owned,
-            )
-        })
-        .await
-        .map_err(|Failure(error)| error)
-    }
 }
 
 fn invalid(error: sync_runtime::store::Invalid) -> JsValue {
@@ -207,7 +187,7 @@ pub fn run_entry_op(
     blobs: Array,
 ) -> Result<Promise, JsValue> {
     let (promise, decision) = tables.begin_transaction(Plan::new(decode(op)?), move |index| {
-        blob_record(&blobs.get(index as u32), Bytes::Borrowed)
+        borrowed_blob_record(&blobs.get(index as u32))
     })?;
     drop(decision.into_js_value());
     Ok(promise)
@@ -394,5 +374,27 @@ impl Store {
             markers.remove(encode(ids)?).await?;
         }
         Ok(())
+    }
+}
+
+impl store::RemoteWrites for Tables {
+    type Error = JsValue;
+    type Bytes = crate::crypto::JsBytes;
+    async fn commit_remote(
+        &self,
+        op: Op,
+        blobs: store::RemoteBlobs<Self::Bytes>,
+    ) -> Result<bool, JsValue> {
+        // Rust already owns the encrypted bytes. Only expose rows selected
+        // by the transaction, without copying their Uint8Arrays.
+        self.transact_with(Plan::new(op), move |index| {
+            let b = blobs
+                .get(index)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| js_sys::Error::new("Missing transaction blob"))?;
+            crate::blob::remote_blob(&b.blob_id, &b.hash, &b.entry_id, &b.bytes, b.cached_at)
+        })
+        .await
+        .map_err(|Failure(error)| error)
     }
 }

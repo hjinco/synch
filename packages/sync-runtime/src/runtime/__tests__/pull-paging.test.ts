@@ -1,6 +1,7 @@
 import { LocalFilesChangedError } from "../../errors";
 import { syncOnce } from "./sync-session";
 import { testSession } from "../../test-support/remote/realtime-session";
+import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
@@ -30,8 +31,9 @@ describe("Pull paging", () => {
     const failure = new Error("download interrupted");
     const downloadBlob = vi.fn(async () => { throw failure; });
     const onFileSyncFailed = vi.fn();
+    const contentRuntime = createTestContentRuntime({ maxBytesInFlight: 1 });
     const service = createPullService(store, createVaultAdapter(), {
-      diagnostics, blobClient: { downloadBlob }, onFileSyncFailed,
+      contentRuntime, diagnostics, blobClient: { downloadBlob }, onFileSyncFailed,
     });
     const pull = service.pullOnce({ listEntryStates: async () => page });
     await started.promise;
@@ -39,6 +41,8 @@ describe("Pull paging", () => {
     expect(downloadBlob).not.toHaveBeenCalled();
     checkpoint.resolve();
     await expect(pull).rejects.toBe(failure);
+    // A JS file read shares the reservation pool with the failed Wasm download.
+    await contentRuntime.hashFile("probe.bin", 1, async () => new Uint8Array(1));
     expect(diagnostics.getSnapshot().text).toContain('stage="download" status="failed"');
     expect(onFileSyncFailed).toHaveBeenCalledExactlyOnceWith({
       operation: "upsert", path: "note.md", reason: "prepare_failed",

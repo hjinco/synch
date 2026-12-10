@@ -28,8 +28,8 @@ impl host::Host for encrypted::Host<&Disk> {
     fn local_time(&self, _: f64) -> Result<crate::rules::LocalTime> {
         Ok(TEST_TIME)
     }
-    async fn reserve_exclusive(&self) -> Result<()> {
-        Ok(())
+    async fn reserve_exclusive(&self) -> Result<Self::Reservation> {
+        self.budget.exclusive().await
     }
     async fn kind(&self, path: &str) -> Result<Option<PathKind>> {
         if self.exists(path).await? {
@@ -75,7 +75,10 @@ impl host::Host for encrypted::Host<&Disk> {
         Disk::write(self.context, path.into(), bytes.clone())
     }
     async fn rename(&self, from: &str, to: &str) -> Result<()> {
-        self.context.move_file(from, to).await
+        // Recovery moves a partial file to a visible conflict copy. Only
+        // ordinary pull moves require suppression on both paths.
+        assert!(!self.exists(to).await?);
+        crate::vault::rename(&self.context.writer, from, to).await
     }
     async fn discard_staged(&self, _: &str) -> Result<()> {
         Ok(())
@@ -94,6 +97,9 @@ impl host::Host for encrypted::Host<&Disk> {
         Ok(self.context.journals.borrow().keys().cloned().collect())
     }
     async fn journal(&self, id: &str) -> Result<Option<host::Stored<Vec<u8>>>> {
+        self.context
+            .journal_reads
+            .set(self.context.journal_reads.get() + 1);
         Ok(self.context.journals.borrow().get(id).map(copy))
     }
     async fn put_journal(&self, j: &host::Stored<Vec<u8>>) -> Result<()> {

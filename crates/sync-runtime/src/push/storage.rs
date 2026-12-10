@@ -14,14 +14,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 #[allow(async_fn_in_trait)]
-pub trait Backend {
-    type Error;
-    type Bytes;
-    async fn commit_push(
-        &self,
-        batch: Vec<PushWrite>,
-        blobs: &[Option<MergeBase<Self::Bytes>>],
-    ) -> Result<bool, Self::Error>;
+pub trait Backend: crate::store::RemoteWrites {
     fn invalid(message: &str) -> Self::Error;
     async fn query<T: DeserializeOwned>(&self, q: Query) -> Result<T, Self::Error>;
     async fn run(&self, op: Op) -> Result<bool, Self::Error>;
@@ -140,16 +133,9 @@ fn batch(
     Ok(batch)
 }
 
-pub struct MergeBase<B> {
-    pub blob_id: String,
-    pub hash: String,
-    pub entry_id: String,
-    pub bytes: B,
-    pub cached_at: f64,
-}
 pub(super) struct BatchStore<'a, S: Backend> {
     pub tables: &'a S,
-    pub blobs: Vec<Option<MergeBase<S::Bytes>>>,
+    pub blobs: crate::store::RemoteBlobs<S::Bytes>,
 }
 impl<S: Backend> AcceptanceStore for BatchStore<'_, S> {
     type Error = S::Error;
@@ -166,6 +152,8 @@ impl<S: Backend> AcceptanceStore for BatchStore<'_, S> {
             self.blobs.get(i).is_some_and(Option::is_some)
         })
         .map_err(S::invalid)?;
-        self.tables.commit_push(batch, &self.blobs).await
+        self.tables
+            .commit_remote(Op::CommitPush(batch), self.blobs.clone())
+            .await
     }
 }

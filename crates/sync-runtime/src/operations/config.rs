@@ -3,7 +3,7 @@ use crate::{
     coordinator::{self, Coordinator, Resources, Store},
     mutation::Row,
     rules::{PathRules, portable},
-    store::{EntryRow, Query},
+    store::{EntryRow, Op, Query, RemoteBlob, RemoteWrites},
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -53,6 +53,10 @@ impl Candidates {
 pub trait Vault {
     type Owners: Store;
     type Bytes;
+    type Tables: RemoteWrites<Bytes = Self::Bytes, Error = Error<Self>>;
+    fn tables(&self) -> &Self::Tables;
+    fn now(&self) -> f64;
+    fn invalid(message: &'static str) -> Error<Self>;
     fn owners(&self) -> &Self::Owners;
     fn rules(&self) -> Result<Rc<PathRules>, Error<Self>>;
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error<Self>>;
@@ -65,11 +69,6 @@ pub trait Vault {
     async fn remove(&self, path: &str) -> Result<(), Error<Self>>;
     async fn create(&self, path: &str, bytes: &Self::Bytes) -> Result<bool, Error<Self>>;
     async fn write(&self, path: &str, bytes: &Self::Bytes) -> Result<(), Error<Self>>;
-    async fn commit(
-        &self,
-        row: EntryRow,
-        ciphertext: Option<Self::Bytes>,
-    ) -> Result<(), Error<Self>>;
 }
 
 type Error<V> = <<V as Vault>::Owners as Store>::Error;
@@ -162,7 +161,7 @@ async fn restore<V: Vault>(
         let Some(blob) = remote.blob_id.as_deref().filter(|id| !id.is_empty()) else {
             return Ok(false);
         };
-        Some(vault.download(&remote, blob).await?)
+        Some((blob, vault.download(&remote, blob).await?))
     };
     let _guard = watch
         .request(Resources {
@@ -180,12 +179,12 @@ async fn restore<V: Vault>(
     // Keep suppression through the commit, which takes ownership of the remote row.
     let held_path = path.to_owned();
     let _events = vault.event_gate()?.hold([held_path.as_str()]);
-    let ciphertext = match content {
+    let blob = match content {
         None => {
             vault.remove(path).await?;
             None
         }
-        Some(file) => {
+        Some((blob_id, file)) => {
             if missing {
                 if !vault.create(path, &file.bytes).await? {
                     return Ok(false);
@@ -193,9 +192,22 @@ async fn restore<V: Vault>(
             } else {
                 vault.write(path, &file.bytes).await?;
             }
-            file.ciphertext
+            file.ciphertext.map(|bytes| RemoteBlob {
+                blob_id: blob_id.into(),
+                hash: file.hash,
+                entry_id: remote.entry_id.clone(),
+                bytes,
+                cached_at: vault.now(),
+            })
         }
     };
-    vault.commit(remote, ciphertext).await?;
+    let op = Op::Upsert {
+        entry: remote,
+        local_path: None,
+        with_blob: blob.is_some(),
+    };
+    if !vault.tables().commit_remote(op, Rc::from([blob])).await? {
+        return Err(V::invalid("Could not save restored vault config"));
+    }
     Ok(true)
 }

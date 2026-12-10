@@ -113,6 +113,10 @@ refreshes the file listing while keeping the same cipher. Pull writes and
 disk checks share the prepared downloads in Rust.
 Both platforms use the same encrypted wire format and local recovery rules.
 
+Push acknowledgements and configuration restores use the same Rust transaction
+interface. The store selects which encrypted blobs to save alongside the entry
+changes. Wasm passes only those buffers to the transaction callback.
+
 Each Rust runtime keeps its upload retry cache across reconnects and releases
 it on disposal, even when several runtimes share a content runtime. Cached
 ciphertext stays in JavaScript through a `Uint8Array` handle. To share a budget, pass the
@@ -138,6 +142,8 @@ exercise concurrent edits and interrupted writes.
 
 For multi-device tests, use [pair()](../../crates/sync-runtime/src/test_support/sync/roundtrip.rs).
 Each device has its own Rust runtime, files, store and recovery journals.
+Uploads, downloads and journal replay share the same byte budget on a device.
+Use `run_ready` when releasing a reservation wakes another task during a poll.
 The devices share an in-memory server that receives encrypted blobs and metadata.
 Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 `restart` to replace the runtime while retaining the device's files and store.
@@ -147,6 +153,8 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Edits during downloads, journal writes and scans | [Concurrent edits](../../crates/sync-runtime/src/concurrent_edits.rs) |
 | Watcher and scan metadata, file stats and deletions | [Scan round trips](../../crates/sync-runtime/src/test_support/sync/roundtrip/scan.rs) |
 | Interrupted merges, competing conflict copies, partial UTF-8 writes and replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
+| Memory pressure, concurrent transfers and journal admission | [Shared byte budget](../../crates/sync-runtime/src/test_support/sync/roundtrip/memory.rs) |
+| Restarting a paged download after a write failure | [Replication](../../crates/sync-runtime/src/test_support/sync/roundtrip/replication.rs) |
 | Reordered batch replies, interrupted uploads and file size limits | [Push queue](../../crates/sync-runtime/src/test_support/sync/roundtrip/drain.rs) |
 | Missing blobs and stale revisions | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
 | Queued history, late sockets and shutdown during transfers | [Session admission](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/admission.rs) |

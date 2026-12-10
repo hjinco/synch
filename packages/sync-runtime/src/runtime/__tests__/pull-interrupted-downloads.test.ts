@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { decryptSyncBlob } from "../../test-support/crypto";
 import { encodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
+import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import {
   createBlobClient,
@@ -27,7 +27,7 @@ const base = "a\nb\nc\nd\ne\n";
 const remote = "A\nb\nC\nd\ne\n";
 const partial = remote.slice(0, -2);
 
-async function fixture(path: string, create = false, contentRuntime = createTestContentRuntime(), incoming = remote) {
+async function fixture(path: string, create = false, contentRuntime = createTestContentRuntime()) {
   const store = createTestSyncStore();
   const vault = createVaultAdapter(create ? {} : { [path]: base });
   const adapter = {
@@ -38,7 +38,7 @@ async function fixture(path: string, create = false, contentRuntime = createTest
       return true;
     },
   };
-  const hash = await hashText(incoming);
+  const hash = await hashText(remote);
   if (!create) {
     const hash = await hashText(base);
     await store.upsertEntry({
@@ -60,7 +60,7 @@ async function fixture(path: string, create = false, contentRuntime = createTest
   const deps = {
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
     contentRuntime, getSyncToken: async () => createToken(), vaultAdapter: adapter,
-    blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encode(incoming)) } }),
+    blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encode(remote)) } }),
   };
   return {
     store,
@@ -123,26 +123,6 @@ describe("interrupted download recovery", () => {
     expect(injected).toBe(true);
     expect(t.adapter.text(path)).toBe(remote);
     expect(await t.store.textMerges.listEntryIds()).toEqual([]);
-  });
-
-  it("admits recovery before reading the journal and loads each intent once", async () => {
-    const runtime = createTestContentRuntime({ maxBytesInFlight: 1024 });
-    const incoming = remote + "x".repeat(chunkBytes);
-    const t = await fixture("picture.bin", true, runtime, incoming);
-    await t.interruptDownload();
-    const get = vi.spyOn(t.store.textMerges, "get");
-    const release = await holdFileRead(runtime);
-    const list = vi.spyOn(t.store.textMerges, "listEntryIds");
-    const recovery = t.service().recoverPendingWrites();
-    try {
-      await vi.waitFor(() => expect(list).toHaveBeenCalled());
-      expect(get).not.toHaveBeenCalled();
-    } finally {
-      await release();
-      await recovery;
-    }
-    expect(get).toHaveBeenCalledOnce();
-    expect(t.adapter.text("picture.bin")).toBe(incoming);
   });
 
   it.each(["store", "rules"])("leaves the journal for retry if the %s changes during replay", async change => {

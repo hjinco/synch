@@ -10,7 +10,7 @@ pub(super) struct Session<'a> {
 impl<'a> sync_platform::Content for &'a Device {
     type Error = String;
     type Bytes = Vec<u8>;
-    type Reservation = ();
+    type Reservation = encrypted::Reservation;
     type Transfer = operations::FileOperation<&'a Device>;
     type Reader = ();
     async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
@@ -19,10 +19,12 @@ impl<'a> sync_platform::Content for &'a Device {
     async fn hash_stream(&self, _: &(), _: &str, _: f64) -> Result<String> {
         unreachable!()
     }
-    fn retain(&self, _: &(), _: f64) -> Result<()> {
-        Ok(())
+    fn retain(&self, r: &Self::Reservation, bytes: f64) -> Result<()> {
+        r.retain(bytes)
     }
-    fn release(&self, _: &()) {}
+    fn release(&self, r: &Self::Reservation) {
+        r.release()
+    }
     async fn read(&self, p: &str) -> Result<Vec<u8>> {
         self.reading.wait().await;
         self.upload_reads.set(self.upload_reads.get() + 1);
@@ -47,8 +49,8 @@ impl Host for &Device {
     fn cipher(&self) -> &Cipher<TestCrypto> {
         &self.disk().identity.as_ref().unwrap().cipher
     }
-    async fn reserve(&self, _: f64) -> Result<()> {
-        Ok(())
+    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation> {
+        self.disk().budget().request(bytes).await
     }
     async fn seal_stream(&self, _: &(), _: &str, _: f64, _: &str) -> Result<(String, Vec<u8>)> {
         unreachable!()
@@ -74,22 +76,6 @@ impl Host for &Device {
     fn retain_blob(&self, _: &str, _: &str, _: &Vec<u8>) {}
 }
 impl push::storage::Backend for Disk {
-    type Bytes = Vec<u8>;
-    async fn commit_push(
-        &self,
-        batch: Vec<store::PushWrite>,
-        blobs: &[Option<push::storage::MergeBase<Vec<u8>>>],
-    ) -> Result<bool> {
-        self.tables
-            .transact_with(store::Plan::new(Op::CommitPush(batch)), |indices| {
-                for &i in indices {
-                    let base = blobs[i].as_ref().unwrap();
-                    self.host(self)
-                        .cache_blob(&base.blob_id, &base.hash, &base.bytes);
-                }
-            })
-    }
-    type Error = String;
     fn invalid(m: &str) -> String {
         m.into()
     }
@@ -229,7 +215,7 @@ impl<'a> adapter::Host for Session<'a> {
         self.device.interrupted.get()
     }
     fn memory_waiting(&self) -> bool {
-        false
+        self.device.disk().budget().pending() != 0
     }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>> {
         Ok(self

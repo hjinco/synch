@@ -16,6 +16,31 @@ pub use record::{Mutation, Progress, Record, Status, count};
 pub mod connection;
 pub use rows::{BaseRow, EntryRow, PendingRow, ReconcileState, RemoteRow, StateRow};
 
+/// Ciphertext kept as the merge base for an accepted remote revision.
+pub struct RemoteBlob<B> {
+    pub blob_id: String,
+    pub hash: String,
+    pub entry_id: String,
+    pub bytes: B,
+    pub cached_at: f64,
+}
+
+/// Shared across transaction retries and the host's deferred decision callback.
+pub type RemoteBlobs<B> = std::rc::Rc<[Option<RemoteBlob<B>>]>;
+
+/// Commit entries and their selected ciphertext in one transaction.
+/// Blob indices in the plan refer to the original positions, including empty slots.
+#[allow(async_fn_in_trait)]
+pub trait RemoteWrites {
+    type Error;
+    type Bytes;
+    async fn commit_remote(
+        &self,
+        op: Op,
+        blobs: RemoteBlobs<Self::Bytes>,
+    ) -> Result<bool, Self::Error>;
+}
+
 /// How a host finds records. Each lookup returns zero or more records.
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]

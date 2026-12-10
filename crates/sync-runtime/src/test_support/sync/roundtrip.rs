@@ -4,6 +4,7 @@ mod config;
 mod drain;
 mod history;
 mod live;
+mod memory;
 mod merge;
 mod replication;
 mod retry;
@@ -40,6 +41,7 @@ pub(super) struct Remote {
     expected_bases: RefCell<HashMap<String, VecDeque<u64>>>,
     cursor: Cell<u64>,
     reply: Gate,
+    page_limit: Cell<Option<usize>>,
     last_batch_size: Cell<usize>,
     upload_gate: Gate,
     reverse_replies: Cell<bool>,
@@ -48,21 +50,28 @@ pub(super) struct Remote {
 }
 impl Remote {
     pub fn list(&self, r: &Request) -> Page {
+        let target = r.target_cursor.unwrap_or(self.cursor.get());
+        let limit = self.page_limit.get().unwrap_or(r.limit).min(r.limit);
         let mut entries: Vec<_> = self
             .entries
             .borrow()
             .values()
             .filter(|s| {
                 s.updated_seq > r.since_cursor
+                    && s.updated_seq <= target
+                    && r.after
+                        .as_ref()
+                        .is_none_or(|a| (s.updated_seq, &s.entry_id) > (a.updated_seq, &a.entry_id))
                     && r.entry_ids
                         .as_ref()
                         .is_none_or(|ids| ids.contains(&s.entry_id))
             })
             .cloned()
             .collect();
-        entries.sort_by_key(|s| s.updated_seq);
-        assert!(entries.len() <= r.limit);
-        page(self.cursor.get(), false, entries)
+        entries.sort_by(|a, b| (a.updated_seq, &a.entry_id).cmp(&(b.updated_seq, &b.entry_id)));
+        let more = entries.len() > limit;
+        entries.truncate(limit);
+        page(target, more, entries)
     }
     fn commit(&self, row: Value) -> Value {
         let id = row["entryId"].as_str().unwrap();
@@ -135,9 +144,15 @@ pub(crate) struct Device {
 }
 impl Device {
     fn new(name: &'static str, remote: &Rc<Remote>) -> Self {
+        Self::with_budget(name, remote, None)
+    }
+    fn with_budget(name: &'static str, remote: &Rc<Remote>, limit: Option<f64>) -> Self {
         let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(vec![7; 32]));
         let engine = Rc::new(SyncRuntime::default());
         let mut vault = Vault::live(vec![], &[]);
+        if let Some(bytes) = limit {
+            vault.disk.limit(bytes);
+        }
         vault.disk.schedule = Some(engine.core.schedule.clone());
         vault.disk.identity = Some(Identity {
             modified: Cell::new(123),
@@ -228,6 +243,9 @@ impl Device {
         ));
     }
     pub(crate) async fn pull(&self, mode: PullMode) -> Result<()> {
+        self.pull_with(mode, options()).await
+    }
+    async fn pull_with(&self, mode: PullMode, options: Options) -> Result<()> {
         self.engine
             .pull::<_, Vault, _>(&self, mode, |store| {
                 self.refresh_selection(&store);
@@ -236,7 +254,7 @@ impl Device {
                     Options {
                         atomic_writes: false,
                         check_exclusions: !self.disk().hidden.is_empty(),
-                        ..options()
+                        ..options
                     },
                 )
             })

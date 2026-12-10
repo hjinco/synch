@@ -419,8 +419,11 @@ impl Workspace for Vault {
     fn stale(&self) -> String {
         "stale".into()
     }
-    async fn estimate(&self, _: &[u64], _: &[String]) -> Result<f64> {
-        Ok(1.)
+    async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64> {
+        match &self.encrypted {
+            Some(payloads) => payloads.estimate(sizes, paths).await,
+            None => Ok(1.),
+        }
     }
     async fn reserve(&self, slot: usize, bytes: f64) -> Result<()> {
         if let Some(payloads) = &self.encrypted {
@@ -483,7 +486,7 @@ impl Workspace for Vault {
         if self.execution.is_some() {
             if let Some(payloads) = &self.encrypted {
                 payloads.content(slot, r).await?;
-                self.disk.encrypted(id, &payloads.slot(slot)?.blob(id)?);
+                self.disk.encrypted(id, &payloads.slot(slot)?);
             } else {
                 let bytes = self.disk.blobs[r.state.blob_id.as_ref().unwrap()].clone();
                 assert_eq!(disk::hash(&bytes), r.hash);
