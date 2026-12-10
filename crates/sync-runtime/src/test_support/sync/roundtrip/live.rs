@@ -125,9 +125,15 @@ impl Device {
     }
 
     async fn retry_after(&self, delay_ms: f64) {
-        assert_eq!(self.timers().delay(Timer::SyncRetry), Some(delay_ms));
+        assert_eq!(
+            self.engine.core.scheduler.timers.delay(Timer::SyncRetry),
+            Some(delay_ms)
+        );
         self.engine
-            .tick(self, self.timers().tick(Timer::SyncRetry))
+            .tick(
+                self,
+                self.engine.core.scheduler.timers.tick(Timer::SyncRetry),
+            )
             .await
             .unwrap();
     }
@@ -150,9 +156,6 @@ impl Device {
 }
 
 impl Clock for Device {
-    fn timers(&self) -> &scheduler::Timers {
-        &self.engine.core.scheduler.timers
-    }
     fn schedule(&self, _: scheduler::Tick) -> scheduler::CancelTimer {
         Box::new(|| {})
     }
@@ -277,7 +280,10 @@ impl scheduler::Driver for Device {
 }
 impl scheduler::Runtime for Device {
     fn retry(&self, retry: scheduler::Retry) -> Result<()> {
-        assert_eq!(self.timers().delay(Timer::SyncRetry), Some(retry.delay_ms));
+        assert_eq!(
+            self.engine.core.scheduler.timers.delay(Timer::SyncRetry),
+            Some(retry.delay_ms)
+        );
         self.live.callback("retry");
         Ok(())
     }
@@ -321,7 +327,7 @@ fn staged_retry_checks_the_latest_encrypted_size_limit() {
         assert!(a.disk().cached.borrow().is_empty());
         assert_eq!(a.remote.uploads.get(), 2);
         assert_eq!(a.remote.cursor.get(), 0);
-        assert!(!a.armed(Timer::SyncRetry));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
     }
     .now_or_never()
     .unwrap()
@@ -342,7 +348,7 @@ fn reconnect_drains_queued_download_and_upload_without_a_second_retry_timer() {
         ops.scheduler.request_pull(&a).await.unwrap();
         assert_eq!(a.remote.uploads.get(), 1);
         assert_eq!(a.disk().text("other.md"), None);
-        assert!(!a.armed(Timer::SyncRetry));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
 
         a.live.offline.set(false);
         a.fire_reconnect().await;
@@ -395,7 +401,7 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
         assert!(a.engine.has_pending_mutations().await.unwrap());
         assert_eq!(a.disk().state(&id)["dirty"]["mutationId"], mutation);
         a.retry_after(1000.).await;
-        assert!(!a.armed(Timer::SyncRetry));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
         assert!(a.remote.expected_bases.borrow()[&id].is_empty());
         assert_eq!(a.remote.receipts.borrow().len(), 1);
         assert_eq!(a.remote.uploads.get(), 1);

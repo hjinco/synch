@@ -1,6 +1,5 @@
 use super::*;
 use crate::push::service::Stale;
-use std::{cell::RefCell, rc::Rc};
 
 #[allow(async_fn_in_trait)]
 pub trait Driver: Control + errors::FailureHost<Self::Error> {
@@ -59,11 +58,12 @@ async fn recover<D: Driver>(
 // Never borrow the schedule across a host call. A notification can enqueue
 // more work or stop and restart the runtime while this generation is waiting.
 async fn batches<D: Driver>(
-    schedule: Rc<RefCell<Schedule>>,
+    scheduler: &Scheduler,
     run: u64,
     io: &D,
     mut action: Option<Action>,
 ) -> Result<bool, D::Error> {
+    let schedule = &scheduler.schedule;
     let current = || schedule.borrow().is_current(run);
     while action.is_some() && current() {
         let connected = io.connect().await?;
@@ -115,7 +115,7 @@ async fn batches<D: Driver>(
             return Ok(true);
         }
         schedule.borrow_mut().reset_retry();
-        io.timer(Timer::SyncRetry, None);
+        scheduler.timers.set(io, Timer::SyncRetry, None);
         action = schedule.borrow_mut().begin_batch(run);
     }
     Ok(true)
@@ -126,15 +126,16 @@ pub trait Runtime: Driver {
 }
 
 pub fn drain<D: Runtime>(
-    schedule: Rc<RefCell<Schedule>>,
+    scheduler: &Scheduler,
     run: u64,
     io: &D,
 ) -> impl Future<Output = Result<(), D::Error>> {
     // Claim synchronously. A pull queued before the first poll must still
     // interrupt a push and run in the next batch.
+    let schedule = &scheduler.schedule;
     let first = schedule.borrow_mut().begin_batch(run);
     async move {
-        let work = batches(schedule.clone(), run, io, first);
+        let work = batches(scheduler, run, io, first);
         let current = || schedule.borrow().is_current(run);
         let disconnected = match work.await {
             Ok(true) => return Ok(()),
@@ -162,10 +163,12 @@ pub fn drain<D: Runtime>(
         if !current() {
             return Ok(());
         }
-        if io.armed(Timer::SyncRetry) || (disconnected && io.armed(Timer::Reconnect)) {
+        if scheduler.timers.armed(Timer::SyncRetry)
+            || (disconnected && scheduler.timers.armed(Timer::Reconnect))
+        {
             return Ok(());
         }
-        let deferred = Schedule::deferred(&schedule, io);
+        let deferred = Schedule::deferred(schedule, io);
         if !current() {
             return Ok(());
         }
@@ -179,7 +182,9 @@ pub fn drain<D: Runtime>(
         let retry = schedule
             .borrow_mut()
             .next_retry(base.unwrap_or(1_000.), max.unwrap_or(30_000.));
-        io.timer(Timer::SyncRetry, Some(retry.delay_ms));
+        scheduler
+            .timers
+            .set(io, Timer::SyncRetry, Some(retry.delay_ms));
         if current() { io.retry(retry) } else { Ok(()) }
     }
 }

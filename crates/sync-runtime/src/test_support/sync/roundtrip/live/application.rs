@@ -205,17 +205,17 @@ fn periodic_timer_is_rearmed_after_completion_and_ignored_after_switch() {
         let (a, _) = pair();
         a.live.interval.set(500.);
         a.engine.start_auto_sync(&a).await.unwrap();
-        let tick = a.timers().tick(Timer::Periodic);
+        let tick = a.engine.core.scheduler.timers.tick(Timer::Periodic);
         a.engine.tick(&a, tick.clone()).await.unwrap();
         assert_eq!(scans(&a), 2);
         a.engine.tick(&a, tick).await.unwrap();
         assert_eq!(scans(&a), 2);
-        let pending = a.timers().tick(Timer::Periodic);
+        let pending = a.engine.core.scheduler.timers.tick(Timer::Periodic);
         a.live.interval.set(0.);
         a.engine.start_auto_sync(&a).await.unwrap();
         a.engine.tick(&a, pending).await.unwrap();
         assert_eq!(scans(&a), 3);
-        assert!(!a.armed(Timer::Periodic));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::Periodic));
         assert_eq!(a.live.opens.get(), 1);
     }
     .now_or_never()
@@ -238,7 +238,7 @@ fn switching_to_realtime_waits_for_the_running_periodic_scan() {
         periodic.await.unwrap();
         realtime.await.unwrap();
         assert_eq!(scans(&a), 2);
-        assert!(!a.armed(Timer::Periodic));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::Periodic));
     }
     .now_or_never()
     .unwrap()
@@ -260,7 +260,7 @@ fn replacement_periodic_session_waits_without_reusing_the_old_scan() {
         assert_eq!(a.live.opens.get(), 0);
         next.await.unwrap();
         assert_eq!(scans(&a), 2);
-        assert!(a.armed(Timer::Periodic));
+        assert!(a.engine.core.scheduler.timers.armed(Timer::Periodic));
     }
     .now_or_never()
     .unwrap()
@@ -273,7 +273,7 @@ fn later_saves_coalesce_and_manual_sync_waits_for_the_final_selection() {
         let gate = Gate::default();
         gate.close();
         let mut first = Box::pin(a.engine.update_device_file_rules(&a, async {
-            a.engine.rules_changed(&a);
+            a.engine.rules_changed();
             gate.wait().await;
             Ok(true)
         }));
@@ -283,7 +283,7 @@ fn later_saves_coalesce_and_manual_sync_waits_for_the_final_selection() {
             &a
         ));
         let mut second = Box::pin(a.engine.update_device_file_rules(&a, async {
-            a.engine.rules_changed(&a);
+            a.engine.rules_changed();
             Ok(true)
         }));
         assert!(second.as_mut().now_or_never().is_none());
@@ -314,7 +314,7 @@ fn disabled_or_failed_rule_save_releases_deferral_without_transfer() {
         for result in [Ok(false), Err("save failed".to_string())] {
             a.engine
                 .update_device_file_rules(&a, async {
-                    a.engine.rules_changed(&a);
+                    a.engine.rules_changed();
                     result
                 })
                 .await
@@ -376,10 +376,10 @@ fn cancelled_periodic_work_rejects_joiners_and_restores_the_timer() {
         assert!(joined.as_mut().now_or_never().is_none());
         drop(owner);
         assert_eq!(joined.await.unwrap_err(), "Sync request was cancelled.");
-        assert!(a.armed(Timer::Periodic));
+        assert!(a.engine.core.scheduler.timers.armed(Timer::Periodic));
         a.live.scanning.open();
         a.engine
-            .tick(&a, a.timers().tick(Timer::Periodic))
+            .tick(&a, a.engine.core.scheduler.timers.tick(Timer::Periodic))
             .await
             .unwrap();
         assert_eq!(scans(&a), 2);
@@ -393,7 +393,7 @@ fn dropping_a_rule_save_does_not_leave_realtime_transfers_deferred() {
     async {
         let (a, _) = pair();
         let mut save = Box::pin(a.engine.update_device_file_rules(&a, async {
-            a.engine.rules_changed(&a);
+            a.engine.rules_changed();
             std::future::pending().await
         }));
         assert!(save.as_mut().now_or_never().is_none());
@@ -464,17 +464,17 @@ fn stopped_periodic_timer_cannot_transfer_a_later_edit() {
         a.engine.start_auto_sync(&a).await.unwrap();
         a.disk().put(PATH, "first");
         a.engine
-            .tick(&a, a.timers().tick(Timer::Periodic))
+            .tick(&a, a.engine.core.scheduler.timers.tick(Timer::Periodic))
             .await
             .unwrap();
         assert_eq!(a.live.opens.get(), 1);
-        let late = a.timers().tick(Timer::Periodic);
+        let late = a.engine.core.scheduler.timers.tick(Timer::Periodic);
         a.engine.stop_auto_sync(&a, true).unwrap();
-        assert!(!a.armed(Timer::Periodic));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::Periodic));
         a.disk().put(PATH, "second");
         a.engine.tick(&a, late).await.unwrap();
         assert_eq!(scans(&a), 2);
-        assert!(!a.armed(Timer::Periodic));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::Periodic));
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("first"));
     }
@@ -499,14 +499,14 @@ fn queued_rule_saves_upload_only_the_final_selection_even_after_a_noop() {
         gate.close();
         let mut first = Box::pin(a.engine.update_device_file_rules(&a, async {
             a.replace_rules(DeviceRules::RegularFiles);
-            a.engine.rules_changed(&a);
+            a.engine.rules_changed();
             gate.wait().await;
             Ok(true)
         }));
         assert!(first.as_mut().now_or_never().is_none());
         let mut last = Box::pin(a.engine.update_device_file_rules(&a, async {
             a.replace_rules(DeviceRules::WithoutFolder("private"));
-            a.engine.rules_changed(&a);
+            a.engine.rules_changed();
             Ok(true)
         }));
         assert!(last.as_mut().now_or_never().is_none());

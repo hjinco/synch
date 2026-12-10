@@ -17,9 +17,15 @@ impl Device {
         Ok(())
     }
     pub(super) async fn fire_reconnect(&self) {
-        assert_eq!(self.timers().delay(Timer::Reconnect), Some(500.));
+        assert_eq!(
+            self.engine.core.scheduler.timers.delay(Timer::Reconnect),
+            Some(500.)
+        );
         self.engine
-            .tick(self, self.timers().tick(Timer::Reconnect))
+            .tick(
+                self,
+                self.engine.core.scheduler.timers.tick(Timer::Reconnect),
+            )
             .await
             .unwrap();
         self.finish_connection().await.unwrap();

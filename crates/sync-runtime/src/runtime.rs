@@ -380,7 +380,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
 
     pub fn stop<H: SessionHost<S>>(&self, host: &H, all: bool) -> Result<(), S::Error> {
         self.session.invalidate();
-        self.core.scheduler.stop_sync(host);
+        self.core.scheduler.stop_sync();
         if all {
             host.lifetimes().cancel_history();
         }
@@ -431,7 +431,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     where
         T: SessionStore<Error = S::Error>,
     {
-        let Some(timer) = host.timers().accept(tick) else {
+        let Some(timer) = self.core.scheduler.timers.accept(tick) else {
             return Ok(());
         };
         let scheduler = &self.core.scheduler;

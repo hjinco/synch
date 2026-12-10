@@ -1,15 +1,15 @@
 use super::*;
-use crate::scheduler::{Clock, Timer};
+use crate::scheduler::Timer;
 use std::rc::Rc;
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
-    pub fn has_in_flight_sync(&self, h: &impl Clock) -> bool {
+    pub fn has_in_flight_sync(&self) -> bool {
         self.periodic_busy()
             || self.session.rescans.busy()
             || self.session.rules.updates.busy()
             || self.core.scheduler.local.busy()
             || self.core.scheduler.sync_busy()
-            || h.armed(Timer::Push)
+            || self.core.scheduler.timers.armed(Timer::Push)
     }
 
     pub fn stop_auto_sync(&self, h: &impl ApplicationHost<S>, all: bool) -> Result<(), S::Error> {

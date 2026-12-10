@@ -11,11 +11,11 @@ pub(super) struct RuleUpdates {
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     /// Call synchronously when the saved selection becomes visible to readers.
-    pub fn rules_changed(&self, h: &impl ApplicationHost<S>) {
+    pub fn rules_changed(&self) {
         let rules = &self.session.rules;
         rules.revision.set(rules.revision.get().wrapping_add(1));
         self.core.scheduler.set_rules_pending(true);
-        h.timer(Timer::Periodic, None);
+        self.core.scheduler.timers.cancel(Timer::Periodic);
         self.session.forget_scans();
         self.core.invalidate();
     }

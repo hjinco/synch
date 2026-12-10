@@ -124,14 +124,11 @@ fn terminal_events_notify_once_in_order_without_reconnecting() {
             listener.closed(1006, "", Some(&error)).unwrap();
         }
         assert_eq!(io.take(), expected);
-        assert_eq!(io.timers().delay(Timer::Reconnect), None);
+        assert_eq!(io.ops.timers.delay(Timer::Reconnect), None);
     }
 }
 
 impl Clock for Rc<Device> {
-    fn timers(&self) -> &crate::scheduler::Timers {
-        &self.ops.timers
-    }
     fn schedule(&self, _: crate::scheduler::Tick) -> crate::scheduler::CancelTimer {
         Box::new(|| {})
     }
@@ -525,10 +522,10 @@ fn resume_reuses_a_live_session_and_bypasses_reconnect_backoff_only_while_active
     resume();
     assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
     links.disconnected(&ops, &io).unwrap();
-    assert_eq!(io.timers().delay(Timer::Reconnect), Some(10.));
+    assert_eq!(ops.timers.delay(Timer::Reconnect), Some(10.));
     io.take();
     resume();
-    assert_eq!(io.timers().delay(Timer::Reconnect), None);
+    assert_eq!(ops.timers.delay(Timer::Reconnect), None);
     assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
     ops.schedule.borrow_mut().stop();
     links.stop(&io).unwrap();
@@ -584,10 +581,10 @@ fn failed_handshakes_back_off_until_a_live_session_resets_the_delay() {
     let (ops, links, io) = setup();
     io.fail_open.set(true);
     for delay in [10., 20., 40., 80., 100., 100.] {
-        io.timer(Timer::Reconnect, None);
+        ops.timers.set(&io, Timer::Reconnect, None);
         links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
         assert!(links.session().is_none());
-        assert_eq!(io.timers().delay(Timer::Reconnect), Some(delay));
+        assert_eq!(ops.timers.delay(Timer::Reconnect), Some(delay));
         let events = io.take();
         assert!(events.iter().any(|e| e == "offline"));
         assert!(!events.iter().any(|e| e == "ready"));
@@ -595,9 +592,9 @@ fn failed_handshakes_back_off_until_a_live_session_resets_the_delay() {
     io.fail_open.set(false);
     links.resume(&ops, &io).now_or_never().unwrap().unwrap();
     assert!(links.session().is_some());
-    assert_eq!(io.timers().delay(Timer::Reconnect), None);
+    assert_eq!(ops.timers.delay(Timer::Reconnect), None);
     links.disconnected(&ops, &io).unwrap();
-    assert_eq!(io.timers().delay(Timer::Reconnect), Some(10.));
+    assert_eq!(ops.timers.delay(Timer::Reconnect), Some(10.));
 }
 
 impl Device {
@@ -635,7 +632,7 @@ fn vault_unavailability_takes_precedence_over_a_generic_close_fault() {
     let io = listening_device();
     io.listener().closed(4001, "", Some(&"paused")).unwrap();
     assert_eq!(io.take(), ["stop", "remote_vault_unavailable", "notice"]);
-    assert_eq!(io.timers().delay(Timer::Reconnect), None);
+    assert_eq!(io.ops.timers.delay(Timer::Reconnect), None);
 }
 
 impl ListenerHost for Rc<Device> {
@@ -700,9 +697,9 @@ fn replaced_listener_cannot_stop_or_reconnect_the_current_run() {
     io.listener().notify(Notification::Cursor(2)).unwrap();
     assert_eq!(io.take(), ["pull"]);
     assert!(io.links.session().is_some());
-    assert_eq!(io.timers().delay(Timer::Reconnect), None);
+    assert_eq!(io.ops.timers.delay(Timer::Reconnect), None);
     io.listener().closed(1006, "", None).unwrap();
-    assert_eq!(io.timers().delay(Timer::Reconnect), Some(10.));
+    assert_eq!(io.ops.timers.delay(Timer::Reconnect), Some(10.));
 }
 
 #[test]
@@ -712,7 +709,7 @@ fn close_rechecks_ownership_after_each_host_callback() {
         io.replace_on.set(Some(callback));
         io.listener().closed(4001, "", Some(&"paused")).unwrap();
         assert_eq!(io.take(), ["abort", "reset"]);
-        assert_eq!(io.timers().delay(Timer::Reconnect), None);
+        assert_eq!(io.ops.timers.delay(Timer::Reconnect), None);
     }
 }
 
@@ -834,15 +831,15 @@ fn a_transport_error_and_repeated_close_schedule_one_reconnect() {
         old.closed(1006, "", None).unwrap();
         old.closed(1006, "", None).unwrap();
         assert_eq!(io.take(), ["abort", "reset", "close", "reconnecting"]);
-        assert_eq!(io.timers().delay(Timer::Reconnect), Some(10.));
-        io.timer(Timer::Reconnect, None);
+        assert_eq!(io.ops.timers.delay(Timer::Reconnect), Some(10.));
+        io.ops.timers.set(&io, Timer::Reconnect, None);
         io.links
             .ensure(&io.ops, &io)
             .now_or_never()
             .unwrap()
             .unwrap();
         assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
-        assert_eq!(io.timers().delay(Timer::Reconnect), None);
+        assert_eq!(io.ops.timers.delay(Timer::Reconnect), None);
         io.links.stop(&io).unwrap();
     }
 }
@@ -903,7 +900,7 @@ fn store_change_during_each_handshake_stage_discards_the_attempt_and_allows_retr
         assert_eq!(events.iter().filter(|e| *e == "open").count(), opened);
         assert_eq!(events.iter().filter(|e| *e == "close").count(), opened);
         assert!(links.session().is_none());
-        assert!(io.timers().delay(Timer::Reconnect).is_some());
+        assert!(ops.timers.delay(Timer::Reconnect).is_some());
         links.resume(&ops, &io).now_or_never().unwrap().unwrap();
         assert!(links.session().is_some());
         assert!(io.take().iter().any(|e| e == "ready"));

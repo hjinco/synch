@@ -79,9 +79,6 @@ impl sync_runtime::SessionHost<Socket> for Run {
 }
 
 impl Clock for Run {
-    fn timers(&self) -> &scheduler::Timers {
-        &self.engine.core.scheduler.timers
-    }
     fn schedule(&self, tick: scheduler::Tick) -> scheduler::CancelTimer {
         let session = self.session.clone();
         let repeat = tick.repeats();
@@ -260,7 +257,7 @@ impl SyncRuntime {
 impl SyncRuntime {
     #[wasm_bindgen(js_name=hasInFlightSyncWork)]
     pub fn sync_busy(&self) -> bool {
-        self.run().is_ok_and(|r| self.engine.has_in_flight_sync(&r))
+        self.run().is_ok() && self.engine.has_in_flight_sync()
     }
     #[wasm_bindgen(js_name=startAutoSync, unchecked_return_type="Promise<boolean>")]
     pub fn start(&self) -> Promise {

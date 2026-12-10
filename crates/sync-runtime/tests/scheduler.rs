@@ -151,7 +151,7 @@ mod driver {
         scheduler::Scheduler,
         scheduler::{
             CancelTimer, Clock, Control, Driver, PushResult, Retry, Runtime, StopReason, Tick,
-            Timer, Timers, drain, lifecycle::Changes,
+            Timer, drain, lifecycle::Changes,
         },
     };
     type Result<T> = std::result::Result<T, &'static str>;
@@ -178,9 +178,6 @@ mod driver {
         pause_push_at: Cell<usize>,
     }
     impl Clock for Host {
-        fn timers(&self) -> &Timers {
-            &self.ops.timers
-        }
         fn schedule(&self, tick: Tick) -> CancelTimer {
             let timers = self.timers.clone();
             let delay = tick.delay();
@@ -234,7 +231,7 @@ mod driver {
             Ok((*error == "dependency").then(|| Kind::Dependencies(vec!["owner".into()])))
         }
         fn stop_active(&self) -> Result<bool> {
-            self.ops.stop_sync(self);
+            self.ops.stop_sync();
             Ok(true)
         }
         fn surface(&self, error: &&'static str) -> Result<()> {
@@ -296,7 +293,7 @@ mod driver {
         async fn quota(&self) -> Result<()> {
             self.calls.borrow_mut().push("quota");
             if self.restart_in_quota.get() {
-                self.ops.stop_sync(self);
+                self.ops.stop_sync();
                 self.live();
             }
             if self.fail_quota.get() {
@@ -357,8 +354,8 @@ mod driver {
             assert_eq!(self.ops.wait_sync(self).now_or_never(), Some(Ok(())));
         }
         fn retry_now(&self) {
-            assert!(self.armed(Timer::SyncRetry));
-            self.timer(Timer::SyncRetry, None);
+            assert!(self.ops.timers.armed(Timer::SyncRetry));
+            self.ops.timers.set(self, Timer::SyncRetry, None);
             assert_eq!(self.ops.retry_due(self).now_or_never(), Some(Ok(())));
         }
 
@@ -395,7 +392,7 @@ mod driver {
         let host = Host::default();
         host.can_resolve.set(true);
         let run = host.start();
-        let work = drain(host.ops.schedule.clone(), run, &host);
+        let work = drain(&host.ops, run, &host);
         host.ops.schedule.borrow_mut().queue(Work::Pull);
         assert!(host.ops.schedule.borrow().should_yield_push(run));
         assert_eq!(work.now_or_never(), Some(Ok(())));
@@ -408,7 +405,7 @@ mod driver {
     fn unresolved_revision_requires_backoff() {
         let host = Host::default();
         assert_eq!(
-            drain(host.ops.schedule.clone(), host.start(), &host).now_or_never(),
+            drain(&host.ops, host.start(), &host).now_or_never(),
             Some(Ok(()))
         );
         assert_eq!(
@@ -421,7 +418,7 @@ mod driver {
         let host = Host::default();
         host.restart.set(true);
         assert_eq!(
-            drain(host.ops.schedule.clone(), host.start(), &host).now_or_never(),
+            drain(&host.ops, host.start(), &host).now_or_never(),
             Some(Ok(()))
         );
         assert_eq!(*host.calls.borrow(), ["connect", "push"]);
@@ -437,10 +434,10 @@ mod driver {
         let mut flush = Box::pin(h.ops.flush_and_wait(&h));
         assert!(flush.as_mut().now_or_never().is_none());
         h.ops.notify_local(&h).unwrap();
-        assert!(h.armed(Timer::Push));
+        assert!(h.ops.timers.armed(Timer::Push));
         drop(edit);
         assert_eq!(flush.now_or_never(), Some(Ok(())));
-        assert!(!h.armed(Timer::Push));
+        assert!(!h.ops.timers.armed(Timer::Push));
         assert_eq!(
             h.calls
                 .borrow()
@@ -460,10 +457,10 @@ mod driver {
         h.can_resolve.set(true);
         h.ops.notify_local(&h).unwrap();
         h.ops.notify_local(&h).unwrap();
-        assert!(h.armed(Timer::Push));
+        assert!(h.ops.timers.armed(Timer::Push));
         assert_eq!(*h.timers.borrow(), [100.]);
         h.ops.flush_push(&h).unwrap();
-        assert!(!h.armed(Timer::Push));
+        assert!(!h.ops.timers.armed(Timer::Push));
         h.defer.set(true);
         h.ops.notify_local(&h).unwrap();
         assert_eq!(h.ops.wait_sync(&h).now_or_never(), Some(Ok(())));
@@ -481,7 +478,7 @@ mod driver {
         let h = Host::default();
         h.start();
         assert_eq!(h.ops.wait_sync(&h).now_or_never(), Some(Ok(())));
-        assert!(h.armed(Timer::SyncRetry));
+        assert!(h.ops.timers.armed(Timer::SyncRetry));
         assert_eq!(*h.timers.borrow(), [100.]);
         h.calls.borrow_mut().clear();
         assert_eq!(h.ops.wait_sync(&h).now_or_never(), Some(Ok(())));
@@ -489,7 +486,7 @@ mod driver {
         h.can_resolve.set(true);
         h.defer.set(true);
         assert_eq!(h.ops.sync_now(&h).now_or_never(), Some(Ok(true)));
-        assert!(!h.armed(Timer::SyncRetry));
+        assert!(!h.ops.timers.armed(Timer::SyncRetry));
         assert_eq!(
             *h.calls.borrow(),
             ["scheduled", "connect", "pull", "push", "recover"]
@@ -503,7 +500,7 @@ mod driver {
         h.pause.set(true);
         let mut old = Box::pin(h.ops.request_pull(&h));
         assert!(old.as_mut().now_or_never().is_none());
-        h.ops.stop_sync(&h);
+        h.ops.stop_sync();
         h.ops.schedule.borrow_mut().start().unwrap();
         let mut next = Box::pin(h.ops.request_pull(&h));
         assert!(next.as_mut().now_or_never().is_none());
@@ -529,18 +526,18 @@ mod driver {
         let h = Host::default();
         h.polling.set(true);
         h.ops.refresh_polling(&h);
-        assert!(!h.armed(Timer::Poll));
+        assert!(!h.ops.timers.armed(Timer::Poll));
         h.ops.schedule.borrow_mut().start().unwrap();
         h.ops.refresh_polling(&h);
-        assert!(h.armed(Timer::Poll));
+        assert!(h.ops.timers.armed(Timer::Poll));
         assert_eq!(*h.timers.borrow(), [60000.]);
         assert_eq!(h.ops.poll_sources(&h).now_or_never(), Some(()));
         h.polling.set(false);
         h.ops.refresh_polling(&h);
-        assert!(!h.armed(Timer::Poll));
+        assert!(!h.ops.timers.armed(Timer::Poll));
         h.ops.notify_local(&h).unwrap();
-        h.timer(Timer::Reconnect, Some(20.));
-        h.ops.stop_sync(&h);
+        h.ops.timers.set(&h, Timer::Reconnect, Some(20.));
+        h.ops.stop_sync();
         assert!(h.timers.borrow().is_empty());
         assert_eq!(h.ops.poll_sources(&h).now_or_never(), Some(()));
         assert_eq!(*h.calls.borrow(), ["changed", "scheduled"]);
@@ -587,7 +584,7 @@ mod driver {
             assert!(h.calls.borrow().contains(&"quota"));
             assert_eq!(h.calls.borrow().contains(&"stopped"), !restart);
             assert_eq!(h.ops.schedule.borrow().active(), restart);
-            assert!(!h.armed(Timer::SyncRetry));
+            assert!(!h.ops.timers.armed(Timer::SyncRetry));
         }
     }
 

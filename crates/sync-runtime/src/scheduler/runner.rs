@@ -42,13 +42,13 @@ impl Scheduler {
     pub fn refresh_polling(&self, io: &impl Control) {
         let active = self.schedule.borrow().active();
         let enabled = active && io.polling() && self.schedule.borrow().active();
-        if enabled != io.armed(Timer::Poll) {
-            io.timer(Timer::Poll, enabled.then_some(60_000.));
+        if enabled != self.timers.armed(Timer::Poll) {
+            self.timers.set(io, Timer::Poll, enabled.then_some(60_000.));
         }
     }
-    pub fn stop_sync(&self, io: &impl Control) {
+    pub fn stop_sync(&self) {
         self.schedule.borrow_mut().stop();
-        io.timers().cancel_all();
+        self.timers.cancel_all();
     }
     pub async fn poll_sources<I: Control>(&self, io: &I) {
         let run = self.schedule.borrow().generation;
@@ -84,14 +84,14 @@ impl Scheduler {
         if !deferred && current() {
             let delay = io.debounce().unwrap_or(100.);
             if current() {
-                io.timer(Timer::Push, Some(delay));
+                self.timers.set(io, Timer::Push, Some(delay));
             }
         }
         Ok(())
     }
     pub fn flush_push<I: Control>(&self, io: &I) -> Result<(), I::Error> {
-        if self.schedule.borrow().active() && io.armed(Timer::Push) {
-            io.timer(Timer::Push, None);
+        if self.schedule.borrow().active() && self.timers.armed(Timer::Push) {
+            self.timers.set(io, Timer::Push, None);
             self.schedule.borrow_mut().queue(Work::Push);
             io.scheduled(false)?;
         }
@@ -111,7 +111,7 @@ impl Scheduler {
     pub async fn connected<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
         if self.pending_work() {
             self.run_sync(io, false).await
-        } else if self.schedule.borrow().status().live_and_idle && !io.armed(Timer::Push) {
+        } else if self.schedule.borrow().status().live_and_idle && !self.timers.armed(Timer::Push) {
             io.idle()
         } else {
             Ok(())
@@ -136,7 +136,7 @@ impl Scheduler {
         if !self.current(run) {
             return Ok(false);
         }
-        io.timer(Timer::Push, None);
+        self.timers.set(io, Timer::Push, None);
         io.scheduled(false)?;
         if !self.current(run) {
             return Ok(false);
@@ -145,8 +145,8 @@ impl Scheduler {
         self.run_sync(io, true).await?;
         Ok(self.current(run)
             && !self.pending_work()
-            && !io.armed(Timer::SyncRetry)
-            && !io.armed(Timer::Reconnect))
+            && !self.timers.armed(Timer::SyncRetry)
+            && !self.timers.armed(Timer::Reconnect))
     }
 
     // Reserve before calling the host. A restarted generation waits for the
@@ -158,21 +158,22 @@ impl Scheduler {
                 if !self.current(run)
                     || !self.pending_work()
                     || (!force
-                        && (io.armed(Timer::SyncRetry) || Schedule::deferred(&self.schedule, io)))
+                        && (self.timers.armed(Timer::SyncRetry)
+                            || Schedule::deferred(&self.schedule, io)))
                 {
                     return Ok(());
                 }
                 loop {
-                    drain(self.schedule.clone(), run, io).await?;
+                    drain(self, run, io).await?;
                     if !self.current(run) {
                         return Ok(());
                     }
-                    let retry = io.armed(Timer::SyncRetry);
-                    let blocked = io.armed(Timer::Reconnect)
+                    let retry = self.timers.armed(Timer::SyncRetry);
+                    let blocked = self.timers.armed(Timer::Reconnect)
                         || (!retry
                             && self.pending_work()
                             && Schedule::deferred(&self.schedule, io));
-                    let debounce = io.armed(Timer::Push);
+                    let debounce = self.timers.armed(Timer::Push);
                     let next = self
                         .schedule
                         .borrow_mut()

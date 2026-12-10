@@ -158,7 +158,7 @@ impl<S: Socket> Connections<S> {
             };
             // A restart can join a stale attempt. Open with fresh credentials
             // unless the failure already scheduled a reconnect for this run.
-            if self.epoch.get() == epoch || io.armed(Timer::Reconnect) {
+            if self.epoch.get() == epoch || ops.timers.armed(Timer::Reconnect) {
                 break;
             }
         }
@@ -206,6 +206,7 @@ impl<S: Socket> Connections<S> {
             }
             self.session.replace(Some(socket.clone()));
             let session = Attached {
+                timers: &ops.timers,
                 links: self,
                 io,
                 socket,
@@ -249,14 +250,14 @@ impl<S: Socket> Connections<S> {
         io: &H,
         run: u64,
     ) -> Result<(), S::Error> {
-        if io.armed(Timer::Reconnect) {
+        if ops.timers.armed(Timer::Reconnect) {
             return Ok(());
         }
         let (base, max) = io.reconnect_delays();
         let (base, max) = (base.unwrap_or(3000.), max.unwrap_or(30000.));
         let plan = ops.schedule.borrow_mut().reconnect(run, base, max);
         if let Some((delay, notify)) = plan {
-            io.timer(Timer::Reconnect, Some(delay));
+            ops.timers.set(io, Timer::Reconnect, Some(delay));
             if notify && ops.schedule.borrow().is_current(run) {
                 io.state("reconnecting")?;
             }
@@ -307,7 +308,7 @@ impl<S: Socket> Connections<S> {
         if !ops.schedule.borrow().active() {
             return Ok(());
         }
-        io.timer(Timer::Reconnect, None);
+        ops.timers.set(io, Timer::Reconnect, None);
         self.ensure(ops, io).await
     }
     pub async fn policy<H: Host<Socket = S, Error = S::Error>>(
@@ -320,6 +321,7 @@ impl<S: Socket> Connections<S> {
         };
         let run = ops.schedule.borrow().status().generation;
         let session = Attached {
+            timers: &ops.timers,
             links: self,
             io,
             socket,
@@ -355,6 +357,7 @@ fn connection_changed<H: Host>() -> H::Error {
 }
 
 struct Attached<'a, H: Host> {
+    timers: &'a super::Timers,
     store: StoreWatch,
     links: &'a Connections<H::Socket>,
     io: &'a H,
@@ -370,7 +373,7 @@ impl<H: Host> lifecycle::Session for Attached<'_, H> {
         self.io.mismatch(MISMATCH)
     }
     fn subscribe(&self) -> Result<(), H::Error> {
-        self.io.timer(Timer::Reconnect, None);
+        self.timers.cancel(Timer::Reconnect);
         self.links.restore(self.io, &self.socket)?;
         self.store.check(connection_changed::<H>)
     }

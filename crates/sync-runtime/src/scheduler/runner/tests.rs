@@ -20,7 +20,6 @@ fn run<T>(work: impl Future<Output = Result<T>>) -> T {
 
 #[derive(Default)]
 struct Host {
-    timers: crate::scheduler::Timers,
     calls: RefCell<Vec<&'static str>>,
     retries: RefCell<Vec<(u32, f64)>>,
     deferred: Cell<bool>,
@@ -37,17 +36,11 @@ struct Host {
     push: Gate,
 }
 impl Host {
-    fn delay(&self, t: Timer) -> Option<f64> {
-        self.timers.delay(t)
-    }
     fn log(&self, event: &'static str) {
         self.calls.borrow_mut().push(event)
     }
 }
 impl Clock for Host {
-    fn timers(&self) -> &crate::scheduler::Timers {
-        &self.timers
-    }
     fn schedule(&self, _: crate::scheduler::Tick) -> crate::scheduler::CancelTimer {
         Box::new(|| {})
     }
@@ -56,7 +49,7 @@ impl Control for Host {
     type Error = &'static str;
     fn delays(&self) -> (Option<f64>, Option<f64>) {
         if let Some(ops) = self.restart_on_delay.take() {
-            ops.stop_sync(self);
+            ops.stop_sync();
             start(&ops);
         }
         (None, None)
@@ -105,7 +98,7 @@ impl Control for Host {
 impl FailureHost<&'static str> for Host {
     fn classify(&self, _: &&'static str) -> Result<Option<Kind>> {
         if let Some(ops) = self.restart_on_classify.take() {
-            ops.stop_sync(self);
+            ops.stop_sync();
             start(&ops);
             return Ok(Some(Kind::Paused));
         }
@@ -191,24 +184,24 @@ fn repeated_local_changes_schedule_one_push_without_a_pull() {
     assert!(!ops.sync_busy());
     for _ in 0..2 {
         ops.notify_local(&io).unwrap();
-        assert_eq!(io.delay(Timer::Push), Some(100.));
+        assert_eq!(ops.timers.delay(Timer::Push), Some(100.));
         assert!(io.calls.borrow().is_empty());
     }
-    io.timer(Timer::Push, None);
+    ops.timers.set(&io, Timer::Push, None);
     run(ops.push_due(&io));
     assert_eq!(io.calls.take(), ["push", "idle"]);
     assert!(!ops.sync_busy());
-    assert!(!io.armed(Timer::Push));
+    assert!(!ops.timers.armed(Timer::Push));
 }
 
 #[test]
 fn a_pull_waits_to_report_idle_until_the_debounced_push_finishes() {
     let (ops, io) = setup();
     ops.notify_local(&io).unwrap();
-    assert_eq!(io.delay(Timer::Push), Some(100.));
+    assert_eq!(ops.timers.delay(Timer::Push), Some(100.));
     run(ops.request_pull(&io));
     assert_eq!(io.calls.take(), ["pull"]);
-    io.timer(Timer::Push, None);
+    ops.timers.set(&io, Timer::Push, None);
     run(ops.push_due(&io));
     assert_eq!(io.calls.take(), ["push", "idle"]);
 }
@@ -220,7 +213,7 @@ fn manual_sync_consumes_the_debounce_and_waits_for_both_directions() {
     io.push.close();
     let mut sync = std::pin::pin!(ops.sync_now(&io));
     assert!(sync.as_mut().now_or_never().is_none());
-    assert!(!io.armed(Timer::Push));
+    assert!(!ops.timers.armed(Timer::Push));
     assert_eq!(io.calls.take(), ["pull", "push"]);
     assert!(ops.sync_busy());
     io.push.open();
@@ -240,7 +233,7 @@ fn flush_waits_for_the_event_that_arms_the_timer() {
     run(flush);
     run(ops.wait_sync(&io));
     assert_eq!(io.calls.take(), ["push", "idle"]);
-    assert!(!io.armed(Timer::Push));
+    assert!(!ops.timers.armed(Timer::Push));
 }
 
 #[test]
@@ -251,7 +244,7 @@ fn periodic_work_waits_for_manual_sync_and_waiters_join_without_repeating_it() {
     run(ops.flush_and_wait(&io));
     assert_eq!(io.calls.take(), ["deferred"]);
     assert!(!ops.sync_busy());
-    assert!(!io.armed(Timer::Push));
+    assert!(!ops.timers.armed(Timer::Push));
     run(ops.request_pull(&io));
     assert_eq!(io.calls.take(), ["deferred"]);
     assert!(!ops.sync_busy());
@@ -274,7 +267,7 @@ fn failed_periodic_work_stays_pending_without_a_retry_timer() {
     assert!(!run(ops.sync_now(&io)));
     run(ops.wait_sync(&io));
     assert_eq!(io.calls.take(), ["pull", "push", "push failed", "deferred"]);
-    assert!(!io.armed(Timer::SyncRetry));
+    assert!(!ops.timers.armed(Timer::SyncRetry));
     assert!(ops.schedule.borrow().status().pending_push);
     io.fail_push.set(false);
     assert!(run(ops.sync_now(&io)));
@@ -290,8 +283,8 @@ fn retry_caps_the_delay_keeps_new_work_and_resets_after_success() {
     assert_eq!(io.calls.take(), ["push", "push failed"]);
     let delays = [1000., 2000., 4000., 8000., 16000., 30000., 30000.];
     for (index, delay) in delays.into_iter().enumerate() {
-        assert_eq!(io.delay(Timer::SyncRetry), Some(delay));
-        io.timer(Timer::SyncRetry, None);
+        assert_eq!(ops.timers.delay(Timer::SyncRetry), Some(delay));
+        ops.timers.set(&io, Timer::SyncRetry, None);
         assert_eq!(io.retries.borrow()[index], (index as u32 + 1, delay));
         io.fail_push.set(index + 1 < delays.len());
         run(ops.retry_due(&io));
@@ -300,7 +293,7 @@ fn retry_caps_the_delay_keeps_new_work_and_resets_after_success() {
     assert_eq!(calls.first(), Some(&"pull"));
     assert_eq!(calls.iter().filter(|c| **c == "pull").count(), 1);
     assert_eq!(calls.last(), Some(&"idle"));
-    assert!(!io.armed(Timer::SyncRetry));
+    assert!(!ops.timers.armed(Timer::SyncRetry));
     io.fail_push.set(true);
     run(ops.push_due(&io));
     assert_eq!(io.retries.borrow().last(), Some(&(1, 1000.)));
@@ -318,22 +311,22 @@ fn a_pull_queued_while_opening_the_replacement_socket_runs_after_the_current_dra
     assert!(run(syncing));
     run(pull);
     assert_eq!(io.calls.take(), ["pull", "push", "pull", "idle"]);
-    assert!(io.timers().is_empty());
+    assert!(ops.timers.is_empty());
 }
 
 #[test]
 fn reconnect_owns_the_retry_and_resumes_both_directions() {
     let (ops, io) = setup();
     io.offline.set(true);
-    io.timer(Timer::Reconnect, Some(500.));
+    ops.timers.set(&io, Timer::Reconnect, Some(500.));
     run(ops.request_pull(&io));
     run(ops.push_due(&io));
     let status = ops.schedule.borrow().status();
     assert!(status.pending_pull && status.pending_push);
-    assert!(!io.armed(Timer::SyncRetry));
+    assert!(!ops.timers.armed(Timer::SyncRetry));
     assert!(io.calls.borrow().is_empty());
     io.offline.set(false);
-    io.timer(Timer::Reconnect, None);
+    ops.timers.set(&io, Timer::Reconnect, None);
     run(ops.connected(&io));
     assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
 }
@@ -346,8 +339,8 @@ fn stopping_during_pull_cancels_push_and_a_restart_waits_for_the_old_drain() {
         let mut old = std::pin::pin!(ops.sync_now(&io));
         assert!(old.as_mut().now_or_never().is_none());
         ops.notify_local(&io).unwrap();
-        ops.stop_sync(&io);
-        assert!(io.timers().is_empty());
+        ops.stop_sync();
+        assert!(ops.timers.is_empty());
         if restart {
             start(&ops);
         }
@@ -375,7 +368,7 @@ fn stopping_during_pull_cancels_push_and_a_restart_waits_for_the_old_drain() {
 fn polling_skips_offline_and_overlapping_scans_and_discards_a_late_result() {
     let (ops, io) = setup();
     ops.refresh_polling(&io);
-    assert_eq!(io.delay(Timer::Poll), Some(60_000.));
+    assert_eq!(ops.timers.delay(Timer::Poll), Some(60_000.));
     io.offline.set(true);
     ops.poll_sources(&io).now_or_never().unwrap();
     assert!(io.calls.borrow().is_empty());
@@ -385,8 +378,8 @@ fn polling_skips_offline_and_overlapping_scans_and_discards_a_late_result() {
     assert!(scan.as_mut().now_or_never().is_none());
     ops.poll_sources(&io).now_or_never().unwrap();
     assert_eq!(io.calls.take(), ["scan"]);
-    ops.stop_sync(&io);
-    assert!(!io.armed(Timer::Poll));
+    ops.stop_sync();
+    assert!(!ops.timers.armed(Timer::Poll));
     start(&ops);
     io.scan.open();
     scan.now_or_never().unwrap();
@@ -400,11 +393,11 @@ fn manual_sync_bypasses_an_armed_retry_and_cancels_it_after_success() {
     let (ops, io) = setup();
     io.fail_push.set(true);
     run(ops.push_due(&io));
-    assert!(io.armed(Timer::SyncRetry));
+    assert!(ops.timers.armed(Timer::SyncRetry));
     assert_eq!(io.calls.take(), ["push", "push failed"]);
     io.fail_push.set(false);
     assert!(run(ops.sync_now(&io)));
-    assert!(!io.armed(Timer::SyncRetry));
+    assert!(!ops.timers.armed(Timer::SyncRetry));
     run(ops.retry_due(&io));
     assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
 }
@@ -417,7 +410,7 @@ fn flushing_twice_joins_one_push_and_releases_all_waiters_after_completion() {
     io.push.close();
     let mut first = std::pin::pin!(ops.flush_and_wait(&io));
     assert!(first.as_mut().now_or_never().is_none());
-    assert!(!io.armed(Timer::Push));
+    assert!(!ops.timers.armed(Timer::Push));
     let mut second = std::pin::pin!(ops.flush_and_wait(&io));
     let mut waiter = std::pin::pin!(ops.wait_sync(&io));
     assert!(second.as_mut().now_or_never().is_none());
@@ -444,7 +437,7 @@ fn late_push_results_cannot_report_errors_or_arm_retries_in_a_new_run() {
         let mut old = std::pin::pin!(ops.sync_now(&io));
         assert!(old.as_mut().now_or_never().is_none());
         assert_eq!(io.calls.take(), ["pull", "push"]);
-        ops.stop_sync(&io);
+        ops.stop_sync();
         start(&ops);
         let mut next = std::pin::pin!(ops.sync_now(&io));
         assert!(next.as_mut().now_or_never().is_none());
@@ -455,7 +448,7 @@ fn late_push_results_cannot_report_errors_or_arm_retries_in_a_new_run() {
         assert!(run(next));
         assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
         assert!(io.retries.borrow().is_empty());
-        assert!(!io.armed(Timer::SyncRetry));
+        assert!(!ops.timers.armed(Timer::SyncRetry));
     }
 }
 
@@ -464,18 +457,18 @@ fn stopping_during_backoff_cancels_old_work_and_resets_the_next_delay() {
     let (ops, io) = setup();
     io.fail_push.set(true);
     run(ops.push_due(&io));
-    assert_eq!(io.delay(Timer::SyncRetry), Some(1000.));
-    io.timer(Timer::SyncRetry, None);
+    assert_eq!(ops.timers.delay(Timer::SyncRetry), Some(1000.));
+    ops.timers.set(&io, Timer::SyncRetry, None);
     run(ops.retry_due(&io));
-    assert_eq!(io.delay(Timer::SyncRetry), Some(2000.));
-    ops.stop_sync(&io);
-    assert!(!io.armed(Timer::SyncRetry));
+    assert_eq!(ops.timers.delay(Timer::SyncRetry), Some(2000.));
+    ops.stop_sync();
+    assert!(!ops.timers.armed(Timer::SyncRetry));
     start(&ops);
     io.calls.take();
     run(ops.retry_due(&io));
     assert!(io.calls.borrow().is_empty());
     run(ops.push_due(&io));
-    assert_eq!(io.delay(Timer::SyncRetry), Some(1000.));
+    assert_eq!(ops.timers.delay(Timer::SyncRetry), Some(1000.));
     assert_eq!(io.retries.borrow().last(), Some(&(1, 1000.)));
 }
 
@@ -485,12 +478,12 @@ fn local_callbacks_run_while_stopped_but_cannot_schedule_for_a_replacement_store
     let io = Host::default();
     ops.notify_local(&io).unwrap();
     assert_eq!(io.notifications.get(), 1);
-    assert!(!io.armed(Timer::Push));
+    assert!(!ops.timers.armed(Timer::Push));
     start(&ops);
     io.switch_on_notification.replace(Some(ops.clone()));
     ops.notify_local(&io).unwrap();
     assert_eq!(io.notifications.get(), 2);
-    assert!(!io.armed(Timer::Push));
+    assert!(!ops.timers.armed(Timer::Push));
     ops.schedule.borrow_mut().dispose();
     ops.notify_local(&io).unwrap();
     assert_eq!(io.notifications.get(), 2);
@@ -511,7 +504,7 @@ fn host_callbacks_cannot_stop_or_schedule_retries_for_a_restarted_run() {
         run(ops.push_due(&io));
         assert!(hook.borrow().is_none());
         assert!(ops.schedule.borrow().active());
-        assert!(!io.armed(Timer::SyncRetry));
+        assert!(!ops.timers.armed(Timer::SyncRetry));
         assert!(io.retries.borrow().is_empty());
         io.fail_push.set(false);
         assert!(run(ops.sync_now(&io)));

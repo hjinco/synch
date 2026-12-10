@@ -81,35 +81,34 @@ impl Timers {
 }
 
 pub trait Clock {
-    fn timers(&self) -> &Timers;
     fn schedule(&self, tick: Tick) -> CancelTimer;
-
-    fn armed(&self, t: Timer) -> bool {
-        self.timers().0.borrow().contains_key(&t)
+}
+impl Timers {
+    pub fn armed(&self, t: Timer) -> bool {
+        self.0.borrow().contains_key(&t)
     }
-    fn timer(&self, t: Timer, delay: Option<f64>) {
-        let timers = self.timers();
+    pub fn set(&self, clock: &impl Clock, t: Timer, delay: Option<f64>) {
         let next = delay.map(|delay| Tick(Rc::new(Registration { timer: t, delay })));
         let old = match &next {
-            Some(tick) => timers.0.borrow_mut().insert(
+            Some(tick) => self.0.borrow_mut().insert(
                 t,
                 Pending {
                     tick: tick.clone(),
                     cancel: None,
                 },
             ),
-            None => timers.0.borrow_mut().remove(&t),
+            None => self.0.borrow_mut().remove(&t),
         };
         // Neither host call runs under a borrow. Either may replace this timer.
         if let Some(cancel) = old.and_then(|p| p.cancel) {
             cancel();
         }
-        let Some(tick) = next.filter(|tick| timers.current(tick)) else {
+        let Some(tick) = next.filter(|tick| self.current(tick)) else {
             return;
         };
-        let cancel = self.schedule(tick.clone());
-        if timers.current(&tick) {
-            timers.0.borrow_mut().get_mut(&t).unwrap().cancel = Some(cancel);
+        let cancel = clock.schedule(tick.clone());
+        if self.current(&tick) {
+            self.0.borrow_mut().get_mut(&t).unwrap().cancel = Some(cancel);
         } else {
             cancel();
         }
@@ -129,12 +128,9 @@ mod tests {
         replace_on_cancel: Cell<bool>,
     }
     impl Clock for Rc<Host> {
-        fn timers(&self) -> &Timers {
-            &self.timers
-        }
         fn schedule(&self, tick: Tick) -> CancelTimer {
             if self.replace_on_schedule.take() {
-                self.timer(Timer::Push, Some(2.));
+                self.timers.set(self, Timer::Push, Some(2.));
             }
             let weak = Rc::downgrade(self);
             Box::new(move || {
@@ -142,7 +138,7 @@ mod tests {
                 assert_eq!(host.timers.accept(tick.clone()), None);
                 host.canceled.borrow_mut().push(tick.delay());
                 if host.replace_on_cancel.take() {
-                    host.timer(Timer::Push, Some(3.));
+                    host.timers.set(&host, Timer::Push, Some(3.));
                 }
             })
         }
@@ -152,10 +148,10 @@ mod tests {
     fn reentrant_registration_cancels_only_the_superseded_handle() {
         let host = Rc::new(Host::default());
         host.replace_on_schedule.set(true);
-        host.timer(Timer::Push, Some(1.));
+        host.timers.set(&host, Timer::Push, Some(1.));
         assert_eq!(host.timers.delay(Timer::Push), Some(2.));
         host.replace_on_cancel.set(true);
-        host.timer(Timer::Push, Some(4.));
+        host.timers.set(&host, Timer::Push, Some(4.));
         assert_eq!(host.timers.delay(Timer::Push), Some(3.));
         host.timers.cancel_all();
         assert_eq!(*host.canceled.borrow(), [1., 2., 3.]);
@@ -164,17 +160,17 @@ mod tests {
     #[test]
     fn stopping_invalidates_all_callbacks_before_canceling_and_preserves_new_work() {
         let host = Rc::new(Host::default());
-        host.timer(Timer::Poll, Some(60_000.));
-        host.timer(Timer::Push, Some(1.));
+        host.timers.set(&host, Timer::Poll, Some(60_000.));
+        host.timers.set(&host, Timer::Push, Some(1.));
         let old = host.timers.tick(Timer::Push);
         host.replace_on_cancel.set(true);
         host.timers.cancel_all();
         assert_eq!(host.timers.accept(old), None);
         assert_eq!(host.timers.delay(Timer::Push), Some(3.));
-        assert!(!host.armed(Timer::Poll));
+        assert!(!host.timers.armed(Timer::Poll));
         let current = host.timers.tick(Timer::Push);
         assert_eq!(host.timers.accept(current.clone()), Some(Timer::Push));
         assert_eq!(host.timers.accept(current), None);
-        assert!(!host.armed(Timer::Push));
+        assert!(!host.timers.armed(Timer::Push));
     }
 }

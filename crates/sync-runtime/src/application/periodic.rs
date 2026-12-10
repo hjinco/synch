@@ -20,9 +20,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         if self.session.enabled.get()
             && !self.core.scheduler.rules_pending()
             && delay > 0.
-            && !h.armed(Timer::Periodic)
+            && !self.core.scheduler.timers.armed(Timer::Periodic)
         {
-            h.timer(Timer::Periodic, Some(delay));
+            self.core
+                .scheduler
+                .timers
+                .set(h, Timer::Periodic, Some(delay));
         }
     }
     pub async fn start_auto_sync(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
@@ -38,7 +41,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let periodic = h.interval_ms() > 0.;
         let was_periodic = state.enabled.replace(periodic);
         if !periodic {
-            h.timer(Timer::Periodic, None);
+            self.core.scheduler.timers.cancel(Timer::Periodic);
             self.wait_periodic().await?;
             if !state.current(epoch) {
                 return Ok(());
@@ -51,7 +54,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             self.links.change(h, Change::Storage(true))?;
             if periodic
                 && resume
-                && (h.armed(Timer::Periodic)
+                && (self.core.scheduler.timers.armed(Timer::Periodic)
                     || state.periodic.get().is_some_and(|j| j.epoch == epoch))
             {
                 return Ok(());
@@ -116,7 +119,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 return Ok(());
             }
         }
-        h.timer(Timer::Periodic, None);
+        self.core.scheduler.timers.cancel(Timer::Periodic);
         let job = Job::new(epoch, h);
         state.periodic.set(&job);
         let _finish = OnDrop(|| {

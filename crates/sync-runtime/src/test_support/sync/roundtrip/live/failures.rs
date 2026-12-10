@@ -29,9 +29,9 @@ fn terminal_sync_errors_preserve_pending_edits_until_explicit_restart() {
             a.engine.core.scheduler.notify_local(&a).unwrap();
             a.engine.resume(&a).await.unwrap();
             assert_eq!(a.live.opens.get(), 1);
-            assert!(!a.armed(Timer::Push));
-            assert!(!a.armed(Timer::Reconnect));
-            assert!(!a.armed(Timer::SyncRetry));
+            assert!(!a.engine.core.scheduler.timers.armed(Timer::Push));
+            assert!(!a.engine.core.scheduler.timers.armed(Timer::Reconnect));
+            assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
             assert_eq!(a.disk().state(&id)["dirty"], pending);
             a.sync().await.unwrap();
             b.pull(PullMode::Scheduled).await.unwrap();
@@ -73,7 +73,7 @@ fn missing_restore_confirmation_recovers_the_write_without_resubmitting() {
                 a.retry_after(1000.).await;
                 assert_eq!(a.live.events.take(), ["pull", "pull", "idle"]);
                 assert_eq!(a.live.opens.get(), 1);
-                assert!(!a.armed(Timer::SyncRetry));
+                assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
             }
             assert_eq!(a.disk().text(PATH).as_deref(), Some("original"));
             assert_eq!(a.remote.restore_requests.get(), 1);
@@ -140,8 +140,8 @@ fn restarting_inside_a_failure_callback_cancels_obsolete_timers() {
             assert!(restarted.await);
             a.finish_connection().await.unwrap();
             assert_eq!(a.live.opens.get(), 2);
-            assert!(!a.armed(Timer::Reconnect));
-            assert!(!a.armed(Timer::SyncRetry));
+            assert!(!a.engine.core.scheduler.timers.armed(Timer::Reconnect));
+            assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
             assert_eq!(a.live.errors.take(), ["offline"]);
             a.live.events.take();
             a.engine.core.scheduler.request_pull(&*a).await.unwrap();
@@ -172,8 +172,8 @@ fn quota_stops_once_and_leaves_the_whole_batch_ready_for_restart() {
         );
         assert_eq!(a.remote.uploads.get(), 2);
         a.engine.core.scheduler.notify_local(&a).unwrap();
-        assert!(!a.armed(Timer::Push));
-        assert!(!a.armed(Timer::SyncRetry));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::Push));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
         assert_eq!(pending(), before);
         a.live.quota_exceeded.set(false);
         a.sync().await.unwrap();
@@ -221,9 +221,9 @@ fn paused_credentials_stop_retries_and_leave_edits_for_explicit_restart() {
         assert_eq!(a.live.errors.take(), ["paused"]);
         assert_eq!(a.live.events.take(), ["connecting", "sync_paused"]);
         assert_eq!(a.live.opens.get(), 0);
-        assert!(!a.armed(Timer::Reconnect));
-        assert!(!a.armed(Timer::SyncRetry));
-        assert!(!a.armed(Timer::Push));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::Reconnect));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
+        assert!(!a.engine.core.scheduler.timers.armed(Timer::Push));
         assert!(a.engine.has_pending_mutations().await.unwrap());
 
         a.engine.start_auto_sync(&a).await.unwrap();

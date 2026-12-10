@@ -132,7 +132,7 @@ impl SyncRuntime {
             r.engine
                 .update_device_file_rules(&r, async {
                     let run = r.clone();
-                    let changed = Closure::<dyn Fn()>::new(move || run.engine.rules_changed(&run));
+                    let changed = Closure::<dyn Fn()>::new(move || run.engine.rules_changed());
                     let result = save.call1(&JsValue::UNDEFINED, changed.as_ref())?;
                     let enabled =
                         wasm_bindgen_futures::JsFuture::from(Promise::resolve(&result)).await?;
