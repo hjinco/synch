@@ -5,7 +5,7 @@ pub use listener::{Listener, ListenerHost};
 mod isolated;
 mod subscriptions;
 use super::{Clock, Event, Timer, errors, lifecycle};
-use crate::operations::{Operations, StoreWatch, queue::SerialQueue};
+use crate::scheduler::{Scheduler, StoreWatch, queue::SerialQueue};
 pub use isolated::{Events, Isolated, IsolatedSessions};
 pub(crate) use isolated::{check_session, isolated};
 use std::{
@@ -102,13 +102,13 @@ impl<S: Socket> Connections<S> {
         self.watches.storage.get()
     }
 
-    fn current(&self, ops: &Operations, run: u64, epoch: u64) -> bool {
+    fn current(&self, ops: &Scheduler, run: u64, epoch: u64) -> bool {
         self.epoch.get() == epoch && ops.schedule.borrow().is_current(run)
     }
 
     pub(crate) async fn shared_socket<H: Host<Socket = S, Error = S::Error>>(
         &self,
-        ops: &Operations,
+        ops: &Scheduler,
         io: &H,
     ) -> Result<S, S::Error> {
         ops.schedule.borrow_mut().start().map_err(H::invalid)?;
@@ -121,7 +121,7 @@ impl<S: Socket> Connections<S> {
 
     pub async fn ensure<H: Host<Socket = S, Error = S::Error>>(
         &self,
-        ops: &Operations,
+        ops: &Scheduler,
         io: &H,
     ) -> Result<(), S::Error> {
         let run = ops.schedule.borrow().status().generation;
@@ -167,7 +167,7 @@ impl<S: Socket> Connections<S> {
 
     async fn connect<H: Host<Socket = S, Error = S::Error>>(
         &self,
-        ops: &Operations,
+        ops: &Scheduler,
         io: &H,
         run: u64,
         epoch: u64,
@@ -245,7 +245,7 @@ impl<S: Socket> Connections<S> {
 
     fn schedule_retry<H: Host<Socket = S, Error = S::Error>>(
         &self,
-        ops: &Operations,
+        ops: &Scheduler,
         io: &H,
         run: u64,
     ) -> Result<(), S::Error> {
@@ -289,7 +289,7 @@ impl<S: Socket> Connections<S> {
     }
     pub fn disconnected<H: Host<Socket = S, Error = S::Error>>(
         &self,
-        ops: &Operations,
+        ops: &Scheduler,
         io: &H,
     ) -> Result<(), S::Error> {
         let status = ops.schedule.borrow().status();
@@ -301,7 +301,7 @@ impl<S: Socket> Connections<S> {
     }
     pub async fn resume<H: Host<Socket = S, Error = S::Error>>(
         &self,
-        ops: &Operations,
+        ops: &Scheduler,
         io: &H,
     ) -> Result<(), S::Error> {
         if !ops.schedule.borrow().active() {
@@ -312,7 +312,7 @@ impl<S: Socket> Connections<S> {
     }
     pub async fn policy<H: Host<Socket = S, Error = S::Error>>(
         &self,
-        ops: &Operations,
+        ops: &Scheduler,
         io: &H,
     ) -> Result<bool, S::Error> {
         let Some(socket) = self.session() else {

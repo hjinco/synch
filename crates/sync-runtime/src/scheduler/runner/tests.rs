@@ -25,9 +25,9 @@ struct Host {
     retries: RefCell<Vec<(u32, f64)>>,
     deferred: Cell<bool>,
     notifications: Cell<usize>,
-    switch_on_notification: RefCell<Option<Rc<Operations>>>,
-    restart_on_classify: RefCell<Option<Rc<Operations>>>,
-    restart_on_delay: RefCell<Option<Rc<Operations>>>,
+    switch_on_notification: RefCell<Option<Rc<Scheduler>>>,
+    restart_on_classify: RefCell<Option<Rc<Scheduler>>>,
+    restart_on_delay: RefCell<Option<Rc<Scheduler>>>,
     offline: Cell<bool>,
     fail_push: Cell<bool>,
     fail_pull: Cell<bool>,
@@ -174,13 +174,13 @@ impl Runtime for Host {
         Ok(())
     }
 }
-fn start(ops: &Operations) {
+fn start(ops: &Scheduler) {
     let mut schedule = ops.schedule.borrow_mut();
     schedule.start().unwrap();
     schedule.dispatch(Event::Connected);
 }
-fn setup() -> (Operations, Host) {
-    let ops = Operations::default();
+fn setup() -> (Scheduler, Host) {
+    let ops = Scheduler::default();
     start(&ops);
     (ops, Host::default())
 }
@@ -481,7 +481,7 @@ fn stopping_during_backoff_cancels_old_work_and_resets_the_next_delay() {
 
 #[test]
 fn local_callbacks_run_while_stopped_but_cannot_schedule_for_a_replacement_store() {
-    let ops = Rc::new(Operations::default());
+    let ops = Rc::new(Scheduler::default());
     let io = Host::default();
     ops.notify_local(&io).unwrap();
     assert_eq!(io.notifications.get(), 1);

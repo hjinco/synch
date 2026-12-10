@@ -105,7 +105,7 @@ pub(crate) async fn restore(
 ) -> Result<usize, JsValue> {
     let store = runtime.store()?;
     let adapter = Adapter {
-        epoch: runtime.engine.core.store_epoch(),
+        epoch: runtime.engine.core.scheduler.store_epoch(),
         runtime: runtime.clone(),
         owners: runtime.io.owners(&store),
         store,

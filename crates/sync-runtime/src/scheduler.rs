@@ -1,3 +1,6 @@
+pub(crate) mod queue;
+mod state;
+pub use state::{SESSION_STORE_CHANGED, Scheduler, StoreWatch};
 pub mod connection;
 mod drain;
 pub mod errors;
@@ -124,7 +127,7 @@ pub struct Schedule {
     sync_retry: Backoff,
     reconnect: Backoff,
     polling: bool,
-    pub(crate) rules_pending: bool,
+    rules_pending: bool,
 }
 
 impl Schedule {

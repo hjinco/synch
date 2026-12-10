@@ -26,7 +26,7 @@ impl SyncRuntime {
     }
 
     pub(crate) fn disposed(&self) -> bool {
-        self.engine.core.schedule.borrow().disposed()
+        self.engine.core.scheduler.disposed()
     }
 }
 
@@ -46,7 +46,7 @@ impl crate::scheduler::Run {
         let open = Closure::<dyn Fn() -> bool>::new(move || {
             engine
                 .upgrade()
-                .is_some_and(|e| !e.core.schedule.borrow().disposed())
+                .is_some_and(|e| !e.core.scheduler.disposed())
         });
         self.io
             .register_events(change.into_js_value(), open.into_js_value())

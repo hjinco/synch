@@ -1,8 +1,8 @@
 pub mod config;
 mod execution;
 mod local;
+pub use crate::scheduler::{SESSION_STORE_CHANGED, StoreWatch};
 pub use local::{LocalHost, ScanResult};
-pub(crate) mod queue;
 mod selection;
 pub use execution::{FileHost, FileOperation, SessionResources};
 pub use selection::FileSelection;
@@ -15,54 +15,13 @@ use std::{
 
 #[derive(Default)]
 pub struct Operations {
-    pub timers: crate::scheduler::Timers,
+    pub scheduler: crate::scheduler::Scheduler,
     pub event_gate: crate::local::events::EventGate,
-    pub schedule: Rc<RefCell<crate::scheduler::Schedule>>,
-    pub local: queue::SerialQueue,
-    // A device may have only one socket per vault. History holds its place
-    // until close. Automatic sync holds it through handshake and initialization.
-    pub sockets: queue::SerialQueue,
-    pub(crate) drains: queue::SerialQueue,
-    session_tasks: queue::SerialQueue,
     pub uploads: Uploads,
     selection: Rc<pull::SelectionCache<(u64, u32)>>,
-    store_epoch: Rc<Cell<u64>>,
     version: Cell<u32>,
     scanned: Cell<u32>,
     candidates: RefCell<Rc<config::Candidates>>,
-}
-
-pub const SESSION_STORE_CHANGED: &str = "Sync store changed during session.";
-
-/// Queued socket and replica work can outlive the call that reserved it.
-/// Retain only the generation counter, never the old store or the runtime.
-#[derive(Clone)]
-pub struct StoreWatch {
-    current: Rc<Cell<u64>>,
-    started: u64,
-}
-
-impl StoreWatch {
-    /// Never publish a successful result to a replacement store. Preserve
-    /// transport failures, including the original JavaScript exception.
-    pub async fn during<T, E>(
-        &self,
-        changed: impl Fn() -> E,
-        work: impl AsyncFnOnce() -> Result<T, E>,
-    ) -> Result<T, E> {
-        self.check(&changed)?;
-        let value = work().await?;
-        self.check(changed)?;
-        Ok(value)
-    }
-
-    pub fn check<E>(&self, changed: impl FnOnce() -> E) -> Result<(), E> {
-        if self.current.get() == self.started {
-            Ok(())
-        } else {
-            Err(changed())
-        }
-    }
 }
 
 /// Identifies the store attachment and selection rules that admitted file work.
@@ -90,7 +49,7 @@ impl FileVersion {
         store_changed: impl FnOnce() -> E,
         rules_changed: impl FnOnce() -> E,
     ) -> Result<(), E> {
-        if ops.store_epoch() != self.epoch {
+        if ops.scheduler.store_epoch() != self.epoch {
             return Err(store_changed());
         }
         if ops.version() != self.rules {
@@ -102,23 +61,12 @@ impl FileVersion {
 impl Operations {
     pub(crate) fn file_version(&self) -> FileVersion {
         FileVersion {
-            epoch: self.store_epoch(),
+            epoch: self.scheduler.store_epoch(),
             rules: self.version(),
         }
     }
-    pub fn watch_store(&self) -> StoreWatch {
-        StoreWatch {
-            current: self.store_epoch.clone(),
-            started: self.store_epoch(),
-        }
-    }
-
-    pub fn store_epoch(&self) -> u64 {
-        self.store_epoch.get()
-    }
-
     pub(crate) fn change_store(&self) {
-        self.store_epoch.set(self.store_epoch.get().wrapping_add(1));
+        self.scheduler.change_store();
         self.selection.invalidate();
         self.candidates.take();
     }
@@ -191,7 +139,7 @@ impl Operations {
         epoch: u64,
         operation: &str,
     ) -> Result<(), R::Error> {
-        if self.store_epoch() != epoch {
+        if self.scheduler.store_epoch() != epoch {
             return Err(host.store_changed(operation));
         }
         Ok(())
@@ -250,7 +198,7 @@ impl Operations {
         store: T,
         open: impl FnOnce(T, FileOperation<R>) -> (B, pull::Options),
     ) -> Result<(), R::Error> {
-        let epoch = self.store_epoch();
+        let epoch = self.scheduler.store_epoch();
         match &mode {
             PullMode::History => {
                 if !self.scanned() {
@@ -296,51 +244,6 @@ impl Operations {
             request_pull()?;
         }
         result
-    }
-}
-
-impl Operations {
-    pub(crate) fn session_task(&self) -> queue::Ticket {
-        self.session_tasks.reserve()
-    }
-
-    /// Hold a place ahead of shutdown before the first host callback. Tasks
-    /// run concurrently. Only shutdown waits at the front of this queue.
-    pub fn track_session<F: Future>(&self, work: F) -> impl Future<Output = F::Output> + use<F> {
-        let ticket = self.session_task();
-        async move {
-            let result = work.await;
-            drop(ticket);
-            result
-        }
-    }
-
-    /// Close admission before aborting sockets. Session work may enqueue local
-    /// writes during cancellation, so take the queue barrier after it settles.
-    pub fn shutdown<E, F, S, R>(
-        &self,
-        stop: S,
-        release: R,
-    ) -> impl Future<Output = Result<(), E>> + use<E, F, S, R>
-    where
-        F: Future<Output = Result<(), E>>,
-        S: FnOnce() -> F,
-        R: AsyncFnOnce() -> Result<(), E>,
-    {
-        self.schedule.borrow_mut().dispose();
-        let stopped = stop();
-        let drains = self.drains.clone();
-        let tasks = self.session_tasks.clone();
-        let sockets = self.sockets.clone();
-        let local = self.local.clone();
-        async move {
-            let result = stopped.await;
-            drains.reserve().wait().await;
-            tasks.reserve().wait().await;
-            sockets.reserve().wait().await;
-            local.reserve().wait().await;
-            result.and(release().await)
-        }
     }
 }
 

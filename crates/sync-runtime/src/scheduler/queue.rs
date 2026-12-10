@@ -111,3 +111,22 @@ impl Drop for Ticket {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::SerialQueue;
+    use futures_util::FutureExt;
+    #[test]
+    fn waiting_covers_only_work_already_submitted() {
+        let queue = SerialQueue::default();
+        let first = queue.reserve();
+        let mut wait = Box::pin(queue.reserve().wait());
+        let later = queue.reserve();
+        assert!(wait.as_mut().now_or_never().is_none());
+        drop(first);
+        assert!(wait.now_or_never().is_some());
+        assert!(queue.busy());
+        drop(later);
+        assert!(!queue.busy());
+    }
+}

@@ -18,7 +18,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub(super) fn schedule_periodic(&self, h: &impl ApplicationHost<S>) {
         let delay = h.interval_ms();
         if self.session.enabled.get()
-            && !self.core.schedule.borrow().rules_pending
+            && !self.core.scheduler.rules_pending()
             && delay > 0.
             && !h.armed(Timer::Periodic)
         {
@@ -32,7 +32,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         self.activate(h, true).await
     }
     async fn activate(&self, h: &impl ApplicationHost<S>, resume: bool) -> Result<(), S::Error> {
-        let _task = self.core.session_task();
+        let _task = self.core.scheduler.session_task();
         let state = &self.session;
         let epoch = state.epoch.get();
         let periodic = h.interval_ms() > 0.;
@@ -69,7 +69,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             if periodic && state.enabled.get() {
                 self.periodic_cycle(h).await?;
             } else if !periodic && was_periodic {
-                self.core.sync_now(h).await?;
+                self.core.scheduler.sync_now(h).await?;
             }
             Ok(())
         }
@@ -130,7 +130,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 self.scan_cycle(h, Source::Periodic).await?;
                 if state.current(epoch)
                     && h.can_sync()
-                    && self.core.sync_now(h).await?
+                    && self.core.scheduler.sync_now(h).await?
                     && state.current(epoch)
                 {
                     h.report(Event::SyncCompleted {

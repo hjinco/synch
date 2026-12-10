@@ -8,7 +8,7 @@ type Result<T = ()> = std::result::Result<T, &'static str>;
 
 #[derive(Default)]
 struct Device {
-    ops: Operations,
+    ops: Scheduler,
     links: Connections<Rc<Device>>,
     replace_on: Cell<Option<&'static str>>,
     log: RefCell<Vec<String>>,
@@ -236,8 +236,8 @@ impl Isolated for Rc<Device> {
     }
 }
 
-fn setup() -> (Operations, Connections<Rc<Device>>, Rc<Device>) {
-    let ops = Operations::default();
+fn setup() -> (Scheduler, Connections<Rc<Device>>, Rc<Device>) {
+    let ops = Scheduler::default();
     ops.schedule.borrow_mut().start().unwrap();
     (ops, Connections::default(), Rc::default())
 }
@@ -422,23 +422,23 @@ fn runtime_keeps_store_and_locks_together_across_detach_and_reattach() {
     let runtime = SyncRuntime::<Rc<Device>, &str>::default();
     let first = Coordinator::default();
     runtime.set_store("first", first.clone());
-    let epoch = runtime.core.store_epoch();
+    let epoch = runtime.core.scheduler.store_epoch();
     runtime.set_store("first", first.clone());
-    assert_eq!(runtime.core.store_epoch(), epoch);
+    assert_eq!(runtime.core.scheduler.store_epoch(), epoch);
     assert!(runtime.coordinator().unwrap().same_store(&first));
 
     let second = Coordinator::default();
     runtime.set_store("second", second.clone());
-    assert_ne!(runtime.core.store_epoch(), epoch);
+    assert_ne!(runtime.core.scheduler.store_epoch(), epoch);
     assert_eq!(runtime.store(), Some("second"));
     assert!(runtime.coordinator().unwrap().same_store(&second));
 
-    let epoch = runtime.core.store_epoch();
+    let epoch = runtime.core.scheduler.store_epoch();
     assert_eq!(runtime.detach_store(), Some("second"));
     assert!(runtime.coordinator().is_none());
     assert_eq!(runtime.detach_store(), None);
     runtime.set_store("second", second);
-    assert_ne!(runtime.core.store_epoch(), epoch);
+    assert_ne!(runtime.core.scheduler.store_epoch(), epoch);
 }
 
 #[test]
@@ -643,7 +643,7 @@ impl ListenerHost for Rc<Device> {
     fn connections(&self) -> &Connections<Self> {
         &self.links
     }
-    fn operations(&self) -> &Operations {
+    fn scheduler(&self) -> &Scheduler {
         &self.ops
     }
     fn unavailable_close(&self, code: u16, _: &str, _: &()) -> Result<Option<&'static str>> {

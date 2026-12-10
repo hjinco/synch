@@ -12,7 +12,7 @@ impl Device {
     // JavaScript also tests reentrant callbacks while the handshake still owns the socket.
     pub(super) async fn finish_connection(&self) -> Result<()> {
         if self.live.ready.take() {
-            self.engine.core.connected(self).await?;
+            self.engine.core.scheduler.connected(self).await?;
         }
         Ok(())
     }
@@ -112,7 +112,7 @@ impl Host for Device {
             .await
     }
     fn scheduled(&self) -> Result<()> {
-        self.engine.core.scheduled(self)
+        self.engine.core.scheduler.scheduled(self)
     }
     fn ready(&self) -> Result<()> {
         self.live.ready.set(true);

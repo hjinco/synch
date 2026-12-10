@@ -53,7 +53,7 @@ impl Run {
     pub(crate) fn request_pull(&self) -> Promise {
         let run = self.clone();
         start(async move {
-            run.engine.core.request_pull(&run).await?;
+            run.engine.core.scheduler.request_pull(&run).await?;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -62,7 +62,7 @@ impl Run {
         // let it join that handshake asynchronously.
         let run = self.clone();
         drop(start(async move {
-            run.engine.core.connected(&run).await?;
+            run.engine.core.scheduler.connected(&run).await?;
             Ok(JsValue::UNDEFINED)
         }));
     }
@@ -80,7 +80,7 @@ impl sync_runtime::SessionHost<Socket> for Run {
 
 impl Clock for Run {
     fn timers(&self) -> &scheduler::Timers {
-        &self.engine.core.timers
+        &self.engine.core.scheduler.timers
     }
     fn schedule(&self, tick: scheduler::Tick) -> scheduler::CancelTimer {
         let session = self.session.clone();
@@ -177,7 +177,10 @@ impl Run {
 impl Driver for Run {
     type Session = Socket;
     async fn connect(&self) -> Result<Option<Socket>, JsValue> {
-        self.engine.links.ensure(&self.engine.core, self).await?;
+        self.engine
+            .links
+            .ensure(&self.engine.core.scheduler, self)
+            .await?;
         Ok(self.engine.links.session())
     }
     async fn pull(&self, session: &Socket) -> Result<(), JsValue> {
@@ -282,13 +285,13 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=waitForSyncWork, unchecked_return_type="Promise<void>")]
     pub fn wait_for_sync_work(&self) -> Promise {
         self.session_promise(async |run| {
-            run.engine.core.wait_sync(&run).await?;
+            run.engine.core.scheduler.wait_sync(&run).await?;
             Ok(JsValue::UNDEFINED)
         })
     }
 
     #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
     pub fn sync_now(&self) -> Promise {
-        self.session_promise(async |run| Ok(run.engine.core.sync_now(&run).await?.into()))
+        self.session_promise(async |run| Ok(run.engine.core.scheduler.sync_now(&run).await?.into()))
     }
 }

@@ -1,5 +1,5 @@
 use super::{MISMATCH, Socket};
-use crate::operations::StoreWatch;
+use crate::scheduler::StoreWatch;
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -74,7 +74,7 @@ impl<S: Socket> Drop for Lease<S> {
 }
 
 pub(crate) fn check_session<I: Isolated>(store: &StoreWatch) -> Result<(), I::Error> {
-    store.check(|| I::invalid(crate::operations::SESSION_STORE_CHANGED))
+    store.check(|| I::invalid(crate::scheduler::SESSION_STORE_CHANGED))
 }
 
 pub(crate) async fn isolated<I: Isolated, T>(

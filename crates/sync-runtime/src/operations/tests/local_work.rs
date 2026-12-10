@@ -11,7 +11,10 @@ impl LocalHost for Rc<Host> {
     }
     fn scanning(&self, active: bool) -> Result<()> {
         if active {
-            assert!(self.ops.local.busy(), "reserve before notifying the host");
+            assert!(
+                self.ops.scheduler.local.busy(),
+                "reserve before notifying the host"
+            );
         }
         self.events
             .borrow_mut()
@@ -73,16 +76,16 @@ fn barrier_waits_only_for_earlier_work_and_rename_claims_before_recovery() {
 #[test]
 fn canceled_or_rejected_scans_release_the_queue() {
     let host = Rc::new(Host::default());
-    let blocker = host.ops.local.reserve();
+    let blocker = host.ops.scheduler.local.reserve();
     let mut scan = Box::pin(host.clone().queue_scan().unwrap());
     assert!(scan.as_mut().now_or_never().is_none());
     drop(scan);
     drop(blocker);
     assert_eq!(host.events.take(), ["start", "finish"]);
-    assert!(!host.ops.local.busy());
+    assert!(!host.ops.scheduler.local.busy());
     host.fail_status.set(true);
     assert!(host.clone().queue_scan().is_err());
-    assert!(!host.ops.local.busy());
+    assert!(!host.ops.scheduler.local.busy());
 }
 
 #[test]
@@ -125,11 +128,11 @@ fn history_keeps_the_store_that_requested_the_scan() {
 fn history_rechecks_shutdown_and_rules_after_waiting_for_local_work() {
     for shutdown in [false, true] {
         let host = Rc::new(Host::default());
-        let blocker = host.ops.local.reserve();
+        let blocker = host.ops.scheduler.local.reserve();
         let mut write = pin!(host.clone().history_mutation(async |_| Ok(())));
         assert!(write.as_mut().now_or_never().is_none());
         let error = if shutdown {
-            host.ops.schedule.borrow_mut().dispose();
+            host.ops.scheduler.schedule.borrow_mut().dispose();
             "Sync runtime is disposed."
         } else {
             host.ops.invalidate();

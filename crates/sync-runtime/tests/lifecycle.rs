@@ -4,7 +4,7 @@ use std::{
     future::pending,
 };
 use sync_runtime::{
-    operations::Operations,
+    scheduler::Scheduler,
     scheduler::{Schedule, lifecycle::*},
 };
 
@@ -172,7 +172,7 @@ fn polling_excludes_overlap_releases_on_cancel_and_ignores_a_stopped_run() {
 
 #[test]
 fn shutdown_closes_admission_then_waits_for_socket_and_local_writes() {
-    let ops = Operations::default();
+    let ops = Scheduler::default();
     let socket = ops.sockets.reserve();
     let released = Cell::new(false);
     let mut shutdown = Box::pin(ops.shutdown(
@@ -197,7 +197,7 @@ fn shutdown_closes_admission_then_waits_for_socket_and_local_writes() {
 
 #[test]
 fn queued_socket_waits_for_failure_and_skips_a_canceled_request() {
-    let ops = Operations::default();
+    let ops = Scheduler::default();
     let first = ops.sockets.submit(|| async { Err::<(), _>("failed") });
     let canceled = ops
         .sockets
@@ -211,7 +211,7 @@ fn queued_socket_waits_for_failure_and_skips_a_canceled_request() {
 
 #[test]
 fn session_tasks_overlap_but_shutdown_waits_for_their_last_local_write() {
-    let ops = Operations::default();
+    let ops = Scheduler::default();
     let first = ops.track_session(pending::<()>());
     assert_eq!(ops.track_session(async { 42 }).now_or_never(), Some(42));
     let mut shutdown = Box::pin(ops.shutdown(|| async { Ok::<_, ()>(()) }, async || Ok(())));

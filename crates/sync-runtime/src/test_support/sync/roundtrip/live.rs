@@ -139,10 +139,10 @@ impl Device {
 
     pub(crate) async fn sync(&self) -> Result<()> {
         let ops = &self.engine.core;
-        if !ops.schedule.borrow().active() {
+        if !ops.scheduler.active() {
             self.start_connected().await?;
         }
-        if !ops.sync_now(self).await? {
+        if !ops.scheduler.sync_now(self).await? {
             return Err("sync did not drain".into());
         }
         Ok(())
@@ -151,7 +151,7 @@ impl Device {
 
 impl Clock for Device {
     fn timers(&self) -> &scheduler::Timers {
-        &self.engine.core.timers
+        &self.engine.core.scheduler.timers
     }
     fn schedule(&self, _: scheduler::Tick) -> scheduler::CancelTimer {
         Box::new(|| {})
@@ -187,7 +187,7 @@ impl scheduler::Control for Device {
     }
     fn changed(&self) {
         self.live.events.borrow_mut().push("changed".into());
-        self.engine.core.notify_local(self).unwrap();
+        self.engine.core.scheduler.notify_local(self).unwrap();
     }
     fn scan_error(&self, error: String) {
         panic!("{error}")
@@ -235,7 +235,10 @@ impl FailureHost<String> for Device {
 impl scheduler::Driver for Device {
     type Session = Rc<replica::Server>;
     async fn connect(&self) -> Result<Option<Self::Session>> {
-        self.engine.links.ensure(&self.engine.core, self).await?;
+        self.engine
+            .links
+            .ensure(&self.engine.core.scheduler, self)
+            .await?;
         Ok(self.engine.links.session())
     }
     async fn pull(&self, socket: &Self::Session) -> Result<()> {
@@ -292,7 +295,7 @@ fn staged_retry_checks_the_latest_encrypted_size_limit() {
         let ops = &a.engine.core;
 
         a.live.fail_upload.set(Some(UPLOAD_FAILED));
-        ops.push_due(&a).await.unwrap();
+        ops.scheduler.push_due(&a).await.unwrap();
         assert_eq!(a.live.errors.take(), [UPLOAD_FAILED]);
         assert_eq!(a.remote.uploads.get(), 1);
         assert!(a.remote.blobs.borrow().is_empty());
@@ -307,7 +310,7 @@ fn staged_retry_checks_the_latest_encrypted_size_limit() {
         );
 
         a.live.limit.set(Some(size - 1));
-        ops.push_due(&a).await.unwrap();
+        ops.scheduler.push_due(&a).await.unwrap();
         assert_eq!(a.remote.cursor.get(), 0);
         a.retry_after(2000.).await;
         let dirty = &a.disk().state(&id)["dirty"];
@@ -330,13 +333,13 @@ fn reconnect_drains_queued_download_and_upload_without_a_second_retry_timer() {
         let (a, b) = pair();
         a.sync().await.unwrap();
         let ops = &a.engine.core;
-        a.engine.links.disconnected(ops, &a).unwrap();
+        a.engine.links.disconnected(&ops.scheduler, &a).unwrap();
         a.live.offline.set(true);
         a.edit(PATH, "offline edit").await;
         b.edit("other.md", "remote edit").await;
         b.sync().await.unwrap();
-        ops.push_due(&a).await.unwrap();
-        ops.request_pull(&a).await.unwrap();
+        ops.scheduler.push_due(&a).await.unwrap();
+        ops.scheduler.request_pull(&a).await.unwrap();
         assert_eq!(a.remote.uploads.get(), 1);
         assert_eq!(a.disk().text("other.md"), None);
         assert!(!a.armed(Timer::SyncRetry));
@@ -346,7 +349,7 @@ fn reconnect_drains_queued_download_and_upload_without_a_second_retry_timer() {
         assert_eq!(a.disk().text("other.md").as_deref(), Some("remote edit"));
         assert_eq!(a.remote.uploads.get(), 2);
         assert!(a.vault.mutations().await.unwrap().is_empty());
-        assert!(ops.schedule.borrow().status().live_and_idle);
+        assert!(ops.scheduler.schedule.borrow().status().live_and_idle);
         b.sync().await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("offline edit"));
     }
@@ -380,7 +383,7 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
             .borrow_mut()
             .insert(id.clone(), [0, 0].into());
         a.live.lose_reply.set(true);
-        a.engine.core.push_due(&a).await.unwrap();
+        a.engine.core.scheduler.push_due(&a).await.unwrap();
         assert_eq!(a.live.errors.take(), [REPLY_LOST]);
         assert!(
             a.remote

@@ -147,8 +147,8 @@ mod driver {
     use std::cell::{Cell, RefCell};
     use sync_runtime::scheduler::errors::{FailureHost, Kind, Stopped};
     use sync_runtime::{
-        operations::Operations,
         push::service::Stale,
+        scheduler::Scheduler,
         scheduler::{
             CancelTimer, Clock, Control, Driver, PushResult, Retry, Runtime, StopReason, Tick,
             Timer, Timers, drain, lifecycle::Changes,
@@ -158,7 +158,7 @@ mod driver {
 
     #[derive(Default)]
     struct Host {
-        ops: Operations,
+        ops: Scheduler,
         timers: std::rc::Rc<RefCell<Vec<f64>>>,
         defer: Cell<bool>,
         polling: Cell<bool>,

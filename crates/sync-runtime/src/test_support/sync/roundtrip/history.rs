@@ -157,11 +157,12 @@ impl h::Recovery for &Device {
         Box::pin(Device::pull(self, PullMode::History)).await
     }
     fn sync_active(&self) -> bool {
-        self.engine.core.schedule.borrow().active()
+        self.engine.core.scheduler.active()
     }
     fn schedule_pull(&self) {
         self.engine
             .core
+            .scheduler
             .request_pull(*self)
             .now_or_never()
             .expect("history pull blocked")

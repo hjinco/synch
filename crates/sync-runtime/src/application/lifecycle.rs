@@ -7,8 +7,8 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         self.periodic_busy()
             || self.session.rescans.busy()
             || self.session.rules.updates.busy()
-            || self.core.local.busy()
-            || self.core.sync_busy()
+            || self.core.scheduler.local.busy()
+            || self.core.scheduler.sync_busy()
             || h.armed(Timer::Push)
     }
 
@@ -32,8 +32,11 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     }
 
     pub async fn drain(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
-        let (flushed, waited) =
-            futures_util::future::join(self.core.flush_and_wait(h), self.wait_application()).await;
+        let (flushed, waited) = futures_util::future::join(
+            self.core.scheduler.flush_and_wait(h),
+            self.wait_application(),
+        )
+        .await;
         flushed.and(waited)
     }
 

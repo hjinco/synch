@@ -212,6 +212,7 @@ impl<'a> adapter::Host for Session<'a> {
                 self.device
                     .engine
                     .core
+                    .scheduler
                     .schedule
                     .borrow()
                     .should_yield_push(*run)

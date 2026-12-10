@@ -191,6 +191,7 @@ fn shutdown_rejects_late_events_before_inspection_even_while_draining() {
     let host = Rc::new(Host::default());
     let shutdown = host
         .ops
+        .scheduler
         .shutdown(|| async { Ok::<_, &'static str>(()) }, async || Ok(()));
     let reject = || {
         let result = submit(host.clone(), Incoming::watch(Inspection::File(7)));

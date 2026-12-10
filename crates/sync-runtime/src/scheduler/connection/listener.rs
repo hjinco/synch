@@ -1,4 +1,4 @@
-use super::{Change, Connections, Events, Host, Operations, errors};
+use super::{Change, Connections, Events, Host, Scheduler, errors};
 use crate::realtime::{Notification, Storage};
 use serde_json::Value;
 use std::rc::Rc;
@@ -6,7 +6,7 @@ use std::rc::Rc;
 pub trait ListenerHost: Host {
     type Vault;
     fn connections(&self) -> &Connections<Self::Socket>;
-    fn operations(&self) -> &Operations;
+    fn scheduler(&self) -> &Scheduler;
     fn unavailable_close(
         &self,
         code: u16,
@@ -30,7 +30,7 @@ impl<H: ListenerHost> Listener<H> {
         match self {
             Self::Auto { run, epoch, .. }
                 if run.connections().epoch() == *epoch
-                    && run.operations().schedule.borrow().active() =>
+                    && run.scheduler().schedule.borrow().active() =>
             {
                 Some(run)
             }
@@ -73,7 +73,7 @@ impl<H: ListenerHost> Listener<H> {
                 return errors::stop_for(run, error, stop);
             }
         }
-        run.connections().disconnected(run.operations(), run)
+        run.connections().disconnected(run.scheduler(), run)
     }
 
     pub fn notify(&self, event: Notification) -> Result<(), H::Error> {

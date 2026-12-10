@@ -1,5 +1,5 @@
 use super::{Clock, Runtime, Schedule, Timer, Work, drain, lifecycle};
-use crate::operations::Operations;
+use crate::scheduler::Scheduler;
 
 #[allow(async_fn_in_trait)]
 pub trait Control: Clock {
@@ -28,7 +28,7 @@ pub trait Control: Clock {
     fn scan_error(&self, error: Self::Error);
 }
 
-impl Operations {
+impl Scheduler {
     fn current(&self, run: u64) -> bool {
         self.schedule.borrow().is_current(run)
     }

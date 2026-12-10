@@ -140,7 +140,7 @@ impl Recovery for Session {
     }
 
     fn sync_active(&self) -> bool {
-        self.run.engine.core.schedule.borrow().active()
+        self.run.engine.core.scheduler.active()
     }
 
     fn schedule_pull(&self) {

@@ -189,7 +189,7 @@ fn disabling_main_settings_during_the_delete_check_keeps_the_remote_file() {
         b.start_connected().await.unwrap();
         let lookup = &b.disk().spellings.lookup;
         lookup.close();
-        let mut push = Box::pin(b.engine.core.sync_now(&b));
+        let mut push = Box::pin(b.engine.core.scheduler.sync_now(&b));
         assert!(push.as_mut().now_or_never().is_none());
         b.replace_rules(DeviceRules::WithoutMainSettings);
         lookup.open();
@@ -229,7 +229,7 @@ fn failed_restore_retries_without_a_new_remote_revision_live_or_after_restart() 
                 .engine
                 .core
                 .reapply(&&b, || {
-                    requested = Some(b.engine.core.request_pull(&b));
+                    requested = Some(b.engine.core.scheduler.request_pull(&b));
                     Ok(())
                 })
                 .await;
@@ -248,7 +248,7 @@ fn failed_restore_retries_without_a_new_remote_revision_live_or_after_restart() 
                 assert!(b.engine.core.pending_config(&&b).unwrap());
                 b.start_connected().await.unwrap();
             }
-            b.engine.core.flush_and_wait(&b).await.unwrap();
+            b.engine.core.scheduler.flush_and_wait(&b).await.unwrap();
             assert_eq!(b.vault.downloads.borrow().as_slice(), [blob, blob]);
             assert_eq!(b.cursor(), 1);
             assert_eq!(b.disk().text(APP).as_deref(), Some(REMOTE));

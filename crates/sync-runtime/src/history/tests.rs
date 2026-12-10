@@ -608,7 +608,8 @@ fn disposal_during_entry_lookup_rejects_history_before_opening_a_session() {
     local.lookup.close();
     let mut lookup = Box::pin(history.list_versions(&local, &sessions, "a".into(), None, 1));
     assert!(lookup.as_mut().now_or_never().is_none());
-    ops.shutdown(|| async { Ok::<_, String>(()) }, async || Ok(()))
+    ops.scheduler
+        .shutdown(|| async { Ok::<_, String>(()) }, async || Ok(()))
         .now_or_never()
         .unwrap()
         .unwrap();

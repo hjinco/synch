@@ -87,7 +87,7 @@ fn cancellation_and_reattachment_reject_old_reads_but_admit_new_ones() {
             assert_eq!(active.closed.get(), 1);
             assert!(waiting.opened.borrow().is_empty());
             assert_eq!(fresh.closed.get(), 1);
-            assert!(!a.engine.core.schedule.borrow().active());
+            assert!(!a.engine.core.scheduler.active());
         }
         .now_or_never()
         .expect("history queue stalled")
@@ -169,7 +169,7 @@ fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes(
                 download
             })
             .collect();
-        let write = engine.core.local.reserve();
+        let write = engine.core.scheduler.local.reserve();
         let released = Cell::new(false);
         let mut shutdown = Box::pin(engine.clone().shutdown(a, transfers.clone(), async || {
             released.set(true);
@@ -240,6 +240,7 @@ fn disposal_during_required_scan_prevents_restore() {
         let shutdown = a
             .engine
             .core
+            .scheduler
             .shutdown(|| async { Ok::<_, String>(()) }, async || Ok(()));
         a.disk().scan_read.open();
         assert!(restore.await.unwrap_err().contains("disposed"));
@@ -459,7 +460,7 @@ fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
         let mut scan = Box::pin((&a).queue_scan().unwrap());
         assert!(scan.as_mut().now_or_never().is_none());
         let released = Cell::new(false);
-        let mut shutdown = Box::pin(a.engine.core.shutdown(
+        let mut shutdown = Box::pin(a.engine.core.scheduler.shutdown(
             || async { Ok::<_, String>(()) },
             async || {
                 released.set(true);

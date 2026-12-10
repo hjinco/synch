@@ -7,7 +7,7 @@ mod lifecycle;
 mod periodic;
 mod requests;
 mod rules;
-use crate::operations::queue::SerialQueue;
+use crate::scheduler::queue::SerialQueue;
 use requests::Slot;
 
 // Native executors can drop a suspended future. Restore timer and queue state
@@ -129,7 +129,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         host: &impl ApplicationHost<S>,
         scanned: impl FnOnce(&ScanResult) -> Result<(), S::Error>,
     ) -> Result<SyncResult, S::Error> {
-        let _task = self.core.session_task();
+        let _task = self.core.scheduler.session_task();
         let epoch = self.session.epoch.get();
         let result = async {
             let scan = self.scan_cycle(host, Source::Manual).await?;
@@ -173,6 +173,6 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             || scan.files_queued_for_upsert > 0
             || scan.files_queued_for_delete > 0
             || self.has_pending_mutations().await?;
-        Ok(current() && (!needed || self.core.sync_now(host).await?) && current())
+        Ok(current() && (!needed || self.core.scheduler.sync_now(host).await?) && current())
     }
 }

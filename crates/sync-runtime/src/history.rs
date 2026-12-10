@@ -69,7 +69,7 @@ pub struct History<E> {
 impl<E> History<E> {
     pub fn new(ops: &crate::operations::Operations, invalid: fn(&str) -> E) -> Self {
         Self {
-            store: ops.watch_store(),
+            store: ops.scheduler.watch_store(),
             invalid,
         }
     }

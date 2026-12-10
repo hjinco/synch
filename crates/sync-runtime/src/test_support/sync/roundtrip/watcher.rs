@@ -157,7 +157,7 @@ impl dispatch::EventHost for &Device {
         Ok(())
     }
     fn notify(&self) -> Result<()> {
-        self.engine.core.notify_local(*self)
+        self.engine.core.scheduler.notify_local(*self)
     }
 }
 
@@ -209,13 +209,13 @@ fn flush_waits_for_the_watcher_transaction() {
         a.disk().event_commit.close();
         let mut edit = Box::pin(a.queue_event("note.md", Change::Create));
         assert!(edit.as_mut().now_or_never().is_none());
-        assert!(a.engine.core.local.busy());
-        let mut flush = Box::pin(a.engine.core.flush_and_wait(&a));
+        assert!(a.engine.core.scheduler.local.busy());
+        let mut flush = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
         assert!(flush.as_mut().now_or_never().is_none());
         a.disk().event_commit.open();
         assert_eq!(edit.await.unwrap(), "queued");
         flush.await.unwrap();
-        assert!(!a.engine.core.local.busy());
+        assert!(!a.engine.core.scheduler.local.busy());
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
     }
     .now_or_never()

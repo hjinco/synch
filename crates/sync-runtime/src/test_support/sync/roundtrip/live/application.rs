@@ -278,7 +278,10 @@ fn later_saves_coalesce_and_manual_sync_waits_for_the_final_selection() {
             Ok(true)
         }));
         assert!(first.as_mut().now_or_never().is_none());
-        assert!(scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
+        assert!(scheduler::Schedule::deferred(
+            &a.engine.core.scheduler.schedule,
+            &a
+        ));
         let mut second = Box::pin(a.engine.update_device_file_rules(&a, async {
             a.engine.rules_changed(&a);
             Ok(true)
@@ -293,7 +296,10 @@ fn later_saves_coalesce_and_manual_sync_waits_for_the_final_selection() {
         second.await.unwrap();
         noop.await.unwrap();
         assert_eq!(scans(&a), 1);
-        assert!(!scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
+        assert!(!scheduler::Schedule::deferred(
+            &a.engine.core.scheduler.schedule,
+            &a
+        ));
         manual.await.unwrap();
         assert_eq!(scans(&a), 2);
     }
@@ -313,7 +319,10 @@ fn disabled_or_failed_rule_save_releases_deferral_without_transfer() {
                 })
                 .await
                 .unwrap();
-            assert!(!scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
+            assert!(!scheduler::Schedule::deferred(
+                &a.engine.core.scheduler.schedule,
+                &a
+            ));
             assert_eq!(scans(&a), 0);
         }
         assert_eq!(*a.live.errors.borrow(), ["save failed"]);
@@ -328,7 +337,7 @@ fn disposal_waits_for_writes_and_releases_resources_even_if_close_fails() {
     async {
         let (a, _) = pair();
         let engine = a.engine.clone();
-        let write = engine.core.local.reserve();
+        let write = engine.core.scheduler.local.reserve();
         let calls = RefCell::new(Vec::new());
         let mut disposal = Box::pin(engine.clone().dispose(
             a,
@@ -388,9 +397,15 @@ fn dropping_a_rule_save_does_not_leave_realtime_transfers_deferred() {
             std::future::pending().await
         }));
         assert!(save.as_mut().now_or_never().is_none());
-        assert!(scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
+        assert!(scheduler::Schedule::deferred(
+            &a.engine.core.scheduler.schedule,
+            &a
+        ));
         drop(save);
-        assert!(!scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
+        assert!(!scheduler::Schedule::deferred(
+            &a.engine.core.scheduler.schedule,
+            &a
+        ));
     }
     .now_or_never()
     .unwrap()

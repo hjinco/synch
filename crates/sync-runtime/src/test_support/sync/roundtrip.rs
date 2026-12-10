@@ -243,7 +243,7 @@ impl Device {
         if let Some(bytes) = limit {
             vault.disk.limit(bytes);
         }
-        vault.disk.schedule = Some(engine.core.schedule.clone());
+        vault.disk.schedule = Some(engine.core.scheduler.schedule.clone());
         vault.disk.identity = Some(Identity {
             modified: Cell::new(123),
             rules: RefCell::new(selection::DeviceRules::RegularFiles.build()),
@@ -286,7 +286,7 @@ impl Device {
         Rc::get_mut(&mut self.vault)
             .expect("no active operations")
             .disk
-            .schedule = Some(self.engine.core.schedule.clone());
+            .schedule = Some(self.engine.core.scheduler.schedule.clone());
         self.engine
             .set_store(self.vault.clone(), Default::default());
     }

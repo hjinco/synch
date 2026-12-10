@@ -23,10 +23,10 @@ fn terminal_sync_errors_preserve_pending_edits_until_explicit_restart() {
                 a.live.fail_upload.set(Some(error));
                 vec!["pull", "push", reason]
             };
-            assert!(!a.engine.core.sync_now(&a).await.unwrap());
+            assert!(!a.engine.core.scheduler.sync_now(&a).await.unwrap());
             assert_eq!(a.live.errors.take(), [error]);
             assert_eq!(a.live.events.take(), expected);
-            a.engine.core.notify_local(&a).unwrap();
+            a.engine.core.scheduler.notify_local(&a).unwrap();
             a.engine.resume(&a).await.unwrap();
             assert_eq!(a.live.opens.get(), 1);
             assert!(!a.armed(Timer::Push));
@@ -68,7 +68,7 @@ fn missing_restore_confirmation_recovers_the_write_without_resubmitting() {
                 assert!(a.live.events.borrow().is_empty());
                 a.live.fail_pull.set(Some("offline"));
                 a.live.deferred.set(false);
-                a.engine.core.flush_and_wait(&a).await.unwrap();
+                a.engine.core.scheduler.flush_and_wait(&a).await.unwrap();
                 assert_eq!(a.live.errors.take(), ["offline"]);
                 a.retry_after(1000.).await;
                 assert_eq!(a.live.events.take(), ["pull", "pull", "idle"]);
@@ -92,7 +92,7 @@ fn excluding_a_download_in_flight_retries_without_installing_or_fetching_it_agai
         b.sync().await.unwrap();
         a.publish("paper.pdf", "remote").await;
         b.vault.download.close();
-        let mut pull = Box::pin(b.engine.core.request_pull(&b));
+        let mut pull = Box::pin(b.engine.core.scheduler.request_pull(&b));
         assert!(pull.as_mut().now_or_never().is_none());
         b.select(selection::DeviceRules::WithoutPdf);
         b.vault.download.open();
@@ -135,7 +135,7 @@ fn restarting_inside_a_failure_callback_cancels_obsolete_timers() {
             if handshake {
                 a.engine.start(&*a).await.unwrap();
             } else {
-                a.engine.core.request_pull(&*a).await.unwrap();
+                a.engine.core.scheduler.request_pull(&*a).await.unwrap();
             }
             assert!(restarted.await);
             a.finish_connection().await.unwrap();
@@ -144,7 +144,7 @@ fn restarting_inside_a_failure_callback_cancels_obsolete_timers() {
             assert!(!a.armed(Timer::SyncRetry));
             assert_eq!(a.live.errors.take(), ["offline"]);
             a.live.events.take();
-            a.engine.core.request_pull(&*a).await.unwrap();
+            a.engine.core.scheduler.request_pull(&*a).await.unwrap();
             assert_eq!(a.live.events.take(), ["pull", "idle"]);
             assert!(a.live.errors.borrow().is_empty());
         }
@@ -165,13 +165,13 @@ fn quota_stops_once_and_leaves_the_whole_batch_ready_for_restart() {
         let pending = || ids.each_ref().map(|id| a.disk().state(id)["dirty"].clone());
         let before = pending();
         a.live.quota_exceeded.set(true);
-        assert!(!a.engine.core.sync_now(&a).await.unwrap());
+        assert!(!a.engine.core.scheduler.sync_now(&a).await.unwrap());
         assert_eq!(
             a.live.events.take(),
             ["pull", "push", "quota", "storage_quota_exceeded"]
         );
         assert_eq!(a.remote.uploads.get(), 2);
-        a.engine.core.notify_local(&a).unwrap();
+        a.engine.core.scheduler.notify_local(&a).unwrap();
         assert!(!a.armed(Timer::Push));
         assert!(!a.armed(Timer::SyncRetry));
         assert_eq!(pending(), before);
@@ -192,7 +192,7 @@ fn paused_upload_from_a_retired_session_cannot_stop_the_restarted_sync() {
         a.start_connected().await.unwrap();
         a.edit(PATH, "pending").await;
         a.remote.upload_gate.close();
-        let mut old = Box::pin(a.engine.core.sync_now(&a));
+        let mut old = Box::pin(a.engine.core.scheduler.sync_now(&a));
         assert!(old.as_mut().now_or_never().is_none());
         assert_eq!(a.remote.uploads.get(), 1);
         a.engine.stop(&a, false).unwrap();
@@ -203,7 +203,7 @@ fn paused_upload_from_a_retired_session_cannot_stop_the_restarted_sync() {
         assert!(a.live.fail_upload.get().is_none());
         assert!(a.live.errors.borrow().is_empty());
         assert!(!a.live.events.borrow().iter().any(|e| e == "sync_paused"));
-        assert!(a.engine.core.sync_now(&a).await.unwrap());
+        assert!(a.engine.core.scheduler.sync_now(&a).await.unwrap());
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("pending"));
     });
@@ -216,7 +216,7 @@ fn paused_credentials_stop_retries_and_leave_edits_for_explicit_restart() {
         a.edit(PATH, "pending").await;
         a.live.fail_credentials.set(Some("paused"));
         a.engine.start(&a).await.unwrap();
-        a.engine.core.notify_local(&a).unwrap();
+        a.engine.core.scheduler.notify_local(&a).unwrap();
         a.engine.resume(&a).await.unwrap();
         assert_eq!(a.live.errors.take(), ["paused"]);
         assert_eq!(a.live.events.take(), ["connecting", "sync_paused"]);

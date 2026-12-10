@@ -122,7 +122,7 @@ impl Replica<Rc<Vault>> for Session {
         work: impl AsyncFnOnce(&Vault, Options, Check<'_, String>) -> Result<()>,
     ) -> Result<()> {
         assert!(Rc::ptr_eq(&socket, &self.server));
-        let watch = self.engine.core.watch_store();
+        let watch = self.engine.core.scheduler.watch_store();
         let version = self.engine.core.version();
         work(
             &vault,
@@ -211,7 +211,15 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
     assert_eq!(d.vault.cursor.get(), 4);
     assert!(d.vault.disk.writer.files.borrow().is_empty());
     assert!(d.pull().is_err());
-    assert!(d.engine.core.schedule.borrow_mut().start().is_err());
+    assert!(
+        d.engine
+            .core
+            .scheduler
+            .schedule
+            .borrow_mut()
+            .start()
+            .is_err()
+    );
     d.vault.write.open();
     assert_eq!(work.now_or_never(), Some(Ok(())));
     assert_eq!(*d.server.opened.borrow(), [4]);
@@ -228,8 +236,11 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
         host.context.blobs.borrow()["note"]
     );
     d.vault.drained();
-    assert!(!d.engine.core.sync_busy());
-    assert_eq!(d.engine.core.schedule.borrow_mut().start(), Ok(true));
+    assert!(!d.engine.core.scheduler.sync_busy());
+    assert_eq!(
+        d.engine.core.scheduler.schedule.borrow_mut().start(),
+        Ok(true)
+    );
     assert!(d.pull().is_err());
 }
 
@@ -256,7 +267,7 @@ fn authentication_failure_closes_the_socket_without_installing_or_checkpointing(
         assert!(d.vault.disk.writer.files.borrow().is_empty());
         assert!(d.vault.disk.state("note").is_null());
         assert_eq!(d.vault.cursor.get(), 4);
-        assert!(!d.engine.core.sync_busy());
+        assert!(!d.engine.core.scheduler.sync_busy());
         d.vault.drained();
     }
 }
@@ -333,23 +344,31 @@ fn pending_and_blocked_edits_reject_before_opening_a_socket() {
         assert!(d.run().unwrap_err().contains("no pending local changes"));
         assert!(d.server.opened.borrow().is_empty());
         assert_eq!(d.vault.disk.state("a"), before);
-        assert!(!d.engine.core.sync_busy());
+        assert!(!d.engine.core.scheduler.sync_busy());
     }
 }
 
 #[test]
 fn reservation_survives_stop_and_releases_on_drop_or_disposal() {
     let d = encrypted("notes/a.md", |_, _| {});
-    let socket = d.engine.core.sockets.reserve();
+    let socket = d.engine.core.scheduler.sockets.reserve();
     assert!(d.pull().is_err());
     drop(socket);
     let work = d.pull().unwrap();
-    d.engine.core.schedule.borrow_mut().stop();
-    assert!(d.engine.core.schedule.borrow().shared_session().is_err());
+    d.engine.core.scheduler.schedule.borrow_mut().stop();
+    assert!(
+        d.engine
+            .core
+            .scheduler
+            .schedule
+            .borrow()
+            .shared_session()
+            .is_err()
+    );
     assert!(d.pull().is_err());
     drop(work);
     let work = d.pull().unwrap();
-    d.engine.core.schedule.borrow_mut().dispose();
+    d.engine.core.scheduler.schedule.borrow_mut().dispose();
     assert!(
         work.now_or_never()
             .unwrap()
@@ -370,7 +389,7 @@ fn dropping_a_suspended_write_closes_the_socket_and_releases_reservations() {
     assert_eq!(d.server.closed.get(), 1);
     assert_eq!(d.vault.cursor.get(), 4);
     assert!(d.vault.disk.writer.files.borrow().is_empty());
-    assert!(!d.engine.core.sync_busy());
+    assert!(!d.engine.core.scheduler.sync_busy());
     d.vault.drained();
     assert!(d.pull().is_ok());
 }

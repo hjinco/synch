@@ -133,6 +133,7 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
         self.runtime
             .engine
             .core
+            .scheduler
             .schedule
             .borrow()
             .should_yield_push(self.generation)

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{operations::queue::SerialQueue, scheduler::connection::Change};
+use crate::{scheduler::connection::Change, scheduler::queue::SerialQueue};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -74,7 +74,7 @@ impl<E> Session<E> {
 }
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub async fn start_watching(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
-        let _task = self.core.session_task();
+        let _task = self.core.scheduler.session_task();
         let epoch = self.session.epoch.get();
         h.register_events()?;
         if !self.session.current(epoch) {
@@ -108,7 +108,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 return Ok(());
             }
             // A removed symlink may expose remote files without a local mutation.
-            let result = result.and_then(|_| self.core.notify_local(h));
+            let result = result.and_then(|_| self.core.scheduler.notify_local(h));
             if let Err(e) = result {
                 h.failure(e, "reconcile").await?;
             }
@@ -125,7 +125,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         startup: bool,
         force: bool,
     ) -> Result<(), S::Error> {
-        let _task = self.core.session_task();
+        let _task = self.core.scheduler.session_task();
         let state = &self.session;
         let previous = state.scanning.get();
         // A late manual request needs another listing for sources without events.

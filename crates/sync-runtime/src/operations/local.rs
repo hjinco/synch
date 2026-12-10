@@ -20,12 +20,15 @@ impl From<ScanResult> for Changes {
 
 impl Operations {
     pub fn check_open(&self) -> Result<(), &'static str> {
-        self.schedule.borrow().check_open()
+        self.scheduler.schedule.borrow().check_open()
     }
 
     /// Reserve immediately so later submissions cannot extend this wait.
     pub fn local_barrier(&self) -> Option<impl Future<Output = ()> + use<>> {
-        self.local.busy().then(|| self.local.reserve().wait())
+        self.scheduler
+            .local
+            .busy()
+            .then(|| self.scheduler.local.reserve().wait())
     }
 }
 
@@ -46,8 +49,8 @@ pub trait LocalHost: FileHost {
         rename: bool,
         work: impl AsyncFnOnce(&Self) -> Result<T, Self::Error>,
     ) -> impl Future<Output = Result<T, Self::Error>> {
-        let epoch = self.operations().store_epoch();
-        let ticket = self.operations().local.reserve();
+        let epoch = self.operations().scheduler.store_epoch();
+        let ticket = self.operations().scheduler.local.reserve();
         async move {
             let check = || self.operations().check_store(&self, epoch, "local work");
             ticket
@@ -74,7 +77,7 @@ pub trait LocalHost: FileHost {
         work: impl AsyncFnOnce(&Self) -> Result<T, Self::Error>,
     ) -> Result<T, Self::Error> {
         let ops = self.operations();
-        let epoch = ops.store_epoch();
+        let epoch = ops.scheduler.store_epoch();
         ops.check_open().map_err(Self::invalid)?;
         ops.ensure_scanned(&self).await?;
         // The scan may have yielded to shutdown or a different store attachment.

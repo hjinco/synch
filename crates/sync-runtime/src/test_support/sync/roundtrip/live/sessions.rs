@@ -19,7 +19,7 @@ fn manual_sync_joins_initialization_and_waits_for_the_unblocked_upload() {
         a.live.initializing.close();
         let mut start = Box::pin(a.engine.start(&a));
         assert!(start.as_mut().now_or_never().is_none());
-        let mut sync = Box::pin(a.engine.core.sync_now(&a));
+        let mut sync = Box::pin(a.engine.core.scheduler.sync_now(&a));
         assert!(sync.as_mut().now_or_never().is_none());
         assert_eq!(*a.live.events.borrow(), ["connecting"]);
         a.live.initializing.open();
@@ -58,7 +58,10 @@ fn reconnect_keeps_an_unblock_saved_by_the_previous_socket() {
             assert!(update.as_mut().now_or_never().is_none());
             assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
             let old = a.engine.links.session().unwrap();
-            a.engine.links.disconnected(&a.engine.core, &a).unwrap();
+            a.engine
+                .links
+                .disconnected(&a.engine.core.scheduler, &a)
+                .unwrap();
             let mut resume = Box::pin(a.engine.resume(&a));
             let pending = resume
                 .as_mut()
@@ -125,10 +128,13 @@ fn manual_sync_and_resume_cancel_reconnect_backoff() {
             let (a, _) = pair();
             a.engine.start(&a).await.unwrap();
             a.finish_connection().await.unwrap();
-            a.engine.links.disconnected(&a.engine.core, &a).unwrap();
+            a.engine
+                .links
+                .disconnected(&a.engine.core.scheduler, &a)
+                .unwrap();
             assert!(a.armed(Timer::Reconnect));
             if manual {
-                assert!(a.engine.core.sync_now(&a).await.unwrap());
+                assert!(a.engine.core.scheduler.sync_now(&a).await.unwrap());
             } else {
                 a.engine.resume(&a).await.unwrap();
             }
@@ -149,11 +155,11 @@ fn restart_waits_for_the_previous_pull_then_uses_the_new_socket() {
         b.push().await.unwrap();
         a.engine.start(&a).await.unwrap();
         a.download().close();
-        let mut old = Box::pin(a.engine.core.sync_now(&a));
+        let mut old = Box::pin(a.engine.core.scheduler.sync_now(&a));
         assert!(old.as_mut().now_or_never().is_none());
         a.engine.stop(&a, false).unwrap();
         a.engine.start(&a).await.unwrap();
-        let mut new = Box::pin(a.engine.core.sync_now(&a));
+        let mut new = Box::pin(a.engine.core.scheduler.sync_now(&a));
         assert!(new.as_mut().now_or_never().is_none());
         a.download().open();
         assert!(!old.await.unwrap());
@@ -180,7 +186,7 @@ fn manual_sync_reports_live_before_work_and_idle_after_both_directions() {
         a.live.initializing.close();
         let mut start = Box::pin(a.engine.start(&a));
         assert!(start.as_mut().now_or_never().is_none());
-        let mut sync = Box::pin(a.engine.core.sync_now(&a));
+        let mut sync = Box::pin(a.engine.core.scheduler.sync_now(&a));
         assert!(sync.as_mut().now_or_never().is_none());
         a.live.initializing.open();
         start.await.unwrap();
@@ -209,7 +215,7 @@ fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
             }
             let mut pull = Box::pin(a.engine.pull_only(session()).unwrap());
             assert!(pull.as_mut().now_or_never().is_none());
-            assert!(a.engine.core.sync_busy());
+            assert!(a.engine.core.scheduler.sync_busy());
             assert!(a.engine.start(&a).await.unwrap_err().contains("pull-only"));
             let shared = a
                 .engine
@@ -228,7 +234,7 @@ fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
                 }
             );
             assert_eq!(socket.closed.get(), 1);
-            assert!(!a.engine.core.sync_busy());
+            assert!(!a.engine.core.scheduler.sync_busy());
             assert!(a.engine.start(&a).await.unwrap());
             a.finish_connection().await.unwrap();
             assert_eq!(a.live.opens.get(), 1);
@@ -254,7 +260,7 @@ fn cursor_mismatch_stops_before_any_file_work_or_retry() {
             a.live.events.take(),
             ["connecting", "sync_history_mismatch"]
         );
-        assert!(!a.engine.core.schedule.borrow().active());
+        assert!(!a.engine.core.scheduler.active());
         assert!(!a.armed(Timer::Reconnect));
         assert!(!a.armed(Timer::SyncRetry));
         assert_eq!(a.live.opens.get(), 1);
@@ -312,7 +318,7 @@ fn transient_upload_errors_retry_only_push_and_signal_idle_after_success() {
             a.live.events.take();
             a.edit(PATH, "retry").await;
             a.live.fail_upload.set(Some(error));
-            a.engine.core.notify_local(&a).unwrap();
+            a.engine.core.scheduler.notify_local(&a).unwrap();
             assert_eq!(a.timers().delay(Timer::Push), Some(100.));
             a.engine
                 .tick(&a, a.timers().tick(Timer::Push))
@@ -346,9 +352,9 @@ fn failed_initial_handshake_keeps_manual_and_debounced_work_until_reconnect() {
         b.push().await.unwrap();
         a.live.offline.set(true);
         a.engine.start(&a).await.unwrap();
-        assert!(!a.engine.core.sync_now(&a).await.unwrap());
+        assert!(!a.engine.core.scheduler.sync_now(&a).await.unwrap());
         a.edit(PATH, "from a").await;
-        a.engine.core.notify_local(&a).unwrap();
+        a.engine.core.scheduler.notify_local(&a).unwrap();
         assert_eq!(a.timers().delay(Timer::Push), Some(100.));
         a.engine
             .tick(&a, a.timers().tick(Timer::Push))
@@ -384,18 +390,25 @@ fn abandoning_a_flush_wait_does_not_stop_the_upload_or_close_the_socket() {
         let socket = a.engine.links.session().unwrap();
         a.edit(PATH, "pending").await;
         a.commit_reply().close();
-        let mut push = Box::pin(a.engine.core.push_due(&a));
+        let mut push = Box::pin(a.engine.core.scheduler.push_due(&a));
         assert!(push.as_mut().now_or_never().is_none());
         // The caller times out while the commit is still in flight.
-        assert!(a.engine.core.flush_and_wait(&a).now_or_never().is_none());
-        let mut wait = Box::pin(a.engine.core.flush_and_wait(&a));
+        assert!(
+            a.engine
+                .core
+                .scheduler
+                .flush_and_wait(&a)
+                .now_or_never()
+                .is_none()
+        );
+        let mut wait = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
         assert!(wait.as_mut().now_or_never().is_none());
-        assert!(a.engine.core.sync_busy());
+        assert!(a.engine.core.scheduler.sync_busy());
         assert_eq!(socket.closed.get(), 0);
         a.commit_reply().open();
         push.await.unwrap();
         wait.await.unwrap();
-        assert!(!a.engine.core.sync_busy());
+        assert!(!a.engine.core.scheduler.sync_busy());
         assert_eq!(socket.closed.get(), 0);
         a.engine.stop(&a, false).unwrap();
         assert_eq!(socket.closed.get(), 1);
@@ -421,7 +434,7 @@ fn live_rules_are_rechecked_before_upload_and_before_commit() {
                 &a.remote.upload_gate
             };
             gate.close();
-            let mut push = Box::pin(a.engine.core.push_due(&a));
+            let mut push = Box::pin(a.engine.core.scheduler.push_due(&a));
             assert!(push.as_mut().now_or_never().is_none());
             // Settings can change without an explicit invalidation from the host.
             a.replace_rules(DeviceRules::WithoutPdf);
@@ -452,9 +465,9 @@ fn replaced_debounce_and_flushed_callbacks_cannot_publish_a_later_edit() {
         let (a, b) = pair();
         a.start_connected().await.unwrap();
         a.edit(PATH, "one").await;
-        a.engine.core.notify_local(&a).unwrap();
+        a.engine.core.scheduler.notify_local(&a).unwrap();
         let old = a.timers().tick(Timer::Push);
-        a.engine.core.notify_local(&a).unwrap();
+        a.engine.core.scheduler.notify_local(&a).unwrap();
         let flushed = a.timers().tick(Timer::Push);
         a.engine.tick(&a, old).await.unwrap();
         assert!(a.armed(Timer::Push));
@@ -465,7 +478,7 @@ fn replaced_debounce_and_flushed_callbacks_cannot_publish_a_later_edit() {
         assert!(!a.engine.has_in_flight_sync(&a));
         assert_eq!(a.remote.uploads.get(), 1);
         a.edit(PATH, "two").await;
-        a.engine.core.notify_local(&a).unwrap();
+        a.engine.core.scheduler.notify_local(&a).unwrap();
         a.engine.tick(&a, flushed).await.unwrap();
         assert_eq!(a.remote.uploads.get(), 1);
         let current = a.timers().tick(Timer::Push);
@@ -508,8 +521,8 @@ fn targeted_stale_retry_keeps_backoff_and_publishes_the_latest_edit() {
         let id = a.entry_id(PATH).await;
         let first = a.disk().state(&id)["dirty"].clone();
         a.remote.reject_stale.set(true);
-        a.engine.core.notify_local(&a).unwrap();
-        a.engine.core.flush_and_wait(&a).await.unwrap();
+        a.engine.core.scheduler.notify_local(&a).unwrap();
+        a.engine.core.scheduler.flush_and_wait(&a).await.unwrap();
         assert_eq!(a.vault.requests.borrow().len(), 2);
         assert!(a.vault.requests.borrow()[0].get("entryIds").is_none());
         assert_eq!(a.vault.requests.borrow()[1]["entryIds"], json!([id]));
@@ -548,8 +561,8 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
             }
             (&a).scan().await.unwrap();
             a.remote.upload_gate.close();
-            a.engine.core.notify_local(&a).unwrap();
-            let mut push = Box::pin(a.engine.core.flush_and_wait(&a));
+            a.engine.core.scheduler.notify_local(&a).unwrap();
+            let mut push = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
             assert!(push.as_mut().now_or_never().is_none());
             let started = a.upload_reads.get();
             assert_eq!(started, 12);
@@ -564,7 +577,7 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
                 a.sync().await.unwrap();
             } else {
                 a.vault.write.close();
-                let mut pull = Box::pin(a.engine.core.request_pull(&a));
+                let mut pull = Box::pin(a.engine.core.scheduler.request_pull(&a));
                 assert!(pull.as_mut().now_or_never().is_none());
                 a.remote.upload_gate.open();
                 let mut jobs = Box::pin(futures_util::future::join(push, pull));
@@ -608,7 +621,7 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
         // Let the ordinary pull finish at the current cursor. Roll the server
         // back only once the targeted recovery request has arrived.
         a.vault.targeted.close();
-        let mut push = Box::pin(a.engine.core.push_due(&a));
+        let mut push = Box::pin(a.engine.core.scheduler.push_due(&a));
         assert!(push.as_mut().now_or_never().is_none());
         a.remote.cursor.set(0);
         a.vault.targeted.open();
@@ -625,7 +638,7 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
                 .iter()
                 .any(|e| e == "sync_history_mismatch")
         );
-        assert!(!a.engine.core.schedule.borrow().active());
+        assert!(!a.engine.core.scheduler.active());
         assert!(!a.armed(Timer::SyncRetry));
         assert_eq!(a.cursor(), 1);
         assert_eq!(a.disk().state(&id), before);
@@ -699,7 +712,7 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
             b.start_connected().await.unwrap();
             b.remote.commit_order.borrow_mut().clear();
             b.vault.targeted.close();
-            let mut push = Box::pin(b.engine.core.push_due(&b));
+            let mut push = Box::pin(b.engine.core.scheduler.push_due(&b));
             assert!(push.as_mut().now_or_never().is_none());
             if restore {
                 queue_restore(&b, &owner, path).await;

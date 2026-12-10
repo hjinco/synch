@@ -14,7 +14,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub fn rules_changed(&self, h: &impl ApplicationHost<S>) {
         let rules = &self.session.rules;
         rules.revision.set(rules.revision.get().wrapping_add(1));
-        self.core.schedule.borrow_mut().rules_pending = true;
+        self.core.scheduler.set_rules_pending(true);
         h.timer(Timer::Periodic, None);
         self.session.forget_scans();
         self.core.invalidate();
@@ -35,7 +35,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let update = rules.updates.reserve();
         let _finish = OnDrop(|| {
             if rules.latest.get() == id {
-                self.core.schedule.borrow_mut().rules_pending = false;
+                self.core.scheduler.set_rules_pending(false);
                 self.schedule_periodic(h);
             }
         });
@@ -45,7 +45,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 h.yield_turn().await;
                 let before = rules.revision.get();
                 if !save.await? && before != rules.revision.get() {
-                    self.core.schedule.borrow_mut().rules_pending = false;
+                    self.core.scheduler.set_rules_pending(false);
                 }
                 Ok(())
             })
@@ -55,7 +55,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let result = async {
             saved?;
             if !current()
-                || !self.core.schedule.borrow().rules_pending
+                || !self.core.scheduler.rules_pending()
                 || !h.can_sync()
                 || self.store().is_none()
             {
@@ -66,7 +66,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             if !current() {
                 return Ok(());
             }
-            self.core.flush_and_wait(h).await?;
+            self.core.scheduler.flush_and_wait(h).await?;
             if !current() {
                 return Ok(());
             }
@@ -74,8 +74,8 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             if !state.current(epoch) || rules.revision.get() != revision || !h.can_sync() {
                 return Ok(());
             }
-            self.core.refresh_polling(h);
-            self.core.schedule.borrow_mut().rules_pending = false;
+            self.core.scheduler.refresh_polling(h);
+            self.core.scheduler.set_rules_pending(false);
             self.sync_selection(h, epoch).await
         }
         .await;
@@ -90,7 +90,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         h: &impl ApplicationHost<S>,
         epoch: u64,
     ) -> Result<(), S::Error> {
-        if self.core.sync_now(h).await? && self.session.current(epoch) {
+        if self.core.scheduler.sync_now(h).await? && self.session.current(epoch) {
             h.report(Event::SyncCompleted {
                 source: Source::LocalChange,
             })?;
@@ -106,7 +106,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     where
         H: ApplicationHost<S> + crate::operations::Runtime<Error = S::Error>,
     {
-        let _task = self.core.session_task();
+        let _task = self.core.scheduler.session_task();
         let epoch = self.session.epoch.get();
         self.session.forget_scans();
         if !h.can_sync() || self.store().is_none() {
@@ -115,7 +115,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let current = || self.session.current(epoch) && h.can_sync();
         let result = async {
             h.syncing()?;
-            self.core.refresh_polling(h);
+            self.core.scheduler.refresh_polling(h);
             self.core.reapply(h, retry).await?;
             if !current() {
                 return Ok(());

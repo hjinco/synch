@@ -55,8 +55,8 @@ impl connection::ListenerHost for Run {
     fn connections(&self) -> &connection::Connections<Socket> {
         &self.engine.links
     }
-    fn operations(&self) -> &sync_runtime::operations::Operations {
-        &self.engine.core
+    fn scheduler(&self) -> &sync_runtime::scheduler::Scheduler {
+        &self.engine.core.scheduler
     }
     fn unavailable_close(
         &self,
@@ -237,7 +237,7 @@ impl connection::Host for Run {
             .await
     }
     fn scheduled(&self) -> Result<(), JsValue> {
-        self.engine.core.scheduled(self)
+        self.engine.core.scheduler.scheduled(self)
     }
     fn ready(&self) -> Result<(), JsValue> {
         self.on_connected();

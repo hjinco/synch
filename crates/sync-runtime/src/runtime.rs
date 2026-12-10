@@ -68,6 +68,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             return Ok(None);
         };
         self.core
+            .scheduler
             .watch_store()
             .during(T::changed, async || read(store).await)
             .await
@@ -158,7 +159,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         authorize: impl AsyncFnOnce() -> Result<String, S::Error>,
         open: impl FnOnce(T, Coordinator, FileOperation<R>, String) -> Result<H, S::Error>,
     ) -> Result<crate::push::service::PushResult, S::Error> {
-        let epoch = self.core.store_epoch();
+        let epoch = self.core.scheduler.store_epoch();
         let (store, state) = self.attachment()?;
         self.core.ensure_scanned(host).await?;
         self.core.check_store(host, epoch, "push")?;
@@ -235,7 +236,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
 
     fn change_store(&self) {
         self.session.invalidate();
-        self.core.timers.cancel(Timer::Periodic);
+        self.core.scheduler.timers.cancel(Timer::Periodic);
         self.activities.borrow_mut().invalidate();
         self.core.change_store();
     }
@@ -261,11 +262,12 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     where
         T: SessionStore<Error = S::Error>,
     {
-        let busy = self.links.connecting() || self.core.sockets.busy() || self.core.sync_busy();
-        let lease = ReadOnly::reserve(self.core.schedule.clone(), busy).map_err(I::invalid)?;
+        let scheduler = &self.core.scheduler;
+        let busy = self.links.connecting() || scheduler.sockets.busy() || scheduler.sync_busy();
+        let lease = ReadOnly::reserve(scheduler.schedule.clone(), busy).map_err(I::invalid)?;
         let attachment = self.store.borrow().clone();
-        let watch = self.core.watch_store();
-        Ok(self.core.drains.submit(move || async move {
+        let watch = scheduler.watch_store();
+        Ok(scheduler.drains.submit(move || async move {
             lease.check_open().map_err(I::invalid)?;
             check_session::<I>(&watch)?;
             let (store, coordinator) =
@@ -295,28 +297,30 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     pub async fn start<H: SessionHost<S>>(&self, host: &H) -> Result<bool, S::Error> {
         let started = self
             .core
+            .scheduler
             .schedule
             .borrow_mut()
             .start()
             .map_err(H::invalid)?;
         if started {
-            self.links.ensure(&self.core, host).await?;
+            self.links.ensure(&self.core.scheduler, host).await?;
         }
-        self.core.refresh_polling(host);
+        self.core.scheduler.refresh_polling(host);
         Ok(started)
     }
 
     pub async fn resume(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
-        self.links.resume(&self.core, host).await?;
-        self.core.refresh_polling(host);
+        self.links.resume(&self.core.scheduler, host).await?;
+        self.core.scheduler.refresh_polling(host);
         Ok(())
     }
 
     pub async fn apply_policy(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
         self.core
+            .scheduler
             .track_session(async {
-                if self.links.policy(&self.core, host).await? {
-                    self.core.run_sync(host, false).await?;
+                if self.links.policy(&self.core.scheduler, host).await? {
+                    self.core.scheduler.run_sync(host, false).await?;
                 }
                 Ok(())
             })
@@ -331,24 +335,23 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         open: impl FnOnce(Rc<Lifetime<S, H::Abort>>) -> I,
         work: impl AsyncFnOnce(S) -> Result<O, S::Error>,
     ) -> Result<O, S::Error> {
-        self.core
+        let scheduler = &self.core.scheduler;
+        scheduler
             .track_session(async {
-                let store = self.core.watch_store();
-                let shared = self
-                    .core
+                let store = scheduler.watch_store();
+                let shared = scheduler
                     .schedule
                     .borrow()
                     .shared_session()
                     .map_err(H::invalid)?;
                 if !shared {
                     let io = open(host.lifetimes().history());
-                    return self
-                        .core
+                    return scheduler
                         .sockets
                         .submit(move || async move { isolated(&io, &store, false, work).await })
                         .await;
                 }
-                let socket = self.links.shared_socket(&self.core, host).await?;
+                let socket = self.links.shared_socket(scheduler, host).await?;
                 store
                     .during(
                         || H::invalid(crate::operations::SESSION_STORE_CHANGED),
@@ -367,16 +370,17 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         send: impl AsyncFnOnce(S) -> Result<(), S::Error>,
     ) -> Result<(), S::Error> {
         self.core
+            .scheduler
             .track_session(async {
                 host.lifetimes().cancel_history();
-                send(self.links.shared_socket(&self.core, host).await?).await
+                send(self.links.shared_socket(&self.core.scheduler, host).await?).await
             })
             .await
     }
 
     pub fn stop<H: SessionHost<S>>(&self, host: &H, all: bool) -> Result<(), S::Error> {
         self.session.invalidate();
-        self.core.stop_sync(host);
+        self.core.scheduler.stop_sync(host);
         if all {
             host.lifetimes().cancel_history();
         }
@@ -384,7 +388,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     }
 
     pub fn stop_if_active<H: SessionHost<S>>(&self, host: &H) -> Result<bool, S::Error> {
-        if !self.core.schedule.borrow().active() {
+        if !self.core.scheduler.active() {
             return Ok(false);
         }
         self.stop(host, true)?;
@@ -403,7 +407,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     ) -> impl Future<Output = Result<(), S::Error>> + use<S, T, H, D, R> {
         self.activities.borrow_mut().invalidate();
         let runtime = self.clone();
-        self.core.shutdown(
+        self.core.scheduler.shutdown(
             move || {
                 // Admission is closed before any rejection or socket callback
                 // can reenter. Cancel sockets immediately, even with active I/O.
@@ -430,12 +434,13 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         let Some(timer) = host.timers().accept(tick) else {
             return Ok(());
         };
+        let scheduler = &self.core.scheduler;
         match timer {
             Timer::Periodic => self.periodic_cycle(host).await?,
-            Timer::Push => self.core.push_due(host).await?,
-            Timer::SyncRetry => self.core.retry_due(host).await?,
-            Timer::Reconnect => self.links.ensure(&self.core, host).await?,
-            Timer::Poll => self.core.track_session(self.core.poll_sources(host)).await,
+            Timer::Push => scheduler.push_due(host).await?,
+            Timer::SyncRetry => scheduler.retry_due(host).await?,
+            Timer::Reconnect => self.links.ensure(scheduler, host).await?,
+            Timer::Poll => scheduler.track_session(scheduler.poll_sources(host)).await,
         }
         Ok(())
     }

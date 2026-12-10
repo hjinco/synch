@@ -233,21 +233,21 @@ fn queue_preserves_submission_order_and_recovers_after_rename_even_after_a_faile
         events.borrow_mut().push("recover");
         Ok(())
     };
-    let first = ops.local.reserve().run(false, recover, async || {
+    let first = ops.scheduler.local.reserve().run(false, recover, async || {
         events.borrow_mut().push("edit");
         Err::<(), _>("failed")
     });
-    let canceled = ops.local.reserve();
-    let mut rename = Box::pin(ops.local.reserve().run(true, recover, async || {
+    let canceled = ops.scheduler.local.reserve();
+    let mut rename = Box::pin(ops.scheduler.local.reserve().run(true, recover, async || {
         events.borrow_mut().push("rename");
         Ok(())
     }));
-    assert!(ops.local.busy());
+    assert!(ops.scheduler.local.busy());
     assert!(rename.as_mut().now_or_never().is_none());
     drop(canceled);
     assert_eq!(first.now_or_never(), Some(Err("failed")));
     assert_eq!(rename.now_or_never(), Some(Ok(())));
-    assert!(!ops.local.busy());
+    assert!(!ops.scheduler.local.busy());
     assert_eq!(*events.borrow(), ["recover", "edit", "rename", "recover"]);
 }
 
@@ -262,20 +262,6 @@ fn alias_checks_use_shared_keys_and_uploads_respect_managed_settings() {
     assert!(selection.excludes_upload(PATH, false));
     assert!(!selection.excludes_upload("Private/note.md", false));
     assert!(selection.excludes_upload("Private/note.md", true));
-}
-
-#[test]
-fn waiting_covers_only_work_already_submitted() {
-    let queue = queue::SerialQueue::default();
-    let first = queue.reserve();
-    let mut wait = Box::pin(queue.reserve().wait());
-    let later = queue.reserve();
-    assert!(wait.as_mut().now_or_never().is_none());
-    drop(first);
-    assert!(wait.now_or_never().is_some());
-    assert!(queue.busy());
-    drop(later);
-    assert!(!queue.busy());
 }
 
 #[test]

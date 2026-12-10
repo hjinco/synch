@@ -135,7 +135,7 @@ impl<S: Socket, T: Clone> SyncRuntime<S, T> {
         &self,
         host: &impl Host<T, Error = S::Error>,
     ) -> Result<(), S::Error> {
-        if self.core.schedule.borrow().disposed() || !self.activities.borrow().active.is_empty() {
+        if self.core.scheduler.disposed() || !self.activities.borrow().active.is_empty() {
             return Ok(());
         }
         let ticket = self.activities.borrow_mut().refresh();
@@ -155,7 +155,7 @@ impl<S: Socket, T: Clone> SyncRuntime<S, T> {
         id: u64,
         progress: Progress,
     ) -> Result<(), S::Error> {
-        if self.core.schedule.borrow().disposed() {
+        if self.core.scheduler.disposed() {
             return Ok(());
         }
         let update = self.activities.borrow_mut().report(id, progress);
