@@ -56,6 +56,14 @@ Run `pnpm lint:obsidian` to apply the full recommended preset from
 `pnpm lint:all` for both checks. CI runs Oxlint on every pull request
 and ESLint on changes that affect the plugin.
 
+## API lockfile
+
+After changing API dependencies, run `pnpm install` at the workspace root,
+then `pnpm sync:api-lockfile`. The standalone lockfile in `apps/api` keeps
+the versions selected by the workspace for the API, including its build and
+test tools. The sync command reads the root lockfile without installing packages.
+Run `pnpm check:api-lockfile` to verify the result without changing it.
+
 ## Build the sync runtime
 
 Install rustup. The repository pins Rust and the Wasm target in

@@ -10,6 +10,7 @@ on:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "scripts/sync-api-lockfile.mjs"
+      - "scripts/api-lockfile/**"
       - ".github/workflows/api-ci.yml"
       - ".github/workflows/api-image.yml"
       - ".github/scripts/promote-api-image*.mjs"
@@ -25,6 +26,7 @@ on:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "scripts/sync-api-lockfile.mjs"
+      - "scripts/api-lockfile/**"
       - ".github/workflows/api-ci.yml"
       - ".github/workflows/api-image.yml"
       - ".github/scripts/promote-api-image*.mjs"
@@ -56,7 +58,7 @@ jobs:
         uses: ./.github/actions/detect-affected
         with:
           package-dir: apps/api
-          full-run-paths: .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto scripts/sync-api-lockfile.mjs
+          full-run-paths: .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto scripts/sync-api-lockfile.mjs scripts/api-lockfile
 
   checks:
     needs: detect
@@ -78,6 +80,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - run: node --test .github/scripts/promote-api-image.test.mjs
+
+      - run: node --test scripts/api-lockfile/sync.test.mjs
 
       - run: pnpm check:api-lockfile
 
