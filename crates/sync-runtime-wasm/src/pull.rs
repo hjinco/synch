@@ -161,32 +161,36 @@ impl<T> Selection<T> {
     }
 }
 
-impl<T> SelectionStore for Selection<T> {
+impl<T> PathFilter for Selection<T> {
     type Error = JsValue;
+    async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
+        let decision = self.policy.excluded(path).await?;
+        Ok(self.selection.excluded(decision))
+    }
+}
+impl<T> SelectionStore for Selection<T> {
     async fn markers(&self) -> Result<Vec<Marker>, JsValue> {
         self.store.markers().await
     }
     fn needs_scan(&self) -> bool {
         self.selection.needs_scan()
     }
-    async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
-        let decision = self.policy.excluded(path).await?;
-        Ok(self.selection.excluded(decision))
-    }
     fn remember(&self, pending: bool) {
         self.selection.remember(pending)
     }
 }
 
-impl ReadStore for Io {
-    async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, JsValue> {
-        self.store.lookup_markers(ids).await
-    }
+impl QueryStore for Io {
     async fn query<T: serde::de::DeserializeOwned>(
         &self,
         query: Query,
     ) -> std::result::Result<T, Self::Error> {
         self.store.query(query).await
+    }
+}
+impl Lookup for Io {
+    async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, JsValue> {
+        self.store.lookup_markers(ids).await
     }
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()

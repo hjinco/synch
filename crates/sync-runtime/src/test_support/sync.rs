@@ -177,24 +177,8 @@ impl Vault {
         result
     }
 }
-impl SelectionStore for Vault {
+impl PathFilter for Vault {
     type Error = String;
-    async fn markers(&self) -> Result<Vec<Marker>> {
-        self.scans.set(self.scans.get() + 1);
-        Ok(self.markers.borrow().clone())
-    }
-    fn needs_scan(&self) -> bool {
-        self.selection
-            .borrow()
-            .as_ref()
-            .is_none_or(SelectionCheck::needs_scan)
-    }
-    fn remember(&self, clear: bool) {
-        if let Some(check) = self.selection.borrow().as_ref() {
-            check.remember(clear);
-        }
-        self.remember.set(Some(clear))
-    }
     async fn excluded(&self, path: &str) -> Result<bool> {
         if self.excluded.contains(path)
             || self
@@ -211,15 +195,35 @@ impl SelectionStore for Vault {
         })
     }
 }
-impl ReadStore for Vault {
-    fn invalid(message: &str) -> String {
-        message.into()
+impl SelectionStore for Vault {
+    async fn markers(&self) -> Result<Vec<Marker>> {
+        self.scans.set(self.scans.get() + 1);
+        Ok(self.markers.borrow().clone())
     }
+    fn needs_scan(&self) -> bool {
+        self.selection
+            .borrow()
+            .as_ref()
+            .is_none_or(SelectionCheck::needs_scan)
+    }
+    fn remember(&self, clear: bool) {
+        if let Some(check) = self.selection.borrow().as_ref() {
+            check.remember(clear);
+        }
+        self.remember.set(Some(clear))
+    }
+}
+impl QueryStore for Vault {
     async fn query<T: serde::de::DeserializeOwned>(
         &self,
         query: Query,
     ) -> std::result::Result<T, Self::Error> {
         store::query(self.disk.tables(), query).await
+    }
+}
+impl Lookup for Vault {
+    fn invalid(message: &str) -> String {
+        message.into()
     }
     async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>> {
         self.lookups.borrow_mut().push(ids.to_vec());

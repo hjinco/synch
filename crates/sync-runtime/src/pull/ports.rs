@@ -4,25 +4,30 @@ use crate::{coordinator::Coordinator, store::Query};
 
 pub use crate::coordinator::Check;
 
-pub trait SelectionStore {
+pub trait PathFilter {
     type Error;
+    async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
+}
+pub trait SelectionStore: PathFilter {
     async fn markers(&self) -> Result<Vec<Marker>, Self::Error>;
     fn needs_scan(&self) -> bool;
     fn remember(&self, pending: bool);
-    async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
 }
-pub trait ReadStore: SelectionStore {
+pub trait Lookup: PathFilter {
     fn invalid(message: &str) -> Self::Error;
+    async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, Self::Error>;
+}
+/// The planner only reads typed rows. It does not decode storage responses.
+pub trait ReadStore: Lookup {
+    async fn entry(&self, id: &str) -> Result<Option<Row>, Self::Error>;
+    async fn owner(&self, path: &str) -> Result<Option<Row>, Self::Error>;
+    async fn remote(&self, id: &str) -> Result<Option<Row>, Self::Error>;
+    async fn dirty(&self, id: &str) -> Result<Option<Pending>, Self::Error>;
+    async fn stored(&self, id: &str) -> Result<Option<StoredEntry>, Self::Error>;
+}
+/// Both runtime adapters use the same query protocol.
+pub trait QueryStore: Lookup {
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Self::Error>;
-    async fn entry(&self, id: &str) -> Result<Option<Row>, Self::Error> {
-        self.query(Query::Entry(id.into())).await
-    }
-    async fn owner(&self, path: &str) -> Result<Option<Row>, Self::Error> {
-        self.query(Query::EntryAt(path.into())).await
-    }
-    async fn remote(&self, id: &str) -> Result<Option<Row>, Self::Error> {
-        self.query(Query::Remote(id.into())).await
-    }
     async fn remotes(&self) -> Result<Vec<Row>, Self::Error> {
         self.query(Query::Remotes).await
     }
@@ -32,12 +37,6 @@ pub trait ReadStore: SelectionStore {
     async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error> {
         self.query(Query::LocalAt(path.into())).await
     }
-    async fn stored(&self, id: &str) -> Result<Option<StoredEntry>, Self::Error> {
-        self.query(Query::State(id.into())).await
-    }
-    async fn dirty(&self, id: &str) -> Result<Option<Pending>, Self::Error> {
-        self.query(Query::Dirty(id.into())).await
-    }
     async fn mutations(&self) -> Result<Vec<Pending>, Self::Error> {
         self.query(Query::Pending {
             limit: None,
@@ -45,10 +44,26 @@ pub trait ReadStore: SelectionStore {
         })
         .await
     }
-    async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, Self::Error>;
+}
+impl<I: QueryStore> ReadStore for I {
+    async fn entry(&self, id: &str) -> Result<Option<Row>, Self::Error> {
+        self.query(Query::Entry(id.into())).await
+    }
+    async fn owner(&self, path: &str) -> Result<Option<Row>, Self::Error> {
+        self.query(Query::EntryAt(path.into())).await
+    }
+    async fn remote(&self, id: &str) -> Result<Option<Row>, Self::Error> {
+        self.query(Query::Remote(id.into())).await
+    }
+    async fn dirty(&self, id: &str) -> Result<Option<Pending>, Self::Error> {
+        self.query(Query::Dirty(id.into())).await
+    }
+    async fn stored(&self, id: &str) -> Result<Option<StoredEntry>, Self::Error> {
+        self.query(Query::State(id.into())).await
+    }
 }
 
-pub trait Store: ReadStore {
+pub trait Store: QueryStore + SelectionStore {
     async fn cursor(&self) -> Result<u64, Self::Error>;
     async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
     async fn save_markers(&self, files: &[Marker]) -> Result<(), Self::Error>;
@@ -91,7 +106,7 @@ pub trait Planning: ReadStore {
     fn local_time(&self) -> Result<crate::rules::LocalTime, Self::Error>;
 }
 
-pub trait Preparation: Planning {
+pub trait Preparation: Planning + QueryStore {
     fn local_failure(&self, error: &Self::Error) -> LocalFailure;
     fn stale(&self) -> Self::Error;
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, Self::Error>;

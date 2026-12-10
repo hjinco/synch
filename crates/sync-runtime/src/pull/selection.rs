@@ -64,6 +64,7 @@ impl<K: Clone + PartialEq> SelectionCheck<K> {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Selection {
     known: HashMap<String, Option<Marker>>,
     pub included: Vec<String>,
@@ -72,9 +73,8 @@ pub(super) struct Selection {
 impl Selection {
     pub async fn load<I: SelectionStore>(io: &I, scan: bool) -> Result<Self, I::Error> {
         let mut s = Self {
-            known: HashMap::new(),
-            included: vec![],
             all: scan,
+            ..Self::default()
         };
         if scan {
             for file in io.markers().await? {
@@ -193,7 +193,7 @@ impl Selection {
     }
 }
 
-pub(super) async fn needs_replay<I: Planning>(io: &I) -> Result<bool, I::Error> {
+pub(super) async fn needs_replay<I: Planning + QueryStore>(io: &I) -> Result<bool, I::Error> {
     for r in io.remotes().await? {
         let Some(path) = r.path.as_deref().filter(|p| !p.is_empty()) else {
             continue;

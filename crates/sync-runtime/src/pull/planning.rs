@@ -359,3 +359,6 @@ mod tests {
         assert!(!matches_remote(&owner(), &metadata, None, true));
     }
 }
+
+#[cfg(test)]
+mod scenarios;
