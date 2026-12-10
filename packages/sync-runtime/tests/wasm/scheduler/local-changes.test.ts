@@ -26,11 +26,11 @@ describe("SyncRuntime in-flight drain", () => {
     const autoLoop = sync.create({ pushDebounceMs: 1_000 });
 
     await autoLoop.startAutoSync();
+    const timers = vi.getTimerCount();
     autoLoop.notifyLocalChange();
+    expect(vi.getTimerCount()).toBe(timers + 1);
     await autoLoop.flushDebouncedPushAndWaitForInFlight();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(sync.onPull).not.toHaveBeenCalled();
-
-    expect(sync.onPush).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(timers);
+    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
   });
 });

@@ -47,9 +47,14 @@ When moving those types, update the annotations in
 [sync-runtime-wasm](../../crates/sync-runtime-wasm) and run `pnpm build:wasm`.
 Run `pnpm -C packages/sync-testkit test` to check module boundaries and import cycles.
 
-Keep JavaScript tests under [tests](tests). Use [integration](tests/integration)
-for runtime calls, [host](tests/host) for adapters and [compatibility](tests/compatibility)
-for bindings and cross-language checks. Shared vectors live in [fixtures](tests/fixtures).
+Put sync scenarios in the [native device tests](../../crates/sync-runtime/src/test_support/sync/roundtrip).
+Use two devices when the outcome depends on what reached the server. Drive
+timers explicitly and check persisted edits and cursors after interruption.
+
+Use [Wasm tests](tests/wasm) for behavior that crosses the JavaScript boundary,
+including callback order, exception identity, timers, typed arrays and numeric
+limits. Keep adapter tests in [host](tests/host) and generated API and format
+checks in [compatibility](tests/compatibility). Shared vectors live in [fixtures](tests/fixtures).
 The `/testing` export supplies the low-level engine, in-memory stores and vaults for tests and benchmarks.
 Use `/testing/integration` for Vitest contracts and scripted sessions, and
 `/testing/crypto` for encryption fixtures.
@@ -248,7 +253,7 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Paged downloads, store and rule changes during replay, authenticated replays and historical deletes | [Replication](../../crates/sync-runtime/src/test_support/sync/roundtrip/replication.rs) |
 | Reordered batch replies, interrupted uploads and file size limits | [Push queue](../../crates/sync-runtime/src/test_support/sync/roundtrip/drain.rs) |
 | Missing blobs, partial batch acceptance and edits during retries | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
-| One-shot sync, overlapping scans, periodic timers, rule changes and disposal | [Native application tests](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/application.rs) and [Wasm integration tests](tests/integration/runtime.test.ts) |
+| One-shot sync, overlapping scans, periodic timers, rule changes and disposal | [Native application tests](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/application.rs) and [Wasm integration tests](tests/wasm/runtime.test.ts) |
 | Queued history, remote detach, late sockets and shutdown during transfers | [Session admission](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/admission.rs) |
 | File events during scans, flushes and remote writes | [Watcher ordering](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
 | Timer replacement, cancellation and reentrant callbacks | [Scheduler timers](../../crates/sync-runtime/src/scheduler/timers.rs) |

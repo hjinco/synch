@@ -203,7 +203,7 @@ The behavior is covered by:
 - `packages/sync-runtime/tests/host/content/worker-pool.test.ts`
 - `packages/sync-runtime/tests/host/content/bytes-in-flight.test.ts`
 - `crates/sync-runtime/src/memory/budget_tests.rs`
-- `packages/sync-runtime/tests/integration/retry-uploads.test.ts`
+- `packages/sync-runtime/tests/wasm/retry-uploads.test.ts`
 
 Useful verification commands are:
 

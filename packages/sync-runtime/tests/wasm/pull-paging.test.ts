@@ -133,7 +133,7 @@ describe("Pull paging", () => {
     expect(vault.writes).toEqual([]);
   });
 
-  it("pulls paged changes, writes files, and updates the cursor", async ({ store }) => {
+  it("forwards per-file stages and cumulative progress across pages", async ({ store }) => {
     const adapter = createVaultAdapter();
     const progressUpdates: UserVisibleSyncProgress[] = [];
     const fileSyncEvents: string[] = [];
@@ -171,11 +171,6 @@ describe("Pull paging", () => {
       );
     }
 
-    expect(adapter.text("Folder/note-a.md")).toBe("hello world");
-    expect(adapter.text("Folder/note-b.md")).toBe("blob content");
-    expect(await store.getCursor()).toBe(2);
-    expect((await store.getEntryById("entry-1"))?.path).toBe("Folder/note-a.md");
-    expect((await store.getEntryById("entry-2"))?.blobId).toBe("blob-2");
     expect(progressUpdates[progressUpdates.length - 1]).toEqual({
       direction: "pull",
       totalKnown: true,

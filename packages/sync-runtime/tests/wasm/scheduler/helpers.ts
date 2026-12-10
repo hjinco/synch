@@ -6,19 +6,20 @@ import type { SyncRealtimeCallbacks } from "../../support/remote/session-contrac
 import type { SyncRealtimeSession } from "../../support/remote/session-contracts";
 import { createAutoLoop, createRealtimeClient, type LoopOptions } from "../../support/scheduler";
 
-export { createAutoLoop, createRealtimeClient, type LoopOptions };
+export { createRealtimeClient };
 export { createToken } from "../../support/fixtures/sync";
 
-export function observeSessions(prepare?: (session: SyncRealtimeSession) => void) {
+export function observeSessions(prepare?: (session: SyncRealtimeSession) => void, cursor = 0) {
   const callbacks: SyncRealtimeCallbacks[] = [];
   const sessions: SyncRealtimeSession[] = [];
   const realtimeClient = createRealtimeClient(
     (next) => callbacks.push(next),
     (session) => {
-      session.close = vi.fn();
+      vi.spyOn(session, "close");
       prepare?.(session);
       sessions.push(session);
     },
+    cursor,
   );
   return { realtimeClient, sessions, callbacks };
 }
@@ -28,17 +29,11 @@ function autoSyncFixture(
   onFinish: (loop: SyncRuntime) => void,
 ) {
   const connection = observeSessions();
-  const onPull = vi.fn(async () => {});
-  const onPush = vi.fn(async () => {});
   return {
     ...connection,
-    onPull,
-    onPush,
     create(options: LoopOptions = {}) {
       const loop = createAutoLoop(store, {
         realtimeClient: connection.realtimeClient,
-        onPull,
-        onPush,
         ...options,
       });
       onFinish(loop);
@@ -52,7 +47,7 @@ export const it = storeTest.extend<{ sync: ReturnType<typeof autoSyncFixture> }>
     try {
       await use(autoSyncFixture(store, (loop) => loops.push(loop)));
     } finally {
-      for (const loop of loops) loop.stopAutoSync();
+      await Promise.all(loops.map(loop => loop.dispose()));
     }
   },
 });

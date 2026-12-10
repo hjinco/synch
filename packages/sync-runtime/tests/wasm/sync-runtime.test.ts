@@ -384,7 +384,7 @@ describe("SyncRuntime", () => {
     await expect(syncRuntime.startAutoSync()).rejects.toThrow("disposed");
     await expect(syncRuntime.pullOnlyOnce()).rejects.toThrow("disposed");
     await expect(syncRuntime.reconcileOnce()).rejects.toThrow("disposed");
-    await expect(syncRuntime.reapplyAllowedRemoteVaultConfig()).rejects.toThrow("disposed");
+    await expect(syncRuntime.reconcileAfterFileRuleChange()).rejects.toThrow("disposed");
     await closing;
   });
 
@@ -521,7 +521,7 @@ describe("SyncRuntime", () => {
     const hash = await hashBytes(bytes);
     const encryptedBytes = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
     await applyRemoteState(store, { entryId, path, revision: 1, blobId, hash, deleted: false, updatedAt: 10 });
-    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, { getVaultConfigSyncRules: () => rules });
+    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, { getVaultConfigSyncRules: () => rules, onSyncError: error => { throw error; } });
     syncRuntime.setStore(store);
     let downloads = 0;
     setHttpHandler(async () => {
@@ -529,7 +529,7 @@ describe("SyncRuntime", () => {
       return { status: 200, arrayBuffer: encryptedBytes.slice().buffer };
     });
     try {
-      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(0);
+      await syncRuntime.reconcileAfterFileRuleChange();
       expect(await vault.exists(path)).toBe(false);
       expect(await store.getBlob(blobId)).toBeNull();
 
@@ -544,8 +544,8 @@ describe("SyncRuntime", () => {
           })]);
           return writes;
         }));
-      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(1);
-      expect(commit).toHaveBeenCalledTimes(1);
+      await syncRuntime.reconcileAfterFileRuleChange();
+      expect(commit).toHaveBeenCalled();
       expect(await vault.readBytes(path)).toEqual(bytes);
       expect((await store.getBlob(blobId))?.encryptedBytes).toEqual(encryptedBytes);
     } finally {

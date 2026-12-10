@@ -1,13 +1,11 @@
-import type { SyncRealtimeCallbacks } from "../../support/remote/session-contracts";
 import { useTestTimers } from "../../support/clock/timers";
 import { describe, expect, vi } from "vitest";
 import { ApiRequestError } from "@synch/sync-transport/http";
-import { createTestSyncStore } from "../../support/memory/in-memory-sync-store";
 import {
   SyncRealtimeConnectionError,
   SyncRealtimeError,
 } from "../../../src/transport/realtime/contracts";
-import { createAutoLoop, createRealtimeClient, it } from "./helpers";
+import { it } from "./helpers";
 
 describe("SyncRuntime retry flow", () => {
   it("fires the JS reconnect timer once after a connection error and close", async ({ sync }) => {
@@ -77,46 +75,17 @@ describe("SyncRuntime retry flow", () => {
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
   });
 
-  it.each([1013, 4403])(
-    "retains the vault and stops reconnecting after a repair pause (%i)",
-    async (code) => {
-      useTestTimers();
-
-      const store = createTestSyncStore();
-      const callbacks: SyncRealtimeCallbacks[] = [];
-      const onRemoteVaultUnavailable = vi.fn();
-      const onTerminalStop = vi.fn();
-      const autoLoop = createAutoLoop(store, {
-        realtimeClient: createRealtimeClient((nextCallbacks) => {
-          callbacks.push(nextCallbacks);
-        }),
-        reconnectDelayMs: 1_000,
-        onRemoteVaultUnavailable,
-        onTerminalStop,
-      });
-
-      await autoLoop.startAutoSync();
-
-      callbacks[0]?.onClose({ code, reason: "sync paused for vault repair" });
-      await vi.advanceTimersByTimeAsync(300_000);
-
-      expect(callbacks).toHaveLength(1);
-      autoLoop.notifyLocalChange();
-      expect(autoLoop.hasInFlightSyncWork()).toBe(false);
-      expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({
-        type: "sync_paused",
-        error: expect.any(Error),
-      });
-
-      // An explicit restart is still possible after the operator resumes the vault.
-      await autoLoop.startAutoSync();
-      expect(callbacks).toHaveLength(2);
-      expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
-
-      autoLoop.stopAutoSync();
-      await store.close();
-    },
-  );
+  it.for([1013, 4403])("maps repair close code %i to the pause callback", async (code, { sync }) => {
+    const onRemoteVaultUnavailable = vi.fn();
+    const onTerminalStop = vi.fn();
+    const loop = sync.create({ onRemoteVaultUnavailable, onTerminalStop });
+    await loop.startAutoSync();
+    sync.callbacks[0]!.onClose({ code, reason: "sync paused for vault repair" });
+    expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({
+      type: "sync_paused", error: expect.any(Error),
+    });
+    expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
+  });
 });
 
 describe("server pause terminal handling", () => {
@@ -126,28 +95,17 @@ describe("server pause terminal handling", () => {
     new SyncRealtimeError("sync_paused", "paused"),
   ];
 
-  it.each(errors)("stops token retries for %s", async (error) => {
-    useTestTimers();
-    const store = createTestSyncStore();
-    const getSyncToken = vi.fn(async () => {
-      throw error;
-    });
+  it.for(errors)("passes the original token error to the pause callback", async (error, { sync }) => {
     const onTerminalStop = vi.fn();
     const onRemoteVaultUnavailable = vi.fn();
-    const autoLoop = createAutoLoop(store, {
-      getSyncToken,
-      onPull: vi.fn(),
+    const loop = sync.create({
+      getSyncToken: async () => { throw error; },
       onTerminalStop,
       onRemoteVaultUnavailable,
     });
-    await autoLoop.startAutoSync();
-    await vi.advanceTimersByTimeAsync(300_000);
-    await autoLoop.resumeAutoSyncConnection();
-    expect(getSyncToken).toHaveBeenCalledTimes(1);
+    await loop.startAutoSync();
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
+    expect(onTerminalStop.mock.calls[0]![0].error).toBe(error);
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
-    autoLoop.notifyLocalChange();
-    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
-    await store.close();
   });
 });

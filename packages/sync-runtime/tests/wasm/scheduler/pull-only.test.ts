@@ -1,20 +1,14 @@
 import { describe, expect, vi } from "vitest";
-import { createRealtimeClient, it } from "./helpers";
+import { createRealtimeClient, it, observeSessions } from "./helpers";
 
 describe("SyncRuntime pull-only", () => {
   it("passes the stored cursor and vault to the host and closes the pull-only socket", async ({ store, sync }) => {
     await store.setCursor(4);
 
-    let sessionClosed = false;
-    const realtimeClient = createRealtimeClient(
-      undefined,
-      (session) => {
-        session.close = () => {
-          sessionClosed = true;
-        };
-      },
-      7,
-    );
+    const { realtimeClient, sessions } = observeSessions(session => {
+      vi.spyOn(session, "listEntryStates");
+      vi.spyOn(session, "commitMutations");
+    }, 7);
     const openSession = vi.fn(realtimeClient.openSession);
     const autoLoop = sync.create({ realtimeClient: { openSession } });
 
@@ -26,9 +20,9 @@ describe("SyncRuntime pull-only", () => {
       4,
       expect.any(Object),
     );
-    expect(sync.onPull).toHaveBeenCalledTimes(1);
-    expect(sync.onPush).not.toHaveBeenCalled();
-    expect(sessionClosed).toBe(true);
+    expect(sessions[0].listEntryStates).toHaveBeenCalledTimes(1);
+    expect(sessions[0].commitMutations).not.toHaveBeenCalled();
+    expect(sessions[0].close).toHaveBeenCalledOnce();
   });
 
   it("rejects incomplete host reads and preserves the original store error on retry", async ({ store, sync }) => {

@@ -20,13 +20,9 @@ export interface LoopHooks extends Partial<Pick<SyncEngineDeps,
   realtimeClient: { openSession(url: string, token: ReturnType<typeof createToken>, cursor: number, callbacks: SyncRealtimeCallbacks): Promise<SyncRealtimeSession> };
   pushDebounceMs?: number;
   reconnectDelayMs?: number;
-  reconnectMaxDelayMs?: number;
-  syncRetryBaseDelayMs?: number;
-  syncRetryMaxDelayMs?: number;
   onConnectionStateChange?: (state: "connecting" | "live" | "reconnecting") => void;
   onStorageStatusChange?: SyncEngineDeps["setStorageStatus"];
   onSyncDeferred?: () => void;
-  onIdle?: () => void;
   onRetryScheduled?: (input: { attempt: number; delayMs: number }) => void;
   onError?: (error: unknown) => void;
   onTerminalStop?: SyncEngineDeps["onSyncTerminalStop"];
@@ -40,7 +36,6 @@ export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
     onSyncError: error => deps.onError?.(error),
     onSyncTerminalStop: deps.onTerminalStop,
     setStorageStatus: status => deps.onStorageStatusChange?.(status),
-    setSyncStatus: status => { if (status === "up_to_date") deps.onIdle?.(); },
     ...deps,
   });
   platform.diagnostics.record = event => {
@@ -53,10 +48,7 @@ export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
   const runtime = testSessionRuntime({
     ...pipeline,
     base: deps.reconnectDelayMs,
-    max: deps.reconnectMaxDelayMs,
     debounce: deps.pushDebounceMs,
-    retryBase: deps.syncRetryBaseDelayMs,
-    retryMax: deps.syncRetryMaxDelayMs,
   }, platform, {
     async openSession(url, token, cursor) {
       const events = scriptedEvents();
@@ -83,8 +75,6 @@ export type LoopOptions = Partial<LoopHooks> & {
   release?: RuntimeHost["release"];
   scanner?: ScanDeps["scanner"];
   pushDeps?: PushDeps;
-  onPull?: (session: SyncRealtimeSession) => Promise<unknown>;
-  onPush?: (session: SyncRealtimeSession) => Promise<unknown>;
 };
 
 export function createRealtimeClient(
@@ -123,7 +113,7 @@ export function createAutoLoop(
   store: SyncStore | null,
   options: LoopOptions = {},
 ) {
-  const { onPull, onPush, pushDeps, scanner, release, poll, ...overrides } = options;
+  const { pushDeps, scanner, release, poll, ...overrides } = options;
   const vault = createVaultAdapter();
   const shared = {
     getRemoteVaultKey: () => TEST_VAULT_KEY,
@@ -134,27 +124,7 @@ export function createAutoLoop(
     blobClient: { async uploadBlob() { throw new Error("Unexpected upload"); } },
   });
   const client = overrides.realtimeClient ?? createRealtimeClient();
-  let current: SyncRealtimeSession | undefined;
-  const loop = scheduledRuntime({
-    ...overrides,
-    realtimeClient: {
-      async openSession(...args) {
-        const session = await client.openSession(...args);
-        current = session;
-        if (!onPull) return session;
-        const socket = new Proxy(session, {
-          get(target, key) {
-            if (key !== "listEntryStates") return Reflect.get(target, key);
-            return async (request: Parameters<typeof session.listEntryStates>[0]) => {
-              await onPull(session);
-              return session.listEntryStates(request);
-            };
-          },
-        });
-        return socket;
-      },
-    },
-  }, {
+  const loop = scheduledRuntime({ ...overrides, realtimeClient: client }, {
     contentRuntime: (pushDeps ?? shared).contentRuntime,
     ...testSelection({ vaultConfigRules: { enabled: !!poll } }),
     ...(release && { release }),
@@ -163,7 +133,6 @@ export function createAutoLoop(
       ...(scanner && listing({ ...shared, scanner })),
       async authorize(direction) {
         if (direction !== "upload") return createToken().vaultId;
-        if (!pushDeps && current) await onPush?.(current);
         return push.authorize();
       },
     },
