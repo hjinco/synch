@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &inputs
       - "crates/**"
+      - "apps/api/test/fixtures/replication.json"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"

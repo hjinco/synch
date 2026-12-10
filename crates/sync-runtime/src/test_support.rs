@@ -1,4 +1,5 @@
 mod crypto;
+pub(crate) mod faults;
 pub(crate) mod sync;
 pub(crate) mod transfers;
 pub(crate) mod writer;

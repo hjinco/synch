@@ -1,4 +1,4 @@
-import { pushWithConcurrentEdit, testSyncStore } from "@synch/sync-runtime/testing/integration";
+import { checkInterruptedDownload, pushWithConcurrentEdit, testSyncStore } from "@synch/sync-runtime/testing/integration";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -82,6 +82,11 @@ async function makePendingUpsert(
 }
 
 describe("SqliteSyncStore basics", () => {
+  it("recovers an interrupted download after reopening SQLite", async () => {
+    const file = path.join(tempDir, "interrupted.sqlite");
+    await checkInterruptedDownload(async () => SqliteSyncStore.open(file));
+  });
+
   it("persists the generated local vault id across reopen", async () => {
     const localVaultId = await store.readLocalVaultId();
     expect(localVaultId).not.toBe("");

@@ -38,6 +38,18 @@ live in [kdf.ts](../../../vault-crypto/src/kdf.ts).
 and the TypeScript binding test. The remote path has an index key. The absent
 local path has no key. Rust preserves the unknown legacy field on round trips.
 
+## Replication
+
+[replication.json](../../../../apps/api/test/fixtures/replication.json) interleaves commits with bounded entry listings.
+The native test server and the API SQLite coordinator replay the same steps.
+The vectors check per-entry retries, duplicate IDs within a batch, stale revisions,
+deletion, recreation and cursor bounds. They omit timestamps and error wording.
+
+```sh
+cargo test --locked -p sync-runtime replication_contract
+pnpm -C apps/api exec vitest run --config ./vitest.unit.config.mts replication-contract
+```
+
 ## Realtime sessions
 
 [realtime.json](realtime.json) records a handshake and a commit with an

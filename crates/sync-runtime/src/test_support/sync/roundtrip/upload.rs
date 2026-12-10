@@ -254,13 +254,15 @@ impl<'a> adapter::Host for Session<'a> {
         self.device.live.commit()?;
         let remote = &self.device.remote;
         remote.last_batch_size.set(rows.len());
-        let mut replies: Vec<_> = rows
+        let mut replies: Vec<_> = remote
+            .commit_batch(rows)
             .into_iter()
-            .map(|r| serde_json::from_value(remote.commit(r)).unwrap())
+            .map(|r| serde_json::from_value(r).unwrap())
             .collect();
         if remote.reverse_replies.get() {
             replies.reverse();
         }
+        self.device.faults().hit(Point::ServerCommitted).await?;
         remote.reply.wait().await;
         if self.device.live.lose_reply.replace(false) {
             return Err(live::REPLY_LOST.into());

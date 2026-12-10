@@ -14,6 +14,18 @@ pub(crate) struct JournalContext<'a> {
 }
 
 impl Disk {
+    pub(super) async fn remove_journal(&self, id: &str) -> Result<()> {
+        if self.journals.borrow_mut().remove(id).is_some() {
+            self.tables.faults.hit(Point::JournalRemoved).await?;
+        }
+        Ok(())
+    }
+
+    async fn write_journaled(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        self.write(path.into(), bytes.to_vec())?;
+        self.tables.faults.hit(Point::FileWritten).await
+    }
+
     pub(super) fn journal_host<'a>(
         &'a self,
         check: Check<'a, String>,
@@ -82,7 +94,7 @@ impl host::Host for encrypted::Host<JournalContext<'_>> {
         if self.exists(path).await? {
             return Ok(false);
         }
-        Disk::write(self.context.disk, path.into(), bytes.clone())?;
+        self.context.disk.write_journaled(path, bytes).await?;
         if self.context.disk.interrupt_copy.replace(false) {
             self.context
                 .disk
@@ -107,11 +119,11 @@ impl host::Host for encrypted::Host<JournalContext<'_>> {
         if self.files.borrow().get(&name) != Some(expected) {
             return Ok(false);
         }
-        Disk::write(self.context.disk, path.into(), bytes.clone())?;
+        self.context.disk.write_journaled(path, bytes).await?;
         Ok(true)
     }
     async fn write(&self, path: &str, bytes: &Vec<u8>) -> Result<()> {
-        Disk::write(self.context.disk, path.into(), bytes.clone())
+        self.context.disk.write_journaled(path, bytes).await
     }
     async fn rename(&self, from: &str, to: &str) -> Result<()> {
         // Recovery moves a partial file to a visible conflict copy. Only
@@ -166,12 +178,17 @@ impl host::Host for encrypted::Host<JournalContext<'_>> {
             .journals
             .borrow_mut()
             .insert(j.intent.entry_id().into(), copy(j));
+        self.context
+            .disk
+            .tables
+            .faults
+            .hit(Point::JournalSaved)
+            .await?;
         self.context.disk.journal_saved.wait().await;
         Ok(())
     }
     async fn remove_journal(&self, id: &str) -> Result<()> {
-        self.context.disk.journals.borrow_mut().remove(id);
-        Ok(())
+        self.context.disk.remove_journal(id).await
     }
     async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
         Ok(self.cached_blob(id))

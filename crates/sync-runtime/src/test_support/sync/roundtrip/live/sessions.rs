@@ -605,12 +605,13 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
         let id = a.entry_id(PATH).await;
         let before = a.disk().state(&id);
         a.remote.reject_stale.set(true);
-        a.commit_reply().close();
+        // Let the ordinary pull finish at the current cursor. Roll the server
+        // back only once the targeted recovery request has arrived.
+        a.vault.targeted.close();
         let mut push = Box::pin(a.engine.core.push_due(&a));
         assert!(push.as_mut().now_or_never().is_none());
-        // The ordinary pull was current. Only the targeted recovery sees the older server.
         a.remote.cursor.set(0);
-        a.commit_reply().open();
+        a.vault.targeted.open();
         push.await.unwrap();
         assert_eq!(
             a.vault.requests.borrow().last().unwrap()["entryIds"],

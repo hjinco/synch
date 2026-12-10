@@ -59,6 +59,37 @@ The `/testing` export supplies the low-level engine, in-memory stores and vaults
 Use `/testing/integration` for Vitest contracts and scripted sessions, and
 `/testing/crypto` for encryption fixtures.
 
+## Reproduce interrupted sync
+
+Run the native suite from the repository root with `cargo test --locked -p sync-runtime`.
+The [multi-device simulation](../../crates/sync-runtime/src/test_support/sync/roundtrip/simulation.rs)
+runs eight seeds by default. Each seed chooses two to five devices, edits, reconnect
+order and interruption points. A failure prints the seed and operation history.
+
+```sh
+# Exercise a larger range of schedules.
+SYNCH_TEST_SEEDS=512 cargo test --locked -p sync-runtime seeded_conflicts
+
+# Replay one schedule and print each operation.
+SYNCH_TEST_SEED=15 SYNCH_TEST_SEEDS=1 cargo test --locked -p sync-runtime seeded_conflicts -- --nocapture
+```
+
+Use `Device::restart()` to reset the engine while keeping the host alive.
+Use `crash_and_reopen()` to build a fresh device from persisted files, records,
+ciphertext, settings and cursors. The remote survives both operations.
+
+To interrupt a specific write, call `crash_at(point, occurrence, work)`.
+Occurrences start at one. The helper copies committed data while the future is
+suspended, before cancellation can run cleanup. See the
+[recovery tests](../../crates/sync-runtime/src/test_support/sync/roundtrip/persistence.rs)
+and [available interruption points](../../crates/sync-runtime/src/test_support/faults.rs).
+Use `device.faults().fail(point, occurrence)` to exercise ordinary error handling.
+
+The native harness models process loss in memory. The
+[store contract](tests/support/contracts/reopen.ts) also closes and reopens the CLI
+SQLite store and the plugin Dexie store after a partial write. Both tests use
+an in-memory vault. Neither simulates OS power loss.
+
 ## Runtime lifecycle
 
 [VaultPlatform](src/host/vault.ts) supplies file access, blob transfers,

@@ -13,6 +13,7 @@ use super::*;
 /// A store that enforces unique path keys the way IndexedDB does.
 #[derive(Default)]
 pub(crate) struct Memory {
+    pub(crate) faults: crate::test_support::faults::Faults,
     /// Simulate loss of the store between writes, including any attempted rollback.
     pub(crate) offline: std::cell::Cell<bool>,
     pub(crate) pending_writes: RefCell<Option<Vec<crate::Operation>>>,
@@ -29,6 +30,15 @@ impl From<Invalid> for String {
 }
 
 impl Memory {
+    pub(crate) fn reopen_into(&self, fresh: &Self) {
+        let bytes = serde_json::to_vec(&*self.entries.borrow()).unwrap();
+        fresh
+            .entries
+            .replace(serde_json::from_slice(&bytes).unwrap());
+        fresh.blobs.replace(self.blobs.borrow().clone());
+        fresh.progress.replace(*self.progress.borrow());
+    }
+
     fn find(entries: &BTreeMap<String, Record>, lookup: &Lookup) -> Vec<Record> {
         let matches = |record: &&Record| match lookup {
             Lookup::Id(id) => &record.entry_id == id,
@@ -73,7 +83,18 @@ impl Tables for Memory {
             .collect())
     }
     async fn transact(&self, plan: Plan) -> Result<bool, String> {
-        self.transact_remote::<()>(plan, &[], |_| {})
+        // Keep the plan out of every enclosing scan, replay and transfer future
+        // while a test suspends the transaction.
+        Box::pin(async move {
+            use crate::test_support::faults::Point;
+            self.faults.hit(Point::BeforeEntryCommit).await?;
+            let committed = self.transact_remote::<()>(plan, &[], |_| {})?;
+            if committed {
+                self.faults.hit(Point::EntryStored).await?;
+            }
+            Ok(committed)
+        })
+        .await
     }
 }
 impl Memory {

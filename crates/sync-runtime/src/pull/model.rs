@@ -80,6 +80,7 @@ pub struct After {
     pub entry_id: String,
 }
 #[derive(Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     pub since_cursor: u64,

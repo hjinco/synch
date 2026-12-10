@@ -210,16 +210,22 @@ impl Apply for Disk {
     }
     async fn remove(&self, path: &str) -> Result<bool> {
         self.removals.borrow_mut().push(path.into());
-        Ok(self.writer.files.borrow_mut().remove(path).is_some())
+        let removed = self.writer.files.borrow_mut().remove(path).is_some();
+        if removed {
+            self.tables.faults.hit(Point::FileRemoved).await?;
+        }
+        Ok(removed)
     }
     async fn move_file(&self, from: &str, to: &str) -> Result<()> {
         assert!(self.gate.contains(from) && self.gate.contains(to));
-        let mut files = self.writer.files.borrow_mut();
-        assert!(!files.contains_key(to), "would overwrite {to}");
-        let body = files.remove(from).expect("move source");
-        files.insert(to.into(), body);
+        {
+            let mut files = self.writer.files.borrow_mut();
+            assert!(!files.contains_key(to), "would overwrite {to}");
+            let body = files.remove(from).expect("move source");
+            files.insert(to.into(), body);
+        }
         self.moves.borrow_mut().push((from.into(), to.into()));
-        Ok(())
+        self.tables.faults.hit(Point::FileMoved).await
     }
     fn writable(&self, _: &str) -> Result<()> {
         Ok(())
@@ -352,7 +358,7 @@ impl Apply for Disk {
         if self.fail_cleanup.replace(false) {
             Err("cleanup failed".into())
         } else {
-            self.journals.borrow_mut().remove(id);
+            self.remove_journal(id).await?;
             self.cleaned.wait().await;
             Ok(())
         }
@@ -440,12 +446,17 @@ impl store::RemoteWrites for Disk {
         op: store::Op,
         blobs: store::RemoteBlobs<Vec<u8>>,
     ) -> Result<bool> {
-        self.tables
+        let committed = self
+            .tables
             .transact_remote(store::Plan::new(op), &blobs, |selected| {
                 for base in selected {
                     self.host(())
                         .cache_blob(&base.blob_id, &base.hash, &base.bytes);
                 }
-            })
+            })?;
+        if committed {
+            self.tables.faults.hit(Point::PushStored).await?;
+        }
+        Ok(committed)
     }
 }

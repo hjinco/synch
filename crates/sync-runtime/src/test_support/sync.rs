@@ -15,7 +15,7 @@ use crate::store::{self, Query};
 use disk::Disk;
 
 use crate::pull::*;
-use crate::test_support::Gate;
+use crate::test_support::{Gate, faults::Point};
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::{
@@ -108,7 +108,7 @@ fn page(target: u64, more: bool, entries: Vec<State>) -> Page {
     Page {
         target_cursor: target,
         has_more: more,
-        next_after: entries.last().map(|e| After {
+        next_after: entries.last().filter(|_| more).map(|e| After {
             entry_id: e.entry_id.clone(),
             updated_seq: e.updated_seq,
         }),
@@ -219,12 +219,13 @@ impl Store for Vault {
         Ok(self.cursor.get())
     }
     async fn checkpoint(&self, cursor: u64) -> Result<()> {
+        self.disk.tables.faults.hit(Point::BeforeCheckpoint).await?;
         if Some(cursor) == self.fail_checkpoint {
             return Err("checkpoint".into());
         }
         self.checkpoints.borrow_mut().push(cursor);
         self.cursor.set(cursor);
-        Ok(())
+        self.disk.tables.faults.hit(Point::CheckpointSaved).await
     }
     async fn query<T: serde::de::DeserializeOwned>(
         &self,
@@ -277,7 +278,7 @@ impl Listing for Vault {
             self.targeted.wait().await;
         }
         if let Some(remote) = &self.remote {
-            return Ok(remote.list(r));
+            return remote.list(r);
         }
         if r.after.is_some() {
             self.next_page.wait().await

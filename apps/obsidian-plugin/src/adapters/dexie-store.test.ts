@@ -1,4 +1,5 @@
 import {
+  checkInterruptedDownload,
   createPullService,
   createVaultAdapter,
   pushWithConcurrentEdit,
@@ -58,6 +59,11 @@ describe("DexieSyncStore", () => {
     expect(await getRemoteStateById(store, "b")).toMatchObject({ path: null, revision: 1 });
     expect(vault.text(path)).toBe("local settings");
     expect(vault.writes).toEqual([]);
+  });
+
+  it("recovers an interrupted download after reopening IndexedDB", async () => {
+    const plugin = createPlugin();
+    await checkInterruptedDownload(() => createDexieSyncStore(plugin));
   });
 
   it("reopens a download journal with binary ciphertext intact", async () => {

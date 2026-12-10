@@ -1,16 +1,19 @@
 //! Independent vaults share only the server's encrypted protocol state.
 pub(super) mod aliases;
 mod config;
+mod contract;
 mod convergence;
 mod drain;
 mod history;
 mod live;
 mod memory;
 mod merge;
+mod persistence;
 mod replication;
 mod retry;
 mod scan;
 mod selection;
+mod simulation;
 mod upload;
 mod watcher;
 use super::*;
@@ -55,9 +58,25 @@ pub(super) struct Remote {
     missing_blob: Cell<Option<&'static str>>,
 }
 impl Remote {
-    pub fn list(&self, r: &Request) -> Page {
+    pub fn list(&self, r: &Request) -> Result<Page> {
         let target = r.target_cursor.unwrap_or(self.cursor.get());
-        let limit = self.page_limit.get().unwrap_or(r.limit).min(r.limit);
+        if r.since_cursor > self.cursor.get() {
+            return Err("cursor_ahead_of_server".into());
+        }
+        if target < r.since_cursor
+            || target > self.cursor.get()
+            || r.after
+                .as_ref()
+                .is_some_and(|a| a.updated_seq <= r.since_cursor || a.updated_seq > target)
+        {
+            return Err("invalid_cursor_range".into());
+        }
+        let limit = self
+            .page_limit
+            .get()
+            .unwrap_or(r.limit)
+            .min(r.limit)
+            .min(500);
         let mut entries: Vec<_> = self
             .entries
             .borrow()
@@ -77,7 +96,26 @@ impl Remote {
         entries.sort_by(|a, b| (a.updated_seq, &a.entry_id).cmp(&(b.updated_seq, &b.entry_id)));
         let more = entries.len() > limit;
         entries.truncate(limit);
-        page(target, more, entries)
+        Ok(page(target, more, entries))
+    }
+
+    fn commit_batch(&self, rows: Vec<Value>) -> Vec<Value> {
+        let mut seen = HashSet::new();
+        rows.into_iter()
+            .map(|row| {
+                let mutation = row["mutationId"].as_str().unwrap();
+                if !seen.insert(mutation.to_owned()) {
+                    return json!({
+                        "entryId": row["entryId"],
+                        "mutationId": mutation,
+                        "status": "rejected",
+                        "code": "duplicate_mutation_id",
+                        "message": "duplicate mutation id"
+                    });
+                }
+                self.commit(row)
+            })
+            .collect()
     }
     fn commit(&self, row: Value) -> Value {
         let id = row["entryId"].as_str().unwrap();
@@ -91,11 +129,16 @@ impl Remote {
                 "unexpected commit for {id}"
             );
         }
-        if let Some((original, reply)) = self.receipts.borrow().get(mutation) {
+        let expected = self.entries.borrow().get(id).map_or(0, |s| s.revision);
+        // The API only replays the latest mutation on this entry. Older
+        // receipts remain available for history, but their bases are stale.
+        if let Some((original, reply)) = self.receipts.borrow().get(mutation)
+            && original["entryId"] == id
+            && reply["revision"] == expected
+        {
             assert_eq!(original, &row);
             return reply.clone();
         }
-        let expected = self.entries.borrow().get(id).map_or(0, |s| s.revision);
         // Simulate a rejection whose newer revision is not yet visible to listing.
         let expected = if self.reject_stale.get() {
             received + 1
@@ -157,6 +200,8 @@ impl crate::SessionStore for Rc<Vault> {
 const VAULT_ID: &str = "vault";
 
 pub(crate) struct Device {
+    key: Zeroizing<[u8; 32]>,
+    limit: Option<f64>,
     retry_cache: crate::memory::RetryCache<Vec<u8>, String>,
     live: live::Network,
     interrupted: Cell<bool>,
@@ -215,6 +260,8 @@ impl Device {
         let vault = Rc::new(vault);
         engine.set_store(vault.clone(), Default::default());
         Self {
+            key: Zeroizing::new(key),
+            limit,
             retry_cache: vault.disk.budget().create_retry_cache().unwrap(),
             live: live::Network::default(),
             interrupted: Cell::new(false),

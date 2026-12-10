@@ -15,6 +15,11 @@ pub(crate) struct Spellings {
     resolving: Gate,
 }
 impl Spellings {
+    pub(super) fn reopen_into(&self, fresh: &Self) {
+        fresh.alias.replace(self.alias.borrow().clone());
+        fresh.unlisted.replace(self.unlisted.borrow().clone());
+    }
+
     fn map(&self, indexed: &str, stored: &str) {
         assert_eq!(path_alias_key(indexed), path_alias_key(stored));
         self.alias.replace(Some((indexed.into(), stored.into())));

@@ -336,12 +336,12 @@ fn interrupted_journal_replay_keeps_the_partial_file_and_resumes_once() {
             "interrupted write"
         );
         assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
-        b.restart();
+        b.crash_and_reopen();
         b.disk().fail_write.set(Some(PATH));
         assert_eq!((&b).recover().await.unwrap_err(), "write failed");
         assert_eq!(b.cursor(), 0);
         assert_eq!(b.disk().journals.borrow().len(), 1);
-        b.restart();
+        b.crash_and_reopen();
         (&b).recover().await.unwrap();
         (&b).recover().await.unwrap();
         assert!(b.disk().journals.borrow().is_empty());

@@ -57,3 +57,36 @@ fn shared_checkpoint_vectors() {
         assert_eq!(checkpoint.needs_pull(), case.expected["needsPull"]);
     }
 }
+
+#[test]
+fn every_short_ack_trace_advances_only_over_a_contiguous_prefix() {
+    // All length-six sequences over an old ACK, the initial cursor and four
+    // future ACKs. Check every prefix, including duplicates and unfilled gaps.
+    for base in [1, sync_runtime::MAX_SAFE_INTEGER - 4, u64::MAX - 4] {
+        for trace in 0..6u32.pow(6) {
+            let mut digits = trace;
+            let mut seen = [false; 4];
+            let mut checkpoint = checkpoint::PushCheckpoint::new(base);
+            for _ in 0..6 {
+                let slot = (digits % 6) as usize;
+                digits /= 6;
+                checkpoint.acknowledge(base - 1 + slot as u64);
+                if slot >= 2 {
+                    seen[slot - 2] = true;
+                }
+                let prefix = seen.iter().take_while(|&&ack| ack).count() as u64;
+                let highest = seen
+                    .iter()
+                    .rposition(|&ack| ack)
+                    .map_or(0, |i| i as u64 + 1);
+                assert_eq!(
+                    checkpoint.cursor(),
+                    base + prefix,
+                    "base={base} trace={trace}"
+                );
+                assert_eq!(checkpoint.highest(), base + highest);
+                assert_eq!(checkpoint.needs_pull(), prefix < highest);
+            }
+        }
+    }
+}

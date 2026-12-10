@@ -60,3 +60,13 @@ impl FileSelection {
         (!self.rules.select(path, false).included).then_some(true)
     }
 }
+
+#[cfg(test)]
+impl FileSelection {
+    pub(crate) fn reopen(&self) -> Self {
+        Self {
+            rules: self.rules.clone(),
+            prefixes: OnceCell::new(),
+        }
+    }
+}

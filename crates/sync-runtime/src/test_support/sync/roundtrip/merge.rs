@@ -757,3 +757,27 @@ fn replay_after_saving_a_copy_discards_its_stage_and_publishes_once() {
         });
     }
 }
+
+#[test]
+fn cold_replay_at_each_merge_write_preserves_both_edits_and_commits_once() {
+    use Point::*;
+    for (point, nth) in [
+        (JournalSaved, 1),
+        (FileWritten, 1),
+        (EntryStored, 1),
+        (EntryStored, 2),
+        (EntryStored, 3),
+        (JournalRemoved, 1),
+    ] {
+        crate::test_support::run_ready(async {
+            let (a, mut b, _) = divergent(BASE, LOCAL, REMOTE).await;
+            b.crash_at(point, nth, async |d| d.pull(PullMode::Scheduled).await);
+            assert_eq!(b.cursor(), 1);
+            (&b).recover().await.unwrap();
+            b.crash_and_reopen();
+            convergence::converge([&b, &a], &[(NOTE.into(), MERGED.into())].into()).await;
+            assert_eq!(a.remote.cursor.get(), 3, "{point:?} #{nth}");
+            assert!(a.copies().is_empty() && b.copies().is_empty());
+        });
+    }
+}
