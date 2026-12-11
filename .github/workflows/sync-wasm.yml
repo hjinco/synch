@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@v6
       - run: cargo test --workspace --locked
       - uses: ./.github/actions/setup-sync-wasm
-      - run: node scripts/build-sync-wasm.mjs
+        with:
+          build: "true"
       - name: Verify generated sync defaults
         run: git diff --exit-code -- packages/sync-runtime/src/rules/defaults.ts

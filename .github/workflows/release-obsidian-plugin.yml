@@ -30,8 +30,23 @@ jobs:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/sync-e2e.yml
 
+  rehearsal:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: ./.github/actions/setup-sync-wasm
+      - run: bash .github/scripts/test-obsidian-release.sh
+
   release:
-    needs: sync-e2e
+    needs: [sync-e2e, rehearsal]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -3,13 +3,6 @@ name: Sync Docker upgrade
 on:
   workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths: &upgrade-inputs
-      - "tests/sync-e2e/docker/**"
-      - ".github/workflows/sync-docker-upgrade.yml"
-  push:
-    branches: [main]
-    paths: *upgrade-inputs
 
 permissions:
   contents: read
@@ -62,7 +55,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/setup-sync-wasm
-      - run: node scripts/build-sync-wasm.mjs
+        with:
+          build: "true"
       - name: Verify encrypted sync across a Docker upgrade
         run: |
           docker pull ghcr.io/hjinco/synch-api:latest

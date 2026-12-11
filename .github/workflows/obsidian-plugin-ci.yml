@@ -19,16 +19,6 @@ on:
       - "tsconfig.base.json"
       - ".oxlintrc.json"
       - "eslint.config.mjs"
-      - "manifest.json"
-      - "versions.json"
-      - "scripts/obsidian-release/**"
-      - ".github/scripts/*obsidian-release*"
-      - ".github/workflows/release-obsidian-plugin.yml"
-      - "README.md"
-      - "CONTRIBUTING.md"
-      - "LICENSE"
-      - "docs/i18n/**"
-      - ".github/assets/**"
       - ".github/workflows/obsidian-plugin-ci.yml"
       - ".github/actions/detect-affected/action.yml"
   push:
@@ -50,16 +40,6 @@ on:
       - "tsconfig.base.json"
       - ".oxlintrc.json"
       - "eslint.config.mjs"
-      - "manifest.json"
-      - "versions.json"
-      - "scripts/obsidian-release/**"
-      - ".github/scripts/*obsidian-release*"
-      - ".github/workflows/release-obsidian-plugin.yml"
-      - "README.md"
-      - "CONTRIBUTING.md"
-      - "LICENSE"
-      - "docs/i18n/**"
-      - ".github/assets/**"
       - ".github/workflows/obsidian-plugin-ci.yml"
       - ".github/actions/detect-affected/action.yml"
 
@@ -84,10 +64,8 @@ jobs:
           package-dir: apps/obsidian-plugin
           full-run-paths: >-
             crates Cargo.toml Cargo.lock rust-toolchain.toml scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm
-            .oxlintrc.json eslint.config.mjs manifest.json versions.json scripts/obsidian-release scripts/check-sync-bundle.mjs
-            .github/scripts/*obsidian-release* .github/workflows/release-obsidian-plugin.yml
+            .oxlintrc.json eslint.config.mjs scripts/check-sync-bundle.mjs
             .github/workflows/obsidian-plugin-ci.yml .github/actions/detect-affected/action.yml
-            README.md CONTRIBUTING.md LICENSE docs/i18n .github/assets
 
       - uses: actions/setup-node@v6
         if: steps.affected.outputs.affected == 'true'
@@ -100,8 +78,8 @@ jobs:
 
       - uses: ./.github/actions/setup-sync-wasm
         if: steps.affected.outputs.affected == 'true'
-      - run: node scripts/build-sync-wasm.mjs
-        if: steps.affected.outputs.affected == 'true'
+        with:
+          build: "true"
 
       - run: pnpm lint:obsidian
         if: steps.affected.outputs.affected == 'true'
@@ -122,34 +100,5 @@ jobs:
       - name: Build without local environment configuration
         if: steps.affected.outputs.affected == 'true'
         run: |
-          pnpm -C apps/obsidian-plugin build
+          pnpm -C apps/obsidian-plugin build:bundle
           node scripts/check-sync-bundle.mjs apps/obsidian-plugin/dist/main.js
-
-      - name: Check whether the release needs a rehearsal
-        id: rehearsal
-        if: steps.affected.outputs.affected == 'true'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          # Manual runs and pushes without a usable base get the full rehearsal.
-          if [[ -z "$BASE" ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
-            echo "required=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Compare committed trees, including both sides of renames.
-          changes=$(git diff --name-only --no-renames "$BASE" HEAD -- \
-            package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json \
-            .oxlintrc.json eslint.config.mjs manifest.json versions.json scripts/obsidian-release \
-            '.github/scripts/*obsidian-release*' \
-            .github/workflows/{obsidian-plugin-ci,release-obsidian-plugin}.yml \
-            .github/actions/detect-affected/action.yml \
-            apps/obsidian-plugin/{scripts,manifest.json,versions.json,package.json,esbuild.config.mjs,tsconfig.json} \
-            'packages/*/package.json' 'packages/*/tsconfig.json')
-          if [[ -n "$changes" ]]; then
-            echo "required=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Rehearse the release against a temporary local Git remote
-        if: steps.rehearsal.outputs.required == 'true'
-        run: bash .github/scripts/test-obsidian-release.sh

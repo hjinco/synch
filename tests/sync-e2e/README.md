@@ -79,8 +79,8 @@ assertion and scenario lifecycles are not reused as benchmark timing boundaries.
 API CI calls `sync-docker-upgrade.yml` for API changes. Deploy API also runs
 this check on the selected commit before publishing the Docker image.
 It builds the candidate image once, checks its health and tests the upgrade on
-the same runner. Changes to the Docker test or its workflow also run this check
-directly. You can run it manually from Actions.
+the same runner. API CI also requests this check when the Docker test or its
+workflow changes. You can run it manually from Actions.
 The first device writes an encrypted note to the currently published API. The test
 stops that container and starts the candidate on the same Docker volume and URL.
 A fresh device unlocks the vault with its password, reads the note, and edits it.

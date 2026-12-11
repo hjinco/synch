@@ -36,7 +36,7 @@ runs:
       shell: bash
       env:
         EVENT_NAME: ${{ github.event_name }}
-        BASE_REF: ${{ github.base_ref }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         EVENT_BEFORE: ${{ github.event.before }}
         PACKAGE_DIR: ${{ inputs.package-dir }}
         FULL_RUN_PATHS: ${{ inputs.full-run-paths }}
@@ -54,7 +54,7 @@ runs:
         fi
 
         if [ "$EVENT_NAME" = "pull_request" ]; then
-          base="origin/${BASE_REF}"
+          base="$PR_BASE_SHA"
         else
           base="$EVENT_BEFORE"
         fi

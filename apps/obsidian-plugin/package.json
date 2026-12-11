@@ -6,7 +6,8 @@
   "main": "main.js",
   "scripts": {
     "dev": "node ../../scripts/build-sync-wasm.mjs && node esbuild.config.mjs",
-    "build": "node ../../scripts/build-sync-wasm.mjs && node ../../node_modules/typescript/bin/tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
+    "build": "node ../../scripts/build-sync-wasm.mjs && pnpm run build:bundle",
+    "build:bundle": "node ../../node_modules/typescript/bin/tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
     "lint": "cd ../.. && eslint apps/obsidian-plugin/src packages/sync-client/src packages/sync-runtime/src packages/sync-transport/src packages/vault-crypto/src --max-warnings=0",
     "lint:fix": "pnpm run lint --fix",
     "bump:version": "node scripts/bump-release-version.mjs",

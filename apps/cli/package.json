@@ -12,7 +12,8 @@
   },
   "scripts": {
     "dev": "node ../../scripts/build-sync-wasm.mjs && tsx src/main.ts",
-    "build": "node ../../scripts/build-sync-wasm.mjs && tsc --noEmit --skipLibCheck && node esbuild.config.mjs",
+    "build": "node ../../scripts/build-sync-wasm.mjs && pnpm run build:bundle",
+    "build:bundle": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs",
     "test": "vitest --config vitest.config.mts",
     "typecheck": "tsc --noEmit --skipLibCheck && pnpm run typecheck:tests",
     "typecheck:tests": "tsc --noEmit -p tsconfig.test.json"

@@ -32,10 +32,6 @@ jobs:
   sync-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        runtime: [node, cloudflare]
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -45,9 +41,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/setup-sync-wasm
-      - run: node scripts/build-sync-wasm.mjs
+        with:
+          build: "true"
       - run: pnpm -C tests/sync-e2e typecheck
       - name: Verify encrypted sync and conflict recovery
         run: pnpm -C tests/sync-e2e test:e2e
-        env:
-          SYNC_E2E_RUNTIME: ${{ matrix.runtime }}

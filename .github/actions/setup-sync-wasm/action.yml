@@ -1,10 +1,26 @@
 name: Set up sync Wasm
 description: Install the matching wasm-bindgen CLI and cache Cargo build inputs.
+inputs:
+  build:
+    description: Generate sync bindings, crypto fixtures and rule defaults for CI consumers.
+    default: "false"
 runs:
   using: composite
   steps:
+    - name: Restore generated Wasm files
+      id: generated
+      if: inputs.build == 'true' && github.workflow != 'Release Obsidian plugin'
+      uses: actions/cache@v4
+      with:
+        path: |
+          packages/sync-runtime/src/wasm/bindings.js
+          packages/sync-runtime/src/wasm/bindings.d.ts
+          packages/sync-runtime/tests/wasm/crypto-fixtures.js
+          packages/sync-runtime/tests/wasm/crypto-fixtures.d.ts
+          packages/sync-runtime/src/rules/defaults.ts
+        key: sync-wasm-generated-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/**', '.cargo/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'scripts/build-sync-wasm.mjs', 'packages/sync-runtime/package.json', '.github/actions/setup-sync-wasm/action.yml') }}
     - uses: actions/cache@v4
-      if: github.workflow != 'Release Obsidian plugin'
+      if: steps.generated.outputs.cache-hit != 'true' && github.workflow != 'Release Obsidian plugin'
       with:
         path: |
           ~/.cargo/bin/wasm-bindgen
@@ -13,9 +29,13 @@ runs:
           target/release
           target/wasm32-unknown-unknown/release
         key: sync-wasm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/actions/setup-sync-wasm/action.yml') }}
-    - shell: bash
+    - if: steps.generated.outputs.cache-hit != 'true'
+      shell: bash
       run: |
         version=0.2.130
         if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
           cargo install wasm-bindgen-cli --version "=$version" --locked
         fi
+    - if: inputs.build == 'true' && steps.generated.outputs.cache-hit != 'true'
+      shell: bash
+      run: node scripts/build-sync-wasm.mjs

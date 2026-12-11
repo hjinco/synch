@@ -3,7 +3,9 @@ name: API CI
 on:
   workflow_dispatch:
   pull_request:
-    paths:
+    paths: &api-inputs
+      - "tests/sync-e2e/docker/**"
+      - ".github/workflows/sync-docker-upgrade.yml"
       - "apps/api/**"
       - "packages/**"
       - "package.json"
@@ -19,19 +21,7 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "apps/api/**"
-      - "packages/**"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - "scripts/sync-api-lockfile.mjs"
-      - "scripts/api-lockfile/**"
-      - ".github/workflows/api-ci.yml"
-      - ".github/workflows/api-image.yml"
-      - ".github/scripts/promote-api-image*.mjs"
-      - ".dockerignore"
-      - ".github/actions/detect-affected/action.yml"
+    paths: *api-inputs
 
 concurrency:
   # Only supersede runs for the same PR.
@@ -43,6 +33,7 @@ jobs:
     runs-on: ubuntu-latest
 
     outputs:
+      docker-affected: ${{ steps.affected.outputs.affected == 'true' || steps.docker.outputs.changed == 'true' }}
       api-affected: ${{ steps.affected.outputs.affected }}
 
     steps:
@@ -57,6 +48,16 @@ jobs:
         with:
           package-dir: apps/api
           full-run-paths: .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto scripts/sync-api-lockfile.mjs scripts/api-lockfile
+
+      - id: docker
+        if: steps.affected.outputs.affected == 'false'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          paths=$(git diff --name-only --no-renames "$BASE" HEAD -- tests/sync-e2e/docker .github/workflows/sync-docker-upgrade.yml)
+          if [[ -n "$paths" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
   checks:
     needs: detect
@@ -175,7 +176,7 @@ jobs:
 
   docker-upgrade:
     needs: detect
-    if: needs.detect.outputs.api-affected == 'true'
+    if: needs.detect.outputs.docker-affected == 'true'
     uses: ./.github/workflows/sync-docker-upgrade.yml
     permissions:
       contents: read
@@ -189,11 +190,16 @@ jobs:
     steps:
       - name: Require all API checks to pass
         env:
+          DOCKER_AFFECTED: ${{ needs.detect.outputs.docker-affected }}
+          DOCKER_RESULT: ${{ needs.docker-upgrade.result }}
           DETECT_RESULT: ${{ needs.detect.result }}
           API_AFFECTED: ${{ needs.detect.outputs.api-affected }}
           CHECK_RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           test "$DETECT_RESULT" = success
+          if [ "$DOCKER_AFFECTED" = true ]; then
+            test "$DOCKER_RESULT" = success
+          fi
           if [ "$API_AFFECTED" = false ]; then
             echo "API is unaffected."
             exit 0

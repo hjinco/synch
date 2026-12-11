@@ -25,6 +25,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/setup-sync-wasm
-      - run: pnpm build:wasm
+        with:
+          build: "true"
       - run: pnpm -C apps/api cf-typegen
       - run: pnpm lint
