@@ -80,7 +80,15 @@ can still prevent collection. GC filters eligible rows before applying its batch
 limit and checks eligibility again when deleting metadata. The SQLite
 collectability tests compare this predicate with the blob policy.
 
+Each vault engine serializes operations on overlapping blob IDs. A commit holds
+its blob IDs from object preflight through the SQLite transaction. GC holds them
+from the eligibility check through object deletion and accounting, and rechecks
+candidates if it waited for another operation. Staging, explicit deletion, and
+repair use the same locks. Operations on disjoint IDs can proceed concurrently.
+
 GC deletes objects first and removes metadata only for successful deletions.
+The alarm reads the next GC deadline when it updates the durable job, so a stage
+or commit arriving during cleanup keeps its deadline.
 Repair removes unreferenced stale staging rows first so a commit cannot adopt
 ciphertext during deletion. In either case, [blob accounting](application/blobs/accounting.ts) subtracts only
 bytes from rows actually removed, in the same transaction. An aborted upload

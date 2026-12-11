@@ -23,7 +23,8 @@ describe("admin sync repair integration", () => {
 		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
 		await runInDurableObject(stub, async (_instance, state) => {
 			state.storage.sql.exec(
-				"UPDATE blobs SET created_at = ?, delete_after = ? WHERE blob_id = ?",
+				"UPDATE blobs SET created_at = ?, last_uploaded_at = ?, delete_after = ? WHERE blob_id = ?",
+				now - 2 * 60 * 60 * 1000,
 				now - 2 * 60 * 60 * 1000,
 				now - 60 * 60 * 1000,
 				blobId,

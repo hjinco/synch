@@ -12,6 +12,7 @@ export async function purgeEntries(
 	input: PurgeInput,
 	now: number,
 ) {
+	if (unitOfWork.stores.state.readVaultId() !== vaultId) throw new SyncCoordinatorApplicationError("vault_mismatch");
 	const results: PurgeDeletedEntryBatchResult[] = [];
 	const candidateBlobIds = new Set<string>();
 	for (const entry of input.entries) {

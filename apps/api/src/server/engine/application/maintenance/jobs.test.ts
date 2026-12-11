@@ -36,7 +36,7 @@ describe("maintenance health flush drain", () => {
 			scheduler,
 		);
 
-		await runMaintenance(scheduler, {runGc: vi.fn(async () => null)}, healthService, now);
+		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, now);
 
 		// Overdue job makes defer a no-op; the returned nextDueAt must reschedule.
 		expect(job).toMatchObject({
@@ -70,7 +70,7 @@ describe("maintenance health flush drain", () => {
 			scheduler,
 		);
 
-		await runMaintenance(scheduler, {runGc: vi.fn(async () => null)}, healthService, now);
+		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, now);
 
 		expect(job.dueAt).toBe(0);
 		expect(ctx.storage.deleteAlarm).toHaveBeenCalled();

@@ -60,5 +60,5 @@ export async function createTestEngine(overrides: Partial<Options> = {}) {
 		await engine.blobs.stage("token", author.vaultId, blobId, size);
 		objects.add(`${author.vaultId}/${blobId}`);
 	}
-	return { engine, sqlite, objects, blobStorage, alarm, statusWriter, upload };
+	return { engine, sqlite, objects, blobStorage, alarm, scheduler, statusWriter, upload };
 }

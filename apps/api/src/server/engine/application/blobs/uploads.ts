@@ -1,3 +1,4 @@
+import type { BlobOperationLocks } from "./operation-locks";
 import { SyncCoordinatorApplicationError } from "../errors";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import { decideBlobStage, type BlobStageDecision } from "../../domain/blobs/policy";
@@ -12,6 +13,7 @@ import type { BlobGc } from "./gc";
 import type { StorageChangeNotifications } from "../ports/health-store";
 
 type Dependencies = {
+	blobLocks: BlobOperationLocks;
 	now: () => number;
 	syncTokenService: SyncTokenVerifier;
 	unitOfWork: CoordinatorUnitOfWork<"blobs" | "blobReferences" | "state">;
@@ -32,19 +34,21 @@ export function createBlobOperations(deps: Dependencies) {
 	): Promise<void> {
 		await deps.syncTokenService.verifySyncToken(token, vaultId);
 
-		const now = deps.now();
-		const decision = deps.unitOfWork.run((stores) =>
-			stageBlobRecord(stores, blobId, sizeBytes, now, now + deps.blobGracePeriodMs),
-		);
-		if (decision.kind === "rejected") throwBlobStageError(blobId, decision);
+		await deps.blobLocks.run([blobId], async () => {
+			const now = deps.now();
+			const decision = deps.unitOfWork.run((stores) =>
+				stageBlobRecord(stores, blobId, sizeBytes, now, now + deps.blobGracePeriodMs),
+			);
+			if (decision.kind === "rejected") throwBlobStageError(blobId, decision);
 
-		if (decision.kind === "sync_paused") {
-			deps.socketService.closeAllSockets(1013, "sync paused for vault repair");
-			throw syncPausedError();
-		}
+			if (decision.kind === "sync_paused") {
+				deps.socketService.closeAllSockets(1013, "sync paused for vault repair");
+				throw syncPausedError();
+			}
 
-		await deps.gc.scheduleAt(now + deps.blobGracePeriodMs, now);
-		deps.healthService.notifyStorageStatusChanged();
+			await deps.gc.scheduleAt(now + deps.blobGracePeriodMs, now);
+			deps.healthService.notifyStorageStatusChanged();
+		});
 	}
 
 	/** Internal compensation for an already authenticated upload. Revalidating the
@@ -69,24 +73,26 @@ export function createBlobOperations(deps: Dependencies) {
 		blobId: string,
 	): Promise<void> {
 		await deps.syncTokenService.verifySyncToken(token, vaultId);
-		if (deps.unitOfWork.stores.state.readSyncPause()) throw syncPausedError();
-		const now = deps.now();
-		const { blob, referenceFacts } = deps.unitOfWork.run((stores) => ({
-			blob: stores.blobs.readBlob(blobId),
-			referenceFacts: stores.blobReferences.read(blobId, now),
-		}));
-		if (blob && isBlobPinned(referenceFacts)) {
-			return;
-		}
+		await deps.blobLocks.run([blobId], async () => {
+			if (deps.unitOfWork.stores.state.readSyncPause()) throw syncPausedError();
+			const now = deps.now();
+			const { blob, referenceFacts } = deps.unitOfWork.run((stores) => ({
+				blob: stores.blobs.readBlob(blobId),
+				referenceFacts: stores.blobReferences.read(blobId, now),
+			}));
+			if (blob && isBlobPinned(referenceFacts)) {
+				return;
+			}
 
-		await deps.blobRepository.delete(deps.objectKeyBuilder.blobObjectKey(vaultId, blobId));
-		if (blob) {
-			deps.unitOfWork.run((stores) => {
-				accountForDeletedBlobs(stores.state, stores.blobs.deleteBlobRecord(blobId));
-			});
-			await deps.healthService.scheduleSummaryFlush();
-			deps.healthService.notifyStorageStatusChanged();
-		}
+			await deps.blobRepository.delete(deps.objectKeyBuilder.blobObjectKey(vaultId, blobId));
+			if (blob) {
+				deps.unitOfWork.run((stores) => {
+					accountForDeletedBlobs(stores.state, stores.blobs.deleteBlobRecord(blobId));
+				});
+				await deps.healthService.scheduleSummaryFlush();
+				deps.healthService.notifyStorageStatusChanged();
+			}
+		});
 	}
 	return { stage: stageBlob, abort: abortStagedBlob, delete: deleteBlob };
 }
@@ -112,13 +118,7 @@ export function stageBlobRecord(
 		sizeBytes,
 		now,
 		staleAfterMs: STAGED_BLOB_STALE_MS,
-		existing: blob
-			? {
-					state: blob.state,
-					sizeBytes: blob.sizeBytes,
-					createdAt: blob.createdAt,
-				}
-			: null,
+		existing: blob,
 		isPinned: blob ? isBlobPinned(stores.blobReferences.read(blobId, now)) : false,
 		storageUsedBytes: stores.state.readStorageUsedBytes(),
 		storageLimitBytes: limits.storageLimitBytes,

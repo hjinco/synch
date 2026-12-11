@@ -5,40 +5,27 @@ import type {
 	BlobGcCandidate,
 	BlobGcQueries,
 } from "../../application/ports/blob-gc-queries";
-import { blobUnreferenced, collectibleBlob } from "./blob-collectability";
+import { blobIdIn, blobUnreferenced, collectibleBlob } from "./blob-collectability";
 import { blobReferenceColumns } from "./blob-reference-facts";
 import { toBlobRow } from "./blob-store";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorBlobGcQueries implements BlobGcQueries {
 	constructor(private readonly handle: CoordinatorStorageHandle) {}
-	listCollectibleBlobs(now: number, limit: number): BlobGcCandidate[] {
+	listCollectibleBlobs(now: number, limit: number, blobIds?: readonly string[]): BlobGcCandidate[] {
 		return this.handle.db
 			.select({
 				...getTableColumns(doSchema.blobs),
 				...blobReferenceColumns(now),
 			})
 			.from(doSchema.blobs)
-			.where(collectibleBlob(now))
+			.where(and(collectibleBlob(now), blobIds && blobIdIn(blobIds)))
 			.orderBy(asc(doSchema.blobs.deleteAfter), asc(doSchema.blobs.blobId))
 			.limit(limit)
 			.all()
 			.map(toCandidate);
 	}
 
-	readCollectibleBlob(blobId: string, now: number): BlobGcCandidate | null {
-		const row = this.handle.db
-			.select({
-				...getTableColumns(doSchema.blobs),
-				...blobReferenceColumns(now),
-			})
-			.from(doSchema.blobs)
-			.where(and(eq(doSchema.blobs.blobId, blobId), collectibleBlob(now)))
-			.limit(1)
-			.get();
-
-		return row ? toCandidate(row) : null;
-	}
 	readGcDeadlines(now: number): readonly number[] {
 		const rows = unionAll(
 			this.handle.db

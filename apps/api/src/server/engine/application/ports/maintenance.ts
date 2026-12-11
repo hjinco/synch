@@ -1,5 +1,7 @@
 import type { MaintenanceJobKey } from "../../domain/vault-health/deadlines";
-export type MaintenanceJobHandler = (now: number) => Promise<number | null>;
+/** A deadline reader runs synchronously with the durable job update when
+ * concurrent writes can change the next deadline during the handler. */
+export type MaintenanceJobHandler = (now: number) => Promise<number | null | (() => number | null)>;
 export type MaintenanceJobHandlers = Record<MaintenanceJobKey, MaintenanceJobHandler>;
 
 export interface MaintenanceScheduler {

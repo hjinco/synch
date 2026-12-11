@@ -1,3 +1,5 @@
+import type { BlobOperationLocks } from "./operation-locks";
+import { SyncCoordinatorApplicationError } from "../errors";
 import type { ReportError } from "../ports/runtime";
 import { markUnpinnedBlobPendingDelete } from "./references";
 import { deleteCollectibleBlobRecords } from "./accounting";
@@ -29,6 +31,7 @@ export type RunBlobGcOptions = {
 };
 
 type Dependencies = {
+	blobLocks: BlobOperationLocks;
 	now: () => number;
 	reportError: ReportError;
 	unitOfWork: CoordinatorUnitOfWork<"gc" | "blobs" | "blobReferences" | "versions" | "state">;
@@ -42,7 +45,7 @@ type Dependencies = {
 export type BlobGc = ReturnType<typeof createBlobGc>;
 
 export function createBlobGc({
-	now: readTime, reportError,
+	now: readTime, reportError, blobLocks,
 	unitOfWork,
 	blobStorage,
 	objectKeyBuilder,
@@ -70,24 +73,25 @@ export function createBlobGc({
 		await scheduleAt(now, now);
 	}
 
-	async function runGc(vaultId?: string, options: RunBlobGcOptions = {}): Promise<number | null> {
-		const effectiveVaultId = vaultId ?? unitOfWork.stores.state.readVaultId();
+	async function collectDue(vaultId: string | undefined, options: RunBlobGcOptions): Promise<() => number | null> {
+		const effectiveVaultId = unitOfWork.stores.state.readVaultId();
+		if (vaultId !== undefined && effectiveVaultId !== null && vaultId !== effectiveVaultId) {
+			throw new SyncCoordinatorApplicationError("vault_mismatch");
+		}
 		if (!effectiveVaultId) {
-			return null;
+			return () => null;
 		}
 
 		if (mayCollect && !(await mayCollect(effectiveVaultId))) {
 			const retryAt = (options.now ?? readTime()) + 60 * 60 * 1000;
-			await scheduleAt(retryAt);
-			return retryAt;
+			return () => retryAt;
 		}
 		const now = options.now ?? readTime();
 		unitOfWork.stores.versions.expireEntryVersions(now);
 		const due = unitOfWork.stores.gc.listCollectibleBlobs(now, GC_BATCH_SIZE);
-		const collectible = due.filter((blob) => isCollectible(blob, now));
 		let deletedCount = 0;
 		try {
-			deletedCount = await deleteCollectibleBatch(effectiveVaultId, collectible, now);
+			deletedCount = await deleteCollectibleBatch(effectiveVaultId, due, now);
 		} catch (error) {
 			if (error instanceof BlobObjectBatchDeleteError && error.deletedCount > 0) {
 				healthService.notifyStorageStatusChanged();
@@ -95,10 +99,6 @@ export function createBlobGc({
 			throw error;
 		}
 
-		const nextGcAt = readNextGcAt(now);
-		if ((options.scheduleNextGc ?? true) && nextGcAt !== null) {
-			await scheduleAt(nextGcAt, now);
-		}
 		unitOfWork.stores.state.recordGcCompleted(now);
 		if (options.scheduleHealthFlush ?? true) {
 			await maintenanceScheduler.defer("health_summary_flush", now, now);
@@ -106,7 +106,20 @@ export function createBlobGc({
 		if (deletedCount > 0) {
 			healthService.notifyStorageStatusChanged();
 		}
+		return () => readNextGcAt(now);
+	}
+
+	async function runGc(vaultId?: string, options: RunBlobGcOptions = {}): Promise<number | null> {
+		const nextDeadline = await collectDue(vaultId, options);
+		const nextGcAt = nextDeadline();
+		if ((options.scheduleNextGc ?? true) && nextGcAt !== null) {
+			await scheduleAt(nextGcAt, options.now);
+		}
 		return nextGcAt;
+	}
+
+	function runScheduledGc(now: number) {
+		return collectDue(undefined, { now });
 	}
 
 	async function collectPurgedBlobs(vaultId: string, blobIds: readonly string[]): Promise<void> {
@@ -118,28 +131,24 @@ export function createBlobGc({
 
 		const now = readTime();
 		unitOfWork.stores.versions.expireEntryVersions(now);
-		const collectibleBlobs: BlobGcCandidate[] = [];
-		for (const blobId of uniqueBlobIds) {
-			unitOfWork.run((stores) => markUnpinnedBlobPendingDelete(stores, blobId, now));
-			const blob = unitOfWork.stores.gc.readCollectibleBlob(blobId, now);
-			if (!blob || !isCollectible(blob, now)) {
-				continue;
-			}
-			collectibleBlobs.push(blob);
-		}
+		unitOfWork.run((stores) => {
+			for (const blobId of uniqueBlobIds) markUnpinnedBlobPendingDelete(stores, blobId, now);
+		});
 
 		let deletedCount = 0;
-		try {
-			deletedCount = await deleteCollectibleBatch(vaultId, collectibleBlobs, now);
-		} catch (error) {
-			if (error instanceof BlobObjectBatchDeleteError) {
-				deletedCount = error.deletedCount;
+		for (let offset = 0; offset < uniqueBlobIds.length; offset += GC_BATCH_SIZE) {
+			const batch = uniqueBlobIds.slice(offset, offset + GC_BATCH_SIZE);
+			try {
+				const collectible = unitOfWork.stores.gc.listCollectibleBlobs(now, batch.length, batch);
+				deletedCount += await deleteCollectibleBatch(vaultId, collectible, now);
+			} catch (error) {
+				if (error instanceof BlobObjectBatchDeleteError) deletedCount += error.deletedCount;
+				reportError("[sync-coordinator] immediate purged blob deletion failed", {
+					vaultId,
+					blobIds: batch,
+					error: error instanceof Error ? error.message : String(error),
+				});
 			}
-			reportError("[sync-coordinator] immediate purged blob deletion failed", {
-				vaultId,
-				blobIds: collectibleBlobs.map((blob) => blob.blobId),
-				error: error instanceof Error ? error.message : String(error),
-			});
 		}
 
 		await scheduleNext(now);
@@ -158,20 +167,29 @@ export function createBlobGc({
 			return 0;
 		}
 
-		const objects = blobs.map(({ blobId }) => ({ blobId, key: objectKeyBuilder.blobObjectKey(vaultId, blobId) }));
-		const { failedKeys } = await blobStorage.deleteMany(objects.map(({ key }) => key));
-		const succeededBlobIds = reclaimedBlobIds(objects, failedKeys);
-		const deletedCount =
-			succeededBlobIds.length === 0
-				? 0
-				: unitOfWork.run((stores) => deleteCollectibleBlobRecords(stores, succeededBlobIds, now).length);
-		if (failedKeys.length > 0) {
-			throw new BlobObjectBatchDeleteError(failedKeys, deletedCount);
-		}
-		return deletedCount;
+		const ids = blobs.map(({ blobId }) => blobId);
+		return blobLocks.run(ids, async (waited) => {
+			// Waiting for another commit, stage or deletion invalidates the selection.
+			const candidates = waited ? unitOfWork.stores.gc.listCollectibleBlobs(now, ids.length, ids) : blobs;
+			const objects = candidates.filter((blob) => isCollectible(blob, now)).map(({ blobId }) => ({
+				blobId,
+				key: objectKeyBuilder.blobObjectKey(vaultId, blobId),
+			}));
+			if (objects.length === 0) return 0;
+			const { failedKeys } = await blobStorage.deleteMany(objects.map(({ key }) => key));
+			const succeededBlobIds = reclaimedBlobIds(objects, failedKeys);
+			const deletedCount =
+				succeededBlobIds.length === 0
+					? 0
+					: unitOfWork.run((stores) => deleteCollectibleBlobRecords(stores, succeededBlobIds, now).length);
+			if (failedKeys.length > 0) {
+				throw new BlobObjectBatchDeleteError(failedKeys, deletedCount);
+			}
+			return deletedCount;
+		});
 	}
 
-	return { scheduleAt, scheduleNext, readNextGcAt, scheduleNow, runGc, collectPurgedBlobs };
+	return { scheduleAt, scheduleNext, readNextGcAt, scheduleNow, runGc, runScheduledGc, collectPurgedBlobs };
 }
 
 function isCollectible(blob: BlobGcCandidate, now: number): boolean {

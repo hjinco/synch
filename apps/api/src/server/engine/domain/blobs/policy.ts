@@ -3,7 +3,7 @@ import { staleStagedBlobReason, type BlobState } from "./model";
 export type ExistingBlobForStage = {
 	state: BlobState;
 	sizeBytes: number;
-	createdAt: number;
+	lastUploadedAt: number;
 };
 
 export type BlobStageDecision =
@@ -30,7 +30,7 @@ export function decideBlobStage(input: {
 		// vault corruption. It can be retried without deleting any shared object.
 		input.isPinned &&
 		input.existing?.state === "staged" &&
-		input.now - input.existing.createdAt >= input.staleAfterMs
+		input.now - input.existing.lastUploadedAt >= input.staleAfterMs
 	) {
 		return {
 			kind: "sync_paused",

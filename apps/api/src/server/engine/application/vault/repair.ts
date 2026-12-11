@@ -1,3 +1,4 @@
+import type { BlobOperationLocks } from "../blobs/operation-locks";
 import { deleteUnreferencedStagedBlob } from "../blobs/accounting";
 import type { BlobGc } from "../blobs/gc";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
@@ -6,6 +7,7 @@ import { assessRepair, finishRepair, MAX_REPAIRABLE_STALE_STAGED_BLOBS, type Syn
 import type { ReportError } from "../ports/runtime";
 
 type Dependencies = {
+	blobLocks: BlobOperationLocks;
 	now: () => number;
 	reportError: ReportError;
 	unitOfWork: CoordinatorUnitOfWork<"blobs" | "blobReferences" | "state">;
@@ -14,7 +16,7 @@ type Dependencies = {
 };
 
 export async function repairSyncState(
-	{ unitOfWork, deleteObject, gc, now: readTime, reportError }: Dependencies,
+	{ unitOfWork, blobLocks, deleteObject, gc, now: readTime, reportError }: Dependencies,
 	vaultId: string,
 ): Promise<SyncRepairResult> {
 	if (!unitOfWork.stores.state.vaultStateExistsFor(vaultId)) {
@@ -40,33 +42,36 @@ export async function repairSyncState(
 	let deletedStagedBlobCount = 0;
 	let issue: SyncRepairResult["issue"];
 	for (const blob of staleBlobs) {
-		// Drop the staged row first so a concurrent commit cannot mark the
-		// blob live after its object has already been deleted. A leftover
-		// object is recoverable; a live entry pointing at missing ciphertext
-		// is not.
-		const metadataResult = unitOfWork.run((stores) =>
-			deleteUnreferencedStagedBlob(stores, blob.blobId, now),
-		);
-		if (metadataResult === "referenced") {
-			issue = "referenced_staged_blob";
-			continue;
-		}
+		await blobLocks.run([blob.blobId], async () => {
+			const current = unitOfWork.stores.blobs.readBlob(blob.blobId);
+			if (current?.state !== "staged" || current.lastUploadedAt > now - STAGED_BLOB_STALE_MS) return;
+			// Drop the staged row first so a concurrent commit cannot mark the
+			// blob live after its object has already been deleted. A leftover
+			// object is recoverable; a live entry pointing at missing ciphertext
+			// is not.
+			const metadataResult = unitOfWork.run((stores) =>
+				deleteUnreferencedStagedBlob(stores, blob.blobId, now),
+			);
+			if (metadataResult === "missing") return;
+			if (metadataResult === "referenced") {
+				issue = "referenced_staged_blob";
+				return;
+			}
 
-		try {
-			await deleteObject(vaultId, blob.blobId);
-		} catch (error) {
-			reportError("[sync-repair] blob object deletion failed", {
-				vaultId,
-				blobId: blob.blobId,
-				error: error instanceof Error ? error.message : String(error),
-			});
-			issue = "blob_storage_delete_failed";
-			continue;
-		}
+			try {
+				await deleteObject(vaultId, blob.blobId);
+			} catch (error) {
+				reportError("[sync-repair] blob object deletion failed", {
+					vaultId,
+					blobId: blob.blobId,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				issue = "blob_storage_delete_failed";
+				return;
+			}
 
-		if (metadataResult === "deleted") {
 			deletedStagedBlobCount += 1;
-		}
+		});
 	}
 
 	const remainingStaleBlobs = unitOfWork.stores.blobs.listStaleStagedBlobs(

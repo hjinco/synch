@@ -1,3 +1,4 @@
+import { BlobOperationLocks } from "../../src/server/engine/application/blobs/operation-locks";
 import { systemRuntime } from "../../src/server/engine/adapters/runtime";
 import type Database from "better-sqlite3";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -54,6 +55,7 @@ export async function createSqliteCoordinator(
 	} = unitOfWork.stores;
 	cursorStore.ensureVaultState(vaultId, limits);
 	const commit = createCommit({
+		blobLocks: new BlobOperationLocks(),
 		unitOfWork,
 		blobExists: async () => true,
 		now: systemRuntime.now,

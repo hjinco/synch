@@ -72,7 +72,7 @@ describe("SQL and domain GC contract", () => {
 							});
 							const collectible =
 								decideBlobCollection(facts, now).kind === "collectible";
-							expect(stores.gc.readCollectibleBlob(id, now) !== null).toBe(
+							expect(stores.gc.listCollectibleBlobs(now, 1, [id]).length > 0).toBe(
 								collectible,
 							);
 							if (collectible) expected.push(id);

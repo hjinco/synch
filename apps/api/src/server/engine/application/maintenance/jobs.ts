@@ -8,12 +8,12 @@ import type { MaintenanceRunner } from "../ports/maintenance";
 
 export function runMaintenance(
 	scheduler: Pick<MaintenanceRunner, "drain">,
-	gc: Pick<BlobGc, "runGc">,
+	gc: Pick<BlobGc, "runScheduledGc">,
 	health: Pick<HealthService, "flushSummary">,
 	now: number,
 ): Promise<void> {
 	return scheduler.drain({
-		blob_gc: (now) => gc.runGc(undefined, { now, scheduleHealthFlush: true, scheduleNextGc: false }),
+		blob_gc: gc.runScheduledGc,
 		health_summary_flush: (now) => health.flushSummary({ now, throwOnError: true }),
 	}, now);
 }

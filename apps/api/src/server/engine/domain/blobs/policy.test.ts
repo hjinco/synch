@@ -19,7 +19,7 @@ describe("decideBlobStage", () => {
 		const decision = decideBlobStage({
 			...baseInput,
 			isPinned: true,
-			existing: { state: "staged", sizeBytes: 100, createdAt: 1 },
+			existing: { state: "staged", sizeBytes: 100, lastUploadedAt: 1 },
 		});
 
 		expect(decision).toEqual({
@@ -29,7 +29,7 @@ describe("decideBlobStage", () => {
 	});
 
 	it("allows retrying an old unreferenced upload without double charging or pausing", () => {
-		expect(decideBlobStage({ ...baseInput, existing: { state: "staged", sizeBytes: 100, createdAt: 1 } }))
+		expect(decideBlobStage({ ...baseInput, existing: { state: "staged", sizeBytes: 100, lastUploadedAt: 1 } }))
 			.toEqual({ kind: "staged", storageDeltaBytes: 0 });
 	});
 
@@ -48,7 +48,7 @@ describe("decideBlobStage", () => {
 	it("does not charge storage again when restaging an existing blob", () => {
 		const decision = decideBlobStage({
 			...baseInput,
-			existing: { state: "pending_delete", sizeBytes: 100, createdAt: 900 },
+			existing: { state: "pending_delete", sizeBytes: 100, lastUploadedAt: 900 },
 		});
 
 		expect(decision).toEqual({ kind: "staged", storageDeltaBytes: 0 });

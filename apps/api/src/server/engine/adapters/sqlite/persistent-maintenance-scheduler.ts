@@ -60,7 +60,8 @@ export class PersistentMaintenanceScheduler implements MaintenanceScheduler, Mai
 			try {
 				const handler = handlers[job.key];
 				if (!handler) throw new Error(`No maintenance handler for ${job.key}`);
-				const nextDueAt = await handler(now);
+				const deadline = await handler(now);
+				const nextDueAt = typeof deadline === "function" ? deadline() : deadline;
 				if (nextDueAt === null) {
 					this.deleteJob(job.key);
 				} else {

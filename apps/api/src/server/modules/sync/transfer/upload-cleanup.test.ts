@@ -1,3 +1,4 @@
+import { BlobOperationLocks } from "../../../engine/application/blobs/operation-locks";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -30,11 +31,12 @@ it("retains a completed object after a failed retry until GC removes its object 
 	};
 	const health = { scheduleSummaryFlush: vi.fn(async () => {}), notifyStorageStatusChanged: vi.fn() };
 	const scheduler = { defer: vi.fn(async () => {}) };
-	const gc = createBlobGc({now, reportError: () => {}, unitOfWork, blobStorage: storage, objectKeyBuilder: keys, maintenanceScheduler: scheduler, healthService: health});
+	const blobLocks = new BlobOperationLocks();
+	const gc = createBlobGc({blobLocks, now, reportError: () => {}, unitOfWork, blobStorage: storage, objectKeyBuilder: keys, maintenanceScheduler: scheduler, healthService: health});
 	const verifier = { verifySyncToken: vi.fn(async () => ({
 		sub: "user", displayName: "User", vaultId: "vault-1", localVaultId: "device", scope: "vault:sync" as const, iat: 0, exp: 10_000,
 	})) };
-	const blobs = createBlobOperations({now, syncTokenService: verifier, unitOfWork, gc, socketService: {closeAllSockets: vi.fn()}, blobRepository: storage, objectKeyBuilder: keys, blobGracePeriodMs: 100, healthService: health});
+	const blobs = createBlobOperations({blobLocks, now, syncTokenService: verifier, unitOfWork, gc, socketService: {closeAllSockets: vi.fn()}, blobRepository: storage, objectKeyBuilder: keys, blobGracePeriodMs: 100, healthService: health});
 	const transfer = new BlobTransferService(verifier, {
 		stageBlob: (input) => blobs.stage(input.token, input.vaultId, input.blobId, input.sizeBytes),
 		abortStagedBlob: (input) => blobs.abort(input.vaultId, input.blobId),

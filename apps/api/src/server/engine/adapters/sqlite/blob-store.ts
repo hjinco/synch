@@ -1,8 +1,8 @@
-import { and, asc, eq, lte, sql } from "drizzle-orm";
+import { and, asc, eq, lte } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
 import type { BlobStore } from "../../application/ports/blob-store";
 import type { BlobRow, BlobState } from "../../domain/blobs/model";
-import { collectibleBlob } from "./blob-collectability";
+import { blobIdIn, collectibleBlob } from "./blob-collectability";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorBlobStore implements BlobStore {
@@ -67,12 +67,11 @@ export class CoordinatorBlobStore implements BlobStore {
 	}
 	deleteCollectibleBlobs(blobIds: readonly string[], now: number): BlobRow[] {
 		if (blobIds.length === 0) return [];
-		// One JSON bind keeps bulk deletion under the Durable Object parameter limit.
 		return this.handle.db
 			.delete(doSchema.blobs)
 			.where(
 				and(
-					sql`${doSchema.blobs.blobId} IN (SELECT value FROM json_each(${JSON.stringify(blobIds)}))`,
+					blobIdIn(blobIds),
 					collectibleBlob(now),
 				),
 			)
@@ -80,17 +79,17 @@ export class CoordinatorBlobStore implements BlobStore {
 			.all()
 			.map(toBlobRow);
 	}
-	listStaleStagedBlobs(createdBefore: number, limit: number): BlobRow[] {
+	listStaleStagedBlobs(uploadedBefore: number, limit: number): BlobRow[] {
 		return this.handle.db
 			.select()
 			.from(doSchema.blobs)
 			.where(
 				and(
 					eq(doSchema.blobs.state, "staged"),
-					lte(doSchema.blobs.createdAt, createdBefore),
+					lte(doSchema.blobs.lastUploadedAt, uploadedBefore),
 				),
 			)
-			.orderBy(asc(doSchema.blobs.createdAt), asc(doSchema.blobs.blobId))
+			.orderBy(asc(doSchema.blobs.lastUploadedAt), asc(doSchema.blobs.blobId))
 			.limit(limit)
 			.all()
 			.map(toBlobRow);

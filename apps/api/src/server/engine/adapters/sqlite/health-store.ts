@@ -55,7 +55,7 @@ export class CoordinatorHealthStore {
 				),
 				oldestStagedBlobAt: sql<
 					number | null
-				>`(SELECT min(${doSchema.blobs.createdAt}) FROM ${doSchema.blobs} WHERE ${eq(doSchema.blobs.state, "staged")})`,
+				>`(SELECT min(${doSchema.blobs.lastUploadedAt}) FROM ${doSchema.blobs} WHERE ${eq(doSchema.blobs.state, "staged")})`,
 				oldestPendingDeleteAt: sql<
 					number | null
 				>`(SELECT min(${doSchema.blobs.deleteAfter}) FROM ${doSchema.blobs} WHERE ${collectiblePendingDelete(now)})`,

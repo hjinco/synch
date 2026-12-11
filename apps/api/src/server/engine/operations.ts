@@ -1,3 +1,4 @@
+import { BlobOperationLocks } from "./application/blobs/operation-locks";
 import { createStorageStatusBroadcast } from "./application/maintenance/storage-status-broadcast";
 import type { EngineRuntime } from "./application/ports/runtime";
 import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "./domain/blobs/gc-policy";
@@ -71,7 +72,9 @@ export function createOperations(deps: Dependencies) {
 	);
 	const scheduleSummaryFlush = (now?: number) => healthService.scheduleSummaryFlush(now);
 	const blobHealth = { scheduleSummaryFlush, notifyStorageStatusChanged: broadcasts.notifyStorageStatusChanged };
+	const blobLocks = new BlobOperationLocks();
 	const gc = createBlobGc({
+		blobLocks,
 		now: runtime.now,
 		reportError: runtime.reportError,
 		unitOfWork,
@@ -82,6 +85,7 @@ export function createOperations(deps: Dependencies) {
 		mayCollect: deps.canApplyPolicy,
 	});
 	const blobs = createBlobOperations({
+		blobLocks,
 		now: runtime.now,
 		syncTokenService,
 		unitOfWork,
@@ -93,6 +97,7 @@ export function createOperations(deps: Dependencies) {
 		healthService: blobHealth,
 	});
 	const commit = createCommit({
+		blobLocks,
 		unitOfWork,
 		blobExists: (vaultId, blobId) =>
 			deps.blobStorage.exists(objectKeyBuilder.blobObjectKey(vaultId, blobId)),
@@ -117,6 +122,7 @@ export function createOperations(deps: Dependencies) {
 		purgeState: () => deps.storage.purgeVaultState(),
 	});
 	const repairDependencies = {
+		blobLocks,
 		now: runtime.now,
 		reportError: runtime.reportError,
 		unitOfWork,

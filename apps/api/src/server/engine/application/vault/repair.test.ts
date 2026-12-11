@@ -1,3 +1,5 @@
+import { BlobOperationLocks } from "../blobs/operation-locks";
+import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { MAX_REPAIRABLE_STALE_STAGED_BLOBS } from "../../domain/vault-health/repair-policy";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -58,6 +60,47 @@ describe("vault sync repair", () => {
 		expect(sqlite.blobStore.readBlob("blob-stale")).toBeNull();
 		expect(sqlite.cursorStore.readSyncPause()).toBeNull();
 		expect(blobGcService.scheduleNow).toHaveBeenCalledWith(expect.any(Number));
+	});
+
+	it("skips a stale staging row that a commit makes live while repair waits", async () => {
+		const runtime = createTestRuntime();
+		const { engine, upload, blobStorage, objects } = await createTestEngine({ runtime });
+		await upload("blob", 7);
+		runtime.advanceTo(runtime.now() + STAGED_BLOB_STALE_MS);
+
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		vi.spyOn(blobStorage, "exists").mockImplementationOnce(async (key) => {
+			started.resolve();
+			await finish.promise;
+			return objects.has(key);
+		});
+		const commit = engine.entries.commit(author, { mutations: [{
+			entryId: "note", op: "upsert", blobId: "blob", mutationId: "add", baseRevision: 0, encryptedMetadata: "note",
+		}] });
+		await started.promise;
+		const repair = engine.vault.repair(author.vaultId);
+		finish.resolve();
+
+		await expect(commit).resolves.toMatchObject({ results: [{ status: "accepted" }] });
+		await expect(repair).resolves.toMatchObject({
+			status: "not_paused", deletedStagedBlobCount: 0, remainingStaleStagedBlobCount: 0,
+		});
+		expect(objects.has("vault-1/blob")).toBe(true);
+	});
+
+	it("preserves a recently retried upload when its original stage is stale", async () => {
+		const sqlite = await createSqliteCoordinator();
+		const firstStage = repairTime - STAGED_BLOB_STALE_MS;
+		stageBlobForTest(sqlite.unitOfWork, "retry", 100, firstStage, firstStage + 10);
+		stageBlobForTest(sqlite.unitOfWork, "retry", 100, repairTime - 1, repairTime + 10);
+		const storage = createBlobStorage();
+		const result = await createRepairControls(sqlite, storage).repairSyncState("vault-1");
+
+		expect(result).toMatchObject({ deletedStagedBlobCount: 0, remainingStaleStagedBlobCount: 0 });
+		expect(storage.delete).not.toHaveBeenCalled();
+		expect(sqlite.healthStore.readStorageStatus().storageUsedBytes).toBe(100);
+		expect(sqlite.healthStore.readHealthSnapshot(repairTime, 1_000)?.oldestStagedBlobAgeMs).toBe(1);
 	});
 
 	it("keeps a paused vault when a stale blob is still referenced", async () => {
@@ -296,6 +339,7 @@ function createRepairControls(
 	return {
 		...createPauseControls(runtime, sqlite.cursorStore, {closeAllSockets: vi.fn()}),
 		repairSyncState: (vaultId: string) => repairSyncState({
+			blobLocks: new BlobOperationLocks(),
 			now: runtime.now,
 			reportError: runtime.reportError,
 			unitOfWork: sqlite.unitOfWork,

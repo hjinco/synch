@@ -296,7 +296,7 @@ describe("sqlite backend: blob staging", () => {
 
 		await commitEntries(session, { mutations: [change("b", 1, "delete")] });
 		expect(blobStore.readBlob("shared")?.state).toBe("pending_delete");
-		expect(blobGcStore.readCollectibleBlob("shared", Date.now())).toBeNull();
+		expect(blobGcStore.listCollectibleBlobs(Date.now(), 1, ["shared"])).toEqual([]);
 
 		const result = await commitEntries(session, { mutations: [change("a", 2, "upsert")] });
 		expect(result.broadcastCursor).toBe(5);
@@ -353,11 +353,11 @@ describe("sqlite backend: blob staging", () => {
 		);
 
 		unitOfWork.stores.versions.expireEntryVersions(2_000);
-		expect(blobGcStore.readCollectibleBlob("blob-history", 2_000)).toBeNull();
+		expect(blobGcStore.listCollectibleBlobs(2_000, 1, ["blob-history"])).toEqual([]);
 
 		unitOfWork.stores.versions.expireEntryVersions(3_000);
 		expect(
-			blobGcStore.readCollectibleBlob("blob-history", 3_000),
+			blobGcStore.listCollectibleBlobs(3_000, 1, ["blob-history"])[0],
 		).toMatchObject({
 			blobId: "blob-history",
 		});
