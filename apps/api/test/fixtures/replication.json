@@ -55,5 +55,10 @@
   {"list":{"sinceCursor":5,"targetCursor":null,"after":null,"limit":1},"error":"cursor_ahead_of_server"},
   {"list":{"sinceCursor":2,"targetCursor":1,"after":null,"limit":1},"error":"invalid_cursor_range"},
   {"list":{"sinceCursor":0,"targetCursor":5,"after":null,"limit":1},"error":"invalid_cursor_range"},
-  {"list":{"sinceCursor":2,"targetCursor":4,"after":{"entryId":"a","updatedSeq":2},"limit":1},"error":"invalid_cursor_range"}
+  {"list":{"sinceCursor":2,"targetCursor":4,"after":{"entryId":"a","updatedSeq":2},"limit":1},"error":"invalid_cursor_range"},
+  {"list":{"sinceCursor":2,"targetCursor":3,"after":{"entryId":"b","updatedSeq":4},"limit":1},"error":"invalid_cursor_range"},
+  {
+    "list": {"sinceCursor":2,"targetCursor":4,"after":{"entryId":"b","updatedSeq":4},"limit":1},
+    "page": {"targetCursor":4,"hasMore":false,"nextAfter":null,"entries":[]}
+  }
 ]

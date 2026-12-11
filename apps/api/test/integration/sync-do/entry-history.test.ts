@@ -91,14 +91,25 @@ describe("sync durable object entry history integration", () => {
 		expect(history.hasMore).toBe(false);
 		expect(history.nextBefore).toBeNull();
 
-		const restored = await restoreEntryVersion(stub, session, {
+		const restore = {
 			entryId,
 			versionId: history.versions[0].versionId,
 			baseRevision: 2,
 			op: history.versions[0].op,
 			blobId: history.versions[0].blobId,
 			encryptedMetadata: "meta-b-restored",
-		});
+		};
+		await expect(restoreEntryVersion(stub, session, { ...restore, baseRevision: 1 }))
+			.rejects.toMatchObject({
+				status: 409,
+				message: "expected base revision 2 but received 1",
+			});
+		await expect(restoreEntryVersion(stub, session, { ...restore, op: "delete", blobId: null }))
+			.rejects.toMatchObject({
+				status: 409,
+				message: "restore payload does not match the requested version",
+			});
+		const restored = await restoreEntryVersion(stub, session, restore);
 		expect(restored.message).toEqual(
 			expect.objectContaining({
 				type: "entry_version_restored",

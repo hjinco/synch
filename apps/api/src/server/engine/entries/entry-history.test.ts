@@ -1,24 +1,35 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-	createCoordinatorService,
-	createMockCoordinatorSocketService,
 	createTestCoordinatorState,
+	createTestUnitOfWork,
 	testSocketSession,
-	testWebSocket,
 } from "../../../../test/helpers/coordinator";
+import { createCommit } from "./commit";
+import { purgeEntries } from "./purge";
+import { restoreEntries } from "./restore";
+import type { RestoreInput } from "./types";
 
-function createRestoreState(revision = 2) {
-	return createTestCoordinatorState({
+const restoreInput = {
+	entryId: "entry-1",
+	versionId: "version-1",
+	baseRevision: 2,
+	op: "upsert",
+	blobId: "blob-1",
+	encryptedMetadata: "reencrypted-metadata",
+} satisfies RestoreInput;
+
+function createRestoreFixture(readRevision = 2, commitRevision = readRevision) {
+	const state = createTestCoordinatorState({
 		currentCursor: vi.fn(() => 41),
 		readMutationEntry: vi.fn(() => ({
-			entryId: "entry-1", revision, blobId: "blob-current", encryptedMetadata: "current-metadata",
+			entryId: "entry-1", revision: commitRevision, blobId: "blob-current", encryptedMetadata: "current-metadata",
 			deleted: false, updatedSeq: 41, lastMutationId: null,
 		})),
 		readBlob: vi.fn(() => ({ blob_id: "blob-1", state: "live" as const, size_bytes: 1, delete_after: null, created_at: 1, last_uploaded_at: 1 })),
 		readEntry: vi.fn(() => ({
 			entry_id: "entry-1",
-			revision,
+			revision: readRevision,
 			blob_id: "blob-current",
 			encrypted_metadata: "current-metadata",
 			deleted: 0,
@@ -37,217 +48,133 @@ function createRestoreState(revision = 2) {
 			created_by_local_vault_id: "local-vault-2",
 		})),
 	});
+	const unitOfWork = createTestUnitOfWork(state);
+	const commit = vi.fn(createCommit({
+		unitOfWork,
+		blobExists: async () => true,
+		blobGracePeriodMs: 30 * 60 * 1000,
+		scheduleGc: async () => null,
+		scheduleSummaryFlush: async () => {},
+	}));
+
+	return { state, stores: unitOfWork.stores, commit };
 }
 
-describe("coordinator entry version history", () => {
-	it("lists entry history over the websocket control channel", async () => {
-		const session = testSocketSession();
-		const sender = testWebSocket();
-		const socketService = createMockCoordinatorSocketService({
-			readSocketSession: vi.fn(() => session),
-			sendSocketMessage: vi.fn(),
-		});
-		const stateRepository = createTestCoordinatorState({
-			listEntryVersions: vi.fn(() => [
-				{
-					version_id: "version-1",
-					entry_id: "entry-1",
-					source_revision: 2,
-					op_type: "upsert" as const,
-					blob_id: "blob-1",
-					encrypted_metadata: "metadata",
-					reason: "auto" as const,
-					captured_at: 123,
-				},
-			]),
-		});
-		const service = createCoordinatorService({ stateRepository, socketService });
-
-		await service.handleSocketMessage(
-			sender,
-			JSON.stringify({
-				type: "list_entry_versions",
-				requestId: "request-history",
-				entryId: "entry-1",
-				before: null,
-				limit: 100,
-			}),
-		);
-
-		expect(socketService.sendSocketMessage).toHaveBeenCalledWith("test", {
-			type: "entry_versions_listed",
-			requestId: "request-history",
-			entryId: "entry-1",
-			versions: [
-				{
-					versionId: "version-1",
-					sourceRevision: 2,
-					op: "upsert",
-					blobId: "blob-1",
-					encryptedMetadata: "metadata",
-					reason: "auto",
-					capturedAt: 123,
-				},
-			],
-			hasMore: false,
-			nextBefore: null,
-		});
-	});
-
+describe("restoreEntries", () => {
 	it("restores entry history with client-reencrypted metadata", async () => {
-		const session = testSocketSession();
-		const stateRepository = createRestoreState();
-		const service = createCoordinatorService({ stateRepository });
+		const { state, stores, commit } = createRestoreFixture();
 
-		await expect(
-			service.restoreEntryVersion(session, {
-				type: "restore_entry_version",
-				requestId: "request-restore",
-				entryId: "entry-1",
-				versionId: "version-1",
-				baseRevision: 2,
-				op: "upsert",
-				blobId: "blob-1",
-				encryptedMetadata: "reencrypted-metadata",
-			}),
-		).resolves.toEqual({
-			message: {
-				type: "entry_version_restored",
-				requestId: "request-restore",
+		await expect(restoreEntries(stores, commit, testSocketSession(), {
+			restores: [restoreInput],
+		})).resolves.toEqual({
+			cursor: 42,
+			broadcastCursor: 42,
+			results: [{
+				status: "accepted",
 				entryId: "entry-1",
 				restoredFromVersionId: "version-1",
 				restoredFromRevision: 1,
 				cursor: 42,
 				revision: 3,
-			},
-			broadcastCursor: 42,
+			}],
 		});
 
-		expect(stateRepository.upsertEntry).toHaveBeenCalledWith(expect.objectContaining({
+		expect(state.upsertEntry).toHaveBeenCalledWith(expect.objectContaining({
 			entryId: "entry-1", revision: 3, blobId: "blob-1", encryptedMetadata: "reencrypted-metadata",
 		}));
-		expect(stateRepository.insertEntryVersion).toHaveBeenCalledWith(expect.objectContaining({
+		expect(state.insertEntryVersion).toHaveBeenCalledWith(expect.objectContaining({
 			reason: "before_restore", sourceRevision: 2, encryptedMetadata: "current-metadata",
 		}));
 	});
 
 	it("restores entry history in batches with per-entry results", async () => {
-		const session = testSocketSession();
-		const stateRepository = createRestoreState();
-		const service = createCoordinatorService({ stateRepository });
+		const { state, stores, commit } = createRestoreFixture();
 
-		await expect(
-			service.restoreEntryVersions(session, {
-				type: "restore_entry_versions",
-				requestId: "request-restore-batch",
-				restores: [
-					{
-						entryId: "entry-1", versionId: "version-1", baseRevision: 1,
-						op: "upsert", blobId: "blob-1", encryptedMetadata: "stale-metadata",
-					},
-					{
-						entryId: "entry-1",
-						versionId: "version-1",
-						baseRevision: 2,
-						op: "upsert",
-						blobId: "blob-1",
-						encryptedMetadata: "reencrypted-metadata",
-					},
-				],
-			}),
-		).resolves.toEqual({
-			message: {
-				type: "entry_versions_restored",
-				requestId: "request-restore-batch",
-				cursor: 42,
-				results: [
-					{
-						status: "rejected", entryId: "entry-1", versionId: "version-1",
-						code: "stale_revision", message: "expected base revision 2 but received 1",
-						expectedBaseRevision: 2, receivedBaseRevision: 1,
-					},
-					{
-						status: "accepted",
-						entryId: "entry-1",
-						restoredFromVersionId: "version-1",
-						restoredFromRevision: 1,
-						cursor: 42,
-						revision: 3,
-					},
-				],
-			},
+		await expect(restoreEntries(stores, commit, testSocketSession(), {
+			restores: [
+				{ ...restoreInput, baseRevision: 1, encryptedMetadata: "stale-metadata" },
+				restoreInput,
+			],
+		})).resolves.toEqual({
+			cursor: 42,
 			broadcastCursor: 42,
+			results: [
+				{
+					status: "rejected",
+					entryId: "entry-1",
+					versionId: "version-1",
+					code: "stale_revision",
+					message: "expected base revision 2 but received 1",
+					expectedBaseRevision: 2,
+					receivedBaseRevision: 1,
+				},
+				{
+					status: "accepted",
+					entryId: "entry-1",
+					restoredFromVersionId: "version-1",
+					restoredFromRevision: 1,
+					cursor: 42,
+					revision: 3,
+				},
+			],
 		});
 
-		expect(stateRepository.upsertEntry).toHaveBeenCalledWith(expect.objectContaining({
-			entryId: "entry-1", revision: 3, blobId: "blob-1", encryptedMetadata: "reencrypted-metadata",
-		}));
-		expect(stateRepository.insertEntryVersion).toHaveBeenCalledWith(expect.objectContaining({
-			reason: "before_restore", sourceRevision: 2, encryptedMetadata: "current-metadata",
-		}));
+		expect(state.upsertEntry).toHaveBeenCalledOnce();
+		expect(state.insertEntryVersion).toHaveBeenCalledOnce();
 	});
 
 	it.each([
-		{ phase: "preparation", preparationRevision: 3 },
-		{ phase: "commit", preparationRevision: 2 },
-	])("preserves revision details when $phase rejects a restore", async ({ preparationRevision }) => {
-		const session = testSocketSession();
-		const stateRepository = createRestoreState(preparationRevision);
-		vi.mocked(stateRepository.readMutationEntry).mockReturnValue({
-			entryId: "entry-1", revision: 3, blobId: "blob-current", encryptedMetadata: "current-metadata",
-			deleted: false, updatedSeq: 3, lastMutationId: null,
-		});
-		const service = createCoordinatorService({ stateRepository });
+		{ phase: "preparation", readRevision: 3, commitCalls: 0 },
+		{ phase: "commit", readRevision: 2, commitCalls: 1 },
+	])("preserves revision details when $phase rejects a restore", async ({ readRevision, commitCalls }) => {
+		const { state, stores, commit } = createRestoreFixture(readRevision, 3);
 
-		await expect(
-			service.restoreEntryVersion(session, {
-				type: "restore_entry_version",
-				requestId: "request-restore",
+		await expect(restoreEntries(stores, commit, testSocketSession(), {
+			restores: [restoreInput],
+		})).resolves.toMatchObject({
+			broadcastCursor: null,
+			results: [{
+				status: "rejected",
 				entryId: "entry-1",
 				versionId: "version-1",
-				baseRevision: 2,
-				op: "upsert",
-				blobId: "blob-1",
-				encryptedMetadata: "reencrypted-metadata",
-			}),
-		).rejects.toMatchObject({
-			code: "stale_revision",
-			details: { expectedBaseRevision: 3, receivedBaseRevision: 2 },
+				code: "stale_revision",
+				expectedBaseRevision: 3,
+				receivedBaseRevision: 2,
+			}],
 		});
+		expect(commit).toHaveBeenCalledTimes(commitCalls);
+		expect(state.upsertEntry).not.toHaveBeenCalled();
 	});
 
 	it("rejects restores when the client payload does not match the version", async () => {
-		const session = testSocketSession();
-		const stateRepository = createRestoreState();
-		const service = createCoordinatorService({ stateRepository });
+		const { stores, commit } = createRestoreFixture();
 
-		await expect(
-			service.restoreEntryVersion(session, {
-				type: "restore_entry_version",
-				requestId: "request-restore",
+		await expect(restoreEntries(stores, commit, testSocketSession(), {
+			restores: [{ ...restoreInput, op: "delete", blobId: null }],
+		})).resolves.toMatchObject({
+			broadcastCursor: null,
+			results: [{
+				status: "rejected",
 				entryId: "entry-1",
 				versionId: "version-1",
-				baseRevision: 2,
-				op: "delete",
-				blobId: null,
-				encryptedMetadata: "reencrypted-metadata",
-			}),
-		).rejects.toMatchObject({
-			code: "version_mismatch",
-			details: { message: "restore payload does not match the requested version" },
+				code: "version_mismatch",
+				message: "restore payload does not match the requested version",
+			}],
 		});
+		expect(commit).not.toHaveBeenCalled();
 	});
 });
 
-
 it("blocks entry purge while paused", async () => {
-	const stateRepository = createTestCoordinatorState({
+	const state = createTestCoordinatorState({
 		readSyncPause: vi.fn(() => ({ pausedAt: 1, reason: "manual: stop" })),
 	});
-	const service = createCoordinatorService({ stateRepository });
-	await expect(service.purgeDeletedEntries(testSocketSession(), {
-		type: "purge_deleted_entries", requestId: "paused-purge",
+	const collectPurgedBlobs = vi.fn(async () => {});
+
+	await expect(purgeEntries(createTestUnitOfWork(state), collectPurgedBlobs, testSocketSession(), {
 		entries: [{ entryId: "deleted-entry", revision: 1 }],
 	})).rejects.toMatchObject({ code: "sync_paused" });
-	expect(stateRepository.readMutationEntry).not.toHaveBeenCalled();
+
+	expect(state.readMutationEntry).not.toHaveBeenCalled();
+	expect(collectPurgedBlobs).not.toHaveBeenCalled();
 });

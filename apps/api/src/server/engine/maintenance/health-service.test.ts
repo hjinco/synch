@@ -214,6 +214,59 @@ describe("HealthService", () => {
 		).rejects.toBe(failure);
 		expect(deferMaintenance).not.toHaveBeenCalled();
 	});
+
+	it("coalesces storage status broadcasts and sends the latest snapshot", async () => {
+		vi.useFakeTimers();
+		const readStorageStatus = vi.fn<HealthStateStore["readStorageStatus"]>()
+			.mockReturnValue({ storageUsedBytes: 100, storageLimitBytes: 1_000 });
+		const broadcastStorageStatus = vi.fn();
+		const service = new HealthService(
+			createStateRepository({ readStorageStatus }),
+			null,
+			0,
+			{ defer: vi.fn(async () => {}) },
+			{ broadcastStorageStatus },
+			300,
+		);
+
+		try {
+			service.notifyStorageStatusChanged();
+			readStorageStatus.mockReturnValue({ storageUsedBytes: 200, storageLimitBytes: 1_000 });
+			service.notifyStorageStatusChanged();
+
+			await vi.advanceTimersByTimeAsync(299);
+			expect(broadcastStorageStatus).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(broadcastStorageStatus).toHaveBeenCalledExactlyOnceWith({
+				storageStatus: { storageUsedBytes: 200, storageLimitBytes: 1_000 },
+			});
+		} finally {
+			service.dispose();
+			vi.useRealTimers();
+		}
+	});
+
+	it("cancels a pending storage status broadcast when disposed", async () => {
+		vi.useFakeTimers();
+		const broadcastStorageStatus = vi.fn();
+		const service = new HealthService(
+			createStateRepository(),
+			null,
+			0,
+			{ defer: vi.fn(async () => {}) },
+			{ broadcastStorageStatus },
+			300,
+		);
+
+		try {
+			service.notifyStorageStatusChanged();
+			service.dispose();
+			await vi.advanceTimersByTimeAsync(300);
+			expect(broadcastStorageStatus).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 function createSnapshot(

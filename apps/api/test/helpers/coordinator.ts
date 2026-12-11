@@ -167,7 +167,6 @@ export function createCoordinatorService({
 	blobRepository = createBlobObjectRepository(),
 	initialVaultLimitReader = null,
 	maintenanceScheduler = createMaintenanceScheduler(),
-	storageStatusBroadcastDelayMs = 0,
 }: {
 	syncTokenService?: SyncTokenVerifier;
 	stateRepository?: TestCoordinatorState;
@@ -175,7 +174,6 @@ export function createCoordinatorService({
 	blobRepository?: BlobObjectRepository;
 	initialVaultLimitReader?: InitialVaultLimitReader | null;
 	maintenanceScheduler?: MaintenanceScheduler & MaintenanceRunner;
-	storageStatusBroadcastDelayMs?: number;
 } = {}): TestCoordinatorService {
 	const operations = createOperations({
 		unitOfWork: createTestUnitOfWork(stateRepository),
@@ -186,7 +184,7 @@ export function createCoordinatorService({
 		objectKeyBuilder,
 		maintenanceScheduler,
 		socketGateway: socketService,
-		storageStatusBroadcastDelayMs,
+		storageStatusBroadcastDelayMs: 0,
 		syncTokenService,
 		requireSessionAccess: () => {},
 		canApplyPolicy: async () => true,
