@@ -68,7 +68,7 @@ pub fn forbidden(path: &str, config_dir: &str) -> bool {
     classify(path, config_dir) == PathClass::ReservedNeverSync || config::denied(path, config_dir)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PathRules {
     pub file_rules: FileRules,

@@ -358,31 +358,6 @@ importers:
         specifier: ^4.172.1
         version: 4.172.1(@types/node@25.6.0)(vitest@5.1.2(@types/node@25.6.0)(jsdom@30.1.1(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@25.6.0)(typescript@7.0.2))(vite@8.4.2(@types/node@25.6.0)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.23.15)))
 
-  apps/cli:
-    dependencies:
-      '@synch/sync-client':
-        specifier: workspace:*
-        version: link:../../packages/sync-client
-      '@synch/sync-runtime':
-        specifier: workspace:*
-        version: link:../../packages/sync-runtime
-      chokidar:
-        specifier: ^5.0.0
-        version: 5.0.0
-    devDependencies:
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.12.2
-      esbuild:
-        specifier: ^0.28.2
-        version: 0.28.2
-      tsx:
-        specifier: ^4.23.15
-        version: 4.23.15
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@types/node@24.12.2)(jsdom@30.1.1(@noble/hashes@2.4.0))(vite@8.4.2(@types/node@24.12.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
-
   apps/obsidian-plugin:
     dependencies:
       '@synch/sync-client':

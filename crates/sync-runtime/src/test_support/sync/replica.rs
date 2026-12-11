@@ -418,7 +418,7 @@ fn a_cursor_ahead_of_the_server_requires_rebuilding_the_replica() {
     assert!(
         d.run()
             .unwrap_err()
-            .contains("Move .synch/sync.sqlite aside")
+            .contains("Connect a fresh replica directory")
     );
     assert_eq!(d.server.closed.get(), 1);
     assert!(d.vault.requests.borrow().is_empty());

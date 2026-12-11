@@ -22,7 +22,7 @@ Pass the active vault key callback and spread the result of
 [`createSyncAccess`](../sync-transport/README.md) into the runtime options.
 Import the helper from `@synch/sync-client/access`. It adapts the host HTTP
 client and token callbacks to the runtime's request interface.
-The CLI and Obsidian plugin each provide their own vault and store adapters.
+The Obsidian plugin supplies its vault and store adapters to the JS client. The native CLI links the Rust runtime directly.
 
 When migrating imports, replace `@synch/sync-client/runtime` with
 `@synch/sync-runtime`. Sync protocol types and `isSyncPausedError` also move

@@ -95,6 +95,11 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 pub trait SessionFiles:
     TransferHost + Runtime<Error = <Self as crate::scheduler::connection::Host>::Error> + Clone
 {
+    /// A host can exclude paths whose physical resolution is unsafe, even
+    /// when the configured file rules would otherwise admit them.
+    async fn storage_excluded(&self, _path: &str) -> Result<bool, <Self as Runtime>::Error> {
+        Ok(false)
+    }
     type Resolver;
     fn resolver(&self) -> Option<Self::Resolver>;
     async fn resolve(

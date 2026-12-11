@@ -4,6 +4,7 @@ Synch is an end-to-end encrypted Obsidian Sync alternative. The repository is a 
 
 - `apps/api`: Cloudflare Workers API, Hono, Drizzle, Better Auth.
 - `apps/obsidian-plugin`: Obsidian plugin client.
+- `apps/cli`: native Rust CLI. Its OS adapters live in `crates/sync-native`.
 - `packages/*`: shared workspace packages.
 
 Prioritize preserving end-to-end encryption guarantees, vault safety, and compatibility with Obsidian plugin behavior.
@@ -28,6 +29,9 @@ Use `pnpm`. Do not use `npm` or `yarn`.
 From the repository root:
 
 ```sh
+cargo test --locked -p synch-cli -p sync-native
+pnpm build:cli
+
 pnpm lint
 pnpm lint:obsidian
 pnpm lint:all

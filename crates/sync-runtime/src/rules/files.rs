@@ -2,7 +2,7 @@ use super::{PathClass, classify, normalize};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[derive(Deserialize, Serialize, Debug, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileRules {
     pub include_images: bool,

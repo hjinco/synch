@@ -5,7 +5,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-const REPLICA_MISMATCH: &str = "This device's sync history no longer matches the remote vault. Move .synch/sync.sqlite aside, then run `synch vault connect --vault-id <id>` to rebuild this read-only replica's sync state.";
+const REPLICA_MISMATCH: &str = "This device's sync history no longer matches the remote vault. Connect a fresh replica directory to rebuild this read-only replica's sync state.";
 
 // Cancellation and the operation share ownership. Either may close
 // first, including when the socket arrives after cancellation.

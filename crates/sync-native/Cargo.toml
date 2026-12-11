@@ -10,7 +10,25 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 getrandom = "0.3"
 hkdf = "0.12"
 sha2 = "0.10"
-zeroize = "1"
+zeroize = { version = "1", features = ["serde"] }
 futures-executor = "0.3"
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", features = ["sink"] }
 sync-runtime = { path = "../sync-runtime" }
+rusqlite = { version = "0.38", features = ["bundled", "fallible_uint"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+dirs = "6"
+tempfile = "3"
+same-file = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+notify = "8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"

@@ -1,0 +1,416 @@
+mod conditional;
+use crate::Error;
+use chrono::{Datelike, Local, Timelike};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::UNIX_EPOCH,
+};
+use sync_runtime::{
+    mutation::Stat,
+    rules::{self, LocalTime, PathClass, PathRules},
+    vault::{Expected, Writer},
+};
+use tempfile::Builder;
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone)]
+pub struct Vault {
+    root: PathBuf,
+    root_handle: Arc<same_file::Handle>,
+    pub(crate) rules: Arc<PathRules>,
+    unsupported_replacements: Arc<Mutex<HashSet<String>>>,
+    #[cfg(target_os = "macos")]
+    store_device: u64,
+}
+fn valid_path(path: &str) -> bool {
+    (!cfg!(windows) || rules::portable(path))
+        && !path.contains(['\\', '\0', ':'])
+        && path
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != "..")
+}
+fn missing(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+fn stat(m: &fs::Metadata) -> Result<Stat> {
+    let t = m.modified()?;
+    let ms = match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs_f64() * 1000.,
+        Err(e) => -e.duration().as_secs_f64() * 1000.,
+    };
+    Ok(Stat {
+        mtime: ms,
+        size: m.len() as f64,
+    })
+}
+pub fn local_time() -> LocalTime {
+    let t = Local::now();
+    LocalTime {
+        year: t.year() as u32,
+        month: t.month(),
+        day: t.day(),
+        hour: t.hour(),
+        minute: t.minute(),
+        second: t.second(),
+    }
+}
+impl Vault {
+    pub(crate) fn new(root: &Path, _database: &Path) -> Result<Self> {
+        let root = root.canonicalize()?;
+        if !root.is_dir() {
+            return Err(Error::Local("Expected a vault directory".into()));
+        }
+        #[cfg(target_os = "macos")]
+        let store_device = {
+            use std::os::unix::fs::MetadataExt;
+            _database.metadata()?.dev()
+        };
+        Ok(Self {
+            #[cfg(target_os = "macos")]
+            store_device,
+            root_handle: Arc::new(same_file::Handle::from_path(&root)?),
+            root,
+            unsupported_replacements: Default::default(),
+            rules: Arc::new(PathRules {
+                config_dir: ".obsidian".into(),
+                file_rules: Default::default(),
+                vault_config_rules: Default::default(),
+            }),
+        })
+    }
+    // Repeat ancestor checks at each filesystem operation. Exclusions in a scan
+    // must also apply if a link is installed before the transfer starts.
+    fn resolve(&self, path: &str) -> Result<Option<PathBuf>> {
+        let metadata = self.root.symlink_metadata()?;
+        #[cfg(unix)]
+        let same_root = {
+            use std::os::unix::fs::MetadataExt;
+            self.root_handle.dev() == metadata.dev() && self.root_handle.ino() == metadata.ino()
+        };
+        #[cfg(windows)]
+        let same_root = *self.root_handle == same_file::Handle::from_path(&self.root)?;
+        if !metadata.is_dir() || !same_root {
+            return Err(Error::Local("Vault root was replaced".into()));
+        }
+        if path.is_empty() {
+            return Ok(Some(self.root.clone()));
+        }
+        if !valid_path(path) {
+            return Ok(None);
+        }
+        let mut current = self.root.clone();
+        for part in path.split('/') {
+            current.push(part);
+            match current.symlink_metadata() {
+                Ok(m) if m.is_symlink() => return Ok(None),
+                Err(e) if !missing(&e) => return Err(e.into()),
+                _ => (),
+            }
+        }
+        Ok(Some(current))
+    }
+    pub(crate) fn path(&self, path: &str) -> Result<PathBuf> {
+        self.resolve(path)?
+            .ok_or_else(|| Error::Local(format!("Unsafe vault path: {path}")))
+    }
+    fn target(&self, path: &str) -> Result<PathBuf> {
+        // On case-insensitive filesystems an alternate spelling of a reserved
+        // directory can address the same data, even for a not-yet-created leaf.
+        if path.is_empty() || self.forbidden(path) {
+            return Err(Error::Local(format!(
+                "Refusing to modify protected path: {path}"
+            )));
+        }
+        self.path(path)
+    }
+    fn forbidden(&self, path: &str) -> bool {
+        rules::forbidden(&rules::path_alias_key(path), &self.rules.config_dir)
+    }
+    pub fn excluded(&self, path: &str) -> Result<bool> {
+        Ok(self.forbidden(path) || self.resolve(path)?.is_none())
+    }
+    pub fn same(&self, a: &str, b: &str) -> Result<bool> {
+        let (Some(a), Some(b)) = (self.resolve(a)?, self.resolve(b)?) else {
+            return Ok(false);
+        };
+        match (a.canonicalize(), b.canonicalize()) {
+            (Ok(a), Ok(b)) => Ok(a == b),
+            (Err(e), _) | (_, Err(e)) if missing(&e) => Ok(false),
+            (Err(e), _) | (_, Err(e)) => Err(e.into()),
+        }
+    }
+    pub fn file_stat(&self, path: &str) -> Result<Option<Stat>> {
+        match self.path(path)?.metadata() {
+            Ok(m) if m.is_file() => Ok(Some(stat(&m)?)),
+            Ok(_) => Ok(None),
+            Err(e) if missing(&e) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn physical(&self, path: &str) -> Result<Option<String>> {
+        let Some(p) = self.resolve(path)? else {
+            return Ok(None);
+        };
+        match p.canonicalize() {
+            Ok(p) => {
+                let relative = p
+                    .strip_prefix(&self.root)
+                    .map_err(|_| Error::Local("File is outside the vault".into()))?;
+                Ok(Some(
+                    relative
+                        .iter()
+                        .map(|s| {
+                            s.to_str()
+                                .ok_or_else(|| Error::Local("Invalid vault path".into()))
+                        })
+                        .collect::<Result<Vec<_>>>()?
+                        .join("/"),
+                ))
+            }
+            Err(e) if missing(&e) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn list(&self) -> Result<Vec<(String, Stat)>> {
+        let mut queue = vec![String::new()];
+        let mut files = Vec::new();
+        while let Some(folder) = queue.pop() {
+            let dir = self.path(&folder)?;
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| Error::Local("Vault filename is not valid UTF-8".into()))?;
+                let path = if folder.is_empty() {
+                    name
+                } else {
+                    format!("{folder}/{name}")
+                };
+                if self.forbidden(&path) {
+                    continue;
+                }
+                let ty = entry.file_type()?;
+                if ty.is_dir() {
+                    let config = rules::classify(&path, &self.rules.config_dir)
+                        == PathClass::ReservedConfigManaged;
+                    if (config && self.rules.vault_config_rules.enabled)
+                        || (!config && !rules::hidden(&path))
+                    {
+                        queue.push(path);
+                    }
+                } else if ty.is_file()
+                    && self.rules.select(&path, false).included
+                    && !self.excluded(&path)?
+                    && let Some(stat) = self.file_stat(&path)?
+                {
+                    files.push((path, stat));
+                }
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(files)
+    }
+    // Stream hashes so scanning an attachment does not allocate its body.
+    // Check the open descriptor and the directory entry before using its hash.
+    pub fn hash(&self, path: &str, expected: Stat) -> Result<String> {
+        let file = fs::File::open(self.path(path)?)?;
+        let handle = same_file::Handle::from_file(file.try_clone()?)?;
+        let check = || -> Result<()> {
+            let now = stat(&file.metadata()?)?;
+            if now.mtime != expected.mtime
+                || now.size != expected.size
+                || handle != same_file::Handle::from_path(self.path(path)?)?
+            {
+                return Err(Error::StaleLocal);
+            }
+            Ok(())
+        };
+        check()?;
+        let mut digest = Sha256::new();
+        io::copy(&mut &file, &mut digest)?;
+        check()?;
+        Ok(format!("{:x}", digest.finalize()))
+    }
+    fn stage(&self, path: &str, bytes: &[u8], create: bool) -> Result<bool> {
+        let target = self.target(path)?;
+        let mut tmp = Builder::new()
+            .prefix(".synch-write-")
+            .tempfile_in(target.parent().unwrap())?;
+        tmp.write_all(bytes)?;
+        self.sync_install(tmp.as_file())?;
+        let dest = self.target(path)?;
+        if create {
+            match tmp.persist_noclobber(dest) {
+                Ok(_) => (),
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+                Err(e) => return Err(e.error.into()),
+            }
+        } else {
+            tmp.persist(dest).map_err(|e| e.error)?;
+        }
+        #[cfg(unix)]
+        self.sync_install(&fs::File::open(target.parent().unwrap())?)?;
+        Ok(true)
+    }
+    // Order ordinary file installation ahead of later SQLite commits. On macOS
+    // a barrier orders writes without draining the entire device for each note.
+    // Credentials and conditional merge journals keep their full flushes.
+    fn sync_install(&self, file: &fs::File) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+            if file.metadata()?.dev() != self.store_device {
+                // The SQLite cursor commits on another volume and cannot order this write.
+                return file.sync_all();
+            }
+            // SAFETY: file owns the live descriptor. This fcntl command takes no argument.
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if !matches!(
+                error.raw_os_error(),
+                Some(libc::EINVAL | libc::ENOTSUP | libc::ENOTTY)
+            ) {
+                return Err(error);
+            }
+            // Older volumes can lack barrier support. Keep the full flush there.
+        }
+        file.sync_all()
+    }
+    pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        let p = self.target(path)?;
+        let mut f = fs::File::open(&p)?;
+        let before = f.metadata()?;
+        if !before.is_file() {
+            return Err(Error::Local(format!("Not a regular file: {path}")));
+        }
+        let mut bytes = Vec::new();
+        (&mut f)
+            .take(before.len().saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != before.len()
+            || f.metadata()?.modified()? != before.modified()?
+            || same_file::Handle::from_file(f)? != same_file::Handle::from_path(self.target(path)?)?
+        {
+            return Err(Error::StaleLocal);
+        }
+        Ok(bytes)
+    }
+}
+pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+impl Writer for Vault {
+    type Error = Error;
+    type Bytes = Vec<u8>;
+    type Text = String;
+    fn invalid(message: &str) -> Error {
+        Error::Local(message.into())
+    }
+    fn protected(&self, path: &str) -> Result<bool> {
+        self.excluded(path)
+    }
+    fn decode(bytes: &Vec<u8>) -> Option<String> {
+        std::str::from_utf8(bytes).ok().map(str::to_owned)
+    }
+    async fn exists(&self, path: &str) -> Result<bool> {
+        match self.path(path)?.symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(e) if missing(&e) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+    async fn mkdir(&self, path: &str) -> Result<()> {
+        fs::create_dir_all(self.target(path)?)?;
+        Ok(())
+    }
+    async fn read(&self, path: &str) -> Result<Vec<u8>> {
+        self.read_bytes(path)
+    }
+    async fn binary(&self, path: &str, bytes: &Vec<u8>) -> Result<()> {
+        self.stage(path, bytes, false).map(drop)
+    }
+    async fn text(&self, path: &str, text: &String) -> Result<()> {
+        self.stage(path, text.as_bytes(), false).map(drop)
+    }
+    async fn rename(&self, from: &str, to: &str) -> Result<()> {
+        let source = self.target(from)?;
+        let target = self.target(to)?;
+        fs::rename(&source, &target)?;
+        sync_dir(target.parent().unwrap())?;
+        sync_dir(source.parent().unwrap())
+    }
+    async fn remove(&self, path: &str) -> Result<()> {
+        let target = self.target(path)?;
+        if target.symlink_metadata()?.is_dir() {
+            fs::remove_dir(&target)?;
+        } else {
+            fs::remove_file(&target)?;
+        }
+        sync_dir(target.parent().unwrap())
+    }
+    async fn create(&self, path: &str, bytes: &Vec<u8>, _: &str) -> Result<Option<bool>> {
+        self.stage(path, bytes, true).map(Some)
+    }
+    async fn replace(
+        &self,
+        path: &str,
+        expected: &Expected<'_, Vec<u8>, String>,
+        text: &String,
+    ) -> Result<Option<bool>> {
+        self.replace_text(
+            path,
+            match expected {
+                Expected::Bytes(b) => b,
+                Expected::Text(t) => t.as_bytes(),
+            },
+            text,
+        )
+        .map(Some)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn skips_link_trees_and_aborts_inaccessible_scans() {
+        let vault_dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let vault = Vault::new(vault_dir.path(), vault_dir.path()).unwrap();
+        fs::write(outside.path().join("private.md"), b"outside").unwrap();
+        symlink(outside.path(), vault_dir.path().join("link")).unwrap();
+        assert!(vault.excluded("link/private.md").unwrap());
+        assert!(vault.stage("link/private.md", b"wrong", false).is_err());
+        assert!(vault.list().unwrap().is_empty());
+        let folder = vault_dir.path().join("blocked");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        let inaccessible = fs::read_dir(&folder).is_err();
+        let scanned = vault.list();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        if inaccessible {
+            assert!(scanned.is_err());
+        }
+        assert_eq!(
+            fs::read(outside.path().join("private.md")).unwrap(),
+            b"outside"
+        );
+    }
+}

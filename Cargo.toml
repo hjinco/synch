@@ -1,5 +1,12 @@
 [workspace]
-members = ["crates/sync-platform", "crates/sync-runtime", "crates/sync-runtime-wasm", "crates/sync-native", "crates/vault-crypto"]
+members = [
+    "apps/cli",
+    "crates/sync-platform",
+    "crates/sync-runtime",
+    "crates/sync-runtime-wasm",
+    "crates/sync-native",
+    "crates/vault-crypto",
+]
 resolver = "3"
 
 [profile.release]

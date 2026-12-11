@@ -1,0 +1,161 @@
+//! A single native vault session drives the same application runtime as Wasm.
+mod content;
+mod lifecycle;
+mod local;
+mod pull;
+mod push;
+mod recovery;
+mod watch;
+use crate::{
+    Error, LocalTasks, MappedCrypto, Result, access::Access, socket::Socket, store::Store,
+    vault::Vault,
+};
+use futures_util::future::{AbortHandle, Abortable};
+use recovery::RecoverySource;
+use std::{cell::RefCell, ops::Deref, rc::Rc};
+use sync_runtime::{
+    SyncRuntime,
+    application::{self, LiveSession, activity},
+    crypto::Cipher,
+    memory::ByteBudget,
+    operations::{self, FileOperation, FileSelection},
+    scheduler::{self, connection},
+};
+use zeroize::Zeroizing;
+type Crypto = MappedCrypto<Error>;
+type Policy = FileOperation<Run>;
+fn invalid(s: &str) -> Error {
+    Error::Local(s.into())
+}
+fn cipher_error(e: sync_runtime::crypto::Error<Error>) -> Error {
+    match e {
+        sync_runtime::crypto::Error::Format(m) => Error::Local(m),
+        sync_runtime::crypto::Error::Host(e) => e,
+    }
+}
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::Local(e.to_string()))?
+}
+#[derive(Default)]
+pub struct Cancellation(tokio::sync::watch::Sender<bool>);
+impl connection::Abort for Cancellation {
+    type Signal = tokio::sync::watch::Receiver<bool>;
+    fn signal(&self) -> Self::Signal {
+        self.0.subscribe()
+    }
+    fn abort(&self) {
+        self.0.send_replace(true);
+    }
+}
+pub struct Session {
+    pub engine: Rc<SyncRuntime<Socket, Store>>,
+    vault: Vault,
+    store: Store,
+    access: Rc<Access>,
+    cipher: Rc<Cipher<Crypto>>,
+    selection: Rc<FileSelection>,
+    live: Rc<LiveSession<Socket, Cancellation, LocalTasks<Error>, Vec<u8>>>,
+    tasks: LocalTasks<Error>,
+    terminal: tokio::sync::watch::Sender<Option<Error>>,
+    last_error: RefCell<Option<Error>>,
+    watcher: RefCell<Option<notify::RecommendedWatcher>>,
+}
+#[derive(Clone)]
+pub struct Run(Rc<Session>);
+impl Deref for Run {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.0
+    }
+}
+impl Run {
+    pub async fn open(
+        store: Store,
+        access: Access,
+        key: Zeroizing<Vec<u8>>,
+        tasks: LocalTasks<Error>,
+    ) -> Result<Self> {
+        if key.len() != 32 {
+            return Err(invalid("Invalid vault key"));
+        }
+        let vault = store.vault()?;
+        vault.recover_writes()?;
+        let selection = Rc::new(FileSelection::new((*vault.rules).clone()));
+        let run = Self(Rc::new(Session {
+            engine: Default::default(),
+            vault,
+            store: store.clone(),
+            access: Rc::new(access),
+            cipher: Rc::new(Cipher::new(
+                MappedCrypto(|e| Error::Local(e.to_string())),
+                key,
+            )),
+            selection,
+            live: LiveSession::open(ByteBudget::new(None, invalid)?, tasks.clone())?,
+            tasks,
+            terminal: Default::default(),
+            last_error: Default::default(),
+            watcher: Default::default(),
+        }));
+        run.engine
+            .attach_vault(
+                store,
+                Default::default(),
+                Ok(run.access.vault.clone()),
+                &run,
+                false,
+                || false,
+            )
+            .await?;
+        Ok(run)
+    }
+    fn spawn(&self, work: impl Future<Output = Result<()>> + 'static) {
+        let weak = Rc::downgrade(&self.0);
+        self.tasks.spawn(async move {
+            if let Err(e) = work.await
+                && let Some(s) = weak.upgrade()
+            {
+                eprintln!("{e}");
+                s.last_error.replace(Some(e));
+            }
+        });
+    }
+}
+impl activity::Host<Store> for Run {
+    type Error = Error;
+    async fn counts(&self, s: &Store) -> Result<sync_runtime::store::Progress> {
+        Ok(s.progress()?.0)
+    }
+    fn publish(&self, snapshot: activity::Snapshot) -> Result<()> {
+        if self.watcher.borrow().is_some()
+            && let activity::Snapshot::Transfer {
+                direction,
+                progress,
+            } = snapshot
+            && progress.total_known
+            && progress.total_entries > 0
+            && (progress.completed_entries == 0
+                || progress.completed_entries == progress.total_entries)
+        {
+            println!(
+                "{direction:?}: {}/{} entries",
+                progress.completed_entries, progress.total_entries
+            );
+        }
+        Ok(())
+    }
+}
+impl application::SessionFiles for Run {
+    async fn storage_excluded(&self, path: &str) -> Result<bool> {
+        self.vault.excluded(path)
+    }
+    type Resolver = ();
+    fn resolver(&self) -> Option<()> {
+        None
+    } // CLI rules have no user-defined folder aliases.
+    async fn resolve(_: (), path: &str) -> Result<String> {
+        Ok(path.into())
+    }
+}

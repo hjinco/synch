@@ -1,18 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVault, signUp, type TestVault } from "../harness/account";
 import { Device, createWasmRuntime, type RuntimeFactory } from "../harness/device";
-import { startServer, type Runtime, type TestServer } from "../harness/server";
+import { startServer, testRuntimes, type TestServer } from "../harness/server";
 
-const selected = process.env.SYNC_E2E_RUNTIME;
-if (selected && selected !== "node" && selected !== "cloudflare") throw new Error(`Invalid SYNC_E2E_RUNTIME: ${selected}`);
-const runtimes: Runtime[] = selected ? [selected as Runtime] : ["node", "cloudflare"];
 
-// Add native CLI and mixed pairs when the native host is available.
 const clients = [
   { name: "Wasm + Wasm", first: createWasmRuntime, second: createWasmRuntime },
 ];
 
-for (const runtime of runtimes) describe.each(clients)(`encrypted sync (${runtime}, $name)`, ({ first, second }) => {
+for (const runtime of testRuntimes()) describe.each(clients)(`encrypted sync (${runtime}, $name)`, ({ first, second }) => {
   let server: TestServer;
   let cookie: string;
   let remote: TestVault;

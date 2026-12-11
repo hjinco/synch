@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths: &sync-inputs
+      - "apps/cli/**"
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"

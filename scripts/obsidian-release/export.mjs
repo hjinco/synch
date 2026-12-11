@@ -144,6 +144,12 @@ function exportWorkspace(original, source) {
     cpSync(join(original, path), join(source, path), { recursive: true });
   }
 
+  // The plugin source archive omits the native executable. Retain the locked
+  // versions of shared crates while pruning CLI-only packages from Cargo.lock.
+  const cargoManifest = join(source, "Cargo.toml");
+  writeFileSync(cargoManifest, readFileSync(cargoManifest, "utf8").replace(/^    "apps\/cli",\n/m, ""));
+  execFileSync("cargo", ["update", "--workspace"], { cwd: source, env, stdio: "inherit" });
+
   const manifest = readJson(join(source, "manifest.json"));
   const versions = readJson(join(source, "versions.json"));
   assert.deepEqual(manifest, readJson(join(source, plugin, "manifest.json")));

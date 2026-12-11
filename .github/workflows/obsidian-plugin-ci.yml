@@ -89,13 +89,13 @@ jobs:
         env:
           # Empty when root manifests changed, so every package runs.
           SINCE_FILTER: ${{ steps.affected.outputs.since-filter }}
-        run: pnpm -r --if-present ${SINCE_FILTER:+"$SINCE_FILTER"} --filter '!@synch/api' --filter '!@synch/cli' run typecheck
+        run: pnpm -r --if-present ${SINCE_FILTER:+"$SINCE_FILTER"} --filter '!@synch/api' run typecheck
 
       - name: Test affected packages
         if: steps.affected.outputs.affected == 'true'
         env:
           SINCE_FILTER: ${{ steps.affected.outputs.since-filter }}
-        run: pnpm -r --if-present ${SINCE_FILTER:+"$SINCE_FILTER"} --filter '!@synch/api' --filter '!@synch/cli' run test --run
+        run: pnpm -r --if-present ${SINCE_FILTER:+"$SINCE_FILTER"} --filter '!@synch/api' run test --run
 
       - name: Build without local environment configuration
         if: steps.affected.outputs.affected == 'true'

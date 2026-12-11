@@ -28,6 +28,34 @@ pub struct Entry {
     #[serde(skip)]
     pub(super) delete_path: Option<String>,
 }
+impl From<crate::store::ReconcileState> for Entry {
+    fn from(state: crate::store::ReconcileState) -> Self {
+        Self {
+            entry_id: state.entry_id,
+            local: state.local,
+            remote: state.remote.map(|r| Row {
+                entry_id: r.entry_id,
+                path: r.path,
+                revision: Some(r.revision),
+                deleted: r.deleted,
+                blob_id: r.blob_id,
+                hash: r.hash,
+                updated_at: r.updated_at,
+                ..Row::default()
+            }),
+            dirty: state.dirty.map(|p| mutation::Pending {
+                entry_id: p.entry_id,
+                op: p.op,
+                base_revision: p.base_revision,
+                blob_id: p.blob_id,
+                hash: p.hash,
+                encrypted_metadata: p.encrypted_metadata,
+            }),
+            delete_path: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Options {
     pub lookup: bool,
@@ -74,6 +102,9 @@ pub trait Scan {
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
 
+    async fn entries(&self) -> Result<Vec<Entry>, Self::Error> {
+        self.local().query(Query::ReconcileStates).await
+    }
     fn stale(&self) -> Self::Error;
     async fn files(
         &self,
@@ -256,7 +287,7 @@ pub(crate) async fn attempt<S: Scan>(
     }
     files.exclude(rules, &mut exclusions).await?;
     check()?;
-    let entries = io.local().query(Query::ReconcileStates).await?;
+    let entries = io.entries().await?;
     let mut changes = Changes::default();
     let entries = selection::select(
         io,

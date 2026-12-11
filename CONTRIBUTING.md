@@ -89,7 +89,7 @@ pnpm install --frozen-lockfile
 pnpm build:wasm
 ```
 
-The CLI and plugin build and dev commands regenerate Wasm automatically.
+The plugin build and dev commands regenerate Wasm automatically. Build the native CLI with `pnpm build:cli` and run its tests with `cargo test --locked -p synch-cli -p sync-native`.
 Before running tests, type checks or benchmarks directly, run `pnpm build:wasm`
 after cloning, switching revisions or changing Rust. Restart a running dev
 server after Rust changes. API-only development does not require Rust.

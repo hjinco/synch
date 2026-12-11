@@ -1,75 +1,52 @@
-# @synch/cli
+# Synch CLI
 
-Headless CLI for Synch, the end-to-end encrypted Obsidian Sync alternative. It
-drives `@synch/sync-runtime` with Node host adapters so a vault directory can be
-synchronized from servers, containers, or scripts without Obsidian.
+**Experimental.** Any update may change commands or the local database format and break compatibility with existing scripts or sync state.
 
-Requires Node.js >= 22.5 (`node:sqlite`, global `fetch`/`WebSocket`/WebCrypto).
-
-## Commands
+Sync a vault directory from a terminal using the same encryption and sync engine as the Obsidian plugin. Build the standalone executable with the repository's pinned Rust toolchain.
 
 ```sh
-synch login                          # device-code sign-in (prints URL + code)
-synch logout                         # sign out, clear stored keys
-synch vault connect --vault-id <id>  # unlock a remote vault for a directory
-synch pull                           # download only; never upload local changes
-synch sync                           # one-shot synchronization
-synch watch                          # keep syncing until interrupted or stopped by a terminal sync error
-synch status                         # account, vault, and sync state
+cargo install --locked --path apps/cli
+synch login --api-url https://api.synch.run
+synch --vault ~/Notes vault connect --vault-id <id>
+synch --vault ~/Notes sync
 ```
 
-`synch pull` never scans for local changes and never uploads pending local
-mutations. Remote versions replace differing files in the target directory, so
-use it only for read-only replicas or backup staging directories.
+`login` prints a browser verification URL and device code. `vault connect` prompts for the vault password and accepts a line from standard input when used in a pipeline. Commands default to the current directory. The API origin is selected from `--api-url`, `SYNCH_API_URL`, the saved login, then `http://127.0.0.1:8787`. Each saved session belongs to its API origin.
 
-Common options: `--vault <path>` (default: current directory) and
-`--api-url <url>` (or the `SYNCH_API_URL` environment variable). The API URL
-is saved with the session token after a successful login. Subsequent commands
-use `--api-url`, then `SYNCH_API_URL`, then the saved login URL, then the default
-`http://127.0.0.1:8787`, in that order. A token saved for another API URL is not
-sent to an overridden server; log in again to replace the single saved login.
-Existing credentials without an API URL retain the previous resolution behavior;
-the URL is saved after their session is successfully verified. Logout clears
-both the token and its URL.
+| Command | Behavior |
+| --- | --- |
+| `login` | Authorize this CLI using a browser. |
+| `logout` | Sign out and clear saved vault keys. |
+| `vault connect --vault-id <id>` | Unlock the remote vault for the selected directory. |
+| `sync` | Scan the directory, reconcile edits with the server and exit. |
+| `pull` | Download remote changes. Use a replica or backup staging directory because remote versions can overwrite local edits. |
+| `watch` | Synchronize until interrupted or stopped by a terminal sync error. |
+| `status` | Show the account, remote vault, cursor and pending changes. Available while another process watches the vault. |
 
-A local scan must complete before `synch sync` starts uploading changes.
-Permission and I/O errors, including errors reading Obsidian configuration
-directories, abort the scan and make the command exit with code 1. Files that
-could not be inspected are not treated as deleted. Restore filesystem access
-and retry; genuine local deletions continue to synchronize normally.
+## Local storage
 
-## Filesystem links
+The CLI and native apps use the same per-user Synch data directory.
 
-The selected vault directory is resolved to its canonical path. Symlinks below
-that root and their descendants are excluded from uploads, downloads, and
-deletions. Other files continue syncing. This includes dangling links and links
-pointing elsewhere inside the vault, matching the scanner's existing policy.
-Configuration files use the same exclusions. Excluding a previously synced path
-does not delete the remote file.
+| Platform | Default directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/Synch` |
+| Linux | `$XDG_DATA_HOME/synch` (defaults to `~/.local/share/synch`) |
+| Windows | `%LOCALAPPDATA%\Synch` |
 
-The client retains remote metadata for excluded paths without marking their
-contents as locally applied. After a link is removed or replaced by an ordinary
-directory, the next sync checks a fresh server snapshot and resumes syncing that
-path, including after a CLI restart. Direct filesystem operations still reject
-symlinks as a final safety check if the filesystem changes during a sync.
+Set `SYNCH_DATA_DIR` to an absolute directory to select a separate profile. Use the same profile in all native clients working on a folder. The data directory and the vault must be separate directory trees.
 
-These checks prevent sync from following existing links. They are not a sandbox
-against a local process concurrently replacing directories during filesystem
-operations; descriptor-relative OS APIs would be needed for that guarantee.
+Each connected folder gets its own local ID and `vaults/<local-id>/sync.sqlite`. This database contains the cursor, queued edits, encrypted blobs and recovery journals. The adjacent `writer.lock` allows one native writer at a time. Run `synch status` to see the active state directory, including while `watch` is running.
 
-## State layout
+`vaults.sqlite` records each folder’s filesystem identity and last connected path. A rename on the same volume retains the replica when the filesystem supplies a stable directory ID. Connect a copied or replaced folder to register a fresh replica. Login and unlocked keys are kept separately in `credentials.json`, with owner-only file permissions on Unix.
 
-- `<vault>/.synch/sync.sqlite` — local sync store (`node:sqlite`), never synced.
-- `<vault>/.synch/cli.lock` — exclusive per-vault process lock with stale-lock
-  recovery.
-- `~/.config/synch/credentials.json` (XDG-aware, `chmod 600`) — session token
-  and per-vault remote vault keys, stored outside the vault.
+The vault holds temporary files for atomic installation and interrupted merges. Filesystems without a usable directory creation time or file ID also use a small identifier in `.synch/directory-id`. Synch excludes `.synch` and symlinks below the vault root. Incomplete scans stop before inaccessible files can be treated as deletions.
 
 ## Development
 
 ```sh
-pnpm -C apps/cli dev -- status       # run from sources via tsx
-pnpm -C apps/cli test                # vitest
-pnpm -C apps/cli typecheck           # tsc
-pnpm -C apps/cli build               # bundle to dist/synch.js
+cargo run --locked -p synch-cli -- --help
+cargo test --locked -p synch-cli -p sync-native
+pnpm build:cli
 ```
+
+The release executable is `target/release/synch` (`synch.exe` on Windows).

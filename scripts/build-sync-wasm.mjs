@@ -27,7 +27,7 @@ const buildEnv = {
 const cargoBuild = ["build", "--locked", "--target", "wasm32-unknown-unknown", "--target-dir", target];
 run("cargo", [...cargoBuild, "--release", "-p", "sync-runtime-wasm", "--lib", "--example", "crypto_fixtures"], buildEnv);
 run("cargo", [...cargoBuild, "--profile", "vault-crypto-release", "-p", "vault-crypto"], buildEnv);
-// The CLI and plugin can build concurrently in the same workspace.
+// Multiple consumers can build concurrently in the same workspace.
 const out = mkdtempSync(join(target, "sync-runtime-bindings-"));
 process.on("exit", () => rmSync(out, { recursive: true, force: true }));
 function publish(path, file, content) {

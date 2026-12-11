@@ -1,0 +1,157 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use sync_platform::{Content, VaultContent};
+use sync_runtime::{
+    memory::{ContentReservation, RetryCache},
+    pull::payload::{self, Cached},
+    push::payload as push,
+};
+
+#[derive(Clone)]
+pub struct Io<C> {
+    pub(super) run: Run,
+    pub(super) context: C,
+}
+type Lease = ContentReservation<Vec<u8>, Error>;
+impl<C> Content for Io<C> {
+    type Error = Error;
+    type Bytes = Vec<u8>;
+    type Transfer = ();
+    type Reservation = Lease;
+    fn retain(&self, r: &Lease, n: f64) -> Result<()> {
+        r.retain(n)
+    }
+    fn release(&self, r: &Lease) {
+        r.release()
+    }
+    async fn read(&self, path: &str) -> Result<Vec<u8>> {
+        let vault = self.run.vault.clone();
+        let path = path.to_owned();
+        blocking(move || vault.read_bytes(&path)).await
+    }
+    async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
+        blocking(move || Ok((format!("{:x}", Sha256::digest(&b)), b))).await
+    }
+    async fn begin(&self, _: &(), _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn end(&self, _: &(), _: &str, _: bool) -> Result<()> {
+        Ok(())
+    }
+}
+impl<C> VaultContent for Io<C> {
+    async fn exists(&self, path: &str) -> Result<bool> {
+        sync_runtime::vault::Writer::exists(&self.run.vault, path).await
+    }
+    async fn size(&self, path: &str) -> Result<f64> {
+        Ok(self
+            .run
+            .vault
+            .file_stat(path)?
+            .ok_or(Error::StaleLocal)?
+            .size)
+    }
+    fn comparable(&self, text: &Vec<u8>, path: &str) -> Result<bool> {
+        Ok(self.run.vault.can_replace(path) && std::str::from_utf8(text).is_ok())
+    }
+}
+pub type Download = Io<application::BlobTransfers<Run, LocalTasks<Error>>>;
+pub type Upload = Io<application::UploadContent<Run, LocalTasks<Error>, Vec<u8>>>;
+impl payload::Host for Download {
+    type Crypto = Crypto;
+    fn invalid(s: &str) -> Error {
+        invalid(s)
+    }
+    fn snapshot_changed(&self, path: &str) -> Error {
+        Error::FilesChanged(vec![path.into()])
+    }
+    fn cipher(&self) -> &Cipher<Crypto> {
+        &self.run.cipher
+    }
+    async fn reserve(&self, n: f64) -> Result<Lease> {
+        self.run.live.budget.request(n).await
+    }
+    fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
+        Ok(())
+    }
+    fn observe(&self, _: &(), _: f64) {}
+    async fn download(&self, id: &str, _: &()) -> Result<Vec<u8>> {
+        let access = self.run.access.clone();
+        self.context
+            .download(id, (), async move |vault, id, check| {
+                if vault != access.vault {
+                    return Err(invalid("Vault changed during download"));
+                }
+                access.download(&id, &check).await
+            })
+            .await
+    }
+    async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
+        self.run.store.cached(id)
+    }
+    async fn cache(&self, b: Cached<'_, Vec<u8>>) -> Result<()> {
+        self.run
+            .store
+            .cache(b.blob_id, b.hash, b.bytes, b.entry_id, local::now())
+    }
+    fn atomic_writes(&self) -> bool {
+        true
+    }
+    fn uuid(&self) -> Result<String> {
+        Ok(uuid::Uuid::new_v4().to_string())
+    }
+    fn now(&self) -> f64 {
+        local::now()
+    }
+}
+impl push::Host for Upload {
+    type Crypto = Crypto;
+    fn invalid(s: &str) -> Error {
+        invalid(s)
+    }
+    fn cipher(&self) -> &Cipher<Crypto> {
+        &self.run.cipher
+    }
+    async fn reserve(&self, n: f64) -> Result<Lease> {
+        self.context.cache.budget().request(n).await
+    }
+    fn observe(&self, _: &(), _: f64) {}
+    async fn upload(
+        &self,
+        id: &str,
+        path: &str,
+        bytes: &Vec<u8>,
+        _: &(),
+    ) -> Result<push::Uploaded> {
+        let access = self.run.access.clone();
+        let vault_fs = self.run.vault.clone();
+        let path_check = path.to_owned();
+        self.context
+            .transfers
+            .upload(
+                id,
+                path,
+                bytes.clone(),
+                (),
+                async move |vault, id, bytes, check| {
+                    use sync_runtime::transfer::UploadFailure;
+                    if vault != access.vault {
+                        return Err(UploadFailure::Host(invalid("Vault changed during upload")));
+                    }
+                    access
+                        .upload(&id, &bytes, &|| {
+                            check()?;
+                            if vault_fs.excluded(&path_check)? {
+                                return Err(Error::StaleLocal);
+                            }
+                            Ok(())
+                        })
+                        .await
+                },
+            )
+            .await
+    }
+    fn retry_cache(&self) -> &RetryCache<Vec<u8>, Error> {
+        &self.context.cache
+    }
+}

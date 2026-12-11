@@ -40,7 +40,12 @@ impl<R: SessionFiles> PullFiles<R> {
 impl<R: SessionFiles> PathFilter for PullFiles<R> {
     type Error = <R as Connection>::Error;
     async fn excluded(&self, path: &str) -> Result<bool, Self::Error> {
-        Ok(self.selection.excluded(self.policy.excluded(path).await?))
+        let exclusion = if self.policy.host.storage_excluded(path).await? {
+            crate::rules::Exclusion::Storage(true)
+        } else {
+            self.policy.excluded(path).await?
+        };
+        Ok(self.selection.excluded(exclusion))
     }
 }
 impl<R: SessionFiles<Store: PullStore>> SelectionStore for PullFiles<R> {

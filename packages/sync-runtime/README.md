@@ -1,6 +1,6 @@
 # Rust sync runtime
 
-The Obsidian plugin and TypeScript CLI call [SyncRuntime](src/runtime.ts).
+The Obsidian plugin calls [SyncRuntime](src/runtime.ts).
 Each call crosses the [Wasm adapter](../../crates/sync-runtime-wasm/src/application.rs)
 into the same [Rust operations](../../crates/sync-runtime/src/application.rs)
 available to native hosts. Rust combines overlapping requests, schedules scans
@@ -25,7 +25,7 @@ scan and defers automatic transfers while it reconciles the latest selection.
 The [engine factory](src/engine.ts) owns the lifetime of the content runtime it creates.
 The [host adapter](src/host/index.ts) supplies JavaScript callbacks to Wasm.
 The [Rust engine](../../crates/sync-runtime) owns transfer scheduling, recovery and sync decisions.
-The [native CLI design](../../docs/native-sync-cli.md) maps its ports to OS adapters.
+The [native adapters](../../crates/sync-native) connect the Rust engine to the filesystem, SQLite and the network.
 
 Import the [public entry points](package.json) from applications.
 
@@ -86,9 +86,9 @@ and [available interruption points](../../crates/sync-runtime/src/test_support/f
 Use `device.faults().fail(point, occurrence)` to exercise ordinary error handling.
 
 The native harness models process loss in memory. The
-[store contract](tests/support/contracts/reopen.ts) also closes and reopens the CLI
-SQLite store and the plugin Dexie store after a partial write. Both tests use
-an in-memory vault. Neither simulates OS power loss.
+[store contract](tests/support/contracts/reopen.ts) also closes and reopens the plugin
+Dexie store after a partial write. The native CLI exercises on-disk SQLite
+across process restarts in the mixed-client E2E suite.
 
 ## Runtime lifecycle
 
@@ -210,9 +210,7 @@ to the application.
 
 Stop the host event source before calling `dispose()`. The runtime cancels queued
 transfers, waits for admitted work, closes the attached store and releases the
-content runtime it owns. Repeated calls share the same promise. The CLI uses
-`dispose({ drain: true })` to wait for queued local writes before shutdown and
-releases the vault lock last. Use `drain()` to wait while keeping a session open.
+content runtime it owns. Repeated calls share the same promise. Pass `{ drain: true }` to wait for queued local writes before shutdown. Use `drain()` to wait while keeping a session open.
 To keep a store open, detach it after work settles and before disposal.
 
 ## Data across Wasm
@@ -250,9 +248,9 @@ runtime, read or reservation to finish releases the budget.
 
 ## Native CLI
 
-The [native adapter guide](../../docs/native-sync-cli.md) covers the shared
-session, transfer driver and one-shot command. The current CLI and Obsidian
-plugin both use Wasm. Native tests run the Rust engine with a scripted peer.
+The [CLI](../../apps/cli/README.md) links the runtime directly.
+[Mixed-client tests](../../tests/sync-e2e/scenarios/native-cli.test.ts) run the binary alongside
+a Wasm client against the Node and Cloudflare APIs.
 
 ## Tests
 

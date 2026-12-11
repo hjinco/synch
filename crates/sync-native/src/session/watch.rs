@@ -1,0 +1,203 @@
+use super::{local::LocalIo, *};
+use notify::{
+    Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind,
+};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use sync_runtime::{
+    local::events::{
+        self, Change, FileRead, Observer, Outcome,
+        dispatch::{Inspection, Kind, Rename, Source},
+    },
+    operations::events::{EventHost, QueuedEvent, submit},
+};
+
+/// Structural and ambiguous events need the scanner's rename and deferred-path
+/// handling. Ordinary content changes can use the runtime's single-file path.
+#[derive(Default)]
+struct Changes {
+    rescan: bool,
+    modified: BTreeSet<String>,
+}
+impl Changes {
+    fn add(&mut self, base: &Path, event: notify::Result<Event>) -> bool {
+        let Ok(event) = event else {
+            self.rescan = true;
+            return true;
+        };
+        if event.need_rescan() {
+            self.rescan = true;
+            return true;
+        }
+        if matches!(event.kind, EventKind::Access(_)) {
+            return false;
+        }
+        let mut changed = event.paths.is_empty();
+        self.rescan |= changed;
+        for path in &event.paths {
+            let Some(relative) = path.strip_prefix(base).ok().and_then(Path::to_str) else {
+                self.rescan = true;
+                return true;
+            };
+            let path = relative.replace(std::path::MAIN_SEPARATOR, "/");
+            if path
+                .split('/')
+                .any(|c| c.eq_ignore_ascii_case(".synch") || c.eq_ignore_ascii_case(".git"))
+            {
+                continue;
+            }
+            changed = true;
+            if matches!(event.kind, EventKind::Modify(ModifyKind::Data(_)))
+                && self.modified.len() < 256
+            {
+                self.modified.insert(path);
+            } else {
+                self.rescan = true;
+            }
+        }
+        changed
+    }
+}
+struct Modified {
+    run: Run,
+    path: String,
+}
+impl Source for Modified {
+    type Error = Error;
+    type File = ();
+    fn current(&self) -> Result<bool> {
+        Ok(self.run.watcher.borrow().is_some())
+    }
+    fn kind(&self) -> Result<Kind> {
+        Ok(Kind::Watch)
+    }
+    fn path(&self) -> Result<String> {
+        Ok(self.path.clone())
+    }
+    fn file(&self) {}
+    fn rename(&self) -> Result<Rename<()>> {
+        Err(invalid("Unexpected rename in content notification"))
+    }
+    async fn inspect(&self) -> Result<Inspection<()>> {
+        let vault = &self.run.vault;
+        if vault.excluded(&self.path)?
+            || !vault.rules.select(&self.path, false).included
+            || vault.file_stat(&self.path)?.is_none()
+        {
+            return Ok(Inspection::Ignore);
+        }
+        Ok(Inspection::File(()))
+    }
+}
+impl Observer for LocalIo<String> {
+    type Reservation = ();
+    async fn reserve(&self, _: f64) -> Result<()> {
+        Ok(())
+    }
+    async fn read_file(&self, _: &()) -> Result<FileRead> {
+        let vault = self.vault.clone();
+        let path = self.source.clone();
+        blocking(move || {
+            let stat = vault.file_stat(&path)?.ok_or(Error::StaleLocal)?;
+            let hash = vault.hash(&path, stat)?;
+            Ok(FileRead::Ready(events::Content {
+                hash,
+                stat: Some(stat),
+            }))
+        })
+        .await
+    }
+}
+impl EventHost for Run {
+    type File = ();
+    async fn observe(
+        &self,
+        path: String,
+        change: Change,
+        _: Option<()>,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Outcome> {
+        let io = LocalIo {
+            run: self.clone(),
+            source: path.clone(),
+        };
+        self.engine
+            .observe(path, change, check, |store| Ok((store, io, true)))
+            .await
+    }
+    fn record(&self, _: &QueuedEvent<'_>) -> Result<()> {
+        Ok(())
+    }
+    fn notify(&self) -> Result<()> {
+        self.engine.local_changed(self)
+    }
+}
+impl Run {
+    pub(super) fn watch_files(&self) -> Result<()> {
+        let (send, mut recv) = tokio::sync::mpsc::channel(1);
+        let root = self.vault.path("")?;
+        let base = root.clone();
+        let pending = Arc::new(Mutex::new(Changes::default()));
+        let observed = pending.clone();
+        let mut watcher = RecommendedWatcher::new(
+            move |event| {
+                if observed
+                    .lock()
+                    .expect("watch queue poisoned")
+                    .add(&base, event)
+                {
+                    let _ = send.try_send(());
+                }
+            },
+            Config::default().with_follow_symlinks(false),
+        )
+        .map_err(|e| invalid(&e.to_string()))?;
+        watcher
+            .watch(&root, RecursiveMode::Recursive)
+            .map_err(|e| invalid(&e.to_string()))?;
+        self.watcher.replace(Some(watcher));
+        let weak = Rc::downgrade(&self.0);
+        self.tasks.spawn(async move {
+            while recv.recv().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                while recv.try_recv().is_ok() {}
+                let Some(session) = weak.upgrade() else { break };
+                let run = Run(session);
+                if run.watcher.borrow().is_none() {
+                    break;
+                }
+                let changes = std::mem::take(&mut *pending.lock().expect("watch queue poisoned"));
+                if let Err(e) = run.apply_events(changes).await {
+                    use sync_runtime::scheduler::errors::FailureHost;
+                    let _ = run.surface(&e);
+                }
+            }
+        });
+        Ok(())
+    }
+    async fn apply_events(&self, changes: Changes) -> Result<()> {
+        if changes.rescan {
+            return self.engine.request_reconcile(self).await;
+        }
+        for path in changes.modified {
+            if self.watcher.borrow().is_none() {
+                break;
+            }
+            let change = Modified {
+                run: self.clone(),
+                path,
+            };
+            if let Err(error) = submit(self.clone(), change)?.await {
+                if matches!(error, Error::StaleLocal) {
+                    return self.engine.request_reconcile(self).await;
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
