@@ -13,11 +13,15 @@ Keep any existing project-name override when switching.
 
 ## Publishing
 
-`API CI` calls `.github/workflows/api-image.yml` after its API tests, builds,
-and Docker smoke test succeed on `main` in `hjinco/synch`. Pull requests and
-forks cannot publish. Changes to the image workflow and `.dockerignore` also
-trigger API CI. To publish manually, run **API CI** with **Run workflow** on
-`main`; it runs the same checks before publishing.
+**Deploy API** publishes the image for the selected `main` commit in
+`hjinco/synch` once the deployment, D1 migrations, and Docker upgrade check
+succeed. If you select `defer_migrations`, run the deployment again with that
+option cleared to apply migrations and publish.
+
+**API CI** still tests Docker upgrades on API changes. To try a commit before
+publication, check it out and run `docker compose up -d --build` from `apps/api`.
+
+To retry publication for the same commit, rerun the failed job in **Deploy API**.
 
 The workflow uses the repository's `GITHUB_TOKEN` with `packages: write`.
 No registry password or personal access token is needed. It builds the existing
@@ -25,7 +29,7 @@ Dockerfile for `linux/amd64` and `linux/arm64` and publishes a shared manifest:
 
 - `latest`: advances when the tested commit descends from the already published
   revision. Unrelated commits on `main` do not suppress publishing, and an older
-  CI run finishing late cannot replace a newer published revision.
+  run finishing late cannot replace a newer published revision.
 - `sha-<full-commit-SHA>`: a tag identifying the source commit. Re-running a build
   can resolve newer base images, so pin a digest for an exact immutable image.
 
@@ -40,7 +44,7 @@ API images are independent of Obsidian plugin release tags.
 
 ## First publication
 
-1. Merge the workflow and let **API CI** succeed (or run it manually on `main`).
+1. Run **Deploy API** on `main` with `defer_migrations` cleared.
 2. Open the `synch-api` package settings under the `hjinco` GitHub account and
    set **Change visibility → Public**. GHCR packages are private on first
    publication even when the source repository is public. If the package

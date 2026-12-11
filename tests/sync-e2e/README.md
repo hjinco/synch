@@ -76,7 +76,8 @@ assertion and scenario lifecycles are not reused as benchmark timing boundaries.
 
 ## Self-hosted Docker upgrade
 
-For API changes, API CI calls `sync-docker-upgrade.yml` before publishing.
+API CI calls `sync-docker-upgrade.yml` for API changes. Deploy API also runs
+this check on the selected commit before publishing the Docker image.
 It builds the candidate image once, checks its health and tests the upgrade on
 the same runner. Changes to the Docker test or its workflow also run this check
 directly. You can run it manually from Actions.

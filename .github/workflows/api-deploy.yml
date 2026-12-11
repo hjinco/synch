@@ -19,6 +19,10 @@ jobs:
   sync-e2e:
     uses: ./.github/workflows/sync-e2e.yml
 
+  docker-upgrade:
+    if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' && !inputs.defer_migrations
+    uses: ./.github/workflows/sync-docker-upgrade.yml
+
   deploy:
     needs: sync-e2e
     runs-on: ubuntu-latest
@@ -78,3 +82,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  publish-image:
+    needs: [deploy, docker-upgrade]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/api-image.yml

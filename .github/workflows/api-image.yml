@@ -1,6 +1,5 @@
 name: Publish API image
 
-# Called only after API CI, including the Docker smoke test, succeeds.
 on:
   workflow_call:
 
@@ -10,13 +9,13 @@ permissions:
 
 concurrency:
   group: publish-api-image
-  # Keep pending publications when an older commit finishes CI later.
+  # Serialize updates to latest across deployments and retries.
   queue: max
   cancel-in-progress: false
 
 jobs:
   publish:
-    if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
 
     steps:

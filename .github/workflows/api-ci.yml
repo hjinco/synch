@@ -34,7 +34,7 @@ on:
       - ".github/actions/detect-affected/action.yml"
 
 concurrency:
-  # Only supersede runs for the same PR; main publications keep their own queue.
+  # Only supersede runs for the same PR.
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -202,11 +202,3 @@ jobs:
           for result in $CHECK_RESULTS; do
             test "$result" = success
           done
-
-  publish-image:
-    needs: [detect, api]
-    if: needs.detect.outputs.api-affected == 'true' && github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/api-image.yml
