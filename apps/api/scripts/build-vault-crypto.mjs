@@ -76,7 +76,7 @@ export async function buildVaultCrypto({ check = false } = {}) {
     const existing = (await readdir(vendorDir)).sort();
     if (JSON.stringify(existing) !== JSON.stringify([...files.keys()].sort()))
       throw new Error(
-        "Vault crypto vendor files are stale; run pnpm build:public",
+        "Vault crypto vendor files are stale; run pnpm -C apps/api build:vault-crypto",
       );
   }
   if (!check) {
@@ -89,7 +89,7 @@ export async function buildVaultCrypto({ check = false } = {}) {
     if (check) {
       if (!(await readFile(filename)).equals(contents))
         throw new Error(
-          `${filename} is stale; run pnpm build:public and commit the result`,
+          `${filename} is stale; regenerate with pnpm -C apps/api build:vault-crypto`,
         );
     } else {
       // Avoid retriggering Wrangler's web/ watcher when nothing changed.

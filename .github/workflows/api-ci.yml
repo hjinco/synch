@@ -8,6 +8,8 @@ on:
       - ".github/workflows/sync-docker-upgrade.yml"
       - "apps/api/**"
       - "packages/**"
+      - ".github/scripts/update-vault-crypto.sh"
+      - ".cargo/**"
       - "crates/vault-crypto/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -17,6 +19,7 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
       - "scripts/sync-api-lockfile.mjs"
       - "scripts/api-lockfile/**"
       - ".github/workflows/api-ci.yml"
@@ -29,6 +32,9 @@ on:
       - main
     paths: *api-inputs
 
+permissions:
+  contents: read
+
 concurrency:
   # Only supersede runs for the same PR.
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -40,6 +46,7 @@ jobs:
 
     outputs:
       docker-affected: ${{ steps.affected.outputs.affected == 'true' || steps.docker.outputs.changed == 'true' }}
+      vault-affected: ${{ steps.vault.outputs.affected }}
       api-affected: ${{ steps.affected.outputs.affected }}
 
     steps:
@@ -53,7 +60,21 @@ jobs:
         uses: ./.github/actions/detect-affected
         with:
           package-dir: apps/api
-          full-run-paths: .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto crates/vault-crypto Cargo.toml Cargo.lock rust-toolchain.toml scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm scripts/sync-api-lockfile.mjs scripts/api-lockfile
+          full-run-paths: .github/scripts/update-vault-crypto.sh .cargo .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto crates/vault-crypto Cargo.toml Cargo.lock rust-toolchain.toml scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm scripts/sync-api-lockfile.mjs scripts/api-lockfile
+
+      - id: vault
+        if: steps.affected.outputs.affected == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null ||
+             ! git diff --quiet "$BASE" HEAD -- \
+               crates/vault-crypto packages/vault-crypto .cargo Cargo.toml Cargo.lock rust-toolchain.toml \
+               scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm .github/scripts/update-vault-crypto.sh \
+               apps/api/scripts/build-vault-crypto.mjs apps/api/web/vendor apps/api/package.json \
+               package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json .github/workflows/api-ci.yml; then
+            echo "affected=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - id: docker
         if: steps.affected.outputs.affected == 'false'
@@ -65,13 +86,58 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-  checks:
+  prepare:
     needs: detect
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      # A bot push to main does not start another push workflow.
+      sha: ${{ github.event_name == 'push' && steps.update.outputs.sha || github.sha }}
+    steps:
+      - id: writable
+        if: >-
+          needs.detect.outputs.vault-affected == 'true' &&
+          (github.event_name == 'push' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login != 'dependabot[bot]'))
+        run: echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        if: steps.writable.outputs.enabled == 'true'
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+        if: steps.writable.outputs.enabled == 'true'
+
+      - uses: actions/setup-node@v6
+        if: steps.writable.outputs.enabled == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: ./.github/actions/setup-sync-wasm
+        if: steps.writable.outputs.enabled == 'true'
+
+      - name: Refresh the committed vault crypto bundle
+        id: update
+        if: steps.writable.outputs.enabled == 'true'
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash .github/scripts/update-vault-crypto.sh
+
+  checks:
+    needs: [detect, prepare]
     if: needs.detect.outputs.api-affected == 'true'
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: pnpm/action-setup@v6
 
@@ -101,12 +167,14 @@ jobs:
       - run: pnpm -C apps/api test:unit
 
   node-e2e:
-    needs: detect
+    needs: [detect, prepare]
     if: needs.detect.outputs.api-affected == 'true'
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: pnpm/action-setup@v6
 
@@ -124,12 +192,14 @@ jobs:
       - run: pnpm -C apps/api test:e2e:node
 
   cloudflare-integration:
-    needs: detect
+    needs: [detect, prepare]
     if: needs.detect.outputs.api-affected == 'true'
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: pnpm/action-setup@v6
 
@@ -154,12 +224,14 @@ jobs:
           SYNC_TOKEN_SECRET: ci-sync-token-secret-that-is-long-enough
 
   build:
-    needs: detect
+    needs: [detect, prepare]
     if: needs.detect.outputs.api-affected == 'true'
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: pnpm/action-setup@v6
 
@@ -197,15 +269,17 @@ jobs:
         run: pnpm -C apps/api build:cloudflare:managed
 
   docker-upgrade:
-    needs: detect
+    needs: [detect, prepare]
     if: needs.detect.outputs.docker-affected == 'true'
     uses: ./.github/workflows/sync-docker-upgrade.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
     permissions:
       contents: read
 
   # Preserve the existing api check name while collecting every parallel result.
   api:
-    needs: [detect, checks, node-e2e, cloudflare-integration, build, docker-upgrade]
+    needs: [detect, prepare, checks, node-e2e, cloudflare-integration, build, docker-upgrade]
     if: always()
     runs-on: ubuntu-latest
 

@@ -5,10 +5,8 @@ import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import { createBuilder } from "vite";
 import { publicUiPaths } from "../src/server/http/public-ui-paths.mjs";
-import { buildVaultCrypto } from "./build-vault-crypto.mjs";
 
 const projectDir = fileURLToPath(new URL("../", import.meta.url));
-await buildVaultCrypto();
 const builder = await createBuilder({
   configFile: path.join(projectDir, "vite.config.mts"),
 });

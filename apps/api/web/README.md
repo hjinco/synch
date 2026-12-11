@@ -16,9 +16,7 @@ organizations they can manage.
 From the repository root:
 
 ```sh
-pnpm build:wasm
 pnpm -C apps/api build:public
-pnpm -C apps/api check:vault-crypto
 pnpm -C apps/api typecheck:web
 pnpm -C apps/api test:web
 ```
@@ -26,10 +24,14 @@ pnpm -C apps/api test:web
 Edit `web/`, not `public/`. `build:public` replaces `apps/api/public` with the
 browser assets, including hashed JS/CSS and copied `static/` files. It also builds
 TanStack Start’s server entry in `generated/server/`, which both runtimes use for authentication pages.
-`public/` is ignored by Git. Commit `web/` source, static assets, and generated
-`web/vendor/` changes. `check:vault-crypto` verifies the committed crypto bundle
-and declarations against the shared source without rewriting them. CI runs this
-check before any build so a stale vendor artifact cannot be silently refreshed.
+`public/` is ignored by Git. Commit the web source and static assets. API CI regenerates `web/vendor/`
+on Linux when crypto build inputs change on a same-repository PR or a push to
+`main`. CI pushes generated changes with the built-in `GITHUB_TOKEN`. On a PR,
+a maintainer selects **Approve workflows to run** on the PR to start checks for
+the new commit. Those checks use GitHub’s merge commit, including changes from
+the base branch. On `main`, the same run checks the updated revision.
+Fork and Dependabot PRs only verify the committed files.
+Manual API deployments verify the committed files before building.
 The unit and Node E2E test commands build the UI before testing its generated
 assets. CI also checks locale keys and runs React interaction tests.
 
@@ -47,8 +49,7 @@ including Docker builds. `dev:node` also builds first.
 Deploy to Cloudflare copies only `apps/api`, and the Docker build also has no
 shared package source. `web/vendor/vault-crypto.js` and its TypeScript declarations
 are therefore committed generated artifacts of `packages/vault-crypto/src`.
-In a workspace, `build:public` regenerates them and `check:vault-crypto` verifies them.
-Without that package, the same commands use the committed artifacts. Do not edit
+`build:public` consumes these files in both workspace and standalone builds. Do not edit
 vendor files or create a separate encryption implementation here.
 
 Vite bundles this module as a lazy, same-origin chunk. Vault password validation,
@@ -73,8 +74,9 @@ The ordinary `dev` command still serves the compiled UI on the API port.
 
 For a Node backend, run it on port 8787 with
 `PUBLIC_URL=http://127.0.0.1:5173` (and the normal Node configuration), then run
-`dev:web`. Run `build:public` after changing shared vault crypto source so the
-vendored module is refreshed before using the Vite dev server.
+`dev:web`. To preview shared vault crypto edits locally, run `pnpm build:wasm` and
+`pnpm -C apps/api build:vault-crypto` from the workspace root. CI generates the
+committed version on Linux.
 
 ## Optional Google and GitHub sign-in
 
