@@ -58,7 +58,7 @@ it("recognizes policies at the engine root and inside modules", () => {
 });
 
 function isInfrastructure(dependency: string): boolean {
-	const implementation = /^server\/(db|composition|(?:platform\/)?http|engine\/storage\/sqlite)(\/|$)/.test(dependency);
+	const implementation = /^server\/(db|composition|(?:platform\/)?http|engine\/adapters)(\/|$)/.test(dependency);
 	const framework = /^(node:|cloudflare:)|^(hono|drizzle-orm|better-auth|@better-auth|@hono|@cloudflare|@libsql|@polar-sh|better-sqlite3|ws)(\/|$)/.test(dependency);
 	return implementation || framework;
 }
@@ -90,12 +90,40 @@ it("keeps engine logic independent of frameworks and persistence", () => {
 	const violations: string[] = [];
 	for (const [path, dependencies] of graph) {
 		const engineLogic = path.startsWith("server/engine/") &&
-			!path.startsWith("server/engine/storage/sqlite/") &&
+			!path.startsWith("server/engine/adapters/") &&
 			!["server/engine/index.ts", "server/engine/create-vault-engine.ts"].includes(path);
 		if (!engineLogic && !(path.startsWith("server/engine/") && isPolicy(path))) continue;
 		for (const dependency of dependencies) {
 			if (isInfrastructure(dependency)) violations.push(path + " -> " + dependency);
 		}
+	}
+	expect(violations).toEqual([]);
+});
+
+it("keeps domain decisions closed over values and application code independent of adapters", () => {
+	const domain = "server/engine/domain/";
+	const application = "server/engine/application/";
+	const violations: string[] = [];
+	for (const [path, dependencies] of graph) {
+		if (!path.startsWith(domain) && !path.startsWith(application)) continue;
+		for (const dependency of dependencies) {
+			if (dependency.startsWith(domain)) continue;
+			if (path.startsWith(application) && dependency.startsWith(application)) continue;
+			violations.push(path + " -> " + dependency);
+		}
+		const file = resolve(sourceRoot, path);
+		const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+		function check(node: ts.Node): void {
+			if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+				const callee = node.expression.getText(source).replace(/^globalThis\./, "");
+				const ambientCall = /^(Date\.now|performance\.now|Math\.random|crypto\.(randomUUID|getRandomValues)|console\.\w+|setTimeout|clearTimeout|setInterval|clearInterval|fetch)$/;
+				if (ambientCall.test(callee) || (callee === "Date" && !node.arguments?.length)) {
+					violations.push(path + " calls " + callee);
+				}
+			}
+			ts.forEachChild(node, check);
+		}
+		check(source);
 	}
 	expect(violations).toEqual([]);
 });
@@ -107,8 +135,8 @@ it("keeps engine imports directed inward and wire validation outside the engine"
 		for (const dependency of dependencies) {
 			const publicOrFactory = /^server\/engine(?:\/(?:index|create-vault-engine)(?:\.ts)?)?$/.test(dependency);
 			const wireSchema = /^zod(?:\/|$)/.test(dependency);
-			const reverseEntryDependency = path.startsWith("server/engine/blobs/") &&
-				dependency.startsWith("server/engine/entries/");
+			const reverseEntryDependency = path.startsWith("server/engine/application/blobs/") &&
+				dependency.startsWith("server/engine/application/entries/");
 			if (publicOrFactory || wireSchema || reverseEntryDependency) {
 				violations.push(path + " -> " + dependency);
 			}

@@ -1,9 +1,10 @@
+import { createTestRuntime } from "../../../test/helpers/engine-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { socketServiceMock } from "../../../test/helpers/coordinator";
 import { closeAllTestSqliteCoordinators } from "../../../test/helpers/sqlite-coordinator";
 import { author, createTestEngine } from "../../../test/helpers/vault-engine";
 import { CoordinatorControlMessageHandler, createCoordinatorApi } from "../modules/sync";
-import { PersistentMaintenanceScheduler } from "./storage/sqlite/persistent-maintenance-scheduler";
+import { PersistentMaintenanceScheduler } from "./adapters/sqlite/persistent-maintenance-scheduler";
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -24,9 +25,9 @@ it("rechecks the vault pause before accepting a prepared socket", async () => {
 });
 
 it.each(["transient", "replay", "restart"] as const)("acknowledges and broadcasts once while recovering a lost alarm via %s", async (recovery) => {
-	const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+	const clock = createTestRuntime();
 	const socket = socketServiceMock();
-	const { engine, sqlite, alarm, statusWriter } = await createTestEngine({ socketGateway: socket });
+	const { engine, sqlite, alarm, statusWriter } = await createTestEngine({ runtime: clock, socketGateway: socket });
 	const handler = new CoordinatorControlMessageHandler(socket, createCoordinatorApi(engine));
 	const fail = () => { throw new Error("alarm unavailable"); };
 	if (recovery === "transient") alarm.setAlarm.mockImplementationOnce(fail);
@@ -55,14 +56,14 @@ it.each(["transient", "replay", "restart"] as const)("acknowledges and broadcast
 
 	const due = alarm.getAlarm();
 	if (due === null) throw new Error("health job has no alarm");
-	clock.mockReturnValue(due);
+	clock.advanceTo(due);
 	await engine.maintenance.run();
 	expect(statusWriter.upsert).toHaveBeenCalledWith(expect.objectContaining({ currentCursor: 1, entryCount: 1 }), due);
 });
 
 it("rolls entries and GC back together when the health job cannot be saved, then drains both jobs on retry", async () => {
-	const clock = vi.spyOn(Date, "now").mockReturnValue(100);
-	const { engine, sqlite, alarm, statusWriter } = await createTestEngine();
+	const clock = createTestRuntime();
+	const { engine, sqlite, alarm, statusWriter } = await createTestEngine({ runtime: clock });
 	const scheduler = new PersistentMaintenanceScheduler(sqlite.handle, alarm, "[test]");
 	sqlite.handle.exec(`CREATE TRIGGER fail_job BEFORE INSERT ON maintenance_jobs
 		WHEN NEW.key = 'health_summary_flush' BEGIN SELECT RAISE(ABORT, 'job unavailable'); END`);
@@ -83,13 +84,13 @@ it("rolls entries and GC back together when the health job cannot be saved, then
 	await expect(engine.entries.commit(author, input)).resolves.toMatchObject({ cursor: 2, broadcastCursor: 2 });
 	const healthAt = alarm.getAlarm();
 	if (healthAt === null) throw new Error("missing health alarm");
-	clock.mockReturnValue(healthAt);
+	clock.advanceTo(healthAt);
 	await engine.maintenance.run();
 	expect(statusWriter.upsert).toHaveBeenCalledWith(expect.objectContaining({ currentCursor: 2 }), healthAt);
 	const gcAt = alarm.getAlarm();
 	if (gcAt === null) throw new Error("missing history expiry alarm");
 	expect(gcAt).toBeGreaterThan(healthAt);
-	clock.mockReturnValue(gcAt);
+	clock.advanceTo(gcAt);
 	await engine.maintenance.run();
 	expect(statusWriter.upsert).toHaveBeenCalledWith(expect.objectContaining({ lastGcAt: gcAt }), gcAt);
 });

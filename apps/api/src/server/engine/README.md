@@ -1,33 +1,59 @@
 # Vault engine
 
-Each vault has one engine. Callers import from `index.ts`. The runtime supplies
-SQLite, object storage, scheduling and socket callbacks to `createVaultEngine`.
-The factory connects access checks and SQLite to the operations in `operations.ts`.
-HTTP, WebSocket and Durable Object RPC callers use
-[`modules/sync`](../modules/sync/). Its coordinator API translates request IDs,
-message types and single-item RPC responses. Keep those wire details there.
+Each vault has one engine. Node and Cloudflare use the public entrypoint in
+`index.ts`. [The sync module](../modules/sync/) translates HTTP, WebSocket and
+RPC requests into engine operations. The account-level [vault module](../modules/vault/)
+manages enrollment and deletion requests.
+
+## Dependencies
+
+The arrows show source dependencies, including port types. The runtime supplies
+the object store, sockets, alarm and token verifier. The engine factory wires
+these and the SQLite adapters to the application operations.
+
+```mermaid
+flowchart TD
+  Runtime["Node / Cloudflare"] --> Root["createVaultEngine"]
+  Root --> Assembly["createOperations"]
+  Root --> Access["Access service"]
+  Root --> Adapters["SQLite stores and system runtime"]
+  Assembly --> UseCases["Commit, restore, stage, collect, repair, connect, maintain"]
+  UseCases --> Domain["domain/ · replication, blobs, access, vault-health"]
+  Access --> Domain
+  UseCases --> Ports["application/ports/"]
+  Access --> Ports
+  Adapters --> Ports
+  Ports --> Domain
+  Adapters --> Domain
+```
 
 | Directory | Responsibility |
 | --- | --- |
-| `entries/` | Read pages, commit changes, restore versions and purge deleted history |
-| `blobs/` | Stage uploads, track references, account for deleted rows and collect ciphertext |
-| `vault/` | Initialize or purge local state, apply limits, pause sync and repair stale uploads |
-| `access/` | Refresh sharing decisions and track revocations for this vault |
-| `connections/` | Prepare and accept sessions, record connections and build the initial snapshot |
-| `maintenance/` | Schedule jobs, drain alarms and aggregate vault health |
-| `storage/` | Describe transaction stores and implement them in SQLite |
+| [domain/replication](domain/replication/) | Replays, revision conflicts, accepted entries, history captures, restore eligibility and page cursors |
+| [domain/blobs](domain/blobs/) | Staging, quotas, reference pins and collection eligibility |
+| [domain/access](domain/access/) | Revocation reconciliation, sharing denials and socket replacement |
+| [domain/vault-health](domain/vault-health/) | Stored pause reasons, repair outcomes, health thresholds and maintenance deadlines |
+| [application](application/) | Read facts, execute decisions, own transactions and sequence asynchronous work |
+| [application/ports](application/ports/) | Contracts for storage, transactions, sockets, token verification, jobs, timers, time, IDs and logging |
+| [adapters](adapters/) | SQLite queries and transactions, durable scheduling and platform primitives |
 
-The account-level [vault module](../modules/vault/) manages account-level vault records,
-enrollment and deletion requests. The engine operates on one vault's local
-state. Node and Cloudflare own socket acceptance and request serialization.
-Both recheck the prepared session synchronously immediately before acceptance.
+Domain functions receive values, including observation times. The application
+reads the clock at the event it timestamps. Restore selects unexpired history
+before object preflight. Commit samples its time after preflight and checks the
+pause inside the transaction. Both runtimes recheck the prepared session and its
+expiry synchronously immediately before native socket acceptance.
 
 ## Entry changes
 
-`entries/restore.ts` validates each requested version and sends eligible changes
-through the same commit path as ordinary sync. `entries/commit.ts` checks object
-availability before opening a transaction. Inside it, `apply-mutation.ts` checks
-revisions and replay IDs, records history and updates blob references.
+[Commit](application/entries/commit.ts) checks ciphertext availability before
+opening the transaction. For each mutation it reads the current row inside the
+transaction, so earlier writes in the same batch are visible. The
+[replication decision](domain/replication/entry-policy.ts) returns a rejection,
+the existing acknowledgment for a replay, or the next entry and its history
+capture. Only the executor allocates a version ID and writes the transition.
+[Restore](application/entries/restore.ts) sends eligible changes through the
+same commit path.
+
 A rejected item can coexist with accepted siblings. A thrown persistence error
 rolls back the entire batch. Replays return the existing cursor. Only new writes
 advance the broadcast cursor. Their GC and health jobs are saved with the entries.
@@ -56,7 +82,7 @@ collectability tests compare this predicate with the blob policy.
 
 GC deletes objects first and removes metadata only for successful deletions.
 Repair removes unreferenced stale staging rows first so a commit cannot adopt
-ciphertext during deletion. In either case, `blobs/accounting.ts` subtracts only
+ciphertext during deletion. In either case, [blob accounting](application/blobs/accounting.ts) subtracts only
 bytes from rows actually removed, in the same transaction. An aborted upload
 keeps its reservation until GC because a retry may already have stored the object.
 

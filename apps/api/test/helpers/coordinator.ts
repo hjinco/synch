@@ -1,9 +1,9 @@
 import { vi } from "vitest";
 
 import type { SocketSession } from "../../src/server/engine";
-import { SyncCoordinatorApplicationError } from "../../src/server/engine/errors";
-import { stageBlobRecord } from "../../src/server/engine/blobs/uploads";
-import type { CoordinatorUnitOfWork } from "../../src/server/engine/storage/unit-of-work";
+import { SyncCoordinatorApplicationError } from "../../src/server/engine/application/errors";
+import { stageBlobRecord } from "../../src/server/engine/application/blobs/uploads";
+import type { CoordinatorUnitOfWork } from "../../src/server/engine/application/ports/unit-of-work";
 import type { SocketGateway } from "../../src/server/modules/sync";
 
 export function testSocketSession(

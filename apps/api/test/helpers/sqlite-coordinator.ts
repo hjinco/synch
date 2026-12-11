@@ -1,12 +1,13 @@
+import { systemRuntime } from "../../src/server/engine/adapters/runtime";
 import type Database from "better-sqlite3";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { SqliteCoordinatorUnitOfWork } from "../../src/server/engine/storage/sqlite/unit-of-work";
+import { SqliteCoordinatorUnitOfWork } from "../../src/server/engine/adapters/sqlite/unit-of-work";
 
 import type { SocketSession, VaultStateLimits } from "../../src/server/engine";
-import { createCommit } from "../../src/server/engine/entries/commit";
-import { CoordinatorHealthStore } from "../../src/server/engine/storage/sqlite/health-store";
+import { createCommit } from "../../src/server/engine/application/entries/commit";
+import { CoordinatorHealthStore } from "../../src/server/engine/adapters/sqlite/health-store";
 import {
 	openExclusiveSqliteConnection,
 	SqliteCoordinatorStorageHandle,
@@ -55,7 +56,9 @@ export async function createSqliteCoordinator(
 	const commit = createCommit({
 		unitOfWork,
 		blobExists: async () => true,
-		blobGracePeriodMs: 30 * 60 * 1000,
+		now: systemRuntime.now,
+		newId: systemRuntime.newId,
+		reportError: systemRuntime.reportError,
 		ensureMaintenanceArmed: async () => {},
 	});
 

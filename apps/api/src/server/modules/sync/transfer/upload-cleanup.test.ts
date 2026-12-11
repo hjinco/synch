@@ -4,8 +4,8 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocalDiskBlobObjectStorage } from "../../../../deploy/runtimes/node/local-disk-object-storage";
 import { BlobTransferService } from "./service";
-import { createBlobOperations } from "../../../engine/blobs/uploads";
-import { createBlobGc } from "../../../engine/blobs/gc";
+import { createBlobOperations } from "../../../engine/application/blobs/uploads";
+import { createBlobGc } from "../../../engine/application/blobs/gc";
 import {
 	createSqliteCoordinator,
 	closeAllTestSqliteCoordinators,
@@ -19,7 +19,8 @@ afterEach(() => {
 });
 
 it("retains a completed object after a failed retry until GC removes its object and accounting together", async () => {
-	vi.spyOn(Date, "now").mockReturnValue(1_000);
+	let time = 1_000;
+	const now = () => time;
 	const { unitOfWork, blobStore, healthStore } = await createSqliteCoordinator();
 	directory = mkdtempSync(path.join(tmpdir(), "synch-upload-cleanup-"));
 	const storage = new LocalDiskBlobObjectStorage(directory);
@@ -29,11 +30,11 @@ it("retains a completed object after a failed retry until GC removes its object 
 	};
 	const health = { scheduleSummaryFlush: vi.fn(async () => {}), notifyStorageStatusChanged: vi.fn() };
 	const scheduler = { defer: vi.fn(async () => {}) };
-	const gc = createBlobGc({unitOfWork, blobStorage: storage, objectKeyBuilder: keys, maintenanceScheduler: scheduler, healthService: health});
+	const gc = createBlobGc({now, reportError: () => {}, unitOfWork, blobStorage: storage, objectKeyBuilder: keys, maintenanceScheduler: scheduler, healthService: health});
 	const verifier = { verifySyncToken: vi.fn(async () => ({
 		sub: "user", displayName: "User", vaultId: "vault-1", localVaultId: "device", scope: "vault:sync" as const, iat: 0, exp: 10_000,
 	})) };
-	const blobs = createBlobOperations({syncTokenService: verifier, unitOfWork, gc, socketService: {closeAllSockets: vi.fn()}, blobRepository: storage, objectKeyBuilder: keys, blobGracePeriodMs: 100, healthService: health});
+	const blobs = createBlobOperations({now, syncTokenService: verifier, unitOfWork, gc, socketService: {closeAllSockets: vi.fn()}, blobRepository: storage, objectKeyBuilder: keys, blobGracePeriodMs: 100, healthService: health});
 	const transfer = new BlobTransferService(verifier, {
 		stageBlob: (input) => blobs.stage(input.token, input.vaultId, input.blobId, input.sizeBytes),
 		abortStagedBlob: (input) => blobs.abort(input.vaultId, input.blobId),
@@ -44,7 +45,7 @@ it("retains a completed object after a failed retry until GC removes its object 
 	});
 
 	await upload("good");
-	vi.mocked(Date.now).mockReturnValue(1_010);
+	time = 1_010;
 	await expect(upload("bad")).rejects.toMatchObject({ code: "size_mismatch" });
 	expect(await new Response(await storage.download("vault-1/blob")).text()).toBe("good");
 	expect(blobStore.readBlob("blob")).toMatchObject({ state: "staged", deleteAfter: 1_110 });

@@ -7,7 +7,7 @@ import { createSqliteCoordinator, DEFAULT_TEST_LIMITS } from "./sqlite-coordinat
 
 export const author = { userId: "user-1", vaultId: "vault-1", localVaultId: "local-1" };
 
-type Options = Pick<VaultEngineDependencies, "socketGateway" | "blobGracePeriodMs" | "createVerifier" | "initialLimits">;
+type Options = Pick<VaultEngineDependencies, "runtime" | "socketGateway" | "blobGracePeriodMs" | "createVerifier" | "initialLimits">;
 
 export async function createTestEngine(overrides: Partial<Options> = {}) {
 	const sqlite = await createSqliteCoordinator(author.vaultId);
@@ -50,7 +50,7 @@ export async function createTestEngine(overrides: Partial<Options> = {}) {
 		createVerifier: (requireAccess) => ({
 			verifySyncToken: async () => {
 				requireAccess({ ...author, accessVersion: 1 });
-				return { ...author, sub: author.userId, displayName: "User", accessVersion: 1, exp: Math.floor(Date.now() / 1000) + 120 };
+				return { ...author, sub: author.userId, displayName: "User", accessVersion: 1, exp: Math.floor((overrides.runtime?.now() ?? Date.now()) / 1000) + 120 };
 			},
 		}),
 		...overrides,

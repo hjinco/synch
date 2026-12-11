@@ -19,7 +19,7 @@ vi.mock(
 
 vi.mock("./coordinator", () => runtimeMocks);
 
-import { SyncCoordinatorApplicationError } from "../../../server/engine/errors";
+import { SyncCoordinatorApplicationError } from "../../../server/engine/application/errors";
 import type { CommitMutationMessage } from "../../../server/modules/sync";
 import type { SocketSession } from "../../../server/engine";
 import { CloudflareSyncCoordinator } from "./sync-coordinator";
