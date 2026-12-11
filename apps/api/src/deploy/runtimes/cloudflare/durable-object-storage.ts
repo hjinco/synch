@@ -3,7 +3,7 @@ import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 
 import * as doSchema from "../../../server/db/do";
 import doMigrations from "../../../../drizzle-do/migrations";
-import type { CoordinatorStorageLifecycle } from "../../../server/engine";
+import { purgeCoordinatorState, type CoordinatorStorageLifecycle } from "../../../server/engine";
 
 export class DurableCoordinatorStorage implements CoordinatorStorageLifecycle {
 	constructor(private readonly ctx: DurableObjectState) {}
@@ -14,6 +14,7 @@ export class DurableCoordinatorStorage implements CoordinatorStorageLifecycle {
 	}
 
 	async purgeVaultState(): Promise<void> {
-		await this.ctx.storage.deleteAll();
+		await this.ctx.storage.deleteAlarm();
+		purgeCoordinatorState(drizzle(this.ctx.storage, { schema: doSchema }));
 	}
 }

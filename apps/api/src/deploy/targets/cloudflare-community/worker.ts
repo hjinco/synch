@@ -1,4 +1,3 @@
-import { inlineVaultPurge } from "../../../server/composition/vault";
 import { createApiApplication } from "../../../server/composition/api";
 import { communityAuth, communityPolicy } from "../../editions/community";
 import { readVersionHistoryRetentionDays, type CommunityEnv } from "./config";
@@ -18,7 +17,6 @@ export function createCommunityApp(env: CommunityEnv, request: Request) {
 	return createApiApplication({
 		...deps,
 		policyReader,
-		vaultPurgeQueue: inlineVaultPurge(deps.db, deps.coordinator),
 	}, { ...config, billingBaseUrl: config.corsOrigin }).app;
 }
 

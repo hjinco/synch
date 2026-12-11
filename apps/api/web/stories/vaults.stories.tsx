@@ -50,7 +50,6 @@ export const DeletionStates: Story = {
             {
               ...vaults[1],
               deletionStatus: "failed",
-              deletionError: "Deletion could not finish. Please try again.",
             },
           ],
         }),

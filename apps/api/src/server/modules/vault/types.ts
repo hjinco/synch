@@ -56,7 +56,7 @@ export type VaultBootstrapRecord = {
 
 export type VaultPurgeResult = {
 	vaultId: string;
-	deletionStatus: "queued";
+	deletionStatus: NonNullable<VaultRecord["purgeStatus"]> | "deleted";
 };
 
 export interface VaultListOptions {

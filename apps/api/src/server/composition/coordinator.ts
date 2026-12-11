@@ -75,7 +75,7 @@ export function createCoordinatorApplication(
 		canApplyPolicy,
 		readAccess: async (vaultId) => {
 			const vault = await sharingStore.vault(vaultId);
-			if (!vault) throw new Error("Vault not found while refreshing sync access");
+			if (!vault) return { grants: [], suspended: false, deleted: true };
 			return {
 				grants: await sharingStore.accessVersions(vaultId),
 				suspended: await sharingAccess.isSuspended(vaultId),

@@ -141,14 +141,13 @@
     "delete": "刪除",
     "deleteCopy": "這會從此帳戶永久移除遠端 vault「{name}」。本機 Obsidian 檔案不會被刪除。",
     "unableToDeleteVault": "無法刪除 vault。",
-    "queuedForDeletion": "{name} 已加入刪除佇列。",
+    "vaultDeleted": "已刪除遠端 vault「{name}」。",
+    "vaultDeletionInProgress": "正在刪除「{name}」。",
     "unknown": "未知",
     "created": "建立於 {date}",
     "organization": "組織",
     "organizations": "管理組織",
-    "deletionQueued": "等待刪除",
     "deletionRunning": "正在刪除",
-    "deletionFailed": "刪除失敗",
     "deletionUnknown": "刪除狀態不明"
   },
   "organizations": {

@@ -1,12 +1,12 @@
+import type { VaultPurgeService } from "./purge/run";
 import type { VaultStore } from "./storage/contracts";
-import type { VaultPurgeQueue } from "./purge/queue";
 import { createVault, type CreateVaultDependencies } from "./create-vault";
 import { deleteVault } from "./delete-vault";
 import { getVaultBootstrap, replacePasswordWrapper } from "./keys/operations";
 
 type Dependencies = Omit<CreateVaultDependencies, "store"> & {
 	store: VaultStore;
-	purgeQueue: VaultPurgeQueue;
+	purge: Pick<VaultPurgeService, "attempt">;
 };
 
 export function createVaultOperations(deps: Dependencies) {

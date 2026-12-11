@@ -141,14 +141,13 @@
     "delete": "Löschen",
     "deleteCopy": "Das Remote-Vault „{name}“ wird unwiderruflich von diesem Konto entfernt. Lokale Obsidian-Dateien werden nicht gelöscht.",
     "unableToDeleteVault": "Das Vault konnte nicht gelöscht werden.",
-    "queuedForDeletion": "{name} wurde in die Löschwarteschlange gestellt.",
+    "vaultDeleted": "Remote-Vault „{name}“ wurde gelöscht.",
+    "vaultDeletionInProgress": "„{name}“ wird gelöscht.",
     "unknown": "Unbekannt",
     "created": "Erstellt am {date}",
     "organization": "Organisation",
     "organizations": "Organisationen verwalten",
-    "deletionQueued": "Löschung vorgemerkt",
     "deletionRunning": "Wird gelöscht",
-    "deletionFailed": "Löschen fehlgeschlagen",
     "deletionUnknown": "Löschstatus unbekannt"
   },
   "organizations": {

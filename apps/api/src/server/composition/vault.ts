@@ -1,22 +1,21 @@
 import type { AppDb } from "../db/client";
 import { createSharingStore, isOrganizationManager } from "../modules/sharing";
 import type { SubscriptionPolicyReader } from "../modules/subscription";
-import type { InactiveVaultPurgeQueue, VaultPurgeQueue } from "../modules/vault";
 import {
 	CoordinatorPurgeWriter,
+	createPurgeJobStore,
+	type RetentionEmailQueue,
 	createVaultOperations,
 	createVaultStore,
-	InlineVaultPurgeQueue,
 	RunVaultRetentionService,
 	VaultPurgeService,
 	type CoordinatorPurgeTransport,
-	type PurgeStore,
 } from "../modules/vault";
 
 export function createVaultService(config: {
 	db: AppDb;
 	policyReader: SubscriptionPolicyReader;
-	vaultPurgeQueue: VaultPurgeQueue;
+	coordinator: CoordinatorPurgeTransport;
 }) {
 	const store = createVaultStore(config.db);
 	const sharingStore = createSharingStore(config.db);
@@ -24,7 +23,7 @@ export function createVaultService(config: {
 	return createVaultOperations({
 		store,
 		policyReader: config.policyReader,
-		purgeQueue: config.vaultPurgeQueue,
+		purge: createVaultPurgeWorker(config.db, config.coordinator),
 		canCreateInOrganization: async (userId, organizationId) => {
 			const member = await sharingStore.membership(organizationId, userId);
 			return isOrganizationManager(member?.role);
@@ -32,23 +31,24 @@ export function createVaultService(config: {
 	});
 }
 
-export function createVaultPurgeService(store: PurgeStore, transport: CoordinatorPurgeTransport) {
-	return new VaultPurgeService(store, new CoordinatorPurgeWriter(transport));
-}
-
 export function createVaultRetentionFeature(config: {
+	notices?: RetentionEmailQueue;
 	db: AppDb;
 	policyReader: SubscriptionPolicyReader;
-	vaultPurgeQueue: InactiveVaultPurgeQueue;
+	coordinator: CoordinatorPurgeTransport;
 }) {
 	const store = createVaultStore(config.db);
 	return new RunVaultRetentionService(
 		store,
 		config.policyReader,
-		config.vaultPurgeQueue,
+		createVaultPurgeWorker(config.db, config.coordinator, config.notices),
 	);
 }
 
-export function inlineVaultPurge(db: AppDb, coordinator: CoordinatorPurgeTransport) {
-	return new InlineVaultPurgeQueue(createVaultPurgeService(createVaultStore(db), coordinator));
+export function createVaultPurgeWorker(
+	db: AppDb,
+	coordinator: CoordinatorPurgeTransport,
+	notices?: RetentionEmailQueue,
+) {
+	return new VaultPurgeService(createPurgeJobStore(db), new CoordinatorPurgeWriter(coordinator), notices);
 }

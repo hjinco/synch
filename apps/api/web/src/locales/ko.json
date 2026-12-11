@@ -141,14 +141,13 @@
     "delete": "삭제",
     "deleteCopy": "이 계정에서 원격 vault \"{name}\"을 영구적으로 제거합니다. 로컬 Obsidian 파일은 삭제되지 않습니다.",
     "unableToDeleteVault": "Vault를 삭제할 수 없습니다.",
-    "queuedForDeletion": "{name} 삭제가 대기열에 추가되었습니다.",
+    "vaultDeleted": "원격 vault ‘{name}’ 삭제를 완료했습니다.",
+    "vaultDeletionInProgress": "‘{name}’ 삭제 중입니다.",
     "unknown": "알 수 없음",
     "created": "생성일 {date}",
     "organization": "조직",
     "organizations": "조직 관리",
-    "deletionQueued": "삭제 대기 중",
     "deletionRunning": "삭제 중",
-    "deletionFailed": "삭제 실패",
     "deletionUnknown": "삭제 상태를 확인할 수 없음"
   },
   "organizations": {

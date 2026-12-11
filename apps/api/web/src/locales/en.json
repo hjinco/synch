@@ -143,12 +143,11 @@
     "delete": "Delete",
     "deleteCopy": "This permanently removes remote vault \"{name}\" from this account. Local Obsidian files are not deleted.",
     "unableToDeleteVault": "Unable to delete vault.",
-    "queuedForDeletion": "{name} queued for deletion.",
+    "vaultDeleted": "Deleted remote vault “{name}”.",
+    "vaultDeletionInProgress": "Deleting “{name}”.",
     "unknown": "unknown",
     "created": "Created {date}",
-    "deletionQueued": "Deletion queued",
     "deletionRunning": "Deletion in progress",
-    "deletionFailed": "Deletion failed",
     "deletionUnknown": "Unknown deletion status"
   },
   "organizations": {

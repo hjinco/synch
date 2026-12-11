@@ -9,7 +9,7 @@ import { ApiError, request } from "../lib/api";
 import { cn } from "@/lib/utils";
 import { typeClass } from "@/lib/size-context";
 import type { Translator } from "../lib/i18n";
-import type { Vault } from "../pages/vaults";
+import type { Vault, DeletionStatus } from "../pages/vaults";
 
 export const loadVaultCrypto = () => import("../../vendor/vault-crypto.js");
 const passwordErrors = {
@@ -196,7 +196,10 @@ export function DeleteVaultDialog({
   vault,
   onClose,
   onSuccess,
-}: DialogProps & { vault: Vault }) {
+}: Omit<DialogProps, "onSuccess"> & {
+  vault: Vault;
+  onSuccess: (name: string, status: DeletionStatus) => void;
+}) {
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -207,11 +210,11 @@ export function DeleteVaultDialog({
     setBusy(true);
     setError("");
     try {
-      await request(`/v1/vaults/${encodeURIComponent(vault.id)}`, {
+      const result = await request<{ vault: { deletionStatus: DeletionStatus } }>(`/v1/vaults/${encodeURIComponent(vault.id)}`, {
         method: "DELETE",
         fallback: t("unableToDeleteVault"),
       });
-      onSuccess(vault.name);
+      onSuccess(vault.name, result.vault.deletionStatus);
     } catch (error) {
       setError(error instanceof ApiError ? error.message : t("apiUnavailable"));
     } finally {

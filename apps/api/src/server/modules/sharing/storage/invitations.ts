@@ -3,7 +3,7 @@ import type { AppDb } from "../../../db/client";
 import * as s from "../../../db/d1";
 import type { CreateInvitation, InvitationRecord } from "./contracts";
 
-import { queueVaultRefreshes } from "./refresh";
+import { queueVaultRefreshes } from "../../../db/vault-access-refresh";
 
 export function createInvitationsStore(db: AppDb) {
 	return {

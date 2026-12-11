@@ -1,3 +1,4 @@
+export { purgeCoordinatorState } from "./adapters/sqlite/purge-state";
 export { EntrySyncRequestError } from "./domain/replication/paging";
 export type { EngineRuntime } from "./application/ports/runtime";
 export type { MaintenanceJobKey } from "./domain/vault-health/deadlines";

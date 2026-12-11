@@ -1,4 +1,3 @@
-import { createVaultPurgeService } from "../../../server/composition/vault";
 import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/managed";
 import type { SubscriptionPolicyRefreshMessage } from "../../../server/modules/subscription";
 import {
@@ -8,22 +7,18 @@ import {
 } from "../../../server/modules/subscription";
 import { CoordinatorClient } from "../../../server/modules/sync";
 import type {
-	VaultPurgeMessage,
 	VaultRetentionEmailMessage,
 } from "../../../server/modules/vault";
 import {
 	createVaultStore,
 	EmailRetentionNotificationSender,
-	VaultPurgeConsumer,
 	VaultRetentionEmailConsumer,
 } from "../../../server/modules/vault";
 import { managedPolicy } from "../../editions/managed";
 import { createDb } from "../../runtimes/cloudflare/app-db";
-import { CloudflareVaultRetentionEmailQueue } from "../../runtimes/cloudflare/retention-queue";
 import type { ManagedEnv } from "./config";
 
 export type QueueMessage =
-	| VaultPurgeMessage
 	| SubscriptionPolicyRefreshMessage
 	| VaultRetentionEmailMessage;
 
@@ -36,12 +31,7 @@ export function createQueueConsumer(env: ManagedEnv): QueueConsumer {
 		vaults,
 		new CoordinatorVaultPolicyWriter(coordinatorClient),
 	);
-	const notifications = env.RETENTION_NOTIFICATION_QUEUE
-		? new CloudflareVaultRetentionEmailQueue(env.RETENTION_NOTIFICATION_QUEUE)
-		: undefined;
-
 	return new QueueConsumer(
-		new VaultPurgeConsumer(createVaultPurgeService(vaults, coordinatorClient), notifications),
 		new SubscriptionPolicyRefreshConsumer(subscriptions),
 		new VaultRetentionEmailConsumer(new EmailRetentionNotificationSender(env.EMAIL, env.AUTH_EMAIL_FROM)),
 	);
@@ -49,17 +39,12 @@ export function createQueueConsumer(env: ManagedEnv): QueueConsumer {
 
 export class QueueConsumer {
 	constructor(
-		private readonly vaultPurgeConsumer: VaultPurgeConsumer,
 		private readonly policyRefreshConsumer: SubscriptionPolicyRefreshConsumer,
 		private readonly retentionEmailConsumer: VaultRetentionEmailConsumer,
 	) {}
 
 	async handleBatch(batch: MessageBatch<QueueMessage>): Promise<void> {
 		for (const message of batch.messages) {
-			if (isQueueMessage(message, "vault_purge")) {
-				await this.vaultPurgeConsumer.handleMessage(message);
-				continue;
-			}
 			if (isQueueMessage(message, "subscription_policy_refresh")) {
 				await this.policyRefreshConsumer.handleMessage(message);
 				continue;
@@ -83,6 +68,5 @@ function isQueueMessage<T extends QueueMessage["type"]>(
 
 export type {
 	SubscriptionPolicyRefreshMessage,
-	VaultPurgeMessage,
 	VaultRetentionEmailMessage
 };

@@ -4,7 +4,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { resolveNodeAsset } from "./assets";
 import * as doSchema from "../../../server/db/do";
-import type { CoordinatorStorageLifecycle } from "../../../server/engine";
+import { purgeCoordinatorState, type CoordinatorStorageLifecycle } from "../../../server/engine";
 
 const DEFAULT_MIGRATIONS_FOLDER = resolveNodeAsset("drizzle-do");
 
@@ -20,14 +20,6 @@ export class SqliteCoordinatorStorage implements CoordinatorStorageLifecycle {
 	}
 
 	async purgeVaultState(): Promise<void> {
-		this.sqlite.exec(`
-			DELETE FROM entry_versions;
-			DELETE FROM entries;
-			DELETE FROM blobs;
-			DELETE FROM maintenance_jobs;
-			DELETE FROM sync_access_revocations;
-			DELETE FROM local_vault_connections;
-			DELETE FROM coordinator_state;
-		`);
+		purgeCoordinatorState(drizzle(this.sqlite, { schema: doSchema }));
 	}
 }

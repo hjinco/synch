@@ -113,7 +113,7 @@ describe("Plus organization sharing on Cloudflare", () => {
 		}));
 		expect(created.response.status).toBe(201);
 		// The owner can delete a vault created by someone else before receiving its key.
-		expect((await jsonRequest(`/v1/vaults/${created.json!.vault.id}`, mutation(owner.sessionCookie, undefined, "DELETE"))).response.status).toBe(202);
+		expect((await jsonRequest(`/v1/vaults/${created.json!.vault.id}`, mutation(owner.sessionCookie, undefined, "DELETE"))).response.status).toBe(200);
 		const id = crypto.randomUUID();
 		const path = `/v1/vaults/${owner.vaultId}/key-requests`;
 		const transfer = await startTransfer(path, admin.sessionCookie, id);

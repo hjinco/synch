@@ -87,7 +87,7 @@ export function registerVaultRoutes(
 			const { vaultId } = c.req.valid("param");
 			const result = await deps.vaultService.deleteVault(user.id, vaultId);
 
-			return c.json({ vault: { id: result.vaultId, deletionStatus: result.deletionStatus } }, 202);
+			return c.json({ vault: { id: result.vaultId, deletionStatus: result.deletionStatus } }, result.deletionStatus === "deleted" ? 200 : 202);
 		},
 	);
 

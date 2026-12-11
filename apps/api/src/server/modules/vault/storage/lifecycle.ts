@@ -1,28 +1,42 @@
 import { and, asc, eq, gt, isNotNull, isNull, lte, sql } from "drizzle-orm";
-import type { InactiveVaultCandidate } from "../retention/types";
+import type { VaultInactivityNotice, InactiveVaultCandidate } from "../retention/types";
 
+import { queueVaultRefreshes } from "../../../db/vault-access-refresh";
 import type { AppDb } from "../../../db/client";
 import * as schema from "../../../db/d1";
 
+import { PURGE_LEASE_MS } from "./purge-jobs";
+
 export function createLifecycleStore(db: AppDb) {
 	return {
-		/**
-		 * Returns whether this call was the one that queued the deletion. The
-		 * `deletedAt IS NULL` guard makes the transition a claim, so a scheduled
-		 * purge cannot race a manual delete into queueing the same vault twice.
-		 */
-		async markVaultDeletionQueued(vaultId: string): Promise<boolean> {
-			const claimed = await db
-				.update(schema.vault)
-				.set({
-					deletedAt: new Date(),
-					purgeStatus: "queued",
-					purgeError: null,
-				})
-				.where(and(eq(schema.vault.id, vaultId), isNull(schema.vault.deletedAt)))
-				.returning({ id: schema.vault.id });
-
-			return claimed.length > 0;
+		async beginVaultDeletion(vaultId: string, notice?: VaultInactivityNotice) {
+			const { vault, vaultPurgeJob, vaultSyncStatus } = schema;
+			// A candidate can sync again or become shared while earlier purges run.
+			const retentionGuard = notice && and(
+				isNull(vault.sharedAt),
+				sql`(SELECT ${vaultSyncStatus.lastCommitAt} FROM ${vaultSyncStatus}
+					WHERE ${vaultSyncStatus.vaultId} = ${vault.id}) IS ${notice.lastCommitAt}`,
+			);
+			const deletingVault = and(eq(vault.id, vaultId), isNotNull(vault.deletedAt))!;
+			const now = Date.now();
+			const [claimed, , , [job]] = await db.batch([
+				db.update(vault).set({ deletedAt: new Date(now) })
+					.where(and(eq(vault.id, vaultId), isNull(vault.deletedAt), retentionGuard))
+					.returning({ id: vault.id }),
+				db.insert(vaultPurgeJob).select(db.select({
+					vaultId: vault.id,
+					status: sql`'running'`.as("status"),
+					availableAt: sql`${now + PURGE_LEASE_MS}`.as("available_at"),
+					attempt: sql`1`.as("attempt"),
+					lastError: sql`NULL`.as("last_error"),
+					purgedAt: sql`NULL`.as("purged_at"),
+					notice: sql`${notice ? JSON.stringify(notice) : null}`.as("notice"),
+				}).from(vault).where(deletingVault)).onConflictDoNothing(),
+				queueVaultRefreshes(db, deletingVault),
+				db.select().from(vaultPurgeJob)
+					.where(eq(vaultPurgeJob.vaultId, vaultId)),
+			]);
+			return { job: claimed.length ? job : undefined, status: job?.status ?? null };
 		},
 
 		/**
@@ -64,39 +78,5 @@ export function createLifecycleStore(db: AppDb) {
 			return rows;
 		},
 
-		async markVaultPurgeRunning(vaultId: string): Promise<void> {
-			await db
-				.update(schema.vault)
-				.set({
-					purgeStatus: "running",
-					purgeError: null,
-				})
-				.where(and(eq(schema.vault.id, vaultId), isNotNull(schema.vault.deletedAt)));
-		},
-
-		async markVaultPurgeFailed(vaultId: string, message: string): Promise<void> {
-			await db
-				.update(schema.vault)
-				.set({
-					purgeStatus: "failed",
-					purgeError: message,
-				})
-				.where(and(eq(schema.vault.id, vaultId), isNotNull(schema.vault.deletedAt)));
-		},
-
-		async markVaultDeletionQueueFailed(vaultId: string, message: string): Promise<void> {
-			await db
-				.update(schema.vault)
-				.set({
-					deletedAt: null,
-					purgeStatus: "failed",
-					purgeError: message,
-				})
-				.where(eq(schema.vault.id, vaultId));
-		},
-
-		async hardDeleteVault(vaultId: string): Promise<void> {
-			await db.delete(schema.vault).where(eq(schema.vault.id, vaultId));
-		},
 	};
 }

@@ -4,7 +4,6 @@ import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/man
 import { managedAuth, managedBilling, managedPolicy } from "../../editions/managed";
 import { parseBooleanBinding } from "../../runtimes/cloudflare/config";
 import { cloudflareHttp, workerFetch } from "../../runtimes/cloudflare/http";
-import { CloudflareVaultPurgeQueue } from "../../runtimes/cloudflare/purge-queue";
 import { CloudflareSubscriptionPolicyRefreshQueue } from "../../runtimes/cloudflare/cloudflare-subscription-policy-refresh-queue";
 import { CloudflareSyncCoordinator } from "../../runtimes/cloudflare/sync-coordinator";
 import { createQueueConsumer, type QueueMessage } from "./queue";
@@ -20,7 +19,6 @@ export function createManagedApp(env: ManagedEnv, request: Request) {
 	const { deps, config } = cloudflareHttp(env, request, managedAuth);
 	const productIdsByPlanId = readPolarProductIdsByPlanId(env);
 	const policyReader = managedPolicy(deps.db, productIdsByPlanId);
-	if (!env.VAULT_PURGE_QUEUE) throw new Error("VAULT_PURGE_QUEUE binding is required");
 	const billing = managedBilling(deps.db, {
 		productIdsByPlanId,
 		accessToken: env.POLAR_ACCESS_TOKEN,
@@ -38,7 +36,6 @@ export function createManagedApp(env: ManagedEnv, request: Request) {
 		...deps,
 		...billing,
 		policyReader,
-		vaultPurgeQueue: new CloudflareVaultPurgeQueue(env.VAULT_PURGE_QUEUE),
 	}, { ...config, adminToken: env.ADMIN_TOKEN, billingBaseUrl: config.corsOrigin }).app;
 }
 

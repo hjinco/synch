@@ -35,30 +35,29 @@ import {
 } from "../lib/organizations";
 import type { PageProps } from "../lib/i18n";
 
+export type DeletionStatus = "deleted" | "queued" | "running" | "failed";
+
 export interface Vault {
   id: string;
   name: string;
   organizationId: string;
   createdAt: string;
   deletionStatus?: string | null;
-  deletionError?: string | null;
 }
 
 function deletionMessage(status: string) {
   switch (status) {
     case "queued":
-      return "deletionQueued";
     case "running":
-      return "deletionRunning";
     case "failed":
-      return "deletionFailed";
+      return "deletionRunning";
     default:
       return "deletionUnknown";
   }
 }
 
 const isDeleting = (vault: Vault) =>
-  vault.deletionStatus === "queued" || vault.deletionStatus === "running";
+  Boolean(vault.deletionStatus);
 
 function VaultRow({
   index,
@@ -76,12 +75,7 @@ function VaultRow({
   onDelete: () => void;
 }) {
   const { ref, isActive } = useFluidListItem(index);
-  const iconTone =
-    vault.deletionStatus === "failed"
-      ? "danger"
-      : vault.deletionStatus
-        ? "warning"
-        : "default";
+  const iconTone = vault.deletionStatus ? "warning" : "default";
 
   return (
     <article
@@ -110,17 +104,12 @@ function VaultRow({
             <Badge
               variant="dot"
               size="compact"
-              color={vault.deletionStatus === "failed" ? "red" : "amber"}
+              color="amber"
             >
               {t(deletionMessage(vault.deletionStatus))}
             </Badge>
           )}
         </div>
-        {vault.deletionError && (
-          <p className={cn(typeClass("caption", "compact"), "text-destructive")}>
-            {vault.deletionError}
-          </p>
-        )}
       </div>
       <VaultActions
         name={vault.name}
@@ -178,10 +167,11 @@ export function VaultsPage({
   const [creating, setCreating] = useState<OrganizationSummary | null>(null);
   const [deleting, setDeleting] = useState<Vault | null>(null);
   const [connecting, setConnecting] = useState<string | null>(null);
+  const pendingDeletions = useRef(new Map<string, string>());
   const activeRequest = useRef<AbortController | null>(null);
 
   const loadVaults = useCallback(
-    async (viewer: User, successMessage?: string, background = false) => {
+    async (viewer: User, feedback?: StatusValue, background = false) => {
       activeRequest.current?.abort();
       const controller = new AbortController();
       activeRequest.current = controller;
@@ -206,6 +196,7 @@ export function VaultsPage({
           openOrganization(fallback.id, true);
           return;
         }
+        let completedMessage = "";
         if (selected) {
           rememberOrganization(viewer.id, selected.id);
           const query = new URLSearchParams({
@@ -217,24 +208,28 @@ export function VaultsPage({
             options,
           );
           if (controller.signal.aborted) return;
-          setVaults(
-            vaults.filter((vault) => vault.organizationId === selected.id),
+          const visibleVaults = vaults.filter((vault) => vault.organizationId === selected.id);
+          const visibleIds = new Set(visibleVaults.map((vault) => vault.id));
+          completedMessage = [...pendingDeletions.current]
+            .filter(([id]) => !visibleIds.has(id))
+            .map(([, name]) => t("vaultDeleted", { name }))
+            .join(" ");
+          pendingDeletions.current = new Map(
+            visibleVaults.filter(isDeleting).map((vault) => [vault.id, vault.name]),
           );
+          setVaults(visibleVaults);
         } else {
           setVaults([]);
         }
         setLoaded(true);
         setRefreshRequired(false);
-        setStatus({
-          message: successMessage ?? "",
-          tone: successMessage ? "success" : undefined,
-        });
+        setStatus(completedMessage ? { message: completedMessage, tone: "success" } : feedback ?? { message: "" });
       } catch (error) {
         if (!controller.signal.aborted) {
-          if (successMessage) setRefreshRequired(true);
+          if (feedback) setRefreshRequired(true);
           setStatus({
-            message: successMessage
-              ? `${successMessage} ${t("refreshFailed")}`
+            message: feedback
+              ? `${feedback.message} ${t("refreshFailed")}`
               : error instanceof ApiError
                 ? error.message
                 : t("apiUnavailable"),
@@ -275,18 +270,20 @@ export function VaultsPage({
   }, [t, locale, loadVaults, retry]);
 
   const dialogOpen = Boolean(creating || deleting || connecting !== null);
-  const hasPendingDeletion = vaults.some(isDeleting);
+  const refreshDelay = vaults.some((vault) => isDeleting(vault) && vault.deletionStatus !== "failed")
+    ? 2500
+    : vaults.some(isDeleting) ? 60_000 : null;
   useEffect(() => {
     if (!user || !loaded || loading || dialogOpen) return;
     const refresh = () => void loadVaults(user, undefined, true);
     // Obsidian may have created a vault while this page was in the background.
     window.addEventListener("focus", refresh);
-    const timer = hasPendingDeletion ? window.setTimeout(refresh, 2500) : undefined;
+    const timer = refreshDelay !== null ? window.setTimeout(refresh, refreshDelay) : undefined;
     return () => {
       window.removeEventListener("focus", refresh);
       window.clearTimeout(timer);
     };
-  }, [user, loaded, loading, dialogOpen, hasPendingDeletion, loadVaults]);
+  }, [user, loaded, loading, dialogOpen, refreshDelay, loadVaults]);
 
   const organization = organizations.find((item) => item.id === organizationId);
   const firstVault =
@@ -441,7 +438,7 @@ export function VaultsPage({
           onSuccess={(name) => {
             setCreating(null);
             setConnecting(name);
-            void loadVaults(user, t("createdVault", { name }));
+            void loadVaults(user, { message: t("createdVault", { name }), tone: "success" });
           }}
         />
       )}
@@ -485,9 +482,11 @@ export function VaultsPage({
           t={t}
           vault={deleting}
           onClose={() => setDeleting(null)}
-          onSuccess={(name) => {
+          onSuccess={(name, result) => {
+            if (result !== "deleted") pendingDeletions.current.set(deleting.id, name);
             setDeleting(null);
-            void loadVaults(user, t("queuedForDeletion", { name }));
+            const message = result === "deleted" ? "vaultDeleted" : "vaultDeletionInProgress";
+            void loadVaults(user, { message: t(message, { name }), tone: result === "deleted" ? "success" : undefined });
           }}
         />
       )}

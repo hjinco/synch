@@ -57,8 +57,9 @@ export function createVaultQueries(db: AppDb) {
 		async listVaultsForUser(userId: string, options: VaultListOptions = {}): Promise<VaultRecord[]> {
 			const deletionFilter = options.includeDeleting ? undefined : isNull(schema.vault.deletedAt);
 			const rows = await db
-				.select(getTableColumns(schema.vault))
+				.select({ ...getTableColumns(schema.vault), purgeStatus: schema.vaultPurgeJob.status, purgeError: schema.vaultPurgeJob.lastError })
 				.from(schema.vault)
+				.leftJoin(schema.vaultPurgeJob, eq(schema.vaultPurgeJob.vaultId, schema.vault.id))
 				.innerJoin(schema.member, eq(schema.member.organizationId, schema.vault.organizationId))
 				.where(
 					and(
@@ -131,7 +132,7 @@ export function createVaultQueries(db: AppDb) {
 				db
 					.insert(schema.vault)
 					.select(
-						sql`SELECT ${vaultId}, ${organizationId}, ${name}, CASE WHEN (SELECT count(*) FROM member WHERE organization_id=${organizationId})>1 THEN ${now} ELSE null END, ${initialWrapper.envelope.keyVersion}, ${now}, null, null, null
+						sql`SELECT ${vaultId}, ${organizationId}, ${name}, CASE WHEN (SELECT count(*) FROM member WHERE organization_id=${organizationId})>1 THEN ${now} ELSE null END, ${initialWrapper.envelope.keyVersion}, ${now}, null
           WHERE (${maxVaults}=0 OR (SELECT count(*) FROM vault WHERE organization_id=${organizationId} AND deleted_at IS NULL)<${maxVaults})
           AND EXISTS (SELECT 1 FROM member WHERE organization_id=${organizationId} AND user_id=${userId} AND role IN ('owner','admin'))`,
 					)
@@ -197,7 +198,7 @@ export async function readAccessibleVaultRowForUser(
 	return rows[0] ?? null;
 }
 
-export function toVaultRecord(row: typeof schema.vault.$inferSelect): VaultRecord {
+export function toVaultRecord(row: typeof schema.vault.$inferSelect & Partial<Pick<VaultRecord, "purgeStatus" | "purgeError">>): VaultRecord {
 	return {
 		id: row.id,
 		organizationId: row.organizationId,
@@ -205,11 +206,7 @@ export function toVaultRecord(row: typeof schema.vault.$inferSelect): VaultRecor
 		activeKeyVersion: row.activeKeyVersion,
 		createdAt: row.createdAt,
 		deletedAt: row.deletedAt,
-		purgeStatus: isVaultPurgeStatus(row.purgeStatus) ? row.purgeStatus : null,
-		purgeError: row.purgeError,
+		purgeStatus: row.purgeStatus ?? null,
+		purgeError: row.purgeError ?? null,
 	};
-}
-
-function isVaultPurgeStatus(value: unknown): value is VaultRecord["purgeStatus"] {
-	return value === "queued" || value === "running" || value === "failed" || value === null;
 }

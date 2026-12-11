@@ -3,7 +3,7 @@ import type { AppDb } from "../../../db/client";
 import * as s from "../../../db/d1";
 import type { KeyRequest, PasswordEnvelope } from "../types";
 
-import { queueVaultRefreshes } from "./refresh";
+import { queueVaultRefreshes } from "../../../db/vault-access-refresh";
 
 export function createKeyRequestsStore(db: AppDb) {
 	return {

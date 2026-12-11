@@ -141,14 +141,13 @@
     "delete": "删除",
     "deleteCopy": "这会从此账户永久移除远程 vault “{name}”。本地 Obsidian 文件不会被删除。",
     "unableToDeleteVault": "无法删除 vault。",
-    "queuedForDeletion": "{name} 已加入删除队列。",
+    "vaultDeleted": "已删除远程 vault“{name}”。",
+    "vaultDeletionInProgress": "正在删除“{name}”。",
     "unknown": "未知",
     "created": "创建于 {date}",
     "organization": "组织",
     "organizations": "管理组织",
-    "deletionQueued": "等待删除",
     "deletionRunning": "正在删除",
-    "deletionFailed": "删除失败",
     "deletionUnknown": "删除状态未知"
   },
   "organizations": {

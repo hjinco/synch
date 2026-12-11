@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { AppDb } from "../../../db/client";
 import * as s from "../../../db/d1";
 
-import { queueVaultRefreshes } from "./refresh";
+import { queueVaultRefreshes } from "../../../db/vault-access-refresh";
 
 export function createOrganizationsStore(db: AppDb) {
 	return {

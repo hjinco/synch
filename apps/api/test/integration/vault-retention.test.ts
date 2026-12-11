@@ -4,12 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import { getSubscriptionPlanPolicy } from "../../src/server/modules/subscription/policy";
 import { FREE_VAULT_INACTIVITY_DELETE_AFTER_MS } from "../../src/server/modules/vault/policy";
-import { VaultPurgeConsumer } from "../../src/server/modules/vault/purge/consumer";
+import { createPurgeJobStore } from "../../src/server/modules/vault/storage/purge-jobs";
 import { VaultRetentionEmailConsumer } from "../../src/server/modules/vault/retention/consumer";
-import {
-	CloudflareVaultPurgeQueue,
-} from "../../src/deploy/runtimes/cloudflare/purge-queue";
-import type { VaultPurgeMessage, VaultRetentionEmailMessage } from "../../src/server/modules/vault";
+import type { VaultRetentionEmailMessage } from "../../src/server/modules/vault";
 import {
 	RunVaultRetentionService,
 	VaultPurgeService,
@@ -39,12 +36,12 @@ function recordingQueue<T>(): { sent: T[]; queue: Queue<T> } {
 
 function freeRetentionService(
 	repository: ReturnType<typeof createVaultStore>,
-	purgeQueue: CloudflareVaultPurgeQueue,
+	purge: Pick<VaultPurgeService, "attempt">,
 ) {
 	return new RunVaultRetentionService(
 		repository,
 		{ readOrganizationPolicy: async () => getSubscriptionPlanPolicy("free") },
-		purgeQueue,
+		purge,
 	);
 }
 
@@ -65,46 +62,12 @@ describe("vault inactivity retention integration", () => {
 		await backdateVault(fixture.vaultId, now - FREE_VAULT_INACTIVITY_DELETE_AFTER_MS);
 
 		const repository = createVaultStore(createDb(env.DB));
-		const purges = recordingQueue<VaultPurgeMessage>();
-		await freeRetentionService(
-			repository,
-			new CloudflareVaultPurgeQueue(purges.queue),
-		).run(now);
-
-		expect(purges.sent).toEqual([
-			{
-				type: "vault_purge",
-				reason: "inactivity",
-				vaultId: fixture.vaultId,
-				notice: {
-					vaultName: "Inactive free vault",
-					ownerEmail: fixture.email,
-					lastCommitAt: null,
-				},
-			},
-		]);
-
-		// The vault is claimed before the purge runs, so it is already invisible
-		// to the sync token path that gates new commits.
-		const claimed = await env.DB.prepare(
-			"SELECT deleted_at, purge_status FROM vault WHERE id = ?",
-		)
-			.bind(fixture.vaultId)
-			.first<{ deleted_at: number; purge_status: string }>();
-		expect(claimed?.purge_status).toBe("queued");
-		expect(claimed?.deleted_at).toBeGreaterThan(0);
-
 		const notices = recordingQueue<VaultRetentionEmailMessage>();
-		const purgeConsumer = new VaultPurgeConsumer(
-			new VaultPurgeService(repository, {
-				purgeVault: vi.fn(async () => {}),
-			}),
-			new CloudflareVaultRetentionEmailQueue(notices.queue),
-		);
-		const purgeMessage = queueMessage(purges.sent[0]);
-		await purgeConsumer.handleMessage(purgeMessage as never);
-
-		expect(purgeMessage.ack).toHaveBeenCalledOnce();
+		const jobs = createPurgeJobStore(createDb(env.DB));
+		const purgeVault = vi.fn(async () => {});
+		const worker = new VaultPurgeService(jobs, { purgeVault }, new CloudflareVaultRetentionEmailQueue(notices.queue));
+		await freeRetentionService(repository, worker).run(now);
+		expect(purgeVault).toHaveBeenCalledWith(fixture.vaultId);
 		const purged = await env.DB.prepare("SELECT id FROM vault WHERE id = ?")
 			.bind(fixture.vaultId)
 			.first();
@@ -142,13 +105,7 @@ describe("vault inactivity retention integration", () => {
 			.run();
 
 		const repository = createVaultStore(createDb(env.DB));
-		const purges = recordingQueue<VaultPurgeMessage>();
-		await freeRetentionService(
-			repository,
-			new CloudflareVaultPurgeQueue(purges.queue),
-		).run(now);
-
-		expect(purges.sent).toEqual([]);
+		await freeRetentionService(repository, { attempt: vi.fn() }).run(now);
 		const kept = await env.DB.prepare("SELECT deleted_at FROM vault WHERE id = ?")
 			.bind(fixture.vaultId)
 			.first<{ deleted_at: number | null }>();

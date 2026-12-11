@@ -1,5 +1,6 @@
+import { CoordinatorClient } from "../../../server/modules/sync";
+import { CloudflareVaultRetentionEmailQueue } from "../../runtimes/cloudflare/retention-queue";
 import { SHARING_REFRESH_CRON, runSharingRefreshSchedule } from "../../runtimes/cloudflare/sharing-refresh";
-import { CloudflareVaultPurgeQueue } from "../../runtimes/cloudflare/purge-queue";
 import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/managed";
 import type { ManagedEnv } from "./config";
 import { managedPolicy } from "../../editions/managed";
@@ -13,24 +14,25 @@ export async function runScheduledTasks(
 	cron: string,
 	now = Date.now(),
 ): Promise<void> {
-	if (cron === SHARING_REFRESH_CRON) await runSharingRefreshSchedule(env);
-	else if (cron === VAULT_RETENTION_CRON) await runVaultRetentionSchedule(env, now);
+	if (cron === SHARING_REFRESH_CRON) {
+		const notices = env.RETENTION_NOTIFICATION_QUEUE
+			? new CloudflareVaultRetentionEmailQueue(env.RETENTION_NOTIFICATION_QUEUE)
+			: undefined;
+		await runSharingRefreshSchedule(env, notices);
+	} else if (cron === VAULT_RETENTION_CRON) await runVaultRetentionSchedule(env, now);
 }
 
 export async function runVaultRetentionSchedule(
 	env: ManagedEnv,
 	now = Date.now(),
 ): Promise<void> {
-	if (!env.VAULT_PURGE_QUEUE) {
-		throw new Error("VAULT_PURGE_QUEUE binding is required");
-	}
-
 	const db = createDb(env.DB);
 	const subscriptions = managedPolicy(db, readPolarProductIdsByPlanId(env));
 	const retention = createVaultRetentionFeature({
 		db,
 		policyReader: subscriptions,
-		vaultPurgeQueue: new CloudflareVaultPurgeQueue(env.VAULT_PURGE_QUEUE),
+		notices: env.RETENTION_NOTIFICATION_QUEUE && new CloudflareVaultRetentionEmailQueue(env.RETENTION_NOTIFICATION_QUEUE),
+		coordinator: new CoordinatorClient(env.SYNC_COORDINATOR),
 	});
 	await retention.run(now);
 }

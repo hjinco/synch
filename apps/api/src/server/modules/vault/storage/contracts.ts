@@ -1,3 +1,4 @@
+import type { PurgeJob } from "./purge-jobs";
 import type { VaultAuthorizationFacts } from "../policy";
 import type {
 	VaultBootstrapRecord,
@@ -7,11 +8,11 @@ import type {
 	VaultListOptions,
 	VaultRecord,
 } from "../types";
-import type { InactiveVaultCandidate } from "../retention/types";
+import type { VaultInactivityNotice, InactiveVaultCandidate } from "../retention/types";
 
 export interface VaultStore extends Pick<
 	VaultLifecycleStore,
-	"markVaultDeletionQueued" | "markVaultDeletionQueueFailed"
+	"beginVaultDeletion"
 > {
 	readVaultAuthorizationFacts(userId: string, vaultId: string): Promise<VaultAuthorizationFacts>;
 	listVaultsForUser(userId: string, options?: VaultListOptions): Promise<VaultRecord[]>;
@@ -37,14 +38,13 @@ export interface VaultStore extends Pick<
 }
 
 export interface VaultLifecycleStore {
-	markVaultDeletionQueued(vaultId: string): Promise<boolean>;
-	markVaultDeletionQueueFailed(vaultId: string, message: string): Promise<void>;
+	beginVaultDeletion(vaultId: string, notice?: VaultInactivityNotice): Promise<{
+		job: PurgeJob | undefined;
+		status: VaultRecord["purgeStatus"];
+	}>;
 	listInactiveVaultCandidates(
 		inactiveSince: number,
 		afterVaultId: string | null,
 		limit: number,
 	): Promise<InactiveVaultCandidate[]>;
-	markVaultPurgeRunning(vaultId: string): Promise<void>;
-	markVaultPurgeFailed(vaultId: string, message: string): Promise<void>;
-	hardDeleteVault(vaultId: string): Promise<void>;
 }

@@ -9,7 +9,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 import { organization, user } from "./auth-schema";
-import type { VaultKeyEnvelope } from "../../modules/vault";
+import type { VaultInactivityNotice, VaultKeyEnvelope } from "../../modules/vault";
 
 const sqliteEpochMsNow = sql`(cast((julianday('now') - 2440587.5)*86400000 as integer))`;
 
@@ -25,8 +25,6 @@ export const vault = sqliteTable("vault", {
 		.default(sqliteEpochMsNow)
 		.notNull(),
 	deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
-	purgeStatus: text("purge_status"),
-	purgeError: text("purge_error"),
 }, (table) => [
 	index("vault_organizationId_idx").on(table.organizationId),
 	index("vault_deletedAt_idx").on(table.deletedAt),
@@ -34,6 +32,17 @@ export const vault = sqliteTable("vault", {
 		.on(table.organizationId, table.name)
 		.where(sql`${table.deletedAt} is null`),
 ]);
+
+// The job outlives the vault row until any retention notice has been dispatched.
+export const vaultPurgeJob = sqliteTable("vault_purge_job", {
+	vaultId: text("vault_id").primaryKey(),
+	status: text("status", { enum: ["queued", "running", "failed"] }).notNull(),
+	availableAt: integer("available_at").notNull(),
+	attempt: integer("attempt").notNull().default(0),
+	lastError: text("last_error"),
+	purgedAt: integer("purged_at"),
+	notice: text("notice", { mode: "json" }).$type<VaultInactivityNotice>(),
+}, (table) => [index("vault_purge_job_available_idx").on(table.availableAt)]);
 
 export const vaultMembership = sqliteTable(
 	"vault_membership",

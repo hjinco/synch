@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
 	canAccessVault,
-	canManageVault,
+	canRequestVaultDeletion,
 	type VaultAuthorizationFacts,
 } from "./policy";
 
@@ -15,7 +15,7 @@ const activeMember: VaultAuthorizationFacts = {
 describe("vault authorization policy", () => {
 	it("allows an active organization member with completed key enrollment to access", () => {
 		expect(canAccessVault(activeMember)).toBe(true);
-		expect(canManageVault(activeMember)).toBe(false);
+		expect(canRequestVaultDeletion(activeMember)).toBe(false);
 	});
 
 	it("allows organization owners and admins to manage before key enrollment", () => {
@@ -26,7 +26,7 @@ describe("vault authorization policy", () => {
 				vaultMembership: null,
 			} satisfies VaultAuthorizationFacts;
 
-			expect(canManageVault(facts)).toBe(true);
+			expect(canRequestVaultDeletion(facts)).toBe(true);
 		}
 	});
 
@@ -38,10 +38,10 @@ describe("vault authorization policy", () => {
 		} satisfies VaultAuthorizationFacts;
 
 		expect(canAccessVault(facts)).toBe(false);
-		expect(canManageVault(facts)).toBe(true);
+		expect(canRequestVaultDeletion(facts)).toBe(true);
 	});
 
-	it("denies access and management for a deleted vault", () => {
+	it("allows the owner to repeat a deletion while denying access", () => {
 		const facts = {
 			...activeMember,
 			vault: { organizationId: "org-1", deleted: true },
@@ -50,6 +50,6 @@ describe("vault authorization policy", () => {
 		} satisfies VaultAuthorizationFacts;
 
 		expect(canAccessVault(facts)).toBe(false);
-		expect(canManageVault(facts)).toBe(false);
+		expect(canRequestVaultDeletion(facts)).toBe(true);
 	});
 });

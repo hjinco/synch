@@ -2,29 +2,27 @@ import { expect, it, vi } from "vitest";
 import { deleteVault } from "./delete-vault";
 
 function setup(role: string) {
+	const job = { vaultId: "vault-1", attempt: 1, availableAt: Date.now(), status: "running" as const, purgedAt: null, lastError: null, notice: null };
 	const store = {
 		readVaultAuthorizationFacts: async () => ({
 			vault: { organizationId: "org-1", deleted: false },
 			vaultMembership: { status: "active" },
 			organizationRole: role,
 		}),
-		markVaultDeletionQueued: vi.fn(async () => true),
-		markVaultDeletionQueueFailed: vi.fn(async () => {}),
+		beginVaultDeletion: vi.fn(async () => ({ job, status: "running" as const })),
 	};
-	return { store, purgeQueue: { enqueueVaultPurge: vi.fn(async () => {}) } };
+	return { store, purge: { attempt: vi.fn(async () => "deleted" as const) } };
 }
 
 it("leaves the vault untouched when a member cannot manage it", async () => {
 	const deps = setup("member");
 	await expect(deleteVault(deps, "user-1", "vault-1")).rejects.toMatchObject({ code: "forbidden" });
-	expect(deps.store.markVaultDeletionQueued).not.toHaveBeenCalled();
-	expect(deps.purgeQueue.enqueueVaultPurge).not.toHaveBeenCalled();
+	expect(deps.store.beginVaultDeletion).not.toHaveBeenCalled();
+	expect(deps.purge.attempt).not.toHaveBeenCalled();
 });
 
-it("records an enqueue failure and propagates it", async () => {
+it("runs the reserved first attempt before returning", async () => {
 	const deps = setup("owner");
-	const error = new Error("queue unavailable");
-	deps.purgeQueue.enqueueVaultPurge.mockRejectedValueOnce(error);
-	await expect(deleteVault(deps, "user-1", "vault-1")).rejects.toBe(error);
-	expect(deps.store.markVaultDeletionQueueFailed).toHaveBeenCalledWith("vault-1", error.message);
+	await expect(deleteVault(deps, "user-1", "vault-1")).resolves.toMatchObject({ deletionStatus: "deleted" });
+	expect(deps.purge.attempt).toHaveBeenCalledWith(expect.objectContaining({ vaultId: "vault-1", attempt: 1 }));
 });

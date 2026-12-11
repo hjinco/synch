@@ -270,10 +270,10 @@ describe("vault safety", () => {
     ).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it("requires the exact vault name and leaves the dialog usable after deletion fails", async () => {
+  it.each(["deleted", "failed", "running", "queued"])("requires the exact vault name and reports the deletion result (%s)", async (result) => {
     fetchMock
       .mockResolvedValueOnce(json({ message: "Try again" }, 503))
-      .mockResolvedValueOnce(json({ ok: true }));
+      .mockResolvedValueOnce(json({ vault: { deletionStatus: result } }, result === "deleted" ? 200 : 202));
     const success = vi.fn();
     render(
       <DeleteVaultDialog
@@ -302,7 +302,22 @@ describe("vault safety", () => {
     expect(button.disabled).toBe(false);
     expect(success).not.toHaveBeenCalled();
     await user.click(button);
-    await waitFor(() => expect(success).toHaveBeenCalledWith("My Vault"));
+    await waitFor(() => expect(success).toHaveBeenCalledWith("My Vault", result));
+  });
+  it("shows completion when a retry removes a deleting vault", async () => {
+    const pending = { id: "v1", name: "Notes", organizationId: organization.id, createdAt: "2026-01-01", deletionStatus: "failed" };
+    let vaults = [pending];
+    fetchMock.mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url === "/v1/organizations") return json({ organizations: [organization] });
+      return json({ vaults });
+    });
+    render(<VaultsPage organizationId={organization.id} openOrganization={vi.fn()} t={await translator("vaults", "en")} locale="en" />);
+    await screen.findByText("Notes");
+    vaults = [];
+    fireEvent.focus(window);
+    await screen.findByText("Deleted remote vault “Notes”.");
   });
   it("switches between managed organizations and targets actions to the selected vault list", async () => {
     const other = { ...organization, id: "org-2", name: "Second organization", role: "admin" };

@@ -141,14 +141,13 @@
     "delete": "削除",
     "deleteCopy": "このアカウントからリモート Vault「{name}」を完全に削除します。ローカルの Obsidian ファイルは削除されません。",
     "unableToDeleteVault": "Vaultを削除できません。",
-    "queuedForDeletion": "{name}を削除キューに追加しました。",
+    "vaultDeleted": "リモート Vault「{name}」を削除しました。",
+    "vaultDeletionInProgress": "「{name}」を削除しています。",
     "unknown": "不明",
     "created": "作成日 {date}",
     "organization": "組織",
     "organizations": "組織を管理",
-    "deletionQueued": "削除待ち",
     "deletionRunning": "削除中",
-    "deletionFailed": "削除に失敗しました",
     "deletionUnknown": "削除状態が不明です"
   },
   "organizations": {

@@ -23,50 +23,41 @@ function setup(input: {
 	candidates?: InactiveVaultCandidate[];
 	claimed?: boolean;
 } = {}) {
+	const job = { vaultId: "vault-1", attempt: 1, availableAt: Date.now(), status: "running" as const, purgedAt: null, lastError: null, notice: null };
 	const store = {
 		listInactiveVaultCandidates: vi.fn(async (_since: number, after: string | null) =>
 			after ? [] : (input.candidates ?? [candidate()]),
 		),
-		markVaultDeletionQueued: vi.fn(async () => input.claimed ?? true),
-		markVaultDeletionQueueFailed: vi.fn(async () => {}),
+		beginVaultDeletion: vi.fn(async () => ({ job: input.claimed === false ? undefined : job, status: "running" as const })),
 	};
 	const policyReader = {
 		readOrganizationPolicy: vi.fn(async () =>
 			getSubscriptionPlanPolicy(input.plan ?? "free"),
 		),
 	};
-	const purgeQueue = {
-		enqueueInactiveVaultPurge: vi.fn(async () => {}),
-	};
-	const service = new RunVaultRetentionService(
-		store,
-		policyReader,
-		purgeQueue,
-	);
-	return { service, store, policyReader, purgeQueue };
+	const attempt = vi.fn(async () => "deleted" as const);
+	const service = new RunVaultRetentionService(store, policyReader, { attempt });
+	return { service, store, attempt };
 }
 
 describe("RunVaultRetentionService", () => {
 	it("queues a purge carrying the notice before hard deletion", async () => {
-		const { service, store, purgeQueue } = setup({
+		const { service, store, attempt } = setup({
 			candidates: [candidate({ lastCommitAt: 1_000 })],
 		});
 
 		await service.run(NOW);
 
-		expect(store.markVaultDeletionQueued).toHaveBeenCalledWith("vault-1");
-		expect(purgeQueue.enqueueInactiveVaultPurge).toHaveBeenCalledWith({
-			vaultId: "vault-1",
-			notice: {
-				vaultName: "Work",
-				ownerEmail: "owner@example.com",
-				lastCommitAt: 1_000,
-			},
+		expect(store.beginVaultDeletion).toHaveBeenCalledWith("vault-1", {
+			vaultName: "Work",
+			ownerEmail: "owner@example.com",
+			lastCommitAt: 1_000,
 		});
+		expect(attempt).toHaveBeenCalledWith(expect.objectContaining({ vaultId: "vault-1" }));
 	});
 
 	it("uses the inactivity cutoff and leaves paid organizations alone", async () => {
-		const { service, store, purgeQueue } = setup({ plan: "starter" });
+		const { service, store, attempt } = setup({ plan: "starter" });
 
 		await service.run(NOW);
 
@@ -75,21 +66,13 @@ describe("RunVaultRetentionService", () => {
 			null,
 			expect.any(Number),
 		);
-		expect(store.markVaultDeletionQueued).not.toHaveBeenCalled();
-		expect(purgeQueue.enqueueInactiveVaultPurge).not.toHaveBeenCalled();
+		expect(store.beginVaultDeletion).not.toHaveBeenCalled();
+		expect(attempt).not.toHaveBeenCalled();
 	});
 
-	it("restores the vault when queueing fails", async () => {
-		const { service, store, policyReader, purgeQueue } = setup({
-			candidates: [candidate(), candidate({ vaultId: "vault-2" })],
-		});
-		purgeQueue.enqueueInactiveVaultPurge.mockRejectedValue(new Error("queue unavailable"));
-
-		await expect(service.run(NOW)).rejects.toThrow("queue unavailable");
-		expect(policyReader.readOrganizationPolicy).toHaveBeenCalledOnce();
-		expect(store.markVaultDeletionQueueFailed).toHaveBeenCalledWith(
-			"vault-1",
-			"queue unavailable",
-		);
+	it("preserves an existing deletion request", async () => {
+		const { service, attempt } = setup({ claimed: false });
+		await service.run(NOW);
+		expect(attempt).not.toHaveBeenCalled();
 	});
 });

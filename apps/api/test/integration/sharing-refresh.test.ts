@@ -41,12 +41,10 @@ describe("scheduled sharing refresh", () => {
 			await store.removeOrganizationMember(owner.organizationId, member.userId);
 			const tasks = await store.refreshes();
 			expect(tasks).toHaveLength(1);
-			// No purge binding: frequent retries must not invoke vault retention.
 			const worker = selfHosted ? community : managed;
 			const controller = createScheduledController({ cron: SHARING_REFRESH_CRON });
-			const scheduledEnv = { ...env, VAULT_PURGE_QUEUE: undefined };
 			await worker.scheduled(controller, {
-				...scheduledEnv,
+				...env,
 				SYNC_COORDINATOR: {
 					getByName: () => ({ fetch: async () => new Response(null, { status: 503 }) }),
 				} as unknown as typeof env.SYNC_COORDINATOR,
@@ -58,7 +56,7 @@ describe("scheduled sharing refresh", () => {
 			socket.send(JSON.stringify({ type: "heartbeat", requestId: "during-outage" }));
 			expect(await heartbeat).toMatchObject({ type: "heartbeat_ack", requestId: "during-outage" });
 			const closed = new Promise<number>((resolve) => socket.addEventListener("close", (event) => resolve(event.code), { once: true }));
-			await worker.scheduled(controller, scheduledEnv);
+			await worker.scheduled(controller, env);
 			expect(await closed).toBe(1012);
 			expect(await store.refreshes()).toEqual([]);
 		} finally {

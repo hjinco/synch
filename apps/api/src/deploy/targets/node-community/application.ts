@@ -1,4 +1,4 @@
-import { inlineVaultPurge } from "../../../server/composition/vault";
+import { createVaultPurgeWorker } from "../../../server/composition/vault";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { createClient } from "@libsql/client";
 import { drizzle as drizzleLibsql } from "drizzle-orm/libsql";
@@ -77,7 +77,6 @@ export async function createNodeRuntime(config: NodeRuntimeConfig) {
 			blobStorage: config.blobStorage,
 			coordinator,
 			policyReader: policy.policyReader,
-			vaultPurgeQueue: inlineVaultPurge(db, coordinator),
 		},
 		{
 			corsOrigin,
@@ -116,6 +115,12 @@ export async function createNodeRuntime(config: NodeRuntimeConfig) {
 		return c.json({ error: "not_found", message: "unknown route" }, 404);
 	});
 
+	const purgeWorker = createVaultPurgeWorker(db, coordinator);
+	const purgeTimer = setInterval(() => {
+		void purgeWorker.run().catch((error) => console.error("vault purge worker failed", error));
+	}, 5 * 60_000);
+	purgeTimer.unref();
+
 	const sharingRefreshTimer = setInterval(() => {
 		void application
 			.flushSharingRefreshes()
@@ -127,6 +132,7 @@ export async function createNodeRuntime(config: NodeRuntimeConfig) {
 		coordinatorNamespace,
 		syncTokenVerifier: application.syncTokenVerifier,
 		dispose: () => {
+			clearInterval(purgeTimer);
 			clearInterval(sharingRefreshTimer);
 			coordinatorNamespace.closeAll();
 			client.close();

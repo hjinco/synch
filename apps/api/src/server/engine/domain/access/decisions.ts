@@ -8,6 +8,7 @@ export type VaultAccessDecision =
 	| { ok: true }
 	| { ok: false; status: 403 | 503; code: string; message: string };
 export type SyncAccessSnapshot = {
+	deleted?: boolean;
 	suspended: boolean;
 	grants: { userId: string; accessVersion: number }[];
 };
@@ -20,6 +21,7 @@ export type SyncAccessRevocation = {
 	expiresAt: number;
 };
 
+export const deletionKey = "deleted";
 const suspensionKey = "vault";
 const userKey = (id: string) => `user:${id}`;
 
@@ -29,6 +31,10 @@ export function sharingDenial(
 	version: number,
 	now: number,
 ) {
+	const deletion = records.get(deletionKey);
+	if (deletion && deletion.expiresAt > now) {
+		return { code: "vault_access_denied", message: "This vault has been deleted" } as const;
+	}
 	const suspension = records.get(suspensionKey);
 	if (suspension && suspension.expiresAt > now) {
 		return { code: "sharing_suspended", message: "Shared vault sync is paused until the organization renews Sync Plus" } as const;
@@ -55,6 +61,7 @@ export function reconcileSharing(
 			expiresAt: Math.max(expiresAt, previous?.expiresAt ?? 0),
 		});
 	}
+	if (snapshot.deleted) writes.set(deletionKey, { key: deletionKey, minimumVersion: null, expiresAt });
 	if (snapshot.suspended) writes.set(suspensionKey, { key: suspensionKey, minimumVersion: null, expiresAt });
 	return { writes: [...writes.values()], remove: snapshot.suspended ? null : suspensionKey };
 }

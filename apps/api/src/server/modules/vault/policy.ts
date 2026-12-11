@@ -18,10 +18,9 @@ export function canAccessVault(facts: VaultAuthorizationFacts): boolean {
 	);
 }
 
-export function canManageVault(facts: VaultAuthorizationFacts): boolean {
+export function canRequestVaultDeletion(facts: VaultAuthorizationFacts): boolean {
 	return (
 		facts.vault !== null &&
-		!facts.vault.deleted &&
 		(facts.organizationRole === "owner" || facts.organizationRole === "admin")
 	);
 }
