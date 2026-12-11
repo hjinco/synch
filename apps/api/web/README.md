@@ -16,6 +16,7 @@ organizations they can manage.
 From the repository root:
 
 ```sh
+pnpm build:wasm
 pnpm -C apps/api build:public
 pnpm -C apps/api check:vault-crypto
 pnpm -C apps/api typecheck:web

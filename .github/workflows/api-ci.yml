@@ -8,6 +8,12 @@ on:
       - ".github/workflows/sync-docker-upgrade.yml"
       - "apps/api/**"
       - "packages/**"
+      - "crates/vault-crypto/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/build-sync-wasm.mjs"
+      - ".github/actions/setup-sync-wasm/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -47,7 +53,7 @@ jobs:
         uses: ./.github/actions/detect-affected
         with:
           package-dir: apps/api
-          full-run-paths: .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto scripts/sync-api-lockfile.mjs scripts/api-lockfile
+          full-run-paths: .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto crates/vault-crypto Cargo.toml Cargo.lock rust-toolchain.toml scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm scripts/sync-api-lockfile.mjs scripts/api-lockfile
 
       - id: docker
         if: steps.affected.outputs.affected == 'false'
@@ -75,6 +81,10 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/setup-sync-wasm
+        with:
+          build: "true"
 
       - run: node --test .github/scripts/promote-api-image.test.mjs
 
@@ -107,6 +117,10 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - uses: ./.github/actions/setup-sync-wasm
+        with:
+          build: "true"
+
       - run: pnpm -C apps/api test:e2e:node
 
   cloudflare-integration:
@@ -125,6 +139,10 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/setup-sync-wasm
+        with:
+          build: "true"
 
       # The Node tests used to prepare these assets in the sequential job.
       - run: pnpm -C apps/api build:public
@@ -151,6 +169,10 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/setup-sync-wasm
+        with:
+          build: "true"
 
       - name: Build Node artifact
         run: pnpm -C apps/api build:node

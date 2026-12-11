@@ -1,9 +1,5 @@
-import {
-	createKeyTransferReceiver,
-	encryptVaultKeyForReceiver,
-	decryptTransferredVaultKey,
-	type KeyTransferContext,
-} from "../../web/vendor/vault-crypto.js";
+import { encodeBase64, type KeyTransferContext, type KeyTransferEnvelope } from "../../web/vendor/vault-crypto.js";
+import type { VaultClientRequest } from "../helpers/vault-client.mjs";
 import {
 	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
@@ -43,16 +39,23 @@ const mutation = (cookie: string, body?: unknown, method = "POST") => ({
 	...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
 
+async function clientOperation<T>(request: VaultClientRequest): Promise<T> {
+	const client = (env as Env & { TEST_VAULT_CLIENT: Fetcher }).TEST_VAULT_CLIENT;
+	const response = await client.fetch("https://client.test/", { method: "POST", body: JSON.stringify(request) });
+	expect(response.ok).toBe(true);
+	return response.json<T>();
+}
+
 async function startTransfer(path: string, cookie: string, id: string) {
-	const receiver = createKeyTransferReceiver();
+	const receiver = await clientOperation<{ publicKey: string; privateKey: string }>({ op: "receiver" });
 	const result = await jsonRequest<{ vaultId: string; userId: string; accessVersion: number }>(
 		path, mutation(cookie, { id, publicKey: receiver.publicKey }),
 	);
 	expect(result.response.status).toBe(201);
 	const { vaultId, userId, accessVersion } = result.json!;
 	const context: KeyTransferContext = { requestId: id, vaultId, userId, accessVersion };
-	const key = crypto.getRandomValues(new Uint8Array(32));
-	const envelope = await encryptVaultKeyForReceiver(key, receiver.publicKey, context);
+	const key = encodeBase64(crypto.getRandomValues(new Uint8Array(32)));
+	const envelope = await clientOperation<KeyTransferEnvelope>({ op: "seal", key, publicKey: receiver.publicKey, context });
 	return { receiver, context, key, envelope };
 }
 
@@ -238,9 +241,10 @@ describe("Plus organization sharing on Cloudflare", () => {
 			headers: { cookie: member.sessionCookie },
 		});
 		expect(approved.response.status).toBe(200);
-		expect(await decryptTransferredVaultKey(
-			JSON.parse(approved.json!.envelopeJson), transfer.receiver.privateKey, transfer.context,
-		)).toEqual(transfer.key);
+		expect(await clientOperation<string>({
+			op: "open", envelope: JSON.parse(approved.json!.envelopeJson),
+			privateKey: transfer.receiver.privateKey, context: transfer.context,
+		})).toBe(transfer.key);
 		const envelope = {
 			...DEFAULT_VAULT_WRAPPER.envelope,
 			version: 2,

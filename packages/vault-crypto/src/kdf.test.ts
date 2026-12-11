@@ -17,6 +17,19 @@ describe("vault KDF metadata", () => {
     expect(await seal(actual)).toEqual(await seal(expected));
   });
 
+  it("rejects KDF parameters that would truncate at the WASM boundary", async () => {
+    for (const iterations of [1.5, 2 ** 32 + 1]) {
+      await expect(deriveWrapKey(vector.password, { ...vector.metadata, iterations })).rejects.toThrow();
+    }
+  });
+
+  it("rejects costs above the vault budget for new and received metadata", async () => {
+    for (const overrides of [{ memoryKiB: 65_537 }, { iterations: 4 }]) {
+      expect(() => createArgon2idMetadata(overrides)).toThrow("cost exceeds");
+      await expect(deriveWrapKey(vector.password, { ...vector.metadata, ...overrides })).rejects.toThrow("cost exceeds");
+    }
+  });
+
   it("uses one Argon2id strength policy for new password wrappers", () => {
     const metadata = createArgon2idMetadata();
 

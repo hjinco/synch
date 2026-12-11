@@ -1,4 +1,5 @@
 import path from "node:path";
+import { runVaultClient, type VaultClientRequest } from "./test/helpers/vault-client.mjs";
 
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { config as loadEnv } from "dotenv";
@@ -17,6 +18,11 @@ export default defineConfig({
 					environment: "managed",
 				},
 				miniflare: {
+					serviceBindings: {
+						TEST_VAULT_CLIENT: async (request) => Response.json(
+							await runVaultClient(await request.json() as VaultClientRequest),
+						),
+					},
 					d1Databases: {
 						DB: "00000000-0000-0000-0000-000000000001",
 					},

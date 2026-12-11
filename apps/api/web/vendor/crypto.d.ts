@@ -1,15 +1,11 @@
-import type { RemoteVaultKeyEnvelope, VaultKeyBinding } from "./types";
+import type { RemoteVaultKeyDerivationMetadata, RemoteVaultKeyEnvelope, VaultKeyBinding } from "./types";
 export declare class VaultPasswordError extends Error {
     readonly code: "required" | "outer_spaces";
     constructor(code: "required" | "outer_spaces", message: string);
 }
 export interface PasswordWrapperOptions {
     binding?: VaultKeyBinding;
-    kdfOverrides?: Partial<{
-        memoryKiB: number;
-        iterations: number;
-        parallelism: number;
-    }>;
+    kdfOverrides?: Partial<Pick<RemoteVaultKeyDerivationMetadata, "memoryKiB" | "iterations" | "parallelism">>;
 }
 export interface CreatePasswordWrapperResult {
     envelope: RemoteVaultKeyEnvelope;

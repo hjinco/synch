@@ -39,6 +39,10 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - uses: ./.github/actions/setup-sync-wasm
+        with:
+          build: "true"
+
       - run: pnpm check:api-lockfile
 
       - run: pnpm -C apps/api check:vault-crypto

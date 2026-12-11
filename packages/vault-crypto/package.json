@@ -11,10 +11,6 @@
     "test": "vitest --config vitest.config.mts",
     "typecheck": "tsc --noEmit --skipLibCheck"
   },
-  "dependencies": {
-    "@noble/post-quantum": "0.7.1",
-    "hash-wasm": "^4.12.0"
-  },
   "devDependencies": {
     "vitest": "^5.1.2"
   }

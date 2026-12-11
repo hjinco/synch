@@ -61,6 +61,7 @@ export async function buildVaultCrypto({ check = false } = {}) {
     types: [],
   });
   const emitted = declarations.emit(undefined, (filename, text) => {
+    if (filename.endsWith(".internal.d.ts")) return;
     files.set(
       path.basename(filename) === "index.d.ts"
         ? "vault-crypto.d.ts"

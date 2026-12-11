@@ -1,7 +1,15 @@
 [workspace]
-members = ["crates/sync-platform", "crates/sync-runtime", "crates/sync-runtime-wasm", "crates/sync-native"]
+members = ["crates/sync-platform", "crates/sync-runtime", "crates/sync-runtime-wasm", "crates/sync-native", "crates/vault-crypto"]
 resolver = "3"
 
 [profile.release]
 lto = true
+opt-level = "s"
+
+[profile.vault-crypto-release]
+inherits = "release"
+opt-level = 3
+
+# Keep envelope serialization and JS bindings compact. Crypto dependencies retain -O3.
+[profile.vault-crypto-release.package.vault-crypto]
 opt-level = "s"

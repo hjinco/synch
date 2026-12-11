@@ -6,6 +6,55 @@ Keep command parsing, account selection, prompts and exit codes in the CLI.
 Put reusable OS adapters alongside [NativeCrypto](../crates/sync-native/src/crypto.rs).
 The Obsidian plugin continues to use the JS host.
 
+## Crypto ownership across hosts
+
+Select the implementation when constructing the vault host. The Obsidian plugin
+and the current Node CLI already supply Web Crypto through the JS host. The Rust
+CLI will construct `Cipher<NativeCrypto>` directly. Each session uses the same
+host for its lifetime, including retries. Authentication failures propagate to
+the caller without retrying decryption with another backend.
+
+| Responsibility | Owner | JS hosts | Native CLI |
+| --- | --- | --- | --- |
+| File and metadata formats, key usage labels, authenticated data and version checks | [sync-runtime cipher](../crates/sync-runtime/src/crypto.rs) | Shared Rust code via sync-runtime-wasm | Same Rust code linked directly |
+| HKDF, AES-256-GCM and secure randomness for sync | [sync-platform Crypto](../crates/sync-platform/src/lib.rs) | [webCryptoHost](../packages/sync-runtime/src/crypto/web-crypto.ts), with cached non-extractable keys and JS file buffers | [NativeCrypto](../crates/sync-native/src/crypto.rs), with native keys and byte buffers |
+| Vault unlock, password rewrap and recipient handoff | [vault-crypto](../crates/vault-crypto/src/lib.rs) | Existing TypeScript API over WASM bindings | Typed Rust operations over the same wrapper and transfer formats |
+
+### Key management
+
+[vault-crypto](../crates/vault-crypto/src/lib.rs) owns Argon2id, X-Wing,
+password envelope versions, transfer framing, verification-code inputs and
+the authenticated vault, user and request bindings. The shared operations
+take a typed envelope or context and a host implementing `vault_crypto::Host`.
+The host performs one-shot AES-256-GCM and SHA-256. Host authentication errors
+propagate to the caller. The API server checks public transfer framing separately.
+
+The JS [adapter](../packages/vault-crypto/src/web-host.internal.ts) imports each
+temporary wrapping secret as a non-extractable CryptoKey restricted to the
+requested usage. The [WASM bindings](../crates/vault-crypto/src/wasm.rs) clear
+temporary secret buffers when a call completes or fails. The existing TypeScript
+entry points keep password prompts, validation messages and secret storage in
+the host. A native caller passes `vault_crypto::NativeHost` to `unwrap_password`
+with the expected binding, then supplies the recovered key to the sync cipher.
+The native target links RustCrypto directly. File content stays on the existing
+sync-runtime path in both hosts.
+
+### Migration and acceptance
+
+1. Replay fixtures for v1/v2 wrappers, pending X-Wing handoffs, metadata and
+   blobs when changing serialization. Exercise both writer/reader directions
+   between the existing JS client and native Rust. Check wrong passwords,
+   changed vault/user or request bindings, swapped blob IDs and tampered tags.
+2. Link the shared unlock operation into native CLI account selection. Wire the
+   resulting key into the existing native sync cipher and follow the store and
+   lock rollout below. Verify that a JS-created vault can be opened by the CLI
+   and a CLI-written file can be read by Obsidian.
+3. Measure key management and file throughput separately. On Apple Silicon,
+   compare the default native build with ARM AES and polynomial multiplication
+   enabled before selecting release flags. Use the same authenticated blob
+   format and check byte-for-byte recovery on every backend. Changing the
+   native crypto library later should require changes only to its adapter.
+
 ## Run a single sync
 
 The native crate provides a local executor, cryptography and the
