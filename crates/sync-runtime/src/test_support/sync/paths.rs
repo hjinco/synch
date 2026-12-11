@@ -459,7 +459,7 @@ fn replanning_during_download_preserves_new_edits_to_both_groups() {
         &[("a", "remote A"), ("b", "remote B")],
     );
     v.disk.seed("a", SHARED, 1, Some("base"));
-    v.first.close();
+    v.download_entry.pause("a");
     let service = v.service();
     let mut run = std::pin::pin!(service.pull_once());
     assert!(run.as_mut().now_or_never().is_none());
@@ -467,7 +467,7 @@ fn replanning_during_download_preserves_new_edits_to_both_groups() {
     v.disk.edit("b", "b.md", "later B", 2);
     let before = v.disk.state("b");
     v.disk.edit("a", SHARED, "later A", 1);
-    v.first.open();
+    v.download_entry.resume();
     assert_eq!(run.now_or_never().unwrap().unwrap().cursor, 3);
     v.drained();
     assert_eq!(*v.downloads.borrow(), ["b", "a", "a"]);
@@ -571,16 +571,16 @@ fn adoption_preserves_an_unrecorded_edit_even_when_the_recorded_hash_matches() {
 #[test]
 fn first_download_preserves_a_file_created_while_waiting_for_bytes() {
     let v = Vault::write_files(
-        vec![page(1, false, vec![at("a", SHARED, 1, 1)])],
-        &[("a", "remote")],
+        vec![page(1, false, vec![at("note", SHARED, 1, 1)])],
+        &[("note", "remote")],
     );
-    v.first.close();
+    v.download_entry.pause("note");
     let service = v.service();
     let mut run = std::pin::pin!(service.pull_once());
     assert!(run.as_mut().now_or_never().is_none());
-    assert_eq!(*v.downloads.borrow(), ["a"]);
+    assert_eq!(*v.downloads.borrow(), ["note"]);
     v.disk.put(SHARED, "created");
-    v.first.open();
+    v.download_entry.resume();
     assert_eq!(run.now_or_never().unwrap().unwrap().cursor, 1);
     v.drained();
     assert_eq!(v.disk.text(SHARED).as_deref(), Some("remote"));
@@ -650,15 +650,15 @@ fn continuous_edits_exhaust_replanning_without_checkpointing_or_losing_the_last_
     v.disk.seed("a", SHARED, 2, Some("base"));
     let service = v.service();
     let mut run = std::pin::pin!(service.pull_once());
-    v.first.close();
+    v.download_entry.pause("a");
     // Pause each attempt during download, then arm the next pause before applying it.
     for edit in ["one", "two", "three"] {
         assert!(run.as_mut().now_or_never().is_none());
         v.disk.put(SHARED, edit);
         v.write.close();
-        v.first.open();
+        v.download_entry.resume();
         assert!(run.as_mut().now_or_never().is_none());
-        v.first.close();
+        v.download_entry.pause("a");
         v.write.open();
     }
     assert_eq!(run.now_or_never().unwrap().err().unwrap(), "stale");

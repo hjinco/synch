@@ -48,6 +48,7 @@ struct Vault<'a> {
     reject: Option<usize>,
     fail_repair: bool,
     invalid_revision: Option<u64>,
+    base_revisions: HashMap<usize, u64>,
     restored: Option<usize>,
     blocked: Option<usize>,
     retry: bool,
@@ -94,7 +95,7 @@ impl<'a> Vault<'a> {
             format!("{id}.md")
         };
         json!({"entryId":id.to_string(),"mutationId":id.to_string(),"op":if delete{"delete"}else{"upsert"},
-            "baseRevision":0,"blobId":id.to_string(),"hash":hash,"metadataHash":hash,
+            "baseRevision":self.base_revisions.get(&id).copied().unwrap_or(0),"blobId":id.to_string(),"hash":hash,"metadataHash":hash,
             "path":path})
     }
     fn run(&self) -> impl Future<Output = Result<PushResult, String>> {
@@ -307,7 +308,9 @@ impl Commit for Vault<'_> {
                     row["receivedBaseRevision"] = json!(0);
                 } else {
                     row["status"] = json!("accepted");
-                    row["revision"] = json!(self.invalid_revision.unwrap_or(1));
+                    row["revision"] = json!(self.invalid_revision.unwrap_or_else(|| {
+                        self.base_revisions.get(&id).copied().unwrap_or(0) + 1
+                    }));
                     row["cursor"] = json!(self.gap + id as u64 + 1);
                 }
                 row
@@ -340,7 +343,10 @@ impl Commit for Vault<'_> {
             return Err("transaction failed".into());
         }
         for &(id, revision) in accepted {
-            assert_eq!(revision, 1);
+            assert_eq!(
+                revision,
+                self.base_revisions.get(&id).copied().unwrap_or(0) + 1
+            );
             assert!(self.owned.borrow().contains(&id));
             if !self.files.is_empty() {
                 assert!(self.staged.borrow()[&id].ciphertext().is_some());
@@ -566,6 +572,48 @@ fn failed_transaction_replays_the_same_batch_before_checkpointing() {
     assert_eq!(*v.sent.borrow(), [vec![0, 1], vec![0, 1]]);
     assert_eq!(v.cursor.get(), 9);
     assert!(v.pending.borrow().is_empty());
+}
+
+#[test]
+fn deferred_middle_delete_keeps_reversed_replies_with_their_files() {
+    let v = Vault {
+        restored: Some(1),
+        base_revisions: HashMap::from([(0, 4), (2, 9)]),
+        ..Vault::new(3)
+    };
+    assert_eq!(v.finish().mutations_pushed, 2);
+    assert_eq!(*v.sent.borrow(), [vec![0, 2]]);
+    // The fake server replies in reverse order. persist checks each file's revision.
+    assert_eq!(*v.persisted.borrow(), [0, 2]);
+    assert_eq!(*v.errors.borrow(), [(1, "delete_restored".into())]);
+}
+
+#[test]
+fn send_failure_only_marks_files_that_survived_verification() {
+    let v = Vault {
+        restored: Some(1),
+        fail_send: true,
+        ..Vault::new(3)
+    };
+    v.cursor.set(7);
+    assert_eq!(
+        v.run().now_or_never().unwrap().err().unwrap(),
+        "disconnected"
+    );
+    assert_eq!(*v.sent.borrow(), [vec![0, 2]]);
+    assert_eq!(
+        *v.errors.borrow(),
+        [
+            (1, "delete_restored".into()),
+            (0, "commit_failed".into()),
+            (2, "commit_failed".into()),
+        ]
+    );
+    assert!(v.persisted.borrow().is_empty());
+    assert!(v.completed.borrow().is_empty());
+    assert!(v.owned.borrow().is_empty());
+    assert_eq!(*v.pending.borrow(), BTreeSet::from([0, 1, 2]));
+    assert_eq!(v.cursor.get(), 7);
 }
 
 #[test]

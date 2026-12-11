@@ -57,13 +57,11 @@ pub(super) async fn commit<I: Commit>(
     progress: &Progress,
 ) -> Result<(), I::Error> {
     let complete = |file: &I::File| progress.complete(io.mutation_id(file)?).map_err(I::invalid);
-    let mut files = vec![];
-    let mut headers = vec![];
+    let mut entries = vec![];
     for (file, outcome) in batch {
         let reason = match outcome {
             Outcome::Ready(request) => {
-                files.push(file.clone());
-                headers.push(request);
+                entries.push((file, request.as_ref()));
                 continue;
             }
             Outcome::Deferred => {
@@ -77,17 +75,17 @@ pub(super) async fn commit<I: Commit>(
         };
         io.failed(file, reason)?;
     }
-    if files.is_empty() {
+    if entries.is_empty() {
         return Ok(());
     }
     let send = async {
+        let mut files: Vec<_> = entries.iter().map(|(file, _)| (*file).clone()).collect();
         let (checks, verification) = io.verify(&files).await?;
         if checks.len() != files.len() {
             return Err(I::invalid("Missing push verification"));
         }
         let mut ready = vec![];
-        let mut requests = Vec::new();
-        for ((request, file), check) in headers.into_iter().zip(&files).zip(checks) {
+        for (&(file, request), check) in entries.iter().zip(checks) {
             if let Some(reason) = check {
                 driver.borrow_mut().defer(request.entry_id.clone(), reason);
                 let message = match reason {
@@ -102,14 +100,19 @@ pub(super) async fn commit<I: Commit>(
                 complete(file)?;
                 io.failed(file, message)?;
             } else {
-                requests.push((**request).clone());
-                ready.push(file.clone())
+                ready.push((file, request));
             }
         }
-        files = ready;
-        if files.is_empty() {
+        entries = ready;
+        if entries.is_empty() {
             return Ok(None);
         }
+        files.clear();
+        files.extend(entries.iter().map(|(file, _)| (*file).clone()));
+        let requests = entries
+            .iter()
+            .map(|(_, request)| (*request).clone())
+            .collect();
         let replies = io.send(&files, verification).await?;
         driver
             .borrow_mut()
@@ -122,7 +125,7 @@ pub(super) async fn commit<I: Commit>(
         Ok(None) => return Ok(()),
         Ok(Some(value)) => value,
         Err(e) => {
-            for f in &files {
+            for &(f, _) in &entries {
                 io.end_transfer(f, false)?;
                 io.failed(f, "commit_failed")?;
             }
@@ -133,7 +136,7 @@ pub(super) async fn commit<I: Commit>(
         io.forget(&id)?;
     }
     let mut accepted = vec![];
-    for (file, revision) in files.iter().zip(effects.revisions) {
+    for (&(file, _), revision) in entries.iter().zip(effects.revisions) {
         io.end_transfer(file, revision.is_some())?;
         if let Some(revision) = revision {
             accepted.push((file.clone(), revision))
@@ -158,7 +161,7 @@ pub(super) async fn commit<I: Commit>(
             error,
             action,
         } = repair;
-        let file = &files[index];
+        let (file, _) = entries[index];
         let copied = if matches!(action, Action::Stale) {
             false
         } else {

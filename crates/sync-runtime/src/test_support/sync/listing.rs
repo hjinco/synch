@@ -8,7 +8,7 @@ fn metadata_drains_all_workers_and_reports_first_manifest_error() {
         vec![state("a", 1), state("b", 2), state("c", 3)],
     )]);
     v.fail_decode = true;
-    v.decode_first.close();
+    v.decode_entry.pause("a");
     let service = PullService::new(
         Default::default(),
         &v,
@@ -20,7 +20,7 @@ fn metadata_drains_all_workers_and_reports_first_manifest_error() {
     let mut run = std::pin::pin!(service.pull_once());
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(*v.decoded.borrow(), ["a", "b", "c"]);
-    v.decode_first.open();
+    v.decode_entry.resume();
     assert_eq!(run.now_or_never().unwrap().err().unwrap(), "a");
     v.drained();
 }
@@ -107,7 +107,7 @@ fn prefetch_stays_one_page_ahead_and_deduplicates_before_decrypt() {
         page(3, true, vec![state("a", 1), state("b", 2)]),
         page(3, false, vec![state("c", 3)]),
     ]);
-    v.first.close();
+    v.download_entry.pause("a");
     let service = v.service();
     let mut run = std::pin::pin!(service.pull_once());
     assert!(run.as_mut().now_or_never().is_none());
@@ -118,7 +118,7 @@ fn prefetch_stays_one_page_ahead_and_deduplicates_before_decrypt() {
     );
     assert_eq!(v.requests.borrow()[1]["targetCursor"], 3);
     assert_eq!(v.cursor.get(), 0);
-    v.first.open();
+    v.download_entry.resume();
     let result = run.now_or_never().unwrap().unwrap();
     assert_eq!(result.totals.entries_applied, 3);
     assert_eq!(*v.decoded.borrow(), ["a", "b", "c"]);
@@ -172,14 +172,14 @@ fn failed_prefetch_waits_for_the_current_checkpoint() {
             Err("prefetch".into())
         };
         v.pages.borrow_mut().push_back(next);
-        v.first.close();
+        v.download_entry.pause("a");
         let service = v.service();
         let mut run = std::pin::pin!(service.pull_once());
         assert!(run.as_mut().now_or_never().is_none());
         assert!(v.pages.borrow().is_empty());
         assert_eq!(v.cursor.get(), 0);
         assert!(v.recorded_plans.borrow().is_empty());
-        v.first.open();
+        v.download_entry.resume();
         let error = run.now_or_never().unwrap().err().unwrap();
         assert_eq!(error, if metadata { "b" } else { "prefetch" });
         assert_eq!(*v.checkpoints.borrow(), [1]);
@@ -211,14 +211,14 @@ fn workers_are_bounded_and_ready_groups_wait_for_manifest_order() {
             .map(|i| state(&char::from(b'a' + i).to_string(), u64::from(i) + 1))
             .collect(),
     )]);
-    v.first.close();
+    v.download_entry.pause("a");
     v.write.close();
     let service = v.service();
     let mut run = std::pin::pin!(service.pull_once());
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(*v.downloads.borrow(), ["a", "b", "c"]);
     assert!(v.recorded_plans.borrow().is_empty());
-    v.first.open();
+    v.download_entry.resume();
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(v.reserved.borrow().len(), 3);
     v.write.open();
@@ -243,11 +243,11 @@ fn failed_later_worker_drains_earlier_download_without_writing() {
         vec![state("a", 1), state("b", 2), state("c", 3)],
     )]);
     v.fail_content = Some("b".into());
-    v.first.close();
+    v.download_entry.pause("a");
     let service = v.service();
     let mut run = std::pin::pin!(service.pull_once());
     assert!(run.as_mut().now_or_never().is_none());
-    v.first.open();
+    v.download_entry.resume();
     assert_eq!(run.now_or_never().unwrap().err().unwrap(), "download");
     assert!(v.recorded_plans.borrow().is_empty());
     v.drained()
@@ -255,12 +255,13 @@ fn failed_later_worker_drains_earlier_download_without_writing() {
 #[test]
 fn stale_retry_preserves_completed_groups_and_totals() {
     for retries in [1, 3] {
-        let v = Vault::record_plans(vec![page(2, false, vec![state("a", 1), state("b", 2)])]);
-        v.retry.set(retries);
+        let v = Vault::record_plans(vec![page(2, false, vec![state("a", 1), state("draft", 2)])]);
+        v.retry_apply.set(Some(("draft", retries)));
         let result = v.pull();
+        assert_eq!(v.retry_apply.get(), Some(("draft", 0)));
         if retries == 1 {
             assert_eq!(result.unwrap().totals.entries_applied, 2);
-            assert_eq!(*v.downloads.borrow(), ["a", "b", "b"])
+            assert_eq!(*v.downloads.borrow(), ["a", "draft", "draft"])
         } else {
             assert_eq!(result.err().unwrap(), "stale");
             assert_eq!(v.cursor.get(), 0);

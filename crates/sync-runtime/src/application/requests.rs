@@ -66,6 +66,16 @@ impl<E> Slot<E> {
     }
 }
 
+// A manual request on a polling host needs a listing started after its request.
+fn shared_scan<T>(
+    running: Option<T>,
+    queued: impl FnOnce() -> Option<T>,
+    startup: bool,
+    polling: impl FnOnce() -> bool,
+) -> Option<T> {
+    running.filter(|_| startup || !polling()).or_else(queued)
+}
+
 impl<E> Session<E> {
     pub(super) fn forget_scans(&self) {
         self.scanning.clear();
@@ -128,12 +138,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let _task = self.core.scheduler.session_task();
         let state = &self.session;
         let previous = state.scanning.get();
-        // A late manual request needs another listing for sources without events.
-        let shared = previous
-            .as_ref()
-            .filter(|_| startup || !h.polling())
-            .cloned()
-            .or_else(|| state.queued.get());
+        let shared = shared_scan(
+            previous.clone(),
+            || state.queued.get(),
+            startup,
+            || h.polling(),
+        );
         if let Some(job) = shared {
             job.start.set(job.start.get() || startup);
             job.force.set(job.force.get() || force);
@@ -203,5 +213,47 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         self.links.change(h, Change::Storage(false))?;
         self.links.change(h, Change::Watching(false))?;
         h.clear_storage()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shared_scan;
+
+    #[test]
+    fn startup_joins_the_running_scan_without_polling_or_reading_the_queue() {
+        let scan = shared_scan(
+            Some("active"),
+            || panic!("joining the running scan should skip the queue lookup"),
+            true,
+            || panic!("startup should skip the polling check"),
+        );
+        assert_eq!(scan, Some("active"));
+    }
+
+    #[test]
+    fn startup_and_watcher_requests_share_a_running_scan_while_manual_polling_uses_the_queue() {
+        for (startup, polling, reuse) in [
+            (true, false, true),
+            (true, true, true),
+            (false, false, true),
+            (false, true, false),
+        ] {
+            for (running, queued, expected) in [
+                (None, None, None),
+                (None, Some("next"), Some("next")),
+                (Some("active"), None, reuse.then_some("active")),
+                (
+                    Some("active"),
+                    Some("next"),
+                    Some(if reuse { "active" } else { "next" }),
+                ),
+            ] {
+                assert_eq!(
+                    shared_scan(running, || queued, startup, || polling),
+                    expected
+                );
+            }
+        }
     }
 }

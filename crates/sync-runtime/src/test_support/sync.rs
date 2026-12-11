@@ -45,6 +45,34 @@ enum ApplyMode {
     WriteFiles,
 }
 
+#[derive(Default)]
+struct EntryGate {
+    target: Cell<Option<&'static str>>,
+    reached: Cell<bool>,
+    gate: Gate,
+}
+
+impl EntryGate {
+    fn pause(&self, entry: &'static str) {
+        assert!(self.target.replace(Some(entry)).is_none());
+        self.reached.set(false);
+        self.gate.close();
+    }
+
+    async fn wait(&self, entry: &str) {
+        if self.target.get() == Some(entry) {
+            self.reached.set(true);
+            self.gate.wait().await;
+        }
+    }
+
+    fn resume(&self) {
+        let target = self.target.take().expect("no entry paused");
+        assert!(self.reached.get(), "entry {target} never reached the gate");
+        self.gate.open();
+    }
+}
+
 pub(crate) struct Vault {
     command_events: std::rc::Rc<RefCell<Vec<&'static str>>>,
     fail_close: Cell<bool>,
@@ -62,7 +90,7 @@ pub(crate) struct Vault {
     recorded_plans: RefCell<Vec<Application>>,
     reserved: RefCell<HashSet<usize>>,
     peak: Cell<usize>,
-    retry: Cell<usize>,
+    retry_apply: Cell<Option<(&'static str, usize)>>,
     fail_checkpoint: Option<u64>,
     fail_apply: bool,
     fail_decode: bool,
@@ -70,9 +98,9 @@ pub(crate) struct Vault {
     download: Gate,
     stale_download: Cell<bool>,
     fail_content: Option<String>,
-    first: Gate,
+    download_entry: EntryGate,
     next_page: Gate,
-    decode_first: Gate,
+    decode_entry: EntryGate,
     write: Gate,
     markers: RefCell<Vec<Marker>>,
     selection: RefCell<Option<SelectionCheck<(u64, u32)>>>,
@@ -151,7 +179,7 @@ impl Vault {
             recorded_plans: Default::default(),
             reserved: Default::default(),
             peak: Default::default(),
-            retry: Default::default(),
+            retry_apply: Default::default(),
             fail_checkpoint: None,
             fail_apply: false,
             fail_decode: false,
@@ -159,9 +187,9 @@ impl Vault {
             download: Default::default(),
             stale_download: Default::default(),
             fail_content: None,
-            first: Default::default(),
+            download_entry: Default::default(),
             next_page: Default::default(),
-            decode_first: Default::default(),
+            decode_entry: Default::default(),
             write: Default::default(),
             markers: Default::default(),
             selection: Default::default(),
@@ -357,9 +385,7 @@ impl Listing for Vault {
     }
     async fn decrypt(&self, s: &State) -> Result<Metadata> {
         self.decoded.borrow_mut().push(s.entry_id.clone());
-        if s.entry_id == "a" {
-            self.decode_first.wait().await
-        }
+        self.decode_entry.wait(&s.entry_id).await;
         if let Some(payloads) = &self.encrypted {
             return payloads
                 .host
@@ -489,9 +515,7 @@ impl PayloadIo for Vault {
         if self.stale_download.take() {
             return Err(self.stale());
         }
-        if id == "a" {
-            self.first.wait().await
-        }
+        self.download_entry.wait(id).await;
         if self.fail_content.as_ref() == Some(id) {
             return Err("download".into());
         }
@@ -589,8 +613,11 @@ impl Workspace for Vault {
         if self.fail_apply {
             return Err("apply".into());
         }
-        if self.retry.get() > 0 && app.locks.entry_ids == ["b"] {
-            self.retry.set(self.retry.get() - 1);
+        if let Some((entry, remaining)) = self.retry_apply.get()
+            && remaining > 0
+            && app.locks.entry_ids.iter().any(|id| id == entry)
+        {
+            self.retry_apply.set(Some((entry, remaining - 1)));
             return Err(self.stale());
         }
         self.recorded_plans.borrow_mut().push(app.clone());
