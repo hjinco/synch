@@ -88,6 +88,9 @@ impl push::storage::Backend for Disk {
     fn invalid(m: &str) -> String {
         m.into()
     }
+    async fn read_local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+        store::local_at(self.tables(), path).await
+    }
     async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
         if matches!(q, Query::States(_)) {
             self.acceptance_read.wait().await;

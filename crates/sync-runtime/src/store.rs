@@ -136,6 +136,15 @@ pub async fn run<S: Tables>(store: &S, op: Op) -> Result<bool, S::Error> {
     store.transact(Plan::new(op)).await
 }
 
+/// Read the local file occupying this path, including its original spelling.
+pub async fn local_at<S: Tables>(
+    store: &S,
+    path: &str,
+) -> Result<Option<crate::mutation::Row>, S::Error> {
+    let rows = read_checked(store, &Query::LocalAt(path.into()).lookups()).await?;
+    Ok(query::local_row(&mut rows.into_iter()))
+}
+
 pub async fn entry_id_for_path<S: Tables>(
     store: &S,
     path: String,

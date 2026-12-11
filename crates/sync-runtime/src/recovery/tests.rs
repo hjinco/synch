@@ -119,10 +119,15 @@ impl MergeIo for Journal {
 fn base() -> Row {
     row("a", "a.md", Some(3))
 }
-fn download(renamed: bool) -> Snapshot {
+fn download(renamed: bool) -> Download {
+    let snapshot: Snapshot =
     serde_json::from_value(json!({"remoteRevision":2,"local":{"path":if renamed{"b.md"}else{"a.md"},"deleted":false},
         "pending":{"mutationId":"new","op":"upsert","baseRevision":2,"hash":"old"},
-        "intent":{"kind":"download","installedPath":"a.md","revision":3,"sourceHash":"old","targetHash":"same"}})).unwrap()
+        "intent":{"kind":"download","installedPath":"a.md","revision":3,"sourceHash":"old","targetHash":"same"}})).unwrap();
+    let Recovery::Download(run) = snapshot.start() else {
+        panic!("expected download")
+    };
+    run
 }
 #[test]
 fn renamed_download_queues_repaired_content_against_incoming_revision() {
@@ -249,11 +254,14 @@ fn repaired_merge_is_marked_before_commit_otherwise_rebase_the_live_edit() {
             repair,
             ..Default::default()
         };
-        let snapshot=serde_json::from_value(json!({"remoteRevision":2,
+        let snapshot: Snapshot = serde_json::from_value(json!({"remoteRevision":2,
             "pending":{"mutationId":"original","op":"upsert","baseRevision":2,"hash":"old"},
             "intent":{"kind":"merge","path":"a.md","revision":3,"baseBlobId":"blob-a","sourceMutationId":"original","sourceHash":"old","mergedHash":"merged","installed":false,"staged":true,"keepSource":false}})).unwrap();
+        let Recovery::Merge(run) = snapshot.start() else {
+            panic!("expected merge")
+        };
         assert!(
-            replay_merge(&io, &base(), snapshot)
+            replay_merge(&io, &base(), run)
                 .now_or_never()
                 .unwrap()
                 .unwrap()
@@ -278,7 +286,8 @@ struct Pass {
 }
 impl JournalStore for Pass {
     type Error = &'static str;
-    type Replay = Journal;
+    type Download = Journal;
+    type Merge = Journal;
     async fn restore_files(&self) -> Result<()> {
         self.log.call("restore");
         Ok(())
@@ -307,12 +316,12 @@ impl JournalStore for Pass {
     async fn excluded(&self, _: &str) -> Result<bool> {
         Ok(self.excluded)
     }
-    async fn open(&self) -> Result<Replay<Journal>> {
+    async fn open(&self) -> Result<Replay<Journal, Journal>> {
         self.log.call("open");
-        Ok(Replay {
+        Ok(Replay::Download {
             io: Journal::default(),
             base: base(),
-            snapshot: download(false),
+            run: download(false),
         })
     }
     async fn discard(&self, id: &str) -> Result<()> {

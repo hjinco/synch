@@ -126,6 +126,9 @@ impl ScanRules<&'static str> for Vault {
     }
 }
 impl crate::local::events::Events for Vault {
+    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+        panic!("unexpected local path lookup: {path}")
+    }
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T> {
         assert!(matches!(query, Query::ReconcileStates));
         Ok(serde_json::from_value(serde_json::to_value(&self.entries).unwrap()).unwrap())

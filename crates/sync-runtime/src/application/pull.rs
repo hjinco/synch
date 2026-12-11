@@ -174,6 +174,11 @@ impl<P: PullPlatform> Lookup for PullWorkspace<P> {
     }
 }
 impl<P: PullPlatform> QueryStore for PullWorkspace<P> {
+    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>, P::Error> {
+        store::local_at(self.files.store.tables(), path)
+            .await
+            .map_err(Into::into)
+    }
     async fn query<T: DeserializeOwned>(&self, q: Query) -> Result<T, P::Error> {
         store::query(self.files.store.tables(), q)
             .await

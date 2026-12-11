@@ -34,9 +34,7 @@ pub trait QueryStore: Lookup {
     async fn local(&self, id: &str) -> Result<Option<Row>, Self::Error> {
         self.query(Query::Local(id.into())).await
     }
-    async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error> {
-        self.query(Query::LocalAt(path.into())).await
-    }
+    async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
     async fn mutations(&self) -> Result<Vec<Pending>, Self::Error> {
         self.query(Query::Pending {
             limit: None,

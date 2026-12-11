@@ -70,7 +70,7 @@ impl Query {
         let mut rows = rows.into_iter();
         Ok(match self {
             Self::Remote(_) | Self::RemoteAt(_) => json(one(&mut rows).and_then(|r| r.remote())),
-            Self::Local(_) | Self::LocalAt(_) => json(one(&mut rows).and_then(|r| r.local())),
+            Self::Local(_) | Self::LocalAt(_) => json(local_row(&mut rows)),
             Self::Entry(_) => json(one(&mut rows).and_then(|r| r.entry())),
             Self::State(_) => json(one(&mut rows).map(|r| r.state())),
             Self::Dirty(_) => json(one(&mut rows).and_then(|r| r.pending())),
@@ -134,6 +134,12 @@ pub(super) fn entry_at(
         }
         _ => None,
     }
+}
+
+pub(super) fn local_row(
+    rows: &mut impl Iterator<Item = Vec<Record>>,
+) -> Option<crate::mutation::Row> {
+    one(rows).and_then(|record| record.local())
 }
 
 fn one(rows: &mut impl Iterator<Item = Vec<Record>>) -> Option<Record> {

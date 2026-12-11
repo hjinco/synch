@@ -261,6 +261,9 @@ impl Host for JsRecovery<'_> {
         Ok(self.context.policy.excludes_recovery(path).await?
             || Primitives::hidden(self.js.as_ref(), path).await?)
     }
+    async fn local_at(&self, path: &str) -> Result<Option<sync_runtime::mutation::Row>, JsValue> {
+        self.context.tables.local_at(path).await
+    }
     async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
         self.context.tables.query(query).await
     }

@@ -33,6 +33,7 @@ struct Fake {
     tables: Memory,
     files: RefCell<BTreeMap<String, Vec<u8>>>,
     journals: RefCell<BTreeMap<String, Journal>>,
+    staged: RefCell<BTreeMap<String, Vec<u8>>>,
     cached: RefCell<BTreeMap<String, Vec<u8>>>,
     fail_replace: Cell<bool>,
     reject_reservation: bool,
@@ -62,6 +63,7 @@ impl Fake {
                     .collect(),
             ),
             journals: RefCell::default(),
+            staged: RefCell::default(),
             cached: RefCell::default(),
             fail_replace: Cell::default(),
             reject_reservation: false,
@@ -296,6 +298,7 @@ impl FileIo for Fake {
     }
     async fn discard_staged(&self, operation: &str) -> Result<(), Error> {
         self.record(format!("discard {operation}"));
+        self.staged.borrow_mut().remove(operation);
         Ok(())
     }
     async fn restore_files(&self) -> Result<(), Error> {
@@ -346,6 +349,11 @@ impl Host for Fake {
         Ok(false)
     }
 
+    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>, Error> {
+        crate::store::local_at(&self.tables, path)
+            .await
+            .map_err(Error::Store)
+    }
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error> {
         crate::store::query(&self.tables, query)
             .await
@@ -569,7 +577,7 @@ fn a_merge_is_marked_installed_before_its_upload_is_committed() {
         .blobs
         .get_mut()
         .insert("remote".into(), Some("remote-hash".into()));
-    let io = Replaying::Merge(MergeReplay::new(&host, (), merge_intent(), None));
+    let io = MergeReplay::new(&host, (), merge_intent(), None);
 
     run(io.mark_installed()).unwrap();
     run(MergeIo::commit_merge(&io)).unwrap();
@@ -626,6 +634,52 @@ fn tear_download(host: &Fake, torn: usize) -> Vec<u8> {
     assert_eq!(interrupted, Err(Error::Invalid("interrupted write".into())));
     assert_eq!(host.files.borrow()["note.md"], torn);
     torn
+}
+
+#[test]
+fn obsolete_download_cleans_its_stage_and_journal_without_replaying_over_a_newer_file() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    tear_download(&host, 7);
+    let stage = match &host.journals.borrow()["note"].0 {
+        Intent::Download(intent) => {
+            assert_eq!(intent.revision, 3);
+            intent.journal_id.clone()
+        }
+        Intent::Merge(_) => panic!("expected a download journal"),
+    };
+    host.staged
+        .borrow_mut()
+        .insert(stage.clone(), REMOTE.as_bytes().to_vec());
+    let latest = b"revision five";
+    host.write_bytes("note.md", latest).unwrap();
+    crate::store::fixture::apply(
+        &host.tables,
+        json!({"upsert": {
+            "entry": {"entryId":"note","path":"note.md","revision":5,"blobId":"latest",
+                      "hash":sha256(latest),"deleted":false,"updatedAt":9},
+            "localPath":"note.md", "withBlob":false
+        }}),
+    )
+    .unwrap();
+    let journals = Journals::new(host);
+    let host = &journals.host;
+    let state = Coordinator::default();
+    let read_entry = || run(host.query::<Value>(Query::State("note".into()))).unwrap();
+    let before = read_entry();
+    assert_eq!(before["remote"]["revision"], 5);
+    host.log.borrow_mut().clear();
+    for _ in 0..2 {
+        assert!(run(crate::recovery::recover(&state, &NoOwners, &&journals)).unwrap());
+        assert_eq!(read_entry(), before);
+        assert_eq!(host.files.borrow()["note.md"], latest);
+        assert_eq!(host.files.borrow().len(), 1);
+        assert!(host.staged.borrow().is_empty());
+        assert!(host.journals.borrow().is_empty());
+        assert_eq!(
+            host.logged(),
+            [format!("discard {stage}"), "forget note".into()]
+        );
+    }
 }
 
 #[test]

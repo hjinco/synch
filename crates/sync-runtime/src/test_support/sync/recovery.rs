@@ -3,7 +3,7 @@ use super::*;
 const CONFIG: &str = ".obsidian/graph.json";
 
 fn config(pages: Vec<Page>) -> Vault {
-    let v = Vault::new(pages);
+    let v = Vault::record_plans(pages);
     v.cursor.set(100);
     v.disk.seed("owner", CONFIG, 1, None);
     v
@@ -14,7 +14,7 @@ fn omitted_entries_leave_the_pending_edit_and_cursor_untouched() {
     let v = config(vec![page(101, false, vec![])]);
     v.disk.edit("owner", CONFIG, "local", 1);
     v.recover_ids(&["owner"]).unwrap();
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     assert!(v.downloads.borrow().is_empty());
     assert_eq!(v.cursor.get(), 100);
 }
@@ -37,7 +37,7 @@ fn an_unconfirmed_owner_aborts_before_any_file_or_checkpoint_changes() {
         v.disk.seed("owner", CONFIG, 2, None);
         let error = v.recover_ids(&["old"]).unwrap_err();
         assert!(error.contains(message), "{error}");
-        assert!(v.applied.borrow().is_empty());
+        assert!(v.recorded_plans.borrow().is_empty());
         assert!(v.downloads.borrow().is_empty());
         assert!(v.checkpoints.borrow().is_empty());
     }
@@ -64,7 +64,7 @@ fn newest_config_wins_even_when_the_owner_arrives_in_a_later_request_batch() {
         assert_eq!(requests[1]["targetCursor"], 100);
         assert_eq!(requests[1]["entryIds"], json!(["owner"]));
         let loser = if seq < 95 { "old" } else { "owner" };
-        let applied = v.applied.borrow();
+        let applied = v.recorded_plans.borrow();
         assert!(
             applied
                 .iter()
@@ -87,7 +87,7 @@ fn an_applied_owner_is_context_only_unless_its_pending_base_needs_reconciliation
         v.disk.seed("owner", CONFIG, stored, None);
         v.disk.edit("owner", CONFIG, "local", 1);
         v.recover_ids(&["old"]).unwrap();
-        let applied = v.applied.borrow();
+        let applied = v.recorded_plans.borrow();
         let mut writes = applied.iter().flat_map(|app| &app.writes);
         assert!(
             writes
@@ -135,7 +135,7 @@ fn legacy_pages_can_repeat_unrelated_owners_without_decrypting_them() {
 #[test]
 fn a_cycle_of_moving_owners_releases_all_paths_before_reassigning_them() {
     let moves = [("a", "b.md"), ("b", "c.md"), ("c", "a.md")];
-    let v = Vault::new(
+    let v = Vault::record_plans(
         moves
             .iter()
             .enumerate()
@@ -148,7 +148,7 @@ fn a_cycle_of_moving_owners_releases_all_paths_before_reassigning_them() {
     }
     v.recover_ids(&["a"]).unwrap();
     assert_eq!(*v.decoded.borrow(), ["a", "b", "c"]);
-    let applied = v.applied.borrow();
+    let applied = v.recorded_plans.borrow();
     assert_eq!(applied.len(), 1);
     let mut released = vec![];
     let mut assigned = vec![];

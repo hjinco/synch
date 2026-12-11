@@ -6,7 +6,7 @@ const COPY: &str = "shared.sync-conflict-20260102-030405.md";
 
 #[test]
 fn only_the_latest_config_owner_is_downloaded_and_a_loser_tombstone_keeps_the_winner() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![
             page(2, false, vec![at("a", CONFIG, 1, 1), at("b", CONFIG, 2, 1)]),
             page(3, false, vec![deleted("a", CONFIG, 3, 2)]),
@@ -31,7 +31,7 @@ fn only_the_latest_config_owner_is_downloaded_and_a_loser_tombstone_keeps_the_wi
 
 #[test]
 fn live_config_wins_over_another_entries_tombstone_in_the_same_window() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(
             2,
             false,
@@ -54,7 +54,7 @@ fn superseding_a_path_keeps_only_the_edits_required_by_policy() {
         ("work.md", true, false, 1),
         ("work.md", true, true, 0),
     ] {
-        let v = Vault::live(
+        let v = Vault::write_files(
             vec![page(
                 3,
                 false,
@@ -92,7 +92,7 @@ fn malformed_superseded_entry_aborts_before_the_winner_is_installed() {
         blob_id: None,
         ..at("a", CONFIG, 1, 1)
     };
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(2, false, vec![bad, at("b", CONFIG, 2, 1)])],
         &[("b", "winner")],
     );
@@ -111,7 +111,7 @@ fn pending_content_uses_live_bytes_and_respects_the_conflict_policy() {
         (SHARED, "local", "local", false, 1),
         (SHARED, "local", "local", true, 0),
     ] {
-        let v = Vault::live(
+        let v = Vault::write_files(
             vec![page(3, false, vec![at("a", path, 3, 3)])],
             &[("a", "remote")],
         );
@@ -145,7 +145,7 @@ fn pending_content_uses_live_bytes_and_respects_the_conflict_policy() {
         }
         if live == "remote" {
             assert!(
-                v.applied.borrow()[0]
+                v.recorded_plans.borrow()[0]
                     .writes
                     .iter()
                     .any(|w| matches!(w, Write::Verify { .. }))
@@ -160,7 +160,7 @@ fn binary_conflicts_preserve_exact_bytes_under_the_selected_policy() {
     let local = "\0\x01\x09\x03";
     let remote = [0, 8, 0xff, 3];
     for prefer in [false, true] {
-        let mut v = Vault::live(vec![page(3, false, vec![at("a", path, 3, 3)])], &[]);
+        let mut v = Vault::write_files(vec![page(3, false, vec![at("a", path, 3, 3)])], &[]);
         v.disk.blobs.insert("a".into(), remote.to_vec());
         v.prefer_remote.set(prefer);
         v.disk.seed("a", path, 2, Some("\0\x01\x02\x03"));
@@ -187,7 +187,7 @@ fn binary_conflicts_preserve_exact_bytes_under_the_selected_policy() {
 #[test]
 fn adoption_transfers_identity_and_preserves_distinct_local_bytes() {
     for local in ["same", "different"] {
-        let v = Vault::live(
+        let v = Vault::write_files(
             vec![page(1, false, vec![at("a", SHARED, 1, 1)])],
             &[("a", "same")],
         );
@@ -215,7 +215,7 @@ fn adoption_transfers_identity_and_preserves_distinct_local_bytes() {
 
 #[test]
 fn remote_collisions_skip_hidden_names_reserved_in_the_same_window() {
-    let mut v = Vault::live(
+    let mut v = Vault::write_files(
         vec![page(
             3,
             false,
@@ -241,7 +241,7 @@ fn remote_collisions_skip_hidden_names_reserved_in_the_same_window() {
 
 #[test]
 fn duplicate_remote_paths_keep_the_adopted_file_and_a_separate_remote_copy() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(
             2,
             false,
@@ -271,9 +271,9 @@ fn rejected_rename_does_not_free_its_local_path_for_the_next_entry() {
         } else {
             vec![page(3, false, vec![a, b])]
         };
-        let mut v = Vault::live(pages, &[("a", "A"), ("b", "B")]);
+        let mut v = Vault::write_files(pages, &[("a", "A"), ("b", "B")]);
         if paged {
-            v.execution = Some(options());
+            v.options = options();
         }
         v.denied.insert("bad:name.md".into());
         v.disk.seed("a", "a.md", 1, Some("A"));
@@ -293,7 +293,7 @@ fn rejected_rename_does_not_free_its_local_path_for_the_next_entry() {
 
 #[test]
 fn an_old_tombstone_preserves_unsynced_work_and_unrelated_files() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(
             11,
             false,
@@ -320,7 +320,7 @@ fn an_old_tombstone_preserves_unsynced_work_and_unrelated_files() {
 
 #[test]
 fn deleting_the_previous_config_owner_preserves_the_new_owners_pending_edit() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![
             page(2, false, vec![at("b", CONFIG, 2, 1)]),
             page(3, false, vec![deleted("a", CONFIG, 3, 2)]),
@@ -350,7 +350,7 @@ fn disabled_config_records_every_revision_without_touching_local_bytes() {
             .enumerate()
             .map(|(i, (id, _))| at(id, CONFIG, i as u64 + 1, 1))
             .collect();
-        let mut v = Vault::live(vec![page(count as u64, false, entries)], &blobs);
+        let mut v = Vault::write_files(vec![page(count as u64, false, entries)], &blobs);
         v.denied.insert(CONFIG.into());
         v.disk.put(CONFIG, "local");
         assert_eq!(v.pull().unwrap().cursor, count as u64);
@@ -368,7 +368,7 @@ fn disabled_config_records_every_revision_without_touching_local_bytes() {
 #[test]
 fn tombstones_remove_tracked_files_even_when_live_writes_are_denied() {
     let path = "Notes/a:b.md";
-    let mut v = Vault::live(vec![page(2, false, vec![deleted("a", path, 2, 2)])], &[]);
+    let mut v = Vault::write_files(vec![page(2, false, vec![deleted("a", path, 2, 2)])], &[]);
     v.denied.insert(path.into());
     v.disk.seed("a", path, 1, Some("legacy"));
     assert_eq!(v.pull().unwrap().cursor, 2);
@@ -378,7 +378,7 @@ fn tombstones_remove_tracked_files_even_when_live_writes_are_denied() {
 
 #[test]
 fn a_path_swap_installs_both_owners_in_one_group() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(
             3,
             false,
@@ -398,8 +398,8 @@ fn a_path_swap_installs_both_owners_in_one_group() {
     v.disk.seed("a", "a.md", 1, Some("old a"));
     v.disk.seed("b", "b.md", 1, Some("old b"));
     assert_eq!(v.pull().unwrap().cursor, 3);
-    assert_eq!(v.applied.borrow().len(), 1);
-    assert_eq!(v.applied.borrow()[0].suppress, ["a.md", "b.md"]);
+    assert_eq!(v.recorded_plans.borrow().len(), 1);
+    assert_eq!(v.recorded_plans.borrow()[0].suppress, ["a.md", "b.md"]);
     for (id, path, body) in [("a", "b.md", "new a"), ("b", "a.md", "new b")] {
         assert_eq!(v.disk.text(path).as_deref(), Some(body));
         let row = v.disk.state(id);
@@ -415,7 +415,7 @@ fn a_path_swap_installs_both_owners_in_one_group() {
 
 #[test]
 fn rename_moves_the_file_and_a_later_tombstone_removes_the_new_path() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![
             page(2, false, vec![at("a", "new.md", 2, 2)]),
             page(3, false, vec![deleted("a", "new.md", 3, 3)]),
@@ -434,7 +434,7 @@ fn rename_moves_the_file_and_a_later_tombstone_removes_the_new_path() {
 
 #[test]
 fn tombstone_at_a_different_remote_path_removes_the_tracked_local_file() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(3, false, vec![deleted("a", "new.md", 3, 3)])],
         &[],
     );
@@ -450,7 +450,7 @@ fn tombstone_at_a_different_remote_path_removes_the_tracked_local_file() {
 
 #[test]
 fn replanning_during_download_preserves_new_edits_to_both_groups() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(
             3,
             false,
@@ -479,7 +479,7 @@ fn replanning_during_download_preserves_new_edits_to_both_groups() {
 
 #[test]
 fn an_already_acknowledged_revision_keeps_local_stats_without_another_write() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(8, false, vec![at("a", SHARED, 8, 3)])],
         &[("a", "uploaded")],
     );
@@ -499,7 +499,7 @@ fn an_already_acknowledged_revision_keeps_local_stats_without_another_write() {
 #[test]
 fn diverted_remote_keeps_the_pending_owner_under_both_policies() {
     for prefer_remote in [false, true] {
-        let v = Vault::live(
+        let v = Vault::write_files(
             vec![page(2, false, vec![at("b", SHARED, 2, 1)])],
             &[("b", "remote")],
         );
@@ -523,7 +523,7 @@ fn diverted_remote_keeps_the_pending_owner_under_both_policies() {
 #[test]
 fn local_and_remote_copies_reserve_distinct_names_in_both_write_modes() {
     for atomic_writes in [false, true] {
-        let mut v = Vault::live(
+        let mut v = Vault::write_files(
             vec![page(
                 2,
                 false,
@@ -531,7 +531,7 @@ fn local_and_remote_copies_reserve_distinct_names_in_both_write_modes() {
             )],
             &[("a", "first"), ("b", "second")],
         );
-        v.execution.as_mut().unwrap().atomic_writes = atomic_writes;
+        v.options.atomic_writes = atomic_writes;
         v.disk.edit("draft", SHARED, "local", 0);
         assert_eq!(v.pull().unwrap().cursor, 2);
         let local = COPY.replace(".md", "-2.md");
@@ -556,7 +556,7 @@ fn local_and_remote_copies_reserve_distinct_names_in_both_write_modes() {
 
 #[test]
 fn adoption_preserves_an_unrecorded_edit_even_when_the_recorded_hash_matches() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(2, false, vec![at("a", SHARED, 2, 1)])],
         &[("a", "recorded")],
     );
@@ -570,7 +570,7 @@ fn adoption_preserves_an_unrecorded_edit_even_when_the_recorded_hash_matches() {
 
 #[test]
 fn first_download_preserves_a_file_created_while_waiting_for_bytes() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(1, false, vec![at("a", SHARED, 1, 1)])],
         &[("a", "remote")],
     );
@@ -595,7 +595,7 @@ fn including_a_deferred_file_checks_the_disk_again_after_selection() {
         (Some("mine"), Some("mine")),
     ] {
         let remote = at("a", SHARED, 1, 1);
-        let mut v = Vault::live(
+        let mut v = Vault::write_files(
             vec![
                 page(1, false, vec![remote.clone()]),
                 page(1, false, vec![]),
@@ -627,7 +627,7 @@ fn including_a_deferred_file_checks_the_disk_again_after_selection() {
 
 #[test]
 fn rename_into_selection_leaves_the_excluded_source_untouched() {
-    let mut v = Vault::live(
+    let mut v = Vault::write_files(
         vec![page(2, false, vec![at("a", SHARED, 2, 2)])],
         &[("a", "remote")],
     );
@@ -643,7 +643,7 @@ fn rename_into_selection_leaves_the_excluded_source_untouched() {
 
 #[test]
 fn continuous_edits_exhaust_replanning_without_checkpointing_or_losing_the_last_edit() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(3, false, vec![at("a", SHARED, 3, 3)])],
         &[("a", "remote")],
     );
@@ -682,7 +682,7 @@ fn rename_with_changed_content_moves_the_file_and_replaces_its_metadata() {
         updated_at: 2.,
         ..at("a", new, 2, 2)
     };
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(2, false, vec![incoming])],
         &[("new-blob", "renamed content")],
     );
@@ -692,7 +692,7 @@ fn rename_with_changed_content_moves_the_file_and_replaces_its_metadata() {
     assert_eq!(result.cursor, 2);
     assert_eq!(result.totals.files_deleted, 0);
     assert!(
-        !v.applied
+        !v.recorded_plans
             .borrow()
             .iter()
             .flat_map(|app| &app.writes)
@@ -737,7 +737,7 @@ fn superseding_without_a_replacement_keeps_only_historical_paths() {
 #[test]
 fn remote_copy_names_are_ignored_and_replanning_reuses_the_first_free_name() {
     for retry in [false, true] {
-        let mut v = Vault::live(
+        let mut v = Vault::write_files(
             vec![page(
                 3,
                 false,
@@ -777,8 +777,8 @@ fn unobserved_edits_survive_a_full_window_at_both_concurrency_limits() {
         let entries = (1..=count)
             .map(|i| at(&i.to_string(), &format!("{i}.txt"), i, 2))
             .collect();
-        let mut v = Vault::live(vec![page(count, false, entries)], &[]);
-        v.execution.as_mut().unwrap().concurrency = concurrency;
+        let mut v = Vault::write_files(vec![page(count, false, entries)], &[]);
+        v.options.concurrency = concurrency;
         for i in 1..=count {
             let path = format!("{i}.txt");
             v.disk.seed(&i.to_string(), &path, 1, Some("base"));
@@ -813,7 +813,7 @@ fn unobserved_edit_survives_remote_rename_or_delete() {
         } else {
             at("a", "moved.md", 2, 2)
         };
-        let v = Vault::live(vec![page(2, false, vec![change])], &[("a", "remote")]);
+        let v = Vault::write_files(vec![page(2, false, vec![change])], &[("a", "remote")]);
         v.disk.seed("a", SHARED, 1, Some("base"));
         v.disk.put(SHARED, "local");
         assert_eq!(v.pull().unwrap().cursor, 2);
@@ -835,7 +835,7 @@ fn unobserved_edit_survives_remote_rename_or_delete() {
 
 #[test]
 fn competing_creation_preserves_both_copies_and_reports_only_the_final_name() {
-    let mut v = Vault::live(vec![page(3, false, vec![at("a", "image.png", 3, 3)])], &[]);
+    let mut v = Vault::write_files(vec![page(3, false, vec![at("a", "image.png", 3, 3)])], &[]);
     v.disk.blobs.insert("a".into(), vec![2]);
     v.disk.seed("a", "image.png", 2, Some("\0"));
     v.disk.edit("a", "image.png", "\x01", 2);
@@ -872,7 +872,7 @@ fn incompatible_remote_warning_clears_once_on_rename_or_delete() {
         } else {
             at("a", "safe.md", 2, 2)
         };
-        let mut v = Vault::live(
+        let mut v = Vault::write_files(
             vec![
                 page(1, false, vec![at("a", path, 1, 1)]),
                 page(2, false, vec![next]),

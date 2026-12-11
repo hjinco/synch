@@ -15,6 +15,7 @@ enum Source {
 
 #[allow(async_fn_in_trait)]
 pub trait Events: Paths {
+    async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Self::Error>;
     async fn commit(&self, op: Op) -> Result<(), Self::Error>;
 }
@@ -75,17 +76,17 @@ async fn owner<E: Events>(
 ) -> Result<(Option<Row>, Source), E::Error> {
     if let Some(old) = old {
         // A scan can queue a deletion before the rename event arrives.
-        if let Some(row) = io.query(Query::LocalAt(old.into())).await? {
+        if let Some(row) = io.local_at(old).await? {
             return Ok((Some(row), Source::Rename));
         }
-        if let Some(row) = io.query::<Option<Row>>(Query::LocalAt(path.into())).await? {
+        if let Some(row) = io.local_at(path).await? {
             return Ok((Some(row), Source::Rename));
         }
         if let Some(row) = deleted(io, old).await? {
             return Ok((Some(row), Source::Rename));
         }
     }
-    let local = match io.query::<Option<Row>>(Query::LocalAt(path.into())).await? {
+    let local = match io.local_at(path).await? {
         Some(row) => Some(row),
         None => deleted(io, path).await?,
     };
@@ -113,9 +114,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     let (hash, stat, old, pull) = match event {
         Event::Delete { local_only } => {
             let id = if local_only {
-                io.query::<Option<Row>>(Query::LocalAt(path.into()))
-                    .await?
-                    .map(|r| r.entry_id)
+                io.local_at(path).await?.map(|r| r.entry_id)
             } else {
                 visible(io, path).await?
             };

@@ -1,4 +1,4 @@
-use super::{DownloadIo, Intent, MergeIo, Snapshot, replay_download, replay_merge};
+use super::{Download, DownloadIo, Merge, MergeIo, replay_download, replay_merge};
 use crate::{
     coordinator::{Coordinator, Resources, Store, retry},
     mutation::Row,
@@ -14,23 +14,24 @@ pub struct Header {
     pub journal_id: Option<String>,
 }
 
-pub struct Replay<I> {
-    pub io: I,
-    pub base: Row,
-    pub snapshot: Snapshot,
+pub enum Replay<D, M> {
+    Done,
+    Download { io: D, base: Row, run: Download },
+    Merge { io: M, base: Row, run: Merge },
 }
 
 #[allow(async_fn_in_trait)]
 pub trait JournalStore {
     type Error;
-    type Replay: DownloadIo<Error = Self::Error> + MergeIo;
+    type Download: DownloadIo<Error = Self::Error>;
+    type Merge: MergeIo<Error = Self::Error>;
     async fn restore_files(&self) -> Result<(), Self::Error>;
     async fn intents(&self) -> Result<Vec<String>, Self::Error>;
     async fn reserve(&self) -> Result<(), Self::Error>;
     fn release(&self);
     async fn load(&self, id: &str) -> Result<Option<Header>, Self::Error>;
     async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn open(&self) -> Result<Replay<Self::Replay>, Self::Error>;
+    async fn open(&self) -> Result<Replay<Self::Download, Self::Merge>, Self::Error>;
     async fn discard(&self, journal: &str) -> Result<(), Self::Error>;
     async fn remove(&self, id: &str) -> Result<(), Self::Error>;
 }
@@ -73,14 +74,10 @@ pub async fn recover<J: JournalStore, S: Store<Error = J::Error>>(
                 };
                 let _guard = watch.request(keys).resolve(store).await?;
                 writing.set(true);
-                let Replay {
-                    io: writer,
-                    base,
-                    snapshot,
-                } = io.open().await?;
-                let done = match snapshot.intent {
-                    Intent::Download { .. } => replay_download(&writer, &base, snapshot).await?,
-                    Intent::Merge { .. } => replay_merge(&writer, &base, snapshot).await?,
+                let done = match io.open().await? {
+                    Replay::Done => true,
+                    Replay::Download { io, base, run } => replay_download(&io, &base, run).await?,
+                    Replay::Merge { io, base, run } => replay_merge(&io, &base, run).await?,
                 };
                 if !done {
                     return Ok(false);

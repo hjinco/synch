@@ -249,6 +249,9 @@ impl host::Host for encrypted::Host<JournalContext<'_>> {
             .is_some_and(|s| s.excluded_by_device || !s.accept_remote)
             || self.context.disk.hidden(path).await?)
     }
+    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+        store::local_at(self.context.disk.tables(), path).await
+    }
     async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
         store::query(self.context.disk.tables(), q).await
     }

@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 #[allow(async_fn_in_trait)]
 pub trait Backend: crate::store::RemoteWrites {
     fn invalid(message: &str) -> Self::Error;
+    async fn read_local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
     async fn query<T: DeserializeOwned>(&self, q: Query) -> Result<T, Self::Error>;
     async fn run(&self, op: Op) -> Result<bool, Self::Error>;
     async fn reconcile(&self, update: Value) -> Result<(), Self::Error> {
@@ -60,7 +61,7 @@ impl<B: Backend> Storage for B {
 
 impl<B: Backend> Entries for B {
     async fn local_at(&self, path: &str) -> Result<Option<Row>, B::Error> {
-        self.query(Query::LocalAt(path.into())).await
+        self.read_local_at(path).await
     }
     async fn locals(&self) -> Result<Vec<Row>, B::Error> {
         self.query(Query::Locals).await

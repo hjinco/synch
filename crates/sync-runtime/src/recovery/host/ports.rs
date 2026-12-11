@@ -82,6 +82,7 @@ pub trait Host:
     /// Selection, remote path rules and host exclusions.
     async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
 
+    async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Self::Error>;
 
     fn queued(&self) -> Result<(), Self::Error>;

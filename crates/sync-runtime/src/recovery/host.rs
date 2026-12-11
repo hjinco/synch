@@ -11,7 +11,7 @@ use sync_platform::{Bytes, Crypto};
 
 use super::{
     CopyIo, Destination, DownloadIo, Header, Install, JournalStore, JournalWrite, MergeIo,
-    PathKind, Repair, Replay, Snapshot, install, interrupted, save_copy,
+    PathKind, Repair, Replay, install, interrupted, save_copy,
 };
 use crate::{
     Operation, crypto,
@@ -189,10 +189,6 @@ fn update<H: Host>(update: Update) -> Result<Reconcile, H::Error> {
     serde_json::to_value(update)
         .and_then(serde_json::from_value)
         .map_err(|_| H::invalid("Invalid sync update"))
-}
-
-fn json<H: Host, T: serde::de::DeserializeOwned>(value: Value) -> Result<T, H::Error> {
-    serde_json::from_value(value).map_err(|e| H::invalid(&format!("Invalid write journal: {e}")))
 }
 
 /// JavaScript's `JSON.stringify` for the integral timestamps journals record.
@@ -439,8 +435,7 @@ pub async fn preserve_merge<H: Host>(
         intent.clone(),
         Some((hash.clone(), bytes)),
     );
-    let base = replay.base.clone();
-    super::preserve(&Replaying::Merge(replay), &base, &intent.path, hash).await
+    super::preserve(&replay, &replay.base, &intent.path, hash).await
 }
 
 /// Records a merge as installed locally and rebased for upload.
@@ -685,28 +680,29 @@ async fn capture_source<H: FileIo + BlobIo>(
     Ok((Some(Blob { blob_id, hash }), Some(sealed), kept))
 }
 
-/// Replays one journal. The variant matches the journal kind.
-pub enum Replaying<'a, H: Host> {
-    Download(DownloadReplay<'a, H>),
-    Merge(MergeReplay<'a, H>),
+pub struct ReplayFile<'a, H: Host, I> {
+    files: Files<'a, H>,
+    base: Row,
+    disk: RefCell<Option<(String, H::Bytes)>>,
+    journal: I,
 }
 
-pub struct DownloadReplay<'a, H: Host> {
-    files: Files<'a, H>,
-    stored: RefCell<Stored<H::Bytes>>,
-    base: Row,
+pub struct DownloadJournal<B> {
+    intent: RefCell<DownloadIntent>,
+    source: Option<B>,
+    target: Option<B>,
     pending: Option<String>,
-    disk: RefCell<Option<(String, H::Bytes)>>,
-    replacement: RefCell<Option<H::Bytes>>,
+    replacement: RefCell<Option<B>>,
 }
 
-pub struct MergeReplay<'a, H: Host> {
-    files: Files<'a, H>,
+pub struct MergeJournal<B> {
     intent: MergeIntent,
-    base: Row,
-    disk: RefCell<Option<(String, H::Bytes)>>,
-    merged: RefCell<Option<(String, H::Bytes)>>,
+    merged: RefCell<Option<(String, B)>>,
 }
+
+type DownloadReplay<'a, H> =
+    ReplayFile<'a, H, DownloadJournal<<H as sync_platform::Content>::Bytes>>;
+type MergeReplay<'a, H> = ReplayFile<'a, H, MergeJournal<<H as sync_platform::Content>::Bytes>>;
 
 impl<'a, H: Host> MergeReplay<'a, H> {
     /// `prepared` is the merge pull just computed, when it has one.
@@ -719,85 +715,55 @@ impl<'a, H: Host> MergeReplay<'a, H> {
         let base = intent.base();
         Self {
             files: Files { host, reservation },
-            intent,
             base,
             disk: RefCell::new(None),
-            merged: RefCell::new(prepared),
+            journal: MergeJournal {
+                intent,
+                merged: RefCell::new(prepared),
+            },
         }
     }
 
     async fn read_merged(&self) -> Result<(String, H::Bytes), H::Error> {
-        if let Some(merged) = self.merged.borrow().clone() {
+        if let Some(merged) = self.journal.merged.borrow().clone() {
             return Ok(merged);
         }
         let staged = self
+            .journal
             .intent
             .staged
             .as_ref()
             .ok_or_else(|| H::invalid("Missing staged merge"))?;
-        let m = &self.intent.mutation;
+        let m = &self.journal.intent.mutation;
         let bytes = self
             .files
             .read_base64(&staged.merged_ciphertext, &m.blob_id, &m.hash)
             .await?;
         let merged = (m.hash.clone(), bytes);
-        *self.merged.borrow_mut() = Some(merged.clone());
+        *self.journal.merged.borrow_mut() = Some(merged.clone());
         Ok(merged)
     }
 }
 
-impl<'a, H: Host> Replaying<'a, H> {
-    fn files(&self) -> &Files<'a, H> {
-        match self {
-            Self::Download(replay) => &replay.files,
-            Self::Merge(replay) => &replay.files,
-        }
-    }
-    fn host(&self) -> &'a H {
-        self.files().host
-    }
-    fn base(&self) -> &Row {
-        match self {
-            Self::Download(replay) => &replay.base,
-            Self::Merge(replay) => &replay.base,
-        }
-    }
-    fn download(&self) -> Result<&DownloadReplay<'a, H>, H::Error> {
-        match self {
-            Self::Download(replay) => Ok(replay),
-            Self::Merge(_) => Err(H::invalid("Expected a download journal")),
-        }
-    }
-    fn merge(&self) -> Result<&MergeReplay<'a, H>, H::Error> {
-        match self {
-            Self::Merge(replay) => Ok(replay),
-            Self::Download(_) => Err(H::invalid("Expected a merge journal")),
-        }
-    }
-    fn disk(&self) -> &RefCell<Option<(String, H::Bytes)>> {
-        match self {
-            Self::Download(replay) => &replay.disk,
-            Self::Merge(replay) => &replay.disk,
-        }
-    }
+impl<H: Host, I> ReplayFile<'_, H, I> {
     fn disk_bytes(&self) -> Result<(String, H::Bytes), H::Error> {
-        self.disk()
+        self.disk
             .borrow()
             .clone()
             .ok_or_else(|| H::invalid("Missing original file during write recovery."))
     }
 }
 
-impl<H: Host> Writer for Replaying<'_, H> {
+impl<H: Host, I> Writer for ReplayFile<'_, H, I> {
     type Error = H::Error;
     fn invalid(message: &str) -> H::Error {
         H::invalid(message)
     }
     fn uuid(&self) -> Result<String, H::Error> {
-        self.host().uuid()
+        self.files.host.uuid()
     }
     fn now(&self) -> f64 {
-        self.host().now()
+        self.files.host.now()
     }
     async fn encrypt(
         &self,
@@ -809,7 +775,8 @@ impl<H: Host> Writer for Replaying<'_, H> {
             path: path.into(),
             hash: hash.map(Into::into),
         };
-        self.host()
+        self.files
+            .host
             .cipher()
             .encrypt_metadata(&metadata, &context)
             .await
@@ -817,24 +784,62 @@ impl<H: Host> Writer for Replaying<'_, H> {
     }
 }
 
-impl<H: Host> JournalWrite for Replaying<'_, H> {
+trait RepairFile<H: Host> {
+    fn backup_target(&self, path: &str) -> (String, String, f64);
+    async fn replacement(&self) -> Result<H::Bytes, H::Error>;
+}
+
+impl<H: Host> RepairFile<H> for DownloadReplay<'_, H> {
+    fn backup_target(&self, path: &str) -> (String, String, f64) {
+        let intent = self.journal.intent.borrow();
+        (intent.entry_id.clone(), path.into(), intent.created_at)
+    }
+    async fn replacement(&self) -> Result<H::Bytes, H::Error> {
+        self.journal
+            .replacement
+            .borrow()
+            .clone()
+            .ok_or_else(|| H::invalid("Missing recovered content"))
+    }
+}
+
+impl<H: Host> RepairFile<H> for MergeReplay<'_, H> {
+    fn backup_target(&self, _: &str) -> (String, String, f64) {
+        let intent = &self.journal.intent;
+        (
+            intent.entry_id.clone(),
+            intent.path.clone(),
+            intent.mutation.created_at,
+        )
+    }
+    async fn replacement(&self) -> Result<H::Bytes, H::Error> {
+        Ok(self.read_merged().await?.1)
+    }
+}
+
+impl<H: Host, I> JournalWrite for ReplayFile<'_, H, I>
+where
+    Self: RepairFile<H>,
+{
     async fn journal_excluded(&self, path: &str) -> Result<bool, H::Error> {
-        self.host().excluded(path).await
+        self.files.host.excluded(path).await
     }
     async fn save_remote(&self) -> Result<(), H::Error> {
-        self.host()
+        self.files
+            .host
             .for_write()?
-            .run(Op::ApplyRemote(remote(self.base())))
+            .run(Op::ApplyRemote(remote(&self.base)))
             .await
     }
     async fn save_update(&self, change: Update) -> Result<(), H::Error> {
-        self.host()
+        self.files
+            .host
             .for_write()?
             .run(Op::Reconcile(vec![update::<H>(change)?]))
             .await
     }
     async fn installed(&self, path: &str) -> Result<(), H::Error> {
-        let base = self.base();
+        let base = &self.base;
         let entry = EntryRow {
             entry_id: base.entry_id.clone(),
             path: base.path.clone(),
@@ -846,7 +851,8 @@ impl<H: Host> JournalWrite for Replaying<'_, H> {
             local_mtime: None,
             local_size: None,
         };
-        self.host()
+        self.files
+            .host
             .for_write()?
             .run(Op::Upsert {
                 entry,
@@ -856,63 +862,34 @@ impl<H: Host> JournalWrite for Replaying<'_, H> {
             .await
     }
     async fn notify(&self) -> Result<(), H::Error> {
-        self.host().queued()
+        self.files.host.queued()
     }
     async fn backup(&self, path: &str) -> Result<(), H::Error> {
         let (hash, bytes) = self.disk_bytes()?;
-        let (entry_id, timestamp) = match self {
-            Self::Download(replay) => {
-                let stored = replay.stored.borrow();
-                let Intent::Download(intent) = &stored.intent else {
-                    return Err(H::invalid("Expected a download journal"));
-                };
-                (intent.entry_id.clone(), intent.created_at)
-            }
-            Self::Merge(replay) => (
-                replay.intent.entry_id.clone(),
-                replay.intent.mutation.created_at,
-            ),
-        };
-        let path = match self {
-            Self::Download(_) => path.to_owned(),
-            Self::Merge(replay) => replay.intent.path.clone(),
-        };
+        let (entry_id, path, timestamp) = self.backup_target(path);
         let copy = self
-            .files()
+            .files
             .copy(&entry_id, &path, timestamp, (&hash, &bytes))
             .await?;
         copy.save().await.map(drop)
     }
     async fn replace_disk(&self, path: &str) -> Result<(), H::Error> {
         let (_, disk) = self.disk_bytes()?;
-        let replacement = match self {
-            Self::Download(replay) => replay
-                .replacement
-                .borrow()
-                .clone()
-                .ok_or_else(|| H::invalid("Missing recovered content"))?,
-            Self::Merge(replay) => replay.read_merged().await?.1,
-        };
+        let replacement = self.replacement().await?;
         if !self
-            .host()
+            .files
+            .host
             .for_write()?
             .replace_if_unchanged(path, &disk, &replacement)
             .await?
         {
-            return Err(self.host().changed(vec![path.into()]));
+            return Err(self.files.host.changed(vec![path.into()]));
         }
         Ok(())
     }
 }
 
 impl<H: Host> DownloadReplay<'_, H> {
-    fn intent(&self) -> Result<DownloadIntent, H::Error> {
-        match &self.stored.borrow().intent {
-            Intent::Download(intent) => Ok(intent.clone()),
-            Intent::Merge(_) => Err(H::invalid("Expected a download journal")),
-        }
-    }
-
     async fn read_blob(
         &self,
         blob: &Blob,
@@ -947,38 +924,37 @@ impl<H: Host> DownloadReplay<'_, H> {
     }
 }
 
-impl<H: Host> DownloadIo for Replaying<'_, H> {
+impl<H: Host> DownloadIo for DownloadReplay<'_, H> {
     async fn disk(&self, path: &str) -> Result<Option<String>, H::Error> {
-        let disk = self.files().read_file(path).await?;
+        let disk = self.files.read_file(path).await?;
         let hash = disk.as_ref().map(|(hash, _)| hash.clone());
-        *self.disk().borrow_mut() = disk;
+        *self.disk.borrow_mut() = disk;
         Ok(hash)
     }
     async fn moved(&self) -> Result<bool, H::Error> {
-        match self.download()?.intent()?.displaced {
-            Some(displaced) => self.host().exists(&displaced.path).await,
+        let displaced = self.journal.intent.borrow().displaced.clone();
+        match displaced {
+            Some(displaced) => self.files.host.exists(&displaced.path).await,
             None => Ok(false),
         }
     }
     async fn other_owner(&self, path: &str) -> Result<bool, H::Error> {
-        let owner: Option<Row> = self.host().query(Query::LocalAt(path.into())).await?;
-        Ok(owner.is_some_and(|owner| owner.entry_id != self.base().entry_id))
+        let owner = self.files.host.local_at(path).await?;
+        Ok(owner.is_some_and(|owner| owner.entry_id != self.base.entry_id))
     }
     async fn inspect(&self, path: &str, restore: bool, check: bool) -> Result<Repair, H::Error> {
-        let replay = self.download()?;
-        let intent = replay.intent()?;
-        let (source_ct, target_ct) = {
-            let stored = replay.stored.borrow();
-            (stored.source.clone(), stored.target.clone())
-        };
+        let intent = self.journal.intent.borrow().clone();
+
         let desired = if restore {
             intent.source.is_some()
         } else {
             true
         };
-        let received = replay.read_blob(&intent.target, target_ct).await?;
+        let received = self
+            .read_blob(&intent.target, self.journal.target.clone())
+            .await?;
         let previous = match &intent.source {
-            Some(source) => replay.read_blob(source, source_ct).await?,
+            Some(source) => self.read_blob(source, self.journal.source.clone()).await?,
             None => H::Bytes::from_vec(Vec::new()),
         };
         let replacement = if restore {
@@ -986,8 +962,8 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
         } else {
             received.clone()
         };
-        *replay.replacement.borrow_mut() = Some(replacement.clone());
-        let disk = replay.disk.borrow().clone();
+        *self.journal.replacement.borrow_mut() = Some(replacement.clone());
+        let disk = self.disk.borrow().clone();
         if check {
             let partial = disk
                 .as_ref()
@@ -998,7 +974,9 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
         }
         // Decode text only after the partial-write check has ruled out an independent edit.
         let compare = match &disk {
-            Some((_, disk)) if desired => can_replace_text(self.host(), path, disk, &replacement)?,
+            Some((_, disk)) if desired => {
+                can_replace_text(self.files.host, path, disk, &replacement)?
+            }
             _ => false,
         };
         Ok(if rules::auto_merge(path) && compare {
@@ -1010,9 +988,8 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
         })
     }
     async fn displace(&self, path: &str, restore: bool) -> Result<(), H::Error> {
-        let replay = self.download()?;
-        let host = self.host();
-        let mut intent = replay.intent()?;
+        let host = self.files.host;
+        let mut intent = self.journal.intent.borrow().clone();
         let at = host.local_time(intent.created_at)?;
         let backup = rules::available_conflict_copy(path, at, &(), async |candidate: &str| {
             host.exists(candidate).await
@@ -1022,16 +999,14 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
             path: backup.clone(),
             restore_previous: restore,
         });
-        let stored = {
-            let current = replay.stored.borrow();
-            Stored {
+        host.for_write()?
+            .put_journal(&Stored {
                 intent: Intent::Download(intent.clone()),
-                source: current.source.clone(),
-                target: current.target.clone(),
-            }
-        };
-        host.for_write()?.put_journal(&stored).await?;
-        *replay.stored.borrow_mut() = stored;
+                source: self.journal.source.clone(),
+                target: self.journal.target.clone(),
+            })
+            .await?;
+        *self.journal.intent.borrow_mut() = intent.clone();
         host.for_write()?.rename(path, &backup).await?;
         host.conflict(&Conflict {
             entry_id: &intent.entry_id,
@@ -1042,34 +1017,30 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
         })
     }
     async fn create_disk(&self, path: &str) -> Result<(), H::Error> {
-        let replay = self.download()?;
-        let replacement = replay
-            .replacement
-            .borrow()
-            .clone()
-            .ok_or_else(|| H::invalid("Missing recovered content"))?;
-        let journal = replay.intent()?.journal_id;
+        let replacement = self.replacement().await?;
+        let journal = self.journal.intent.borrow().journal_id.clone();
         if !self
-            .host()
+            .files
+            .host
             .for_write()?
             .write_if_absent(path, &replacement, &journal)
             .await?
         {
-            return Err(self.host().changed(vec![path.into()]));
+            return Err(self.files.host.changed(vec![path.into()]));
         }
         Ok(())
     }
     async fn discard_stage(&self) -> Result<(), H::Error> {
-        let journal = self.download()?.intent()?.journal_id;
-        self.host().for_write()?.discard_staged(&journal).await
+        let journal = self.journal.intent.borrow().journal_id.clone();
+        self.files.host.for_write()?.discard_staged(&journal).await
     }
     async fn cache(&self) -> Result<(), H::Error> {
-        let replay = self.download()?;
-        let intent = replay.intent()?;
-        let Some(target) = replay.stored.borrow().target.clone() else {
+        let intent = self.journal.intent.borrow().clone();
+        let Some(target) = self.journal.target.clone() else {
             return Ok(());
         };
-        self.host()
+        self.files
+            .host
             .for_write()?
             .cache(
                 &intent.target.blob_id,
@@ -1080,9 +1051,10 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
             .await
     }
     async fn clear(&self) -> Result<(), H::Error> {
-        match &self.download()?.pending {
+        match &self.journal.pending {
             Some(mutation) => {
-                self.host()
+                self.files
+                    .host
                     .for_write()?
                     .run(Op::ClearMutation(mutation.clone()))
                     .await
@@ -1092,23 +1064,21 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
     }
 }
 
-impl<H: Host> MergeIo for Replaying<'_, H> {
+impl<H: Host> MergeIo for MergeReplay<'_, H> {
     async fn source(&self, path: &str) -> Result<Option<String>, H::Error> {
-        let replay = self.merge()?;
-        let owner: Option<Row> = self.host().query(Query::LocalAt(path.into())).await?;
+        let owner = self.files.host.local_at(path).await?;
         let disk = match owner {
-            Some(owner) if owner.entry_id != replay.intent.entry_id => None,
-            _ => replay.files.read_file(path).await?,
+            Some(owner) if owner.entry_id != self.journal.intent.entry_id => None,
+            _ => self.files.read_file(path).await?,
         };
         let hash = disk.as_ref().map(|(hash, _)| hash.clone());
-        *replay.disk.borrow_mut() = disk;
+        *self.disk.borrow_mut() = disk;
         Ok(hash)
     }
     async fn copy(&self) -> Result<bool, H::Error> {
-        let replay = self.merge()?;
-        let (hash, bytes) = replay.read_merged().await?;
-        let intent = &replay.intent;
-        let copy = replay
+        let (hash, bytes) = self.read_merged().await?;
+        let intent = &self.journal.intent;
+        let copy = self
             .files
             .copy(
                 &intent.entry_id,
@@ -1120,19 +1090,18 @@ impl<H: Host> MergeIo for Replaying<'_, H> {
         copy.save().await
     }
     async fn partial_merge(&self, check: bool) -> Result<bool, H::Error> {
-        let replay = self.merge()?;
-        let intent = &replay.intent;
+        let intent = &self.journal.intent;
         let staged = intent
             .staged
             .as_ref()
             .ok_or_else(|| H::invalid("Missing staged merge"))?;
-        let files = &replay.files;
+        let files = &self.files;
         files.host.retain(
             &files.reservation,
             (staged.source_ciphertext.len() + staged.merged_ciphertext.len()) as f64 * 4.0,
         )?;
-        let (_, received) = replay.read_merged().await?;
-        let disk = replay.disk.borrow().clone();
+        let (_, received) = self.read_merged().await?;
+        let disk = self.disk.borrow().clone();
         let Some((_, disk)) = disk.filter(|_| check) else {
             return Ok(false);
         };
@@ -1149,11 +1118,10 @@ impl<H: Host> MergeIo for Replaying<'_, H> {
         Ok(interrupted(&disk, &previous, &received))
     }
     async fn mark_installed(&self) -> Result<(), H::Error> {
-        let replay = self.merge()?;
-        save_merge(self.host(), &replay.intent, true).await
+        save_merge(self.files.host, &self.journal.intent, true).await
     }
     async fn commit_merge(&self) -> Result<(), H::Error> {
-        commit_merge(self.host(), &self.merge()?.intent).await
+        commit_merge(self.files.host, &self.journal.intent).await
     }
 }
 
@@ -1178,8 +1146,8 @@ impl<H: Host> Journals<H> {
 #[serde(rename_all = "camelCase")]
 struct StateView {
     remote: Option<RemoteView>,
-    local: Option<Value>,
-    dirty: Option<DirtyView>,
+    local: Option<super::Local>,
+    dirty: Option<super::Pending>,
 }
 
 #[derive(Deserialize)]
@@ -1189,59 +1157,21 @@ struct RemoteView {
     blob_id: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DirtyView {
-    mutation_id: String,
-    op: Operation,
-    base_revision: u64,
-    #[serde(default)]
-    base_blob_id: Option<String>,
-    hash: Option<String>,
-}
-
-/// Project metadata only. A journal can hold several complete encrypted files.
-fn snapshot<H: Host>(intent: &Intent, state: Option<StateView>) -> Result<Snapshot, H::Error> {
-    let remote = state.as_ref().and_then(|state| state.remote.as_ref());
-    let local = state.as_ref().and_then(|state| state.local.as_ref()).map(|local| {
-        serde_json::json!({ "path": local["path"], "hash": local["hash"], "deleted": local["deleted"] })
-    });
-    let pending = state.as_ref().and_then(|state| state.dirty.as_ref());
-    let intent = match intent {
-        Intent::Download(intent) => serde_json::json!({
-            "kind": "download",
-            "installedPath": intent.local_path.as_ref().unwrap_or(&intent.path),
-            "revision": intent.revision,
-            "pendingMutationId": intent.pending_mutation_id,
-            "sourceHash": intent.source.as_ref().map(|source| &source.hash),
-            "targetHash": intent.target.hash,
-            "restorePrevious": intent.displaced.as_ref().map(|displaced| displaced.restore_previous),
-        }),
-        Intent::Merge(intent) => serde_json::json!({
-            "kind": "merge",
-            "path": intent.path,
-            "revision": intent.mutation.base_revision,
-            "baseBlobId": intent.mutation.base_blob_id,
-            "sourceMutationId": intent.source_mutation_id,
-            "sourceHash": intent.source_hash,
-            "mergedHash": intent.mutation.hash,
-            "installed": intent.installed.unwrap_or(false),
-            "keepSource": intent.keep_source.unwrap_or(false),
-            "staged": intent.staged.is_some(),
-        }),
-    };
-    json::<H, _>(serde_json::json!({
-        "remoteRevision": remote.map(|remote| remote.revision),
-        "remoteBlobId": remote.and_then(|remote| remote.blob_id.clone()),
-        "local": local,
-        "pending": pending,
-        "intent": intent,
-    }))
+impl From<StateView> for super::EntryState {
+    fn from(state: StateView) -> Self {
+        Self {
+            remote_revision: state.remote.as_ref().map(|r| r.revision),
+            remote_blob_id: state.remote.and_then(|r| r.blob_id),
+            local: state.local,
+            pending: state.dirty,
+        }
+    }
 }
 
 impl<'a, H: Host> JournalStore for &'a Journals<H> {
     type Error = H::Error;
-    type Replay = Replaying<'a, H>;
+    type Download = DownloadReplay<'a, H>;
+    type Merge = MergeReplay<'a, H>;
 
     async fn restore_files(&self) -> Result<(), H::Error> {
         self.host.for_write()?.restore_files().await
@@ -1283,7 +1213,7 @@ impl<'a, H: Host> JournalStore for &'a Journals<H> {
     async fn excluded(&self, path: &str) -> Result<bool, H::Error> {
         self.host.excluded(path).await
     }
-    async fn open(&self) -> Result<Replay<Replaying<'a, H>>, H::Error> {
+    async fn open(&self) -> Result<Replay<Self::Download, Self::Merge>, H::Error> {
         let missing = || H::invalid("Missing journal reservation.");
         let reservation = self.reservation.borrow().clone().ok_or_else(missing)?;
         let stored = self.current.borrow_mut().take().ok_or_else(missing)?;
@@ -1291,14 +1221,21 @@ impl<'a, H: Host> JournalStore for &'a Journals<H> {
             .host
             .query(Query::State(stored.intent.entry_id().into()))
             .await?;
-        let snapshot = snapshot::<H>(&stored.intent, state)?;
-        let journals: &'a Journals<H> = self;
-        let files = Files {
-            host: &journals.host,
-            reservation: reservation.clone(),
-        };
-        let (io, base) = match stored.intent.clone() {
+        let entries: super::EntryState = state.map(Into::into).unwrap_or_default();
+        let host = &self.host;
+        match stored.intent {
             Intent::Download(intent) => {
+                let pending = entries.pending.as_ref().map(|p| p.mutation_id.clone());
+                let Some(run) = entries.download(super::DownloadMetadata {
+                    installed_path: intent.local_path.as_ref().unwrap_or(&intent.path).clone(),
+                    revision: intent.revision,
+                    pending_mutation_id: intent.pending_mutation_id.clone(),
+                    source_hash: intent.source.as_ref().map(|blob| blob.hash.clone()),
+                    target_hash: intent.target.hash.clone(),
+                    restore_previous: intent.displaced.as_ref().map(|d| d.restore_previous),
+                }) else {
+                    return Ok(Replay::Done);
+                };
                 let base = Row {
                     entry_id: intent.entry_id.clone(),
                     path: Some(intent.path.clone()),
@@ -1310,27 +1247,42 @@ impl<'a, H: Host> JournalStore for &'a Journals<H> {
                     local_mtime: None,
                     local_size: None,
                 };
-                let pending = snapshot
-                    .pending
-                    .as_ref()
-                    .map(|pending| pending.mutation_id.clone());
-                let replay = DownloadReplay {
-                    files,
-                    stored: RefCell::new(stored),
+                let io = DownloadReplay {
+                    files: Files { host, reservation },
                     base: base.clone(),
-                    pending,
                     disk: RefCell::new(None),
-                    replacement: RefCell::new(None),
+                    journal: DownloadJournal {
+                        intent: RefCell::new(intent),
+                        source: stored.source,
+                        target: stored.target,
+                        pending,
+                        replacement: RefCell::new(None),
+                    },
                 };
-                (Replaying::Download(replay), base)
+                Ok(Replay::Download { io, base, run })
             }
             Intent::Merge(intent) => {
-                let replay = MergeReplay::new(&journals.host, reservation, intent, None);
-                let base = replay.base.clone();
-                (Replaying::Merge(replay), base)
+                let Some(run) = entries.merge(super::MergeMetadata {
+                    path: intent.path.clone(),
+                    revision: intent.mutation.base_revision,
+                    base_blob_id: intent.mutation.base_blob_id.clone(),
+                    source_mutation_id: intent.source_mutation_id.clone(),
+                    source_hash: intent.source_hash.clone(),
+                    merged_hash: intent.mutation.hash.clone(),
+                    installed: intent.installed.unwrap_or(false),
+                    keep_source: intent.keep_source.unwrap_or(false),
+                    staged: intent.staged.is_some(),
+                }) else {
+                    return Ok(Replay::Done);
+                };
+                let io = MergeReplay::new(host, reservation, intent, None);
+                Ok(Replay::Merge {
+                    base: io.base.clone(),
+                    io,
+                    run,
+                })
             }
-        };
-        Ok(Replay { io, base, snapshot })
+        }
     }
     async fn discard(&self, journal: &str) -> Result<(), H::Error> {
         self.host.for_write()?.discard_staged(journal).await

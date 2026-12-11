@@ -43,6 +43,9 @@ impl Paths for Watch<'_> {
     }
 }
 impl Events for Watch<'_> {
+    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+        self.disk.local_at(path).await
+    }
     async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
         self.disk.query(q).await
     }

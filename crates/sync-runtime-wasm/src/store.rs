@@ -143,6 +143,14 @@ impl Tables {
         Ok(written.as_bool().unwrap_or(false))
     }
 
+    pub(crate) async fn local_at(
+        &self,
+        path: &str,
+    ) -> Result<Option<sync_runtime::mutation::Row>, JsValue> {
+        store::local_at(self, path)
+            .await
+            .map_err(|Failure(error)| error)
+    }
     pub(crate) async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
         store::query(self, query)
             .await

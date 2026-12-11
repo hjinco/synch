@@ -191,7 +191,7 @@ fn encrypted(path: &str, change: impl FnOnce(&mut State, &mut Vec<u8>)) -> Devic
         .unwrap()
         .unwrap();
     change(&mut entry, &mut blob);
-    let mut vault = Vault::live(vec![page(5, false, vec![entry])], &[]);
+    let mut vault = Vault::write_files(vec![page(5, false, vec![entry])], &[]);
     vault.encrypted = Some(payload::Payloads::new(vault.disk.host(
         encrypted::Downloads {
             cipher: Cipher::new(Default::default(), key()),
@@ -328,7 +328,7 @@ fn a_failed_write_can_replay_the_same_page_from_the_previous_cursor() {
 #[test]
 fn pending_and_blocked_edits_reject_before_opening_a_socket() {
     for reason in [None, Some("file_too_large"), Some("incompatible_path")] {
-        let d = Device::new(Vault::default(), 0);
+        let d = Device::new(Vault::record_plans(vec![]), 0);
         d.vault.disk.edit("a", "a.md", "local", 0);
         if let Some(reason) = reason {
             let mut dirty = d.vault.disk.state("a")["dirty"].clone();

@@ -8,11 +8,18 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(flatten)]
+    entries: EntryState,
+    intent: Intent,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryState {
     pub remote_revision: Option<u64>,
     pub remote_blob_id: Option<String>,
     pub local: Option<Local>,
     pub pending: Option<Pending>,
-    pub intent: Intent,
 }
 
 #[derive(Deserialize)]
@@ -33,31 +40,35 @@ pub struct Pending {
 }
 
 #[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum Intent {
-    Download {
-        installed_path: String,
-        revision: u64,
-        pending_mutation_id: Option<String>,
-        source_hash: Option<String>,
-        target_hash: String,
-        restore_previous: Option<bool>,
-    },
-    Merge {
-        path: String,
-        revision: u64,
-        base_blob_id: String,
-        source_mutation_id: String,
-        source_hash: String,
-        merged_hash: String,
-        installed: bool,
-        keep_source: bool,
-        staged: bool,
-    },
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Intent {
+    Download(DownloadMetadata),
+    Merge(MergeMetadata),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadMetadata {
+    installed_path: String,
+    revision: u64,
+    pending_mutation_id: Option<String>,
+    source_hash: Option<String>,
+    target_hash: String,
+    restore_previous: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergeMetadata {
+    path: String,
+    revision: u64,
+    base_blob_id: String,
+    source_mutation_id: String,
+    source_hash: String,
+    merged_hash: String,
+    installed: bool,
+    keep_source: bool,
+    staged: bool,
 }
 
 pub enum Recovery {
@@ -68,85 +79,94 @@ pub enum Recovery {
 
 impl Snapshot {
     pub fn start(self) -> Recovery {
-        let local_path = self.local.as_ref().and_then(|local| local.path.as_ref());
         match self.intent {
-            Intent::Download {
-                installed_path,
-                revision,
-                pending_mutation_id,
-                source_hash,
-                target_hash,
-                restore_previous,
-            } => {
-                if self.remote_revision.is_some_and(|r| r > revision)
-                    || (self.remote_revision == Some(revision)
-                        && self.pending.is_none()
-                        && local_path == Some(&installed_path)
-                        && self.local.as_ref().and_then(|local| local.hash.as_ref())
-                            == Some(&target_hash))
-                {
-                    return Recovery::Done;
-                }
-                let newer = self
-                    .pending
-                    .filter(|p| Some(&p.mutation_id) != pending_mutation_id.as_ref());
-                let path = match newer.as_ref() {
-                    Some(p) if p.op == Operation::Upsert => local_path.unwrap_or(&installed_path),
-                    _ => &installed_path,
-                };
-                Recovery::Download(Download {
-                    path: path.clone(),
-                    renamed: path != &installed_path,
-                    source_hash,
-                    target_hash,
-                    restore_previous,
-                    newer,
-                })
-            }
-            Intent::Merge {
-                path,
-                revision,
-                base_blob_id,
-                source_mutation_id,
-                source_hash,
-                merged_hash,
-                installed,
-                keep_source,
-                staged,
-            } => {
-                let Some(pending) = self.pending else {
-                    return Recovery::Done;
-                };
-                if pending.base_revision > revision
-                    || self.remote_revision.is_some_and(|r| r > revision)
-                {
-                    return Recovery::Done;
-                }
-                let local_path = if pending.op == Operation::Upsert {
-                    local_path.unwrap_or(&path)
-                } else {
-                    &path
-                };
-                let same_revision = self.remote_revision == Some(revision);
-                let installed = installed
-                    || (same_revision && self.remote_blob_id.as_ref() == Some(&base_blob_id));
-                Recovery::Merge(Merge {
-                    path: local_path.clone(),
-                    renamed: local_path != &path,
-                    installed,
-                    keep_source,
-                    staged,
-                    same_base: same_revision
-                        && pending.base_revision == revision
-                        && pending.base_blob_id == Some(base_blob_id),
-                    original_pending: pending.mutation_id == source_mutation_id,
-                    pending_hash: pending.hash,
-                    local: self.local,
-                    source_hash,
-                    merged_hash,
-                })
-            }
+            Intent::Download(intent) => self
+                .entries
+                .download(intent)
+                .map_or(Recovery::Done, Recovery::Download),
+            Intent::Merge(intent) => self
+                .entries
+                .merge(intent)
+                .map_or(Recovery::Done, Recovery::Merge),
         }
+    }
+}
+
+impl EntryState {
+    fn download(self, intent: DownloadMetadata) -> Option<Download> {
+        let local_path = self.local.as_ref().and_then(|local| local.path.as_ref());
+        let DownloadMetadata {
+            installed_path,
+            revision,
+            pending_mutation_id,
+            source_hash,
+            target_hash,
+            restore_previous,
+        } = intent;
+        if self.remote_revision.is_some_and(|r| r > revision)
+            || (self.remote_revision == Some(revision)
+                && self.pending.is_none()
+                && local_path == Some(&installed_path)
+                && self.local.as_ref().and_then(|local| local.hash.as_ref()) == Some(&target_hash))
+        {
+            return None;
+        }
+        let newer = self
+            .pending
+            .filter(|p| Some(&p.mutation_id) != pending_mutation_id.as_ref());
+        let path = match newer.as_ref() {
+            Some(p) if p.op == Operation::Upsert => local_path.unwrap_or(&installed_path),
+            _ => &installed_path,
+        };
+        Some(Download {
+            path: path.clone(),
+            renamed: path != &installed_path,
+            source_hash,
+            target_hash,
+            restore_previous,
+            newer,
+        })
+    }
+    fn merge(self, intent: MergeMetadata) -> Option<Merge> {
+        let local_path = self.local.as_ref().and_then(|local| local.path.as_ref());
+        let MergeMetadata {
+            path,
+            revision,
+            base_blob_id,
+            source_mutation_id,
+            source_hash,
+            merged_hash,
+            installed,
+            keep_source,
+            staged,
+        } = intent;
+        let pending = self.pending?;
+        if pending.base_revision > revision || self.remote_revision.is_some_and(|r| r > revision) {
+            return None;
+        }
+        let local_path = if pending.op == Operation::Upsert {
+            local_path.unwrap_or(&path)
+        } else {
+            &path
+        };
+        let same_revision = self.remote_revision == Some(revision);
+        let installed =
+            installed || (same_revision && self.remote_blob_id.as_ref() == Some(&base_blob_id));
+        Some(Merge {
+            path: local_path.clone(),
+            renamed: local_path != &path,
+            installed,
+            keep_source,
+            staged,
+            same_base: same_revision
+                && pending.base_revision == revision
+                && pending.base_blob_id == Some(base_blob_id),
+            original_pending: pending.mutation_id == source_mutation_id,
+            pending_hash: pending.hash,
+            local: self.local,
+            source_hash,
+            merged_hash,
+        })
     }
 }
 

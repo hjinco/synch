@@ -17,6 +17,37 @@ fn records_keep_the_stored_layout_and_unknown_fields() {
 }
 
 #[test]
+fn typed_local_path_lookup_matches_the_wire_query() {
+    let store = Memory::default();
+    let local = local("a", "renamed.md");
+    apply(
+        &store,
+        json!({"applyRemote": remote("a", "original.md", 1)}),
+    )
+    .unwrap();
+    apply(
+        &store,
+        json!({"reconcile": [{"entryId": "a", "local": local}]}),
+    )
+    .unwrap();
+
+    for (path, expected) in [
+        ("renamed.md", local),
+        ("original.md", Value::Null),
+        ("missing.md", Value::Null),
+    ] {
+        let wire = ask(&store, json!({"localAt": path}));
+        assert_eq!(wire, expected);
+        let typed = block_on(local_at(&store, path)).unwrap();
+        let decoded: Option<crate::mutation::Row> = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            serde_json::to_value(typed).unwrap(),
+            serde_json::to_value(decoded).unwrap()
+        );
+    }
+}
+
+#[test]
 fn applies_local_state_and_pending_mutations() {
     let store = Memory::default();
     apply(&store, json!({"applyRemote": remote("a", "a.md", 1)})).unwrap();
@@ -139,7 +170,11 @@ fn swaps_unique_paths_within_one_batch() {
         store.get("a").unwrap().local_path_key.as_deref(),
         Some("y.md")
     );
-    assert_eq!(ask(&store, json!({"localAt": "x.md"}))["entryId"], "b");
+    for (path, owner) in [("x.md", "b"), ("y.md", "a")] {
+        let row = block_on(local_at(&store, path)).unwrap().unwrap();
+        assert_eq!(row.entry_id, owner);
+        assert_eq!(ask(&store, json!({"localAt": path}))["entryId"], owner);
+    }
 }
 
 #[test]

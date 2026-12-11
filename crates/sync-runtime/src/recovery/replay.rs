@@ -118,13 +118,8 @@ async fn repair_download<I: DownloadIo>(
 pub async fn replay_download<I: DownloadIo>(
     io: &I,
     base: &Row,
-    snapshot: Snapshot,
+    run: Download,
 ) -> Result<bool, I::Error> {
-    let run = match snapshot.start() {
-        Recovery::Done => return Ok(true),
-        Recovery::Download(run) => run,
-        _ => return Err(I::invalid("Expected a download journal")),
-    };
     let path = &run.path;
     if Some(path) != base.path.as_ref() && io.journal_excluded(path).await? {
         return Ok(false);
@@ -184,16 +179,7 @@ pub async fn preserve<I: MergeIo>(
     Ok(copied)
 }
 
-pub async fn replay_merge<I: MergeIo>(
-    io: &I,
-    base: &Row,
-    snapshot: Snapshot,
-) -> Result<bool, I::Error> {
-    let run = match snapshot.start() {
-        Recovery::Done => return Ok(true),
-        Recovery::Merge(run) => run,
-        _ => return Err(I::invalid("Expected a merge journal")),
-    };
+pub async fn replay_merge<I: MergeIo>(io: &I, base: &Row, run: Merge) -> Result<bool, I::Error> {
     let path = &run.path;
     if Some(path) != base.path.as_ref() && io.journal_excluded(path).await? {
         return Ok(false);

@@ -39,7 +39,12 @@ struct Waiting {
     dependencies: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ApplyMode {
+    RecordPlans,
+    WriteFiles,
+}
+
 pub(crate) struct Vault {
     command_events: std::rc::Rc<RefCell<Vec<&'static str>>>,
     fail_close: Cell<bool>,
@@ -54,7 +59,7 @@ pub(crate) struct Vault {
     progress: RefCell<Vec<(bool, usize, usize)>>,
     decoded: RefCell<Vec<String>>,
     downloads: RefCell<Vec<String>>,
-    applied: RefCell<Vec<Application>>,
+    recorded_plans: RefCell<Vec<Application>>,
     reserved: RefCell<HashSet<usize>>,
     peak: Cell<usize>,
     retry: Cell<usize>,
@@ -76,8 +81,8 @@ pub(crate) struct Vault {
     excluded: HashSet<String>,
     remember: Cell<Option<bool>>,
     disk: Disk,
-    // None captures plans only. Live tests also execute writes against the disk and store.
-    execution: Option<Options>,
+    mode: ApplyMode,
+    options: Options,
 
     prefer_remote: Cell<bool>,
     policy_reads: Cell<usize>,
@@ -128,18 +133,67 @@ fn options() -> Options {
     }
 }
 impl Vault {
-    fn new(pages: Vec<Page>) -> Self {
+    fn new(pages: Vec<Page>, mode: ApplyMode, options: Options) -> Self {
         Self {
+            command_events: Default::default(),
+            fail_close: Default::default(),
+            queued_edits: Default::default(),
+            remote: None,
             pages: RefCell::new(pages.into_iter().map(Ok).collect()),
-            ..Self::default()
+            requests: Default::default(),
+            authorizing: Default::default(),
+            targeted: Default::default(),
+            cursor: Default::default(),
+            checkpoints: Default::default(),
+            progress: Default::default(),
+            decoded: Default::default(),
+            downloads: Default::default(),
+            recorded_plans: Default::default(),
+            reserved: Default::default(),
+            peak: Default::default(),
+            retry: Default::default(),
+            fail_checkpoint: None,
+            fail_apply: false,
+            fail_decode: false,
+            encrypted: None,
+            download: Default::default(),
+            stale_download: Default::default(),
+            fail_content: None,
+            first: Default::default(),
+            next_page: Default::default(),
+            decode_first: Default::default(),
+            write: Default::default(),
+            markers: Default::default(),
+            selection: Default::default(),
+            scans: Default::default(),
+            lookups: Default::default(),
+            excluded: Default::default(),
+            remember: Default::default(),
+            disk: Default::default(),
+            mode,
+            options,
+            prefer_remote: Default::default(),
+            policy_reads: Default::default(),
+            change_notices: Default::default(),
+            denied: Default::default(),
+            rollbacks: Default::default(),
+            recoveries: Default::default(),
         }
     }
-    fn live(pages: Vec<Page>, blobs: &[(&str, &str)]) -> Self {
-        let mut v = Self::new(pages);
-        v.execution = Some(Options {
-            window_size: 100,
-            ..options()
-        });
+
+    fn record_plans(pages: Vec<Page>) -> Self {
+        Self::new(pages, ApplyMode::RecordPlans, options())
+    }
+
+    fn write_files(pages: Vec<Page>, blobs: &[(&str, &str)]) -> Self {
+        let mut v = Self::new(
+            pages,
+            ApplyMode::WriteFiles,
+            Options {
+                window_size: 100,
+                ..options()
+            },
+        );
         for (id, body) in blobs {
             v.disk
                 .blobs
@@ -153,7 +207,7 @@ impl Vault {
             self,
             Options {
                 check_exclusions: !self.disk.hidden.is_empty(),
-                ..self.execution.unwrap_or_else(options)
+                ..self.options
             },
         )
     }
@@ -216,6 +270,9 @@ impl SelectionStore for Vault {
     }
 }
 impl QueryStore for Vault {
+    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+        store::local_at(self.disk.tables(), path).await
+    }
     async fn query<T: serde::de::DeserializeOwned>(
         &self,
         query: Query,
@@ -318,7 +375,7 @@ impl Listing for Vault {
         Ok(Metadata {
             path: s.encrypted_metadata.clone(),
             hash: (!s.deleted).then(|| {
-                if self.execution.is_some() {
+                if self.mode == ApplyMode::WriteFiles {
                     s.blob_id
                         .as_ref()
                         .map(|id| disk::hash(&self.disk.blobs[id]))
@@ -438,7 +495,7 @@ impl PayloadIo for Vault {
         if self.fail_content.as_ref() == Some(id) {
             return Err("download".into());
         }
-        if self.execution.is_some() {
+        if self.mode == ApplyMode::WriteFiles {
             if let Some(payloads) = &self.encrypted {
                 payloads.content(slot, r, check).await?;
                 self.disk.encrypted(id, &payloads.slot(slot)?);
@@ -536,8 +593,8 @@ impl Workspace for Vault {
             self.retry.set(self.retry.get() - 1);
             return Err(self.stale());
         }
-        self.applied.borrow_mut().push(app.clone());
-        if self.execution.is_some() {
+        self.recorded_plans.borrow_mut().push(app.clone());
+        if self.mode == ApplyMode::WriteFiles {
             execute(&self.disk, app, check).await
         } else {
             Ok(AppliedFiles::default())

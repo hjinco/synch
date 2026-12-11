@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn metadata_drains_all_workers_and_reports_first_manifest_error() {
-    let mut v = Vault::new(vec![page(
+    let mut v = Vault::record_plans(vec![page(
         3,
         false,
         vec![state("a", 1), state("b", 2), state("c", 3)],
@@ -36,7 +36,7 @@ fn conflicting_revisions_abort_before_applying_the_window() {
         vec![page(2, false, vec![first.clone(), second.clone()])],
         vec![page(2, true, vec![first]), page(2, false, vec![second])],
     ] {
-        let v = Vault::new(pages);
+        let v = Vault::record_plans(pages);
         let service = PullService::new(
             Default::default(),
             &v,
@@ -48,7 +48,7 @@ fn conflicting_revisions_abort_before_applying_the_window() {
         let error = service.pull_once().now_or_never().unwrap().err().unwrap();
         assert!(error.contains("conflicting revisions"), "{error}");
         assert!(v.downloads.borrow().is_empty());
-        assert!(v.applied.borrow().is_empty());
+        assert!(v.recorded_plans.borrow().is_empty());
         assert!(v.checkpoints.borrow().is_empty());
         v.drained();
     }
@@ -56,25 +56,31 @@ fn conflicting_revisions_abort_before_applying_the_window() {
 
 #[test]
 fn conflicting_prefetch_preserves_only_the_committed_checkpoint() {
-    let v = Vault::new(vec![
-        page(2, true, vec![state("a", 1)]),
-        page(
-            2,
-            false,
-            vec![State {
-                revision: 2,
-                ..state("a", 2)
-            }],
-        ),
-    ]);
+    let mut v = Vault::write_files(
+        vec![
+            page(2, true, vec![state("a", 1)]),
+            page(
+                2,
+                false,
+                vec![State {
+                    revision: 2,
+                    ..state("a", 2)
+                }],
+            ),
+        ],
+        &[("a", "first revision")],
+    );
+    v.options.window_size = 1;
     assert!(v.pull().err().unwrap().contains("conflicting revisions"));
     assert_eq!(*v.checkpoints.borrow(), [1]);
-    assert_eq!(v.applied.borrow().len(), 1);
+    assert_eq!(v.cursor.get(), 1);
+    assert_eq!(v.disk.text("a.md").as_deref(), Some("first revision"));
+    assert_eq!(v.disk.state("a")["remote"]["revision"], 1);
 }
 
 #[test]
 fn recovery_rejects_conflicting_revisions_for_a_requested_entry() {
-    let v = Vault::new(vec![page(
+    let v = Vault::record_plans(vec![page(
         2,
         false,
         vec![
@@ -90,13 +96,13 @@ fn recovery_rejects_conflicting_revisions_for_a_requested_entry() {
             .unwrap_err()
             .contains("conflicting revisions")
     );
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     assert!(v.downloads.borrow().is_empty());
 }
 
 #[test]
 fn prefetch_stays_one_page_ahead_and_deduplicates_before_decrypt() {
-    let v = Vault::new(vec![
+    let v = Vault::record_plans(vec![
         page(3, true, vec![state("a", 1)]),
         page(3, true, vec![state("a", 1), state("b", 2)]),
         page(3, false, vec![state("c", 3)]),
@@ -124,7 +130,7 @@ fn prefetch_stays_one_page_ahead_and_deduplicates_before_decrypt() {
 fn progress_counts_received_revisions_even_when_the_last_page_shrinks() {
     for removed in [false, true] {
         let end = if removed { vec![] } else { vec![state("e", 5)] };
-        let v = Vault::new(vec![
+        let v = Vault::record_plans(vec![
             page(5, true, vec![state("a", 1), state("b", 2)]),
             page(5, true, vec![state("c", 3), state("d", 4)]),
             page(5, false, end),
@@ -145,7 +151,7 @@ fn progress_counts_received_revisions_even_when_the_last_page_shrinks() {
 }
 #[test]
 fn progress_never_acknowledges_a_failed_checkpoint() {
-    let mut v = Vault::new(vec![
+    let mut v = Vault::record_plans(vec![
         page(4, true, vec![state("a", 1), state("b", 2)]),
         page(4, false, vec![state("c", 3), state("d", 4)]),
     ]);
@@ -157,7 +163,7 @@ fn progress_never_acknowledges_a_failed_checkpoint() {
 #[test]
 fn failed_prefetch_waits_for_the_current_checkpoint() {
     for metadata in [false, true] {
-        let v = Vault::new(vec![page(2, true, vec![state("a", 1)])]);
+        let v = Vault::record_plans(vec![page(2, true, vec![state("a", 1)])]);
         let next = if metadata {
             let mut bad = state("b", 2);
             bad.encrypted_metadata = "invalid".into();
@@ -172,19 +178,19 @@ fn failed_prefetch_waits_for_the_current_checkpoint() {
         assert!(run.as_mut().now_or_never().is_none());
         assert!(v.pages.borrow().is_empty());
         assert_eq!(v.cursor.get(), 0);
-        assert!(v.applied.borrow().is_empty());
+        assert!(v.recorded_plans.borrow().is_empty());
         v.first.open();
         let error = run.now_or_never().unwrap().err().unwrap();
         assert_eq!(error, if metadata { "b" } else { "prefetch" });
         assert_eq!(*v.checkpoints.borrow(), [1]);
         assert_eq!(*v.downloads.borrow(), ["a"]);
-        assert_eq!(v.applied.borrow().len(), 1);
+        assert_eq!(v.recorded_plans.borrow().len(), 1);
         v.drained();
     }
 }
 #[test]
 fn apply_error_wins_but_waits_for_outstanding_prefetch() {
-    let mut v = Vault::new(vec![page(2, true, vec![state("a", 1)])]);
+    let mut v = Vault::record_plans(vec![page(2, true, vec![state("a", 1)])]);
     v.pages.borrow_mut().push_back(Err("prefetch".into()));
     v.fail_apply = true;
     v.next_page.close();
@@ -198,7 +204,7 @@ fn apply_error_wins_but_waits_for_outstanding_prefetch() {
 }
 #[test]
 fn workers_are_bounded_and_ready_groups_wait_for_manifest_order() {
-    let v = Vault::new(vec![page(
+    let v = Vault::record_plans(vec![page(
         12,
         false,
         (0..12)
@@ -211,7 +217,7 @@ fn workers_are_bounded_and_ready_groups_wait_for_manifest_order() {
     let mut run = std::pin::pin!(service.pull_once());
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(*v.downloads.borrow(), ["a", "b", "c"]);
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     v.first.open();
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(v.reserved.borrow().len(), 3);
@@ -221,7 +227,7 @@ fn workers_are_bounded_and_ready_groups_wait_for_manifest_order() {
         12
     );
     assert_eq!(v.peak.get(), 3);
-    for (i, app) in v.applied.borrow().iter().enumerate() {
+    for (i, app) in v.recorded_plans.borrow().iter().enumerate() {
         assert_eq!(
             app.files[0].path,
             format!("{}.md", char::from(b'a' + i as u8))
@@ -231,7 +237,7 @@ fn workers_are_bounded_and_ready_groups_wait_for_manifest_order() {
 }
 #[test]
 fn failed_later_worker_drains_earlier_download_without_writing() {
-    let mut v = Vault::new(vec![page(
+    let mut v = Vault::record_plans(vec![page(
         3,
         false,
         vec![state("a", 1), state("b", 2), state("c", 3)],
@@ -243,13 +249,13 @@ fn failed_later_worker_drains_earlier_download_without_writing() {
     assert!(run.as_mut().now_or_never().is_none());
     v.first.open();
     assert_eq!(run.now_or_never().unwrap().err().unwrap(), "download");
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     v.drained()
 }
 #[test]
 fn stale_retry_preserves_completed_groups_and_totals() {
     for retries in [1, 3] {
-        let v = Vault::new(vec![page(2, false, vec![state("a", 1), state("b", 2)])]);
+        let v = Vault::record_plans(vec![page(2, false, vec![state("a", 1), state("b", 2)])]);
         v.retry.set(retries);
         let result = v.pull();
         if retries == 1 {
@@ -258,13 +264,13 @@ fn stale_retry_preserves_completed_groups_and_totals() {
         } else {
             assert_eq!(result.err().unwrap(), "stale");
             assert_eq!(v.cursor.get(), 0);
-            assert_eq!(v.applied.borrow().len(), 1)
+            assert_eq!(v.recorded_plans.borrow().len(), 1)
         }
     }
 }
 #[test]
 fn read_only_bypasses_journals_and_local_snapshots() {
-    let v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
+    let v = Vault::record_plans(vec![page(1, false, vec![state("a", 1)])]);
     PullService::new(
         Default::default(),
         &v,
@@ -279,7 +285,7 @@ fn read_only_bypasses_journals_and_local_snapshots() {
     .unwrap()
     .unwrap();
     assert_eq!(v.recoveries.get(), 0);
-    let app = &v.applied.borrow()[0];
+    let app = &v.recorded_plans.borrow()[0];
     assert!(app.disk.is_empty());
     assert!(
         !app.writes
@@ -290,7 +296,7 @@ fn read_only_bypasses_journals_and_local_snapshots() {
 }
 #[test]
 fn journal_precedes_store_commit_and_is_cleaned_afterwards() {
-    let v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
+    let v = Vault::record_plans(vec![page(1, false, vec![state("a", 1)])]);
     PullService::new(
         Default::default(),
         &v,
@@ -303,7 +309,7 @@ fn journal_precedes_store_commit_and_is_cleaned_afterwards() {
     .now_or_never()
     .unwrap()
     .unwrap();
-    let app = &v.applied.borrow()[0];
+    let app = &v.recorded_plans.borrow()[0];
     // Markdown keeps the replaced text so the install can compare it.
     assert!(matches!(app.writes[0], Write::Journal { text: true, .. }));
     assert!(matches!(app.writes[1], Write::Upsert { .. }));
@@ -320,7 +326,7 @@ fn marker() -> Marker {
 #[test]
 fn cached_exclusions_lookup_only_changed_ids_until_rules_change() {
     let cache = std::rc::Rc::new(SelectionCache::default());
-    let mut v = Vault::new(vec![page(1, false, vec![state("note", 1)])]);
+    let mut v = Vault::record_plans(vec![page(1, false, vec![state("note", 1)])]);
     for i in 0..10_000 {
         let path = format!("Archive/{i}.md");
         v.excluded.insert(path.clone());
@@ -354,7 +360,7 @@ fn cached_exclusions_lookup_only_changed_ids_until_rules_change() {
 
 #[test]
 fn changed_recovery_target_preserves_the_marker_and_checkpoint() {
-    let v = Vault::new(vec![
+    let v = Vault::record_plans(vec![
         page(1, false, vec![]),
         page(2, false, vec![at("a", "a.md", 2, 2)]),
     ]);
@@ -367,7 +373,7 @@ fn changed_recovery_target_preserves_the_marker_and_checkpoint() {
             .contains("changed its target cursor")
     );
     assert_eq!(v.cursor.get(), 1);
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     let markers = v.markers.borrow();
     assert_eq!(markers.len(), 1);
     assert_eq!(markers[0].entry_id, "a");
@@ -376,7 +382,7 @@ fn changed_recovery_target_preserves_the_marker_and_checkpoint() {
 
 #[test]
 fn newly_included_files_use_the_same_snapshot_then_clear_the_cached_marker() {
-    let v = Vault::new(vec![
+    let v = Vault::record_plans(vec![
         page(8, false, vec![]),
         page(8, false, vec![state("a", 1)]),
     ]);
@@ -399,7 +405,7 @@ fn newly_included_files_use_the_same_snapshot_then_clear_the_cached_marker() {
 }
 #[test]
 fn excluded_files_advance_without_downloading_and_failed_replays_keep_the_marker() {
-    let mut v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
+    let mut v = Vault::record_plans(vec![page(1, false, vec![state("a", 1)])]);
     v.excluded.insert("a.md".into());
     assert_eq!(v.pull().unwrap().cursor, 1);
     assert!(v.downloads.borrow().is_empty());
@@ -418,7 +424,7 @@ fn excluded_files_advance_without_downloading_and_failed_replays_keep_the_marker
 fn inclusion_replays_only_returning_paths_from_persisted_markers() {
     let pdf = at("pdf", "report.PDF", 1, 1);
     let archived = at("archive", "Archive/readme.md", 2, 1);
-    let mut v = Vault::new(vec![page(
+    let mut v = Vault::record_plans(vec![page(
         3,
         false,
         vec![pdf.clone(), archived.clone(), state("note", 3)],
@@ -429,7 +435,7 @@ fn inclusion_replays_only_returning_paths_from_persisted_markers() {
     ]);
     assert_eq!(v.pull().unwrap().cursor, 3);
     assert_eq!(*v.downloads.borrow(), ["note"]);
-    let mut restarted = Vault::new(vec![
+    let mut restarted = Vault::record_plans(vec![
         page(3, false, vec![]),
         page(3, false, vec![pdf]),
         page(3, false, vec![]),
@@ -455,7 +461,7 @@ fn inclusion_replays_only_returning_paths_from_persisted_markers() {
 #[test]
 fn failed_inclusion_keeps_its_revision_floor_until_a_valid_retry() {
     let newer = at("a", "a.md", 3, 3);
-    let mut v = Vault::new(vec![
+    let mut v = Vault::record_plans(vec![
         page(3, false, vec![newer.clone()]),
         page(3, false, vec![]),
         page(3, false, vec![newer.clone()]),
@@ -471,18 +477,18 @@ fn failed_inclusion_keeps_its_revision_floor_until_a_valid_retry() {
     assert_eq!(v.pull().err().unwrap(), "download");
     v.fail_content = None;
     v.pull().unwrap();
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     assert_eq!(*v.downloads.borrow(), ["a"]);
     assert_eq!(v.markers.borrow()[0].revision, 3);
     v.pull().unwrap();
     assert!(v.markers.borrow().is_empty());
-    assert_eq!(v.applied.borrow().len(), 1);
+    assert_eq!(v.recorded_plans.borrow().len(), 1);
 }
 
 #[test]
 fn deferred_tombstone_and_replacement_share_the_same_snapshot() {
     let deleted = deleted("a", "paper.pdf", 2, 2);
-    let mut v = Vault::live(
+    let mut v = Vault::write_files(
         vec![
             page(2, false, vec![deleted.clone()]),
             page(3, false, vec![at("b", "paper.pdf", 3, 1)]),
@@ -511,11 +517,11 @@ fn deferred_tombstone_and_replacement_share_the_same_snapshot() {
 
 #[test]
 fn crash_after_entry_commit_clears_the_marker_without_replaying_the_write() {
-    let v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
+    let v = Vault::record_plans(vec![page(1, false, vec![state("a", 1)])]);
     v.markers.borrow_mut().push(marker());
     v.disk.seed("a", "a.md", 1, None);
     v.pull().unwrap();
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     assert!(v.markers.borrow().is_empty());
     assert_eq!(v.progress.borrow().last(), Some(&(true, 1, 1)));
 }
@@ -523,7 +529,7 @@ fn crash_after_entry_commit_clears_the_marker_without_replaying_the_write() {
 fn recovery_ignores_unrequested_ciphertext_and_never_moves_the_global_cursor() {
     let mut other = state("other", 1);
     other.encrypted_metadata = "invalid".into();
-    let v = Vault::new(vec![
+    let v = Vault::record_plans(vec![
         page(100, true, vec![other]),
         page(100, false, vec![state("a", 2)]),
     ]);
@@ -542,7 +548,7 @@ fn recovery_ignores_unrequested_ciphertext_and_never_moves_the_global_cursor() {
 }
 #[test]
 fn recovery_rejects_stuck_pagination_and_older_snapshots_before_writes() {
-    let v = Vault::new(vec![
+    let v = Vault::record_plans(vec![
         page(9, false, vec![]),
         page(10, true, vec![state("other", 1)]),
         page(10, true, vec![state("other", 1)]),
@@ -554,12 +560,12 @@ fn recovery_rejects_stuck_pagination_and_older_snapshots_before_writes() {
             .unwrap_err()
             .contains("did not advance")
     );
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     assert_eq!(v.cursor.get(), 10)
 }
 #[test]
 fn recovery_requires_the_current_owner_even_across_batches() {
-    let v = Vault::new(vec![
+    let v = Vault::record_plans(vec![
         page(120, false, vec![state("a", 1)]),
         page(120, false, vec![]),
     ]);
@@ -574,7 +580,7 @@ fn recovery_requires_the_current_owner_even_across_batches() {
         .unwrap()
         .unwrap_err();
     assert!(error.contains("current path owner owner"));
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     assert_eq!(
         v.requests.borrow()[0]["entryIds"].as_array().unwrap().len(),
         100
@@ -583,7 +589,7 @@ fn recovery_requires_the_current_owner_even_across_batches() {
 }
 #[test]
 fn pending_owner_is_requeued_before_any_writes() {
-    let v = Vault::new(vec![
+    let v = Vault::record_plans(vec![
         page(3, false, vec![state("a", 2)]),
         page(3, false, vec![state("owner", 1)]),
     ]);
@@ -591,13 +597,13 @@ fn pending_owner_is_requeued_before_any_writes() {
     v.disk.edit("owner", "a.md", "local", 1);
     let error = v.recover_ids(&["a"]).unwrap_err();
     assert_eq!(error, v.waiting(&["owner".into()]));
-    assert!(v.applied.borrow().is_empty());
+    assert!(v.recorded_plans.borrow().is_empty());
     assert!(v.downloads.borrow().is_empty());
 }
 #[test]
 fn older_authenticated_revision_is_rejected_in_both_modes() {
     for recovery in [false, true] {
-        let v = Vault::live(vec![page(7, false, vec![state("a", 1)])], &[("a", "old")]);
+        let v = Vault::write_files(vec![page(7, false, vec![state("a", 1)])], &[("a", "old")]);
         v.disk.seed("a", "a.md", 5, Some("current"));
         let before = v.disk.state("a");
         if recovery {
@@ -608,7 +614,7 @@ fn older_authenticated_revision_is_rejected_in_both_modes() {
         assert_eq!(v.disk.state("a"), before);
         assert_eq!(v.disk.text("a.md").as_deref(), Some("current"));
         assert_eq!(*v.rollbacks.borrow(), [json!(["a", "a.md", 5, 1])]);
-        assert!(v.applied.borrow().is_empty());
+        assert!(v.recorded_plans.borrow().is_empty());
         assert!(v.downloads.borrow().is_empty());
     }
 }
@@ -621,7 +627,7 @@ fn current_and_newer_revisions_are_allowed_in_both_modes() {
                 revision,
                 ..state("a", 7)
             };
-            let v = Vault::new(vec![page(7, false, vec![incoming])]);
+            let v = Vault::record_plans(vec![page(7, false, vec![incoming])]);
             v.disk.seed("a", "a.md", 5, None);
             if recovery {
                 v.recover_ids(&["a"]).unwrap()
@@ -630,7 +636,7 @@ fn current_and_newer_revisions_are_allowed_in_both_modes() {
             }
             assert!(v.rollbacks.borrow().is_empty());
             assert!(
-                v.applied
+                v.recorded_plans
                     .borrow()
                     .iter()
                     .flat_map(|a| &a.writes)
@@ -642,7 +648,7 @@ fn current_and_newer_revisions_are_allowed_in_both_modes() {
 
 #[test]
 fn two_remote_entries_sharing_a_path_create_one_conflict() {
-    let v = Vault::new(vec![page(
+    let v = Vault::record_plans(vec![page(
         2,
         false,
         vec![at("a", "shared.md", 1, 1), at("b", "shared.md", 2, 1)],
@@ -664,7 +670,7 @@ fn moving_owners_wait_for_the_whole_chain_before_reassigning_paths() {
             at("c", "a.md", 2, 2)
         };
         let last_path = if cycle { "a.md" } else { "d.md" };
-        let v = Vault::live(
+        let v = Vault::write_files(
             vec![
                 page(3, true, vec![at("a", "b.md", 1, 2), second]),
                 page(3, false, vec![at("b", last_path, 3, 2)]),
@@ -692,7 +698,7 @@ fn moving_owners_wait_for_the_whole_chain_before_reassigning_paths() {
         assert!(run.as_mut().now_or_never().is_none());
         assert_eq!(v.cursor.get(), 0);
         assert!(
-            v.applied
+            v.recorded_plans
                 .borrow()
                 .iter()
                 .all(|app| app.locks.entry_ids == ["filler"])
@@ -714,7 +720,7 @@ fn moving_owners_wait_for_the_whole_chain_before_reassigning_paths() {
             assert_eq!(v.disk.text("a.md").as_deref(), Some("new c"));
             assert!(v.disk.text("c.md").is_none());
         }
-        let applied = v.applied.borrow();
+        let applied = v.recorded_plans.borrow();
         let group = applied
             .iter()
             .find(|app| app.locks.entry_ids.iter().any(|id| id == "a"))
@@ -747,7 +753,7 @@ fn failed_download_preserves_only_complete_windows_before_the_first_deferred_mov
         } else {
             (state("a", 1), state("b", 3))
         };
-        let mut v = Vault::new(vec![
+        let mut v = Vault::record_plans(vec![
             page(3, true, vec![first, state("filler", 2)]),
             page(3, false, vec![last]),
         ]);
@@ -768,7 +774,7 @@ fn failed_download_preserves_only_complete_windows_before_the_first_deferred_mov
             service.pull_once().now_or_never().unwrap().err().unwrap(),
             "download"
         );
-        let applied = v.applied.borrow();
+        let applied = v.recorded_plans.borrow();
         if swap {
             assert!(applied.is_empty());
             assert_eq!(v.cursor.get(), 0);

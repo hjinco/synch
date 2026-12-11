@@ -81,6 +81,9 @@ impl Paths for Store {
     }
 }
 impl Events for Store {
+    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+        Ok(store::local_at(&self.tables, path).await.unwrap())
+    }
     async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
         Ok(store::query(&self.tables, q).await.unwrap())
     }

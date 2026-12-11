@@ -5,7 +5,7 @@ use crate::store::fixture::apply;
 fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
     for (blocked, notify) in [(false, false), (true, false), (true, true)] {
         let incoming = || page(2, false, vec![at("a", "note.md", 2, 2)]);
-        let v = Vault::live(vec![incoming(), incoming()], &[("a", "remote")]);
+        let v = Vault::write_files(vec![incoming(), incoming()], &[("a", "remote")]);
         v.prefer_remote.set(true);
         v.disk.seed("a", "note.md", 1, Some("base"));
         v.disk.edit("a", "note.md", "local", 1);
@@ -41,15 +41,15 @@ fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
 
 #[test]
 fn failed_cleanup_keeps_committed_content_and_does_not_checkpoint() {
-    let mut v = Vault::live(
+    let mut v = Vault::write_files(
         vec![page(1, false, vec![state("a", 1)])],
         &[("a", "remote")],
     );
     v.disk.fail_cleanup.set(true);
-    v.execution = Some(Options {
+    v.options = Options {
         atomic_writes: false,
         ..options()
-    });
+    };
     assert_eq!(v.pull().err().unwrap(), "cleanup failed");
     assert_eq!(v.cursor.get(), 0);
     assert!(v.disk.invalidated.get());
@@ -66,7 +66,7 @@ fn failed_cleanup_keeps_committed_content_and_does_not_checkpoint() {
 fn a_later_failure_preserves_the_completed_group_and_its_conflict_copy() {
     for download in [false, true] {
         let incoming = || page(3, false, vec![at("a", "a.md", 2, 2), at("b", "b.md", 3, 2)]);
-        let mut v = Vault::live(
+        let mut v = Vault::write_files(
             vec![incoming(), incoming()],
             &[("a", "remote"), ("b", "second")],
         );
@@ -78,7 +78,7 @@ fn a_later_failure_preserves_the_completed_group_and_its_conflict_copy() {
         } else {
             v.disk.fail_write.set(Some("b.md"));
         }
-        v.execution.as_mut().unwrap().concurrency = 1;
+        v.options.concurrency = 1;
         let result = v.pull();
         assert_eq!(
             result.err().unwrap(),
@@ -105,7 +105,7 @@ fn a_later_failure_preserves_the_completed_group_and_its_conflict_copy() {
 
 #[test]
 fn a_failed_download_cannot_change_a_pending_edit_or_its_base() {
-    let mut v = Vault::live(
+    let mut v = Vault::write_files(
         vec![page(2, false, vec![at("a", "a.md", 2, 2)])],
         &[("a", "remote")],
     );
@@ -122,7 +122,7 @@ fn a_failed_download_cannot_change_a_pending_edit_or_its_base() {
 
 #[test]
 fn failure_after_install_restores_store_state_and_releases_suppression() {
-    let v = Vault::live(
+    let v = Vault::write_files(
         vec![page(2, false, vec![at("a", "note.md", 2, 2)])],
         &[("a", "remote")],
     );

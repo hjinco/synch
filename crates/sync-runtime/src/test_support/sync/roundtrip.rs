@@ -260,7 +260,7 @@ impl Device {
     ) -> Self {
         let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(key.to_vec()));
         let engine = Rc::new(SyncRuntime::default());
-        let mut vault = Vault::live(vec![], &[]);
+        let mut vault = Vault::write_files(vec![], &[]);
         if let Some(bytes) = limit {
             vault.disk.limit(bytes);
         }
