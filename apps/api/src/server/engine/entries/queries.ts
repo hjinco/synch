@@ -38,20 +38,11 @@ export function createQueries(stores: Pick<CoordinatorStores, "entries" | "versi
 			nextAfter:
 				hasMore && last
 					? {
-							updatedSeq: last.updated_seq,
-							entryId: last.entry_id,
+							updatedSeq: last.updatedSeq,
+							entryId: last.entryId,
 						}
 					: null,
-			entries: page.map((entry) => ({
-				entryId: entry.entry_id,
-				revision: entry.revision,
-				blobId: entry.blob_id,
-				blobSize: entry.deleted ? null : (entry.blob_size ?? null),
-				encryptedMetadata: entry.encrypted_metadata,
-				deleted: entry.deleted,
-				updatedSeq: entry.updated_seq,
-				updatedAt: entry.updated_at,
-			})),
+			entries: page,
 		};
 	}
 
@@ -64,18 +55,13 @@ export function createQueries(stores: Pick<CoordinatorStores, "entries" | "versi
 		const last = page.at(-1);
 
 		return {
-			entries: page.map((entry) => ({
-				entryId: entry.entry_id,
-				revision: entry.revision,
-				encryptedMetadata: entry.encrypted_metadata,
-				deletedAt: entry.deleted_at,
-			})),
+			entries: page,
 			hasMore,
 			nextBefore:
 				hasMore && last
 					? {
-							deletedAt: last.deleted_at,
-							entryId: last.entry_id,
+							deletedAt: last.deletedAt,
+							entryId: last.entryId,
 						}
 					: null,
 		};
@@ -101,21 +87,13 @@ export function createQueries(stores: Pick<CoordinatorStores, "entries" | "versi
 
 		return {
 			entryId: input.entryId,
-			versions: page.map((version) => ({
-				versionId: version.version_id,
-				sourceRevision: version.source_revision,
-				op: version.op_type,
-				blobId: version.blob_id,
-				encryptedMetadata: version.encrypted_metadata,
-				reason: version.reason,
-				capturedAt: version.captured_at,
-			})),
+			versions: page,
 			hasMore,
 			nextBefore:
 				hasMore && last
 					? {
-							capturedAt: last.captured_at,
-							versionId: last.version_id,
+							capturedAt: last.capturedAt,
+							versionId: last.versionId,
 						}
 					: null,
 		};

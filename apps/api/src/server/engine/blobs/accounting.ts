@@ -7,7 +7,7 @@ export function accountForDeletedBlobs(
 	state: Pick<CoordinatorStores["state"], "adjustStorageUsedBytes">,
 	deleted: readonly BlobRow[],
 ): void {
-	const bytes = deleted.reduce((total, blob) => total + blob.size_bytes, 0);
+	const bytes = deleted.reduce((total, blob) => total + blob.sizeBytes, 0);
 	if (bytes > 0) state.adjustStorageUsedBytes(-bytes);
 }
 

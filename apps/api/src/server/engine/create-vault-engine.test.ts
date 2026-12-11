@@ -1,64 +1,95 @@
-import { afterEach, expect, it } from "vitest";
-import {
-	createBlobObjectRepository,
-	createMockCoordinatorSocketService,
-} from "../../../test/helpers/coordinator";
-import {
-	closeAllTestSqliteCoordinators,
-	createSqliteCoordinator,
-	DEFAULT_TEST_LIMITS,
-} from "../../../test/helpers/sqlite-coordinator";
-import { createVaultEngine } from "./create-vault-engine";
+import { afterEach, expect, it, vi } from "vitest";
+import { socketServiceMock } from "../../../test/helpers/coordinator";
+import { closeAllTestSqliteCoordinators } from "../../../test/helpers/sqlite-coordinator";
+import { author, createTestEngine } from "../../../test/helpers/vault-engine";
+import { CoordinatorControlMessageHandler, createCoordinatorApi } from "../modules/sync";
+import { PersistentMaintenanceScheduler } from "./storage/sqlite/persistent-maintenance-scheduler";
 
-afterEach(closeAllTestSqliteCoordinators);
+afterEach(() => {
+	vi.restoreAllMocks();
+	closeAllTestSqliteCoordinators();
+});
 
 it("rechecks the vault pause before accepting a prepared socket", async () => {
-	const { vaultId, handle, lifecycle, cursorStore } = await createSqliteCoordinator();
-	const engine = createVaultEngine({
-		storageHandle: handle,
-		storage: lifecycle,
-		socketGateway: createMockCoordinatorSocketService(),
-		socketCounter: { count: () => 0 },
-		blobStorage: createBlobObjectRepository(),
-		objectKeyBuilder: {
-			blobObjectKey: (id, blobId) => `${id}/${blobId}`,
-			blobObjectKeyPrefix: (id) => `${id}/`,
-		},
-		maintenanceScheduler: { defer: async () => {}, drain: async () => {} },
-		statusWriter: { upsert: async () => {} },
-		canApplyPolicy: async () => true,
-		initialLimits: { readInitialVaultLimits: async () => DEFAULT_TEST_LIMITS },
-		readAccess: async () => ({ suspended: false, grants: [] }),
-		tokenLifetimeMs: 120_000,
-		createVerifier: (requireAccess) => ({
-			verifySyncToken: async () => {
-				const userId = "user-1";
-				const accessVersion = 1;
-				requireAccess({ vaultId, userId, accessVersion });
-				return {
-					sub: userId,
-					vaultId,
-					accessVersion,
-					localVaultId: "local-vault-1",
-					displayName: "User",
-					exp: Math.floor(Date.now() / 1000) + 120,
-				};
-			},
-		}),
-	});
+	const { engine } = await createTestEngine();
+	const prepared = await engine.connections.prepare("token", author.vaultId);
+	engine.vault.setSyncPause(author.vaultId, "maintenance");
+	expect(() => engine.connections.assertSessionAccess(prepared)).toThrow(
+		expect.objectContaining({ status: 503, code: "sync_paused" }),
+	);
 
-	try {
-		const prepared = await engine.connections.prepare("token", vaultId);
-		cursorStore.pauseSync(Date.now(), "repair required");
+	engine.vault.setSyncPause(author.vaultId, null);
+	const reconnected = await engine.connections.prepare("token", author.vaultId);
+	expect(() => engine.connections.assertSessionAccess(reconnected)).not.toThrow();
+});
 
-		expect(() => engine.connections.assertSessionAccess(prepared)).toThrow(
-			expect.objectContaining({ status: 503, code: "sync_paused" }),
-		);
+it.each(["transient", "replay", "restart"] as const)("acknowledges and broadcasts once while recovering a lost alarm via %s", async (recovery) => {
+	const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+	const socket = socketServiceMock();
+	const { engine, sqlite, alarm, statusWriter } = await createTestEngine({ socketGateway: socket });
+	const handler = new CoordinatorControlMessageHandler(socket, createCoordinatorApi(engine));
+	const fail = () => { throw new Error("alarm unavailable"); };
+	if (recovery === "transient") alarm.setAlarm.mockImplementationOnce(fail);
+	else alarm.setAlarm.mockImplementation(fail);
 
-		cursorStore.clearSyncPause();
-		const reconnected = await engine.connections.prepare("token", vaultId);
-		expect(() => engine.connections.assertSessionAccess(reconnected)).not.toThrow();
-	} finally {
-		engine.dispose();
+	const message = {
+		type: "commit_mutations" as const, requestId: "write",
+		mutations: [{ entryId: "entry", mutationId: "m1", baseRevision: 0, op: "upsert" as const, blobId: null, encryptedMetadata: "encrypted" }],
+	};
+	await handler.handle("sender", message);
+	const ack = { type: "commit_mutations_committed", cursor: 1, results: [expect.objectContaining({ status: "accepted", cursor: 1, revision: 1 })] };
+	expect(socket.sendSocketMessage).toHaveBeenLastCalledWith("sender", expect.objectContaining(ack));
+	expect(socket.broadcastExcept).toHaveBeenCalledWith("sender", { type: "cursor_advanced", cursor: 1 });
+	expect(alarm.getAlarm() !== null).toBe(recovery === "transient");
+	alarm.setAlarm.mockReset();
+	if (recovery === "restart") {
+		const scheduler = new PersistentMaintenanceScheduler(sqlite.handle, alarm, "[restart]");
+		await scheduler.ensureArmed();
+		expect(alarm.getAlarm()).not.toBeNull();
 	}
+	await handler.handle("sender", { ...message, requestId: "retry" });
+	expect(socket.sendSocketMessage).toHaveBeenLastCalledWith("sender", expect.objectContaining({
+		...ack, requestId: "retry",
+	}));
+	expect(socket.broadcastExcept).toHaveBeenCalledTimes(1);
+
+	const due = alarm.getAlarm();
+	if (due === null) throw new Error("health job has no alarm");
+	clock.mockReturnValue(due);
+	await engine.maintenance.run();
+	expect(statusWriter.upsert).toHaveBeenCalledWith(expect.objectContaining({ currentCursor: 1, entryCount: 1 }), due);
+});
+
+it("rolls entries and GC back together when the health job cannot be saved, then drains both jobs on retry", async () => {
+	const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+	const { engine, sqlite, alarm, statusWriter } = await createTestEngine();
+	const scheduler = new PersistentMaintenanceScheduler(sqlite.handle, alarm, "[test]");
+	sqlite.handle.exec(`CREATE TRIGGER fail_job BEFORE INSERT ON maintenance_jobs
+		WHEN NEW.key = 'health_summary_flush' BEGIN SELECT RAISE(ABORT, 'job unavailable'); END`);
+	const input = {
+		mutations: [0, 1].map((baseRevision) => ({
+			entryId: "entry", mutationId: "m" + baseRevision, baseRevision,
+			op: "upsert" as const, blobId: null, encryptedMetadata: "encrypted-" + baseRevision,
+		})),
+	};
+	await expect(engine.entries.commit(author, input)).rejects.toThrow("job unavailable");
+	expect(engine.entries.listStates({ sinceCursor: 0, targetCursor: null, after: null, limit: 1 })).toMatchObject({
+		targetCursor: 0, entries: [],
+	});
+	await scheduler.ensureArmed();
+	expect(alarm.getAlarm()).toBeNull();
+
+	sqlite.handle.exec("DROP TRIGGER fail_job");
+	await expect(engine.entries.commit(author, input)).resolves.toMatchObject({ cursor: 2, broadcastCursor: 2 });
+	const healthAt = alarm.getAlarm();
+	if (healthAt === null) throw new Error("missing health alarm");
+	clock.mockReturnValue(healthAt);
+	await engine.maintenance.run();
+	expect(statusWriter.upsert).toHaveBeenCalledWith(expect.objectContaining({ currentCursor: 2 }), healthAt);
+	const gcAt = alarm.getAlarm();
+	if (gcAt === null) throw new Error("missing history expiry alarm");
+	expect(gcAt).toBeGreaterThan(healthAt);
+	clock.mockReturnValue(gcAt);
+	await engine.maintenance.run();
+	expect(statusWriter.upsert).toHaveBeenCalledWith(expect.objectContaining({ lastGcAt: gcAt }), gcAt);
 });

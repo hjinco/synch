@@ -12,6 +12,7 @@ export type VaultHealthFacts = {
 	lastCommitAt: number | null;
 };
 
+export const DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS = 10 * 60 * 1000;
 export const PENDING_DELETE_STALE_MS = 24 * 60 * 60 * 1000;
 export const ACTIVE_WITHOUT_RECENT_COMMIT_MS = 7 * 24 * 60 * 60 * 1000;
 export const PENDING_DELETE_BACKLOG_WARNING_COUNT = 100;

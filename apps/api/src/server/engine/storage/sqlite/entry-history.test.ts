@@ -45,10 +45,10 @@ describe("sqlite backend: entry state listing", () => {
 		const ids = ["entry-1", "entry-3", "entry-4", "missing", "entry-1"];
 		expect(entryStore.countEntryStates(0, 3, ids)).toBe(2);
 		const first = entryStore.listEntryStates(0, 3, null, 1, ids);
-		expect(first.map((entry) => entry.entry_id)).toEqual(["entry-1"]);
+		expect(first.map((entry) => entry.entryId)).toEqual(["entry-1"]);
 		expect(entryStore.listEntryStates(0, 3, { updatedSeq: 1, entryId: "entry-1" }, 1, ids))
-			.toMatchObject([{ entry_id: "entry-3", deleted: true }]);
-		expect(entryStore.listEntryStates(1, 3, null, 10, ids).map((entry) => entry.entry_id))
+			.toMatchObject([{ entryId: "entry-3", deleted: true }]);
+		expect(entryStore.listEntryStates(1, 3, null, 10, ids).map((entry) => entry.entryId))
 			.toEqual(["entry-3"]);
 		expect(entryStore.countEntryStates(0, 3, [])).toBe(0);
 	});
@@ -64,7 +64,7 @@ describe("sqlite backend: entry state listing", () => {
 				updatedByUserId: "user", updatedByLocalVaultId: "local", lastMutationId: `mutation-${index}`,
 			});
 		}
-		expect(entryStore.listEntryStates(0, 3, null, 10).map((entry) => entry.blob_size))
+		expect(entryStore.listEntryStates(0, 3, null, 10).map((entry) => entry.blobSize))
 			.toEqual([4097, null, null]);
 	});
 
@@ -76,7 +76,7 @@ describe("sqlite backend: entry state listing", () => {
 		await commit(commitEntries, "entry-3", "m3", 0);
 
 		const firstPage = entryStore.listEntryStates(0, 3, null, 2);
-		expect(firstPage.map((row) => row.entry_id)).toEqual([
+		expect(firstPage.map((row) => row.entryId)).toEqual([
 			"entry-1",
 			"entry-2",
 		]);
@@ -84,10 +84,10 @@ describe("sqlite backend: entry state listing", () => {
 		const secondPage = entryStore.listEntryStates(
 			0,
 			3,
-			{ updatedSeq: firstPage[1].updated_seq, entryId: firstPage[1].entry_id },
+			{ updatedSeq: firstPage[1].updatedSeq, entryId: firstPage[1].entryId },
 			2,
 		);
-		expect(secondPage.map((row) => row.entry_id)).toEqual(["entry-3"]);
+		expect(secondPage.map((row) => row.entryId)).toEqual(["entry-3"]);
 
 		expect(entryStore.countEntryStates(0, 3)).toBe(3);
 	});
@@ -108,7 +108,7 @@ describe("sqlite backend: entry history", () => {
 				createdAt: 100, expiresAt, createdByUserId: "user", createdByLocalVaultId: "local",
 			});
 		}
-		expect(historyStore.listEntryVersions("deleted", null, 200, 10).map(row => row.version_id)).toEqual(["long"]);
+		expect(historyStore.listEntryVersions("deleted", null, 200, 10).map(row => row.versionId)).toEqual(["long"]);
 		expect(historyStore.readEntryVersion("deleted", "short", 200)).toBeNull();
 		expect(historyStore.readEntryVersion("deleted", "long", 499)).not.toBeNull();
 		expect(historyStore.hasRestorableHistory("deleted", 499)).toBe(true);
@@ -118,7 +118,7 @@ describe("sqlite backend: entry history", () => {
 		expect(historyStore.hasRestorableHistory("deleted", 500)).toBe(false);
 		expect(entryStore.listDeletedEntries(null, 500, 10)).toEqual([]);
 		historyStore.expireEntryVersions(200);
-		expect(historyStore.listEntryVersions("deleted", null, 0, 10).map(row => row.version_id)).toEqual(["long"]);
+		expect(historyStore.listEntryVersions("deleted", null, 0, 10).map(row => row.versionId)).toEqual(["long"]);
 		historyStore.expireEntryVersions(500);
 		expect(historyStore.listEntryVersions("deleted", null, 0, 10)).toEqual([]);
 	});
@@ -131,7 +131,7 @@ describe("sqlite backend: entry history", () => {
 
 		const versions = historyStore.listEntryVersions("entry-1", null, 0, 10);
 		expect(versions.length).toBeGreaterThanOrEqual(1);
-		expect(versions[0]).toMatchObject({ entry_id: "entry-1", reason: "auto" });
+		expect(versions[0]).toMatchObject({ sourceRevision: 2, reason: "auto" });
 	});
 
 	it("rejects purging a deleted entry with no restorable history", async () => {
@@ -152,7 +152,7 @@ describe("sqlite backend: entry history", () => {
 
 		const decision = unitOfWork.run((stores) =>
 			decideDeletedEntryPurge({
-				current: stores.entries.readMutationEntry("entry-1"),
+				current: stores.entries.readEntry("entry-1"),
 				receivedRevision: 2,
 				hasRestorableHistory: stores.versions.hasRestorableHistory(
 					"entry-1",

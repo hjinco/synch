@@ -1,4 +1,3 @@
-import type { SocketSession } from "../connections/session";
 import { SyncCoordinatorApplicationError } from "../errors";
 import type { CoordinatorUnitOfWork } from "../storage/unit-of-work";
 import { decideDeletedEntryPurge } from "./entry-policy";
@@ -9,7 +8,7 @@ type PurgeOutcome = { result: PurgeDeletedEntryBatchResult; candidateBlobIds: st
 export async function purgeEntries(
 	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "state">,
 	collectPurgedBlobs: (vaultId: string, ids: readonly string[]) => Promise<void>,
-	session: SocketSession,
+	vaultId: string,
 	input: PurgeInput,
 ) {
 	const now = Date.now();
@@ -20,7 +19,7 @@ export async function purgeEntries(
 			if (stores.state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
 			const { entryId, revision } = entry;
 			const decision = decideDeletedEntryPurge({
-				current: stores.entries.readMutationEntry(entryId),
+				current: stores.entries.readEntry(entryId),
 				receivedRevision: revision,
 				hasRestorableHistory: stores.versions.hasRestorableHistory(entryId, now),
 			});
@@ -48,7 +47,7 @@ export async function purgeEntries(
 		}
 	}
 	const blobIds = [...candidateBlobIds];
-	await collectPurgedBlobs(session.vaultId, blobIds);
+	await collectPurgedBlobs(vaultId, blobIds);
 	return {
 		results,
 		candidateBlobIds: blobIds,

@@ -101,11 +101,11 @@ export class CoordinatorBlobStore implements BlobStore {
 }
 export function toBlobRow(row: typeof doSchema.blobs.$inferSelect): BlobRow {
 	return {
-		blob_id: row.blobId,
+		blobId: row.blobId,
 		state: row.state as BlobState,
-		size_bytes: Number(row.sizeBytes),
-		created_at: Number(row.createdAt),
-		last_uploaded_at: Number(row.lastUploadedAt),
-		delete_after: row.deleteAfter === null ? null : Number(row.deleteAfter),
+		sizeBytes: Number(row.sizeBytes),
+		createdAt: Number(row.createdAt),
+		lastUploadedAt: Number(row.lastUploadedAt),
+		deleteAfter: row.deleteAfter === null ? null : Number(row.deleteAfter),
 	};
 }

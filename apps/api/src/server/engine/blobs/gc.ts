@@ -133,7 +133,7 @@ export function createBlobGc({
 			}
 			console.error("[sync-coordinator] immediate purged blob deletion failed", {
 				vaultId,
-				blobIds: collectibleBlobs.map((blob) => blob.blob_id),
+				blobIds: collectibleBlobs.map((blob) => blob.blobId),
 				error: error instanceof Error ? error.message : String(error),
 			});
 		}
@@ -155,12 +155,12 @@ export function createBlobGc({
 		}
 
 		const { failedKeys } = await blobStorage.deleteMany(
-			blobs.map((blob) => objectKeyBuilder.blobObjectKey(vaultId, blob.blob_id)),
+			blobs.map((blob) => objectKeyBuilder.blobObjectKey(vaultId, blob.blobId)),
 		);
 		const failedKeySet = new Set(failedKeys);
 		const succeededBlobIds = blobs
-			.filter((blob) => !failedKeySet.has(objectKeyBuilder.blobObjectKey(vaultId, blob.blob_id)))
-			.map((blob) => blob.blob_id);
+			.filter((blob) => !failedKeySet.has(objectKeyBuilder.blobObjectKey(vaultId, blob.blobId)))
+			.map((blob) => blob.blobId);
 		const deletedCount =
 			succeededBlobIds.length === 0
 				? 0
@@ -179,7 +179,7 @@ function isCollectible(blob: BlobGcCandidate, now: number): boolean {
 		decideBlobCollection(
 			{
 				state: blob.state,
-				deleteAfter: blob.delete_after,
+				deleteAfter: blob.deleteAfter,
 				...blob.referenceFacts,
 			},
 			now,

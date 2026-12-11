@@ -1,27 +1,10 @@
 import { vi } from "vitest";
 
-import { CoordinatorControlMessageHandler, parseClientControlMessage } from "../../src/server/modules/sync";
 import type { SocketSession } from "../../src/server/engine";
 import { SyncCoordinatorApplicationError } from "../../src/server/engine/errors";
-import type { BlobGcQueries } from "../../src/server/engine/storage/blob-gc-queries";
-import type { BlobObjectRepository } from "../../src/server/engine/blobs/objects";
-import type { BlobStore } from "../../src/server/engine/storage/blob-store";
-import type { CoordinatorStateStore } from "../../src/server/engine/storage/coordinator-state-store";
-import type { CoordinatorStorageLifecycle } from "../../src/server/engine/vault/storage";
-import type { CoordinatorStores, CoordinatorUnitOfWork } from "../../src/server/engine/storage/unit-of-work";
-import type { EntryStore, EntryVersionStore } from "../../src/server/engine/storage/entry-store";
-import type { HealthStateStore } from "../../src/server/engine/storage/health-store";
-import type { InitialVaultLimitReader } from "../../src/server/engine/vault/lifecycle";
-import type {
-	LocalVaultConnectionStore,
-} from "../../src/server/engine/storage/local-vault-connection-store";
-import type { MaintenanceRunner, MaintenanceScheduler } from "../../src/server/engine/maintenance/scheduler";
-import type { SyncTokenVerifier } from "../../src/server/engine/connections/token-verifier";
-import type { SocketGateway } from "../../src/server/modules/sync";
-import { createOperations } from "../../src/server/engine/operations";
 import { stageBlobRecord } from "../../src/server/engine/blobs/uploads";
-import { createCoordinatorApi } from "../../src/server/modules/sync";
-import { type CoordinatorApi } from "../../src/server/modules/sync";
+import type { CoordinatorUnitOfWork } from "../../src/server/engine/storage/unit-of-work";
+import type { SocketGateway } from "../../src/server/modules/sync";
 
 export function testSocketSession(
 	overrides: Partial<SocketSession> = {},
@@ -37,10 +20,6 @@ export function testSocketSession(
 		presenceWatchEntryIds: [],
 		...overrides,
 	};
-}
-
-export function testWebSocket(): WebSocket {
-	return {} as WebSocket;
 }
 
 export function stageBlobForTest(
@@ -64,83 +43,6 @@ export function stageBlobForTest(
 	});
 }
 
-export function createTestCoordinatorState(
-	overrides: Partial<TestCoordinatorState> = {},
-): TestCoordinatorState {
-	return {
-		migrate: vi.fn(async () => {}),
-		purgeVaultState: vi.fn(async () => {}),
-		currentCursor: vi.fn(() => 0),
-		ensureVaultState: vi.fn(),
-		readVaultId: vi.fn(() => "vault-1"),
-		readSyncPause: vi.fn(() => null),
-		clearSyncPause: vi.fn(),
-		vaultStateExistsFor: vi.fn(() => true),
-		recordLocalVaultConnection: vi.fn(),
-		deleteLocalVaultConnection: vi.fn(),
-		readVaultLimits: vi.fn(() => ({
-			storageLimitBytes: 100_000_000,
-			maxFileSizeBytes: 10_000_000,
-			versionHistoryRetentionDays: 1,
-		})),
-		applyVaultPolicy: vi.fn(() => true),
-		readVersionHistoryRetentionDays: vi.fn(() => 1),
-		listEntryStates: vi.fn(() => []),
-		countEntryStates: vi.fn(() => 0),
-		listDeletedEntries: vi.fn(() => []),
-		readEntry: vi.fn(() => null),
-		listEntryVersions: vi.fn(() => []),
-		readEntryVersion: vi.fn(() => null),
-		readMutationEntry: vi.fn(() => null),
-		upsertEntry: vi.fn(),
-		insertEntryVersion: vi.fn(() => true),
-		hasRestorableHistory: vi.fn(() => false),
-		listBlobIds: vi.fn(() => []),
-		deleteEntryVersions: vi.fn(),
-		readBlob: vi.fn(() => null),
-		read: vi.fn(() => ({
-			hasCurrentReference: false,
-			hasRetainedHistory: false,
-		})),
-		persistStage: vi.fn(),
-		updateState: vi.fn(),
-		listStaleStagedBlobs: vi.fn(() => []),
-		deleteBlobRecord: vi.fn(() => []),
-		expireEntryVersions: vi.fn(),
-		listCollectibleBlobs: vi.fn(() => []),
-		readCollectibleBlob: vi.fn(() => null),
-		deleteCollectibleBlobs: vi.fn(() => []),
-		readGcDeadlines: vi.fn(() => []),
-		readStorageUsedBytes: vi.fn(() => 0),
-		adjustStorageUsedBytes: vi.fn(),
-		pauseSync: vi.fn(),
-		saveCommit: vi.fn(),
-		recordGcCompleted: vi.fn(),
-		readHealthSnapshot: vi.fn(() => null),
-		readStorageStatus: vi.fn(() => ({
-			storageUsedBytes: 0,
-			storageLimitBytes: 100_000_000,
-		})),
-		...overrides,
-	};
-}
-
-/** Thin transaction callback runner for service interaction tests. Rollback is tested with real SQLite. */
-export function createTestUnitOfWork(
-	state: TestCoordinatorState,
-): CoordinatorUnitOfWork {
-	const stores: CoordinatorStores = {
-		entries: state,
-		versions: state,
-		blobs: state,
-		gc: state,
-		state,
-		connections: state,
-		blobReferences: state,
-	};
-	return { stores, run: (operation) => operation(stores) };
-}
-
 export function createMockCoordinatorSocketService(
 	overrides: Partial<SocketGateway> = {},
 ): SocketGateway {
@@ -160,147 +62,6 @@ export function createMockCoordinatorSocketService(
 	};
 }
 
-export function createCoordinatorService({
-	syncTokenService = createSyncTokenVerifier(),
-	stateRepository = createTestCoordinatorState(),
-	socketService = createMockCoordinatorSocketService(),
-	blobRepository = createBlobObjectRepository(),
-	initialVaultLimitReader = null,
-	maintenanceScheduler = createMaintenanceScheduler(),
-}: {
-	syncTokenService?: SyncTokenVerifier;
-	stateRepository?: TestCoordinatorState;
-	socketService?: SocketGateway;
-	blobRepository?: BlobObjectRepository;
-	initialVaultLimitReader?: InitialVaultLimitReader | null;
-	maintenanceScheduler?: MaintenanceScheduler & MaintenanceRunner;
-} = {}): TestCoordinatorService {
-	const operations = createOperations({
-		unitOfWork: createTestUnitOfWork(stateRepository),
-		healthStore: stateRepository,
-		storage: stateRepository,
-		statusWriter: null,
-		blobStorage: blobRepository,
-		objectKeyBuilder,
-		maintenanceScheduler,
-		socketGateway: socketService,
-		storageStatusBroadcastDelayMs: 0,
-		syncTokenService,
-		requireSessionAccess: () => {},
-		canApplyPolicy: async () => true,
-		initialLimits: initialVaultLimitReader ?? {
-			readInitialVaultLimits: async () => {
-				throw new Error("initial vault limit reader is not configured");
-			},
-		},
-	});
-	const services = createCoordinatorApi(operations);
-	const socketMessageHandler = new CoordinatorControlMessageHandler(socketService, services);
-	return Object.assign(services, {
-		dispose: operations.dispose,
-		handleSocketMessage: async (
-			_ws: WebSocket,
-			message: string | ArrayBuffer,
-			connectionId = "test",
-		) => {
-			if (typeof message !== "string") return;
-			const parsed = parseClientControlMessage(JSON.parse(message));
-			if (parsed.success)
-				await socketMessageHandler.handle(connectionId, parsed.data);
-		},
-		handleSocketDisconnect: (connectionId = "test") => {
-			socketMessageHandler.handleDisconnect(connectionId);
-		},
-	});
-}
-
-export type TestCoordinatorService = CoordinatorApi & {
-	dispose(): void;
-	handleSocketMessage(
-		ws: WebSocket,
-		message: string | ArrayBuffer,
-		connectionId?: string,
-	): Promise<void>;
-	handleSocketDisconnect(connectionId?: string): void;
-};
-
-export type TestCoordinatorState = CoordinatorStorageLifecycle &
-	CoordinatorStateStore &
-	EntryStore &
-	EntryVersionStore &
-	BlobStore &
-	BlobGcQueries &
-	LocalVaultConnectionStore &
-	CoordinatorStores["blobReferences"] &
-	HealthStateStore;
-
-function createSyncTokenVerifier(): SyncTokenVerifier {
-	return {
-		verifySyncToken: vi.fn<SyncTokenVerifier["verifySyncToken"]>(async (_token, vaultId = "vault-1") => ({
-			sub: "user-1",
-			vaultId,
-			localVaultId: "local-vault-1",
-			displayName: "User",
-			scope: "vault:sync" as const,
-			iat: 0,
-			exp: Number.MAX_SAFE_INTEGER,
-		})),
-	};
-}
-
-const objectKeyBuilder = {
-	blobObjectKey: (vaultId: string, blobId: string) => `${vaultId}/${blobId}`,
-	blobObjectKeyPrefix: (vaultId: string) => `${vaultId}/`,
-};
-
-export function createBlobObjectRepository(): BlobObjectRepository {
-	return {
-		exists: vi.fn(async () => true),
-		delete: vi.fn(async () => {}),
-		deleteMany: vi.fn(async () => ({ failedKeys: [] })),
-		deleteByPrefix: vi.fn(async () => {}),
-	};
-}
-
-function createMaintenanceScheduler(): MaintenanceScheduler &
-	MaintenanceRunner {
-	return {
-		defer: vi.fn(async () => {}),
-		drain: vi.fn(async () => {}),
-	};
-}
-
 export function socketServiceMock(session = testSocketSession()) {
-	return createMockCoordinatorSocketService({
-		readSocketSession: vi.fn(() => session),
-		attachSocketSession: vi.fn(),
-		sendSocketMessage: vi.fn(),
-		broadcastStorageStatus: vi.fn(),
-		broadcastPolicyUpdated: vi.fn(),
-		broadcastPresenceToWatchers: vi.fn(),
-		broadcastPresenceAvailability: vi.fn(() => true),
-		broadcastExcept: vi.fn(),
-		closeAllSockets: vi.fn(),
-	});
-}
-
-export function socketStateRepository(_session = testSocketSession()) {
-	return createTestCoordinatorState({
-		vaultStateExistsFor: vi.fn(() => false),
-		ensureVaultState: vi.fn(),
-		applyVaultPolicy: vi.fn(() => true),
-		recordLocalVaultConnection: vi.fn(),
-		deleteLocalVaultConnection: vi.fn(),
-		currentCursor: vi.fn(() => 11),
-		readStorageStatus: vi.fn(() => ({
-			storageUsedBytes: 24_300_000,
-			storageLimitBytes: 100_000_000,
-		})),
-		readVaultLimits: vi.fn(() => ({
-			storageLimitBytes: 100_000_000,
-			maxFileSizeBytes: 10_000_000,
-			versionHistoryRetentionDays: 1,
-		})),
-		readVersionHistoryRetentionDays: vi.fn(() => 1),
-	});
+	return createMockCoordinatorSocketService({ readSocketSession: vi.fn(() => session) });
 }

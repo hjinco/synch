@@ -64,7 +64,7 @@ export async function repairSyncState(
 		// object is recoverable; a live entry pointing at missing ciphertext
 		// is not.
 		const metadataResult = unitOfWork.run((stores) =>
-			deleteUnreferencedStagedBlob(stores, blob.blob_id, now),
+			deleteUnreferencedStagedBlob(stores, blob.blobId, now),
 		);
 		if (metadataResult === "referenced") {
 			issue = "referenced_staged_blob";
@@ -72,11 +72,11 @@ export async function repairSyncState(
 		}
 
 		try {
-			await deleteObject(vaultId, blob.blob_id);
+			await deleteObject(vaultId, blob.blobId);
 		} catch (error) {
 			console.error("[sync-repair] blob object deletion failed", {
 				vaultId,
-				blobId: blob.blob_id,
+				blobId: blob.blobId,
 				error: error instanceof Error ? error.message : String(error),
 			});
 			issue = "blob_storage_delete_failed";

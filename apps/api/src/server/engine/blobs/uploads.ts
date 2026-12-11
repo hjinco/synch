@@ -55,9 +55,9 @@ export function createBlobOperations(deps: Dependencies) {
 		// Keep its row, quota reservation, and grace deadline until GC can delete
 		// the unreferenced object and its record together.
 		const blob = deps.unitOfWork.stores.blobs.readBlob(blobId);
-		if (blob?.state === "staged" && blob.delete_after !== null) {
+		if (blob?.state === "staged" && blob.deleteAfter !== null) {
 			const now = Date.now();
-			await deps.gc.scheduleAt(Math.max(now, blob.delete_after), now);
+			await deps.gc.scheduleAt(Math.max(now, blob.deleteAfter), now);
 		}
 	}
 
@@ -113,8 +113,8 @@ export function stageBlobRecord(
 		existing: blob
 			? {
 					state: blob.state,
-					sizeBytes: blob.size_bytes,
-					createdAt: blob.created_at,
+					sizeBytes: blob.sizeBytes,
+					createdAt: blob.createdAt,
 				}
 			: null,
 		isPinned: blob ? isBlobPinned(stores.blobReferences.read(blobId, now)) : false,

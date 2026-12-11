@@ -154,7 +154,7 @@ export function createCoordinatorApi({
 			session: SocketSession,
 			input: PurgeDeletedEntriesMessage,
 		): Promise<DeletedEntriesPurgeResult> {
-			const { results, candidateBlobIds } = await entries.purge(session, input);
+			const { results, candidateBlobIds } = await entries.purge(session.vaultId, input);
 			return {
 				message: { type: "deleted_entries_purged", requestId: input.requestId, results },
 				candidateBlobIds,

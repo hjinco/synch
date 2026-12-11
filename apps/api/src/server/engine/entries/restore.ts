@@ -1,8 +1,7 @@
-import type { SocketSession } from "../connections/session";
 import type { CoordinatorStores } from "../storage/unit-of-work";
 import type { Commit } from "./commit";
 import { isRestorePayloadCompatible } from "./entry-policy";
-import type { Mutation, RestoreInput, RestoreResult, RestoreEntryVersionBatchResult } from "./types";
+import type { EntryAuthor, Mutation, RestoreInput, RestoreResult, RestoreEntryVersionBatchResult } from "./types";
 
 type Stores = Pick<CoordinatorStores, "entries" | "versions" | "state">;
 type RejectedRestore = Extract<RestoreEntryVersionBatchResult, { status: "rejected" }>;
@@ -37,8 +36,8 @@ function prepareRestore(stores: Stores, restore: RestoreInput, now: number): Pre
 	}
 	if (
 		!isRestorePayloadCompatible({
-			targetOp: target.op_type,
-			targetBlobId: target.blob_id,
+			targetOp: target.op,
+			targetBlobId: target.blobId,
 			restoreOp: op,
 			restoreBlobId: blobId,
 		})
@@ -53,7 +52,7 @@ function prepareRestore(stores: Stores, restore: RestoreInput, now: number): Pre
 		status: "ready",
 		entryId,
 		versionId,
-		sourceRevision: target.source_revision,
+		sourceRevision: target.sourceRevision,
 		mutation: { mutationId: crypto.randomUUID(), entryId, baseRevision, op, blobId, encryptedMetadata },
 	};
 }
@@ -61,14 +60,14 @@ function prepareRestore(stores: Stores, restore: RestoreInput, now: number): Pre
 export async function restoreEntries(
 	stores: Stores,
 	commitBatch: Commit,
-	session: SocketSession,
+	author: EntryAuthor,
 	input: { restores: RestoreInput[] },
 ): Promise<RestoreResult> {
 	const now = Date.now();
 	const prepared = input.restores.map((restore) => prepareRestore(stores, restore, now));
 	const mutations = prepared.flatMap((restore) => (restore.status === "ready" ? [restore.mutation] : []));
 	const batch = mutations.length
-		? await commitBatch(session, { mutations }, { forcedHistoryBefore: "before_restore" })
+		? await commitBatch(author, { mutations }, { forcedHistoryBefore: "before_restore" })
 		: null;
 
 	// The commit returns one result per submitted mutation, in submission order.

@@ -37,10 +37,10 @@ describe("sqlite backend: mutation commits", () => {
 			},
 		]);
 		expect(entryStore.readEntry("entry-1")).toMatchObject({
-			entry_id: "entry-1",
+			entryId: "entry-1",
 			revision: 1,
-			encrypted_metadata: "ciphertext-a",
-			deleted: 0,
+			encryptedMetadata: "ciphertext-a",
+			deleted: false,
 		});
 	});
 
@@ -161,7 +161,7 @@ describe("sqlite backend: mutation commits", () => {
 		expect(replay.broadcastCursor).toBeNull();
 		expect(cursorStore.currentCursor()).toBe(3);
 		expect(historyStore.listEntryVersions("existing", null, 0, 10)).toMatchObject([
-			{ source_revision: 2, encrypted_metadata: "v2" },
+			{ sourceRevision: 2, encryptedMetadata: "v2" },
 		]);
 		expect(historyStore.listEntryVersions("other", null, 0, 10)).toEqual([]);
 	});
@@ -287,9 +287,8 @@ describe("sqlite backend: mutation commits", () => {
 			"before_restore",
 		]);
 		expect(versions[0]).toMatchObject({
-			entry_id: "entry-1",
-			source_revision: 1,
-			encrypted_metadata: "ciphertext-v1",
+			sourceRevision: 1,
+			encryptedMetadata: "ciphertext-v1",
 		});
 	});
 });

@@ -83,13 +83,13 @@ describe("SQL and domain GC contract", () => {
 			stores.state.adjustStorageUsedBytes(count);
 		});
 		const listed = unitOfWork.stores.gc.listCollectibleBlobs(now, count);
-		expect(listed.map((row) => row.blob_id).sort()).toEqual(expected.sort());
+		expect(listed.map((row) => row.blobId).sort()).toEqual(expected.sort());
 		for (const row of listed)
 			expect(
 				decideBlobCollection(
 					{
 						state: row.state,
-						deleteAfter: row.delete_after,
+						deleteAfter: row.deleteAfter,
 						...row.referenceFacts,
 					},
 					now,
@@ -102,7 +102,7 @@ describe("SQL and domain GC contract", () => {
 				now,
 			),
 		);
-		expect(deleted.map((row) => row.blob_id).sort()).toEqual(expected);
+		expect(deleted.map((row) => row.blobId).sort()).toEqual(expected);
 		expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(
 			count - expected.length,
 		);
@@ -130,7 +130,7 @@ describe("SQL and domain GC contract", () => {
 			}
 		});
 		expect(
-			unitOfWork.stores.gc.listCollectibleBlobs(2, 1).map((row) => row.blob_id),
+			unitOfWork.stores.gc.listCollectibleBlobs(2, 1).map((row) => row.blobId),
 		).toEqual(["blob-10"]);
 	});
 });

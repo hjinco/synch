@@ -10,6 +10,7 @@ import { CoordinatorEntryVersionStore } from "./entry-version-store";
 import { CoordinatorLocalVaultConnectionStore } from "./local-vault-connection-store";
 import { readBlobReferenceFacts } from "./blob-reference-facts";
 import type { CoordinatorStorageHandle } from "./storage-handle";
+import { SqliteMaintenanceJobStore } from "./maintenance-job-store";
 
 export class SqliteCoordinatorUnitOfWork implements CoordinatorUnitOfWork {
 	readonly stores: CoordinatorStores;
@@ -41,6 +42,7 @@ export class SqliteCoordinatorUnitOfWork implements CoordinatorUnitOfWork {
 }
 function createStores(handle: CoordinatorStorageHandle): CoordinatorStores {
 	return {
+		maintenance: new SqliteMaintenanceJobStore(handle),
 		entries: new CoordinatorEntryStore(handle),
 		versions: new CoordinatorEntryVersionStore(handle),
 		blobs: new CoordinatorBlobStore(handle),

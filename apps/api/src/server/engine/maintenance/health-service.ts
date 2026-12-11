@@ -6,11 +6,11 @@ import type {
 import type { MaintenanceScheduler } from "./scheduler";
 import type { VaultConnections } from "../connections/session";
 import {
+	DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS,
 	evaluateHealth,
 	nextHealthSummaryFlushAt,
 } from "./health-policy";
 
-const DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS = 10 * 60 * 1000;
 const DEFAULT_STORAGE_STATUS_BROADCAST_DELAY_MS = 300;
 
 export class HealthService {

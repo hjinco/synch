@@ -1,8 +1,8 @@
 import { prepareBlobReference, replaceBlobReference } from "../blobs/references";
-import type { SocketSession } from "../connections/session";
 import type { CoordinatorStores } from "../storage/unit-of-work";
 import { decideEntryMutation } from "./entry-policy";
 import type {
+	EntryAuthor,
 	CommitMutationAcceptedBatchResult,
 	CommitMutationRejectedBatchResult,
 	Mutation,
@@ -14,7 +14,7 @@ type MutationOutcome =
 
 export type MutationBatch = {
 	blobGracePeriodMs: number;
-	session: SocketSession;
+	author: EntryAuthor;
 	now: number;
 	versionExpiresAt: number;
 	forcedHistoryBefore: "before_restore" | null;
@@ -28,7 +28,7 @@ export function applyMutation(
 	mutation: Mutation,
 	batch: MutationBatch,
 ): MutationOutcome {
-	const { session, now } = batch;
+	const { author, now } = batch;
 	const mutationId = mutation.mutationId.trim();
 	if (batch.seenMutationIds.has(mutationId)) {
 		return {
@@ -41,7 +41,7 @@ export function applyMutation(
 	}
 	batch.seenMutationIds.add(mutationId);
 
-	const current = stores.entries.readMutationEntry(mutation.entryId);
+	const current = stores.entries.readEntry(mutation.entryId);
 	const mutationDecision = decideEntryMutation({
 		current,
 		mutationId,
@@ -113,8 +113,8 @@ export function applyMutation(
 			bucketStartMs: null,
 			createdAt: now,
 			expiresAt: batch.versionExpiresAt,
-			createdByUserId: session.userId,
-			createdByLocalVaultId: session.localVaultId,
+			createdByUserId: author.userId,
+			createdByLocalVaultId: author.localVaultId,
 		});
 	}
 
@@ -127,8 +127,8 @@ export function applyMutation(
 		deleted: mutationDecision.nextDeleted,
 		updatedSeq: cursor,
 		updatedAt: now,
-		updatedByUserId: session.userId,
-		updatedByLocalVaultId: session.localVaultId,
+		updatedByUserId: author.userId,
+		updatedByLocalVaultId: author.localVaultId,
 		lastMutationId: mutationId,
 	});
 
@@ -144,8 +144,8 @@ export function applyMutation(
 			bucketStartMs: mutationDecision.autoVersionBucketStart,
 			createdAt: now,
 			expiresAt: batch.versionExpiresAt,
-			createdByUserId: session.userId,
-			createdByLocalVaultId: session.localVaultId,
+			createdByUserId: author.userId,
+			createdByLocalVaultId: author.localVaultId,
 		});
 	}
 

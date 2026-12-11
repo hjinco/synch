@@ -56,8 +56,7 @@ export async function createSqliteCoordinator(
 		unitOfWork,
 		blobExists: async () => true,
 		blobGracePeriodMs: 30 * 60 * 1000,
-		scheduleGc: async () => null,
-		scheduleSummaryFlush: async () => {},
+		ensureMaintenanceArmed: async () => {},
 	});
 
 	return {

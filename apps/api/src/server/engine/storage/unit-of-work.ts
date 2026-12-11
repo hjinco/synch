@@ -3,8 +3,10 @@ import type { BlobStore, BlobReferenceStore } from "./blob-store";
 import type { CoordinatorStateStore } from "./coordinator-state-store";
 import type { LocalVaultConnectionStore } from "./local-vault-connection-store";
 import type { BlobGcQueries } from "./blob-gc-queries";
+import type { MaintenanceJobStore } from "../maintenance/scheduler";
 
 export interface CoordinatorStores {
+	maintenance: MaintenanceJobStore;
 	entries: EntryStore;
 	versions: EntryVersionStore;
 	blobs: BlobStore;

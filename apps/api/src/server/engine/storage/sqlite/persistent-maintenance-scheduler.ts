@@ -6,12 +6,12 @@ import type {
 	MaintenanceScheduler,
 } from "../../maintenance/scheduler";
 
+import { maintenanceJobDueAt, SqliteMaintenanceJobStore } from "./maintenance-job-store";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 const MAX_DRAINED_JOBS_PER_ALARM = 16;
 const MAINTENANCE_RETRY_MIN_MS = 30 * 1000;
 const MAINTENANCE_RETRY_MAX_MS = 15 * 60 * 1000;
-const BLOB_GC_ALARM_BUCKET_MS = 30 * 60 * 1000;
 
 /** The runtime owns waking the coordinator; the scheduler owns durable jobs. */
 export interface MaintenanceAlarm {
@@ -27,35 +27,22 @@ type MaintenanceJob = {
 };
 
 export class PersistentMaintenanceScheduler implements MaintenanceScheduler, MaintenanceRunner {
+	private readonly jobs: SqliteMaintenanceJobStore;
+
 	constructor(
 		private readonly sql: Pick<CoordinatorStorageHandle, "exec">,
 		private readonly alarm: MaintenanceAlarm,
 		private readonly logSource: string,
-	) {}
+	) {
+		this.jobs = new SqliteMaintenanceJobStore(sql);
+	}
 
 	async defer(
 		key: MaintenanceJobKey,
 		dueAt: number,
 		now = Date.now(),
 	): Promise<void> {
-		const scheduledDueAt = maintenanceJobDueAt(key, dueAt);
-		const existing = this.readJob(key);
-		if (existing && existing.dueAt <= scheduledDueAt) {
-			return;
-		}
-
-		this.sql.exec(
-			`
-			INSERT INTO maintenance_jobs (key, due_at, retry_count, updated_at)
-			VALUES (?, ?, 0, ?)
-			ON CONFLICT(key) DO UPDATE SET
-				due_at = min(maintenance_jobs.due_at, excluded.due_at),
-				updated_at = excluded.updated_at
-			`,
-			key,
-			scheduledDueAt,
-			now,
-		);
+		if (!this.jobs.enqueueEarlier(key, dueAt, now)) return;
 		await this.rearm();
 	}
 
@@ -154,33 +141,6 @@ export class PersistentMaintenanceScheduler implements MaintenanceScheduler, Mai
 		return row ? Number(row.due_at) : null;
 	}
 
-	private readJob(key: MaintenanceJobKey): MaintenanceJob | null {
-		const row = this.sql
-			.exec<{
-				key: string;
-				due_at: number;
-				retry_count: number;
-			}>(
-				`
-				SELECT key, due_at, retry_count
-				FROM maintenance_jobs
-				WHERE key = ?
-				LIMIT 1
-				`,
-				key,
-			)
-			.toArray()[0];
-		if (!row || !isMaintenanceJobKey(row.key)) {
-			return null;
-		}
-
-		return {
-			key: row.key,
-			dueAt: Number(row.due_at),
-			retryCount: Number(row.retry_count),
-		};
-	}
-
 	private deleteJob(key: MaintenanceJobKey): void {
 		this.sql.exec(
 			"DELETE FROM maintenance_jobs WHERE key = ?",
@@ -251,13 +211,6 @@ function maintenanceRetryDelayMs(retryCount: number): number {
 		MAINTENANCE_RETRY_MAX_MS,
 		MAINTENANCE_RETRY_MIN_MS * 2 ** Math.max(0, retryCount - 1),
 	);
-}
-
-function maintenanceJobDueAt(key: MaintenanceJobKey, dueAt: number): number {
-	if (key !== "blob_gc") {
-		return dueAt;
-	}
-	return Math.ceil(dueAt / BLOB_GC_ALARM_BUCKET_MS) * BLOB_GC_ALARM_BUCKET_MS;
 }
 
 function formatCompactError(error: unknown): string {

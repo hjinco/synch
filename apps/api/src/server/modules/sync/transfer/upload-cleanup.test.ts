@@ -47,7 +47,7 @@ it("retains a completed object after a failed retry until GC removes its object 
 	vi.mocked(Date.now).mockReturnValue(1_010);
 	await expect(upload("bad")).rejects.toMatchObject({ code: "size_mismatch" });
 	expect(await new Response(await storage.download("vault-1/blob")).text()).toBe("good");
-	expect(blobStore.readBlob("blob")).toMatchObject({ state: "staged", delete_after: 1_110 });
+	expect(blobStore.readBlob("blob")).toMatchObject({ state: "staged", deleteAfter: 1_110 });
 	expect(healthStore.readStorageStatus().storageUsedBytes).toBe(4);
 	expect(scheduler.defer).toHaveBeenLastCalledWith("blob_gc", 1_110, 1_010);
 

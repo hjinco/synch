@@ -1,18 +1,17 @@
 import { SyncCoordinatorApplicationError } from "../errors";
 import type { CoordinatorUnitOfWork } from "../storage/unit-of-work";
-import type { SocketSession } from "../connections/session";
+import { enqueueCommitMaintenance, wakeCommittedMaintenance } from "../maintenance/jobs";
 import { applyMutation, type MutationBatch } from "./apply-mutation";
-import type { CommitMutationBatchResult, Mutation, CommitResult } from "./types";
+import type { EntryAuthor, CommitMutationBatchResult, Mutation, CommitResult } from "./types";
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 type CommitOptions = { forcedHistoryBefore?: "before_restore" | null };
 
 type Dependencies = {
-	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "blobs" | "blobReferences" | "state">;
+	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "blobs" | "blobReferences" | "state" | "gc" | "maintenance">;
 	blobExists: (vaultId: string, blobId: string) => Promise<boolean>;
 	blobGracePeriodMs: number;
-	scheduleGc: () => Promise<number | null>;
-	scheduleSummaryFlush: () => Promise<void>;
+	ensureMaintenanceArmed: () => Promise<void>;
 };
 
 export type Commit = ReturnType<typeof createCommit>;
@@ -21,11 +20,10 @@ export function createCommit({
 	unitOfWork,
 	blobExists,
 	blobGracePeriodMs,
-	scheduleGc,
-	scheduleSummaryFlush,
+	ensureMaintenanceArmed,
 }: Dependencies) {
 	return async function commit(
-		session: SocketSession,
+		author: EntryAuthor,
 		input: { mutations: Mutation[] },
 		options: CommitOptions = {},
 	): Promise<CommitResult> {
@@ -36,7 +34,7 @@ export function createCommit({
 		const unavailableBlobIds = new Set<string>();
 		await Promise.all(
 			Array.from(upsertBlobIds, async (blobId) => {
-				const exists = await blobExists(session.vaultId, blobId);
+				const exists = await blobExists(author.vaultId, blobId);
 				if (!exists) {
 					unavailableBlobIds.add(blobId);
 				}
@@ -50,14 +48,14 @@ export function createCommit({
 			if (stores.state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
 			let broadcastCursor: number | null = null;
 			const readCursor = () => {
-				if (stores.state.readVaultId() !== session.vaultId)
+				if (stores.state.readVaultId() !== author.vaultId)
 					throw new Error("durable object vault id mismatch");
 				return stores.state.currentCursor();
 			};
 			const results: CommitMutationBatchResult[] = [];
 			let highestResponseCursor: number | null = null;
 			const batch: MutationBatch = {
-				session,
+				author,
 				blobGracePeriodMs,
 				now,
 				versionExpiresAt: now + versionHistoryRetentionMs,
@@ -78,7 +76,10 @@ export function createCommit({
 				if (outcome.status === "applied") broadcastCursor = outcome.cursor;
 			}
 
-			if (broadcastCursor !== null) stores.state.saveCommit(broadcastCursor, now);
+			if (broadcastCursor !== null) {
+				stores.state.saveCommit(broadcastCursor, now);
+				enqueueCommitMaintenance(stores, now);
+			}
 			const responseCursor = highestResponseCursor ?? readCursor();
 			return {
 				cursor: responseCursor,
@@ -87,9 +88,9 @@ export function createCommit({
 			} satisfies CommitResult;
 		});
 
-		if (result.broadcastCursor !== null) {
-			await scheduleGc();
-			await scheduleSummaryFlush();
+		// The jobs are durable. A replay or coordinator restart can also repair a lost alarm.
+		if (result.results.some((item) => item.status === "accepted")) {
+			await wakeCommittedMaintenance(ensureMaintenanceArmed, author.vaultId);
 		}
 		return result;
 	};

@@ -41,7 +41,7 @@ export function markUnpinnedBlobPendingDelete(
 	const decision = decidePendingDelete(
 		{
 			state: blob.state,
-			deleteAfter: blob.delete_after,
+			deleteAfter: blob.deleteAfter,
 			...stores.blobReferences.read(blobId, now),
 		},
 		now,

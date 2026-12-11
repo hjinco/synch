@@ -7,9 +7,8 @@ import { eq } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
 import type { DeletedEntryPageCursor, EntryStatePageCursor } from "../../entries/types";
 import type {
-	CurrentEntryRow,
-	DeletedEntryListRow,
-	EntryStateRow,
+	DeletedEntry,
+	EntryState,
 } from "../models";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
@@ -22,7 +21,7 @@ export class CoordinatorEntryStore {
 		after: EntryStatePageCursor | null,
 		limit: number,
 		entryIds?: readonly string[],
-	): EntryStateRow[] {
+	): EntryState[] {
 		const rows = this.handle
 			.exec<{
 				entry_id: string;
@@ -68,14 +67,14 @@ export class CoordinatorEntryStore {
 			.toArray();
 
 		return rows.map((row) => ({
-			entry_id: row.entry_id,
+			entryId: row.entry_id,
 			revision: Number(row.revision),
-			blob_id: row.blob_id,
-			blob_size: row.blob_size === null ? null : Number(row.blob_size),
-			encrypted_metadata: row.encrypted_metadata,
+			blobId: row.blob_id,
+			blobSize: Number(row.deleted) !== 0 || row.blob_size === null ? null : Number(row.blob_size),
+			encryptedMetadata: row.encrypted_metadata,
 			deleted: Number(row.deleted) !== 0,
-			updated_seq: Number(row.updated_seq),
-			updated_at: Number(row.updated_at),
+			updatedSeq: Number(row.updated_seq),
+			updatedAt: Number(row.updated_at),
 		}));
 	}
 
@@ -102,7 +101,7 @@ export class CoordinatorEntryStore {
 		before: DeletedEntryPageCursor | null,
 		now: number,
 		limit: number,
-	): DeletedEntryListRow[] {
+	): DeletedEntry[] {
 		const rows = this.handle
 			.exec<{
 				entry_id: string;
@@ -145,39 +144,14 @@ export class CoordinatorEntryStore {
 			.toArray();
 
 		return rows.map((row) => ({
-			entry_id: row.entry_id,
+			entryId: row.entry_id,
 			revision: Number(row.revision),
-			encrypted_metadata: row.encrypted_metadata,
-			deleted_at: Number(row.deleted_at),
+			encryptedMetadata: row.encrypted_metadata,
+			deletedAt: Number(row.deleted_at),
 		}));
 	}
 
-	readEntry(entryId: string): CurrentEntryRow | null {
-		const row = this.handle.db
-			.select({
-				entry_id: doSchema.entries.entryId,
-				revision: doSchema.entries.revision,
-				blob_id: doSchema.entries.blobId,
-				encrypted_metadata: doSchema.entries.encryptedMetadata,
-				deleted: doSchema.entries.deleted,
-			})
-			.from(doSchema.entries)
-			.where(eq(doSchema.entries.entryId, entryId))
-			.limit(1)
-			.get();
-
-		return row
-			? {
-					entry_id: row.entry_id,
-					revision: Number(row.revision),
-					blob_id: row.blob_id,
-					encrypted_metadata: row.encrypted_metadata,
-					deleted: Number(row.deleted),
-				}
-			: null;
-	}
-
-	readMutationEntry(entryId: string): MutationEntrySnapshot | null {
+	readEntry(entryId: string): MutationEntrySnapshot | null {
 		const row = this.handle.db
 			.select({
 				entryId: doSchema.entries.entryId,

@@ -5,7 +5,7 @@ import { createConnections } from "./connections/operations";
 import { createQueries } from "./entries/queries";
 import { restoreEntries } from "./entries/restore";
 import { purgeEntries } from "./entries/purge";
-import type { Mutation, PurgeInput, RestoreInput } from "./entries/types";
+import type { EntryAuthor, Mutation, PurgeInput, RestoreInput } from "./entries/types";
 import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "./maintenance/health-policy";
 import { HealthService } from "./maintenance/health-service";
 import { runMaintenance } from "./maintenance/jobs";
@@ -85,8 +85,7 @@ export function createOperations(deps: Dependencies) {
 		blobExists: (vaultId, blobId) =>
 			deps.blobStorage.exists(objectKeyBuilder.blobObjectKey(vaultId, blobId)),
 		blobGracePeriodMs,
-		scheduleGc: gc.scheduleNext,
-		scheduleSummaryFlush,
+		ensureMaintenanceArmed: () => deps.maintenanceScheduler.ensureArmed(),
 	});
 	const limits = createLimitControls({
 		state,
@@ -113,11 +112,11 @@ export function createOperations(deps: Dependencies) {
 		prepareStoredVault: lifecycle.prepareStoredVault,
 		entries: {
 			...createQueries(unitOfWork.stores),
-			commit: (session: SocketSession, input: { mutations: Mutation[] }) => commit(session, input),
-			restore: (session: SocketSession, input: { restores: RestoreInput[] }) =>
-				restoreEntries(unitOfWork.stores, commit, session, input),
-			purge: (session: SocketSession, input: PurgeInput) =>
-				purgeEntries(unitOfWork, gc.collectPurgedBlobs, session, input),
+			commit: (author: EntryAuthor, input: { mutations: Mutation[] }) => commit(author, input),
+			restore: (author: EntryAuthor, input: { restores: RestoreInput[] }) =>
+				restoreEntries(unitOfWork.stores, commit, author, input),
+			purge: (vaultId: string, input: PurgeInput) =>
+				purgeEntries(unitOfWork, gc.collectPurgedBlobs, vaultId, input),
 		},
 		blobs: { ...blobs, runGc: gc.runGc },
 		vault: {

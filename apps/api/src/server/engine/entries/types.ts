@@ -1,5 +1,7 @@
 import type { EntryVersionCaptureReason } from "./entry-policy";
 
+export type EntryAuthor = { vaultId: string; userId: string; localVaultId: string };
+
 export type Mutation = {
 	mutationId: string;
 	entryId: string;

@@ -30,7 +30,11 @@ availability before opening a transaction. Inside it, `apply-mutation.ts` checks
 revisions and replay IDs, records history and updates blob references.
 A rejected item can coexist with accepted siblings. A thrown persistence error
 rolls back the entire batch. Replays return the existing cursor. Only new writes
-advance the broadcast cursor and trigger post-commit scheduling.
+advance the broadcast cursor. Their GC and health jobs are saved with the entries.
+After a successful commit or replay the engine ensures the runtime alarm is armed.
+A wake-up failure is retried once. If the alarm stays unavailable, the jobs
+remain in SQLite for the next accepted request or coordinator startup. The client
+still receives its committed cursor.
 
 ## Persistence and cleanup
 

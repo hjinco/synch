@@ -17,7 +17,7 @@ export function createTestDurableObjectState(
 	const storage = {
 		sql: {
 			exec: vi.fn((query: string, ...params: unknown[]) => {
-				if (query.includes("SELECT key, due_at, retry_count") && query.includes("WHERE key = ?")) {
+				if (query.includes("SELECT due_at FROM maintenance_jobs WHERE key = ?")) {
 					return {
 						toArray: () =>
 							job.dueAt === 0 || job.key !== params[0]

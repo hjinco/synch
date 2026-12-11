@@ -78,9 +78,9 @@ describe("coordinator unit of work", () => {
 		stageBlobForTest(unitOfWork, "blob", 10, 150, 250);
 		expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(10);
 		expect(unitOfWork.stores.blobs.readBlob("blob")).toMatchObject({
-			created_at: 100,
-			last_uploaded_at: 150,
-			delete_after: 250,
+			createdAt: 100,
+			lastUploadedAt: 150,
+			deleteAfter: 250,
 		});
 	});
 
@@ -154,7 +154,7 @@ describe("coordinator unit of work", () => {
 		expect(
 			unitOfWork.stores.versions.listEntryVersions("entry", null, 0, 10),
 		).toMatchObject([
-			{ version_id: "version", encrypted_metadata: "ciphertext" },
+			{ versionId: "version", encryptedMetadata: "ciphertext" },
 		]);
 	});
 

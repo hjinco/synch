@@ -28,9 +28,9 @@ describe("sqlite backend: blob staging", () => {
 		await stage(unitOfWork, "blob-1", 1_000, 100, 200);
 
 		expect(blobStore.readBlob("blob-1")).toMatchObject({
-			blob_id: "blob-1",
+			blobId: "blob-1",
 			state: "staged",
-			size_bytes: 1_000,
+			sizeBytes: 1_000,
 		});
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(1_000);
 	});
@@ -48,9 +48,9 @@ describe("sqlite backend: blob staging", () => {
 		});
 		expect(cursorStore.readSyncPause()).toBeNull();
 		expect(blobStore.readBlob("blob-stale")).toMatchObject({
-			created_at: 100,
-			last_uploaded_at: retriedAt,
-			delete_after: retriedAt + 100,
+			createdAt: 100,
+			lastUploadedAt: retriedAt,
+			deleteAfter: retriedAt + 100,
 		});
 	});
 
@@ -132,7 +132,7 @@ describe("sqlite backend: blob staging", () => {
 
 		unitOfWork.stores.versions.expireEntryVersions(2_000);
 		const ready = blobGcStore.listCollectibleBlobs(2_000, 10);
-		expect(ready.map((row) => row.blob_id)).toContain("blob-1");
+		expect(ready.map((row) => row.blobId)).toContain("blob-1");
 
 		deleteCollectible(unitOfWork, ["blob-1"], 2_000);
 		expect(blobStore.readBlob("blob-1")).toBeNull();
@@ -170,7 +170,7 @@ describe("sqlite backend: blob staging", () => {
 				["blob-a", "blob-b", "blob-referenced"],
 				2_000,
 			)
-				.map((blob) => blob.blob_id)
+				.map((blob) => blob.blobId)
 				.sort(),
 		).toEqual(["blob-a", "blob-b"]);
 		expect(blobStore.readBlob("blob-a")).toBeNull();
@@ -189,7 +189,7 @@ describe("sqlite backend: blob staging", () => {
 
 		expect(
 			deleteCollectible(unitOfWork, blobIds, 2_000)
-				.map((blob) => blob.blob_id)
+				.map((blob) => blob.blobId)
 				.sort(),
 		).toEqual([...blobIds].sort());
 		expect(blobIds.every((blobId) => blobStore.readBlob(blobId) === null)).toBe(
@@ -241,7 +241,7 @@ describe("sqlite backend: blob staging", () => {
 			"referenced",
 		);
 		expect(blobStore.readBlob("blob-1")).toMatchObject({
-			blob_id: "blob-1",
+			blobId: "blob-1",
 			state: "staged",
 		});
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(100);
@@ -300,7 +300,7 @@ describe("sqlite backend: blob staging", () => {
 
 		const result = await commitEntries(session, { mutations: [change("a", 2, "upsert")] });
 		expect(result.broadcastCursor).toBe(5);
-		expect(blobStore.readBlob("shared")).toMatchObject({ state: "live", delete_after: null });
+		expect(blobStore.readBlob("shared")).toMatchObject({ state: "live", deleteAfter: null });
 		expect(cursorStore.readStorageUsedBytes()).toBe(100);
 	});
 
@@ -317,7 +317,7 @@ describe("sqlite backend: blob staging", () => {
 
 		expect(blobStore.readBlob("blob-1")).toMatchObject({
 			state: "pending_delete",
-			delete_after: 3_000,
+			deleteAfter: 3_000,
 		});
 	});
 
@@ -359,7 +359,7 @@ describe("sqlite backend: blob staging", () => {
 		expect(
 			blobGcStore.readCollectibleBlob("blob-history", 3_000),
 		).toMatchObject({
-			blob_id: "blob-history",
+			blobId: "blob-history",
 		});
 	});
 
@@ -390,7 +390,7 @@ describe("sqlite backend: blob staging", () => {
 		expect(
 			deleteCollectible(
 				unitOfWork,
-				firstBatch.map((blob) => blob.blob_id),
+				firstBatch.map((blob) => blob.blobId),
 				2_000,
 			),
 		).toHaveLength(GC_BATCH_SIZE);

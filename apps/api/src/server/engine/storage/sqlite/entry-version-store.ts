@@ -4,9 +4,9 @@ import { and, eq, gt, lte, isNotNull, sql } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
 import type { EntryVersionPageCursor } from "../../entries/types";
 import type {
-	EntryVersionListRow,
+	EntryVersionSummary,
 	EntryVersionReason,
-	EntryVersionRow,
+	RestoreSource,
 } from "../models";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
@@ -18,11 +18,10 @@ export class CoordinatorEntryVersionStore {
 		before: EntryVersionPageCursor | null,
 		now: number,
 		limit: number,
-	): EntryVersionListRow[] {
+	): EntryVersionSummary[] {
 		const rows = this.handle
 			.exec<{
 				version_id: string;
-				entry_id: string;
 				source_revision: number;
 				op_type: string;
 				blob_id: string | null;
@@ -33,7 +32,6 @@ export class CoordinatorEntryVersionStore {
 				`
 				SELECT
 					version_id,
-					entry_id,
 					source_revision,
 					op_type,
 					blob_id,
@@ -62,14 +60,13 @@ export class CoordinatorEntryVersionStore {
 			.toArray();
 
 		return rows.map((row) => ({
-			version_id: row.version_id,
-			entry_id: row.entry_id,
-			source_revision: Number(row.source_revision),
-			op_type: row.op_type as EntryVersionRow["op_type"],
-			blob_id: row.blob_id,
-			encrypted_metadata: row.encrypted_metadata,
+			versionId: row.version_id,
+			sourceRevision: Number(row.source_revision),
+			op: row.op_type as EntryVersionSummary["op"],
+			blobId: row.blob_id,
+			encryptedMetadata: row.encrypted_metadata,
 			reason: row.reason as EntryVersionReason,
-			captured_at: Number(row.captured_at),
+			capturedAt: Number(row.captured_at),
 		}));
 	}
 
@@ -77,51 +74,21 @@ export class CoordinatorEntryVersionStore {
 		entryId: string,
 		versionId: string,
 		now: number,
-	): EntryVersionRow | null {
-		const row = this.handle
-			.exec<{
-				version_id: string;
-				entry_id: string;
-				source_revision: number;
-				op_type: string;
-				blob_id: string | null;
-				encrypted_metadata: string;
-				reason: string;
-				bucket_start_ms: number | null;
-				captured_at: number;
-				created_by_user_id: string;
-				created_by_local_vault_id: string;
-			}>(
-				`
-				SELECT *
-				FROM entry_versions
-				WHERE entry_id = ?
-					AND version_id = ?
-					AND expires_at > ?
-				LIMIT 1
-				`,
-				entryId,
-				versionId,
-				now,
-			)
-			.toArray()[0];
-
-		return row
-			? {
-					version_id: row.version_id,
-					entry_id: row.entry_id,
-					source_revision: Number(row.source_revision),
-					op_type: row.op_type as EntryVersionRow["op_type"],
-					blob_id: row.blob_id,
-					encrypted_metadata: row.encrypted_metadata,
-					reason: row.reason as EntryVersionReason,
-					bucket_start_ms:
-						row.bucket_start_ms === null ? null : Number(row.bucket_start_ms),
-					captured_at: Number(row.captured_at),
-					created_by_user_id: row.created_by_user_id,
-					created_by_local_vault_id: row.created_by_local_vault_id,
-				}
-			: null;
+	): RestoreSource | null {
+		const row = this.handle.db
+			.select({
+				sourceRevision: doSchema.entryVersions.sourceRevision,
+				op: doSchema.entryVersions.opType,
+				blobId: doSchema.entryVersions.blobId,
+			})
+			.from(doSchema.entryVersions)
+			.where(and(
+				eq(doSchema.entryVersions.entryId, entryId),
+				eq(doSchema.entryVersions.versionId, versionId),
+				gt(doSchema.entryVersions.expiresAt, now),
+			))
+			.get();
+		return row ? { ...row, op: row.op as RestoreSource["op"] } : null;
 	}
 
 	insertEntryVersion(input: InsertEntryVersionInput): boolean {
