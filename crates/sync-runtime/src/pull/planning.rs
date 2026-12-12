@@ -193,7 +193,7 @@ impl<I: Planning> PullService<'_, I> {
             let collision = decision == Destination::Conflict;
             let path = match decision {
                 Destination::Delete => None,
-                Destination::Conflict => Some(self.conflict_path(path, true).await?),
+                Destination::Conflict => Some(self.remote_conflict_path(path).await?),
                 _ => Some(path.clone()),
             };
             if !item.state.deleted && path.as_deref().is_none_or(str::is_empty) {
@@ -285,6 +285,7 @@ mod tests {
     #[test]
     fn adoption_requires_valid_local_metadata_but_allows_divergent_content() {
         let pending = Pending {
+            created_at: None,
             entry_id: "local".into(),
             op: crate::Operation::Upsert,
             base_revision: 0,

@@ -113,7 +113,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             if !state.current(job.epoch) {
                 return Ok(());
             }
-            let result = h.scan_files_for_sync().await;
+            let result = async { queue_scan(h.scan_io())?.await }.await;
             if !state.current(job.epoch) {
                 return Ok(());
             }
@@ -137,6 +137,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     ) -> Result<(), S::Error> {
         let _task = self.core.scheduler.session_task();
         let state = &self.session;
+        let epoch = state.epoch.get();
         let previous = state.scanning.get();
         let shared = shared_scan(
             previous.clone(),
@@ -144,12 +145,15 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             startup,
             || h.polling(),
         );
+        if !state.current(epoch) {
+            return Ok(());
+        }
         if let Some(job) = shared {
             job.start.set(job.start.get() || startup);
             job.force.set(job.force.get() || force);
             return job.join().await;
         }
-        let job = Job::new(state.epoch.get(), h);
+        let job = Job::new(epoch, h);
         job.start.set(startup);
         job.force.set(force);
         state.queued.set(&job);
@@ -173,7 +177,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             let result = async {
                 let scan = self.scan_cycle(h, source).await?;
                 state.scanning.remove(&job);
-                if !state.current(job.epoch) || !h.can_sync() {
+                if !self.can_sync(h, job.epoch) {
                     return Ok(());
                 }
                 if job.start.get() {

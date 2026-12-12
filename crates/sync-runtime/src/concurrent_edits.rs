@@ -1,7 +1,7 @@
 //! Exercise edits at the points where a pull can lose track of the on-disk file.
 use crate::{
     local::events::Change,
-    operations::{PullMode::Scheduled, Runtime},
+    operations::PullMode::Scheduled,
     test_support::sync::{Device, hash, pair},
 };
 use futures_util::FutureExt;

@@ -1,55 +1,59 @@
-//! Push storage on the host's entry tables. Rust reads and writes the
-//! records directly.
-
-use super::{
-    acceptance::Write,
-    ports::{AcceptanceStore, Snapshots},
-};
+//! Push reads typed entry projections. The store retains the original state
+//! for a conditional write while acceptance only sees the fields it needs.
+use super::{acceptance::Write, ports::AcceptanceStore, workspace::*};
 use crate::{
     mutation::{Row, Update},
-    push::workspace::*,
-    store::{Op, PushWrite, Query, Reconcile},
+    store::{self, Lookup, Mutation, Op, PushWrite, Reconcile, StateInput, StateRow, Tables},
 };
-use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value};
 
 #[allow(async_fn_in_trait)]
-pub trait Backend: crate::store::RemoteWrites {
+pub trait Backend: store::RemoteWrites {
     fn invalid(message: &str) -> Self::Error;
-    async fn read_local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
-    async fn query<T: DeserializeOwned>(&self, q: Query) -> Result<T, Self::Error>;
-    async fn run(&self, op: Op) -> Result<bool, Self::Error>;
-    async fn reconcile(&self, update: Value) -> Result<(), Self::Error> {
-        let update: Reconcile = from(update).map_err(Self::invalid)?;
-        self.run(Op::Reconcile(vec![update])).await.map(drop)
+    fn entries(&self) -> &impl Tables<Error: Into<Self::Error>>;
+
+    async fn pending_mutation(&self, id: &str) -> Result<Option<Mutation>, Self::Error> {
+        Ok(store::by_id(self.entries(), id)
+            .await
+            .map_err(Into::into)?
+            .and_then(|r| r.pending())
+            .map(Into::into))
     }
-}
-fn from<T: DeserializeOwned>(value: Value) -> Result<T, &'static str> {
-    serde_json::from_value(value).map_err(|_| "Invalid push entry data")
-}
-/// Copies `row` and overwrites the fields `fields` sets.
-fn patch(row: &Value, fields: impl Serialize) -> Result<Value, &'static str> {
-    let (Value::Object(row), Ok(Value::Object(fields))) = (row, serde_json::to_value(fields))
-    else {
-        return Err("Invalid push entry data");
-    };
-    let mut merged: Map<String, Value> = row.clone();
-    merged.extend(fields);
-    Ok(Value::Object(merged))
+
+    async fn pending_page(
+        &self,
+        limit: u32,
+        exclude: Vec<String>,
+    ) -> Result<Vec<Mutation>, Self::Error> {
+        let lookup = Lookup::Pending {
+            limit: Some(limit),
+            exclude,
+        };
+        let rows = store::read_checked(self.entries(), &[lookup])
+            .await
+            .map_err(Into::into)?;
+        Ok(rows
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.pending().map(Into::into))
+            .collect())
+    }
+
+    async fn states(&self, ids: &[&str]) -> Result<Vec<Option<StateRow>>, Self::Error> {
+        store::states(self.entries(), ids).await.map_err(Into::into)
+    }
+
+    async fn run(&self, op: Op) -> Result<bool, Self::Error> {
+        store::run(self.entries(), op).await.map_err(Into::into)
+    }
 }
 
-impl<B: Backend> Storage for B {
+impl<B: Backend> Entries for B {
     type Error = B::Error;
-    // The stored mutation, so a patch keeps every field the store holds.
-    type Original = Value;
-    async fn dirty(&self, id: &str) -> Result<Option<(Version, Value)>, B::Error> {
-        let Some(row) = self.query::<Option<Value>>(Query::Dirty(id.into())).await? else {
-            return Ok(None);
-        };
-        Ok(Some((from(row.clone()).map_err(B::invalid)?, row)))
+    async fn dirty(&self, id: &str) -> Result<Option<Mutation>, B::Error> {
+        self.pending_mutation(id).await
     }
-    async fn status(&self, row: Value, status: Status) -> Result<(), B::Error> {
-        let mutation = from(patch(&row, status).map_err(B::invalid)?).map_err(B::invalid)?;
+    async fn status(&self, mut mutation: Mutation, status: Status) -> Result<(), B::Error> {
+        status.apply(&mut mutation);
         self.run(Op::MarkDirty {
             mutation,
             require_base_blob: false,
@@ -57,23 +61,34 @@ impl<B: Backend> Storage for B {
         .await
         .map(drop)
     }
-}
 
-impl<B: Backend> Entries for B {
     async fn local_at(&self, path: &str) -> Result<Option<Row>, B::Error> {
-        self.read_local_at(path).await
+        store::local_at(self.entries(), path)
+            .await
+            .map_err(Into::into)
     }
     async fn locals(&self) -> Result<Vec<Row>, B::Error> {
-        self.query(Query::Locals).await
+        store::local_rows(self.entries()).await.map_err(Into::into)
     }
     async fn local(&self, id: &str) -> Result<Option<Row>, B::Error> {
-        self.query(Query::Local(id.into())).await
+        Ok(store::by_id(self.entries(), id)
+            .await
+            .map_err(Into::into)?
+            .and_then(|r| r.local()))
     }
     async fn remote(&self, id: &str) -> Result<Option<Row>, B::Error> {
-        self.query(Query::Remote(id.into())).await
+        Ok(store::by_id(self.entries(), id)
+            .await
+            .map_err(Into::into)?
+            .and_then(|r| r.remote())
+            .map(Into::into))
     }
     async fn entry(&self, id: &str) -> Result<Option<Row>, B::Error> {
-        self.query(Query::Entry(id.into())).await
+        Ok(store::by_id(self.entries(), id)
+            .await
+            .map_err(Into::into)?
+            .and_then(|r| r.entry())
+            .map(Into::into))
     }
     async fn clear_dirty(&self, id: &str) -> Result<(), B::Error> {
         self.run(Op::ClearMutation(id.into())).await.map(drop)
@@ -82,56 +97,60 @@ impl<B: Backend> Entries for B {
         self.run(Op::ClearLocal(id.into())).await.map(drop)
     }
     async fn apply(&self, update: Update) -> Result<(), B::Error> {
-        self.reconcile(serde_json::to_value(update).map_err(|_| B::invalid("Invalid sync update"))?)
-            .await
+        let update = Reconcile::from(&update);
+        self.run(Op::Reconcile(vec![update])).await.map(drop)
     }
     async fn replace(
         &self,
         id: &str,
-        row: Value,
+        mut original: Mutation,
         identity: Replacement,
         local: Option<Row>,
     ) -> Result<(), B::Error> {
-        let mut update = serde_json::json!({ "entryId": id, "dirty": patch(&row, identity).map_err(B::invalid)? });
-        if let Some(local) = local {
-            update["local"] =
-                serde_json::to_value(local).map_err(|_| B::invalid("Invalid sync update"))?;
-        }
-        self.reconcile(update).await
+        identity.apply(&mut original);
+        self.run(Op::Reconcile(vec![Reconcile {
+            entry_id: id.into(),
+            local,
+            dirty: Some(Some(original)),
+            ..Default::default()
+        }]))
+        .await
+        .map(drop)
     }
 }
 
-/// Preserve optional fields from the exact snapshot used by the conditional write.
-fn batch(
-    expected: &[Value],
-    writes: Vec<Write>,
-    has_blob: impl Fn(usize) -> bool,
-) -> Result<Vec<PushWrite>, &'static str> {
-    let mut batch = Vec::with_capacity(writes.len());
-    for (i, write) in writes.into_iter().enumerate() {
-        let original = expected.get(i).cloned().unwrap_or(Value::Null);
-        let next = match write {
-            Write::Keep => original.clone(),
-            Write::Update(update) => {
-                let mut next = serde_json::to_value(&update).map_err(|_| "Invalid push write")?;
-                if update.local.is_none() && !original.is_null() {
-                    next["local"] = original["local"].clone();
+fn next_state(original: Option<&StateRow>, write: Write) -> Result<StateInput, &'static str> {
+    match write {
+        Write::Keep => original
+            .cloned()
+            .map(Into::into)
+            .ok_or("Missing accepted push snapshot"),
+        Write::Update(update) => {
+            let dirty = match update.dirty {
+                None => None,
+                Some(rebase) => {
+                    let mut row: Mutation = original
+                        .and_then(|s| s.dirty.clone())
+                        .ok_or("Missing mutation for push rebase")?
+                        .into();
+                    row.base_revision = rebase.base_revision;
+                    row.base_blob_id = rebase.base_blob_id;
+                    row.base_hash = rebase.base_hash;
+                    row.encrypted_metadata = rebase.encrypted_metadata;
+                    Some(row)
                 }
-                if update.dirty.is_some() {
-                    // Keep optional store fields on the newer mutation.
-                    next["dirty"] = patch(&original["dirty"], &next["dirty"])?;
-                }
-                next
-            }
-        };
-        let blob = has_blob(i);
-        batch.push(PushWrite {
-            expected: original,
-            next: from(next)?,
-            blob,
-        });
+            };
+            Ok(StateInput {
+                entry_id: update.entry_id,
+                base: update.base,
+                remote: Some(update.remote),
+                local: update
+                    .local
+                    .or_else(|| original.and_then(|s| s.local.clone())),
+                dirty,
+            })
+        }
     }
-    Ok(batch)
 }
 
 pub(super) struct BatchStore<'a, S: Backend> {
@@ -141,19 +160,37 @@ pub(super) struct BatchStore<'a, S: Backend> {
 }
 impl<S: Backend> AcceptanceStore for BatchStore<'_, S> {
     type Error = S::Error;
-    type Evidence = Vec<Value>;
-    async fn read(&self, ids: &[&str]) -> Result<Snapshots<Vec<Value>>, S::Error> {
-        let ids = ids.iter().map(|id| (*id).to_owned()).collect();
-        let expected: Vec<Value> = self.tables.query(Query::States(ids)).await?;
-        let rows = serde_json::from_value(Value::Array(expected.clone()))
-            .map_err(|e| S::invalid(&format!("Invalid push entry data: {e}")))?;
-        Ok(Snapshots { expected, rows })
+    async fn read(&self, ids: &[&str]) -> Result<Vec<Option<StateRow>>, S::Error> {
+        let states = self.tables.states(ids).await?;
+        // Match the old host projection: sizes are JS-safe unsigned integers.
+        for size in states
+            .iter()
+            .flatten()
+            .filter_map(|state| state.local.as_ref()?.local_size)
+        {
+            if size.fract() != 0.0 || !(0.0..=crate::MAX_SAFE_INTEGER as f64).contains(&size) {
+                return Err(S::invalid("Invalid push entry data: invalid localSize"));
+            }
+        }
+        Ok(states)
     }
-    async fn commit(&self, expected: Vec<Value>, writes: Vec<Write>) -> Result<bool, S::Error> {
-        let batch = batch(&expected, writes, |i| {
-            self.blobs.get(i).is_some_and(Option::is_some)
-        })
-        .map_err(S::invalid)?;
+    async fn commit(
+        &self,
+        expected: Vec<Option<StateRow>>,
+        writes: Vec<Write>,
+    ) -> Result<bool, S::Error> {
+        if writes.len() != expected.len() {
+            return Err(S::invalid("Push writes do not match the read snapshots"));
+        }
+        let mut batch = Vec::with_capacity(writes.len());
+        for (i, (original, write)) in expected.into_iter().zip(writes).enumerate() {
+            let next = next_state(original.as_ref(), write).map_err(S::invalid)?;
+            batch.push(PushWrite::observed(
+                original,
+                next,
+                self.blobs.get(i).is_some_and(Option::is_some),
+            ));
+        }
         (self.check_store)()?;
         self.tables
             .commit_remote(Op::CommitPush(batch), self.blobs.clone())

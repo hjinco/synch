@@ -56,7 +56,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             saved?;
             if !current()
                 || !self.core.scheduler.rules_pending()
-                || !h.can_sync()
+                || !self.can_sync(h, epoch)
                 || self.store().is_none()
             {
                 return Ok(());
@@ -71,10 +71,13 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 return Ok(());
             }
             self.scan_cycle(h, Source::LocalChange).await?;
-            if !state.current(epoch) || rules.revision.get() != revision || !h.can_sync() {
+            if !self.can_sync(h, epoch) || rules.revision.get() != revision {
                 return Ok(());
             }
             self.core.scheduler.refresh_polling(h);
+            if !current() || rules.revision.get() != revision {
+                return Ok(());
+            }
             self.core.scheduler.set_rules_pending(false);
             self.sync_selection(h, epoch).await
         }
@@ -109,18 +112,35 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let _task = self.core.scheduler.session_task();
         let epoch = self.session.epoch.get();
         self.session.forget_scans();
-        if !h.can_sync() || self.store().is_none() {
+        if !self.can_sync(h, epoch) || self.store().is_none() {
             return Ok(());
         }
-        let current = || self.session.current(epoch) && h.can_sync();
+        let current = || self.can_sync(h, epoch);
         let result = async {
             h.syncing()?;
+            if !self.session.current(epoch) {
+                return Ok(());
+            }
             self.core.scheduler.refresh_polling(h);
-            self.core.reapply(h, retry).await?;
+            if !self.session.current(epoch) {
+                return Ok(());
+            }
+            self.core
+                .reapply(h, || {
+                    if self.session.current(epoch) {
+                        retry()?;
+                    }
+                    Ok(())
+                })
+                .await?;
             if !current() {
                 return Ok(());
             }
-            if h.interval_ms() > 0. {
+            let periodic = h.interval_ms() > 0.;
+            if !self.session.current(epoch) {
+                return Ok(());
+            }
+            if periodic {
                 return self.sync_now(h).await;
             }
             self.scan_cycle(h, Source::LocalChange).await?;

@@ -39,6 +39,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let state = &self.session;
         let epoch = state.epoch.get();
         let periodic = h.interval_ms() > 0.;
+        if !state.current(epoch) {
+            return Ok(());
+        }
         let was_periodic = state.enabled.replace(periodic);
         if !periodic {
             self.core.scheduler.timers.cancel(Timer::Periodic);
@@ -52,6 +55,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         }
         let result = async {
             self.links.change(h, Change::Storage(true))?;
+            if !state.current(epoch) {
+                return Ok(());
+            }
             if periodic
                 && resume
                 && (self.core.scheduler.timers.armed(Timer::Periodic)
@@ -60,13 +66,13 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 return Ok(());
             }
             let started = self.start(h).await?;
-            if !state.current(epoch) || !h.can_sync() {
+            if !self.can_sync(h, epoch) {
                 return Ok(());
             }
             if resume && !started {
                 self.resume(h).await?;
             }
-            if !state.current(epoch) || !h.can_sync() {
+            if !self.can_sync(h, epoch) {
                 return Ok(());
             }
             if periodic && state.enabled.get() {
@@ -97,10 +103,14 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         if self.session.rules.updates.busy() {
             self.session.rules.updates.reserve().wait().await;
         }
-        if !self.session.current(epoch) || !h.can_sync() {
+        if !self.can_sync(h, epoch) {
             return Ok(());
         }
-        if h.interval_ms() > 0. {
+        let periodic = h.interval_ms() > 0.;
+        if !self.session.current(epoch) {
+            return Ok(());
+        }
+        if periodic {
             self.session.enabled.set(true);
             self.periodic_cycle(h).await
         } else {
@@ -120,6 +130,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             }
         }
         self.core.scheduler.timers.cancel(Timer::Periodic);
+        if !state.current(epoch) {
+            return Ok(());
+        }
         let job = Job::new(epoch, h);
         state.periodic.set(&job);
         let _finish = OnDrop(|| {
@@ -131,8 +144,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         job.run(async {
             let result = async {
                 self.scan_cycle(h, Source::Periodic).await?;
-                if state.current(epoch)
-                    && h.can_sync()
+                if self.can_sync(h, epoch)
                     && self.core.scheduler.sync_now(h).await?
                     && state.current(epoch)
                 {

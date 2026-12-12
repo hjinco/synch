@@ -149,9 +149,7 @@ impl Control for Run {
     fn ready_to_poll(&self) -> bool {
         self.app.active_vault() && self.engine.store().is_some()
     }
-    async fn scan(&self) -> Result<scheduler::lifecycle::Changes, JsValue> {
-        self.clone().reconcile()?.await.map(Into::into)
-    }
+
     fn changed(&self) {
         if let Err(error) = self.notify_local() {
             self.scan_error(error);
@@ -208,12 +206,6 @@ impl sync_runtime::application::TransferHost for Run {
     }
     async fn quota_exceeded(&self) -> Result<(), JsValue> {
         self.notify_quota().await
-    }
-    async fn is_deferred(&self, id: &str) -> Result<bool, JsValue> {
-        let Some(markers) = self.store()?.deferred_files() else {
-            return Ok(false);
-        };
-        Ok(markers.get(id).await?.is_truthy())
     }
     fn stale_revision(&self) -> JsValue {
         self.io.stale()

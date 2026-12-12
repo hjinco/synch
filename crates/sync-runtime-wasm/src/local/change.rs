@@ -84,13 +84,14 @@ impl EventHost for Run {
     type File = JsValue;
     async fn observe(
         &self,
+        attachment: &sync_runtime::operations::Attachment<crate::operations::Store>,
         path: String,
         change: Change,
         file: Option<JsValue>,
         check: &dyn Fn() -> Result<(), JsValue>,
     ) -> Result<Outcome, JsValue> {
-        self.engine
-            .observe(path, change, check, |store| {
+        attachment
+            .observe(self.engine.event_gate(), path, change, check, |store| {
                 let source = &self.vault;
                 Ok((
                     self.io.owners(&store),

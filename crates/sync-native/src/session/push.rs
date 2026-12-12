@@ -4,7 +4,6 @@ use serde_json::Value;
 use sync_runtime::{
     FileStatus, Operation,
     application::{TransferHost, Upload, pull::PullWorkspace},
-    operations::LocalHost,
     push::{adapter, commit, workspace::Files},
     realtime::Request,
     vault,
@@ -90,7 +89,7 @@ impl adapter::Host for Push {
     fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
         Ok(())
     }
-    fn event(&self, _: &Value, _: &str, _: FileStatus<'_>) -> Result<()> {
+    fn event(&self, _: Operation, _: &str, _: FileStatus<'_>) -> Result<()> {
         Ok(())
     }
     fn notify_blocked(&self) -> Result<()> {
@@ -102,14 +101,11 @@ impl adapter::Host for Push {
             ms.into(),
         )))
     }
-    async fn reconcile(&self) -> Result<()> {
-        self.policy.host.clone().queue_scan()?.await.map(drop)
-    }
     fn stalled(&self) -> Error {
         invalid("Push stalled while files were changing")
     }
-    fn encode(&self, rows: Vec<Value>) -> Result<Value> {
-        Ok(Value::Array(rows))
+    fn encode(&self, rows: &[commit::WireMutation<'_>]) -> Result<Value> {
+        Ok(serde_json::to_value(rows)?)
     }
     async fn send(&self, p: Value) -> Result<Vec<commit::Reply>> {
         let reply = self.socket.request(Request::CommitMany, p).await?;
@@ -175,10 +171,6 @@ impl TransferHost for Run {
         self.terminal
             .send_replace(Some(invalid("Remote vault storage quota exceeded")));
         Ok(())
-    }
-    async fn is_deferred(&self, id: &str) -> Result<bool> {
-        use sync_runtime::SessionStore;
-        Ok(self.store.marked(&[id.into()]).await?[0])
     }
     fn stale_revision(&self) -> Error {
         invalid("Unresolved stale revision")

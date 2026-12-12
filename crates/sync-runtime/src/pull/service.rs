@@ -36,7 +36,7 @@ pub struct PullService<'a, I: ReadStore> {
     pub(super) io: &'a I,
     pub(super) options: Options,
     /// Paths that this planning attempt writes or names as conflict copies.
-    claims: RefCell<HashSet<String>>,
+    pub(super) claims: RefCell<HashSet<String>>,
 }
 #[derive(Default)]
 pub(super) struct Work {
@@ -132,19 +132,14 @@ impl<I: Listing> PullService<'_, I> {
     }
 }
 impl<I: Planning> PullService<'_, I> {
-    /// Names a free conflict copy beside `path` and claims it for this attempt.
-    /// Remote collisions also skip names the host hides from sync.
-    pub(super) async fn conflict_path(
-        &self,
-        path: &str,
-        collision: bool,
-    ) -> Result<String, I::Error> {
+    /// Names a free, visible destination for a colliding remote entry.
+    pub(super) async fn remote_conflict_path(&self, path: &str) -> Result<String, I::Error> {
         let io = self.io;
         crate::rules::available_conflict_copy(
             path,
             io.local_time()?,
             &self.claims,
-            async |name: &str| Ok(collision && io.hidden(name).await? || io.exists(name).await?),
+            async |name: &str| Ok(io.hidden(name).await? || io.exists(name).await?),
         )
         .await
     }

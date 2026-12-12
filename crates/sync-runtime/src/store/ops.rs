@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{
     Invalid, Lookup, Reads, Writes,
     record::{Mutation, Progress, Record},
-    rows::{EntryRow, RemoteRow, StateInput, same_snapshot},
+    rows::{EntryRow, RemoteRow, StateInput, StateRow, same_snapshot},
 };
 use crate::mutation::Row;
 
@@ -22,7 +22,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 
 /// One reconciliation change. An absent `dirty` keeps the pending mutation.
 /// `null` clears it.
-#[derive(Deserialize, Debug)]
+#[derive(Default, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub struct Reconcile {
@@ -44,10 +44,16 @@ pub struct Reconcile {
 }
 
 // Scans and individual watcher events use the same persisted update format.
-impl TryFrom<&crate::mutation::Update> for Reconcile {
-    type Error = serde_json::Error;
-    fn try_from(update: &crate::mutation::Update) -> Result<Self, Self::Error> {
-        serde_json::from_value(serde_json::to_value(update)?)
+impl From<&crate::mutation::Update> for Reconcile {
+    fn from(update: &crate::mutation::Update) -> Self {
+        Self {
+            entry_id: update.entry_id.clone(),
+            local: update.local.clone(),
+            dirty: update.dirty.as_ref().map(|d| Some(Mutation::from(d))),
+            clear_dirty: update.clear_dirty,
+            delete_entry: update.delete_entry,
+            require_base_blob: update.require_base_blob.unwrap_or_default(),
+        }
     }
 }
 
@@ -55,13 +61,61 @@ impl TryFrom<&crate::mutation::Update> for Reconcile {
 #[serde(rename_all = "camelCase")]
 pub struct PushWrite {
     /// The snapshot the write was prepared from, or `null` for a new entry.
-    pub expected: Value,
+    #[serde(deserialize_with = "Expected::from_host")]
+    expected: Expected,
     pub next: StateInput,
     /// The host holds the bytes. The plan only selects which ones to write.
     pub blob: bool,
 }
 
+/// Host callers provide an exact JSON snapshot (including field presence). Rust
+/// callers retain the typed projection of the same fields through the write.
+#[derive(Debug)]
+enum Expected {
+    Observed(Option<Box<StateRow>>),
+    Host(Value),
+}
+
+impl Expected {
+    fn from_host<'de, D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Value::deserialize(de).map(Self::Host)
+    }
+
+    fn matches(&self, record: Option<&Record>) -> bool {
+        match self {
+            Self::Host(value) => same_snapshot(record, value),
+            Self::Observed(state) => record.map(Record::state).as_ref() == state.as_deref(),
+        }
+    }
+
+    fn held_path(&self) -> Option<&str> {
+        match self {
+            Self::Observed(state) => state
+                .as_ref()?
+                .remote
+                .as_ref()
+                .filter(|r| !r.deleted)?
+                .path
+                .as_deref(),
+            Self::Host(value) => {
+                let remote = &value["remote"];
+                (remote["deleted"] == false)
+                    .then(|| remote["path"].as_str())
+                    .flatten()
+            }
+        }
+    }
+}
+
 impl PushWrite {
+    pub(crate) fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
+        Self {
+            expected: Expected::Observed(expected.map(Box::new)),
+            next,
+            blob,
+        }
+    }
+
     // The expected snapshot is checked inside the transaction. An unchanged
     // live path already belongs to this entry and needs no additional lookup.
     fn claimed_path(&self) -> Option<&str> {
@@ -70,8 +124,7 @@ impl PushWrite {
             .path
             .as_deref()
             .filter(|p| !remote.deleted && !p.is_empty())?;
-        let previous = &self.expected["remote"];
-        (previous["deleted"] != false || previous["path"] != path).then_some(path)
+        (self.expected.held_path() != Some(path)).then_some(path)
     }
 }
 
@@ -90,6 +143,9 @@ pub enum Op {
     Reconcile(Vec<Reconcile>),
     /// Writes nothing unless every snapshot is unchanged.
     CommitPush(Vec<PushWrite>),
+    /// Restore a pull group while its coordinator locks are held.
+    #[serde(skip)]
+    Restore(Vec<(String, Option<Record>)>),
     Ensure(String),
     ApplyRemote(RemoteRow),
     /// A skipped pull records the revision but cannot displace another path owner.
@@ -283,6 +339,7 @@ impl Plan {
         let id = |id: &str| Lookup::Id(id.to_owned());
         match &self.0 {
             Op::Reconcile(updates) => updates.iter().for_each(|u| entry(id(&u.entry_id))),
+            Op::Restore(rows) => rows.iter().for_each(|(key, _)| entry(id(key))),
             Op::CommitPush(writes) => {
                 for write in writes {
                     entry(id(&write.next.entry_id));
@@ -324,6 +381,7 @@ impl Plan {
         match &self.0 {
             Op::Reconcile(_) => "reconcile",
             Op::CommitPush(_) => "commitPush",
+            Op::Restore(_) => "restore",
             Op::Ensure(_) => "ensure",
             Op::ApplyRemote(_) | Op::RecordSkipped(_) => "applyRemote",
             Op::ClearRemote(_) => "clearRemote",
@@ -412,15 +470,27 @@ impl Plan {
             }
             Op::CommitPush(writes) => {
                 for (index, write) in writes.iter().enumerate() {
-                    if !same_snapshot(draft.get(&write.next.entry_id), &write.expected) {
+                    let current = draft.get(&write.next.entry_id);
+                    if !write.expected.matches(current) {
                         return Ok(None);
                     }
-                    draft.set(&write.next.entry_id, Some(Record::from_state(&write.next)));
+                    let mut record = Record::from_state(&write.next);
+                    // A push acknowledges sync state. Other host fields can
+                    // change independently after the snapshot was read.
+                    if let Some(current) = current {
+                        record.extra.clone_from(&current.extra);
+                    }
+                    draft.set(&write.next.entry_id, Some(record));
                     if write.blob {
                         blobs.push(index);
                     }
                 }
                 draft.release_displaced_paths(writes);
+            }
+            Op::Restore(rows) => {
+                for (id, record) in rows {
+                    draft.set(id, record.clone());
+                }
             }
             Op::Ensure(id) => {
                 if draft.get(id).is_none() {

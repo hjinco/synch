@@ -41,8 +41,8 @@ impl Vault {
         check: Check<'_, String>,
     ) -> Result<()> {
         if self.disk.identity.is_some() {
-            let journals = host::Journals::new(self.disk.journal_host(check));
-            crate::recovery::recover(state, &Owners(self), &&journals).await?;
+            let journal = self.disk.journal_host(check);
+            crate::recovery::recover(state, &Owners(self), &journal).await?;
         }
         self.recoveries.set(self.recoveries.get() + 1);
         Ok(())

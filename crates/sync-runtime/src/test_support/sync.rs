@@ -113,7 +113,9 @@ pub(crate) struct Vault {
     options: Options,
 
     prefer_remote: Cell<bool>,
+    wall_clock: Cell<Option<crate::rules::LocalTime>>,
     policy_reads: Cell<usize>,
+    managed_reads: Cell<usize>,
     change_notices: Cell<usize>,
     denied: HashSet<String>,
     rollbacks: RefCell<Vec<Value>>,
@@ -201,7 +203,9 @@ impl Vault {
             mode,
             options,
             prefer_remote: Default::default(),
+            wall_clock: Default::default(),
             policy_reads: Default::default(),
+            managed_reads: Default::default(),
             change_notices: Default::default(),
             denied: Default::default(),
             rollbacks: Default::default(),
@@ -455,6 +459,7 @@ impl Planning for Vault {
         ))
     }
     fn managed(&self, path: &str) -> Result<bool> {
+        self.managed_reads.set(self.managed_reads.get() + 1);
         Ok(self
             .disk
             .selection(path, false)
@@ -485,7 +490,7 @@ impl Planning for Vault {
         Ok(self.disk.indexed_path(path).is_some())
     }
     fn local_time(&self) -> Result<crate::rules::LocalTime> {
-        Ok(TEST_TIME)
+        Ok(self.wall_clock.get().unwrap_or(TEST_TIME))
     }
 }
 
@@ -531,9 +536,8 @@ impl PayloadIo for Vault {
         }
         Ok(())
     }
-    async fn copy(&self, _: usize, from: &str, to: &str) -> Result<()> {
-        self.disk.copy(from, to);
-        Ok(())
+    async fn copy(&self, _: usize, from: &str, to: &str) -> Result<String> {
+        Ok(self.disk.copy(from, to))
     }
     async fn merge(
         &self,
@@ -565,6 +569,20 @@ impl PayloadIo for Vault {
 }
 
 impl Preparation for Vault {
+    fn utc_time(_: f64) -> Result<crate::rules::LocalTime> {
+        Ok(TEST_TIME)
+    }
+
+    async fn copy_kind(
+        &self,
+        _: usize,
+        path: &str,
+        _: Check<'_, String>,
+    ) -> Result<Option<crate::recovery::PathKind>> {
+        use crate::recovery::host::FileIo;
+        self.disk.journal_host(&|_| Ok(())).kind(path).await
+    }
+
     fn local_failure(&self, error: &String) -> LocalFailure {
         if error != "stale" {
             LocalFailure::Other
@@ -607,18 +625,18 @@ impl Workspace for Vault {
         slot: usize,
         app: &Application,
         check: Check<'_, String>,
-    ) -> Result<AppliedFiles> {
+    ) -> std::result::Result<AppliedFiles, ApplyFailure<String>> {
         assert!(self.reserved.borrow().contains(&slot));
         self.write.wait().await;
         if self.fail_apply {
-            return Err("apply".into());
+            return Err(ApplyFailure::BeforeWrite("apply".into()));
         }
         if let Some((entry, remaining)) = self.retry_apply.get()
             && remaining > 0
             && app.locks.entry_ids.iter().any(|id| id == entry)
         {
             self.retry_apply.set(Some((entry, remaining - 1)));
-            return Err(self.stale());
+            return Err(ApplyFailure::BeforeWrite(self.stale()));
         }
         self.recorded_plans.borrow_mut().push(app.clone());
         if self.mode == ApplyMode::WriteFiles {

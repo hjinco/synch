@@ -14,25 +14,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Version {
-    pub entry_id: String,
-    mutation_id: String,
-    base_revision: u64,
-}
-impl Version {
-    fn matches(&self, request: &Request) -> bool {
-        self.entry_id == request.entry_id
-            && self.mutation_id == request.mutation_id
-            && self.base_revision == request.mutation.base_revision
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Status {
-    status: &'static str,
+pub(super) struct Status {
+    status: crate::store::Status,
     blocked_reason: Option<Reason>,
     blocked_encrypted_size_bytes: Option<u64>,
     blocked_max_file_size_bytes: Option<u64>,
@@ -40,25 +25,26 @@ pub struct Status {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Replacement {
+pub(super) struct Replacement {
     mutation_id: String,
     blob_id: String,
     encrypted_metadata: String,
 }
 
-#[allow(async_fn_in_trait)]
-pub trait Storage {
-    type Error;
-    // Keep the exact store row when patching status or authenticated identity.
-    type Original;
-    async fn dirty(&self, id: &str) -> Result<Option<(Version, Self::Original)>, Self::Error>;
-    async fn status(&self, original: Self::Original, patch: Status) -> Result<(), Self::Error>;
-    async fn current(&self, request: &Request) -> Result<Option<Self::Original>, Self::Error> {
-        Ok(self
-            .dirty(&request.entry_id)
-            .await?
-            .filter(|(v, _)| v.matches(request))
-            .map(|(_, row)| row))
+impl Status {
+    pub(super) fn apply(self, row: &mut crate::store::Mutation) {
+        row.status = Some(self.status);
+        row.blocked_reason = self.blocked_reason.map(|reason| reason.as_str().into());
+        row.blocked_encrypted_size_bytes = self.blocked_encrypted_size_bytes;
+        row.blocked_max_file_size_bytes = self.blocked_max_file_size_bytes;
+    }
+}
+
+impl Replacement {
+    pub(super) fn apply(self, row: &mut crate::store::Mutation) {
+        row.mutation_id = self.mutation_id;
+        row.blob_id = Some(self.blob_id);
+        row.encrypted_metadata = self.encrypted_metadata;
     }
 }
 
@@ -70,7 +56,25 @@ fn resources(id: &str, path: Option<&str>) -> Resources {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Entries: Storage {
+pub(super) trait Entries {
+    type Error;
+    async fn dirty(&self, id: &str) -> Result<Option<crate::store::Mutation>, Self::Error>;
+    async fn status(
+        &self,
+        original: crate::store::Mutation,
+        patch: Status,
+    ) -> Result<(), Self::Error>;
+
+    async fn current(
+        &self,
+        request: &Request,
+    ) -> Result<Option<crate::store::Mutation>, Self::Error> {
+        Ok(self.dirty(&request.entry_id).await?.filter(|m| {
+            m.entry_id == request.entry_id
+                && m.mutation_id == request.mutation_id
+                && m.base_revision == request.mutation.base_revision
+        }))
+    }
     async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
     async fn locals(&self) -> Result<Vec<Row>, Self::Error>;
     async fn local(&self, id: &str) -> Result<Option<Row>, Self::Error>;
@@ -82,7 +86,7 @@ pub trait Entries: Storage {
     async fn replace(
         &self,
         id: &str,
-        original: Self::Original,
+        original: crate::store::Mutation,
         patch: Replacement,
         local: Option<Row>,
     ) -> Result<(), Self::Error>;
@@ -122,7 +126,7 @@ pub trait FilePolicy<E> {
     /// Recheck the operation after waiting for locks or host I/O, before a new write.
     fn check_push(&self) -> Result<(), E>;
 }
-pub struct Workspace<'a, S: Storage, O, V, W, P> {
+pub(super) struct Workspace<'a, S: Entries, O, V, W, P> {
     pub policy: &'a P,
     pub writer: &'a W,
     pub state: &'a Coordinator,
@@ -140,7 +144,7 @@ pub enum UploadResult {
     Changed { hash: String, sizes: Sizes },
 }
 
-pub struct Dispatch {
+pub(super) struct Dispatch {
     watch: Watch,
     resources: Resources,
 }
@@ -231,7 +235,7 @@ impl<
                 .status(
                     row,
                     Status {
-                        status: "blocked",
+                        status: crate::store::Status::Blocked,
                         blocked_reason: Some(if bytes.is_some() {
                             Reason::FileTooLarge
                         } else {
@@ -327,7 +331,7 @@ impl<
         let blocked = !super::blocked::fits(self.limit, Some(sizes.stored_bytes));
         if blocked {
             update.dirty.blocked = Some(mutation::Blocked {
-                status: "blocked",
+                status: mutation::Status::Blocked,
                 blocked_reason: "file_too_large",
                 blocked_encrypted_size_bytes: sizes.stored_bytes,
                 blocked_max_file_size_bytes: self.limit,

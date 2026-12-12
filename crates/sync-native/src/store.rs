@@ -290,14 +290,8 @@ impl sync_runtime::push::storage::Backend for Store {
     fn invalid(s: &str) -> Error {
         Error::Local(s.into())
     }
-    async fn read_local_at(&self, path: &str) -> Result<Option<sync_runtime::mutation::Row>> {
-        store::local_at(self, path).await
-    }
-    async fn query<T: serde::de::DeserializeOwned>(&self, q: store::Query) -> Result<T> {
-        store::query(self, q).await
-    }
-    async fn run(&self, op: store::Op) -> Result<bool> {
-        store::run(self, op).await
+    fn entries(&self) -> &impl Tables<Error: Into<Error>> {
+        self
     }
 }
 impl store::connection::Store for Store {

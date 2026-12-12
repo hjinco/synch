@@ -5,7 +5,7 @@ use crate::{connection::Io, local::encode, scheduler::Run};
 use js_sys::{JsString, Promise};
 pub(crate) use scan::Scan;
 use std::{cell::RefCell, rc::Rc};
-use sync_runtime::operations::{LocalHost, ScanResult};
+use sync_runtime::operations::LocalHost;
 use sync_runtime::{operations, operations::Runtime};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -94,7 +94,9 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=reconcileOnce, unchecked_return_type="Promise<import('../host/local').ScanResult>")]
     pub fn reconcile(&self) -> Promise {
         // Reserve the local queue synchronously, even when the caller does not await.
-        let scan = self.assert_open().and_then(|_| self.run()?.reconcile());
+        let scan = self
+            .assert_open()
+            .and_then(|_| operations::queue_scan(self.run()?));
         future_to_promise(async move { encode(&scan?.await?) })
     }
 }
@@ -105,14 +107,25 @@ impl SyncRuntime {
     }
 }
 
-impl Run {
-    // Keep the scan state machine out of every enclosing Wasm session future.
-    pub fn reconcile(self) -> Result<ScanTask, JsValue> {
-        Ok(Box::pin(self.queue_scan()?))
-    }
-}
-
 impl LocalHost for Run {
+    type FileStore = Store;
+    fn attachment(&self) -> Option<sync_runtime::operations::Attachment<Self::FileStore>> {
+        self.engine.attached()
+    }
+    async fn replay_files(
+        &self,
+        attachment: &sync_runtime::operations::Attachment<Self::FileStore>,
+    ) -> Result<(), JsValue> {
+        let policy = attachment.file_operation(self, "local work")?;
+        self.live
+            .replay_writes(
+                &policy,
+                crate::recovery::RecoveryHost::from(self.vault.clone()),
+                attachment.store.clone(),
+                attachment.state.clone(),
+            )
+            .await
+    }
     fn invalid(message: &'static str) -> JsValue {
         js_sys::Error::new(message).into()
     }
@@ -127,15 +140,11 @@ impl LocalHost for Run {
     fn scanning(&self, active: bool) -> Result<(), JsValue> {
         self.io.scanning(active)
     }
-    async fn scan_files(&self) -> Result<sync_runtime::reconcile::Summary, JsValue> {
-        Scan::from(self.vault.clone()).run(self).await
-    }
+
     fn deleted(&self, paths: Vec<String>) -> Result<(), JsValue> {
         Scan::from(self.vault.clone()).deleted(paths)
     }
 }
-
-type ScanTask = std::pin::Pin<Box<dyn Future<Output = Result<ScanResult, JsValue>>>>;
 
 impl Runtime for Run {
     type Error = JsValue;
@@ -152,23 +161,7 @@ impl Runtime for Run {
     fn store_changed(&self, operation: &str) -> JsValue {
         js_sys::Error::new(&format!("Sync store changed during {operation}.")).into()
     }
-    async fn scan(&self) -> Result<(), JsValue> {
-        self.clone().reconcile()?.await.map(drop)
-    }
-    async fn recover(&self) -> Result<(), JsValue> {
-        self.engine
-            .recover_attached(self, async |store, state, policy| {
-                self.live
-                    .replay_writes(
-                        &policy,
-                        crate::recovery::RecoveryHost::from(self.vault.clone()),
-                        store,
-                        state,
-                    )
-                    .await
-            })
-            .await
-    }
+
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, JsValue> {
         self.clone()
             .local(false, async |runtime| {
@@ -198,7 +191,7 @@ impl sync_runtime::SessionStore for Store {
     }
     type Error = JsValue;
     fn changed() -> JsValue {
-        js_sys::Error::new(sync_runtime::operations::SESSION_STORE_CHANGED).into()
+        js_sys::Error::new(sync_runtime::scheduler::SESSION_STORE_CHANGED).into()
     }
     fn tables(&self) -> &impl sync_runtime::store::Tables<Error: Into<JsValue>> {
         self.unchecked_ref::<crate::store::Tables>()

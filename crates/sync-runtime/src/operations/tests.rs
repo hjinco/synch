@@ -22,6 +22,21 @@ struct Host {
     requested: Cell<bool>,
 }
 
+impl Host {
+    async fn scan(&self) -> Result<()> {
+        self.scans.set(self.scans.get() + 1);
+        let version = self.ops.version();
+        if self.invalidate_during_scan.replace(false) {
+            self.ops.invalidate();
+        }
+        if self.detach_during_scan.get() {
+            self.ops.change_store();
+        }
+        self.ops.finish_scan(version, vec![]);
+        Ok(())
+    }
+}
+
 impl Runtime for Rc<Host> {
     type Error = &'static str;
     fn current_rules(&self) -> Result<Rc<FileSelection>> {
@@ -36,22 +51,7 @@ impl Runtime for Rc<Host> {
     fn store_changed(&self, _: &str) -> Self::Error {
         "store changed"
     }
-    async fn scan(&self) -> Result<()> {
-        self.scans.set(self.scans.get() + 1);
-        let version = self.ops.version();
-        if self.invalidate_during_scan.replace(false) {
-            self.ops.invalidate();
-        }
-        if self.detach_during_scan.get() {
-            self.ops.change_store();
-        }
-        self.ops.finish_scan(version, vec![]);
-        Ok(())
-    }
-    async fn recover(&self) -> Result<()> {
-        self.events.borrow_mut().push("recover");
-        Ok(())
-    }
+
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize> {
         assert!(ids.is_none());
         Err("offline")
@@ -153,7 +153,12 @@ fn session_reuses_only_successful_cache_creation_and_releases_it_on_drop() {
 #[test]
 fn invalidated_scan_cannot_authorize_work() {
     let host = Rc::new(Host::default());
-    let ensure = || host.ops.ensure_scanned(&host).now_or_never().unwrap();
+    let ensure = || {
+        host.ops
+            .ensure_scanned(&host, async || host.scan().await)
+            .now_or_never()
+            .unwrap()
+    };
     host.ops.invalidate();
     host.invalidate_during_scan.set(true);
     assert_eq!(ensure(), Err("rules changed"));
@@ -227,28 +232,29 @@ fn failed_restore_retains_candidates_and_manual_retry_uses_live_rules() {
 
 #[test]
 fn queue_preserves_submission_order_and_recovers_after_rename_even_after_a_failed_edit() {
-    let ops = Operations::default();
-    let events = RefCell::new(vec![]);
-    let recover = async || {
-        events.borrow_mut().push("recover");
-        Ok(())
-    };
-    let first = ops.scheduler.local.reserve().run(false, recover, async || {
-        events.borrow_mut().push("edit");
+    let host = Rc::new(Host::default());
+    let queue = &host.ops.scheduler.local;
+    let first = host.clone().local(false, async |h| {
+        h.events.borrow_mut().push("edit");
         Err::<(), _>("failed")
     });
-    let canceled = ops.scheduler.local.reserve();
-    let mut rename = Box::pin(ops.scheduler.local.reserve().run(true, recover, async || {
-        events.borrow_mut().push("rename");
+    let canceled = queue.reserve();
+    let mut rename = Box::pin(host.clone().local(true, async |h| {
+        h.events.borrow_mut().push("rename");
         Ok(())
     }));
-    assert!(ops.scheduler.local.busy());
+    assert!(queue.busy());
     assert!(rename.as_mut().now_or_never().is_none());
     drop(canceled);
     assert_eq!(first.now_or_never(), Some(Err("failed")));
     assert_eq!(rename.now_or_never(), Some(Ok(())));
-    assert!(!ops.scheduler.local.busy());
-    assert_eq!(*events.borrow(), ["recover", "edit", "rename", "recover"]);
+    assert!(!queue.busy());
+    assert_eq!(
+        host.events.take(),
+        [
+            "recover", "activity", "edit", "activity", "rename", "recover"
+        ]
+    );
 }
 
 #[test]

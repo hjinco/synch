@@ -29,6 +29,10 @@ pub struct StoreWatch {
 }
 
 impl StoreWatch {
+    pub(crate) fn current(&self) -> bool {
+        self.current.get() == self.started
+    }
+
     /// Never publish a successful result to a replacement store. Preserve
     /// transport failures, including the original JavaScript exception.
     pub async fn during<T, E>(
@@ -43,7 +47,7 @@ impl StoreWatch {
     }
 
     pub fn check<E>(&self, changed: impl FnOnce() -> E) -> Result<(), E> {
-        if self.current.get() == self.started {
+        if self.current() {
             Ok(())
         } else {
             Err(changed())
@@ -72,12 +76,21 @@ impl Scheduler {
         }
     }
 
+    /// A socket can reconnect within a run, and a store can be replaced
+    /// without stopping auto-sync. Both lifetimes must match a transfer.
+    pub(super) fn transfer_current(&self, run: u64) -> impl Fn() -> bool + '_ {
+        let store = self.watch_store();
+        move || store.current() && self.schedule.borrow().is_current(run)
+    }
+
     pub fn store_epoch(&self) -> u64 {
         self.store_epoch.get()
     }
 
     pub(crate) fn change_store(&self) {
         self.store_epoch.set(self.store_epoch.get().wrapping_add(1));
+        self.schedule.borrow_mut().reset_transfers();
+        self.timers.cancel_store_work();
     }
 }
 

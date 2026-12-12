@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    operations::LocalHost,
+    operations::{ScanHost, history_mutation},
     store::{self, Query, Tables},
 };
 
@@ -98,13 +98,13 @@ impl<E> History<E> {
     // and queue admission have succeeded.
     pub async fn restore_version<L: Local<Error = E>>(
         &self,
-        host: impl LocalHost<Error = E>,
+        host: impl ScanHost<Error = E>,
         sessions: &impl Sessions<Error = E>,
         path: &str,
         open: impl FnOnce() -> Result<(L, Version), E>,
     ) -> Result<(), E> {
         self.check()?;
-        host.history_mutation(async |_| {
+        history_mutation(host, async |_| {
             let (local, version) = open()?;
             self.restore_listed(&local, sessions, path, version).await
         })
@@ -130,20 +130,19 @@ impl<E> History<E> {
 
     pub async fn restore_entries<L: Local<Error = E>>(
         &self,
-        host: impl LocalHost<Error = E>,
+        host: impl ScanHost<Error = E>,
         sessions: &impl Sessions<Error = E>,
         open: impl FnOnce() -> Result<(L, Vec<Entry>), E>,
     ) -> Result<Restored, E> {
         self.check()?;
-        let result = host
-            .history_mutation(async |_| {
-                let (local, entries) = open()?;
-                self.session(sessions, async |session| {
-                    self.restore_deleted(&local, &session, entries).await
-                })
-                .await
+        let result = history_mutation(host, async |_| {
+            let (local, entries) = open()?;
+            self.session(sessions, async |session| {
+                self.restore_deleted(&local, &session, entries).await
             })
-            .await?;
+            .await
+        })
+        .await?;
         self.check()?;
         Ok(result)
     }

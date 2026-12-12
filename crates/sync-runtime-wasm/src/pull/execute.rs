@@ -6,7 +6,9 @@ use crate::recovery::JsRecovery;
 use js_sys::{Error, Reflect};
 
 use sync_runtime::FileStatus;
-use sync_runtime::pull::{Apply, Conflict, ExpectedFile, FileEvent, payload::Payload};
+use sync_runtime::pull::{
+    Apply, Conflict, DiskExpectation, ExpectedFile, FileEvent, payload::Payload,
+};
 use sync_runtime::vault;
 use wasm_bindgen::prelude::*;
 
@@ -71,9 +73,9 @@ impl Apply for Io {
     async fn hash(&self, path: &str) -> Result<Option<String>, JsValue> {
         self.content.hash(path).await
     }
-    async fn install(&self, id: &str) -> Result<(), JsValue> {
+    async fn install(&self, id: &str, expected: &DiskExpectation) -> Result<bool, JsValue> {
         self.content
-            .install(id, &Primitives::writer(self.host.as_ref()))
+            .install(id, expected, &Primitives::writer(self.host.as_ref()))
             .await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool, JsValue> {

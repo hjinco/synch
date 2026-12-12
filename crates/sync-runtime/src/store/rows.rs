@@ -47,8 +47,9 @@ pub struct EntryRow {
     pub local_size: Option<f64>,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Clone, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct PendingRow {
     pub mutation_id: String,
     pub entry_id: String,
@@ -66,8 +67,9 @@ pub struct PendingRow {
     pub blocked: Option<BlockedRow>,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Clone, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct BlockedRow {
     pub status: Status,
     pub blocked_reason: Option<String>,
@@ -75,8 +77,9 @@ pub struct BlockedRow {
     pub blocked_max_file_size_bytes: Option<u64>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Clone, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct StateRow {
     pub entry_id: String,
     pub remote: Option<RemoteRow>,
@@ -103,6 +106,76 @@ pub struct ReconcileState {
     pub remote: Option<RemoteRow>,
     pub local: Option<Row>,
     pub dirty: Option<PendingRow>,
+}
+
+impl From<PendingRow> for Mutation {
+    fn from(row: PendingRow) -> Self {
+        let blocked = row.blocked;
+        Self {
+            mutation_id: row.mutation_id,
+            entry_id: row.entry_id,
+            op: row.op,
+            base_revision: row.base_revision,
+            base_blob_id: row.base_blob_id,
+            base_hash: row.base_hash,
+            blob_id: row.blob_id,
+            hash: row.hash,
+            encrypted_metadata: row.encrypted_metadata,
+            created_at: row.created_at,
+            status: blocked.as_ref().map(|b| b.status),
+            blocked_encrypted_size_bytes: blocked
+                .as_ref()
+                .and_then(|b| b.blocked_encrypted_size_bytes),
+            blocked_max_file_size_bytes: blocked
+                .as_ref()
+                .and_then(|b| b.blocked_max_file_size_bytes),
+            blocked_reason: blocked.and_then(|b| b.blocked_reason),
+        }
+    }
+}
+
+impl From<StateRow> for StateInput {
+    fn from(row: StateRow) -> Self {
+        Self {
+            entry_id: row.entry_id,
+            remote: row.remote,
+            base: row.base,
+            local: row.local,
+            dirty: row.dirty.map(Into::into),
+        }
+    }
+}
+
+impl From<EntryRow> for Row {
+    fn from(row: EntryRow) -> Self {
+        Self {
+            entry_id: row.entry_id,
+            path: row.path,
+            revision: Some(row.revision),
+            blob_id: row.blob_id,
+            hash: row.hash,
+            deleted: row.deleted,
+            updated_at: row.updated_at,
+            local_mtime: row.local_mtime,
+            local_size: row.local_size,
+        }
+    }
+}
+
+impl From<RemoteRow> for Row {
+    fn from(row: RemoteRow) -> Self {
+        Self {
+            entry_id: row.entry_id,
+            path: row.path,
+            revision: Some(row.revision),
+            blob_id: row.blob_id,
+            hash: row.hash,
+            deleted: row.deleted,
+            updated_at: row.updated_at,
+            local_mtime: None,
+            local_size: None,
+        }
+    }
 }
 
 impl Record {

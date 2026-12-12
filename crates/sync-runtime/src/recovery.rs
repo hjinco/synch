@@ -330,9 +330,9 @@ pub use copy::*;
 mod write;
 pub use write::*;
 mod journal;
-pub use journal::*;
+pub(crate) use journal::recover;
 mod replay;
-pub use replay::*;
+use replay::*;
 pub mod host;
 #[cfg(test)]
 mod tests;

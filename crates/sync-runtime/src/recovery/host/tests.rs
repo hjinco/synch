@@ -41,6 +41,10 @@ struct Fake {
     fail_cleanup: Cell<bool>,
     journal_saved: crate::test_support::Gate,
     journal_reads: Cell<usize>,
+    stale_read: Cell<bool>,
+    stale_cleanup: Cell<bool>,
+    excluded: Cell<bool>,
+    reserved: Cell<bool>,
     log: RefCell<Vec<String>>,
     ids: Cell<u32>,
     /// Bytes the next write leaves behind before failing.
@@ -71,6 +75,10 @@ impl Fake {
             fail_cleanup: Cell::default(),
             journal_saved: Default::default(),
             journal_reads: Cell::default(),
+            stale_read: Cell::default(),
+            stale_cleanup: Cell::default(),
+            excluded: Cell::default(),
+            reserved: Cell::default(),
             log: RefCell::default(),
             ids: Cell::new(0),
             torn: RefCell::default(),
@@ -132,7 +140,9 @@ impl sync_platform::Content for Fake {
         }
         Ok(())
     }
-    fn release(&self, _: &()) {}
+    fn release(&self, _: &()) {
+        assert!(self.reserved.replace(false));
+    }
     async fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
         let files = self.files.borrow();
         files.get(path).cloned().ok_or_else(|| Self::missing(path))
@@ -187,6 +197,9 @@ impl JournalIo<Error, Vec<u8>> for Fake {
     }
     async fn journal(&self, id: &str) -> Result<Option<Stored<Vec<u8>>>, Error> {
         self.journal_reads.set(self.journal_reads.get() + 1);
+        if self.stale_read.replace(false) {
+            return Err(Error::Stale);
+        }
         let journals = self.journals.borrow();
         Ok(journals
             .get(id)
@@ -210,6 +223,9 @@ impl JournalIo<Error, Vec<u8>> for Fake {
         Ok(())
     }
     async fn remove_journal(&self, id: &str) -> Result<(), Error> {
+        if self.stale_cleanup.replace(false) {
+            return Err(Error::Stale);
+        }
         if self.fail_cleanup.replace(false) {
             return Err(Error::Store("cleanup interrupted".into()));
         }
@@ -342,11 +358,12 @@ impl BlobIo for Fake {
 
 impl Host for Fake {
     async fn reserve_exclusive(&self) -> Result<(), Error> {
+        assert!(!self.reserved.replace(true));
         Ok(())
     }
 
     async fn excluded(&self, _: &str) -> Result<bool, Error> {
-        Ok(false)
+        Ok(self.excluded.get())
     }
 
     async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>, Error> {
@@ -368,34 +385,33 @@ impl Host for Fake {
 const BASE: &str = "Title\n\noriginal line\n";
 const REMOTE: &str = "Remote title\n\noriginal line\n";
 
-fn download_plan() -> Value {
-    json!({
-        "finalPath": "note.md",
-        "hash": sha256(REMOTE.as_bytes()),
-        "state": {"entryId": "note", "blobId": "remote", "revision": 3, "updatedAt": 5},
-        "existing": {},
-    })
-}
-
 /// Journals and installs the remote text over `note.md`.
-fn install_remote(host: &Fake) -> Result<(), Error> {
+fn install_remote(host: &Fake) -> Result<bool, Error> {
     install_at(host, "note.md", true)
 }
 
-fn install_at(host: &Fake, path: &str, replace: bool) -> Result<(), Error> {
+fn install_at(host: &Fake, path: &str, replace: bool) -> Result<bool, Error> {
     run(install_async(host, path, replace))
 }
 
-async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<(), Error> {
-    let mut plan = download_plan();
-    plan["finalPath"] = json!(path);
+async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<bool, Error> {
     let bytes = REMOTE.as_bytes().to_vec();
     let ciphertext = host.cipher.encrypt_blob(&bytes, "remote").await.unwrap();
     let expected = sha256(BASE.as_bytes());
     install_download(
         host,
         Download {
-            plan: &plan,
+            revision: &DownloadRevision {
+                entry_id: "note".into(),
+                revision: 3,
+                updated_at: 5.,
+                blob: Blob {
+                    blob_id: "remote".into(),
+                    hash: sha256(&bytes),
+                },
+            },
+            path,
+            previous: None,
             bytes: &bytes,
             transfer: &(),
             ciphertext: Some(&ciphertext),
@@ -421,7 +437,7 @@ fn an_edit_during_journal_persistence_cancels_the_unwritten_download() {
     assert!(host.journals.borrow().contains_key("note"));
     host.write_bytes("note.md", b"independent edit").unwrap();
     host.journal_saved.open();
-    assert_eq!(run(installing), Err(Error::Changed(vec!["note.md".into()])));
+    assert_eq!(run(installing), Ok(false));
     assert_eq!(host.text("note.md").as_deref(), Some("independent edit"));
     assert!(host.journals.borrow().is_empty());
 }
@@ -435,11 +451,9 @@ fn replay_of_a_torn_first_download_preserves_the_prefix_and_is_idempotent() {
         install_at(&host, "note.md", false),
         Err(Error::Invalid("interrupted write".into()))
     );
-    let journals = Journals::new(host);
     let state = Coordinator::default();
-    let recover = || run(crate::recovery::recover(&state, &NoOwners, &&journals)).unwrap();
+    let recover = || run(crate::recovery::recover(&state, &NoOwners, &host)).unwrap();
     assert!(recover());
-    let host = &journals.host;
     assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
     assert_eq!(
         host.files.borrow()["note.sync-conflict-20260102-030405.md"],
@@ -460,7 +474,7 @@ fn replay_of_a_torn_first_download_preserves_the_prefix_and_is_idempotent() {
 #[test]
 fn install_journals_the_replaced_file_before_writing() {
     let host = Fake::new(&[("note.md", BASE)]);
-    install_remote(&host).unwrap();
+    assert!(install_remote(&host).unwrap());
 
     assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
     assert_eq!(host.logged(), ["journal note", "replace note.md"]);
@@ -479,9 +493,7 @@ fn install_refuses_a_file_changed_since_planning() {
     let edited = "Title\n\nedited after planning\n";
     let host = Fake::new(&[("note.md", edited)]);
 
-    let error = install_remote(&host).unwrap_err();
-
-    assert_eq!(error, Error::Changed(vec!["note.md".into()]));
+    assert_eq!(install_remote(&host), Ok(false));
     assert_eq!(host.text("note.md").as_deref(), Some(edited));
     assert_eq!(host.logged(), Vec::<String>::new());
 }
@@ -546,10 +558,7 @@ fn conditional_merge_removes_only_a_known_unwritten_intent() {
         ))
     };
 
-    assert_eq!(
-        replace(b"stale"),
-        Err(Error::Changed(vec!["note.md".into()]))
-    );
+    assert_eq!(replace(b"stale"), Ok(false));
     assert!(host.journals.borrow().is_empty());
     assert_eq!(host.files.borrow()["note.md"], b"local");
 
@@ -661,15 +670,13 @@ fn obsolete_download_cleans_its_stage_and_journal_without_replaying_over_a_newer
         }}),
     )
     .unwrap();
-    let journals = Journals::new(host);
-    let host = &journals.host;
     let state = Coordinator::default();
     let read_entry = || run(host.query::<Value>(Query::State("note".into()))).unwrap();
     let before = read_entry();
     assert_eq!(before["remote"]["revision"], 5);
     host.log.borrow_mut().clear();
     for _ in 0..2 {
-        assert!(run(crate::recovery::recover(&state, &NoOwners, &&journals)).unwrap());
+        assert!(run(crate::recovery::recover(&state, &NoOwners, &host)).unwrap());
         assert_eq!(read_entry(), before);
         assert_eq!(host.files.borrow()["note.md"], latest);
         assert_eq!(host.files.borrow().len(), 1);
@@ -683,11 +690,97 @@ fn obsolete_download_cleans_its_stage_and_journal_without_replaying_over_a_newer
 }
 
 #[test]
+fn stale_discovery_retries_but_a_stale_cleanup_leaves_the_installed_file_for_next_pass() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    tear_download(&host, 7);
+    host.stale_read.set(true);
+    host.stale_cleanup.set(true);
+    let (mut second, source, target) = host.journals.borrow()["note"].clone();
+    let Intent::Download(intent) = &mut second else {
+        unreachable!()
+    };
+    intent.entry_id = "other".into();
+    intent.path = "other.md".into();
+    intent.journal_id = "second-stage".into();
+    host.journals
+        .borrow_mut()
+        .insert("other".into(), (second, source, target));
+    let state = Coordinator::default();
+    let recover = || run(crate::recovery::recover(&state, &NoOwners, &host));
+    assert_eq!(recover(), Err(Error::Stale));
+    assert_eq!(host.journal_reads.get(), 2);
+    assert!(host.journals.borrow().contains_key("other"));
+    assert!(host.journals.borrow().contains_key("note"));
+    assert!(!host.reserved.get());
+    assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
+    let files = host.files.borrow().clone();
+    assert_eq!(recover(), Ok(true));
+    assert_eq!(*host.files.borrow(), files);
+    assert!(host.journals.borrow().is_empty());
+    assert!(!host.reserved.get());
+}
+
+#[test]
+fn excluded_and_canceled_replays_release_the_reservation_and_preserve_the_intent() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    let torn = tear_download(&host, 7);
+    let state = Coordinator::default();
+    host.excluded.set(true);
+    assert_eq!(
+        run(crate::recovery::recover(&state, &NoOwners, &host)),
+        Ok(false)
+    );
+    assert!(!host.reserved.get());
+
+    // Cancel the future after it has loaded the ciphertext and before it owns the path.
+    host.excluded.set(false);
+    let file_lock = run(state
+        .request(
+            coordinator::Resources {
+                entries: vec![],
+                paths: vec!["note.md".into()],
+            },
+            None,
+        )
+        .resolve(&NoOwners))
+    .unwrap();
+    let mut recovery = Box::pin(crate::recovery::recover(&state, &NoOwners, &host));
+    assert!(recovery.as_mut().now_or_never().is_none());
+    assert!(host.reserved.get());
+    drop(recovery);
+    assert!(!host.reserved.get());
+    assert!(host.journals.borrow().contains_key("note"));
+    assert_eq!(host.files.borrow()["note.md"], torn);
+    drop(file_lock);
+    assert_eq!(
+        run(crate::recovery::recover(&state, &NoOwners, &host)),
+        Ok(true)
+    );
+    assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
+}
+
+#[test]
+fn a_journal_key_mismatch_preserves_the_file_and_both_entries() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    let torn = tear_download(&host, 7);
+    let intent = host.journals.borrow_mut().remove("note").unwrap();
+    host.journals.borrow_mut().insert("other".into(), intent);
+    let before = host.logged();
+    let state = Coordinator::default();
+    assert!(matches!(
+        run(crate::recovery::recover(&state, &NoOwners, &host)),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(host.logged(), before);
+    assert_eq!(host.files.borrow()["note.md"], torn);
+    assert!(host.journals.borrow().contains_key("other"));
+    assert!(!host.reserved.get());
+}
+
+#[test]
 fn recovery_discards_a_journal_removed_while_waiting_for_the_path() {
     let host = Fake::new(&[("note.md", BASE)]);
     let torn = tear_download(&host, 7);
-    let journals = Journals::new(host);
-    let host = &journals.host;
     let state = Coordinator::default();
     let writer = run(state
         .request(
@@ -699,9 +792,8 @@ fn recovery_discards_a_journal_removed_while_waiting_for_the_path() {
         )
         .resolve(&NoOwners))
     .unwrap();
-    let io = &journals;
     let reads = host.journal_reads.get();
-    let mut recovery = std::pin::pin!(crate::recovery::recover(&state, &NoOwners, &io));
+    let mut recovery = std::pin::pin!(crate::recovery::recover(&state, &NoOwners, &host));
     assert!(recovery.as_mut().now_or_never().is_none());
     assert_eq!(host.journal_reads.get(), reads + 1);
     run(host.remove_journal("note")).unwrap();
@@ -743,17 +835,16 @@ fn corrupted_target_keeps_the_partial_file_and_journal() {
             intent.target.hash = sha256(b"different");
         }
         let before = host.logged();
-        let journals = Journals::new(host);
         let result = run(crate::recovery::recover(
             &Coordinator::default(),
             &NoOwners,
-            &&journals,
+            &host,
         ));
         assert_eq!(result, Err(Error::Invalid(message.into())));
-        assert_eq!(journals.host.files.borrow().len(), 1);
-        assert_eq!(journals.host.files.borrow()[path], torn);
-        assert!(journals.host.journals.borrow().contains_key("note"));
-        assert_eq!(journals.host.logged(), before);
+        assert_eq!(host.files.borrow().len(), 1);
+        assert_eq!(host.files.borrow()[path], torn);
+        assert!(host.journals.borrow().contains_key("note"));
+        assert_eq!(host.logged(), before);
     }
 }
 
@@ -772,17 +863,16 @@ fn binary_replay_survives_another_interruption_or_an_independent_save() {
                 .clone()
                 .ok_or_else(|| Error::Invalid("lost power".into())),
         );
-        let journals = Journals::new(host);
         let state = Coordinator::default();
-        let recover = || run(crate::recovery::recover(&state, &NoOwners, &&journals));
+        let recover = || run(crate::recovery::recover(&state, &NoOwners, &host));
         assert!(recover().is_err());
-        assert!(journals.host.journals.borrow().contains_key("note"));
+        assert!(host.journals.borrow().contains_key("note"));
         recover().unwrap();
         assert_eq!(
-            journals.host.files.borrow()[path],
+            host.files.borrow()[path],
             saved.as_deref().unwrap_or(REMOTE.as_bytes())
         );
-        assert!(journals.host.journals.borrow().is_empty());
+        assert!(host.journals.borrow().is_empty());
     }
 }
 
@@ -791,15 +881,13 @@ fn recovery_finishes_a_torn_download_from_its_journal() {
     let host = Fake::new(&[("note.md", BASE)]);
     let torn = tear_download(&host, 7);
 
-    let journals = Journals::new(host);
     let done = run(crate::recovery::recover(
         &Coordinator::default(),
         &NoOwners,
-        &&journals,
+        &host,
     ))
     .unwrap();
 
-    let host = &journals.host;
     assert!(done);
     assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
     // Even a matching prefix can be an independent edit, so it is kept.
@@ -835,17 +923,15 @@ fn recovery_keeps_an_edit_saved_over_a_torn_download() {
         .insert("note.md".into(), edit.as_bytes().to_vec());
     host.log.borrow_mut().clear();
 
-    let journals = Journals::new(host);
     assert!(
         run(crate::recovery::recover(
             &Coordinator::default(),
             &NoOwners,
-            &&journals
+            &host
         ))
         .unwrap()
     );
 
-    let host = &journals.host;
     assert_eq!(host.text("note.md").as_deref(), Some(edit));
     assert_eq!(host.files.borrow().len(), 1, "no recovery copy");
     assert!(host.journals.borrow().is_empty());
@@ -874,14 +960,7 @@ fn hash_and_capture_charge_the_existing_reservation_before_reading() {
     let denied = |bytes| Error::Invalid(format!("reservation denied: {bytes}"));
     assert_eq!(run(files.read_hash("large.bin")), Err(denied(8 * size)));
     assert_eq!(
-        run(capture_source(
-            &files,
-            &Value::Null,
-            "large.bin",
-            Some("expected"),
-            false
-        ))
-        .err(),
+        run(capture_source(&files, None, "large.bin", "expected", false)).err(),
         Some(denied(8 * size))
     );
 }

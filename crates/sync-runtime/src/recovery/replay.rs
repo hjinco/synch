@@ -164,8 +164,8 @@ pub async fn preserve<I: MergeIo>(
     base: &Row,
     path: &str,
     merged: &str,
+    mut latest: Option<String>,
 ) -> Result<bool, I::Error> {
-    let mut latest = io.source(path).await?;
     let mut copied = false;
     if latest.as_deref() != Some(merged) {
         copied = io.copy().await?;
@@ -189,7 +189,7 @@ pub async fn replay_merge<I: MergeIo>(io: &I, base: &Row, run: Merge) -> Result<
     match action {
         MergeAction::Done => return Ok(true),
         MergeAction::Preserve => {
-            preserve(io, base, path, &run.merged_hash).await?;
+            preserve(io, base, path, &run.merged_hash, disk).await?;
         }
         MergeAction::Rebase => rebase(io, base, path, disk.as_deref()).await?,
         MergeAction::Commit => io.commit_merge().await?,
@@ -204,8 +204,7 @@ pub async fn replay_merge<I: MergeIo>(io: &I, base: &Row, run: Merge) -> Result<
                 io.mark_installed().await?;
                 io.commit_merge().await?;
             } else {
-                io.copy().await?;
-                rebase(io, base, path, disk.as_deref()).await?;
+                preserve(io, base, path, &run.merged_hash, disk).await?;
             }
         }
     }

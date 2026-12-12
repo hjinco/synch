@@ -1,5 +1,3 @@
-use serde::Deserialize;
-
 use crate::vault::matching_end;
 use sync_platform::Bytes;
 
@@ -12,17 +10,17 @@ pub fn interrupted(disk: &impl Bytes, source: &impl Bytes, target: &impl Bytes) 
     prefix > 0 && disk.len() == source.len() && matching_end(disk, source, prefix) == disk.len()
 }
 
-#[derive(Deserialize)]
-pub struct Install {
-    pub expected: Option<String>,
-    pub compare: bool,
-    pub create: bool,
+pub(super) enum Install<'a, B> {
+    Replace(&'a B),
+    Create,
+    Verify(Option<&'a str>),
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Destination {
+pub(super) trait Destination {
     type Error;
-    async fn replace(&self) -> Result<bool, Self::Error>;
+    type Bytes;
+    async fn replace(&self, expected: &Self::Bytes) -> Result<bool, Self::Error>;
     async fn create(&self) -> Result<bool, Self::Error>;
     async fn unchanged(&self, expected: Option<&str>) -> Result<bool, Self::Error>;
     async fn write(&self) -> Result<(), Self::Error>;
@@ -31,16 +29,21 @@ pub trait Destination {
 
 /// The intent is durable before entry. A known precondition failure is safe to
 /// cancel. A rejected write may be partial and must leave the journal intact.
-pub async fn install<I: Destination>(io: &I, plan: Install) -> Result<bool, I::Error> {
-    let installed = if plan.compare {
-        io.replace().await?
-    } else if plan.expected.is_none() && plan.create {
-        io.create().await?
-    } else if io.unchanged(plan.expected.as_deref()).await? {
-        io.write().await?;
-        true
-    } else {
-        false
+pub(super) async fn install<I: Destination>(
+    io: &I,
+    plan: Install<'_, I::Bytes>,
+) -> Result<bool, I::Error> {
+    let installed = match plan {
+        Install::Replace(expected) => io.replace(expected).await?,
+        Install::Create => io.create().await?,
+        Install::Verify(expected) => {
+            if io.unchanged(expected).await? {
+                io.write().await?;
+                true
+            } else {
+                false
+            }
+        }
     };
     if !installed {
         io.cancel().await?;
@@ -76,7 +79,8 @@ mod tests {
     }
     impl Destination for File {
         type Error = ();
-        async fn replace(&self) -> Result<bool, ()> {
+        type Bytes = ();
+        async fn replace(&self, _: &()) -> Result<bool, ()> {
             Ok(false)
         }
         async fn create(&self) -> Result<bool, ()> {
@@ -95,28 +99,17 @@ mod tests {
     }
     #[test]
     fn only_cancels_an_intent_when_no_write_started() {
-        for (same, compare, create, result) in [
-            (true, false, false, Err(())),
-            (false, false, false, Ok(false)),
-            (true, true, true, Ok(false)),
-            (true, false, true, Ok(true)),
+        for (same, precondition, result) in [
+            (true, Install::Verify(None), Err(())),
+            (false, Install::Verify(None), Ok(false)),
+            (true, Install::Replace(&()), Ok(false)),
+            (true, Install::Create, Ok(true)),
         ] {
             let file = File {
                 same,
                 canceled: Cell::new(false),
             };
-            assert_eq!(
-                install(
-                    &file,
-                    Install {
-                        expected: None,
-                        compare,
-                        create
-                    }
-                )
-                .now_or_never(),
-                Some(result)
-            );
+            assert_eq!(install(&file, precondition).now_or_never(), Some(result));
             assert_eq!(file.canceled.get(), result == Ok(false));
         }
     }

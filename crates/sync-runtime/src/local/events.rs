@@ -25,14 +25,8 @@ async fn visible<E: Events>(io: &E, path: &str) -> Result<Option<String>, E::Err
     Ok(entry.map(|row| row.entry_id))
 }
 
-pub(crate) fn reconcile_op<'a, E: Events>(
-    updates: impl IntoIterator<Item = &'a Update>,
-) -> Result<Op, E::Error> {
-    let rows = updates
-        .into_iter()
-        .map(|u| Reconcile::try_from(u).map_err(|_| E::invalid("Invalid sync update")))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Op::Reconcile(rows))
+pub(crate) fn reconcile_op<'a>(updates: impl IntoIterator<Item = &'a Update>) -> Op {
+    Op::Reconcile(updates.into_iter().map(Reconcile::from).collect())
 }
 
 enum Recording {
@@ -128,7 +122,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
             let update = mutation::prepare(io, &id, path, base.as_ref(), Edit::Delete, None)
                 .await?
                 .into();
-            return Ok(Recording::Queue(reconcile_op::<E>([&update])?));
+            return Ok(Recording::Queue(reconcile_op([&update])));
         }
         Event::Write {
             hash,
@@ -194,7 +188,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     )
     .await?
     .into();
-    Ok(Recording::Queue(reconcile_op::<E>([&update])?))
+    Ok(Recording::Queue(reconcile_op([&update])))
 }
 
 mod change;

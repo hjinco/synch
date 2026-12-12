@@ -20,36 +20,38 @@ extern "C" {
     pub(super) fn deleted(this: &Scan, paths: Vec<String>) -> Result<(), JsValue>;
 }
 
-impl Scan {
-    pub(super) async fn run(
+impl sync_runtime::operations::ScanHost for Run {
+    type Listing = crate::local::Io<crate::local::Listing>;
+    fn prepare_listing(
         &self,
-        runtime: &Run,
-    ) -> Result<sync_runtime::reconcile::Summary, JsValue> {
-        runtime
-            .engine
-            .scan(
-                runtime,
-                |store| {
-                    let cipher = crate::crypto::open_cipher(self)?;
-                    let options = sync_runtime::reconcile::Options::new(
-                        self.lookup(),
-                        self.aliases(),
-                        self.check_hidden(),
-                        self.workers(),
-                    );
-                    Ok((options, async move || {
-                        let listing = self.list().await?;
-                        Ok(crate::local::Io::with_cipher(
-                            self.clone().into(),
-                            store.clone().into(),
-                            cipher.clone(),
-                            &runtime.live.budget,
-                        )
-                        .with_source(listing))
-                    }))
-                },
-                |error| runtime.io.is_stale_local(error),
+        store: super::Store,
+    ) -> Result<
+        (
+            sync_runtime::reconcile::Options,
+            impl AsyncFn() -> Result<Self::Listing, JsValue>,
+        ),
+        JsValue,
+    > {
+        let scan = Scan::from(self.vault.clone());
+        let cipher = crate::crypto::open_cipher(&scan)?;
+        let options = sync_runtime::reconcile::Options::new(
+            scan.lookup(),
+            scan.aliases(),
+            scan.check_hidden(),
+            scan.workers(),
+        );
+        Ok((options, async move || {
+            let listing = scan.list().await?;
+            Ok(crate::local::Io::with_cipher(
+                scan.clone().into(),
+                store.clone().into(),
+                cipher.clone(),
+                &self.live.budget,
             )
-            .await
+            .with_source(listing))
+        }))
+    }
+    fn stale_listing(&self, error: &JsValue) -> bool {
+        self.io.is_stale_local(error)
     }
 }

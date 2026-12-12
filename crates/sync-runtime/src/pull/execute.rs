@@ -1,7 +1,12 @@
 use super::payload;
-use super::{Application, AppliedFiles, Check, Conflict, FileEvent, Locks, Row, Write};
-use crate::store::{EntryRow, Invalid, Mutation, Op, Query, RemoteRow, Tables, query, run};
-use std::collections::{HashMap, HashSet};
+use super::{
+    Application, AppliedFiles, ApplyFailure, Check, Conflict, DiskExpectation, FileEvent, Locks,
+    Row, Write,
+};
+use crate::store::{
+    EntryRow, Invalid, Lookup, Mutation, Op, Query, Record, RemoteRow, Tables, query, run,
+};
+use std::collections::HashMap;
 use std::rc::Rc;
 use sync_platform::Content;
 
@@ -37,7 +42,7 @@ pub trait Apply {
     async fn only_child(&self, path: &str) -> Result<bool, Self::Error>;
     /// Change the spelling of one existing path in place.
     async fn respell(&self, from: &str, to: &str) -> Result<(), Self::Error>;
-    async fn install(&self, id: &str) -> Result<(), Self::Error>;
+    async fn install(&self, id: &str, expected: &DiskExpectation) -> Result<bool, Self::Error>;
 
     fn payload(&self, id: &str) -> Result<Rc<payload::Payload<Self::Content>>, Self::Error>;
     fn recovery_host<'a>(
@@ -53,7 +58,7 @@ pub trait Apply {
         local_path: Option<&str>,
         text: bool,
         check: Check<'_, Self::Error>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<bool, Self::Error> {
         self.payload(id)?
             .journal(
                 &self.recovery_host(check)?,
@@ -79,70 +84,22 @@ pub trait Apply {
     fn queued(&self) -> Result<(), Self::Error>;
 }
 
-struct EntrySnapshot<'a> {
-    id: &'a str,
-    remote: Option<RemoteRow>,
-    local: Option<Row>,
-}
-
-struct Snapshot<'a> {
-    entries: Vec<EntrySnapshot<'a>>,
-    dirty: Vec<(&'a str, Option<Mutation>)>,
-}
-
-impl<'a> Snapshot<'a> {
-    async fn capture<S: Tables>(store: &S, locks: &'a Locks) -> Result<Self, S::Error> {
-        let mut entries = Vec::with_capacity(locks.entry_ids.len());
-        for id in &locks.entry_ids {
-            entries.push(EntrySnapshot {
-                id,
-                remote: query(store, Query::Remote(id.clone())).await?,
-                local: query(store, Query::Local(id.clone())).await?,
-            });
-        }
-        let mut seen = HashSet::new();
-        let mut dirty = Vec::with_capacity(locks.dirty_entry_ids.len());
-        for id in &locks.dirty_entry_ids {
-            if seen.insert(id) {
-                dirty.push((id.as_str(), mutation(store, id).await?));
+// The base of a pending edit can differ from its remote row. Restore the
+// exact locked records together so path swaps and progress counts are atomic.
+async fn snapshot<S: Tables>(store: &S, locks: &Locks) -> Result<Vec<Option<Record>>, S::Error> {
+    let lookups: Vec<_> = locks.entry_ids.iter().cloned().map(Lookup::Id).collect();
+    let rows = crate::store::read_checked(store, &lookups).await?;
+    locks
+        .entry_ids
+        .iter()
+        .zip(rows)
+        .map(|(id, mut rows)| {
+            if rows.len() > 1 || rows.first().is_some_and(|r| r.entry_id != *id) {
+                return Err(Invalid("Unexpected pull snapshot entry".into()).into());
             }
-        }
-        Ok(Self { entries, dirty })
-    }
-
-    async fn restore<S: Tables>(self, store: &S) -> Result<(), S::Error> {
-        // Release every affected path before reclaiming any, including rename cycles.
-        for entry in &self.entries {
-            run(store, Op::ClearRemote(entry.id.into())).await?;
-            run(store, Op::ClearLocal(entry.id.into())).await?;
-        }
-        for EntrySnapshot { id, remote, local } in self.entries {
-            if remote.is_none() && local.is_none() && mutation(store, id).await?.is_none() {
-                run(store, Op::Delete(id.into())).await?;
-            }
-            if let Some(row) = remote {
-                run(store, Op::ApplyRemote(row)).await?;
-            }
-            if let Some(row) = local {
-                run(store, Op::ApplyLocal(row)).await?;
-            }
-        }
-        for (id, dirty) in self.dirty {
-            if let Some(mutation) = dirty {
-                run(
-                    store,
-                    Op::MarkDirty {
-                        mutation,
-                        require_base_blob: false,
-                    },
-                )
-                .await?;
-            } else {
-                clear_current(store, id).await?;
-            }
-        }
-        Ok(())
-    }
+            Ok(rows.pop())
+        })
+        .collect()
 }
 
 async fn mutation<S: Tables>(store: &S, id: &str) -> Result<Option<Mutation>, S::Error> {
@@ -191,29 +148,37 @@ pub async fn execute<A: Apply>(
     io: &A,
     app: &Application,
     check: Check<'_, A::Error>,
-) -> Result<AppliedFiles, A::Error> {
-    let mut changed = Vec::new();
-    for (path, expected) in &app.disk {
-        if io.hash(path).await? != *expected {
-            changed.push(path.clone());
+) -> Result<AppliedFiles, ApplyFailure<A::Error>> {
+    let snapshot = async {
+        let snapshot = snapshot(io.tables(), &app.locks).await?;
+        check("pull")?;
+        for file in &app.files {
+            io.event(file, crate::FileStatus::FileSyncStarted)?;
         }
+        Ok(snapshot)
     }
-    if !changed.is_empty() {
-        return Err(io.changed(changed));
-    }
+    .await
+    .map_err(ApplyFailure::BeforeWrite)?;
 
-    let snapshot = Snapshot::capture(io.tables(), &app.locks).await?;
-    check("pull")?;
-    for file in &app.files {
-        io.event(file, crate::FileStatus::FileSyncStarted)?;
-    }
-
+    let mut progress = WriteProgress { started: false };
     let result = async {
+        // Start notifications may synchronously save a file or replace the vault.
+        check("pull")?;
+        let mut changed = Vec::new();
+        for (path, expected) in &app.disk {
+            if !matches!(expected, super::application::Observation::Hash(hash) if io.hash(path).await? == *hash) {
+                changed.push(path.clone());
+            }
+        }
+        if !changed.is_empty() {
+            return Err(io.changed(changed));
+        }
+
         let applied = {
             let _hold = io
                 .event_gate()
                 .hold(app.suppress.iter().map(String::as_str));
-            writes(io, &app.writes, check).await?
+            writes(io, &app.writes, check, &mut progress).await?
         };
         for conflict in &app.collisions {
             io.conflict(conflict)?;
@@ -241,10 +206,20 @@ pub async fn execute<A: Apply>(
                     },
                 )
             });
-            snapshot.restore(io.tables()).await?;
-            Err(match notification {
+            if progress.started {
+                let rows = app.locks.entry_ids.iter().cloned().zip(snapshot).collect();
+                run(io.tables(), Op::Restore(rows))
+                    .await
+                    .map_err(|e| ApplyFailure::Interrupted(e.into()))?;
+            }
+            let error = match notification {
                 Ok(()) => error,
                 Err(notification) => io.notification_error(error, notification),
+            };
+            Err(if progress.started {
+                ApplyFailure::Interrupted(error)
+            } else {
+                ApplyFailure::BeforeWrite(error)
             })
         }
         Ok(applied) => {
@@ -263,8 +238,27 @@ pub async fn execute<A: Apply>(
             if cleanup.is_err() {
                 io.invalidate();
             }
-            cleanup
+            cleanup.map_err(ApplyFailure::AfterCommit)
         }
+    }
+}
+
+/// A negative conditional result guarantees that the vault was unchanged.
+struct WriteProgress {
+    started: bool,
+}
+impl WriteProgress {
+    fn conditional<E>(
+        &mut self,
+        result: Result<bool, E>,
+        collision: impl FnOnce() -> E,
+    ) -> Result<(), E> {
+        if matches!(result, Ok(false)) {
+            return Err(collision());
+        }
+        // An error from the host may follow a partial write.
+        self.started = true;
+        result.map(drop)
     }
 }
 
@@ -272,6 +266,7 @@ async fn writes<A: Apply>(
     io: &A,
     writes: &[Write],
     check: Check<'_, A::Error>,
+    progress: &mut WriteProgress,
 ) -> Result<AppliedFiles, A::Error> {
     let store = io.tables();
     let mut result = AppliedFiles::default();
@@ -280,15 +275,43 @@ async fn writes<A: Apply>(
     // Keep dependent moves together once file names start changing.
     check("pull")?;
     for write in writes {
+        // A rejected conditional creation or read-only verification has no
+        // effect of its own. Keep any earlier mutation visible to the caller.
+        if !matches!(
+            write,
+            Write::Verify { .. }
+                | Write::Install { .. }
+                | Write::Remove { .. }
+                | Write::Conflict { .. }
+                | Write::Replace { .. }
+                | Write::Journal { .. }
+        ) {
+            progress.started = true;
+        }
         match write {
-            Write::Conflict { event, mutation_id } => {
-                if let Some(path) = &event.conflict_path
-                    && !io.conflict_copy(path).await?
-                {
-                    return Err(io.changed(vec![path.clone()]));
+            Write::Conflict {
+                event,
+                mutation_id,
+                existing_copy_hash,
+            } => {
+                if let Some(path) = &event.conflict_path {
+                    if let Some(hash) = existing_copy_hash {
+                        if io.hash(path).await?.as_ref() != Some(hash)
+                            || io.hash(&event.original_path).await?.as_ref() != Some(hash)
+                        {
+                            return Err(io.changed(vec![event.original_path.clone(), path.clone()]));
+                        }
+                    } else {
+                        progress.conditional(io.conflict_copy(path).await, || {
+                            io.changed(vec![path.clone()])
+                        })?;
+                    }
                 }
+                progress.started = true;
                 run(store, Op::ClearMutation(mutation_id.clone())).await?;
-                io.conflict(event)?;
+                if existing_copy_hash.is_none() {
+                    io.conflict(event)?;
+                }
             }
             Write::Skip { row } => {
                 if let Some(local) =
@@ -316,7 +339,20 @@ async fn writes<A: Apply>(
                     run(store, Op::ApplyRemote(row)).await?;
                 }
             }
-            Write::Remove { path } => result.deleted += u64::from(io.remove(path).await?),
+            Write::Remove { path, expected } => {
+                match expected {
+                    DiskExpectation::Replica => (),
+                    DiskExpectation::Absent if io.hash(path).await?.is_none() => continue,
+                    DiskExpectation::Present(hash)
+                        if io.hash(path).await?.as_ref() == Some(hash) =>
+                    {
+                        ()
+                    }
+                    _ => return Err(io.changed(vec![path.clone()])),
+                }
+                progress.started = true;
+                result.deleted += u64::from(io.remove(path).await?);
+            }
             Write::Adopt {
                 entry_id,
                 mutation_id,
@@ -348,7 +384,7 @@ async fn writes<A: Apply>(
                     io.move_file(from, to).await?;
                 }
             }
-            Write::Verify { entry_id } => {
+            Write::Verify { entry_id, .. } => {
                 let destination = io.destination(entry_id)?;
                 if io.hash(&destination.path).await? != destination.hash {
                     return Err(io.changed(vec![destination.path]));
@@ -359,24 +395,41 @@ async fn writes<A: Apply>(
                 expected,
                 pending,
                 text,
+                path,
             } => {
-                io.journal(
-                    entry_id,
-                    expected.as_deref(),
-                    pending.as_deref(),
-                    paths.get(entry_id.as_str()).map(String::as_str),
-                    *text,
-                    check,
-                )
-                .await?;
+                let installed = io
+                    .journal(
+                        entry_id,
+                        expected.as_deref(),
+                        pending.as_deref(),
+                        paths.get(entry_id.as_str()).map(String::as_str),
+                        *text,
+                        check,
+                    )
+                    .await;
+                progress.conditional(installed, || io.changed(vec![path.clone()]))?;
             }
-            Write::Replace { entry_id, local } => {
-                io.payload(entry_id)?
+            Write::Replace {
+                entry_id,
+                local,
+                path,
+            } => {
+                let installed = io
+                    .payload(entry_id)?
                     .blob(entry_id)?
                     .replace(&io.recovery_host(check)?, *local)
-                    .await?
+                    .await;
+                progress.conditional(installed, || io.changed(vec![path.clone()]))?;
             }
-            Write::Install { entry_id } => io.install(entry_id).await?,
+            Write::Install {
+                entry_id,
+                path,
+                expected,
+            } => {
+                progress.conditional(io.install(entry_id, expected).await, || {
+                    io.changed(vec![path.clone()])
+                })?;
+            }
             Write::Preserve { entry_id } => {
                 let payload = io.payload(entry_id)?;
                 result.copies += u64::from(
@@ -395,7 +448,7 @@ async fn writes<A: Apply>(
             Write::Upsert { row } => {
                 upsert(store, row, paths.get(row.entry_id.as_str()).cloned()).await?
             }
-            Write::Clear { mutation_id } => {
+            Write::Clear { mutation_id, .. } => {
                 run(store, Op::ClearMutation(mutation_id.clone())).await?;
             }
         }

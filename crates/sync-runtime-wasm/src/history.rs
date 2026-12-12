@@ -137,7 +137,9 @@ impl Transport for Session {
 }
 impl Recovery for Session {
     async fn pull(&self) -> Result<(), JsValue> {
-        self.run.pull_session(&self.socket, PullMode::History).await
+        // A restore can run a complete pull while its history session and local
+        // queue are suspended. Keep the transfer state off the Wasm call stack.
+        Box::pin(self.run.pull_session(&self.socket, PullMode::History)).await
     }
 
     fn sync_active(&self) -> bool {

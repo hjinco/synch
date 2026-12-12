@@ -146,13 +146,9 @@ mod driver {
     use futures_util::FutureExt;
     use std::cell::{Cell, RefCell};
     use sync_runtime::scheduler::errors::{FailureHost, Kind, Stopped};
-    use sync_runtime::{
-        push::service::Stale,
-        scheduler::Scheduler,
-        scheduler::{
-            CancelTimer, Clock, Control, Driver, PushResult, Retry, Runtime, StopReason, Tick,
-            Timer, drain, lifecycle::Changes,
-        },
+    use sync_runtime::scheduler::{
+        CancelTimer, Clock, Control, Driver, PushResult, Retry, Runtime, Scheduler, Stale,
+        StopReason, Tick, Timer, drain, lifecycle::Changes,
     };
     type Result<T> = std::result::Result<T, &'static str>;
 
@@ -189,6 +185,14 @@ mod driver {
             })
         }
     }
+    impl Host {
+        async fn scan(&self) -> Result<Changes> {
+            Ok(Changes {
+                files_queued_for_upsert: 1,
+                files_queued_for_delete: 0,
+            })
+        }
+    }
     impl Control for Host {
         type Error = &'static str;
         fn delays(&self) -> (Option<f64>, Option<f64>) {
@@ -213,12 +217,7 @@ mod driver {
         fn ready_to_poll(&self) -> bool {
             true
         }
-        async fn scan(&self) -> Result<Changes> {
-            Ok(Changes {
-                files_queued_for_upsert: 1,
-                files_queued_for_delete: 0,
-            })
-        }
+
         fn changed(&self) {
             self.calls.borrow_mut().push("changed")
         }
@@ -301,10 +300,10 @@ mod driver {
             }
             Ok(())
         }
-        async fn base(&self, _: &str) -> Result<Option<u64>> {
+        async fn base(&self, _: &(), _: &str) -> Result<Option<u64>> {
             Ok(Some(if self.resolved.get() { 4 } else { 3 }))
         }
-        async fn deferred(&self, _: &str) -> Result<bool> {
+        async fn deferred(&self, _: &(), _: &str) -> Result<bool> {
             Ok(false)
         }
         async fn recover(&self, _: &(), ids: Vec<String>) -> Result<()> {
@@ -531,7 +530,12 @@ mod driver {
         h.ops.refresh_polling(&h);
         assert!(h.ops.timers.armed(Timer::Poll));
         assert_eq!(*h.timers.borrow(), [60000.]);
-        assert_eq!(h.ops.poll_sources(&h).now_or_never(), Some(()));
+        assert_eq!(
+            h.ops
+                .poll_sources(&h, async || h.scan().await)
+                .now_or_never(),
+            Some(())
+        );
         h.polling.set(false);
         h.ops.refresh_polling(&h);
         assert!(!h.ops.timers.armed(Timer::Poll));
@@ -539,7 +543,12 @@ mod driver {
         h.ops.timers.set(&h, Timer::Reconnect, Some(20.));
         h.ops.stop_sync();
         assert!(h.timers.borrow().is_empty());
-        assert_eq!(h.ops.poll_sources(&h).now_or_never(), Some(()));
+        assert_eq!(
+            h.ops
+                .poll_sources(&h, async || h.scan().await)
+                .now_or_never(),
+            Some(())
+        );
         assert_eq!(*h.calls.borrow(), ["changed", "scheduled"]);
     }
 

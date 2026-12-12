@@ -17,10 +17,6 @@ use subscriptions::Subscriptions;
 
 const MISMATCH: &str = "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.";
 
-fn report<H: Host>(io: &H, error: &H::Error) -> Result<(), H::Error> {
-    errors::respond(io, error, errors::report(io.classify(error)?))
-}
-
 pub trait Socket: Clone {
     type Error: Clone;
     type Selection;
@@ -62,9 +58,17 @@ pub trait Host: Clock + errors::FailureHost<Self::Error> {
     fn ready(&self) -> Result<(), Self::Error>;
 }
 
+// A socket cannot serve work after its local store has been detached.
+#[derive(Clone)]
+struct BoundSocket<S> {
+    socket: S,
+    store: StoreWatch,
+}
+
 // A separate barrier lets reentrant callers join this handshake without
 // taking another place in the device socket queue behind unrelated history.
 struct Attempt<E> {
+    store: StoreWatch,
     epoch: u64,
     done: SerialQueue,
     error: RefCell<Option<E>>,
@@ -72,7 +76,7 @@ struct Attempt<E> {
 
 pub struct Connections<S: Socket> {
     epoch: Cell<u64>,
-    session: RefCell<Option<S>>,
+    session: RefCell<Option<BoundSocket<S>>>,
     attempt: RefCell<Option<Rc<Attempt<S::Error>>>>,
     watches: Subscriptions,
 }
@@ -89,7 +93,19 @@ impl<S: Socket> Default for Connections<S> {
 
 impl<S: Socket> Connections<S> {
     pub fn session(&self) -> Option<S> {
-        self.session.borrow().clone()
+        self.session
+            .borrow()
+            .as_ref()
+            .filter(|s| s.store.current())
+            .map(|s| s.socket.clone())
+    }
+    fn attached(&self, epoch: u64) -> bool {
+        self.epoch.get() == epoch
+            && self
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.store.current())
     }
     /// Captured by socket listeners. Detach invalidates it before calling the host.
     pub fn epoch(&self) -> u64 {
@@ -102,6 +118,21 @@ impl<S: Socket> Connections<S> {
         self.watches.storage.get()
     }
 
+    fn report<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        io: &H,
+        epoch: u64,
+        error: &S::Error,
+    ) -> Result<(), S::Error> {
+        // A send can close its socket before throwing. Preserve that error
+        // for the caller while restricting terminal actions to its attachment.
+        let response = errors::report(io.classify(error)?);
+        if !matches!(response, errors::Response::Stop(_)) || self.attached(epoch) {
+            errors::respond(io, error, response)?;
+        }
+        Ok(())
+    }
+
     fn current(&self, ops: &Scheduler, run: u64, epoch: u64) -> bool {
         self.epoch.get() == epoch && ops.schedule.borrow().is_current(run)
     }
@@ -111,9 +142,11 @@ impl<S: Socket> Connections<S> {
         ops: &Scheduler,
         io: &H,
     ) -> Result<S, S::Error> {
+        let store = ops.watch_store();
         ops.schedule.borrow_mut().start().map_err(H::invalid)?;
         let run = ops.schedule.borrow().status().generation;
         self.ensure(ops, io).await?;
+        store.check(|| H::invalid(crate::scheduler::SESSION_STORE_CHANGED))?;
         self.session()
             .filter(|_| ops.schedule.borrow().is_current(run))
             .ok_or_else(|| H::invalid("Sync realtime session is not connected."))
@@ -125,20 +158,35 @@ impl<S: Socket> Connections<S> {
         io: &H,
     ) -> Result<(), S::Error> {
         let run = ops.schedule.borrow().status().generation;
-        while ops.schedule.borrow().is_current(run) {
+        let store = ops.watch_store();
+        while store.current() && ops.schedule.borrow().is_current(run) {
             let pending = self.attempt.borrow().clone();
             let epoch = if let Some(attempt) = pending {
+                if !attempt.store.current() && self.epoch.get() == attempt.epoch {
+                    // Wake obsolete I/O before waiting for it to leave the device socket queue.
+                    self.detach(io, Reset::Disconnect)?;
+                }
                 attempt.done.reserve().wait().await;
+                // A caller for a replacement attachment may have joined its predecessor.
+                // Its own handshake needs fresh credentials, even when the old one failed.
+                if !attempt.store.current() {
+                    continue;
+                }
                 if let Some(error) = attempt.error.borrow().clone() {
                     return Err(error);
                 }
                 attempt.epoch
             } else {
-                if self.session.borrow().is_some() {
+                if self.session().is_some() {
                     return Ok(());
+                }
+                if self.session.borrow().is_some() {
+                    self.detach(io, Reset::Disconnect)?;
+                    continue;
                 }
                 let epoch = self.epoch.get();
                 let attempt = Rc::new(Attempt {
+                    store: store.clone(),
                     epoch,
                     done: SerialQueue::default(),
                     error: RefCell::default(),
@@ -148,7 +196,7 @@ impl<S: Socket> Connections<S> {
                 let _clear = ClearAttempt(self);
                 let result = ops
                     .sockets
-                    .submit(|| self.connect(ops, io, run, epoch))
+                    .submit(|| self.connect(ops, io, run, epoch, store.clone()))
                     .await;
                 if let Err(error) = result {
                     attempt.error.replace(Some(error.clone()));
@@ -171,12 +219,15 @@ impl<S: Socket> Connections<S> {
         io: &H,
         run: u64,
         epoch: u64,
+        store: StoreWatch,
     ) -> Result<(), S::Error> {
         let current = || self.current(ops, run, epoch);
         if !current() {
             return Ok(());
         }
         let result = async {
+            let check = || store.check(connection_changed::<H>);
+            check()?;
             let notify = ops.schedule.borrow_mut().dispatch(Event::Connect);
             if let Some(name) = notify {
                 io.state(name)?;
@@ -184,8 +235,7 @@ impl<S: Socket> Connections<S> {
             if !current() {
                 return Ok(());
             }
-            let store = ops.watch_store();
-            let check = || store.check(connection_changed::<H>);
+            check()?;
             let auth = io.credentials().await?;
             if !current() {
                 return Ok(());
@@ -204,13 +254,16 @@ impl<S: Socket> Connections<S> {
             if !current() {
                 return socket.close();
             }
-            self.session.replace(Some(socket.clone()));
+            self.session.replace(Some(BoundSocket {
+                socket: socket.clone(),
+                store: store.clone(),
+            }));
             let session = Attached {
                 timers: &ops.timers,
                 links: self,
                 io,
                 socket,
-                store,
+                store: store.clone(),
                 epoch,
             };
             lifecycle::initialize(
@@ -231,14 +284,22 @@ impl<S: Socket> Connections<S> {
             if !ops.schedule.borrow().is_current(run) {
                 return Ok(());
             }
-            let kind = io.classify(&error)?;
+            let kind = if store.current() {
+                io.classify(&error)?
+            } else {
+                None
+            };
             if !ops.schedule.borrow().is_current(run) {
                 return Ok(());
             }
-            if let Some(stop) = errors::terminal(kind.as_ref()) {
+            // A terminal failure belongs to the attachment that authenticated the socket.
+            if !store.current() {
+                io.surface(&connection_changed::<H>())?;
+            } else if let Some(stop) = errors::terminal(kind.as_ref()) {
                 return errors::stop_for(io, &error, stop);
+            } else {
+                errors::respond(io, &error, errors::report(kind))?;
             }
-            errors::respond(io, &error, errors::report(kind))?;
             self.schedule_retry(ops, io, run)?;
         }
         Ok(())
@@ -272,7 +333,7 @@ impl<S: Socket> Connections<S> {
     ) -> Result<(), S::Error> {
         // Invalidate callbacks before abort/close, both of which may emit events.
         self.epoch.set(self.epoch.get() + 1);
-        let socket = self.session.take();
+        let socket = self.session.take().map(|bound| bound.socket);
         io.abort();
         let notifications = match reset {
             Reset::Failed if socket.is_none() => Ok(()),
@@ -316,7 +377,7 @@ impl<S: Socket> Connections<S> {
         ops: &Scheduler,
         io: &H,
     ) -> Result<bool, S::Error> {
-        let Some(socket) = self.session() else {
+        let Some(bound) = self.session.borrow().clone().filter(|s| s.store.current()) else {
             return Ok(false);
         };
         let run = ops.schedule.borrow().status().generation;
@@ -324,15 +385,16 @@ impl<S: Socket> Connections<S> {
             timers: &ops.timers,
             links: self,
             io,
-            socket,
-            store: ops.watch_store(),
+            socket: bound.socket,
+            store: bound.store,
             epoch: self.epoch.get(),
         };
         let update = lifecycle::policy(&ops.schedule, run, &session).await;
         if let Err(error) = update.result
             && self.current(ops, run, session.epoch)
+            && session.store.current()
         {
-            report(io, &error)?;
+            self.report(io, session.epoch, &error)?;
         }
         Ok(update.push
             && ops.schedule.borrow().is_current(run)
@@ -367,7 +429,7 @@ struct Attached<'a, H: Host> {
 impl<H: Host> lifecycle::Session for Attached<'_, H> {
     type Error = H::Error;
     fn attached(&self) -> bool {
-        self.links.epoch.get() == self.epoch
+        self.links.attached(self.epoch)
     }
     fn mismatch(&self) -> H::Error {
         self.io.mismatch(MISMATCH)

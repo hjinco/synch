@@ -1,7 +1,7 @@
 use super::{decode, encode, upload::JsUploads};
 use crate::{connection::Socket, local, operations::Store};
 use js_sys::Promise;
-use serde_json::Value;
+use sync_runtime::Operation;
 use sync_runtime::diagnostics::files::FileStatus;
 
 use sync_runtime::local::Stat;
@@ -99,7 +99,12 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
     ) -> Result<<JsUploads as sync_platform::Content>::Transfer, JsValue> {
         Ok(self.io.upload_log().transfer(path, size))
     }
-    fn event(&self, operation: &Value, path: &str, status: FileStatus<'_>) -> Result<(), JsValue> {
+    fn event(
+        &self,
+        operation: Operation,
+        path: &str,
+        status: FileStatus<'_>,
+    ) -> Result<(), JsValue> {
         self.io.upload_log().event(operation, path, status)
     }
     fn delay(&self, ms: u32) -> std::pin::Pin<Box<dyn Future<Output = ()> + '_>> {
@@ -108,14 +113,11 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
             let _ = JsFuture::from(timer.0.done()).await;
         })
     }
-    async fn reconcile(&self) -> Result<(), JsValue> {
-        self.runtime.clone().reconcile()?.await.map(drop)
-    }
     fn stalled(&self) -> JsValue {
         self.io.stalled()
     }
     type Payload = JsValue;
-    fn encode(&self, rows: Vec<Value>) -> Result<JsValue, JsValue> {
+    fn encode(&self, rows: &[commit::WireMutation<'_>]) -> Result<JsValue, JsValue> {
         encode(&rows)
     }
     async fn send(&self, payload: JsValue) -> Result<Vec<commit::Reply>, JsValue> {

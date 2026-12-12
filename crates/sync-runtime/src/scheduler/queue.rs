@@ -74,24 +74,6 @@ impl Ticket {
     pub async fn wait(self) {
         self.enter().await
     }
-
-    pub async fn run<T, E>(
-        self,
-        rename: bool,
-        recover: impl AsyncFnOnce() -> Result<(), E>,
-        work: impl AsyncFnOnce() -> Result<T, E>,
-    ) -> Result<T, E> {
-        self.enter().await;
-        if rename {
-            // Claim the original entry before recovery can rebase it.
-            let result = work().await?;
-            recover().await?;
-            Ok(result)
-        } else {
-            recover().await?;
-            work().await
-        }
-    }
 }
 
 impl Drop for Ticket {

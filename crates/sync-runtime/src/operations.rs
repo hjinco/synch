@@ -2,11 +2,11 @@ pub mod config;
 pub mod events;
 mod execution;
 mod local;
-pub use crate::scheduler::{SESSION_STORE_CHANGED, StoreWatch};
-pub use local::{LocalHost, ScanResult};
+pub(crate) use local::history_mutation;
+pub use local::{LocalHost, ScanHost, ScanResult, queue_scan};
 mod selection;
 pub(crate) use execution::SessionResources;
-pub use execution::{FileHost, FileOperation};
+pub use execution::{Attachment, FileHost, FileOperation};
 pub use selection::FileSelection;
 
 use crate::{coordinator::Coordinator, pull, reconcile, rules::PathRules};
@@ -28,7 +28,7 @@ pub struct Operations {
 
 /// Identifies the store attachment and selection rules that admitted file work.
 #[derive(Clone, Copy)]
-pub(crate) struct FileVersion {
+pub struct FileVersion {
     epoch: u64,
     rules: u32,
 }
@@ -68,9 +68,9 @@ impl Operations {
         }
     }
     pub(crate) fn change_store(&self) {
-        self.scheduler.change_store();
         self.selection.invalidate();
         self.candidates.take();
+        self.scheduler.change_store();
     }
 
     pub fn version(&self) -> u32 {
@@ -129,8 +129,6 @@ pub trait Runtime {
     fn current_rules(&self) -> Result<Rc<FileSelection>, Self::Error>;
     fn changed(&self) -> Self::Error;
     fn store_changed(&self, operation: &str) -> Self::Error;
-    async fn scan(&self) -> Result<(), Self::Error>;
-    async fn recover(&self) -> Result<(), Self::Error>;
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, Self::Error>;
 }
 
@@ -181,9 +179,13 @@ impl Operations {
         Ok(summary)
     }
 
-    pub async fn ensure_scanned<R: Runtime>(&self, host: &R) -> Result<(), R::Error> {
+    pub(crate) async fn ensure_scanned<R: Runtime>(
+        &self,
+        host: &R,
+        scan: impl AsyncFnOnce() -> Result<(), R::Error>,
+    ) -> Result<(), R::Error> {
         if !self.scanned() {
-            host.scan().await?;
+            scan().await?;
         }
         if !self.scanned() {
             return Err(host.changed());
@@ -192,47 +194,50 @@ impl Operations {
     }
 
     pub(crate) async fn pull<
-        R: FileHost,
+        R: ScanHost,
         T: crate::store::SessionStore<Error = R::Error>,
         I: pull::Workspace<Error = R::Error>,
         B: std::borrow::Borrow<I>,
     >(
         &self,
         host: &R,
-        state: Coordinator,
+        attachment: Attachment<T>,
         mode: PullMode,
-        store: T,
         open: impl FnOnce(T, FileOperation<R>) -> (B, pull::Options),
     ) -> Result<(), R::Error> {
-        let epoch = self.scheduler.store_epoch();
+        let check_store = || attachment.watch.check(|| host.store_changed("pull"));
+        check_store()?;
         match &mode {
             PullMode::History => {
                 if !self.scanned() {
                     return Err(host.changed());
                 }
             }
-            PullMode::Scheduled | PullMode::Recover(_) => self.ensure_scanned(host).await?,
+            PullMode::Scheduled | PullMode::Recover(_) => {
+                self.ensure_scanned(host, async || queue_scan(host.clone())?.await.map(drop))
+                    .await?
+            }
         }
-        self.check_store(host, epoch, "pull")?;
+        check_store()?;
         if matches!(&mode, PullMode::Recover(ids) if ids.is_empty()) {
             return Ok(());
         }
-        let deferred = store.deferred();
-        self.check_store(host, epoch, "pull")?;
-        let operation = FileOperation::new(host, deferred);
-        let (io, mut options) = open(store, operation.clone());
-        self.check_store(host, epoch, "pull")?;
+        let operation = attachment.file_operation(host, "pull")?;
+        let (io, mut options) = open(attachment.store, operation.clone());
+        check_store()?;
         options.read_only = false;
         let check = |phase: &str| operation.check(phase);
-        let service = pull::PullService::guarded(state, io.borrow(), options, &check);
+        let service = pull::PullService::guarded(attachment.state, io.borrow(), options, &check);
         if let PullMode::Recover(ids) = mode {
             service.recover_entry_states(ids).await?;
-            return self.check_store(host, epoch, "pull");
+            return check_store();
         }
         service.pull_once().await?;
-        self.check_store(host, epoch, "pull")?;
+        check_store()?;
         if mode == PullMode::Scheduled && !self.candidates.borrow().is_empty() {
-            self.after_pull(&host.current_rules()?.rules, async |ids| {
+            let rules = host.current_rules()?;
+            check_store()?;
+            self.after_pull(&rules.rules, async |ids| {
                 host.restore(Some(ids)).await.map(drop)
             })
             .await?;

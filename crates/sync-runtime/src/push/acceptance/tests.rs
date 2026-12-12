@@ -12,10 +12,13 @@ fn ack() -> Acknowledgement {
 }
 
 fn snapshot() -> Value {
-    json!({"entryId":"note","remote":{"revision":3},
-        "local":{"path":"a.md","hash":"h","localMtime":7.125,"localSize":42},
+    json!({"entryId":"note",
+        "remote":{"entryId":"note","revision":3,"deleted":false,"updatedAt":7},
+        "base":{"entryId":"note","revision":3,"deleted":false},
+        "local":{"entryId":"note","path":"a.md","hash":"h","deleted":false,"updatedAt":7,
+            "localMtime":7.125,"localSize":42},
         "dirty":{"entryId":"note","mutationId":"sent","baseRevision":3,"op":"upsert",
-            "blobId":"b","encryptedMetadata":"original"}})
+            "createdAt":7,"blobId":"b","encryptedMetadata":"original"}})
 }
 
 #[derive(Default)]
@@ -44,9 +47,8 @@ impl coordinator::Store for Store {
 
 impl AcceptanceStore for Store {
     type Error = &'static str;
-    type Evidence = usize;
 
-    async fn read(&self, ids: &[&str]) -> Result<Snapshots<usize>, Self::Error> {
+    async fn read(&self, ids: &[&str]) -> Result<Vec<Option<StateRow>>, Self::Error> {
         let attempt = self.reads.get();
         self.reads.set(attempt + 1);
         let row = &self.snapshots[attempt.min(self.snapshots.len() - 1)];
@@ -56,17 +58,22 @@ impl AcceptanceStore for Store {
             assert_eq!(ids, ["note"]);
             vec![from_value(row.clone()).unwrap()]
         };
-        Ok(Snapshots {
-            expected: attempt,
-            rows,
-        })
+        Ok(rows)
     }
 
-    async fn commit(&self, expected: usize, writes: Vec<Write>) -> Result<bool, Self::Error> {
-        assert_eq!(expected, self.writes.borrow().len());
+    async fn commit(
+        &self,
+        expected: Vec<Option<StateRow>>,
+        writes: Vec<Write>,
+    ) -> Result<bool, Self::Error> {
+        let attempt = self.reads.get() - 1;
+        let original: Vec<Option<StateRow>> = vec![
+            from_value(self.snapshots[attempt.min(self.snapshots.len() - 1)].clone()).unwrap(),
+        ];
+        assert_eq!(expected, original);
         assert_eq!(writes.len(), 1);
         self.writes.borrow_mut().extend(writes);
-        Ok(expected >= self.conflicts)
+        Ok(attempt >= self.conflicts)
     }
 }
 
@@ -120,7 +127,7 @@ fn retries_from_fresh_evidence_and_rebinds_the_newer_edit() {
     let local = first.local.as_ref().unwrap();
     assert_eq!(
         (local.local_mtime, local.local_size),
-        (Some(7.125), Some(42))
+        (Some(7.125), Some(42.0))
     );
     assert!(first.dirty.is_none());
     assert!(second.local.is_none());
@@ -243,9 +250,9 @@ fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() 
         let Write::Update(update) = &writes[0] else {
             panic!("expected rename")
         };
-        assert_eq!(update.remote.base.path, path);
-        assert_eq!(update.remote.base.blob_id.as_deref(), Some("b"));
-        assert_eq!(update.local.as_ref().unwrap().path, path);
+        assert_eq!(update.remote.path.as_deref(), Some(path));
+        assert_eq!(update.remote.blob_id.as_deref(), Some("b"));
+        assert_eq!(update.local.as_ref().unwrap().path.as_deref(), Some(path));
         assert!(update.dirty.is_none());
     }
 }

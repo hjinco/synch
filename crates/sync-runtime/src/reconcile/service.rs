@@ -192,10 +192,10 @@ impl Changes {
             // Displaced path owners must be restored in a single transaction.
             let mut batches = vec![];
             if !self.baselines.is_empty() {
-                batches.push(reconcile_op::<S::Local>(&self.baselines)?);
+                batches.push(reconcile_op(&self.baselines));
             }
             for chunk in remaining.chunks(BATCH) {
-                batches.push(reconcile_op::<S::Local>(chunk)?);
+                batches.push(reconcile_op(chunk));
             }
             let updates = self.baselines.iter().chain(&remaining);
             let ids: HashSet<_> = updates.clone().map(|u| &u.entry_id).collect();

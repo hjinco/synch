@@ -38,6 +38,10 @@ impl Schedule {
             return;
         }
         self.connection = Connection::Stopped;
+        self.reset_transfers();
+    }
+
+    pub(super) fn reset_transfers(&mut self) {
         self.execution = Execution::Idle;
         self.pending = Batch::default();
         self.running = Batch::default();

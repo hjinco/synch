@@ -67,15 +67,20 @@ impl<S: Socket, T: PullStore<Error = S::Error>> SyncRuntime<S, T> {
         &self,
         host: &R,
     ) -> Result<bool, S::Error> {
-        self.core
+        let attachment = self.attached();
+        let version = self.core.file_version();
+        let included = self
+            .core
             .newly_included(host, async || {
-                let Some(store) = self.store() else {
+                let Some(attachment) = attachment.as_ref() else {
                     return Ok(false);
                 };
-                let policy = FileOperation::new(host, store.deferred());
-                has_newly_included_files(&PullFiles::new(store, policy)).await
+                let policy = attachment.files_at(host, version, "pull")?;
+                has_newly_included_files(&PullFiles::new(attachment.store.clone(), policy)).await
             })
-            .await
+            .await?;
+        version.check_host(host, "pull")?;
+        Ok(included)
     }
 }
 
@@ -116,6 +121,7 @@ pub trait PullPlatform: Sized {
     async fn same(&self, a: &str, b: &str) -> Result<bool, Self::Error>;
     async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
     fn local_time(&self) -> Result<crate::rules::LocalTime, Self::Error>;
+    fn utc_time(timestamp: f64) -> Result<crate::rules::LocalTime, Self::Error>;
     fn conflict_policy(&self) -> Result<Option<String>, Self::Error>;
     fn rollback(&self, event: Rollback<'_>) -> Result<(), Self::Error>;
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), Self::Error>;
@@ -134,6 +140,15 @@ pub struct PullWorkspace<P: PullPlatform> {
     content: PullContent<P::Content>,
 }
 impl<P: PullPlatform> PullWorkspace<P> {
+    fn target(&self, slot: usize) -> Result<P::Target, P::Error> {
+        Ok(self.io.target(
+            &self.files,
+            payload::PreparedSlot {
+                content: self.payloads()?.clone(),
+                slot,
+            },
+        ))
+    }
     pub fn open(
         io: P,
         store: P::Store,
@@ -273,6 +288,20 @@ impl<P: PullPlatform> Planning for PullWorkspace<P> {
     }
 }
 impl<P: PullPlatform> Preparation for PullWorkspace<P> {
+    fn utc_time(timestamp: f64) -> Result<crate::rules::LocalTime, P::Error> {
+        P::utc_time(timestamp)
+    }
+
+    async fn copy_kind(
+        &self,
+        slot: usize,
+        path: &str,
+        check: Check<'_, P::Error>,
+    ) -> Result<Option<crate::recovery::PathKind>, P::Error> {
+        use crate::recovery::host::FileIo;
+        self.target(slot)?.recovery_host(check)?.kind(path).await
+    }
+
     fn local_events(
         &self,
     ) -> Result<impl crate::local::events::Events<Error = P::Error>, P::Error> {
@@ -299,14 +328,8 @@ impl<P: PullPlatform> Workspace for PullWorkspace<P> {
         slot: usize,
         app: &Application,
         check: Check<'_, P::Error>,
-    ) -> Result<AppliedFiles, P::Error> {
-        let target = self.io.target(
-            &self.files,
-            payload::PreparedSlot {
-                content: self.payloads()?.clone(),
-                slot,
-            },
-        );
+    ) -> Result<AppliedFiles, ApplyFailure<P::Error>> {
+        let target = self.target(slot).map_err(ApplyFailure::BeforeWrite)?;
         pull::execute(&target, app, check).await
     }
     fn changed_paths(&self, error: &P::Error) -> Result<Vec<String>, P::Error> {

@@ -150,6 +150,7 @@ fn other(id: &str, path: &str, existing: &str) -> OtherEntry {
 }
 fn pending() -> Pending {
     Pending {
+        created_at: None,
         entry_id: "draft".into(),
         mutation_id: "m".into(),
         op: crate::Operation::Upsert,
@@ -213,10 +214,9 @@ fn historical_paths_lock_together_without_becoming_file_reads_or_deletes() {
     );
     assert_eq!(groups.len(), 1);
     let g = &groups[0];
-    assert_eq!(g.locks.entry_ids, ["gone", "new", "old", "skip"]);
-    assert_eq!(g.locks.dirty_entry_ids, ["gone", "new", "old"]);
+    assert_eq!(g.dependencies.entries, ["gone", "new", "old", "skip"]);
     assert_eq!(
-        g.locks.paths,
+        g.dependencies.paths,
         ["live", "historical", "claimed", "elsewhere"]
     );
     assert_eq!(g.snapshot, ["live", "claimed"]);

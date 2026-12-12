@@ -69,6 +69,10 @@ pub async fn parents<W: Writer>(io: &W, path: &str) -> Result<(), W::Error> {
 
 pub async fn write<W: Writer>(io: &W, path: &str, bytes: &W::Bytes) -> Result<(), W::Error> {
     parents(io, path).await?;
+    write_contents(io, path, bytes).await
+}
+
+async fn write_contents<W: Writer>(io: &W, path: &str, bytes: &W::Bytes) -> Result<(), W::Error> {
     if path
         .as_bytes()
         .last_chunk::<3>()
@@ -91,6 +95,31 @@ pub async fn create<W: Writer>(
     bytes: &W::Bytes,
     operation: &str,
 ) -> Result<bool, W::Error> {
+    create_with(io, path, bytes, operation, async || {
+        io.binary(path, bytes).await
+    })
+    .await
+}
+
+pub(crate) async fn create_download<W: Writer>(
+    io: &W,
+    path: &str,
+    bytes: &W::Bytes,
+    operation: &str,
+) -> Result<bool, W::Error> {
+    create_with(io, path, bytes, operation, async || {
+        write_contents(io, path, bytes).await
+    })
+    .await
+}
+
+async fn create_with<W: Writer>(
+    io: &W,
+    path: &str,
+    bytes: &W::Bytes,
+    operation: &str,
+    fallback: impl AsyncFnOnce() -> Result<(), W::Error>,
+) -> Result<bool, W::Error> {
     parents(io, path).await?;
     if let Some(created) = io.create(path, bytes, operation).await? {
         return Ok(created);
@@ -98,8 +127,35 @@ pub async fn create<W: Writer>(
     if io.exists(path).await? {
         return Ok(false);
     }
-    io.binary(path, bytes).await?;
+    fallback().await?;
     Ok(true)
+}
+
+fn valid_utf8(bytes: &impl Bytes) -> bool {
+    let mut buffer = [0; 8192];
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let count = buffer.len().min(bytes.len() - offset);
+        bytes.read(offset, &mut buffer[..count]);
+        match std::str::from_utf8(&buffer[..count]) {
+            Ok(_) => offset += count,
+            // Read an incomplete code point again with the following window.
+            Err(error) if error.error_len().is_none() && offset + count < bytes.len() => {
+                offset += error.valid_up_to();
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+pub(crate) fn can_replace_text<H: sync_platform::VaultContent>(
+    host: &H,
+    path: &str,
+    source: &H::Bytes,
+    replacement: &H::Bytes,
+) -> Result<bool, H::Error> {
+    Ok(host.comparable(source, path)? && valid_utf8(replacement))
 }
 
 pub async fn replace<W: Writer>(

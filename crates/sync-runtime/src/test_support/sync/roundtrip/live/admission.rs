@@ -227,13 +227,12 @@ fn pull_only_reserved_before_reattachment_never_opens_the_replacement_store() {
 
 #[test]
 fn disposal_during_required_scan_prevents_restore() {
-    use operations::LocalHost;
     async {
         let (a, _) = pair();
         a.select(selection::DeviceRules::WithoutPdf);
         a.disk().put("note.md", "new");
         a.disk().scan_read.close();
-        let mut restore = Box::pin((&a).history_mutation(async |_| -> Result<()> {
+        let mut restore = Box::pin(operations::history_mutation(&a, async |_| -> Result<()> {
             panic!("restore started after disposal")
         }));
         assert!(restore.as_mut().now_or_never().is_none());
@@ -246,7 +245,7 @@ fn disposal_during_required_scan_prevents_restore() {
         assert!(restore.await.unwrap_err().contains("disposed"));
         shutdown.await.unwrap();
         assert!(
-            (&a).history_mutation(async |_| Ok(()))
+            operations::history_mutation(&a, async |_| Ok(()))
                 .await
                 .unwrap_err()
                 .contains("disposed")
@@ -384,14 +383,88 @@ fn stop_or_store_replacement_during_history_handshake_closes_any_late_socket_onc
 }
 
 #[test]
+fn shared_history_and_scheduled_sync_reconnect_to_the_replacement_store() {
+    use crate::scheduler::Driver;
+
+    for history_first in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, b) = pair();
+            a.start_connected().await.unwrap();
+            let old = a.engine.links.session().unwrap();
+            b.edit("replacement.md", "pending in another vault").await;
+            let id = b.entry_id("replacement.md").await;
+            a.engine.detach_store();
+            a.engine.set_store(b.vault.clone(), Default::default());
+            assert!(a.engine.links.session().is_none());
+
+            let history = async || {
+                a.with_history(&old, async |socket| {
+                    assert!(!Rc::ptr_eq(&socket, &old));
+                    assert_eq!(old.closed.get(), 1);
+                    Ok(socket)
+                })
+                .await
+                .unwrap()
+            };
+            let first = if history_first {
+                Some(history().await)
+            } else {
+                None
+            };
+            let session = Driver::connect(&a).await.unwrap().unwrap();
+            assert_eq!(Driver::base(&a, &session, &id).await.unwrap(), Some(0));
+            let history_socket = if let Some(first) = first {
+                first
+            } else {
+                history().await
+            };
+            assert!(Rc::ptr_eq(
+                &history_socket,
+                &a.engine.links.session().unwrap()
+            ));
+            assert_eq!(a.live.opens.get(), 2);
+            assert_eq!(old.closed.get(), 1);
+            assert_eq!(history_socket.closed.get(), 0);
+            a.engine.stop(&a, true).unwrap();
+            assert_eq!(history_socket.closed.get(), 1);
+        });
+    }
+}
+
+#[test]
+fn scheduled_batch_cannot_transfer_or_resolve_a_stale_revision_after_reattachment() {
+    use crate::scheduler::Driver;
+
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.edit("note.md", "pending").await;
+        a.engine.start(&a).await.unwrap();
+        let old = Driver::connect(&a).await.unwrap().unwrap();
+        let id = a.entry_id("note.md").await;
+        reattach(&a);
+
+        assert!(Driver::base(&a, &old, &id).await.is_err());
+        assert!(Driver::deferred(&a, &old, &id).await.is_err());
+        assert!(Driver::recover(&a, &old, vec![id.clone()]).await.is_err());
+        assert!(Driver::pull(&a, &old).await.is_err());
+        assert!(Driver::push(&a, &old, 0, vec![]).await.is_err());
+        assert_eq!(a.cursor(), 0);
+        assert_eq!(a.remote.uploads.get(), 0);
+        assert!(a.vault.requests.borrow().is_empty());
+        let next = Driver::connect(&a).await.unwrap().unwrap();
+        assert_eq!(Driver::base(&a, &next, &id).await.unwrap(), Some(0));
+    });
+}
+
+#[test]
 fn queued_scan_retries_interrupted_recovery_before_listing_files() {
-    use operations::LocalHost;
+    use operations::queue_scan;
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.disk().put("note.md", "pending");
         a.disk().interrupt_restore.set(true);
-        let first = (&a).queue_scan().unwrap();
-        let mut next = Box::pin((&a).queue_scan().unwrap());
+        let first = queue_scan(&a).unwrap();
+        let mut next = Box::pin(queue_scan(&a).unwrap());
         assert!(next.as_mut().now_or_never().is_none());
         assert_eq!(first.await.err().as_deref(), Some("interrupted"));
         assert!(a.vault.mutations().await.unwrap().is_empty());
@@ -452,12 +525,12 @@ fn reattachment_during_scan_or_authorization_stops_both_directions_before_networ
 
 #[test]
 fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
-    use operations::LocalHost;
+    use operations::queue_scan;
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.disk().put("note.md", "pending");
         a.disk().scan_read.close();
-        let mut scan = Box::pin((&a).queue_scan().unwrap());
+        let mut scan = Box::pin(queue_scan(&a).unwrap());
         assert!(scan.as_mut().now_or_never().is_none());
         let released = Cell::new(false);
         let mut shutdown = Box::pin(a.engine.core.scheduler.shutdown(
@@ -469,6 +542,10 @@ fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
         ));
         assert!(shutdown.as_mut().now_or_never().is_none());
         assert!(!released.get());
+        assert_eq!(
+            queue_scan(&a).err().as_deref(),
+            Some("Sync runtime is disposed.")
+        );
         a.disk().scan_read.open();
         assert_eq!(scan.await.unwrap().files_queued_for_upsert, 1);
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);

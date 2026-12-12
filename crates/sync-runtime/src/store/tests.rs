@@ -499,3 +499,60 @@ fn resolves_sparse_blobs_before_publishing_any_part_of_a_batch() {
             .unwrap()
     );
 }
+
+#[test]
+fn stored_and_host_push_evidence_make_the_same_conditional_write() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "a.md", 3)})).unwrap();
+    apply(&store, json!({"applyLocal": local("a", "a.md")})).unwrap();
+    let mut pending = mutation("a");
+    pending["status"] = json!("blocked");
+    pending["blockedReason"] = json!("file_too_large");
+    pending["blockedEncryptedSizeBytes"] = json!(143);
+    pending["blockedMaxFileSizeBytes"] = json!(100);
+    pending.as_object_mut().unwrap().remove("baseHash");
+    apply(&store, json!({"markDirty": {"mutation": pending}})).unwrap();
+    let state = store.get("a").unwrap().state();
+    let host_state = ask(&store, json!({"state": "a"}));
+    assert!(host_state["dirty"].get("baseHash").is_none());
+    let mut next = state.clone();
+    next.remote.as_mut().unwrap().revision = 4;
+    let mut host_next = host_state.clone();
+    host_next["remote"]["revision"] = json!(4);
+    let host: Op = serde_json::from_value(json!({"commitPush": [{
+        "expected": host_state, "next": host_next, "blob": true
+    }]}))
+    .unwrap();
+    let typed = Plan::new(Op::CommitPush(vec![PushWrite::observed(
+        Some(state),
+        next.into(),
+        true,
+    )]));
+    let host = Plan::new(host);
+    assert_eq!(typed.reads(), host.reads());
+
+    // A legacy field changed independently after the read. The write
+    // updates the accepted revision while preserving the new host value.
+    store
+        .entries
+        .borrow_mut()
+        .get_mut("a")
+        .unwrap()
+        .extra
+        .insert("legacy".into(), json!([7]));
+    for still_current in [true, false] {
+        if !still_current {
+            pending["blockedMaxFileSizeBytes"] = json!(120);
+            apply(&store, json!({"markDirty": {"mutation": pending}})).unwrap();
+        }
+        let rows = vec![vec![store.get("a").unwrap()]];
+        let typed = typed.decide(rows.clone(), vec![]).unwrap();
+        let external = host.decide(rows, vec![]).unwrap();
+        assert_eq!(typed, external);
+        assert_eq!(typed.is_some(), still_current);
+        if let Some(writes) = typed {
+            assert_eq!(writes.put[0].remote_revision, 4);
+            assert_eq!(writes.put[0].extra["legacy"], json!([7]));
+        }
+    }
+}

@@ -24,12 +24,15 @@ struct Host {
     retries: RefCell<Vec<(u32, f64)>>,
     deferred: Cell<bool>,
     notifications: Cell<usize>,
+    restart_on_notification: RefCell<Option<Rc<Scheduler>>>,
+    switch_on_cancel: RefCell<Option<Rc<Scheduler>>>,
     switch_on_notification: RefCell<Option<Rc<Scheduler>>>,
     restart_on_classify: RefCell<Option<Rc<Scheduler>>>,
     restart_on_delay: RefCell<Option<Rc<Scheduler>>>,
     offline: Cell<bool>,
     fail_push: Cell<bool>,
     fail_pull: Cell<bool>,
+    paused: Cell<bool>,
     connect: Gate,
     scan: Gate,
     pull: Gate,
@@ -42,7 +45,22 @@ impl Host {
 }
 impl Clock for Host {
     fn schedule(&self, _: crate::scheduler::Tick) -> crate::scheduler::CancelTimer {
-        Box::new(|| {})
+        let switch = self.switch_on_cancel.take();
+        Box::new(move || {
+            if let Some(ops) = switch {
+                ops.change_store();
+            }
+        })
+    }
+}
+impl Host {
+    async fn scan(&self) -> Result<lifecycle::Changes> {
+        self.log("scan");
+        self.scan.wait().await;
+        Ok(lifecycle::Changes {
+            files_queued_for_upsert: 0,
+            files_queued_for_delete: 1,
+        })
     }
 }
 impl Control for Host {
@@ -56,6 +74,10 @@ impl Control for Host {
     }
     fn local_queued(&self) -> Result {
         self.notifications.set(self.notifications.get() + 1);
+        if let Some(ops) = self.restart_on_notification.take() {
+            ops.stop_sync();
+            start(&ops);
+        }
         if let Some(ops) = self.switch_on_notification.take() {
             ops.change_store();
         }
@@ -80,14 +102,7 @@ impl Control for Host {
     fn ready_to_poll(&self) -> bool {
         !self.offline.get()
     }
-    async fn scan(&self) -> Result<lifecycle::Changes> {
-        self.log("scan");
-        self.scan.wait().await;
-        Ok(lifecycle::Changes {
-            files_queued_for_upsert: 0,
-            files_queued_for_delete: 1,
-        })
-    }
+
     fn changed(&self) {
         self.log("changed")
     }
@@ -102,7 +117,7 @@ impl FailureHost<&'static str> for Host {
             start(&ops);
             return Ok(Some(Kind::Paused));
         }
-        Ok(None)
+        Ok(self.paused.get().then_some(Kind::Paused))
     }
     fn stop_active(&self) -> Result<bool> {
         unreachable!()
@@ -146,10 +161,10 @@ impl Driver for Host {
     async fn quota(&self) -> Result {
         unreachable!()
     }
-    async fn base(&self, _: &str) -> Result<Option<u64>> {
+    async fn base(&self, _: &(), _: &str) -> Result<Option<u64>> {
         unreachable!()
     }
-    async fn deferred(&self, _: &str) -> Result<bool> {
+    async fn deferred(&self, _: &(), _: &str) -> Result<bool> {
         unreachable!()
     }
     async fn recover(&self, _: &(), _: Vec<String>) -> Result {
@@ -370,13 +385,17 @@ fn polling_skips_offline_and_overlapping_scans_and_discards_a_late_result() {
     ops.refresh_polling(&io);
     assert_eq!(ops.timers.delay(Timer::Poll), Some(60_000.));
     io.offline.set(true);
-    ops.poll_sources(&io).now_or_never().unwrap();
+    ops.poll_sources(&io, async || io.scan().await)
+        .now_or_never()
+        .unwrap();
     assert!(io.calls.borrow().is_empty());
     io.offline.set(false);
     io.scan.close();
-    let mut scan = std::pin::pin!(ops.poll_sources(&io));
+    let mut scan = std::pin::pin!(ops.poll_sources(&io, async || io.scan().await));
     assert!(scan.as_mut().now_or_never().is_none());
-    ops.poll_sources(&io).now_or_never().unwrap();
+    ops.poll_sources(&io, async || io.scan().await)
+        .now_or_never()
+        .unwrap();
     assert_eq!(io.calls.take(), ["scan"]);
     ops.stop_sync();
     assert!(!ops.timers.armed(Timer::Poll));
@@ -384,7 +403,9 @@ fn polling_skips_offline_and_overlapping_scans_and_discards_a_late_result() {
     io.scan.open();
     scan.now_or_never().unwrap();
     assert!(io.calls.borrow().is_empty());
-    ops.poll_sources(&io).now_or_never().unwrap();
+    ops.poll_sources(&io, async || io.scan().await)
+        .now_or_never()
+        .unwrap();
     assert_eq!(io.calls.take(), ["scan", "changed"]);
 }
 
@@ -509,4 +530,45 @@ fn host_callbacks_cannot_stop_or_schedule_retries_for_a_restarted_run() {
         io.fail_push.set(false);
         assert!(run(ops.sync_now(&io)));
     }
+}
+
+#[test]
+fn replacing_a_vault_retires_its_batch_before_handling_a_late_result() {
+    for failed in [false, true] {
+        let (ops, io) = setup();
+        io.pull.close();
+        let mut old = std::pin::pin!(ops.sync_now(&io));
+        assert!(old.as_mut().now_or_never().is_none());
+
+        ops.notify_local(&io).unwrap();
+        ops.timers.set(&io, Timer::SyncRetry, Some(500.));
+        ops.change_store();
+        assert!(!ops.timers.armed(Timer::Push));
+        assert!(!ops.timers.armed(Timer::SyncRetry));
+        let mut next = std::pin::pin!(ops.push_due(&io));
+        assert!(next.as_mut().now_or_never().is_none());
+        io.fail_pull.set(failed);
+        io.paused.set(true);
+        io.pull.open();
+        assert!(!run(old));
+        assert_eq!(io.calls.take(), ["pull"]);
+        run(next);
+        assert_eq!(io.calls.take(), ["push", "idle"]);
+        assert!(ops.active());
+        assert!(io.retries.borrow().is_empty());
+    }
+}
+
+#[test]
+fn local_notification_and_debounce_cancellation_cannot_enqueue_stale_work() {
+    let (ops, io) = setup();
+    let ops = Rc::new(ops);
+    io.restart_on_notification.replace(Some(ops.clone()));
+    ops.notify_local(&io).unwrap();
+    assert!(!ops.timers.armed(Timer::Push));
+    io.switch_on_cancel.replace(Some(ops.clone()));
+    ops.notify_local(&io).unwrap();
+    assert!(ops.timers.armed(Timer::Push));
+    ops.flush_push(&io).unwrap();
+    assert!(!ops.pending_work());
 }

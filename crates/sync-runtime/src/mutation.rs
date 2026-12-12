@@ -14,7 +14,7 @@ pub struct Metadata {
     pub hash: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize, Debug, Default)]
+#[derive(Clone, Deserialize, Serialize, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub entry_id: String,
@@ -64,10 +64,17 @@ pub struct Dirty {
     pub blocked: Option<Blocked>,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pending,
+    Blocked,
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Blocked {
-    pub status: &'static str,
+    pub status: Status,
     pub blocked_reason: &'static str,
     pub blocked_encrypted_size_bytes: u64,
     pub blocked_max_file_size_bytes: u64,

@@ -1,5 +1,4 @@
 use super::*;
-use crate::push::service::Stale;
 
 #[allow(async_fn_in_trait)]
 pub trait Driver: Control + errors::FailureHost<Self::Error> {
@@ -13,20 +12,24 @@ pub trait Driver: Control + errors::FailureHost<Self::Error> {
         priority: Vec<String>,
     ) -> Result<PushResult, Self::Error>;
     async fn quota(&self) -> Result<(), Self::Error>;
-    async fn base(&self, id: &str) -> Result<Option<u64>, Self::Error>;
-    async fn deferred(&self, id: &str) -> Result<bool, Self::Error>;
+    async fn base(&self, session: &Self::Session, id: &str) -> Result<Option<u64>, Self::Error>;
+    async fn deferred(&self, session: &Self::Session, id: &str) -> Result<bool, Self::Error>;
     async fn recover(&self, session: &Self::Session, ids: Vec<String>) -> Result<(), Self::Error>;
     fn stale(&self) -> Self::Error;
 }
 
-async fn unresolved<D: Driver>(io: &D, stale: &[Stale]) -> Result<Vec<String>, D::Error> {
+async fn unresolved<D: Driver>(
+    io: &D,
+    session: &D::Session,
+    stale: &[Stale],
+) -> Result<Vec<String>, D::Error> {
     let mut ids = vec![];
     for item in stale {
         if io
-            .base(&item.entry_id)
+            .base(session, &item.entry_id)
             .await?
             .is_some_and(|base| base <= item.base_revision)
-            && !io.deferred(&item.entry_id).await?
+            && !io.deferred(session, &item.entry_id).await?
         {
             ids.push(item.entry_id.clone());
         }
@@ -40,7 +43,7 @@ async fn recover<D: Driver>(
     current: impl Fn() -> bool,
     stale: &[Stale],
 ) -> Result<(), D::Error> {
-    let ids = unresolved(io, stale).await?;
+    let ids = unresolved(io, session, stale).await?;
     if !current() || ids.is_empty() {
         return Ok(());
     }
@@ -48,7 +51,7 @@ async fn recover<D: Driver>(
     if !current() {
         return Ok(());
     }
-    let remaining = unresolved(io, stale).await?;
+    let remaining = unresolved(io, session, stale).await?;
     if current() && !remaining.is_empty() {
         return Err(io.stale());
     }
@@ -61,10 +64,10 @@ async fn batches<D: Driver>(
     scheduler: &Scheduler,
     run: u64,
     io: &D,
+    current: impl Fn() -> bool,
     mut action: Option<Action>,
 ) -> Result<bool, D::Error> {
     let schedule = &scheduler.schedule;
-    let current = || schedule.borrow().is_current(run);
     while action.is_some() && current() {
         let connected = io.connect().await?;
         if !current() {
@@ -103,19 +106,25 @@ async fn batches<D: Driver>(
                     return Ok(true);
                 }
             };
+            if !current() {
+                return Ok(true);
+            }
             action = schedule.borrow_mut().advance_batch(run, completed);
         }
         if !current() {
             return Ok(true);
         }
         if !stale.is_empty() {
-            recover(io, &session, current, &stale).await?;
+            recover(io, &session, &current, &stale).await?;
         }
         if !current() {
             return Ok(true);
         }
         schedule.borrow_mut().reset_retry();
         scheduler.timers.set(io, Timer::SyncRetry, None);
+        if !current() {
+            return Ok(true);
+        }
         action = schedule.borrow_mut().begin_batch(run);
     }
     Ok(true)
@@ -133,19 +142,27 @@ pub fn drain<D: Runtime>(
     // Claim synchronously. A pull queued before the first poll must still
     // interrupt a push and run in the next batch.
     let schedule = &scheduler.schedule;
+    let current = scheduler.transfer_current(run);
     let first = schedule.borrow_mut().begin_batch(run);
     async move {
-        let work = batches(scheduler, run, io, first);
-        let current = || schedule.borrow().is_current(run);
+        let work = batches(scheduler, run, io, &current, first);
         let disconnected = match work.await {
             Ok(true) => return Ok(()),
             Ok(false) => true,
             Err(error) => {
-                if !current() {
+                if !schedule.borrow().is_current(run) {
                     return Ok(());
                 }
                 let kind = io.classify(&error)?;
+                if !schedule.borrow().is_current(run) {
+                    return Ok(());
+                }
                 if !current() {
+                    // Preserve ordinary host errors (including attachment-change
+                    // diagnostics) without acting on the previous vault's policy.
+                    if kind.is_none() {
+                        io.surface(&error)?;
+                    }
                     return Ok(());
                 }
                 match errors::sync_failure(kind) {

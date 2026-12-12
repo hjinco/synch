@@ -13,6 +13,7 @@ use crate::{
 /// listeners for a newer connection, even if it uses the same store.
 pub struct Handshake<T, A> {
     store: T,
+    watch: crate::scheduler::StoreWatch,
     pub signal: A,
     epoch: u64,
 }
@@ -25,6 +26,7 @@ impl<T: SessionStore, A> Handshake<T, A> {
         Listener::Auto {
             run,
             epoch: self.epoch,
+            store: self.watch.clone(),
             vault,
         }
     }
@@ -34,8 +36,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub fn handshake<A>(&self, signal: impl FnOnce() -> A) -> Result<Handshake<T, A>, S::Error> {
         Ok(Handshake {
             store: self.store().ok_or_else(T::missing)?,
-            signal: signal(),
+            watch: self.core.scheduler.watch_store(),
             epoch: self.links.epoch(),
+            signal: signal(),
         })
     }
     pub fn listener_state(&self) -> ListenerState<'_, S> {

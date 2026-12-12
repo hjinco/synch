@@ -62,7 +62,12 @@ impl<S: ContentSource> PayloadIo for S {
     ) -> Result<(), Self::Error> {
         self.payloads()?.content(slot, request, check).await
     }
-    async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), Self::Error> {
+    async fn copy(
+        &self,
+        slot: usize,
+        path: &str,
+        destination: &str,
+    ) -> Result<String, Self::Error> {
         self.payloads()?.copy(slot, path, destination).await
     }
     async fn merge(

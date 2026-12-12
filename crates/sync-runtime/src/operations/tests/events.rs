@@ -56,6 +56,7 @@ impl EventHost for Rc<Host> {
     type File = u8;
     async fn observe(
         &self,
+        _: &Attachment<()>,
         path: String,
         change: Change,
         file: Option<u8>,

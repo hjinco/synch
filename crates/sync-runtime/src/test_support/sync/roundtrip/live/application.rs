@@ -14,23 +14,17 @@ impl ApplicationHost<Rc<replica::Server>> for Device {
         Ok(())
     }
     fn can_sync(&self) -> bool {
+        self.live.callback("can_sync");
         self.engine.store().is_some()
     }
-    async fn scan_files_for_sync(&self) -> Result<operations::ScanResult> {
-        self.live.events.borrow_mut().push("scan".into());
-        self.live.scanning.wait().await;
-        if self.live.fail_scan.take() {
-            return Err("scan failed".into());
-        }
-        operations::LocalHost::queue_scan(self)?.await
+    fn scan_io(&self) -> impl crate::operations::ScanHost<Error = String> + '_ {
+        self
     }
     fn report(&self, event: Event<'_>) -> Result<()> {
-        self.live.events.borrow_mut().push(
-            serde_json::to_value(event).unwrap()["type"]
-                .as_str()
-                .unwrap()
-                .into(),
-        );
+        let event = serde_json::to_value(event).unwrap();
+        let name = event["type"].as_str().unwrap();
+        self.live.events.borrow_mut().push(name.into());
+        self.live.callback(name);
         Ok(())
     }
 }
@@ -87,6 +81,61 @@ fn scans(a: &Device) -> usize {
         .iter()
         .filter(|e| *e == "scan")
         .count()
+}
+
+#[test]
+fn scan_status_callback_cannot_redirect_a_reserved_scan_to_a_reopened_store() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.disk().put("queued.md", "preserve this edit");
+        let engine = a.engine.clone();
+        a.live.callback.replace(Some(Callback {
+            on: "scanning",
+            run: Box::new(move || {
+                let store = engine.detach_store().unwrap();
+                engine.set_store(store, Default::default());
+            }),
+        }));
+        let first = operations::queue_scan(&a).unwrap();
+        assert_eq!(first.await.err().as_deref(), Some("store changed"));
+        assert_eq!(scans(&a), 0);
+        assert!(a.vault.mutations().await.unwrap().is_empty());
+        let retry = operations::queue_scan(&a).unwrap().await.unwrap();
+        assert_eq!(retry.files_queued_for_upsert, 1);
+        assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn sync_report_callback_cannot_redirect_a_manual_scan_or_publish_its_stale_result() {
+    crate::test_support::run_ready(async {
+        for (on, expected_scans) in [("sync_started", 0), ("sync_reconciled", 1)] {
+            let (a, b) = pair();
+            a.disk().put("first.md", "first vault edit");
+            b.disk().put("second.md", "second vault edit");
+            let engine = a.engine.clone();
+            let replacement = b.vault.clone();
+            a.live.callback.replace(Some(Callback {
+                on,
+                run: Box::new(move || {
+                    engine.detach_store();
+                    engine.set_store(replacement, Default::default());
+                }),
+            }));
+            let result = a
+                .engine
+                .sync_once(&a, |_| panic!("published a stale scan"))
+                .await;
+            assert_eq!(
+                result.err().as_deref(),
+                Some(crate::scheduler::SESSION_STORE_CHANGED)
+            );
+            assert_eq!(scans(&a), expected_scans);
+            assert_eq!(a.vault.mutations().await.unwrap().len(), expected_scans);
+            assert!(b.vault.mutations().await.unwrap().is_empty());
+            assert_eq!(a.live.opens.get(), 0);
+        }
+    });
 }
 
 #[test]
@@ -635,4 +684,23 @@ fn native_command_closes_after_scan_failure_and_surfaces_close_failure() {
     assert_eq!(command(a).err().as_deref(), Some("scan failed"));
     b.vault.fail_close.set(true);
     assert_eq!(command(b).err().as_deref(), Some("close failed"));
+}
+
+#[test]
+fn checking_sync_permission_cannot_start_a_session_for_a_replacement_store() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        let engine = a.engine.clone();
+        a.live.callback.replace(Some(Callback {
+            on: "can_sync",
+            run: Box::new(move || {
+                let store = engine.detach_store().unwrap();
+                engine.set_store(store, Default::default());
+            }),
+        }));
+        let result = a.engine.sync_once(&a, |_| Ok(())).await.unwrap();
+        assert!(!result.complete);
+        assert_eq!(a.live.opens.get(), 0);
+        assert!(a.engine.links.session().is_none());
+    })
 }

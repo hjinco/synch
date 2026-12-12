@@ -12,8 +12,8 @@ fn terminal_sync_errors_preserve_pending_edits_until_explicit_restart() {
             let (a, b) = pair();
             a.engine.start(&a).await.unwrap();
             a.finish_connection().await.unwrap();
-            a.live.events.take();
             a.edit(PATH, "pending").await;
+            a.live.events.take();
             let id = a.entry_id(PATH).await;
             let pending = a.disk().state(&id)["dirty"].clone();
             let expected = if during_pull {
@@ -158,9 +158,9 @@ fn quota_stops_once_and_leaves_the_whole_batch_ready_for_restart() {
     async {
         let (a, b) = pair();
         a.sync().await.unwrap();
-        a.live.events.take();
         a.edit("one.md", "one").await;
         a.edit("two.md", "two").await;
+        a.live.events.take();
         let ids = [a.entry_id("one.md").await, a.entry_id("two.md").await];
         let pending = || ids.each_ref().map(|id| a.disk().state(id)["dirty"].clone());
         let before = pending();
@@ -214,6 +214,7 @@ fn paused_credentials_stop_retries_and_leave_edits_for_explicit_restart() {
     async {
         let (a, b) = pair();
         a.edit(PATH, "pending").await;
+        a.live.events.take();
         a.live.fail_credentials.set(Some("paused"));
         a.engine.start(&a).await.unwrap();
         a.engine.core.scheduler.notify_local(&a).unwrap();

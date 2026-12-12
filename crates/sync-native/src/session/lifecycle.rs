@@ -2,7 +2,6 @@ use super::*;
 use application::{ApplicationHost, AuxiliaryHost, CommandHost, Handshake, SessionHost};
 use std::time::Duration;
 use sync_runtime::{
-    operations::{LocalHost, ScanResult},
     push::blocked::Changes,
     realtime::Storage,
     scheduler::{
@@ -196,9 +195,7 @@ impl scheduler::Control for Run {
     fn ready_to_poll(&self) -> bool {
         self.engine.active()
     }
-    async fn scan(&self) -> Result<scheduler::lifecycle::Changes> {
-        Ok(self.clone().queue_scan()?.await?.into())
-    }
+
     fn changed(&self) {
         if let Err(e) = self.engine.local_changed(self) {
             self.scan_error(e)
@@ -249,8 +246,8 @@ impl ApplicationHost<Socket> for Run {
     fn can_sync(&self) -> bool {
         self.terminal.borrow().is_none() && !self.engine.disposed()
     }
-    async fn scan_files_for_sync(&self) -> Result<ScanResult> {
-        self.clone().queue_scan()?.await
+    fn scan_io(&self) -> impl sync_runtime::operations::ScanHost<Error = Error> + '_ {
+        self.clone()
     }
     fn report(&self, _: application::Event<'_>) -> Result<()> {
         Ok(())

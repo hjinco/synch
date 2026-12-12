@@ -113,7 +113,8 @@ pub trait PayloadIo: PathFilter {
         request: &Download<'_>,
         check: Check<'_, Self::Error>,
     ) -> Result<(), Self::Error>;
-    async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), Self::Error>;
+    async fn copy(&self, slot: usize, path: &str, destination: &str)
+    -> Result<String, Self::Error>;
     async fn merge(
         &self,
         slot: usize,
@@ -126,6 +127,14 @@ pub trait PayloadIo: PathFilter {
 }
 
 pub trait Preparation: Planning + QueryStore + PayloadIo {
+    /// A pending mutation must resolve to the same filename in every time zone.
+    fn utc_time(timestamp: f64) -> Result<crate::rules::LocalTime, Self::Error>;
+    async fn copy_kind(
+        &self,
+        slot: usize,
+        path: &str,
+        check: Check<'_, Self::Error>,
+    ) -> Result<Option<crate::recovery::PathKind>, Self::Error>;
     fn local_failure(&self, error: &Self::Error) -> LocalFailure;
     fn stale(&self) -> Self::Error;
     fn local_events(
@@ -143,5 +152,5 @@ pub trait Workspace: Listing + Preparation {
         slot: usize,
         application: &Application,
         check: Check<'_, Self::Error>,
-    ) -> Result<AppliedFiles, Self::Error>;
+    ) -> Result<AppliedFiles, ApplyFailure<Self::Error>>;
 }

@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { failEntryOp } from "../support/memory/entry-ops";
 import { it } from "../support/memory/store-test";
 import { markEntryDirty } from "../support/entries";
@@ -44,4 +44,86 @@ it("preserves both JS errors and the blocked edit when merge rebasing and notifi
   await service.recoverPendingWrites();
   expect(await store.getDirtyEntryMutation(change.entryId)).toMatchObject({ baseRevision: 3 });
   expect(await store.textMerges.listEntryIds()).toEqual([]);
+});
+
+it.for(["completion", "cleanup"] as const)(
+  "recovers an installed download after %s fails without skipping its checkpoint",
+  async (phase, { store }) => {
+    const vault = createVaultAdapter();
+    const file = { entryId: "note", blobId: "content", path: "note.md", body: "from peer" };
+    const failure = new Error(phase);
+    const page = await servePage(1, [file]);
+    if (phase === "cleanup") vi.spyOn(store.textMerges, "remove").mockRejectedValueOnce(failure);
+    const pull = createPullService(store, vault, {
+      blobClient: page.blobClient,
+      onFileSyncCompleted: () => {
+        if (phase === "completion") throw failure;
+      },
+    });
+
+    await expect(pull.pullOnce(page.session)).rejects.toBe(failure);
+    expect(vault.text(file.path)).toBe(file.body);
+    expect((await store.getEntryById(file.entryId))?.revision ?? null).toBe(phase === "cleanup" ? 1 : null);
+    expect(await store.textMerges.listEntryIds()).toEqual([file.entryId]);
+    expect(await store.getCursor()).toBe(0);
+
+    const retry = await servePage(1, [file]);
+    await createPullService(store, vault, { blobClient: retry.blobClient }).pullOnce(retry.session);
+    expect(await store.getEntryById(file.entryId)).toMatchObject({ path: file.path, revision: 1 });
+    expect(await store.textMerges.listEntryIds()).toEqual([]);
+    expect(await store.getCursor()).toBe(1);
+    expect([...vault.files.keys()]).toEqual([file.path]);
+    expect(vault.text(file.path)).toBe(file.body);
+  },
+);
+
+it("keeps a file created during an atomic download and reapplies the incoming revision", async ({ store }) => {
+  const vault = createVaultAdapter();
+  const file = { entryId: "image", blobId: "content", path: "image.png", body: "remote image" };
+  const page = await servePage(1, [file]);
+  let raced = false;
+  const pull = createPullService(store, {
+    ...vault,
+    atomicWrites: true,
+    async writeBytesIfAbsent(path, bytes) {
+      if (path === file.path && !raced) {
+        raced = true;
+        await vault.writeText(path, "local image");
+        return false;
+      }
+      if (vault.files.has(path)) return false;
+      await vault.writeBinary(path, bytes);
+      return true;
+    },
+  }, { blobClient: page.blobClient });
+  await pull.pullOnce(page.session);
+  expect(raced).toBe(true);
+  expect(vault.text(file.path)).toBe(file.body);
+  expect(vault.conflictPaths().map((path) => vault.text(path))).toEqual(["local image"]);
+  expect(await store.getCursor()).toBe(1);
+  expect(await store.textMerges.listEntryIds()).toEqual([]);
+});
+
+it("conditionally replaces a large Markdown file without copying its body into Wasm memory", async ({ store }) => {
+  const { initSync, wasmBase64 } = await import("../../src/wasm/bindings.js");
+  const { memory } = initSync({ module: Buffer.from(wasmBase64, "base64") });
+  const vault = createVaultAdapter();
+  const file = { entryId: "note", path: "large.md", blobId: "base", body: "base" };
+  const replace = vi.fn(async (path: string, expected: string | Uint8Array, text: string) => {
+    expect(expected).toEqual(new TextEncoder().encode("base"));
+    await vault.writeText(path, text);
+    return true;
+  });
+  const adapter = { ...vault, atomicWrites: true, writeTextIfUnchanged: replace };
+  const base = await servePage(1, [{ ...file, revision: 1 }]);
+  await createPullService(store, adapter, { blobClient: base.blobClient }).pullOnce(base.session);
+
+  const body = "가나다🙂".repeat(1_000_000);
+  const next = await servePage(2, [{ ...file, revision: 2, blobId: "next", body }]);
+  const before = memory.buffer.byteLength;
+  await createPullService(store, adapter, { blobClient: next.blobClient }).pullOnce(next.session);
+  expect(memory.buffer.byteLength - before).toBeLessThan(4 * 1024 * 1024);
+  expect(replace).toHaveBeenCalledOnce();
+  expect(vault.text(file.path)).toBe(body);
+  expect(await store.getCursor()).toBe(2);
 });

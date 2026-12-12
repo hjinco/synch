@@ -39,6 +39,7 @@ impl ReadStore for Local {
     }
     async fn dirty(&self, id: &str) -> Result<Option<Pending>> {
         Ok((self.dirty && id == self.row.entry_id).then(|| Pending {
+            created_at: None,
             entry_id: id.into(),
             mutation_id: "m".into(),
             op: crate::Operation::Upsert,

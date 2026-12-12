@@ -1,4 +1,5 @@
-use super::{FileHost, Operations};
+use super::{Attachment, FileHost, Operations};
+use crate::{SessionStore, reconcile};
 use crate::{reconcile::Summary, scheduler::lifecycle::Changes};
 
 #[derive(serde::Serialize)]
@@ -34,13 +35,18 @@ impl Operations {
 
 #[allow(async_fn_in_trait)]
 pub trait LocalHost: FileHost {
+    type FileStore: Clone;
+    fn attachment(&self) -> Option<Attachment<Self::FileStore>>;
+    async fn replay_files(
+        &self,
+        attachment: &Attachment<Self::FileStore>,
+    ) -> Result<(), Self::Error>;
     fn invalid(message: &'static str) -> Self::Error;
     async fn local_activity<T>(
         &self,
         work: impl AsyncFnOnce() -> Result<T, Self::Error>,
     ) -> Result<T, Self::Error>;
     fn scanning(&self, active: bool) -> Result<(), Self::Error>;
-    async fn scan_files(&self) -> Result<Summary, Self::Error>;
     fn deleted(&self, paths: Vec<String>) -> Result<(), Self::Error>;
 
     // Reserve and bind the store before returning to the host executor.
@@ -49,57 +55,80 @@ pub trait LocalHost: FileHost {
         rename: bool,
         work: impl AsyncFnOnce(&Self) -> Result<T, Self::Error>,
     ) -> impl Future<Output = Result<T, Self::Error>> {
-        let epoch = self.operations().scheduler.store_epoch();
+        self.local_attached(rename, async move |host, _| work(host).await)
+    }
+
+    fn local_attached<T>(
+        self,
+        rename: bool,
+        work: impl AsyncFnOnce(&Self, Option<&Attachment<Self::FileStore>>) -> Result<T, Self::Error>,
+    ) -> impl Future<Output = Result<T, Self::Error>> {
+        let watch = self.operations().scheduler.watch_store();
         let ticket = self.operations().scheduler.local.reserve();
+        let attachment = self.attachment();
         async move {
-            let check = || self.operations().check_store(&self, epoch, "local work");
-            ticket
-                .run(
-                    rename,
-                    async || {
-                        check()?;
-                        self.recover().await
-                    },
-                    async || {
-                        self.local_activity(async || {
-                            check()?;
-                            work(&self).await
-                        })
-                        .await
-                    },
-                )
+            ticket.enter().await;
+            let check = || watch.check(|| self.store_changed("local work"));
+            let recover = async || {
+                check()?;
+                if let Some(bound) = &attachment {
+                    self.replay_files(bound).await?;
+                }
+                Ok(())
+            };
+            let apply = async || {
+                self.local_activity(async || {
+                    check()?;
+                    work(&self, attachment.as_ref()).await
+                })
                 .await
+            };
+            // A rename claims the original entry before recovery can rebase it.
+            if rename {
+                let result = apply().await?;
+                recover().await?;
+                Ok(result)
+            } else {
+                recover().await?;
+                apply().await
+            }
         }
     }
+}
 
-    async fn history_mutation<T>(
-        self,
-        work: impl AsyncFnOnce(&Self) -> Result<T, Self::Error>,
-    ) -> Result<T, Self::Error> {
-        let ops = self.operations();
-        let epoch = ops.scheduler.store_epoch();
-        ops.check_open().map_err(Self::invalid)?;
-        ops.ensure_scanned(&self).await?;
-        // The scan may have yielded to shutdown or a different store attachment.
-        ops.check_open().map_err(Self::invalid)?;
-        ops.check_store(&self, epoch, "local work")?;
-        self.local(false, async move |host| {
-            let ops = host.operations();
-            ops.check_open().map_err(Self::invalid)?;
-            if !ops.scanned() {
-                return Err(host.changed());
-            }
-            work(host).await
-        })
-        .await
-    }
+pub(super) async fn history_mutation_with<H: LocalHost, T>(
+    host: H,
+    scan: impl AsyncFnOnce() -> Result<(), H::Error>,
+    work: impl AsyncFnOnce(&H) -> Result<T, H::Error>,
+) -> Result<T, H::Error> {
+    let ops = host.operations();
+    let epoch = ops.scheduler.store_epoch();
+    ops.check_open().map_err(H::invalid)?;
+    ops.ensure_scanned(&host, scan).await?;
+    // The scan may have yielded to shutdown or a different store attachment.
+    ops.check_open().map_err(H::invalid)?;
+    ops.check_store(&host, epoch, "local work")?;
+    host.local(false, async move |host| {
+        let ops = host.operations();
+        ops.check_open().map_err(H::invalid)?;
+        if !ops.scanned() {
+            return Err(host.changed());
+        }
+        work(host).await
+    })
+    .await
+}
 
-    fn queue_scan(
-        self,
-    ) -> Result<impl Future<Output = Result<ScanResult, Self::Error>>, Self::Error> {
-        // A scanning callback can submit another edit or start shutdown.
-        let work = self.clone().local(false, async |host| {
-            let summary = host.scan_files().await?;
+pub(super) fn queue_scan_with<H: LocalHost>(
+    host: H,
+    scan: impl AsyncFnOnce(&H, Option<&Attachment<H::FileStore>>) -> Result<Summary, H::Error>,
+) -> Result<impl Future<Output = Result<ScanResult, H::Error>>, H::Error> {
+    host.operations().check_open().map_err(H::invalid)?;
+    // A scanning callback can submit another edit or start shutdown.
+    let work = host
+        .clone()
+        .local_attached(false, async move |host, attachment| {
+            let summary = scan(host, attachment).await?;
             let result = ScanResult {
                 files_scanned: summary.files_scanned,
                 files_queued_for_upsert: summary.files_queued_for_upsert,
@@ -110,16 +139,15 @@ pub trait LocalHost: FileHost {
             }
             Ok(result)
         });
-        self.scanning(true)?;
-        let status = ScanStatus(Some(self));
-        Ok(async move {
-            let result = work.await;
-            let finished = status.finish();
-            let value = result?;
-            finished?;
-            Ok(value)
-        })
-    }
+    host.scanning(true)?;
+    let status = ScanStatus(Some(host));
+    Ok(async move {
+        let result = work.await;
+        let finished = status.finish();
+        let value = result?;
+        finished?;
+        Ok(value)
+    })
 }
 
 // A Rust caller can drop a scan while it is waiting for the local queue.
@@ -137,4 +165,59 @@ impl<H: LocalHost> Drop for ScanStatus<H> {
             let _ = host.scanning(false);
         }
     }
+}
+
+/// Platform listing primitives for a scan. The runtime owns queue admission,
+/// recovery, stale-listing retries and the reconciliation commit.
+#[allow(async_fn_in_trait)]
+pub trait ScanHost: LocalHost<FileStore: SessionStore<Error = Self::Error>> {
+    type Listing: reconcile::Scan<Error = Self::Error>;
+    fn prepare_listing(
+        &self,
+        store: Self::FileStore,
+    ) -> Result<
+        (
+            reconcile::Options,
+            impl AsyncFn() -> Result<Self::Listing, Self::Error>,
+        ),
+        Self::Error,
+    >;
+    fn stale_listing(&self, error: &Self::Error) -> bool;
+}
+
+/// Claim a FIFO slot immediately so unpolled host futures cannot reorder scans.
+pub fn queue_scan<H: ScanHost>(
+    host: H,
+) -> Result<impl Future<Output = Result<ScanResult, H::Error>>, H::Error> {
+    let scan = queue_scan_with(host, async |host, attachment| {
+        let bound = attachment.ok_or_else(H::FileStore::missing)?;
+        host.operations()
+            .reconcile(
+                &bound.state,
+                || host.changed(),
+                || host.store_changed("local work"),
+                || {
+                    let policy = bound.file_operation(host, "local work")?;
+                    let (options, open) = host.prepare_listing(bound.store.clone())?;
+                    Ok((options, policy, open))
+                },
+                |error| host.stale_listing(error),
+            )
+            .await
+    })?;
+    // A scan includes the entire reconciliation future. Keep it off enclosing
+    // Wasm session stacks, including scheduled scans and history prerequisites.
+    Ok(Box::pin(scan))
+}
+
+pub(crate) async fn history_mutation<H: ScanHost, T>(
+    host: H,
+    work: impl AsyncFnOnce(&H) -> Result<T, H::Error>,
+) -> Result<T, H::Error> {
+    history_mutation_with(
+        host.clone(),
+        async || queue_scan(host.clone())?.await.map(drop),
+        work,
+    )
+    .await
 }

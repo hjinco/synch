@@ -69,6 +69,7 @@ pub(crate) struct Disk {
     pub writer: crate::test_support::writer::MemoryWriter,
     pub push_copies: RefCell<Vec<(String, Option<String>)>>,
     pub competing_copy: RefCell<Option<Vec<u8>>>,
+    pub save_on_conflict: RefCell<Option<String>>,
     pub save_on_start: RefCell<Option<String>>,
     pub truncate_write: Cell<Option<usize>>,
     pub changed_paths: RefCell<Vec<String>>,
@@ -82,9 +83,9 @@ pub(crate) struct Disk {
     pub conflicts: RefCell<Vec<Conflict>>,
     pub gate: crate::local::events::EventGate,
     pub fail_write: Cell<Option<&'static str>>,
-    pub fail_complete: Cell<bool>,
+    pub fail_complete: Cell<Option<&'static str>>,
     pub fail_notify: Cell<bool>,
-    pub fail_cleanup: Cell<bool>,
+    pub fail_cleanup: Cell<Option<&'static str>>,
     pub invalidated: Cell<bool>,
     pub moves: RefCell<Vec<(String, String)>>,
 }
@@ -170,10 +171,11 @@ impl Disk {
     fn loaded(&self, id: &str) -> Rc<Loaded> {
         self.slot(id).blob(id).unwrap()
     }
-    pub fn copy(&self, from: &str, to: &str) {
-        self.copies
-            .borrow_mut()
-            .insert(to.into(), self.writer.files.borrow()[from].clone());
+    pub fn copy(&self, from: &str, to: &str) -> String {
+        let bytes = self.writer.files.borrow()[from].clone();
+        let hash = hash(&bytes);
+        self.copies.borrow_mut().insert(to.into(), bytes);
+        hash
     }
     pub(super) fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
         let path = self.indexed_path(&path).unwrap_or(path);
@@ -255,11 +257,20 @@ impl Apply for Disk {
         }
         Ok(())
     }
-    async fn install(&self, id: &str) -> Result<()> {
+    async fn install(&self, id: &str, expected: &DiskExpectation) -> Result<bool> {
+        let path = self.destination(id)?.path;
+        match expected {
+            DiskExpectation::Absent if self.hash(&path).await?.is_some() => return Ok(false),
+            DiskExpectation::Present(hash) if self.hash(&path).await?.as_ref() != Some(hash) => {
+                return Ok(false);
+            }
+            _ => (),
+        }
         self.prepared.borrow()[id].read(id, |path, bytes| {
             assert!(self.gate.contains(path), "unsuppressed download to {path}");
             self.write(path.into(), bytes.to_vec())
-        })
+        })?;
+        Ok(true)
     }
     type Content = encrypted::Host<encrypted::Downloads>;
     type Recovery<'a> = encrypted::Host<journal::JournalContext<'a>>;
@@ -277,10 +288,11 @@ impl Apply for Disk {
         local_path: Option<&str>,
         text: bool,
         check: Check<'_, String>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if self.identity.is_some() {
             assert!(self.gate.contains(&self.loaded(id).path));
-            self.payload(id)?
+            let installed = self
+                .payload(id)?
                 .journal(
                     &self.recovery_host(check)?,
                     id,
@@ -291,11 +303,13 @@ impl Apply for Disk {
                 )
                 .await?;
             self.installed.wait().await;
-            return Ok(());
+            return Ok(installed);
         }
         let path = self.prepared.borrow()[id].read(id, |path, _| path.to_owned());
-        assert_eq!(self.hash(&path).await?.as_deref(), expected);
-        self.install(id).await
+        if self.hash(&path).await?.as_deref() != expected {
+            return Ok(false);
+        }
+        self.install(id, &DiskExpectation::Replica).await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool> {
         // Local conflict copies must reach the watcher so they can be uploaded.
@@ -329,8 +343,10 @@ impl Apply for Disk {
                     self.put(&file.path, &body);
                 }
             }
-            FileSyncCompleted { .. } if self.fail_complete.replace(false) => {
-                return Err("completion failed".into());
+            FileSyncCompleted { .. } => {
+                if let Some(error) = self.fail_complete.take() {
+                    return Err(error.into());
+                }
             }
             FileSyncFailed { .. } if self.fail_notify.get() => {
                 return Err("notification failed".into());
@@ -340,6 +356,9 @@ impl Apply for Disk {
         Ok(())
     }
     fn conflict(&self, e: &Conflict) -> Result<()> {
+        if let Some(body) = self.save_on_conflict.take() {
+            self.put(&e.original_path, &body);
+        }
         self.conflicts.borrow_mut().push(e.clone());
         Ok(())
     }
@@ -354,8 +373,8 @@ impl Apply for Disk {
         self.invalidated.set(true)
     }
     async fn cleanup(&self, id: &str) -> Result<()> {
-        if self.fail_cleanup.replace(false) {
-            Err("cleanup failed".into())
+        if let Some(error) = self.fail_cleanup.take() {
+            Err(error.into())
         } else {
             self.remove_journal(id).await?;
             self.cleaned.wait().await;

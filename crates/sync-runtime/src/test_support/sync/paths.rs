@@ -569,6 +569,22 @@ fn adoption_preserves_an_unrecorded_edit_even_when_the_recorded_hash_matches() {
 }
 
 #[test]
+fn initial_download_checks_managed_path_rules_once_per_file() {
+    let v = Vault::write_files(
+        vec![page(
+            2,
+            false,
+            vec![at("a", "a.md", 1, 1), at("b", "b.md", 2, 1)],
+        )],
+        &[("a", "first"), ("b", "second")],
+    );
+    assert_eq!(v.pull().unwrap().cursor, 2);
+    assert_eq!(v.disk.text("a.md").as_deref(), Some("first"));
+    assert_eq!(v.disk.text("b.md").as_deref(), Some("second"));
+    assert_eq!(v.managed_reads.get(), 2);
+}
+
+#[test]
 fn first_download_preserves_a_file_created_while_waiting_for_bytes() {
     let v = Vault::write_files(
         vec![page(1, false, vec![at("note", SHARED, 1, 1)])],
@@ -718,11 +734,16 @@ fn superseding_without_a_replacement_keeps_only_historical_paths() {
         let mut row = store::fixture::remote("a", SHARED, 3);
         row["deleted"] = json!(deleted);
         store::fixture::apply(&disk.tables, json!({"applyRemote":row})).unwrap();
-        let mut app = Application::default();
-        app.writes.push(Write::Supersede {
-            entry_id: "a".into(),
-            incoming: None,
-        });
+        let app = Application::from_writes(
+            Default::default(),
+            vec![],
+            vec![],
+            vec![Write::Supersede {
+                entry_id: "a".into(),
+                incoming: None,
+            }],
+            vec![],
+        );
         execute(&disk, &app, &|_| Ok(()))
             .now_or_never()
             .unwrap()

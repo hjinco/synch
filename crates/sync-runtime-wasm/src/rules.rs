@@ -190,12 +190,29 @@ impl core::CopyClaims for Claims {
     }
 }
 
-/// Wasm has no time zone database. Convert through the host's `Date`.
-pub(crate) fn local_time(timestamp: f64) -> Result<core::LocalTime, JsValue> {
+fn date(timestamp: f64) -> Result<js_sys::Date, JsValue> {
     let date = js_sys::Date::new(&timestamp.into());
     if date.get_time().is_nan() {
         return Err(JsError::new("Invalid conflict copy timestamp").into());
     }
+    Ok(date)
+}
+
+pub(crate) fn utc_time(timestamp: f64) -> Result<core::LocalTime, JsValue> {
+    let date = date(timestamp)?;
+    Ok(core::LocalTime {
+        year: date.get_utc_full_year(),
+        month: date.get_utc_month() + 1,
+        day: date.get_utc_date(),
+        hour: date.get_utc_hours(),
+        minute: date.get_utc_minutes(),
+        second: date.get_utc_seconds(),
+    })
+}
+
+/// Wasm has no time zone database. Convert through the host's `Date`.
+pub(crate) fn local_time(timestamp: f64) -> Result<core::LocalTime, JsValue> {
+    let date = date(timestamp)?;
     Ok(core::LocalTime {
         year: date.get_full_year(),
         month: date.get_month() + 1,

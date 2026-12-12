@@ -121,8 +121,8 @@ pub fn conflict_original(path: &str) -> Option<String> {
     })
 }
 
-/// Wall-clock fields in the host's local time zone. Wasm has no time zone
-/// database, so the host converts the timestamp before naming a copy.
+/// Calendar fields used in a conflict filename. The host chooses the time
+/// zone for the operation before formatting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalTime {
     pub year: u32,

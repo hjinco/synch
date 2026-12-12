@@ -17,6 +17,7 @@ struct Device {
     watch_on_storage: RefCell<Option<Vec<String>>>,
     storage_attached: RefCell<Vec<bool>>,
     token_gate: Gate,
+    credential_error: Cell<Option<&'static str>>,
     cursor_gate: Gate,
     open_gate: Gate,
     init_gate: Gate,
@@ -143,7 +144,7 @@ impl Host for Rc<Device> {
     async fn credentials(&self) -> Result {
         self.record("token");
         self.token_gate.wait().await;
-        Ok(())
+        self.credential_error.take().map_or(Ok(()), Err)
     }
     async fn cursor(&self, _: &()) -> Result<u64> {
         self.cursor_gate.wait().await;
@@ -220,9 +221,6 @@ impl Isolated for Rc<Device> {
     }
     fn mismatch(&self, _: &str) -> Self::Error {
         "mismatch"
-    }
-    async fn cursor(&self) -> Result<u64> {
-        Ok(0)
     }
     async fn token(&self) -> Result {
         self.credentials().await
@@ -341,9 +339,13 @@ fn isolated_abort_closes_a_late_socket_without_running_work() {
     let io = Rc::new(Device::default());
     io.open_gate.close();
     let store = io.ops.watch_store();
-    let mut work = Box::pin(isolated(&io, &store, false, async |_| -> Result {
-        panic!("canceled work ran")
-    }));
+    let mut work = Box::pin(isolated(
+        &io,
+        &store,
+        async || Ok(0),
+        false,
+        async |_| -> Result { panic!("canceled work ran") },
+    ));
     assert!(work.as_mut().now_or_never().is_none());
     io.sessions.cancel();
     io.open_gate.open();
@@ -355,16 +357,20 @@ fn isolated_abort_closes_a_late_socket_without_running_work() {
 fn cancellation_closes_once_and_rejects_queued_work_before_authentication() {
     let io = Rc::new(Device::default());
     let store = io.ops.watch_store();
-    let mut work = Box::pin(isolated(&io, &store, false, async |_| {
-        pending::<Result>().await
-    }));
+    let mut work = Box::pin(isolated(
+        &io,
+        &store,
+        async || Ok(0),
+        false,
+        async |_| pending::<Result>().await,
+    ));
     assert!(work.as_mut().now_or_never().is_none());
     io.sessions.cancel();
     assert_eq!(io.take(), ["token", "open", "close"]);
     io.sessions.cancel();
     drop(work);
     assert_eq!(
-        isolated(&io, &store, false, async |_| Ok(())).now_or_never(),
+        isolated(&io, &store, async || Ok(0), false, async |_| Ok(())).now_or_never(),
         Some(Err("Sync session was stopped."))
     );
     assert!(io.take().is_empty());
@@ -374,9 +380,13 @@ fn cancellation_closes_once_and_rejects_queued_work_before_authentication() {
 fn dropping_isolated_work_closes_exactly_once() {
     let io = Rc::new(Device::default());
     let store = io.ops.watch_store();
-    let mut work = Box::pin(isolated(&io, &store, false, async |_| {
-        pending::<Result>().await
-    }));
+    let mut work = Box::pin(isolated(
+        &io,
+        &store,
+        async || Ok(0),
+        false,
+        async |_| pending::<Result>().await,
+    ));
     assert!(work.as_mut().now_or_never().is_none());
     drop(work);
     assert_eq!(io.take(), ["token", "open", "close"]);
@@ -387,9 +397,13 @@ fn isolated_error_during_open_skips_work_and_closes_the_socket() {
     let io = Rc::new(Device::default());
     io.open_gate.close();
     let store = io.ops.watch_store();
-    let mut work = Box::pin(isolated(&io, &store, false, async |_| -> Result {
-        panic!("started work after the opening callback failed")
-    }));
+    let mut work = Box::pin(isolated(
+        &io,
+        &store,
+        async || Ok(0),
+        false,
+        async |_| -> Result { panic!("started work after the opening callback failed") },
+    ));
     assert!(work.as_mut().now_or_never().is_none());
     io.events.borrow().as_ref().unwrap().fail("opening");
     io.open_gate.open();
@@ -400,13 +414,19 @@ fn isolated_error_during_open_skips_work_and_closes_the_socket() {
 #[test]
 fn isolated_preserves_first_error_even_if_work_succeeds() {
     let io = Rc::new(Device::default());
-    let result = isolated(&io, &io.ops.watch_store(), false, async |_| {
-        let events = io.events.borrow();
-        let events = events.as_ref().unwrap();
-        events.fail("first");
-        events.fail("second");
-        Ok(())
-    })
+    let result = isolated(
+        &io,
+        &io.ops.watch_store(),
+        async || Ok(0),
+        false,
+        async |_| {
+            let events = io.events.borrow();
+            let events = events.as_ref().unwrap();
+            events.fail("first");
+            events.fail("second");
+            Ok(())
+        },
+    )
     .now_or_never();
     assert_eq!(result, Some(Err("first")));
     assert_eq!(io.take(), ["token", "open", "close"]);
@@ -608,6 +628,7 @@ impl Device {
         Listener::Auto {
             run: self.clone(),
             epoch: self.links.epoch(),
+            store: self.ops.watch_store(),
             vault: (),
         }
     }
@@ -906,4 +927,56 @@ fn store_change_during_each_handshake_stage_discards_the_attempt_and_allows_retr
         assert!(io.take().iter().any(|e| e == "ready"));
         links.stop(&io).unwrap();
     }
+}
+
+#[test]
+fn a_retired_handshake_failure_cannot_pause_a_replacement_or_prevent_its_joiner_from_connecting() {
+    for join in [false, true] {
+        let (ops, links, io) = setup();
+        io.token_gate.close();
+        let mut old = Box::pin(links.ensure(&ops, &io));
+        assert!(old.as_mut().now_or_never().is_none());
+        ops.change_store();
+        let mut next = Box::pin(links.resume(&ops, &io));
+        if join {
+            assert!(next.as_mut().now_or_never().is_none());
+            assert!(io.log.borrow().iter().any(|e| e == "abort"));
+        }
+        io.credential_error.set(Some("paused"));
+        io.token_gate.open();
+        old.now_or_never().unwrap().unwrap();
+        next.now_or_never().unwrap().unwrap();
+        assert!(!io.stopped.get());
+        assert!(links.session().is_some());
+        assert_eq!(io.log.borrow().iter().filter(|e| *e == "token").count(), 2);
+        assert!(io.log.borrow().iter().any(|e| e == "ready"));
+        assert!(!ops.timers.armed(Timer::Reconnect));
+    }
+}
+
+#[test]
+fn listeners_from_a_detached_store_are_ignored_before_the_next_handshake() {
+    let io = listening_device();
+    let old = io.listener();
+    io.ops.change_store();
+    old.notify(crate::realtime::Notification::Cursor(2))
+        .unwrap();
+    old.closed(4001, "", Some(&"paused")).unwrap();
+    assert!(io.log.borrow().is_empty());
+    assert!(!io.stopped.get());
+}
+
+#[test]
+fn a_failed_subscription_cannot_pause_the_vault_replaced_by_classification() {
+    let io = listening_device();
+    io.links
+        .ensure(&io.ops, &io)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    io.take();
+    io.replace_on.set(Some("classify"));
+    io.fail_send.set(Some("paused"));
+    io.links.change(&io, Change::Storage(true)).unwrap();
+    assert!(!io.stopped.get());
 }

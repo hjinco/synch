@@ -40,6 +40,7 @@ pub(super) struct Network {
     polling: Cell<bool>,
     scanning: Gate,
     fail_scan: Cell<bool>,
+    pub(super) invalidate_listing: Cell<Option<bool>>,
     fail_report: Cell<bool>,
     errors: RefCell<Vec<String>>,
 }
@@ -50,7 +51,16 @@ struct Callback {
 }
 
 impl Network {
-    fn callback(&self, name: &str) {
+    pub(super) async fn listing(&self) -> Result<()> {
+        self.events.borrow_mut().push("scan".into());
+        self.scanning.wait().await;
+        if self.fail_scan.take() {
+            return Err("scan failed".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn callback(&self, name: &str) {
         let callback = self.callback.borrow_mut().take_if(|c| c.on == name);
         if let Some(callback) = callback {
             (callback.run)();
@@ -180,13 +190,7 @@ impl scheduler::Control for Device {
     fn ready_to_poll(&self) -> bool {
         self.engine.store().is_some()
     }
-    async fn scan(&self) -> Result<scheduler::lifecycle::Changes> {
-        self.live.events.borrow_mut().push("scan".into());
-        self.live.scanning.wait().await;
-        operations::LocalHost::queue_scan(self)?
-            .await
-            .map(Into::into)
-    }
+
     fn changed(&self) {
         self.live.events.borrow_mut().push("changed".into());
         self.engine.core.scheduler.notify_local(self).unwrap();
@@ -308,9 +312,6 @@ impl crate::application::TransferHost for Device {
     async fn quota_exceeded(&self) -> Result<()> {
         self.live.events.borrow_mut().push("quota".into());
         Ok(())
-    }
-    async fn is_deferred(&self, id: &str) -> Result<bool> {
-        Ok(self.vault.lookup_markers(&[id.into()]).await?[0].is_some())
     }
     fn stale_revision(&self) -> String {
         "unresolved stale revision".into()

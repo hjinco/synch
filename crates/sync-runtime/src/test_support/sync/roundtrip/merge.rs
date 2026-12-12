@@ -325,7 +325,7 @@ fn interrupted_merge_reopens_the_store_and_uploads_exactly_once() {
             match stop {
                 BeforeWrite => b.disk().fail_write.set(Some(NOTE)),
                 DuringCommit => b.disk().interrupt_commit.set(true),
-                AfterCommit => b.disk().fail_cleanup.set(true),
+                AfterCommit => b.disk().fail_cleanup.set(Some("cleanup failed")),
                 _ => b.disk().fail_rebase.set(true),
             }
             b.pull(PullMode::Scheduled)
@@ -630,6 +630,40 @@ fn replay_preserves_an_incomplete_utf8_character_on_a_text_only_host() {
 }
 
 #[test]
+fn editing_during_torn_merge_recovery_queues_the_bytes_on_disk() {
+    crate::test_support::run_ready(async {
+        let (a, mut b, id) = divergent(BASE, LOCAL, "원격 제목\n\noriginal line\n").await;
+        b.disk().truncate_write.set(Some(1));
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "interrupted write"
+        );
+        b.restart();
+        b.disk().cannot_compare.set(true);
+        b.disk().copy_started.close();
+        let mut replay = Box::pin(b.recover());
+        assert!(replay.as_mut().now_or_never().is_none());
+        let edit = "saved during recovery";
+        b.disk().put(NOTE, edit);
+        b.disk().copy_started.open();
+        replay.await.unwrap();
+
+        assert_eq!(b.disk().text(NOTE).as_deref(), Some(edit));
+        assert_eq!(
+            b.disk().state(&id)["dirty"]["hash"],
+            disk::hash(edit.as_bytes())
+        );
+        assert_eq!(b.copies(), ["원격 제목\n\nlocal line\n"]);
+        assert!(b.disk().journals.borrow().is_empty());
+        b.crash_and_reopen();
+        b.push().await.unwrap();
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(a.disk().text(NOTE).as_deref(), Some(edit));
+        assert_eq!(b.copies(), ["원격 제목\n\nlocal line\n"]);
+    });
+}
+
+#[test]
 fn replay_keeps_a_competing_copy_and_changed_source_after_reconcile_fails() {
     async {
         let (_, mut b, id) = divergent(BASE, LOCAL, REMOTE).await;
@@ -780,6 +814,59 @@ fn cold_replay_at_each_merge_write_preserves_both_edits_and_commits_once() {
             assert!(a.copies().is_empty() && b.copies().is_empty());
         });
     }
+}
+
+#[test]
+fn restarting_after_a_binary_conflict_copy_preserves_each_version_once() {
+    crate::test_support::run_ready(async {
+        let path = "image.bin";
+        for edit_copy in [false, true] {
+            let (a, mut b) = pair();
+            a.publish(path, "base").await;
+            b.pull(PullMode::Scheduled).await.unwrap();
+            b.edit(path, "local").await;
+            a.publish(path, "remote").await;
+            let id = b.entry_id(path).await;
+
+            // The first row change clears the pending edit, after its copy
+            // exists on disk. Reopen with the original mutation still queued.
+            b.crash_at(Point::BeforeEntryCommit, 1, async |d| {
+                d.pull(PullMode::Scheduled).await
+            });
+            assert_eq!(b.copies(), ["local"]);
+            assert!(!b.disk().state(&id)["dirty"].is_null());
+            assert_eq!(b.cursor(), 1);
+            if edit_copy {
+                let copy = b
+                    .disk()
+                    .writer
+                    .files
+                    .borrow()
+                    .keys()
+                    .find(|p| crate::rules::conflict_original(p).as_deref() == Some(path))
+                    .unwrap()
+                    .clone();
+                b.disk().put(&copy, "edited copy");
+            }
+            b.vault.wall_clock.set(Some(crate::rules::LocalTime {
+                day: 3,
+                ..TEST_TIME
+            }));
+            b.pull(PullMode::Scheduled).await.unwrap();
+            b.crash_and_reopen();
+            b.pull(PullMode::Scheduled).await.unwrap();
+            let preserved = b.copies();
+            if edit_copy {
+                assert_eq!(preserved, ["edited copy", "local"]);
+            } else {
+                assert_eq!(preserved, ["local"]);
+            }
+            assert_eq!(b.disk().text(path).as_deref(), Some("remote"));
+            assert!(b.disk().state(&id)["dirty"].is_null());
+            assert!(b.disk().journals.borrow().is_empty());
+            assert_eq!(b.cursor(), 2);
+        }
+    });
 }
 
 #[test]

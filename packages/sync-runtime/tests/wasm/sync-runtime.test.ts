@@ -509,6 +509,21 @@ describe("SyncRuntime", () => {
     expect(recoverInterruptedWrites).toHaveBeenCalledTimes(3);
   });
 
+  it("does not restore configuration after the syncing callback stops the rule update", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const { syncRuntime } = createTestRuntime(vault, {
+      setSyncStatus: status => { if (status === "syncing") syncRuntime.stopAutoSync(); },
+    });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      const reads = vi.spyOn(store, "readEntries");
+      await syncRuntime.reconcileAfterFileRuleChange();
+      expect(reads).not.toHaveBeenCalled();
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
   it("rereads JS config rules after download and commits the entry and ciphertext together", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     const path = `${CONFIG_DIR}/app.json`;

@@ -14,19 +14,19 @@ fn input(op: Operation) -> Input {
     )
     .unwrap()
 }
-fn version() -> Version {
-    Version {
-        entry_id: "a".into(),
-        mutation_id: "m".into(),
-        base_revision: 2,
-    }
+fn mutation() -> crate::store::Mutation {
+    serde_json::from_value(json!({
+        "entryId":"a","mutationId":"m","baseRevision":2,"op":"upsert",
+        "createdAt":1,"encryptedMetadata":"sealed","blobId":"blob-a","hash":"same"
+    }))
+    .unwrap()
 }
 
 #[derive(Default)]
 struct Vault {
     state: Coordinator,
     log: Log,
-    current: RefCell<Vec<Version>>,
+    current: RefCell<Vec<crate::store::Mutation>>,
     local: Option<Row>,
     remote: Option<Row>,
     owner: Option<Row>,
@@ -41,7 +41,7 @@ struct Vault {
 impl Vault {
     fn pending() -> Self {
         Self {
-            current: RefCell::new(vec![version()]),
+            current: RefCell::new(vec![mutation()]),
             local: Some(row("a", "a.md", None)),
             ..Default::default()
         }
@@ -96,25 +96,21 @@ impl coordinator::Store for Vault {
         *e == "stale"
     }
 }
-impl Storage for Vault {
+impl Entries for Vault {
     type Error = &'static str;
-    type Original = ();
-    async fn dirty(&self, id: &str) -> Result<Option<(Version, ())>> {
+    async fn dirty(&self, id: &str) -> Result<Option<crate::store::Mutation>> {
         Ok(self
             .current
             .borrow()
             .iter()
             .find(|v| v.entry_id == id)
-            .cloned()
-            .map(|v| (v, ())))
+            .cloned())
     }
-    async fn status(&self, _: (), patch: Status) -> Result<()> {
+    async fn status(&self, _: crate::store::Mutation, patch: Status) -> Result<()> {
         self.assert_locked();
         self.writes.borrow_mut().push(json!(patch));
         Ok(())
     }
-}
-impl Entries for Vault {
     async fn local_at(&self, path: &str) -> Result<Option<Row>> {
         Ok(self
             .owner
@@ -149,7 +145,13 @@ impl Entries for Vault {
         self.log.save(&update);
         Ok(())
     }
-    async fn replace(&self, _: &str, _: (), patch: Replacement, local: Option<Row>) -> Result<()> {
+    async fn replace(
+        &self,
+        _: &str,
+        _: crate::store::Mutation,
+        patch: Replacement,
+        local: Option<Row>,
+    ) -> Result<()> {
         self.assert_locked();
         self.writes.borrow_mut().push(json!([patch, local]));
         Ok(())
@@ -363,10 +365,11 @@ fn later_lookup_rechecks_selection_and_invalidates_earlier_delete_on_path_change
     b.path = "B.md".into();
     b.request.entry_id = "b".into();
     b.request.mutation_id = "delete-b".into();
-    v.current.get_mut().push(Version {
+    v.current.get_mut().push(crate::store::Mutation {
         entry_id: b.request.entry_id.clone(),
         mutation_id: b.request.mutation_id.clone(),
         base_revision: b.request.mutation.base_revision,
+        ..mutation()
     });
     v.on_lookup = Some(|v, path| {
         if path == "B.md" {

@@ -1,4 +1,6 @@
-use super::{Action, Commit, Deferral, Driver, Open, Outcome, Progress, Staged, Upload, prepare};
+use super::{
+    Action, Commit, Deferral, Driver, Open, Outcome, Progress, Staged, Submission, Upload, prepare,
+};
 use std::cell::RefCell;
 
 pub(super) async fn prepare<I: Upload>(
@@ -9,7 +11,7 @@ pub(super) async fn prepare<I: Upload>(
 ) -> Result<Outcome, I::Error> {
     io.authenticate(file).await?;
     progress
-        .register(io.mutation_id(file)?)
+        .register(io.mutation_id(file))
         .map_err(I::invalid)?;
     let input = match io.open(file).await? {
         Open::Deferred => return Ok(Outcome::Deferred),
@@ -56,12 +58,12 @@ pub(super) async fn commit<I: Commit>(
     restored: &mut Vec<I::File>,
     progress: &Progress,
 ) -> Result<(), I::Error> {
-    let complete = |file: &I::File| progress.complete(io.mutation_id(file)?).map_err(I::invalid);
+    let complete = |file: &I::File| progress.complete(io.mutation_id(file)).map_err(I::invalid);
     let mut entries = vec![];
     for (file, outcome) in batch {
         let reason = match outcome {
             Outcome::Ready(request) => {
-                entries.push((file, request.as_ref()));
+                entries.push(Submission { file, request });
                 continue;
             }
             Outcome::Deferred => {
@@ -79,13 +81,13 @@ pub(super) async fn commit<I: Commit>(
         return Ok(());
     }
     let send = async {
-        let mut files: Vec<_> = entries.iter().map(|(file, _)| (*file).clone()).collect();
-        let (checks, verification) = io.verify(&files).await?;
-        if checks.len() != files.len() {
+        let (checks, verification) = io.verify(&entries).await?;
+        if checks.len() != entries.len() {
             return Err(I::invalid("Missing push verification"));
         }
         let mut ready = vec![];
-        for (&(file, request), check) in entries.iter().zip(checks) {
+        for (submission, check) in entries.iter().zip(checks) {
+            let Submission { file, request } = *submission;
             if let Some(reason) = check {
                 driver.borrow_mut().defer(request.entry_id.clone(), reason);
                 let message = match reason {
@@ -100,20 +102,18 @@ pub(super) async fn commit<I: Commit>(
                 complete(file)?;
                 io.failed(file, message)?;
             } else {
-                ready.push((file, request));
+                ready.push(Submission { file, request });
             }
         }
         entries = ready;
         if entries.is_empty() {
             return Ok(None);
         }
-        files.clear();
-        files.extend(entries.iter().map(|(file, _)| (*file).clone()));
+        let replies = io.send(&entries, verification).await?;
         let requests = entries
             .iter()
-            .map(|(_, request)| (*request).clone())
+            .map(|submission| submission.request.clone())
             .collect();
-        let replies = io.send(&files, verification).await?;
         driver
             .borrow_mut()
             .match_results(requests, replies)
@@ -125,9 +125,9 @@ pub(super) async fn commit<I: Commit>(
         Ok(None) => return Ok(()),
         Ok(Some(value)) => value,
         Err(e) => {
-            for &(f, _) in &entries {
-                io.end_transfer(f, false)?;
-                io.failed(f, "commit_failed")?;
+            for submission in &entries {
+                io.end_transfer(submission.file, false)?;
+                io.failed(submission.file, "commit_failed")?;
             }
             return Err(e);
         }
@@ -136,7 +136,8 @@ pub(super) async fn commit<I: Commit>(
         io.forget(&id)?;
     }
     let mut accepted = vec![];
-    for (&(file, _), revision) in entries.iter().zip(effects.revisions) {
+    for (submission, revision) in entries.iter().zip(effects.revisions) {
+        let file = submission.file;
         io.end_transfer(file, revision.is_some())?;
         if let Some(revision) = revision {
             accepted.push((file.clone(), revision))
@@ -161,7 +162,7 @@ pub(super) async fn commit<I: Commit>(
             error,
             action,
         } = repair;
-        let (file, _) = entries[index];
+        let file = entries[index].file;
         let copied = if matches!(action, Action::Stale) {
             false
         } else {

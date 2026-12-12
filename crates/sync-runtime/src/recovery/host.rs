@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 use sync_platform::{Bytes, Crypto};
 
 use super::{
-    CopyIo, Destination, DownloadIo, Header, Install, JournalStore, JournalWrite, MergeIo,
-    PathKind, Repair, Replay, install, interrupted, save_copy,
+    CopyIo, Destination, DownloadIo, Install, JournalWrite, MergeIo, PathKind, Repair, install,
+    interrupted, replay_download, replay_merge, save_copy,
 };
 use crate::{
     Operation, crypto,
@@ -169,10 +169,6 @@ fn cipher_error<H: BlobIo>(error: crypto::Error<H::Error>) -> H::Error {
     }
 }
 
-fn utf8<B: Bytes>(bytes: &B) -> bool {
-    std::str::from_utf8(&bytes.to_vec()).is_ok()
-}
-
 fn remote(row: &Row) -> RemoteRow {
     RemoteRow {
         entry_id: row.entry_id.clone(),
@@ -201,9 +197,9 @@ fn number(value: f64) -> String {
 }
 
 /// File access shared by installs and replays.
-pub struct Files<'a, H: sync_platform::Content> {
-    pub host: &'a H,
-    pub reservation: H::Reservation,
+pub(super) struct Files<'a, H: sync_platform::Content> {
+    pub(super) host: &'a H,
+    pub(super) reservation: H::Reservation,
 }
 
 impl<H: FileIo> Files<'_, H> {
@@ -224,14 +220,14 @@ impl<H: FileIo> Files<'_, H> {
     }
 
     /// The bytes and hash of a regular file, charging its working memory.
-    pub async fn read_file(&self, path: &str) -> Result<Option<(String, H::Bytes)>, H::Error> {
+    async fn read_file(&self, path: &str) -> Result<Option<(String, H::Bytes)>, H::Error> {
         self.read_existing(path, async |size| {
             self.host.verified_read(path, size, &self.reservation).await
         })
         .await
     }
 
-    pub async fn read_hash(&self, path: &str) -> Result<Option<String>, H::Error> {
+    async fn read_hash(&self, path: &str) -> Result<Option<String>, H::Error> {
         Ok(self.read_file(path).await?.map(|(hash, _)| hash))
     }
 }
@@ -257,7 +253,7 @@ impl<H: BlobIo> Files<'_, H> {
     }
 
     /// Staged ciphertext from a journal, authenticated and verified.
-    pub async fn read_staged(
+    async fn read_staged(
         &self,
         ciphertext: &H::Bytes,
         blob_id: &str,
@@ -389,39 +385,47 @@ async fn save_merge<E, B>(
         .await
 }
 
+/// Revalidate after reading the comparison bytes, immediately before the host
+/// can change the file. A declined comparison leaves the live bytes intact.
+async fn replace<H: FileIo>(
+    host: &H,
+    path: &str,
+    source: &H::Bytes,
+    replacement: &H::Bytes,
+) -> Result<bool, H::Error> {
+    host.for_write()?
+        .replace_if_unchanged(path, source, replacement)
+        .await
+}
+
 /// A rejected write may have changed the file. Only cancel the journal when
 /// storage confirms that the comparison failed before it wrote anything.
-pub async fn replace_text<H: FileIo + JournalIo<H::Error, H::Bytes>>(
+pub(crate) async fn replace_text<H: FileIo + JournalIo<H::Error, H::Bytes>>(
     host: &H,
     path: &str,
     source: &H::Bytes,
     bytes: &H::Bytes,
     transfer: &H::Transfer,
     intent: Option<&MergeIntent>,
-) -> Result<(), H::Error> {
+) -> Result<bool, H::Error> {
     if let Some(intent) = intent {
         save_merge(host, intent, false).await?;
     }
     host.begin(transfer, "write").await?;
-    let installed = async {
-        host.for_write()?
-            .replace_if_unchanged(path, source, bytes)
-            .await
-    }
-    .await;
+    let installed = replace(host, path, source, bytes).await;
     if !host.finish_stage(transfer, "write", installed, |written| *written)? {
         if let Some(intent) = intent {
             host.for_write()?.remove_journal(&intent.entry_id).await?;
         }
-        return Err(host.changed(vec![path.into()]));
+        return Ok(false);
     }
     if let Some(intent) = intent {
         save_merge(host, intent, true).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
-pub async fn preserve_merge<H: Host>(
+pub(crate) async fn preserve_merge<H: Host>(
     host: &H,
     reservation: H::Reservation,
     intent: &MergeIntent,
@@ -435,11 +439,15 @@ pub async fn preserve_merge<H: Host>(
         intent.clone(),
         Some((hash.clone(), bytes)),
     );
-    super::preserve(&replay, &replay.base, &intent.path, hash).await
+    let source = replay.source(&intent.path).await?;
+    super::preserve(&replay, &replay.base, &intent.path, hash, source).await
 }
 
 /// Records a merge as installed locally and rebased for upload.
-pub async fn commit_merge<E>(host: &impl EntryWrites<E>, intent: &MergeIntent) -> Result<(), E> {
+pub(crate) async fn commit_merge<E>(
+    host: &impl EntryWrites<E>,
+    intent: &MergeIntent,
+) -> Result<(), E> {
     let m = &intent.mutation;
     host.for_write()?
         .run(Op::ApplyRemote(remote(&intent.base())))
@@ -481,15 +489,25 @@ pub async fn commit_merge<E>(host: &impl EntryWrites<E>, intent: &MergeIntent) -
         .await
 }
 
+/// Verified remote content to use as the new revision or merge base.
+pub(crate) struct DownloadRevision {
+    pub entry_id: String,
+    pub revision: u64,
+    pub updated_at: f64,
+    pub blob: Blob,
+}
+
 /// A pulled file to install through a journal.
-pub struct Download<'a, B, T> {
-    pub plan: &'a Value,
+pub(crate) struct Download<'a, B, T> {
+    pub revision: &'a DownloadRevision,
+    pub path: &'a str,
+    pub previous: Option<&'a Blob>,
     pub bytes: &'a B,
     pub transfer: &'a T,
     pub ciphertext: Option<&'a B>,
 }
 
-pub struct InstallPlan<'a, B> {
+pub(crate) struct InstallPlan<'a, B> {
     pub expected: Option<&'a str>,
     pub pending: Option<&'a str>,
     /// Rust decided the replaced file is auto-merge text.
@@ -504,22 +522,15 @@ struct Target<'a, H: FileIo + JournalIo<H::Error, H::Bytes>> {
     files: Files<'a, H>,
     path: &'a str,
     bytes: &'a H::Bytes,
-    compare: Option<H::Bytes>,
     journal: &'a str,
     entry_id: &'a str,
 }
 
 impl<H: FileIo + JournalIo<H::Error, H::Bytes>> Destination for Target<'_, H> {
     type Error = H::Error;
-    async fn replace(&self) -> Result<bool, H::Error> {
-        let compare = self
-            .compare
-            .as_ref()
-            .ok_or_else(|| H::invalid("Missing comparison source."))?;
-        self.host
-            .for_write()?
-            .replace_if_unchanged(self.path, compare, self.bytes)
-            .await
+    type Bytes = H::Bytes;
+    async fn replace(&self, expected: &H::Bytes) -> Result<bool, H::Error> {
+        replace(self.host, self.path, expected, self.bytes).await
     }
     async fn create(&self) -> Result<bool, H::Error> {
         self.host
@@ -542,58 +553,49 @@ impl<H: FileIo + JournalIo<H::Error, H::Bytes>> Destination for Target<'_, H> {
     }
 }
 
-fn can_replace_text<H: sync_platform::VaultContent>(
-    host: &H,
-    path: &str,
-    source: &H::Bytes,
-    replacement: &H::Bytes,
-) -> Result<bool, H::Error> {
-    Ok(utf8(replacement) && host.comparable(source, path)?)
-}
-
 /// Journals a pulled file, then writes it. A crash at any point leaves a
 /// journal that recovery can finish or undo.
-pub async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> + BlobIo>(
+pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> + BlobIo>(
     host: &H,
     write: Download<'_, H::Bytes, H::Transfer>,
     plan: InstallPlan<'_, H::Bytes>,
     reservation: &H::Reservation,
-) -> Result<(), H::Error> {
+) -> Result<bool, H::Error> {
     let files = Files {
         host,
         reservation: reservation.clone(),
     };
-    let missing = || H::invalid("Cannot stage a remote write without content.");
-    let p = write.plan;
-    let path = p["finalPath"].as_str().ok_or_else(missing)?;
-    let state = &p["state"];
-    let blob_id = state["blobId"].as_str().ok_or_else(missing)?;
-    let hash = p["hash"].as_str().ok_or_else(missing)?;
-    let entry_id = state["entryId"].as_str().ok_or_else(missing)?;
-    let (source, source_ciphertext, text) =
-        capture_source(&files, p, path, plan.expected, plan.text).await?;
+    let path = write.path;
+    let revision = write.revision;
+    let (source, source_ciphertext, text) = match plan.expected {
+        Some(hash) => {
+            let Some(source) =
+                capture_source(&files, write.previous, path, hash, plan.text).await?
+            else {
+                return Ok(false);
+            };
+            (Some(source.blob), source.ciphertext, source.text)
+        }
+        None => (None, None, None),
+    };
     if let Some(ciphertext) = write.ciphertext {
         host.retain(reservation, ciphertext.len() as f64 * 2.0)?;
     }
     let journal_id = host.uuid()?;
-    let invalid = || H::invalid("Invalid pull plan");
     let intent = DownloadIntent {
         kind: DownloadKind::Download,
-        entry_id: entry_id.into(),
+        entry_id: revision.entry_id.clone(),
         path: path.into(),
         local_path: plan
             .local_path
             .filter(|local| *local != path)
             .map(Into::into),
-        revision: state["revision"].as_u64().ok_or_else(invalid)?,
-        remote_updated_at: state["updatedAt"].as_f64().ok_or_else(invalid)?,
+        revision: revision.revision,
+        remote_updated_at: revision.updated_at,
         journal_id: journal_id.clone(),
         created_at: host.now(),
         source,
-        target: Blob {
-            blob_id: blob_id.into(),
-            hash: hash.into(),
-        },
+        target: revision.blob.clone(),
         pending_mutation_id: plan.pending.map(Into::into),
         displaced: None,
         extra: Map::new(),
@@ -605,9 +607,11 @@ pub async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> + BlobIo
             target: write.ciphertext.cloned(),
         })
         .await?;
-    let compare = match (plan.merge_source, text) {
-        (Some(source), _) => Some(source.clone()),
-        (None, Some(text)) if can_replace_text(host, path, &text, write.bytes)? => Some(text),
+    let compare = match (plan.merge_source, text.as_ref()) {
+        (Some(source), _) => Some(source),
+        (None, Some(text)) if crate::vault::can_replace_text(host, path, text, write.bytes)? => {
+            Some(text)
+        }
         _ => None,
     };
     let target = Target {
@@ -615,60 +619,50 @@ pub async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> + BlobIo
         files,
         path,
         bytes: write.bytes,
-        compare: compare.clone(),
         journal: &journal_id,
-        entry_id,
+        entry_id: &revision.entry_id,
     };
     host.begin(write.transfer, "write").await?;
-    let installed = install(
-        &target,
-        Install {
-            expected: plan.expected.map(Into::into),
-            compare: compare.is_some(),
-            create: host.creates_atomically(),
-        },
-    )
-    .await;
-    if !host.finish_stage(write.transfer, "write", installed, |written| *written)? {
-        return Err(host.changed(vec![path.into()]));
-    }
-    Ok(())
+    let precondition = match (compare, plan.expected, host.creates_atomically()) {
+        (Some(bytes), _, _) => Install::Replace(bytes),
+        (None, None, true) => Install::Create,
+        (None, expected, _) => Install::Verify(expected),
+    };
+    let installed = install(&target, precondition).await;
+    host.finish_stage(write.transfer, "write", installed, |written| *written)
+}
+
+struct CapturedSource<B> {
+    blob: Blob,
+    ciphertext: Option<B>,
+    text: Option<B>,
 }
 
 /// Only a conditional text replacement keeps the original plaintext alive.
 async fn capture_source<H: FileIo + BlobIo>(
     files: &Files<'_, H>,
-    plan: &Value,
+    previous: Option<&Blob>,
     path: &str,
-    expected: Option<&str>,
+    expected: &str,
     text: bool,
-) -> Result<(Option<Blob>, Option<H::Bytes>, Option<H::Bytes>), H::Error> {
+) -> Result<Option<CapturedSource<H::Bytes>>, H::Error> {
     let host = files.host;
-    let Some(expected) = expected else {
-        return Ok((None, None, None));
-    };
-    let changed = || host.changed(vec![path.into()]);
     let Some((hash, bytes)) = files.read_file(path).await? else {
-        return Err(changed());
+        return Ok(None);
     };
     if hash != expected {
-        return Err(changed());
+        return Ok(None);
     }
-    let kept = text.then(|| bytes.clone());
-    let existing = &plan["existing"];
-    if let Some(old) = existing["blobId"].as_str()
-        && existing["hash"].as_str() == Some(&hash)
-        && let Some((Some(cached), _)) = host.cached(old).await?
+    if let Some(previous) = previous
+        && previous.hash == hash
+        && let Some((Some(cached), _)) = host.cached(&previous.blob_id).await?
         && cached == hash
     {
-        return Ok((
-            Some(Blob {
-                blob_id: old.into(),
-                hash,
-            }),
-            None,
-            kept,
-        ));
+        return Ok(Some(CapturedSource {
+            blob: previous.clone(),
+            ciphertext: None,
+            text: text.then_some(bytes),
+        }));
     }
     let blob_id = host.uuid()?;
     host.retain(&files.reservation, bytes.len() as f64 * 4.0)?;
@@ -677,17 +671,21 @@ async fn capture_source<H: FileIo + BlobIo>(
         .encrypt_blob(&bytes, &blob_id)
         .await
         .map_err(cipher_error::<H>)?;
-    Ok((Some(Blob { blob_id, hash }), Some(sealed), kept))
+    Ok(Some(CapturedSource {
+        blob: Blob { blob_id, hash },
+        ciphertext: Some(sealed),
+        text: text.then_some(bytes),
+    }))
 }
 
-pub struct ReplayFile<'a, H: Host, I> {
+struct ReplayFile<'a, H: Host, I> {
     files: Files<'a, H>,
     base: Row,
     disk: RefCell<Option<(String, H::Bytes)>>,
     journal: I,
 }
 
-pub struct DownloadJournal<B> {
+struct DownloadJournal<B> {
     intent: RefCell<DownloadIntent>,
     source: Option<B>,
     target: Option<B>,
@@ -695,7 +693,7 @@ pub struct DownloadJournal<B> {
     replacement: RefCell<Option<B>>,
 }
 
-pub struct MergeJournal<B> {
+struct MergeJournal<B> {
     intent: MergeIntent,
     merged: RefCell<Option<(String, B)>>,
 }
@@ -876,13 +874,7 @@ where
     async fn replace_disk(&self, path: &str) -> Result<(), H::Error> {
         let (_, disk) = self.disk_bytes()?;
         let replacement = self.replacement().await?;
-        if !self
-            .files
-            .host
-            .for_write()?
-            .replace_if_unchanged(path, &disk, &replacement)
-            .await?
-        {
+        if !replace(self.files.host, path, &disk, &replacement).await? {
             return Err(self.files.host.changed(vec![path.into()]));
         }
         Ok(())
@@ -975,7 +967,7 @@ impl<H: Host> DownloadIo for DownloadReplay<'_, H> {
         // Decode text only after the partial-write check has ruled out an independent edit.
         let compare = match &disk {
             Some((_, disk)) if desired => {
-                can_replace_text(self.files.host, path, disk, &replacement)?
+                crate::vault::can_replace_text(self.files.host, path, disk, &replacement)?
             }
             _ => false,
         };
@@ -1125,23 +1117,6 @@ impl<H: Host> MergeIo for MergeReplay<'_, H> {
     }
 }
 
-/// Recovery state for one store: the current journal and its exclusive reservation.
-pub struct Journals<H: Host> {
-    pub host: H,
-    reservation: RefCell<Option<H::Reservation>>,
-    current: RefCell<Option<Stored<H::Bytes>>>,
-}
-
-impl<H: Host> Journals<H> {
-    pub fn new(host: H) -> Self {
-        Self {
-            host,
-            reservation: RefCell::new(None),
-            current: RefCell::new(None),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StateView {
@@ -1168,61 +1143,15 @@ impl From<StateView> for super::EntryState {
     }
 }
 
-impl<'a, H: Host> JournalStore for &'a Journals<H> {
-    type Error = H::Error;
-    type Download = DownloadReplay<'a, H>;
-    type Merge = MergeReplay<'a, H>;
-
-    async fn restore_files(&self) -> Result<(), H::Error> {
-        self.host.for_write()?.restore_files().await
-    }
-    async fn intents(&self) -> Result<Vec<String>, H::Error> {
-        self.host.journal_ids().await
-    }
-    async fn reserve(&self) -> Result<(), H::Error> {
-        let reservation = self.host.reserve_exclusive().await?;
-        *self.reservation.borrow_mut() = Some(reservation);
-        Ok(())
-    }
-    fn release(&self) {
-        self.current.borrow_mut().take();
-        if let Some(reservation) = self.reservation.borrow_mut().take() {
-            self.host.release(&reservation);
-        }
-    }
-    async fn load(&self, id: &str) -> Result<Option<Header>, H::Error> {
-        self.current.borrow_mut().take();
-        let Some(stored) = self.host.journal(id).await? else {
-            return Ok(None);
-        };
-        let header = match &stored.intent {
-            Intent::Download(intent) => Header {
-                path: intent.path.clone(),
-                local_path: intent.local_path.clone(),
-                journal_id: Some(intent.journal_id.clone()),
-            },
-            Intent::Merge(intent) => Header {
-                path: intent.path.clone(),
-                local_path: None,
-                journal_id: None,
-            },
-        };
-        *self.current.borrow_mut() = Some(stored);
-        Ok(Some(header))
-    }
-    async fn excluded(&self, path: &str) -> Result<bool, H::Error> {
-        self.host.excluded(path).await
-    }
-    async fn open(&self) -> Result<Replay<Self::Download, Self::Merge>, H::Error> {
-        let missing = || H::invalid("Missing journal reservation.");
-        let reservation = self.reservation.borrow().clone().ok_or_else(missing)?;
-        let stored = self.current.borrow_mut().take().ok_or_else(missing)?;
+impl<H: Host> Files<'_, H> {
+    pub(super) async fn replay(&self, stored: Stored<H::Bytes>) -> Result<bool, H::Error> {
         let state: Option<StateView> = self
             .host
             .query(Query::State(stored.intent.entry_id().into()))
             .await?;
         let entries: super::EntryState = state.map(Into::into).unwrap_or_default();
-        let host = &self.host;
+        let host = self.host;
+        let reservation = self.reservation.clone();
         match stored.intent {
             Intent::Download(intent) => {
                 let pending = entries.pending.as_ref().map(|p| p.mutation_id.clone());
@@ -1234,7 +1163,7 @@ impl<'a, H: Host> JournalStore for &'a Journals<H> {
                     target_hash: intent.target.hash.clone(),
                     restore_previous: intent.displaced.as_ref().map(|d| d.restore_previous),
                 }) else {
-                    return Ok(Replay::Done);
+                    return Ok(true);
                 };
                 let base = Row {
                     entry_id: intent.entry_id.clone(),
@@ -1249,7 +1178,7 @@ impl<'a, H: Host> JournalStore for &'a Journals<H> {
                 };
                 let io = DownloadReplay {
                     files: Files { host, reservation },
-                    base: base.clone(),
+                    base,
                     disk: RefCell::new(None),
                     journal: DownloadJournal {
                         intent: RefCell::new(intent),
@@ -1259,7 +1188,7 @@ impl<'a, H: Host> JournalStore for &'a Journals<H> {
                         replacement: RefCell::new(None),
                     },
                 };
-                Ok(Replay::Download { io, base, run })
+                replay_download(&io, &io.base, run).await
             }
             Intent::Merge(intent) => {
                 let Some(run) = entries.merge(super::MergeMetadata {
@@ -1273,22 +1202,12 @@ impl<'a, H: Host> JournalStore for &'a Journals<H> {
                     keep_source: intent.keep_source.unwrap_or(false),
                     staged: intent.staged.is_some(),
                 }) else {
-                    return Ok(Replay::Done);
+                    return Ok(true);
                 };
                 let io = MergeReplay::new(host, reservation, intent, None);
-                Ok(Replay::Merge {
-                    base: io.base.clone(),
-                    io,
-                    run,
-                })
+                replay_merge(&io, &io.base, run).await
             }
         }
-    }
-    async fn discard(&self, journal: &str) -> Result<(), H::Error> {
-        self.host.for_write()?.discard_staged(journal).await
-    }
-    async fn remove(&self, id: &str) -> Result<(), H::Error> {
-        self.host.for_write()?.remove_journal(id).await
     }
 }
 

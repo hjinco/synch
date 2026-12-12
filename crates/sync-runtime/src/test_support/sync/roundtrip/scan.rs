@@ -17,17 +17,7 @@ impl Runtime for &Device {
     fn store_changed(&self, _: &str) -> String {
         "store changed".into()
     }
-    async fn scan(&self) -> Result<()> {
-        operations::LocalHost::queue_scan(*self)?.await.map(drop)
-    }
-    async fn recover(&self) -> Result<()> {
-        let operation = operations::FileOperation::new(self, true);
-        self.vault
-            .replay(&self.engine.coordinator().unwrap(), &|phase| {
-                operation.check(phase)
-            })
-            .await
-    }
+
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize> {
         operations::config::apply(&self.engine.coordinator().unwrap(), *self, ids, || Ok(())).await
     }
@@ -53,7 +43,7 @@ impl Disk {
         })
     }
 }
-struct Scanner<'a> {
+pub(crate) struct Scanner<'a> {
     disk: &'a Disk,
 }
 impl<'a> reconcile::Scan for Scanner<'a> {
@@ -123,34 +113,62 @@ impl<'a> reconcile::Scan for Scanner<'a> {
 }
 
 impl operations::LocalHost for &Device {
+    type FileStore = Rc<Vault>;
+    fn attachment(&self) -> Option<operations::Attachment<Rc<Vault>>> {
+        self.engine.attached()
+    }
+    async fn replay_files(&self, attachment: &operations::Attachment<Rc<Vault>>) -> Result<()> {
+        let operation = attachment.file_operation(self, "local work")?;
+        attachment
+            .store
+            .replay(&attachment.state, &|phase| operation.check(phase))
+            .await
+    }
     fn invalid(message: &'static str) -> String {
         message.into()
     }
     async fn local_activity<T>(&self, work: impl AsyncFnOnce() -> Result<T>) -> Result<T> {
         work().await
     }
-    fn scanning(&self, _: bool) -> Result<()> {
+    fn scanning(&self, active: bool) -> Result<()> {
+        if active {
+            self.live.callback("scanning");
+        }
         Ok(())
     }
     fn deleted(&self, _: Vec<String>) -> Result<()> {
         Ok(())
     }
-    async fn scan_files(&self) -> Result<reconcile::Summary> {
-        self.engine
-            .scan(
-                self,
-                |_| {
-                    let disk = self.disk();
-                    let options =
-                        reconcile::Options::new(true, true, !disk.hidden.is_empty(), None);
-                    Ok((options, async move || Ok(Scanner { disk })))
-                },
-                |e| e == "stale",
-            )
-            .await
+}
+
+impl Device {
+    pub(crate) async fn scan(&self) -> Result<()> {
+        operations::queue_scan(self)?.await.map(drop)
     }
 }
 
+impl<'a> operations::ScanHost for &'a Device {
+    type Listing = Scanner<'a>;
+    fn prepare_listing(
+        &self,
+        _: Rc<Vault>,
+    ) -> Result<(reconcile::Options, impl AsyncFn() -> Result<Self::Listing>)> {
+        let disk = self.disk();
+        if let Some(reattach) = self.live.invalidate_listing.take() {
+            invalidate(self, reattach);
+        }
+        Ok((
+            reconcile::Options::new(true, true, !disk.hidden.is_empty(), None),
+            async move || {
+                self.live.listing().await?;
+                Ok(Scanner { disk })
+            },
+        ))
+    }
+    fn stale_listing(&self, error: &String) -> bool {
+        error == "stale"
+    }
+}
 #[test]
 fn scan_and_watcher_preserve_the_same_edit_base_and_file_stat() {
     for watcher in [false, true] {
@@ -236,23 +254,8 @@ fn scan_setup_cannot_attach_an_old_listing_to_a_new_operation() {
         crate::test_support::run_ready(async {
             let (a, _) = pair();
             a.disk().put("note.md", "local");
-            let error = a
-                .engine
-                .scan(
-                    &&a,
-                    |_| {
-                        invalidate(&a, reattach);
-                        let disk = a.disk();
-                        Ok((
-                            reconcile::Options::new(true, true, false, None),
-                            async move || Ok(Scanner { disk }),
-                        ))
-                    },
-                    |_| false,
-                )
-                .await
-                .err()
-                .unwrap();
+            a.live.invalidate_listing.set(Some(reattach));
+            let error = a.scan().await.unwrap_err();
             assert_eq!(
                 error,
                 if reattach {
@@ -265,5 +268,12 @@ fn scan_setup_cannot_attach_an_old_listing_to_a_new_operation() {
             (&a).scan().await.unwrap();
             assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
         });
+    }
+}
+
+impl Device {
+    pub(super) async fn recover(&self) -> Result<()> {
+        let attachment = self.engine.attachment()?;
+        operations::LocalHost::replay_files(&self, &attachment).await
     }
 }

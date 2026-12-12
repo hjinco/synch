@@ -14,6 +14,7 @@ fn manual_sync_joins_initialization_and_waits_for_the_unblocked_upload() {
     async {
         let (a, b) = pair();
         blocked(&a).await;
+        a.live.events.take();
         a.live.limit.set(None);
         a.live.deferred.set(true);
         a.live.initializing.close();
@@ -250,6 +251,7 @@ fn cursor_mismatch_stops_before_any_file_work_or_retry() {
     async {
         let (a, _) = pair();
         a.edit(PATH, "pending").await;
+        a.live.events.take();
         a.vault.cursor.set(10);
         a.engine.start(&a).await.unwrap();
         assert_eq!(a.live.errors.take(), ["history"]);
@@ -321,8 +323,8 @@ fn transient_upload_errors_retry_only_push_and_signal_idle_after_success() {
             let (a, b) = pair();
             a.engine.start(&a).await.unwrap();
             a.finish_connection().await.unwrap();
-            a.live.events.take();
             a.edit(PATH, "retry").await;
+            a.live.events.take();
             a.live.fail_upload.set(Some(error));
             a.engine.core.scheduler.notify_local(&a).unwrap();
             assert_eq!(
@@ -457,10 +459,7 @@ fn live_rules_are_rechecked_before_upload_and_before_commit() {
             assert_eq!(a.remote.uploads.get(), usize::from(!during_read));
             assert_eq!(a.remote.cursor.get(), 0);
             assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
-            operations::LocalHost::queue_scan(&a)
-                .unwrap()
-                .await
-                .unwrap();
+            operations::queue_scan(&a).unwrap().await.unwrap();
             a.retry_after(1000.).await;
             assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
             assert!(a.vault.mutations().await.unwrap().is_empty());
@@ -686,7 +685,7 @@ async fn queue_restore(device: &Device, owner: &str, path: &str) {
     )
     .await
     .unwrap();
-    let row = crate::store::Reconcile::try_from(&mutation::Update::from(edit)).unwrap();
+    let row = crate::store::Reconcile::from(&mutation::Update::from(edit));
     device
         .disk()
         .commit(Op::Reconcile(vec![row]))

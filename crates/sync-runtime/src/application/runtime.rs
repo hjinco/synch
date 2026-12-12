@@ -1,7 +1,7 @@
 use crate::{
     SessionStore,
     coordinator::Coordinator,
-    operations::{FileHost, FileOperation, FileSelection, Operations, PullMode},
+    operations::{FileOperation, FileSelection, Operations, PullMode, ScanHost, queue_scan},
     pull::{Options, PullService, Workspace},
     scheduler::{
         self, Tick, Timer,
@@ -26,7 +26,8 @@ pub trait Replica<T>: Isolated {
     /// Keep platform resources and progress reporting alive until the pull finishes.
     async fn with_workspace(
         &self,
-        store: T,
+        attachment: &crate::operations::Attachment<T>,
+        rules: crate::operations::FileVersion,
         socket: Self::Socket,
         work: impl AsyncFnOnce(
             &Self::Workspace,
@@ -37,18 +38,25 @@ pub trait Replica<T>: Isolated {
 }
 
 pub trait SessionHost<S: Socket>:
-    Host<Socket = S, Error = S::Error> + scheduler::Runtime<Error = S::Error, Session = S>
+    Host<Socket = S, Error = S::Error> + scheduler::Runtime<Error = S::Error>
 {
     type Abort: Abort;
     fn lifetimes(&self) -> &Lifetimes<S, Self::Abort>;
 }
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
-    pub(super) fn attached(&self) -> Option<(T, Coordinator)> {
-        self.store.borrow().clone()
+    pub fn attached(&self) -> Option<crate::operations::Attachment<T>> {
+        self.store
+            .borrow()
+            .clone()
+            .map(|(store, state)| crate::operations::Attachment {
+                store,
+                state,
+                watch: self.core.scheduler.watch_store(),
+            })
     }
 
-    pub(super) fn attachment(&self) -> Result<(T, Coordinator), S::Error> {
+    pub(crate) fn attachment(&self) -> Result<crate::operations::Attachment<T>, S::Error> {
         self.attached().ok_or_else(T::missing)
     }
 
@@ -57,13 +65,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         &self,
         read: impl AsyncFnOnce(T) -> Result<V, S::Error>,
     ) -> Result<Option<V>, S::Error> {
-        let Some(store) = self.store() else {
+        let Some(attachment) = self.attached() else {
             return Ok(None);
         };
-        self.core
-            .scheduler
-            .watch_store()
-            .during(T::changed, async || read(store).await)
+        attachment
+            .watch
+            .during(T::changed, async || read(attachment.store).await)
             .await
             .map(Some)
     }
@@ -98,88 +105,61 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         .map(Option::unwrap_or_default)
     }
 
-    /// Bind the store before reading host options. A stale path snapshot can
-    /// reopen the listing, but every attempt belongs to the same attachment.
-    pub async fn scan<R, I, F>(
-        &self,
-        host: &R,
-        prepare: impl FnOnce(T) -> Result<(crate::reconcile::Options, F), S::Error>,
-        stale: impl Fn(&S::Error) -> bool,
-    ) -> Result<crate::reconcile::Summary, S::Error>
-    where
-        R: FileHost<Error = S::Error>,
-        I: crate::reconcile::Scan<Error = S::Error>,
-        F: AsyncFn() -> Result<I, S::Error>,
-    {
-        let (store, state) = self.attachment()?;
-        self.core
-            .reconcile(
-                &state,
-                || host.changed(),
-                || host.store_changed("local work"),
-                || {
-                    let policy = FileOperation::new(host, store.deferred());
-                    let (options, open) = prepare(store)?;
-                    Ok((options, policy, open))
-                },
-                stale,
-            )
-            .await
-    }
-
     pub(crate) async fn pull<
-        R: FileHost<Error = S::Error>,
+        R: ScanHost<FileStore = T, Error = S::Error>,
         I: Workspace<Error = S::Error>,
         B: std::borrow::Borrow<I>,
     >(
         &self,
         host: &R,
+        attachment: crate::operations::Attachment<T>,
         mode: PullMode,
         open: impl FnOnce(T, FileOperation<R>) -> (B, Options),
     ) -> Result<(), S::Error> {
-        let (store, state) = self.attachment()?;
-        self.core.pull(host, state, mode, store, open).await
+        self.core.pull(host, attachment, mode, open).await
     }
 
     pub(crate) async fn push<
-        R: FileHost<Error = S::Error>,
+        R: ScanHost<FileStore = T, Error = S::Error>,
         H: crate::push::adapter::Host<Error = S::Error>,
     >(
         &self,
         host: &R,
+        attachment: crate::operations::Attachment<T>,
         batch: crate::push::adapter::Batch<'_, S::Error>,
         authorize: impl AsyncFnOnce() -> Result<String, S::Error>,
         open: impl FnOnce(T, FileOperation<R>, String) -> Result<H, S::Error>,
     ) -> Result<crate::push::service::PushResult, S::Error> {
-        let epoch = self.core.scheduler.store_epoch();
-        let (store, state) = self.attachment()?;
-        self.core.ensure_scanned(host).await?;
-        self.core.check_store(host, epoch, "push")?;
-        host.recover().await?;
-        self.core.check_store(host, epoch, "push")?;
-        let deferred = store.deferred();
-        self.core.check_store(host, epoch, "push")?;
+        let check = || attachment.watch.check(|| host.store_changed("push"));
+        check()?;
+        self.core
+            .ensure_scanned(host, async || queue_scan(host.clone())?.await.map(drop))
+            .await?;
+        check()?;
+        host.replay_files(&attachment).await?;
+        check()?;
+        let policy = attachment.file_operation(host, "push")?;
         if !self.core.scanned() {
             return Err(host.changed());
         }
-        let policy = FileOperation::new(host, deferred);
         (batch.report)(crate::push::progress::Progress::default().snapshot())?;
         let (vault, cursor) = policy
-            .prepare_push(authorize, async || store.cursor().await)
+            .prepare_push(authorize, async || attachment.store.cursor().await)
             .await?;
-        let io = open(store.clone(), policy.clone(), vault.clone())?;
-        self.core.check_store(host, epoch, "push")?;
+        let io = open(attachment.store.clone(), policy.clone(), vault.clone())?;
+        check()?;
         crate::push::adapter::drain(
             io,
             cursor,
             batch,
             crate::push::adapter::Session {
-                state,
-                store,
+                state: attachment.state,
+                store: attachment.store,
                 vault,
                 uploads: &self.uploads,
             },
             policy,
+            async || queue_scan(host.clone())?.await.map(drop),
         )
         .await
     }
@@ -213,13 +193,13 @@ impl<S: Socket, T> Default for SyncRuntime<S, T> {
 
 impl<S: Socket, T> SyncRuntime<S, T> {
     pub(crate) fn set_store(&self, store: T, coordinator: Coordinator) {
-        if !self
+        let changed = !self
             .coordinator()
-            .is_some_and(|current| current.same_store(&coordinator))
-        {
+            .is_some_and(|current| current.same_store(&coordinator));
+        self.store.replace(Some((store, coordinator)));
+        if changed {
             self.change_store();
         }
-        self.store.replace(Some((store, coordinator)));
     }
 
     pub fn store(&self) -> Option<T>
@@ -245,7 +225,6 @@ impl<S: Socket, T> SyncRuntime<S, T> {
 
     fn change_store(&self) {
         self.session.invalidate();
-        self.core.scheduler.timers.cancel(Timer::Periodic);
         self.activities.borrow_mut().invalidate();
         self.core.change_store();
     }
@@ -274,31 +253,49 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         let scheduler = &self.core.scheduler;
         let busy = self.links.connecting() || scheduler.sockets.busy() || scheduler.sync_busy();
         let lease = ReadOnly::reserve(scheduler.schedule.clone(), busy).map_err(I::invalid)?;
-        let attachment = self.store.borrow().clone();
         let watch = scheduler.watch_store();
+        let attachment = self.attached();
+        let rules = self.core.file_version();
         Ok(scheduler.drains.submit(move || async move {
             lease.check_open().map_err(I::invalid)?;
             check_session::<I>(&watch)?;
-            let (store, coordinator) =
+            let attachment =
                 attachment.ok_or_else(|| I::invalid("Sync store is not initialized."))?;
-            if crate::store::has_local_changes(store.tables())
+            let pending = crate::store::has_local_changes(attachment.store.tables())
                 .await
-                .map_err(Into::into)?
-            {
+                .map_err(Into::into)?;
+            check_session::<I>(&attachment.watch)?;
+            if pending {
                 return Err(I::invalid(PENDING_CHANGES));
             }
             lease.check_open().map_err(I::invalid)?;
-            isolated(&io, &watch, true, async |socket| {
-                io.with_workspace(store, socket, async |workspace, mut options, check| {
-                    check_session::<I>(&watch)?;
-                    options.read_only = true;
-                    PullService::guarded(coordinator, workspace, options, check)
-                        .pull_once()
-                        .await?;
-                    check_session::<I>(&watch)
-                })
-                .await
-            })
+            isolated(
+                &io,
+                &attachment.watch,
+                async || attachment.store.cursor().await,
+                true,
+                async |socket| {
+                    io.with_workspace(
+                        &attachment,
+                        rules,
+                        socket,
+                        async |workspace, mut options, check| {
+                            check_session::<I>(&watch)?;
+                            options.read_only = true;
+                            PullService::guarded(
+                                attachment.state.clone(),
+                                workspace,
+                                options,
+                                check,
+                            )
+                            .pull_once()
+                            .await?;
+                            check_session::<I>(&watch)
+                        },
+                    )
+                    .await
+                },
+            )
             .await
         }))
     }
@@ -343,25 +340,38 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         host: &H,
         open: impl FnOnce(Rc<Lifetime<S, H::Abort>>) -> I,
         work: impl AsyncFnOnce(S) -> Result<O, S::Error>,
-    ) -> Result<O, S::Error> {
+    ) -> Result<O, S::Error>
+    where
+        T: SessionStore<Error = S::Error>,
+    {
         let scheduler = &self.core.scheduler;
         scheduler
             .track_session(async {
-                let store = scheduler.watch_store();
                 let shared = scheduler
                     .schedule
                     .borrow()
                     .shared_session()
                     .map_err(H::invalid)?;
+                let attachment = self.attachment()?;
                 if !shared {
                     let io = open(host.lifetimes().history());
                     return scheduler
                         .sockets
-                        .submit(move || async move { isolated(&io, &store, false, work).await })
+                        .submit(move || async move {
+                            isolated(
+                                &io,
+                                &attachment.watch,
+                                async || attachment.store.cursor().await,
+                                false,
+                                work,
+                            )
+                            .await
+                        })
                         .await;
                 }
                 let socket = self.links.shared_socket(scheduler, host).await?;
-                store
+                attachment
+                    .watch
                     .during(
                         || H::invalid(crate::scheduler::SESSION_STORE_CHANGED),
                         async || work(socket).await,
@@ -449,7 +459,13 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             Timer::Push => scheduler.push_due(host).await?,
             Timer::SyncRetry => scheduler.retry_due(host).await?,
             Timer::Reconnect => self.links.ensure(scheduler, host).await?,
-            Timer::Poll => scheduler.track_session(scheduler.poll_sources(host)).await,
+            Timer::Poll => {
+                scheduler
+                    .track_session(scheduler.poll_sources(host, async || {
+                        queue_scan(host.scan_io())?.await.map(Into::into)
+                    }))
+                    .await
+            }
         }
         Ok(())
     }

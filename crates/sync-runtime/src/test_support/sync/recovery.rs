@@ -95,15 +95,15 @@ fn an_applied_owner_is_context_only_unless_its_pending_base_needs_reconciliation
                 .any(|w| matches!(w, Write::Supersede { entry_id, .. } if entry_id == "old"))
         );
         assert_eq!(
-            writes
-                .clone()
-                .any(|w| matches!(w, Write::Clear { mutation_id } if mutation_id == "edit-owner")),
+            writes.clone().any(
+                |w| matches!(w, Write::Clear { mutation_id, .. } if mutation_id == "edit-owner")
+            ),
             reconcile
         );
         assert_eq!(
             writes
                 .clone()
-                .any(|w| matches!(w, Write::Install { entry_id } if entry_id == "owner")),
+                .any(|w| matches!(w, Write::Install { entry_id, .. } if entry_id == "owner")),
             reconcile
         );
         let updated = writes.find_map(|w| match w {

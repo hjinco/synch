@@ -4,7 +4,6 @@ use crate::{
     push::run::{Accepted, PushRun, Rejected},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 
 use super::ports::MAX_SAFE_REVISION as MAX_SAFE_INTEGER;
@@ -18,62 +17,13 @@ pub struct Request {
     pub(super) mutation: Mutation,
 }
 
-#[derive(Deserialize)]
-pub struct BatchReply {
-    pub results: Vec<Reply>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Reply {
-    mutation_id: String,
-    entry_id: String,
-    #[serde(flatten)]
-    outcome: Outcome,
-}
-
-// Read only fields relevant to this status. Invalid numbers stay untrusted
-// until the complete batch has been matched against its original requests.
-#[derive(Deserialize)]
-#[serde(
-    tag = "status",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-enum Outcome {
-    Accepted {
-        #[serde(default)]
-        revision: Value,
-        #[serde(default)]
-        cursor: Value,
-    },
-    Rejected {
-        #[serde(default)]
-        code: Value,
-        #[serde(default)]
-        message: Value,
-        #[serde(default)]
-        expected_base_revision: Value,
-        #[serde(default)]
-        received_base_revision: Value,
-        #[serde(default)]
-        details: Value,
-    },
-    #[serde(other)]
-    Invalid,
-}
+mod wire;
+pub use wire::{BatchReply, Reply, WireMutation};
 
 #[derive(Debug, Default)]
 pub struct ServerRejection {
     pub code: String,
     pub message: String,
-}
-
-// Never coerce a string or an unsafe revision into a write or conflict decision.
-// Only absent or null top-level fields fall back to the older nested format.
-fn revision(value: &Value, nested: &Value) -> Option<u64> {
-    let value = if value.is_null() { nested } else { value };
-    value.as_u64().filter(|n| *n <= MAX_SAFE_INTEGER)
 }
 
 #[derive(Default)]
@@ -186,20 +136,9 @@ pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt
         let base_revision = item.mutation.base_revision;
         let blob_id = item.mutation.blob_id.clone();
         let position = receipt.effects.revisions.len();
-        match result.outcome {
-            Outcome::Accepted { revision, cursor } => {
-                let revision = revision.as_u64();
-                // The encrypted metadata authenticates exactly the next revision.
-                if item.mutation.base_revision >= MAX_SAFE_INTEGER
-                    || revision != Some(item.mutation.base_revision + 1)
-                {
-                    return Err("Invalid accepted push revision.".into());
-                }
-                let cursor = cursor
-                    .as_u64()
-                    .filter(|n| *n <= MAX_SAFE_INTEGER)
-                    .ok_or("Invalid accepted push cursor.")?;
-                receipt.effects.revisions.push(revision);
+        match result.for_base(base_revision)? {
+            wire::Decision::Accepted { revision, cursor } => {
+                receipt.effects.revisions.push(Some(revision));
                 receipt.accepted.push(Accepted {
                     entry_id: item.entry_id,
                     cursor,
@@ -209,22 +148,16 @@ pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt
                     receipt.effects.forget.extend(blob_id);
                 }
             }
-            Outcome::Rejected {
-                code,
-                message,
-                expected_base_revision,
-                received_base_revision,
-                details,
+            wire::Decision::Rejected {
+                error,
+                expected,
+                received,
             } => {
-                let error = ServerRejection {
-                    code: code.as_str().ok_or("Invalid push commit result.")?.into(),
-                    message: message.as_str().unwrap_or_default().into(),
-                };
                 let rejection = rejection(RejectionInput {
                     mutation: item.mutation,
                     code: error.code.clone(),
-                    expected: revision(&expected_base_revision, &details["expectedBaseRevision"]),
-                    received: revision(&received_base_revision, &details["receivedBaseRevision"]),
+                    expected,
+                    received,
                 });
                 if matches!(rejection, Rejection::ReplaceBase | Rejection::ForgetAndFail) {
                     receipt.effects.forget.extend(blob_id);
@@ -248,7 +181,6 @@ pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt
                     base_revision,
                 });
             }
-            Outcome::Invalid => return Err("Invalid push commit result.".into()),
         }
     }
     if !by_id.is_empty() {

@@ -18,7 +18,8 @@ pub use session::{ContentSource, PullContent};
 mod window;
 
 pub use application::{
-    Application, AppliedFiles, Conflict, Download, FileEvent, Merge, Remote, Write,
+    Application, AppliedFiles, ApplyFailure, Conflict, DiskExpectation, Download, FileEvent, Merge,
+    Remote, Write,
 };
 pub use content::Content;
 pub use execute::{Apply, ExpectedFile, execute};

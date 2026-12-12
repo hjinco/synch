@@ -74,9 +74,8 @@ where
         self.replay(operation, async move |policy| {
             let owners = J::owners(&policy.host, &store);
             let check = |phase: &str| policy.check(phase);
-            let journals =
-                crate::recovery::host::Journals::new(source.open(store, &policy, &check)?);
-            crate::recovery::recover(&state, &owners, &&journals).await
+            let journal = source.open(store, &policy, &check)?;
+            crate::recovery::recover(&state, &owners, &journal).await
         })
         .await
     }

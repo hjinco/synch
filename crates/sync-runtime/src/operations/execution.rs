@@ -88,6 +88,46 @@ impl<C, E: Clone + 'static> SessionResources<C, E> {
     }
 }
 
+/// The store and path locks captured in one turn, before consulting host callbacks.
+/// Detaching even the same store invalidates this handle's authority to write.
+#[derive(Clone)]
+pub struct Attachment<T> {
+    pub store: T,
+    pub state: crate::coordinator::Coordinator,
+    pub watch: crate::scheduler::StoreWatch,
+}
+
+impl<T> Attachment<T> {
+    pub fn file_operation<H: FileHost>(
+        &self,
+        host: &H,
+        phase: &str,
+    ) -> Result<FileOperation<H>, H::Error>
+    where
+        T: crate::SessionStore<Error = H::Error>,
+    {
+        self.files_at(host, host.operations().file_version(), phase)
+    }
+
+    /// Bind an admission made before a queued socket handshake. Reading host settings
+    /// can synchronously replace the store or invalidate the selection.
+    pub fn files_at<H: FileHost>(
+        &self,
+        host: &H,
+        version: super::FileVersion,
+        phase: &str,
+    ) -> Result<FileOperation<H>, H::Error>
+    where
+        T: crate::SessionStore<Error = H::Error>,
+    {
+        self.watch.check(|| host.store_changed(phase))?;
+        version.check_host(host, phase)?;
+        let operation = FileOperation::at_version(host, version, self.store.deferred());
+        operation.check(phase)?;
+        Ok(operation)
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait FileHost: Runtime + Clone {
     type Resolver;
@@ -106,11 +146,14 @@ pub struct FileOperation<H> {
 }
 
 impl<H: FileHost> FileOperation<H> {
-    pub fn new(host: &H, deferred: bool) -> Self {
-        let ops = host.operations();
+    #[cfg(test)]
+    pub(crate) fn new(host: &H, deferred: bool) -> Self {
+        Self::at_version(host, host.operations().file_version(), deferred)
+    }
+    pub(crate) fn at_version(host: &H, version: super::FileVersion, deferred: bool) -> Self {
         Self {
             host: host.clone(),
-            version: ops.file_version(),
+            version,
             deferred,
         }
     }

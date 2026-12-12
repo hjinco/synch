@@ -225,21 +225,15 @@ fn preserve_rechecks_disk_after_copy_including_a_concurrent_deletion() {
             ..Default::default()
         };
         assert!(
-            preserve(&io, &base(), "a.md", "merged")
+            preserve(&io, &base(), "a.md", "merged", Some("old".into()))
                 .now_or_never()
                 .unwrap()
                 .unwrap()
         );
         if latest == Some("same") {
-            assert_eq!(
-                *io.log.calls.borrow(),
-                ["disk", "copy", "disk", "installed"]
-            );
+            assert_eq!(*io.log.calls.borrow(), ["copy", "disk", "installed"]);
         } else {
-            assert_eq!(
-                *io.log.calls.borrow(),
-                ["disk", "copy", "disk", "remote", "queue"]
-            );
+            assert_eq!(*io.log.calls.borrow(), ["copy", "disk", "remote", "queue"]);
             let u = &io.log.updates.borrow()[0];
             assert_eq!(u["dirty"]["hash"], json!(latest));
             assert_eq!(u["local"]["deleted"], latest.is_none());
@@ -271,106 +265,10 @@ fn repaired_merge_is_marked_before_commit_otherwise_rebase_the_live_edit() {
                 "disk", "repair", "backup", "replace", "mark", "commit", "notify",
             ]
         } else {
-            vec!["disk", "repair", "copy", "remote", "queue", "notify"]
+            vec![
+                "disk", "repair", "copy", "disk", "remote", "queue", "notify",
+            ]
         };
         assert_eq!(*io.log.calls.borrow(), expected);
     }
-}
-
-#[derive(Default)]
-struct Pass {
-    log: Log,
-    excluded: bool,
-    stale_header: Cell<bool>,
-    fail_cleanup: bool,
-}
-impl JournalStore for Pass {
-    type Error = &'static str;
-    type Download = Journal;
-    type Merge = Journal;
-    async fn restore_files(&self) -> Result<()> {
-        self.log.call("restore");
-        Ok(())
-    }
-    async fn intents(&self) -> Result<Vec<String>> {
-        Ok(vec!["a".into(), "b".into(), "c".into()])
-    }
-    async fn reserve(&self) -> Result<()> {
-        self.log.call("reserve");
-        Ok(())
-    }
-    fn release(&self) {
-        self.log.call("release");
-    }
-    async fn load(&self, id: &str) -> Result<Option<Header>> {
-        self.log.call(id);
-        if self.stale_header.replace(false) {
-            return Err("stale");
-        }
-        Ok(Some(Header {
-            path: "a.md".into(),
-            local_path: Some("b.md".into()),
-            journal_id: Some("stage".into()),
-        }))
-    }
-    async fn excluded(&self, _: &str) -> Result<bool> {
-        Ok(self.excluded)
-    }
-    async fn open(&self) -> Result<Replay<Journal, Journal>> {
-        self.log.call("open");
-        Ok(Replay::Download {
-            io: Journal::default(),
-            base: base(),
-            run: download(false),
-        })
-    }
-    async fn discard(&self, id: &str) -> Result<()> {
-        self.log.call(id);
-        Ok(())
-    }
-    async fn remove(&self, id: &str) -> Result<()> {
-        self.log.call("remove");
-        if self.fail_cleanup && id == "b" {
-            Err("stale")
-        } else {
-            Ok(())
-        }
-    }
-}
-#[test]
-fn retries_stale_headers_but_never_repeats_a_partial_replay_or_starts_the_next_entry() {
-    let io = Pass {
-        stale_header: Cell::new(true),
-        fail_cleanup: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        recover(&Default::default(), &EmptyOwners, &io).now_or_never(),
-        Some(Err("stale"))
-    );
-    assert_eq!(
-        *io.log.calls.borrow(),
-        [
-            "restore", "reserve", "a", "a", "open", "stage", "remove", "release", "reserve", "b",
-            "open", "stage", "remove", "release"
-        ]
-    );
-}
-#[test]
-fn excluded_intents_remain_pending_and_release_their_memory() {
-    let io = Pass {
-        excluded: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        recover(&Default::default(), &EmptyOwners, &io).now_or_never(),
-        Some(Ok(false))
-    );
-    assert_eq!(
-        *io.log.calls.borrow(),
-        [
-            "restore", "reserve", "a", "release", "reserve", "b", "release", "reserve", "c",
-            "release"
-        ]
-    );
 }

@@ -80,10 +80,9 @@ enum Prepared<B> {
 }
 
 pub struct Loaded<H: Host> {
-    /// The download plan, as journals record it.
-    plan: Value,
+    revision: recovery::DownloadRevision,
+    previous: Option<recovery::Blob>,
     pub path: String,
-    pub hash: String,
     pub transfer: H::Transfer,
     pub bytes: H::Bytes,
     ciphertext: Option<H::Bytes>,
@@ -114,7 +113,7 @@ impl<H: Host> Payload<H> {
         pending: Option<&str>,
         local_path: Option<&str>,
         text: bool,
-    ) -> Result<(), H::Error>
+    ) -> Result<bool, H::Error>
     where
         R: recovery::FileIo
             + recovery::JournalIo<H::Error, H::Bytes>
@@ -134,7 +133,9 @@ impl<H: Host> Payload<H> {
         recovery::install_download(
             host,
             recovery::Download {
-                plan: &blob.plan,
+                revision: &blob.revision,
+                path: &blob.path,
+                previous: blob.previous.as_ref(),
                 bytes: &blob.bytes,
                 transfer: &blob.transfer,
                 ciphertext: blob.ciphertext.as_ref(),
@@ -153,7 +154,7 @@ impl<H: Host> Payload<H> {
 }
 
 impl<H: Host> Loaded<H> {
-    pub async fn replace<R>(&self, host: &R, local: bool) -> Result<(), H::Error>
+    pub async fn replace<R>(&self, host: &R, local: bool) -> Result<bool, H::Error>
     where
         R: recovery::JournalIo<H::Error, H::Bytes>
             + recovery::FileIo<Error = H::Error, Bytes = H::Bytes, Transfer = H::Transfer>,
@@ -283,14 +284,23 @@ impl<H: Host> Payloads<H> {
     }
 
     /// Keeps the current bytes at `path` for a conflict copy at `destination`.
-    pub async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), H::Error> {
+    pub async fn copy(
+        &self,
+        slot: usize,
+        path: &str,
+        destination: &str,
+    ) -> Result<String, H::Error> {
         let payload = self.slot(slot)?;
-        let bytes = self.read(&payload, path).await?;
+        let size = self.host.size(path).await?;
+        let (hash, bytes) = self
+            .host
+            .verified_read(path, size, &payload.reservation)
+            .await?;
         payload
             .copies
             .borrow_mut()
             .insert(destination.into(), bytes);
-        Ok(())
+        Ok(hash)
     }
 
     pub async fn content(
@@ -357,9 +367,22 @@ impl<H: Host> Payloads<H> {
         }
         let ciphertext = (!plan.cache_base && !host.atomic_writes()).then_some(encrypted);
         let loaded = Loaded {
-            plan: serde_json::to_value(plan).map_err(|_| H::invalid("Invalid pull plan"))?,
+            revision: recovery::DownloadRevision {
+                entry_id: state.entry_id.clone(),
+                revision: state.revision,
+                updated_at: state.updated_at,
+                blob: recovery::Blob {
+                    blob_id: blob_id.into(),
+                    hash,
+                },
+            },
+            previous: plan.existing.and_then(|row| {
+                Some(recovery::Blob {
+                    blob_id: row.blob_id.clone()?,
+                    hash: row.hash.clone()?,
+                })
+            }),
             path: plan.final_path.into(),
-            hash: plan.hash.into(),
             transfer,
             bytes,
             ciphertext,
@@ -442,9 +465,8 @@ impl<H: Host> Payloads<H> {
         let payload = self.slot(slot)?;
         let blob = payload.blob(id)?;
         let path = blob.path.as_str();
-        let remote_hash = blob.hash.as_str();
+        let remote_hash = blob.revision.blob.hash.as_str();
         let remote = &blob.bytes;
-        let state = &blob.plan["state"];
         let (Some(base_blob), Some(base_hash)) = (&base.blob_id, &base.hash) else {
             return Err(H::invalid("Incomplete pull merge plan"));
         };
@@ -481,8 +503,7 @@ impl<H: Host> Payloads<H> {
                     Intent {
                         dirty,
                         path,
-                        remote_hash,
-                        state,
+                        revision: &blob.revision,
                         keep_source,
                         local: &local,
                         merged: &merged,
@@ -521,8 +542,7 @@ impl<H: Host> Payloads<H> {
     ) -> Result<Box<MergeIntent>, H::Error> {
         let host = &self.host;
         let cipher = host.cipher();
-        let invalid = || H::invalid("Invalid pull merge plan");
-        let revision = input.state["revision"].as_u64().ok_or_else(invalid)?;
+        let revision = input.revision.revision;
         let blob_id = host.uuid()?;
         let source_blob_id = host.uuid()?;
         let (local, merged) = (input.local, input.merged);
@@ -546,12 +566,13 @@ impl<H: Host> Payloads<H> {
             path: input.path.into(),
             hash: Some(input.merged_hash.into()),
         };
-        let context = Context {
-            entry_id: &input.dirty.entry_id,
-            revision: revision + 1,
-            op: Operation::Upsert,
-            blob_id: Some(&blob_id),
-        };
+        let context = Context::pending(
+            &input.dirty.entry_id,
+            Operation::Upsert,
+            Some(&blob_id),
+            revision,
+        )
+        .ok_or_else(|| H::invalid("Invalid pull merge revision"))?;
         let encrypted_metadata = cipher
             .encrypt_metadata(&metadata, &context)
             .await
@@ -564,13 +585,13 @@ impl<H: Host> Payloads<H> {
             source_mutation_id: input.dirty.mutation_id.clone(),
             staged: Some(staged),
             source_hash: input.source_hash.into(),
-            remote_updated_at: input.state["updatedAt"].as_f64().ok_or_else(invalid)?,
+            remote_updated_at: input.revision.updated_at,
             mutation: MergeMutation {
                 entry_id: input.dirty.entry_id.clone(),
                 mutation_id: host.uuid()?,
                 base_revision: revision,
-                base_blob_id: input.state["blobId"].as_str().ok_or_else(invalid)?.into(),
-                base_hash: input.remote_hash.into(),
+                base_blob_id: input.revision.blob.blob_id.clone(),
+                base_hash: input.revision.blob.hash.clone(),
                 blob_id,
                 hash: input.merged_hash.into(),
                 created_at: host.now(),
@@ -586,8 +607,7 @@ impl<H: Host> Payloads<H> {
 struct Intent<'a, B> {
     dirty: &'a Pending,
     path: &'a str,
-    remote_hash: &'a str,
-    state: &'a Value,
+    revision: &'a recovery::DownloadRevision,
     keep_source: bool,
     local: &'a B,
     merged: &'a B,
@@ -613,7 +633,7 @@ impl<H: Host> PreparedSlot<H> {
         let blob = self.payload()?.blob(id)?;
         Ok(super::ExpectedFile {
             path: blob.path.clone(),
-            hash: Some(blob.hash.clone()),
+            hash: Some(blob.revision.blob.hash.clone()),
         })
     }
     pub async fn create_conflict_copy(
@@ -633,12 +653,49 @@ impl<H: Host> PreparedSlot<H> {
     pub async fn install(
         &self,
         id: &str,
+        expected: &super::DiskExpectation,
         writer: &impl crate::vault::Writer<Bytes = H::Bytes, Error = H::Error>,
-    ) -> Result<(), H::Error> {
-        let blob = self.payload()?.blob(id)?;
+    ) -> Result<bool, H::Error> {
+        use super::DiskExpectation::*;
+        use crate::vault;
+        let payload = self.payload()?;
+        let blob = payload.blob(id)?;
         let host = &self.content.host;
         host.begin(&blob.transfer, "write").await?;
-        let result = crate::vault::write(writer, &blob.path, &blob.bytes).await;
-        host.finish_stage(&blob.transfer, "write", result, |_| true)
+        let result = async {
+            let path = &blob.path;
+            match expected {
+                Absent => {
+                    return vault::create_download(writer, path, &blob.bytes, &host.uuid()?).await;
+                }
+                Present(hash) => {
+                    if !host.exists(path).await? {
+                        return Ok(false);
+                    }
+                    let size = host.size(path).await?;
+                    let (current, bytes) =
+                        host.verified_read(path, size, &payload.reservation).await?;
+                    if current != *hash {
+                        return Ok(false);
+                    }
+                    if crate::rules::auto_merge(path)
+                        && vault::can_replace_text(host, path, &bytes, &blob.bytes)?
+                    {
+                        return vault::replace(
+                            writer,
+                            path,
+                            vault::Expected::Bytes(&bytes),
+                            &blob.bytes,
+                        )
+                        .await;
+                    }
+                }
+                Replica => (),
+            }
+            vault::write(writer, path, &blob.bytes).await?;
+            Ok(true)
+        }
+        .await;
+        host.finish_stage(&blob.transfer, "write", result, |ok| *ok)
     }
 }

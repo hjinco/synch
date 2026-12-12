@@ -47,7 +47,7 @@ impl<S: Socket> Connections<S> {
         let epoch = self.epoch.get();
         self.watches.sent.take();
         self.availability(io, false)?;
-        if self.watches.storage.get() && self.epoch.get() == epoch {
+        if self.watches.storage.get() && self.attached(epoch) {
             self.storage(io, socket, true)?;
         }
         // Storage notifications can synchronously replace the watch list.
@@ -61,9 +61,9 @@ impl<S: Socket> Connections<S> {
     ) -> Result<(), S::Error> {
         let epoch = self.epoch.get();
         if let Err(e) = socket.storage(enabled) {
-            return report(io, &e);
+            return self.report(io, epoch, &e);
         }
-        if enabled && self.epoch.get() == epoch && self.watches.storage.get() {
+        if enabled && self.attached(epoch) && self.watches.storage.get() {
             io.storage(Some(socket))?;
         }
         Ok(())
@@ -72,7 +72,8 @@ impl<S: Socket> Connections<S> {
         let Some(socket) = self.session() else {
             return Ok(());
         };
-        if !socket.supports_presence() {
+        let epoch = self.epoch.get();
+        if !socket.supports_presence() || !self.attached(epoch) {
             return Ok(());
         }
         let w = &self.watches;
@@ -85,12 +86,11 @@ impl<S: Socket> Connections<S> {
         if same {
             return Ok(());
         }
-        let epoch = self.epoch.get();
         if let Err(e) = socket.watch(ids.as_deref()) {
-            return report(io, &e);
+            return self.report(io, epoch, &e);
         }
         // Only a successful send on this socket replaces the last watch.
-        if self.epoch.get() == epoch {
+        if self.attached(epoch) {
             w.sent.replace(ids);
         }
         Ok(())
@@ -132,7 +132,12 @@ impl<S: Socket> Connections<S> {
                 let Some(socket) = self.session() else {
                     return Ok(());
                 };
-                if !w.watching.get() || !w.available.get() || !socket.supports_presence() {
+                let epoch = self.epoch.get();
+                if !w.watching.get()
+                    || !w.available.get()
+                    || !socket.supports_presence()
+                    || !self.attached(epoch)
+                {
                     return Ok(());
                 }
                 let update = match &change {
@@ -140,11 +145,10 @@ impl<S: Socket> Connections<S> {
                     _ if w.cleared.get() => return Ok(()),
                     _ => None,
                 };
-                let epoch = self.epoch.get();
                 if let Err(e) = socket.publish(update) {
-                    return report(io, &e);
+                    return self.report(io, epoch, &e);
                 }
-                if self.epoch.get() == epoch {
+                if self.attached(epoch) {
                     w.cleared.set(update.is_none());
                 }
             }

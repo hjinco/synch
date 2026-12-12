@@ -1,7 +1,7 @@
 use super::*;
 use crate::Operation;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, btree_map::Entry as MapEntry};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,12 +58,33 @@ pub struct Conflict {
     pub original_path: String,
     pub conflict_path: Option<String>,
 }
+/// Pull-only replicas do not snapshot local edits. Writable vaults record
+/// the expected destination after any earlier moves or removals in the group.
+#[derive(Clone, Debug)]
+pub enum DiskExpectation {
+    Replica,
+    Absent,
+    Present(String),
+}
+
+impl DiskExpectation {
+    fn at(hash: Option<&Option<String>>) -> Self {
+        match hash {
+            None => Self::Replica,
+            Some(None) => Self::Absent,
+            Some(Some(hash)) => Self::Present(hash.clone()),
+        }
+    }
+}
+
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub enum Write {
     Conflict {
         event: Conflict,
         mutation_id: String,
+        /// A previous attempt already preserved these exact bytes.
+        existing_copy_hash: Option<String>,
     },
     Skip {
         row: Remote,
@@ -73,6 +94,7 @@ pub enum Write {
         incoming: Option<Remote>,
     },
     Remove {
+        expected: DiskExpectation,
         path: String,
     },
     Adopt {
@@ -90,9 +112,11 @@ pub enum Write {
     },
     Verify {
         entry_id: String,
+        path: String,
     },
     Journal {
         entry_id: String,
+        path: String,
         expected: Option<String>,
         pending: Option<String>,
         /// Keep the replaced text so a later conditional write can compare it.
@@ -100,10 +124,13 @@ pub enum Write {
     },
     Replace {
         entry_id: String,
+        path: String,
         local: bool,
     },
     Install {
+        expected: DiskExpectation,
         entry_id: String,
+        path: String,
     },
     Preserve {
         entry_id: String,
@@ -115,6 +142,7 @@ pub enum Write {
         row: Row,
     },
     Clear {
+        entry_id: String,
         mutation_id: String,
     },
 }
@@ -133,20 +161,44 @@ impl Entry {
         }
     }
 }
+// A preparation can observe the same path when planning and when capturing
+// conflict bytes. Conflicting observations require a fresh plan under the lock.
+#[derive(Clone, Debug)]
+pub(crate) enum Observation {
+    Hash(Option<String>),
+    Changed,
+}
 #[derive(Default, Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub struct Application {
-    pub locks: Locks,
-    pub disk: Vec<(String, Option<String>)>,
-    pub files: Vec<FileEvent>,
-    pub suppress: Vec<String>,
-    pub writes: Vec<Write>,
-    pub collisions: Vec<Conflict>,
-    pub cleanup: Vec<String>,
-    pub queued: bool,
+    pub(crate) locks: Locks,
+    pub(crate) disk: BTreeMap<String, Observation>,
+    pub(crate) files: Vec<FileEvent>,
+    pub(crate) suppress: Vec<String>,
+    pub(crate) writes: Vec<Write>,
+    pub(super) collisions: Vec<Conflict>,
+    pub(crate) cleanup: Vec<String>,
+    pub(super) queued: bool,
     pub(super) written: u64,
     pub(super) conflicts: u64,
 }
+/// Only a failure before the first mutation can re-enter preparation in
+/// the same window. Later failures leave recovery to the next pull.
+#[derive(Debug)]
+pub enum ApplyFailure<E> {
+    BeforeWrite(E),
+    Interrupted(E),
+    AfterCommit(E),
+}
+
+impl<E> ApplyFailure<E> {
+    pub(super) fn into_error(self) -> E {
+        match self {
+            Self::BeforeWrite(e) | Self::Interrupted(e) | Self::AfterCommit(e) => e,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AppliedFiles {
     pub deleted: u64,
@@ -158,61 +210,48 @@ impl Application {
     // rechecks the disk snapshot under those locks and rolls back the store on error.
     pub(super) fn build(
         batch: Batch,
-        mut disk: Vec<(String, Option<String>)>,
-        copies: Vec<(Conflict, String)>,
+        disk: Vec<(String, Option<String>)>,
+        copies: Vec<Write>,
         resolutions: Vec<Resolution>,
-        clear: Vec<String>,
+        clear: Vec<(String, String)>,
         journal: bool,
     ) -> Self {
-        let mut app = Self {
-            locks: batch.locks,
-            files: batch.plans.iter().map(|p| p.event(false)).collect(),
-            ..Self::default()
-        };
+        let files = batch.plans.iter().map(|p| p.event(false)).collect();
+        let mut writes = copies;
+        let mut collisions = Vec::new();
         let mut hashes: HashMap<_, _> = disk.iter().cloned().collect();
-        let mut suppressed = batch.retire.clone();
-        suppressed.extend(batch.remove.iter().cloned());
-        for (event, mutation_id) in copies {
-            app.locks.paths.push(event.original_path.clone());
-            if let Some(path) = &event.conflict_path {
-                app.conflicts += 1;
-                app.locks.paths.push(path.clone());
-                if !hashes.contains_key(path) {
-                    disk.push((path.clone(), None))
-                }
-            }
-            app.writes.push(Write::Conflict { event, mutation_id })
-        }
-        app.disk = disk;
         for e in batch.skipped {
-            app.writes.push(Write::Skip {
+            writes.push(Write::Skip {
                 row: e.remote(Some(e.metadata.path.clone())),
             })
         }
         let mut retired = HashSet::new();
         for e in batch.superseded {
             retired.insert(e.id().to_owned());
-            app.writes.push(Write::Supersede {
+            writes.push(Write::Supersede {
                 entry_id: e.id().into(),
                 incoming: Some(e.remote(e.state.deleted.then(|| e.metadata.path.clone()))),
             })
         }
         for r in batch.plans.iter().filter_map(|p| p.displaced.as_ref()) {
             if retired.insert(r.entry_id.clone()) {
-                app.writes.push(Write::Supersede {
+                writes.push(Write::Supersede {
                     entry_id: r.entry_id.clone(),
                     incoming: None,
                 })
             }
         }
         for path in batch.retire {
-            hashes.remove(&path);
-            app.writes.push(Write::Remove { path })
+            let expected = DiskExpectation::at(hashes.get(&path));
+            if let Some(hash) = hashes.get_mut(&path) {
+                *hash = None;
+            }
+            writes.push(Write::Remove { path, expected })
         }
         let mut adopted = HashSet::new();
         for a in batch.plans.iter().filter_map(|p| p.adopted.as_ref()) {
             if adopted.insert(&a.entry.entry_id) {
-                app.writes.push(Write::Adopt {
+                writes.push(Write::Adopt {
                     entry_id: a.entry.entry_id.clone(),
                     mutation_id: a.hash_matches.then(|| a.pending.mutation_id.clone()),
                 })
@@ -224,7 +263,7 @@ impl Application {
                 && r.path.is_some()
                 && r.path != p.path
             {
-                app.writes.push(Write::Release {
+                writes.push(Write::Release {
                     row: Row {
                         path: None,
                         local_mtime: None,
@@ -240,10 +279,11 @@ impl Application {
                 p.existing.as_ref().and_then(|r| r.path.clone()),
                 p.path.clone(),
             ) {
-                suppressed.extend([from.clone(), to.clone()]);
-                let hash = hashes.remove(&from).flatten();
-                hashes.insert(to.clone(), hash);
-                app.writes.push(Write::Move {
+                let hash = hashes.get_mut(&from).and_then(Option::take);
+                if let Some(target) = hashes.get_mut(&to) {
+                    *target = hash;
+                }
+                writes.push(Write::Move {
                     entry_id: p.item.id().into(),
                     from,
                     to,
@@ -252,49 +292,51 @@ impl Application {
             }
         }
         for path in batch.remove {
-            hashes.remove(&path);
-            app.writes.push(Write::Remove { path })
+            let expected = DiskExpectation::at(hashes.get(&path));
+            if let Some(hash) = hashes.get_mut(&path) {
+                *hash = None;
+            }
+            writes.push(Write::Remove { path, expected })
         }
-        let mut written = HashSet::new();
         for (p, r) in batch.plans.iter().zip(&resolutions) {
             if p.content != Content::Download || r.merge == Some(Merge::KeepSource) {
                 continue;
             }
             let path = p.path.as_ref().expect("download destination");
             let entry_id = p.item.id().to_owned();
-            if r.merge != Some(Merge::AlreadyPresent) {
-                written.insert(path);
-                suppressed.push(path.clone())
-            }
-            app.writes.push(match r.merge {
-                Some(Merge::AlreadyPresent) => Write::Verify { entry_id },
+            writes.push(match r.merge {
+                Some(Merge::AlreadyPresent) => Write::Verify {
+                    entry_id,
+                    path: path.clone(),
+                },
                 Some(Merge::Local) => Write::Replace {
                     entry_id,
+                    path: path.clone(),
                     local: true,
                 },
-                _ if journal => {
-                    app.cleanup.push(entry_id.clone());
-                    Write::Journal {
-                        entry_id,
-                        expected: hashes.get(path).cloned().flatten(),
-                        pending: r.pending.clone(),
-                        text: crate::rules::auto_merge(path),
-                    }
-                }
+                _ if journal => Write::Journal {
+                    path: path.clone(),
+                    entry_id,
+                    expected: hashes.get(path).cloned().flatten(),
+                    pending: r.pending.clone(),
+                    text: crate::rules::auto_merge(path),
+                },
                 Some(Merge::RemoteText) => Write::Replace {
                     entry_id,
+                    path: path.clone(),
                     local: false,
                 },
-                _ => Write::Install { entry_id },
+                _ => Write::Install {
+                    expected: DiskExpectation::at(hashes.get(path)),
+                    entry_id,
+                    path: path.clone(),
+                },
             })
         }
-        app.written = written.len() as u64;
-        app.suppress = unique(suppressed);
         for (p, r) in batch.plans.iter().zip(resolutions) {
             let entry_id = p.item.id().to_owned();
             if p.collision {
-                app.conflicts += 1;
-                app.collisions.push(Conflict {
+                collisions.push(Conflict {
                     entry_id: entry_id.clone(),
                     op: Operation::Upsert,
                     reason: "remote_path_collision",
@@ -303,9 +345,7 @@ impl Application {
                 })
             }
             if matches!(r.merge, Some(Merge::Local | Merge::KeepSource)) {
-                app.queued = true;
-                app.cleanup.push(entry_id.clone());
-                app.writes.push(if r.merge == Some(Merge::Local) {
+                writes.push(if r.merge == Some(Merge::Local) {
                     Write::CommitMerge { entry_id }
                 } else {
                     Write::Preserve { entry_id }
@@ -326,7 +366,7 @@ impl Application {
             } else {
                 p.path.clone()
             });
-            app.writes.push(Write::Upsert {
+            writes.push(Write::Upsert {
                 row: Row {
                     entry_id,
                     path: remote.path,
@@ -344,11 +384,101 @@ impl Application {
                 },
             })
         }
-        app.writes.extend(
+        writes.extend(
             clear
                 .into_iter()
-                .map(|mutation_id| Write::Clear { mutation_id }),
+                .map(|(entry_id, mutation_id)| Write::Clear {
+                    entry_id,
+                    mutation_id,
+                }),
         );
+        Self::from_writes(batch.dependencies, disk, files, writes, collisions)
+    }
+
+    /// Include read dependencies from grouping and preparation, then add the
+    /// resources and follow-up work of each concrete effect. Conflict copies
+    /// are intentionally visible to the watcher so they become local edits.
+    pub(crate) fn from_writes(
+        dependencies: crate::coordinator::Resources,
+        disk: Vec<(String, Option<String>)>,
+        files: Vec<FileEvent>,
+        writes: Vec<Write>,
+        collisions: Vec<Conflict>,
+    ) -> Self {
+        let mut app = Self {
+            locks: Locks {
+                entry_ids: dependencies.entries,
+                paths: dependencies.paths,
+            },
+            conflicts: collisions.len() as u64,
+            files,
+            writes,
+            collisions,
+            ..Self::default()
+        };
+        let mut written = HashSet::new();
+        for (path, hash) in disk {
+            match app.disk.entry(path) {
+                MapEntry::Vacant(slot) => {
+                    slot.insert(Observation::Hash(hash));
+                }
+                MapEntry::Occupied(mut slot) if !matches!(slot.get(), Observation::Hash(old) if old == &hash) =>
+                {
+                    slot.insert(Observation::Changed);
+                }
+                _ => (),
+            }
+        }
+        for write in &app.writes {
+            if let Write::Journal { path, .. }
+            | Write::Replace { path, .. }
+            | Write::Install { path, .. } = write
+            {
+                written.insert(path.as_str());
+                app.suppress.push(path.clone());
+            }
+            match write {
+                Write::Conflict {
+                    event,
+                    existing_copy_hash,
+                    ..
+                } => {
+                    app.locks.entry_ids.push(event.entry_id.clone());
+                    app.locks.paths.push(event.original_path.clone());
+                    if let Some(path) = &event.conflict_path {
+                        app.conflicts += u64::from(existing_copy_hash.is_none());
+                        app.locks.paths.push(path.clone());
+                        app.disk
+                            .entry(path.clone())
+                            .or_insert_with(|| Observation::Hash(existing_copy_hash.clone()));
+                    }
+                }
+                Write::Remove { path, .. } => app.suppress.push(path.clone()),
+                Write::Move { from, to, .. } => app.suppress.extend([from.clone(), to.clone()]),
+                Write::Verify { path, .. } => app.locks.paths.push(path.clone()),
+                Write::Journal { entry_id, .. } => app.cleanup.push(entry_id.clone()),
+                Write::Install { .. } | Write::Replace { .. } => {}
+                Write::Clear { entry_id, .. } => app.locks.entry_ids.push(entry_id.clone()),
+                Write::Skip { row } => app.locks.entry_ids.push(row.entry_id.clone()),
+                Write::Release { row } | Write::Upsert { row } => {
+                    app.locks.entry_ids.push(row.entry_id.clone())
+                }
+                Write::Supersede { entry_id, .. } | Write::Adopt { entry_id, .. } => {
+                    app.locks.entry_ids.push(entry_id.clone())
+                }
+                Write::CommitMerge { entry_id } | Write::Preserve { entry_id } => {
+                    app.locks.entry_ids.push(entry_id.clone());
+                    app.cleanup.push(entry_id.clone());
+                    app.queued = true;
+                }
+            }
+        }
+        app.written = written.len() as u64;
+        app.suppress = unique(app.suppress);
+        app.locks.paths.extend(app.suppress.iter().cloned());
+        app.locks.paths.extend(app.disk.keys().cloned());
+        app.locks.entry_ids = unique(app.locks.entry_ids);
+        app.locks.paths = unique(app.locks.paths);
         app
     }
 }

@@ -41,25 +41,28 @@ fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
 
 #[test]
 fn failed_cleanup_keeps_committed_content_and_does_not_checkpoint() {
-    let mut v = Vault::write_files(
-        vec![page(1, false, vec![state("a", 1)])],
-        &[("a", "remote")],
-    );
-    v.disk.fail_cleanup.set(true);
-    v.options = Options {
-        atomic_writes: false,
-        ..options()
-    };
-    assert_eq!(v.pull().err().unwrap(), "cleanup failed");
-    assert_eq!(v.cursor.get(), 0);
-    assert!(v.disk.invalidated.get());
-    assert_eq!(v.disk.text("a.md").as_deref(), Some("remote"));
-    assert_eq!(v.disk.state("a")["remote"]["revision"], 1);
-    v.pages
-        .borrow_mut()
-        .push_back(Ok(page(1, false, vec![state("a", 1)])));
-    assert_eq!(v.pull().unwrap().cursor, 1);
-    assert_eq!(*v.downloads.borrow(), ["a"]);
+    // The host can report a stale operation after it has already changed the vault.
+    for error in ["cleanup failed", "stale"] {
+        let mut v = Vault::write_files(
+            vec![page(1, false, vec![state("a", 1)])],
+            &[("a", "remote")],
+        );
+        v.disk.fail_cleanup.set(Some(error));
+        v.options = Options {
+            atomic_writes: false,
+            ..options()
+        };
+        assert_eq!(v.pull().err().unwrap(), error);
+        assert_eq!(v.cursor.get(), 0);
+        assert!(v.disk.invalidated.get());
+        assert_eq!(v.disk.text("a.md").as_deref(), Some("remote"));
+        assert_eq!(v.disk.state("a")["remote"]["revision"], 1);
+        v.pages
+            .borrow_mut()
+            .push_back(Ok(page(1, false, vec![state("a", 1)])));
+        assert_eq!(v.pull().unwrap().cursor, 1);
+        assert_eq!(*v.downloads.borrow(), ["a"]);
+    }
 }
 
 #[test]
@@ -122,43 +125,121 @@ fn a_failed_download_cannot_change_a_pending_edit_or_its_base() {
 
 #[test]
 fn failure_after_install_restores_store_state_and_releases_suppression() {
-    let v = Vault::write_files(
-        vec![page(2, false, vec![at("a", "note.md", 2, 2)])],
-        &[("a", "remote")],
-    );
-    v.prefer_remote.set(true);
-    v.disk.seed("a", "note.md", 1, Some("base"));
-    v.disk.edit("a", "note.md", "local", 1);
-    let before = v.disk.state("a");
-    v.disk.fail_complete.set(true);
-    assert_eq!(v.pull().err().unwrap(), "completion failed");
-    assert_eq!(v.disk.text("note.md").as_deref(), Some("remote"));
-    assert_eq!(v.disk.state("a"), before);
-    assert!(v.disk.gate.is_empty());
-    assert_eq!(v.cursor.get(), 0);
+    // The host can report a stale operation after it has already changed the vault.
+    for error in ["completion failed", "stale"] {
+        let v = Vault::write_files(
+            vec![page(2, false, vec![at("a", "note.md", 2, 2)])],
+            &[("a", "remote")],
+        );
+        v.prefer_remote.set(true);
+        v.disk.seed("a", "note.md", 1, Some("base"));
+        v.disk.edit("a", "note.md", "local", 1);
+        let before = v.disk.state("a");
+        v.disk.fail_complete.set(Some(error));
+        assert_eq!(v.pull().err().unwrap(), error);
+        assert_eq!(v.disk.text("note.md").as_deref(), Some("remote"));
+        assert_eq!(v.disk.state("a"), before);
+        assert!(v.disk.gate.is_empty());
+        assert_eq!(v.cursor.get(), 0);
+    }
 }
 
 #[test]
 fn missing_pulled_revision_rolls_back_an_earlier_write() {
     let disk = Disk::default();
     disk.seed("a", "old.md", 1, Some("original"));
+    disk.edit("a", "old.md", "edited", 1);
+    // A remote rename can advance independently of the base of a pending edit.
+    let mut remote = disk.state("a")["remote"].clone();
+    remote["path"] = json!("renamed.md");
+    apply(&disk.tables, json!({"applyRemote": remote})).unwrap();
     let before = disk.state("a");
     let row = serde_json::from_value(store::fixture::local("b", "new.md")).unwrap();
-    let mut app = Application::default();
-    app.locks.entry_ids.extend(["a".into(), "b".into()]);
-    app.writes = vec![
-        Write::Supersede {
-            entry_id: "a".into(),
-            incoming: None,
-        },
-        Write::Upsert { row },
-    ];
+    let app = Application::from_writes(
+        Default::default(),
+        vec![],
+        vec![],
+        vec![
+            Write::Supersede {
+                entry_id: "a".into(),
+                incoming: None,
+            },
+            Write::Upsert { row },
+        ],
+        vec![],
+    );
     let error = execute(&disk, &app, &|_| Ok(()))
         .now_or_never()
         .unwrap()
         .err()
         .unwrap();
-    assert_eq!(error, "Missing pulled revision");
+    assert!(
+        matches!(error, ApplyFailure::Interrupted(message) if message == "Missing pulled revision")
+    );
     assert_eq!(disk.state("a"), before);
     assert!(disk.state("b").is_null());
+}
+
+#[test]
+fn a_save_from_the_start_notification_survives_an_atomic_pull_or_delete() {
+    for remove in [false, true] {
+        let path = "note.md";
+        let incoming = if remove {
+            deleted("a", path, 2, 2)
+        } else {
+            at("a", path, 2, 2)
+        };
+        let v = Vault::write_files(vec![page(2, false, vec![incoming])], &[("a", "remote")]);
+        v.disk.seed("a", path, 1, Some("base"));
+        v.disk.save_on_start.replace(Some("last edit".into()));
+        assert_eq!(v.pull().unwrap().cursor, 2);
+        assert_eq!(v.disk.text(path).as_deref(), (!remove).then_some("remote"));
+        assert_eq!(
+            v.disk
+                .text("note.sync-conflict-20260102-030405.md")
+                .as_deref(),
+            Some("last edit")
+        );
+    }
+}
+
+#[test]
+fn an_edit_after_the_conflict_copy_survives_atomic_install_and_removal() {
+    for remove in [false, true] {
+        let path = "note.md";
+        let incoming = || {
+            page(
+                2,
+                false,
+                vec![if remove {
+                    deleted("a", path, 2, 2)
+                } else {
+                    at("a", path, 2, 2)
+                }],
+            )
+        };
+        let v = Vault::write_files(vec![incoming(), incoming()], &[("a", "remote")]);
+        v.disk.seed("a", path, 1, Some("base"));
+        v.disk.edit("a", path, "first edit", 1);
+        let before = v.disk.state("a");
+        v.disk.save_on_conflict.replace(Some("second edit".into()));
+        assert_eq!(v.pull().err().as_deref(), Some("stale"));
+        assert_eq!(v.cursor.get(), 0);
+        assert_eq!(v.disk.state("a"), before);
+        assert_eq!(v.disk.text(path).as_deref(), Some("second edit"));
+        assert_eq!(v.pull().unwrap().cursor, 2);
+        assert_eq!(v.disk.text(path).as_deref(), (!remove).then_some("remote"));
+        assert_eq!(
+            v.disk
+                .text("note.sync-conflict-20260102-030405.md")
+                .as_deref(),
+            Some("first edit")
+        );
+        assert_eq!(
+            v.disk
+                .text("note.sync-conflict-20260102-030405-2.md")
+                .as_deref(),
+            Some("second edit")
+        );
+    }
 }

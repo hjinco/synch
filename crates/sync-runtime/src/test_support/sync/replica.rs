@@ -99,9 +99,6 @@ impl Isolated for Session {
     fn mismatch(&self, message: &str) -> String {
         message.into()
     }
-    async fn cursor(&self) -> Result<u64> {
-        Ok(self.engine.store().unwrap().cursor.get())
-    }
     async fn token(&self) -> Result<()> {
         self.server.authorizing.wait().await;
         Ok(())
@@ -117,25 +114,27 @@ impl Replica<Rc<Vault>> for Session {
     type Workspace = Vault;
     async fn with_workspace(
         &self,
-        vault: Rc<Vault>,
+        attachment: &crate::operations::Attachment<Rc<Vault>>,
+        version: crate::operations::FileVersion,
         socket: Rc<Server>,
         work: impl AsyncFnOnce(&Vault, Options, Check<'_, String>) -> Result<()>,
     ) -> Result<()> {
         assert!(Rc::ptr_eq(&socket, &self.server));
-        let watch = self.engine.core.scheduler.watch_store();
-        let version = self.engine.core.version();
         work(
-            &vault,
+            &attachment.store,
             Options {
                 atomic_writes: false,
                 ..options()
             },
             &|_| {
-                watch.check(|| crate::scheduler::SESSION_STORE_CHANGED.to_string())?;
-                if self.engine.core.version() != version {
-                    return Err("rules changed".into());
-                }
-                Ok(())
+                attachment
+                    .watch
+                    .check(|| crate::scheduler::SESSION_STORE_CHANGED.to_string())?;
+                version.check(
+                    &self.engine.core,
+                    || crate::scheduler::SESSION_STORE_CHANGED.to_string(),
+                    || "rules changed".to_string(),
+                )
             },
         )
         .await
@@ -408,6 +407,21 @@ fn reattaching_the_same_store_during_authorization_invalidates_the_session() {
         Some(Err("Sync store changed during session.".into()))
     );
     assert!(d.server.opened.borrow().is_empty());
+    d.run().unwrap();
+}
+
+#[test]
+fn rules_changed_during_read_only_authorization_require_a_new_pull() {
+    let d = encrypted("notes/a.md", |_, _| {});
+    d.server.authorizing.close();
+    let mut work = Box::pin(d.pull().unwrap());
+    assert!(work.as_mut().now_or_never().is_none());
+    d.engine.invalidate_file_rules();
+    d.server.authorizing.open();
+    assert_eq!(work.now_or_never(), Some(Err("rules changed".into())));
+    assert_eq!(d.vault.cursor.get(), 4);
+    assert!(d.vault.disk.writer.files.borrow().is_empty());
+    assert_eq!(d.server.closed.get(), 1);
     d.run().unwrap();
 }
 

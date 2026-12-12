@@ -14,7 +14,7 @@ pub use ops::{Deferred, Op, Plan, PushWrite, Reconcile};
 pub use query::Query;
 pub use record::{Mutation, Progress, Record, Status, count};
 pub mod connection;
-pub use rows::{BaseRow, EntryRow, PendingRow, ReconcileState, RemoteRow, StateRow};
+pub use rows::{BaseRow, EntryRow, PendingRow, ReconcileState, RemoteRow, StateInput, StateRow};
 
 /// Capture the store and its coordinator together before any host call can
 /// replace the attachment. The operation epoch guards subsequent awaits.
@@ -145,6 +145,36 @@ pub async fn local_at<S: Tables>(
     Ok(query::local_row(&mut rows.into_iter()))
 }
 
+pub(crate) async fn by_id<S: Tables>(store: &S, id: &str) -> Result<Option<Record>, S::Error> {
+    let rows = read_checked(store, &[Lookup::Id(id.into())]).await?;
+    Ok(rows.into_iter().flatten().next())
+}
+
+pub(crate) async fn states<S: Tables>(
+    store: &S,
+    ids: &[&str],
+) -> Result<Vec<Option<StateRow>>, S::Error> {
+    let lookups: Vec<_> = ids.iter().map(|id| Lookup::Id((*id).into())).collect();
+    Ok(read_checked(store, &lookups)
+        .await?
+        .into_iter()
+        .map(|found| found.into_iter().next().map(|r| r.state()))
+        .collect())
+}
+
+pub(crate) async fn local_rows<S: Tables>(
+    store: &S,
+) -> Result<Vec<crate::mutation::Row>, S::Error> {
+    let records = read_checked(store, &[Lookup::All]).await?;
+    let mut locals: Vec<_> = records
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.local())
+        .collect();
+    rows::sort_by_update(&mut locals, |r| (r.updated_at, &r.entry_id));
+    Ok(locals)
+}
+
 pub async fn entry_id_for_path<S: Tables>(
     store: &S,
     path: String,
@@ -186,7 +216,7 @@ pub(crate) async fn has_local_changes<S: Tables>(store: &S) -> Result<bool, S::E
     Ok(rows.iter().any(|matches| !matches.is_empty()))
 }
 
-async fn read_checked<S: Tables>(
+pub(crate) async fn read_checked<S: Tables>(
     store: &S,
     lookups: &[Lookup],
 ) -> Result<Vec<Vec<Record>>, S::Error> {

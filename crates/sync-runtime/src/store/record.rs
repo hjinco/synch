@@ -4,12 +4,7 @@ use serde_json::{Map, Value};
 use super::rows::{BaseRow, RemoteRow, StateInput};
 use crate::{Operation, mutation::Row};
 
-#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    Pending,
-    Blocked,
-}
+pub use crate::mutation::Status;
 
 /// One entry: the remote state, the base for local edits, the local state
 /// and at most one pending mutation. Unknown fields are kept as stored.
@@ -98,6 +93,29 @@ pub struct Mutation {
     pub hash: Option<String>,
     pub encrypted_metadata: String,
     pub created_at: f64,
+}
+
+impl From<&crate::mutation::Dirty> for Mutation {
+    fn from(dirty: &crate::mutation::Dirty) -> Self {
+        let pending = &dirty.pending;
+        let blocked = dirty.blocked.as_ref();
+        Self {
+            mutation_id: dirty.mutation_id.clone(),
+            entry_id: pending.entry_id.clone(),
+            op: pending.op,
+            status: blocked.map(|b| b.status),
+            blocked_reason: blocked.map(|b| b.blocked_reason.into()),
+            blocked_encrypted_size_bytes: blocked.map(|b| b.blocked_encrypted_size_bytes),
+            blocked_max_file_size_bytes: blocked.map(|b| b.blocked_max_file_size_bytes),
+            base_revision: pending.base_revision,
+            base_blob_id: dirty.base_blob_id.clone(),
+            base_hash: dirty.base_hash.clone(),
+            blob_id: pending.blob_id.clone(),
+            hash: pending.hash.clone(),
+            encrypted_metadata: pending.encrypted_metadata.clone(),
+            created_at: dirty.created_at,
+        }
+    }
 }
 
 impl Mutation {

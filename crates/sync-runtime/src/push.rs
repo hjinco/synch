@@ -2,20 +2,20 @@ pub mod adapter;
 pub mod storage;
 use crate::Operation;
 use serde::{Deserialize, Serialize};
-pub mod acceptance;
+mod acceptance;
 pub mod blocked;
 pub mod commit;
 mod driver;
 pub mod payload;
 pub mod ports;
-pub mod prepare;
-pub mod progress;
+mod prepare;
+pub(crate) mod progress;
 mod queue;
 mod run;
-pub mod service;
+pub(crate) mod service;
 pub mod uploads;
 pub mod workspace;
-pub use queue::Candidate;
+use queue::Candidate;
 use run::Prepared;
 
 #[derive(Clone, Deserialize)]

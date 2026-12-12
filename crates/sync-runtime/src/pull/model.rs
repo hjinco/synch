@@ -106,6 +106,7 @@ pub use crate::mutation::Row;
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Pending {
+    pub created_at: Option<f64>,
     pub entry_id: String,
     pub mutation_id: String,
     pub op: Operation,
@@ -162,7 +163,7 @@ pub(super) struct Plan {
     pub content: super::Content,
     pub cache_base: bool,
 }
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub(super) struct Batch {
     pub plans: Vec<Plan>,
     pub superseded: Vec<Entry>,
@@ -170,14 +171,21 @@ pub(super) struct Batch {
     pub retire: Vec<String>,
     pub remove: Vec<String>,
     pub snapshot: Vec<String>,
-    pub locks: Locks,
+    pub dependencies: crate::coordinator::Resources,
 }
 #[derive(Default, Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub struct Locks {
     pub entry_ids: Vec<String>,
-    pub dirty_entry_ids: Vec<String>,
     pub paths: Vec<String>,
+}
+impl Locks {
+    pub(super) fn resources(&self) -> crate::coordinator::Resources {
+        crate::coordinator::Resources {
+            entries: self.entry_ids.clone(),
+            paths: self.paths.clone(),
+        }
+    }
 }
 pub use crate::Progress;
 #[derive(Clone, Copy)]

@@ -59,6 +59,15 @@ impl Timers {
             cancel();
         }
     }
+    pub(super) fn cancel_store_work(&self) {
+        let mut pending = self.0.borrow_mut();
+        let old =
+            [Timer::Push, Timer::SyncRetry, Timer::Periodic].map(|timer| pending.remove(&timer));
+        drop(pending);
+        for cancel in old.into_iter().flatten().filter_map(|p| p.cancel) {
+            cancel();
+        }
+    }
     pub(super) fn cancel_all(&self) {
         // Detach the whole set before any cancellation callback can reenter.
         let pending = self.0.take();

@@ -68,7 +68,7 @@ fn root(parent: &mut [usize], mut index: usize) -> usize {
 
 // Connect all shared paths and store identities before assigning any writes.
 // The first occurrence of a component determines its application order.
-fn components(keys: Vec<Vec<Resource<'_>>>, dirty_count: usize) -> (Vec<Batch>, Vec<usize>) {
+fn components(keys: Vec<Vec<Resource<'_>>>) -> (Vec<Batch>, Vec<usize>) {
     let mut parent: Vec<_> = (0..keys.len()).collect();
     let mut owners = HashMap::new();
     for (i, resources) in keys.iter().enumerate() {
@@ -88,20 +88,14 @@ fn components(keys: Vec<Vec<Resource<'_>>>, dirty_count: usize) -> (Vec<Batch>, 
             groups.len() - 1
         });
         indices.push(position);
-        let locks = &mut groups[position].locks;
+        let reads = &mut groups[position].dependencies;
         for key in resources {
             if !seen.insert(key) {
                 continue;
             }
             match key {
-                Resource::Entry(id) => {
-                    locks.entry_ids.push(id.into());
-                    // Skipped rows come last and never mutate dirty entries.
-                    if i < dirty_count {
-                        locks.dirty_entry_ids.push(id.into())
-                    }
-                }
-                Resource::Path(path) => locks.paths.push(path.into()),
+                Resource::Entry(id) => reads.entries.push(id.into()),
+                Resource::Path(path) => reads.paths.push(path.into()),
             }
         }
     }
@@ -125,7 +119,7 @@ pub(super) fn group_applications(
             keys
         })
         .collect();
-    let (mut groups, indices) = components(keys, plans.len() + superseded.len());
+    let (mut groups, indices) = components(keys);
     let mut positions = indices.into_iter();
     let mut claimed = HashSet::new();
     for (mut plan, index) in plans.into_iter().zip(&mut positions) {

@@ -17,6 +17,7 @@ pub(super) fn now() -> f64 {
 pub struct LocalIo<S = ()> {
     pub run: Run,
     pub source: S,
+    pub(super) store: Store,
 }
 
 impl<S> Deref for LocalIo<S> {
@@ -30,6 +31,7 @@ impl Run {
         LocalIo {
             run: self.clone(),
             source: (),
+            store: self.store.clone(),
         }
     }
 }
@@ -103,7 +105,7 @@ impl<S> Events for LocalIo<S> {
         store::run(&self.store, op).await.map(drop)
     }
 }
-pub(super) struct Listing {
+pub struct Listing {
     io: LocalIo,
     files: Vec<(String, mutation::Stat)>,
 }
@@ -173,24 +175,31 @@ impl operations::Runtime for Run {
     fn store_changed(&self, _: &str) -> Error {
         invalid("Vault attachment changed")
     }
-    async fn scan(&self) -> Result<()> {
-        self.clone().queue_scan()?.await.map(drop)
-    }
-    async fn recover(&self) -> Result<()> {
-        self.engine
-            .recover_attached(self, async |store, state, policy| {
-                self.live
-                    .replay_writes(&policy, RecoverySource, store, state)
-                    .await
-            })
-            .await
-    }
+
     async fn restore(&self, _: Option<Vec<String>>) -> Result<usize> {
         // CLI defaults exclude all managed configuration.
         Ok(0)
     }
 }
 impl LocalHost for Run {
+    type FileStore = Store;
+    fn attachment(&self) -> Option<sync_runtime::operations::Attachment<Self::FileStore>> {
+        self.engine.attached()
+    }
+    async fn replay_files(
+        &self,
+        attachment: &sync_runtime::operations::Attachment<Self::FileStore>,
+    ) -> Result<()> {
+        let policy = attachment.file_operation(self, "local work")?;
+        self.live
+            .replay_writes(
+                &policy,
+                RecoverySource,
+                attachment.store.clone(),
+                attachment.state.clone(),
+            )
+            .await
+    }
     fn invalid(s: &'static str) -> Error {
         invalid(s)
     }
@@ -202,27 +211,37 @@ impl LocalHost for Run {
     fn scanning(&self, _: bool) -> Result<()> {
         Ok(())
     }
-    async fn scan_files(&self) -> Result<sync_runtime::reconcile::Summary> {
-        self.engine
-            .scan(
-                self,
-                |_| {
-                    Ok((
-                        sync_runtime::reconcile::Options::new(true, true, true, None),
-                        async || {
-                            let vault = self.vault.clone();
-                            Ok(Listing {
-                                io: self.local_io(),
-                                files: blocking(move || vault.list()).await?,
-                            })
-                        },
-                    ))
-                },
-                |e| matches!(e, Error::StaleLocal),
-            )
-            .await
-    }
+
     fn deleted(&self, _: Vec<String>) -> Result<()> {
         Ok(())
+    }
+}
+
+impl operations::ScanHost for Run {
+    type Listing = Listing;
+    fn prepare_listing(
+        &self,
+        store: Store,
+    ) -> Result<(
+        sync_runtime::reconcile::Options,
+        impl AsyncFn() -> Result<Listing>,
+    )> {
+        Ok((
+            sync_runtime::reconcile::Options::new(true, true, true, None),
+            async move || {
+                let vault = self.vault.clone();
+                Ok(Listing {
+                    io: LocalIo {
+                        run: self.clone(),
+                        source: (),
+                        store: store.clone(),
+                    },
+                    files: blocking(move || vault.list()).await?,
+                })
+            },
+        ))
+    }
+    fn stale_listing(&self, e: &Error) -> bool {
+        matches!(e, Error::StaleLocal)
     }
 }

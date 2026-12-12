@@ -1,11 +1,12 @@
 use super::{
-    application::{Conflict, Resolution},
+    application::{Conflict, Resolution, Write},
     *,
 };
 use crate::{
     Operation,
     conflict::{self, Attempt},
 };
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 
 impl<I: Preparation> PullService<'_, I> {
@@ -34,7 +35,8 @@ impl<I: Preparation> PullService<'_, I> {
         disk: &[(String, Option<String>)],
     ) -> Result<Vec<String>, I::Error> {
         let io = self.io;
-        let hashes: HashMap<_, _> = disk.iter().map(|(p, h)| (p, h)).collect();
+        // Only a potential rename needs to look up both ends of a move.
+        let hashes = LazyCell::new(|| disk.iter().map(|(p, h)| (p, h)).collect::<HashMap<_, _>>());
         let mut known = HashSet::new();
         let mut adopted = HashSet::new();
         let mut renamed = HashSet::new();
@@ -62,10 +64,13 @@ impl<I: Preparation> PullService<'_, I> {
             let (Some(from), Some(to)) = (&old.path, &p.path) else {
                 continue;
             };
+            if from == to {
+                continue;
+            }
             let Some(target) = hashes.get(to).copied().filter(|h| h.is_some()) else {
                 continue;
             };
-            if from == to || io.local_at(to).await?.is_some() {
+            if io.local_at(to).await?.is_some() {
                 continue;
             }
             let source = hashes.get(from).copied();
@@ -84,8 +89,8 @@ impl<I: Preparation> PullService<'_, I> {
         let mut changed = vec![];
         for (path, hash) in disk {
             if renamed.contains(path)
-                || io.managed(path)?
                 || (hash.is_none() && !known.contains(path))
+                || io.managed(path)?
             {
                 continue;
             }
@@ -154,26 +159,68 @@ impl<I: Preparation> PullService<'_, I> {
         slot: usize,
         m: &Pending,
         path: String,
-    ) -> Result<(Conflict, String), I::Error> {
+        revision_time: f64,
+        disk: &mut Vec<(String, Option<String>)>,
+    ) -> Result<Write, I::Error> {
         let io = self.io;
-        let conflict_path =
-            if io.policy()?.preserve_copy(m.op == Operation::Upsert) && io.exists(&path).await? {
-                let dest = self.conflict_path(&path, false).await?;
-                io.copy(slot, &path, &dest).await?;
-                Some(dest)
-            } else {
-                None
-            };
-        Ok((
-            Conflict {
+        let mut existing = None;
+        let mut captured = None;
+        let preserve = io.policy()?.preserve_copy(m.op == Operation::Upsert);
+        let conflict_path = if preserve && io.exists(&path).await? {
+            // The same pending edit must find its copy even after a cold
+            // restart. Older rows may only have the incoming revision time.
+            let time = I::utc_time(m.created_at.unwrap_or(revision_time))?;
+            let mut source_hash = None;
+            let destination = crate::rules::available_conflict_copy(
+                &path,
+                time,
+                &self.claims,
+                async |candidate| {
+                    use crate::recovery::PathKind;
+                    existing = None;
+                    match io.copy_kind(slot, candidate, self.check).await? {
+                        None => Ok(false),
+                        Some(PathKind::Folder) => Ok(true),
+                        Some(PathKind::File) => {
+                            if source_hash.is_none() {
+                                source_hash = io.hash(slot, &path).await?;
+                            }
+                            let hash = io.hash(slot, candidate).await?;
+                            if hash.is_some() && hash == source_hash {
+                                existing = hash;
+                                Ok(false)
+                            } else {
+                                Ok(true)
+                            }
+                        }
+                    }
+                },
+            )
+            .await?;
+            captured = Some(match &existing {
+                Some(hash) => hash.clone(),
+                None => io.copy(slot, &path, &destination).await?,
+            });
+            Some(destination)
+        } else {
+            None
+        };
+        // The editor can change and restore the source while the copy is being
+        // prepared. Revalidate the bytes actually captured for this copy.
+        if preserve {
+            disk.push((path.clone(), captured));
+        }
+        Ok(Write::Conflict {
+            event: Conflict {
                 entry_id: m.entry_id.clone(),
                 op: m.op,
                 reason: "local_pending_mutation",
                 original_path: path,
                 conflict_path,
             },
-            m.mutation_id.clone(),
-        ))
+            mutation_id: m.mutation_id.clone(),
+            existing_copy_hash: existing,
+        })
     }
     async fn resolve(
         &self,
@@ -233,7 +280,7 @@ impl<I: Preparation> PullService<'_, I> {
     pub(super) async fn prepare(
         &self,
         slot: usize,
-        mut batch: Batch,
+        batch: Batch,
     ) -> Result<Option<Application>, I::Error> {
         let io = self.io;
         self.check_pull()?;
@@ -284,22 +331,28 @@ impl<I: Preparation> PullService<'_, I> {
                     if !seen.insert(m.mutation_id.clone()) {
                         continue;
                     }
-                    batch.locks.dirty_entry_ids.push(m.entry_id.clone());
                     if m.entry_id == p.item.id() {
                         r.pending.get_or_insert(m.mutation_id.clone());
                     }
                     let metadata = io.pending_metadata(&m).await?;
                     match self.resolve(slot, p, &m, &metadata).await? {
-                        Decision::Accept => clear.push(m.mutation_id),
+                        Decision::Accept => clear.push((m.entry_id, m.mutation_id)),
                         Decision::Merge(merge) => {
                             if merge != Merge::Local {
-                                clear.push(m.mutation_id)
+                                clear.push((m.entry_id, m.mutation_id))
                             }
                             r.merge = Some(merge)
                         }
-                        Decision::Copy => {
-                            copies.push(self.conflict(slot, &m, metadata.path).await?)
-                        }
+                        Decision::Copy => copies.push(
+                            self.conflict(
+                                slot,
+                                &m,
+                                metadata.path,
+                                p.item.state.updated_at,
+                                &mut disk,
+                            )
+                            .await?,
+                        ),
                     }
                 }
             }
@@ -312,8 +365,10 @@ impl<I: Preparation> PullService<'_, I> {
                 {
                     let path = io.pending_metadata(&m).await?.path;
                     if !self.prefer_remote(&path).await? {
-                        batch.locks.dirty_entry_ids.push(m.entry_id.clone());
-                        copies.push(self.conflict(slot, &m, path).await?)
+                        copies.push(
+                            self.conflict(slot, &m, path, e.state.updated_at, &mut disk)
+                                .await?,
+                        )
                     }
                 }
             }

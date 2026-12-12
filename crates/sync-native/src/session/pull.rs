@@ -89,6 +89,22 @@ impl PullPlatform for Pull {
     fn local_time(&self) -> Result<sync_runtime::rules::LocalTime> {
         Ok(crate::vault::local_time())
     }
+    fn utc_time(timestamp: f64) -> Result<sync_runtime::rules::LocalTime> {
+        use chrono::{DateTime, Datelike, Timelike};
+        let error = || invalid("Invalid conflict copy timestamp");
+        if !timestamp.is_finite() {
+            return Err(error());
+        }
+        let t = DateTime::from_timestamp_millis(timestamp as i64).ok_or_else(error)?;
+        Ok(sync_runtime::rules::LocalTime {
+            year: t.year().try_into().map_err(|_| error())?,
+            month: t.month(),
+            day: t.day(),
+            hour: t.hour(),
+            minute: t.minute(),
+            second: t.second(),
+        })
+    }
     fn conflict_policy(&self) -> Result<Option<String>> {
         Ok(None)
     }
@@ -178,8 +194,10 @@ impl Apply for Target {
             .create_conflict_copy(p, &self.policy.host.vault)
             .await
     }
-    async fn install(&self, id: &str) -> Result<()> {
-        self.slot.install(id, &self.policy.host.vault).await
+    async fn install(&self, id: &str, expected: &DiskExpectation) -> Result<bool> {
+        self.slot
+            .install(id, expected, &self.policy.host.vault)
+            .await
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile> {
         self.slot.destination(id)
@@ -208,5 +226,25 @@ impl Apply for Target {
     }
     fn queued(&self) -> Result<()> {
         self.policy.host.engine.local_changed(&self.policy.host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn durable_conflict_names_use_the_mutation_utc_date() {
+        for (ms, expected) in [
+            (0., "note.sync-conflict-19700101-000000.md"),
+            (-1., "note.sync-conflict-19691231-235959.md"),
+            (1_709_251_199_999., "note.sync-conflict-20240229-235959.md"),
+        ] {
+            let time = Pull::utc_time(ms).unwrap();
+            let name = sync_runtime::rules::conflict_copy_names("note.md", time)
+                .next()
+                .unwrap();
+            assert_eq!(name, expected);
+        }
+        assert!(Pull::utc_time(f64::NAN).is_err());
     }
 }

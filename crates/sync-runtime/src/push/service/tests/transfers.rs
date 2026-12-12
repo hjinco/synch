@@ -9,7 +9,9 @@ fn slow_uploads_bound_concurrency_but_do_not_delay_ready_commits() {
         file.gate.close();
     }
     v.send.close();
-    let mut run = std::pin::pin!(PushService::new(0, vec![], Some(2)).push_pending(&v));
+    let mut run = std::pin::pin!(
+        PushService::new(0, vec![], Some(2)).push_pending(&v, async || v.reconcile().await)
+    );
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(v.attempts(), [1, 1, 0]);
     v.files[1].gate.open();
@@ -123,7 +125,9 @@ fn interruption_drains_started_workers_and_resumes_from_the_checkpoint() {
         file.gate.close();
     }
     let v = Vault::with_files(&files);
-    let mut run = std::pin::pin!(PushService::new(0, vec![], Some(12)).push_pending(&v));
+    let mut run = std::pin::pin!(
+        PushService::new(0, vec![], Some(12)).push_pending(&v, async || v.reconcile().await)
+    );
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(v.opened.borrow().len(), 12);
     v.interrupt.set(true);

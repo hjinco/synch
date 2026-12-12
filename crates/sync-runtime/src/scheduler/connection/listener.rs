@@ -25,16 +25,23 @@ pub trait ListenerHost: Host {
 }
 
 pub enum Listener<H: ListenerHost> {
-    Auto { run: H, epoch: u64, vault: H::Vault },
+    Auto {
+        run: H,
+        epoch: u64,
+        store: crate::scheduler::StoreWatch,
+        vault: H::Vault,
+    },
     Isolated(Rc<Events<H::Socket>>),
 }
 
 impl<H: ListenerHost> Listener<H> {
     fn active(&self) -> Option<&H> {
         match self {
-            Self::Auto { run, epoch, .. }
-                if run.listener_state().connections.epoch() == *epoch
-                    && run.listener_state().scheduler.schedule.borrow().active() =>
+            Self::Auto {
+                run, epoch, store, ..
+            } if store.current()
+                && run.listener_state().connections.epoch() == *epoch
+                && run.listener_state().scheduler.schedule.borrow().active() =>
             {
                 Some(run)
             }

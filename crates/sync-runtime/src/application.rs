@@ -1,5 +1,9 @@
 //! Application operations shared by native and Wasm hosts.
-use crate::{SessionStore, operations::ScanResult, scheduler::connection::Socket};
+use crate::{
+    SessionStore,
+    operations::{ScanHost, ScanResult, queue_scan},
+    scheduler::connection::Socket,
+};
 use std::cell::Cell;
 pub mod activity;
 mod blobs;
@@ -110,7 +114,7 @@ pub trait ApplicationHost<S: Socket>: SessionHost<S> {
         Ok(())
     }
     fn can_sync(&self) -> bool;
-    async fn scan_files_for_sync(&self) -> Result<ScanResult, S::Error>;
+    fn scan_io(&self) -> impl ScanHost<Error = S::Error> + '_;
     fn report(&self, event: Event<'_>) -> Result<(), S::Error>;
 }
 
@@ -126,17 +130,27 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         host: &impl ApplicationHost<S>,
         source: Source,
     ) -> Result<ScanResult, S::Error> {
+        // Status callbacks can replace the attachment before the local FIFO is entered.
+        let watch = self.core.scheduler.watch_store();
+        let check = || watch.check(T::changed);
         host.report(Event::SyncStarted { source })?;
+        check()?;
         if !matches!(source, Source::Startup) {
             host.syncing()?;
+            check()?;
         }
-        let scan = host.scan_files_for_sync().await?;
+        let io = host.scan_io();
+        check()?;
+        let scan = queue_scan(io)?.await?;
+        check()?;
         host.report(Event::SyncReconciled {
             source,
             scan: &scan,
         })?;
+        check()?;
         if let Some(wait) = self.core.local_barrier() {
             wait.await;
+            check()?;
         }
         Ok(scan)
     }
@@ -168,6 +182,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         result
     }
 
+    fn can_sync(&self, host: &impl ApplicationHost<S>, epoch: u64) -> bool {
+        self.session.current(epoch) && host.can_sync() && self.session.current(epoch)
+    }
+
     async fn transfer_cycle(
         &self,
         host: &impl ApplicationHost<S>,
@@ -176,7 +194,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         start: bool,
         force: bool,
     ) -> Result<bool, S::Error> {
-        let current = || self.session.current(epoch) && host.can_sync();
+        let current = || self.can_sync(host, epoch);
         if !current() {
             return Ok(false);
         }

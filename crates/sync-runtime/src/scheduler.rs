@@ -8,7 +8,7 @@ pub mod lifecycle;
 mod runner;
 pub mod status;
 mod timers;
-pub use crate::push::service::{PushResult, StopReason};
+pub use crate::push::service::{PushResult, Stale, StopReason};
 pub use drain::{Driver, Runtime, drain};
 pub use runner::Control;
 use serde::Serialize;

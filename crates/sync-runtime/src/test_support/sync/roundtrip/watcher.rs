@@ -73,19 +73,22 @@ impl Device {
     }
     async fn observe_change(&self, path: &str, change: Change) -> Result<events::Outcome> {
         let version = self.engine.core.file_version();
-        self.observe_checked(path, change, &|| version.check_host(&self, "local work"))
-            .await
+        self.observe_checked(&self.engine.attachment()?, path, change, &|| {
+            version.check_host(&self, "local work")
+        })
+        .await
     }
     async fn observe_checked(
         &self,
+        attachment: &operations::Attachment<Rc<Vault>>,
         path: &str,
         change: Change,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<events::Outcome> {
-        let disk = self.disk();
+        let disk = &attachment.store.disk;
         events::observe(
-            self.engine.coordinator().unwrap(),
-            Owners(self.vault.as_ref()),
+            attachment.state.clone(),
+            Owners(attachment.store.as_ref()),
             Watch { disk, path },
             path.into(),
             change,
@@ -149,12 +152,13 @@ impl crate::operations::events::EventHost for &Device {
     type File = ();
     async fn observe(
         &self,
+        attachment: &operations::Attachment<Rc<Vault>>,
         path: String,
         change: Change,
         _: Option<()>,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<events::Outcome> {
-        self.observe_checked(&path, change, check).await
+        self.observe_checked(attachment, &path, change, check).await
     }
     fn record(&self, _: &crate::operations::events::QueuedEvent<'_>) -> Result<()> {
         Ok(())
@@ -227,13 +231,13 @@ fn flush_waits_for_the_watcher_transaction() {
 
 #[test]
 fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
-    use operations::LocalHost;
+    use operations::queue_scan;
     for reattach in [false, true] {
         async {
             let (a, b) = pair();
             a.disk().put("note.md", "old");
             a.disk().scan_read.close();
-            let mut scan = Box::pin((&a).queue_scan().unwrap());
+            let mut scan = Box::pin(queue_scan(&a).unwrap());
             assert!(scan.as_mut().now_or_never().is_none());
             a.touch();
             a.disk().put("note.md", "new");
@@ -249,7 +253,7 @@ fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
                 assert!(scan.await.is_err());
                 assert!(edit.await.unwrap_err().contains("store changed"));
                 assert!(a.vault.mutations().await.unwrap().is_empty());
-                (&a).queue_scan().unwrap().await.unwrap();
+                queue_scan(&a).unwrap().await.unwrap();
             } else {
                 scan.await.unwrap();
                 assert_eq!(edit.await.unwrap(), "queued");

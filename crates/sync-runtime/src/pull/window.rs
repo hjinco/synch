@@ -1,5 +1,5 @@
 use super::run::Totals;
-use crate::coordinator::{self, Resources, Watch};
+use crate::coordinator::{self, Watch};
 
 pub(crate) struct Owners<'a, I>(pub(crate) &'a I);
 impl<I: Preparation> coordinator::Store for Owners<'_, I> {
@@ -90,8 +90,10 @@ impl<I: Workspace> PullService<'_, I> {
                 self.reset_claims();
                 let watch = self.coordinator.watch();
                 let result = async {
-                    let (batches, deferred) =
-                        self.plan(selection, &items, last, &completed).await?;
+                    let (batches, deferred) = self
+                        .plan(selection, &items, last, &completed)
+                        .await
+                        .map_err(ApplyFailure::BeforeWrite)?;
                     self.execute(&watch, batches, &mut completed, &mut totals)
                         .await?;
                     Ok(deferred)
@@ -102,10 +104,12 @@ impl<I: Workspace> PullService<'_, I> {
                         deferred = rest;
                         break;
                     }
-                    Err(e) if attempt < 2 && io.local_failure(&e) != LocalFailure::Other => {
+                    Err(ApplyFailure::BeforeWrite(e))
+                        if attempt < 2 && io.local_failure(&e) != LocalFailure::Other =>
+                    {
                         continue;
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(e.into_error()),
                 }
             }
         }
@@ -178,10 +182,13 @@ impl<I: Workspace> PullService<'_, I> {
         batches: Vec<Batch>,
         completed: &mut HashSet<String>,
         totals: &mut Totals,
-    ) -> Result<(), I::Error> {
+    ) -> Result<(), ApplyFailure<I::Error>> {
         let mut queue = vec![];
         for batch in batches {
-            let estimate = self.estimate(&batch).await?;
+            let estimate = self
+                .estimate(&batch)
+                .await
+                .map_err(ApplyFailure::BeforeWrite)?;
             queue.push((batch, estimate))
         }
         let mut queue = queue.into_iter().enumerate();
@@ -202,22 +209,23 @@ impl<I: Workspace> PullService<'_, I> {
             if jobs.is_empty() && ready.is_empty() {
                 break;
             }
-            let mut collect = |cx: &mut std::task::Context<'_>,
-                               ready: &mut BTreeMap<usize, Ready<'a, I>>,
-                               failure: &mut Option<I::Error>| {
-                while let Poll::Ready(Some((slot, result))) = jobs.poll_next_unpin(cx) {
-                    match result {
-                        Ok(Some(item)) => {
-                            ready.insert(slot, item);
-                        }
-                        Ok(None) => (),
-                        Err(error) => {
-                            stop.set(true);
-                            failure.get_or_insert(error);
+            let mut collect =
+                |cx: &mut std::task::Context<'_>,
+                 ready: &mut BTreeMap<usize, Ready<'a, I>>,
+                 failure: &mut Option<ApplyFailure<I::Error>>| {
+                    while let Poll::Ready(Some((slot, result))) = jobs.poll_next_unpin(cx) {
+                        match result {
+                            Ok(Some(item)) => {
+                                ready.insert(slot, item);
+                            }
+                            Ok(None) => (),
+                            Err(error) => {
+                                stop.set(true);
+                                failure.get_or_insert(ApplyFailure::BeforeWrite(error));
+                            }
                         }
                     }
-                }
-            };
+                };
             // Observe every already-settled failure before starting another write.
             poll_fn(|cx| {
                 collect(cx, &mut ready, &mut failure);
@@ -239,26 +247,25 @@ impl<I: Workspace> PullService<'_, I> {
                 continue;
             };
             let mut apply = std::pin::pin!(async {
-                let locks = &application.locks;
-                let resources = Resources {
-                    entries: locks
-                        .entry_ids
-                        .iter()
-                        .chain(&locks.dirty_entry_ids)
-                        .cloned()
-                        .collect(),
-                    paths: locks.paths.clone(),
-                };
-                let guard = watch.request(resources).resolve(&Owners(self.io)).await?;
-                self.check_pull()?;
+                let guard = watch
+                    .request(application.locks.resources())
+                    .resolve(&Owners(self.io))
+                    .await
+                    .map_err(ApplyFailure::BeforeWrite)?;
+                self.check_pull().map_err(ApplyFailure::BeforeWrite)?;
                 let result = self.io.apply(slot, application, self.check).await;
                 // Recording a concurrent local edit takes the same path lock.
                 drop(guard);
-                if let Err(error) = &result
+                if let Err(ApplyFailure::BeforeWrite(error)) = &result
                     && self.io.local_failure(error) == LocalFailure::FilesChanged
                 {
-                    let paths = self.io.changed_paths(error)?;
-                    self.record_edits(slot, &paths).await?;
+                    let paths = self
+                        .io
+                        .changed_paths(error)
+                        .map_err(ApplyFailure::BeforeWrite)?;
+                    self.record_edits(slot, &paths)
+                        .await
+                        .map_err(ApplyFailure::BeforeWrite)?;
                 }
                 result
             });
@@ -290,7 +297,7 @@ impl<I: Workspace> PullService<'_, I> {
             return Err(error);
         }
         if replan {
-            return Err(self.io.stale());
+            return Err(ApplyFailure::BeforeWrite(self.io.stale()));
         }
         Ok(())
     }

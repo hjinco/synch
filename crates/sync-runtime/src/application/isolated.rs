@@ -2,8 +2,6 @@
 //! acquire credentials and open sockets through the same platform boundary.
 use super::{Replica, SessionHost, TransferHost, activity};
 use crate::{
-    SessionStore,
-    operations::FileOperation,
     pull::{Check, Options},
     scheduler::connection::*,
 };
@@ -66,14 +64,6 @@ impl<S: Socket, H: AuxiliaryHost<S>> Isolated for Session<S, H> {
     async fn token(&self) -> Result<H::Token, S::Error> {
         self.host.token().await
     }
-    async fn cursor(&self) -> Result<u64, S::Error> {
-        self.host
-            .runtime()
-            .store()
-            .ok_or_else(H::Store::missing)?
-            .cursor()
-            .await
-    }
     async fn open(
         &self,
         token: H::Token,
@@ -89,15 +79,21 @@ impl<S: Socket, H: AuxiliaryHost<S>> Replica<H::Store> for Session<S, H> {
     type Workspace = H::Workspace;
     async fn with_workspace(
         &self,
-        store: H::Store,
+        attachment: &crate::operations::Attachment<H::Store>,
+        version: crate::operations::FileVersion,
         socket: S,
         work: impl AsyncFnOnce(&Self::Workspace, Options, Check<'_, S::Error>) -> Result<(), S::Error>,
     ) -> Result<(), S::Error> {
         let host = &self.host;
         host.runtime()
             .activity(host.progress(), activity::Kind::Pull, async |activity| {
-                let policy = FileOperation::new(&host.files(), store.deferred());
-                let (io, options) = host.pull_workspace(store, policy.clone(), &socket, activity);
+                let policy = attachment.files_at(&host.files(), version, "pull")?;
+                let (io, options) = host.pull_workspace(
+                    attachment.store.clone(),
+                    policy.clone(),
+                    &socket,
+                    activity,
+                );
                 work(io.borrow(), options, &|phase| policy.check(phase)).await
             })
             .await

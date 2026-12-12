@@ -116,6 +116,7 @@ impl EventHost for Run {
     type File = ();
     async fn observe(
         &self,
+        attachment: &sync_runtime::operations::Attachment<crate::store::Store>,
         path: String,
         change: Change,
         _: Option<()>,
@@ -124,9 +125,12 @@ impl EventHost for Run {
         let io = LocalIo {
             run: self.clone(),
             source: path.clone(),
+            store: attachment.store.clone(),
         };
-        self.engine
-            .observe(path, change, check, |store| Ok((store, io, true)))
+        attachment
+            .observe(self.engine.event_gate(), path, change, check, |store| {
+                Ok((store, io, true))
+            })
             .await
     }
     fn record(&self, _: &QueuedEvent<'_>) -> Result<()> {

@@ -88,17 +88,12 @@ impl push::storage::Backend for Disk {
     fn invalid(m: &str) -> String {
         m.into()
     }
-    async fn read_local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
-        store::local_at(self.tables(), path).await
+    fn entries(&self) -> &impl store::Tables<Error: Into<String>> {
+        self.tables()
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
-        if matches!(q, Query::States(_)) {
-            self.acceptance_read.wait().await;
-        }
-        store::query(self.tables(), q).await
-    }
-    async fn run(&self, op: Op) -> Result<bool> {
-        store::run(self.tables(), op).await
+    async fn states(&self, ids: &[&str]) -> Result<Vec<Option<store::StateRow>>> {
+        self.acceptance_read.wait().await;
+        store::states(self.tables(), ids).await
     }
 }
 impl coordinator::Store for Disk {
@@ -198,7 +193,7 @@ impl<'a> adapter::Host for Session<'a> {
     }
     fn event(
         &self,
-        _: &Value,
+        _: crate::Operation,
         path: &str,
         status: crate::diagnostics::files::FileStatus<'_>,
     ) -> Result<()> {
@@ -216,15 +211,14 @@ impl<'a> adapter::Host for Session<'a> {
     fn delay(&self, _: u32) -> futures_util::future::LocalBoxFuture<'_, ()> {
         Box::pin(std::future::pending())
     }
-    async fn reconcile(&self) -> Result<()> {
-        self.device.scan().await
-    }
     fn stalled(&self) -> String {
         "stalled".into()
     }
     type Payload = Vec<Value>;
-    fn encode(&self, rows: Vec<Value>) -> Result<Vec<Value>> {
-        Ok(rows)
+    fn encode(&self, rows: &[push::commit::WireMutation<'_>]) -> Result<Vec<Value>> {
+        rows.iter()
+            .map(|row| serde_json::to_value(row).map_err(|e| e.to_string()))
+            .collect()
     }
     async fn send(&self, rows: Vec<Value>) -> Result<Vec<push::commit::Reply>> {
         if self

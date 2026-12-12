@@ -98,3 +98,35 @@ fn competing_creation_keeps_both_files_and_reads_the_source_once() {
     );
     assert_eq!(io.files.borrow()[&copy], [255]);
 }
+
+#[test]
+fn utf8_validation_reads_host_bytes_in_bounded_windows() {
+    struct Buffer(Vec<u8>);
+    impl Bytes for Buffer {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn read(&self, offset: usize, out: &mut [u8]) {
+            assert!(out.len() <= 8192);
+            out.copy_from_slice(&self.0[offset..offset + out.len()]);
+        }
+        fn from_vec(bytes: Vec<u8>) -> Self {
+            Self(bytes)
+        }
+        fn to_vec(&self) -> Vec<u8> {
+            panic!("unexpected whole-file copy")
+        }
+    }
+    for prefix in [8192 - 3, 8192 - 2, 8192 - 1, 8192] {
+        for end in ["é", "한", "🙂"] {
+            let mut bytes = vec![b'a'; prefix];
+            bytes.extend_from_slice(end.as_bytes());
+            assert!(valid_utf8(&Buffer(bytes.clone())));
+            bytes.pop();
+            assert!(!valid_utf8(&Buffer(bytes.clone())));
+            bytes.push(b'x');
+            assert!(!valid_utf8(&Buffer(bytes)));
+        }
+    }
+    assert!(valid_utf8(&Buffer(vec![b'a'; 8 * 1024 * 1024])));
+}

@@ -98,8 +98,16 @@ impl<'a> Vault<'a> {
             "baseRevision":self.base_revisions.get(&id).copied().unwrap_or(0),"blobId":id.to_string(),"hash":hash,"metadataHash":hash,
             "path":path})
     }
+    async fn reconcile(&self) -> Result<(), String> {
+        assert!(self.owned.borrow().is_empty());
+        if !self.keep_restored {
+            self.pending.borrow_mut().remove(&self.restored.unwrap());
+        }
+        Ok(())
+    }
     fn run(&self) -> impl Future<Output = Result<PushResult, String>> {
-        PushService::new(self.cursor.get(), vec![], None).push_pending(self)
+        PushService::new(self.cursor.get(), vec![], None)
+            .push_pending(self, async || self.reconcile().await)
     }
     fn finish(&self) -> PushResult {
         let result = self
@@ -121,8 +129,8 @@ impl Upload for Vault<'_> {
     async fn authenticate(&self, _: &usize) -> Result<(), String> {
         Ok(())
     }
-    fn mutation_id(&self, id: &usize) -> Result<String, String> {
-        Ok(id.to_string())
+    fn mutation_id(&self, id: &usize) -> String {
+        id.to_string()
     }
     async fn open(&self, id: &usize) -> Result<Open, String> {
         assert!(self.owned.borrow_mut().insert(*id));
@@ -252,13 +260,6 @@ impl QueueIo for Vault<'_> {
         assert_eq!(ms, 100);
         self.timer.wait().boxed_local()
     }
-    async fn reconcile(&self) -> Result<(), String> {
-        assert!(self.owned.borrow().is_empty());
-        if !self.keep_restored {
-            self.pending.borrow_mut().remove(&self.restored.unwrap());
-        }
-        Ok(())
-    }
     async fn still_pending(&self, file: &usize) -> Result<bool, String> {
         assert_eq!(Some(*file), self.restored);
         Ok(self.pending.borrow().contains(file))
@@ -274,18 +275,33 @@ impl QueueIo for Vault<'_> {
 }
 impl Commit for Vault<'_> {
     type Verification = ();
-    async fn verify(&self, files: &[usize]) -> Result<(Vec<Option<Deferral>>, ()), String> {
+    async fn verify(
+        &self,
+        files: &[Submission<'_, usize>],
+    ) -> Result<(Vec<Option<Deferral>>, ()), String> {
         Ok((
             files
                 .iter()
-                .map(|id| (self.restored == Some(*id)).then_some(Deferral::Restored))
+                .map(|submission| {
+                    (self.restored == Some(*submission.file)).then_some(Deferral::Restored)
+                })
                 .collect(),
             (),
         ))
     }
-    async fn send(&self, files: &[usize], _: ()) -> Result<Vec<Reply>, String> {
+    async fn send(&self, batch: &[Submission<'_, usize>], _: ()) -> Result<Vec<Reply>, String> {
+        let files: Vec<_> = batch
+            .iter()
+            .map(|submission| {
+                assert_eq!(
+                    submission.request.mutation_id,
+                    self.mutation_id(submission.file)
+                );
+                *submission.file
+            })
+            .collect();
         assert!(!files.is_empty() && files.len() <= 100);
-        self.sent.borrow_mut().push(files.to_vec());
+        self.sent.borrow_mut().push(files.clone());
         self.send.wait().await;
         if self.fail_send {
             return Err("disconnected".into());
@@ -395,7 +411,7 @@ fn priority_does_not_override_a_deferred_remote_path() {
         ..Vault::new(2)
     };
     let done = PushService::new(0, vec!["0".into()], None)
-        .push_pending(&v)
+        .push_pending(&v, async || v.reconcile().await)
         .now_or_never()
         .unwrap()
         .unwrap();
@@ -409,7 +425,7 @@ fn priority_does_not_override_a_deferred_remote_path() {
 fn priority_then_more_than_a_thousand_reordered_replies_checkpoint_after_release() {
     let v = Vault::new(1005);
     let done = PushService::new(0, vec!["2".into(), "1".into(), "2".into()], None)
-        .push_pending(&v)
+        .push_pending(&v, async || v.reconcile().await)
         .now_or_never()
         .unwrap()
         .unwrap();
@@ -468,7 +484,9 @@ fn timer_flushes_while_a_reader_is_slow_and_workers_replenish_during_commit() {
     let v = Vault::new(125);
     v.first.close();
     v.send.close();
-    let mut run = std::pin::pin!(PushService::new(0, vec![], Some(2)).push_pending(&v));
+    let mut run = std::pin::pin!(
+        PushService::new(0, vec![], Some(2)).push_pending(&v, async || v.reconcile().await)
+    );
     assert!(run.as_mut().now_or_never().is_none());
     assert!(v.sent.borrow().is_empty());
     v.timer.open();
@@ -662,7 +680,9 @@ fn stale_reply_stops_admission_while_accepted_sibling_waits_for_storage() {
     };
     v.later.close();
     v.persist.close();
-    let mut run = std::pin::pin!(PushService::new(0, vec![], Some(2)).push_pending(&v));
+    let mut run = std::pin::pin!(
+        PushService::new(0, vec![], Some(2)).push_pending(&v, async || v.reconcile().await)
+    );
     assert!(run.as_mut().now_or_never().is_none());
     v.timer.open();
     assert!(run.as_mut().now_or_never().is_none());
@@ -720,7 +740,7 @@ fn incomplete_marker_lookup_never_admits_priority_or_ordinary_uploads() {
             ..Vault::new(1)
         };
         let result = PushService::new(0, priority, None)
-            .push_pending(&v)
+            .push_pending(&v, async || v.reconcile().await)
             .now_or_never()
             .unwrap();
         assert_eq!(

@@ -347,6 +347,7 @@ impl Device {
         self.engine
             .push(
                 &self,
+                self.engine.attachment()?,
                 adapter::Batch {
                     limit: self.live.limit.get().unwrap_or(1_000_000),
                     report: &|progress| {
@@ -383,7 +384,7 @@ impl Device {
     }
     async fn pull_with(&self, mode: PullMode, options: Options) -> Result<()> {
         self.engine
-            .pull::<_, Vault, _>(&self, mode, |store, policy| {
+            .pull::<_, Vault, _>(&self, self.engine.attachment()?, mode, |store, policy| {
                 store.selection.replace(Some(policy.selection()));
                 (
                     store,

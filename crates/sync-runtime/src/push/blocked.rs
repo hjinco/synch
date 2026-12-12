@@ -15,6 +15,15 @@ pub enum Reason {
     IncompatiblePath,
 }
 
+impl Reason {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::FileTooLarge => "file_too_large",
+            Self::IncompatiblePath => "incompatible_path",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Blocked {

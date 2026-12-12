@@ -214,6 +214,9 @@ impl PullPlatform for Session {
     fn local_time(&self) -> Result<sync_runtime::rules::LocalTime, JsValue> {
         crate::rules::local_time(self.host.now())
     }
+    fn utc_time(timestamp: f64) -> Result<sync_runtime::rules::LocalTime, JsValue> {
+        crate::rules::utc_time(timestamp)
+    }
     fn local_failure(&self, run: &Run, error: &JsValue) -> LocalFailure {
         if crate::recovery::RecoveryHost::is_changed(self.host.as_ref(), error) {
             LocalFailure::FilesChanged
