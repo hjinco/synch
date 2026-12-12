@@ -183,14 +183,15 @@ describe("Sha256WorkerPool", () => {
     const rejected: string[] = [];
     const jobs = ["active", "first", "second"].map((name) =>
       pool.hash(encodeUtf8(name)).catch((error: unknown) => {
-        expect(error).toBe(reason);
         rejected.push(name);
+        return error;
       }),
     );
 
     pool.dispose(reason);
-    await Promise.all(jobs);
+    const errors = await Promise.all(jobs);
     expect(rejected).toEqual(["first", "second", "active"]);
+    for (const error of errors) expect(error).toBe(reason);
     await expect(pool.hash(encodeUtf8("later"))).rejects.toBe(reason);
   });
 

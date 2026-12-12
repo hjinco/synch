@@ -218,12 +218,12 @@ describe("History sessions", () => {
       },
     });
     const runtime = await createService(store, { session });
-    const rejected = expect(runtime.listDeletedEntries(null, 25)).rejects.toThrow("websocket closed");
+    const pending = runtime.listDeletedEntries(null, 25);
     await started.promise;
     runtime.stopAutoSync();
     expect(close).toHaveBeenCalledOnce();
     release.resolve();
-    await rejected;
+    await expect(pending).rejects.toThrow("websocket closed");
     expect(close).toHaveBeenCalledOnce();
   });
 });

@@ -36,7 +36,7 @@ describe("DrizzleBillingStore", () => {
 		const { db, store } = await setup();
 		await store.upsertPolarSubscription(subscription("org-a"));
 
-		await expect(store.upsertPolarSubscription(subscription("org-b"))).rejects.toThrow();
+		await expect(store.upsertPolarSubscription(subscription("org-b"))).rejects.toThrow("UNIQUE constraint failed: organization.polar_customer_id");
 
 		expect(await db.select().from(schema.polarSubscription)).toEqual([
 			expect.objectContaining({ organizationId: "org-a", polarCustomerId: "same-customer" }),

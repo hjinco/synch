@@ -368,7 +368,7 @@ describe("organization vault sharing", () => {
 
 		await db.run(sql`CREATE TRIGGER fail_refresh BEFORE INSERT ON sharing_refresh
 			BEGIN SELECT RAISE(ABORT, 'refresh write failed'); END`);
-		await expect(store.completeKeyRequest(request, envelope)).rejects.toThrow();
+		await expect(store.completeKeyRequest(request, envelope)).rejects.toThrow("refresh write failed");
 		expect((await store.keyRequest(request.id))?.status).toBe("approved");
 		expect((await store.grant("vault-a", "alice"))?.status).toBe("pending_key");
 		expect(await store.passwordWrapper("vault-a", "alice")).toBeNull();

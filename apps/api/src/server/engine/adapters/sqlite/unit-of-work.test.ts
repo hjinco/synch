@@ -89,7 +89,7 @@ describe("coordinator unit of work", () => {
 			await createSqliteCoordinator();
 		stageBlobForTest(unitOfWork, "blob", 10, Date.now(), Date.now() + 1000);
 		handle.exec(`CREATE TRIGGER fail_second_entry BEFORE INSERT ON entries
-   WHEN NEW.entry_id = 'entry-2' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+   WHEN NEW.entry_id = 'entry-2' BEGIN SELECT RAISE(ABORT, 'second entry write failed'); END`);
 		await expect(
 			commitEntries(testSession(), {
 				mutations: ["entry-1", "entry-2"].map((entryId) => ({
@@ -101,7 +101,7 @@ describe("coordinator unit of work", () => {
 					encryptedMetadata: "ciphertext",
 				})),
 			}),
-		).rejects.toThrow();
+		).rejects.toThrow("second entry write failed");
 		expect(unitOfWork.stores.state.currentCursor()).toBe(0);
 		expect(unitOfWork.stores.entries.readEntry("entry-1")).toBeNull();
 		expect(
@@ -114,12 +114,12 @@ describe("coordinator unit of work", () => {
 		const { unitOfWork, handle } = await createSqliteCoordinator();
 		stageBlobForTest(unitOfWork, "blob", 10, 100, 200);
 		handle.exec(`CREATE TRIGGER fail_accounting BEFORE UPDATE OF storage_used_bytes ON coordinator_state
-   BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+   BEGIN SELECT RAISE(ABORT, 'storage accounting write failed'); END`);
 		expect(() =>
 			unitOfWork.run((stores) =>
 				deleteCollectibleBlobRecords(stores, ["blob"], 200),
 			),
-		).toThrow();
+		).toThrow("storage accounting write failed");
 		expect(unitOfWork.stores.blobs.readBlob("blob")).not.toBeNull();
 		expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(10);
 		handle.exec("DROP TRIGGER fail_accounting");

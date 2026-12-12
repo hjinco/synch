@@ -24,6 +24,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --test scripts/oxlint/test-design.test.mjs
       - uses: ./.github/actions/setup-sync-wasm
         with:
           build: "true"

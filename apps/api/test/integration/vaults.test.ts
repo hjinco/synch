@@ -360,14 +360,15 @@ describe("vault integration", () => {
 		}
 		const vaultName = `Atomic Vault ${crypto.randomUUID()}`;
 
-		await expect(
-			repository.createVaultForUser(
-				"missing-user",
-				organizationId,
-				vaultName,
-				DEFAULT_VAULT_WRAPPER,
-			),
-		).rejects.toThrow();
+		await env.DB.prepare(`CREATE TRIGGER fail_initial_wrapper BEFORE INSERT ON vault_key_wrapper
+			BEGIN SELECT RAISE(ABORT, 'initial wrapper write failed'); END`).run();
+		try {
+			await expect(
+				repository.createVaultForUser(account.userId, organizationId, vaultName, DEFAULT_VAULT_WRAPPER),
+			).rejects.toThrow("initial wrapper write failed");
+		} finally {
+			await env.DB.prepare("DROP TRIGGER fail_initial_wrapper").run();
+		}
 
 		const rows = await db
 			.select({ id: schema.vault.id })

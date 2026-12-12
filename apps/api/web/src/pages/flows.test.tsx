@@ -318,6 +318,7 @@ describe("vault safety", () => {
     vaults = [];
     fireEvent.focus(window);
     await screen.findByText("Deleted remote vault “Notes”.");
+    expect(screen.queryByText("Notes")).toBeNull();
   });
   it("switches between managed organizations and targets actions to the selected vault list", async () => {
     const other = { ...organization, id: "org-2", name: "Second organization", role: "admin" };

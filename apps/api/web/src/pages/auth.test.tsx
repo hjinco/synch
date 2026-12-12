@@ -221,6 +221,6 @@ describe("no sign-in methods", () => {
     vi.stubGlobal("fetch", vi.fn(() => json(null)));
     const t = await translator(mode, "en");
     render(<AuthPage providers={{ ...emailOnly, emailAndPassword: false }} mode={mode} t={t} locale="en" />);
-    await screen.findByText(t("noSignInMethods"));
+    expect((await screen.findByRole("status")).textContent).toContain(t("noSignInMethods"));
   });
 });

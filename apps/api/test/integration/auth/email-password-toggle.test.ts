@@ -96,7 +96,7 @@ describe("auth email/password toggle integration", () => {
 			DEV_MODE: true,
 		} as RuntimeTestEnv;
 
-		await expect(requestWithEnv("/health", testEnv)).rejects.toThrow();
+		await expect(requestWithEnv("/health", testEnv)).rejects.toThrow("AUTH_ALLOWED_EMAILS is required");
 	});
 });
 

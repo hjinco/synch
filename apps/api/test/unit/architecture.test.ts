@@ -158,6 +158,7 @@ it("keeps module dependencies acyclic", () => {
 		}
 		edges.set(source, targets);
 	}
+	expect(edges.size, "module dependency graph").toBeGreaterThan(0);
 	const visited = new Set<string>();
 	function visit(name: string, chain: string[]) {
 		if (chain.includes(name)) throw new Error([...chain, name].join(" -> "));

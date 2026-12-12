@@ -1,15 +1,87 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["unicorn", "typescript", "oxc", "vitest"],
+  "jsPlugins": ["./scripts/oxlint/test-design.mjs"],
   "options": { "typeAware": true },
   "ignorePatterns": [
     "apps/api/scripts/update-jsonc-parser.mjs",
     "apps/api/web/vendor/vault-crypto.js",
     "apps/api/web/src/routeTree.gen.ts"
   ],
+  "rules": {
+    "vitest/expect-expect": "off",
+    "vitest/hoisted-apis-on-top": "off",
+    "vitest/no-conditional-expect": "off",
+    "vitest/no-conditional-tests": "off",
+    "vitest/no-disabled-tests": "off",
+    "vitest/no-focused-tests": "off",
+    "vitest/no-standalone-expect": "off",
+    "vitest/prefer-snapshot-hint": "off",
+    "vitest/require-awaited-expect-poll": "off",
+    "vitest/require-local-test-context-for-concurrent-snapshots": "off",
+    "vitest/require-mock-type-parameters": "off",
+    "vitest/require-to-throw-message": "off",
+    "vitest/valid-describe-callback": "off",
+    "vitest/valid-expect": "off",
+    "vitest/valid-expect-in-promise": "off",
+    "vitest/valid-title": "off",
+    "vitest/warn-todo": "off"
+  },
   "overrides": [
     {
-      "files": ["**/*.test.ts", "**/*.test.tsx"],
+      "files": ["**/*.test.{ts,tsx}"],
       "rules": { "typescript/unbound-method": "off" }
+    },
+    {
+      "files": [
+        "**/*.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}",
+        "packages/sync-runtime/tests/support/contracts/**/*.ts"
+      ],
+      "rules": {
+        "vitest/expect-expect": [
+          "error",
+          {
+            "assertFunctionNames": [
+              "expect", "expectTypeOf", "assert", "assertType",
+              "checkCycles", "checkInterruptedDownload", "expectElementState"
+            ]
+          }
+        ],
+        "vitest/no-focused-tests": "error",
+        "vitest/require-awaited-expect-poll": "error",
+        "vitest/valid-expect": ["error", { "maxArgs": 2 }],
+        "vitest/valid-expect-in-promise": "error",
+        "test-design/no-direct-stub-assertion": "error",
+        "test-design/no-focused-fixture-test": "error",
+        "test-design/no-sleep-before-assertion": "error",
+        "test-design/no-spy-receiver-call": "error"
+      }
+    },
+    {
+      "files": ["packages/sync-runtime/tests/support/contracts/**/*.ts"],
+      "rules": { "vitest/no-conditional-expect": "error" }
+    },
+    {
+      "files": [
+        "apps/api/{src/server/engine/adapters/sqlite,test/integration}/**/*.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}",
+        "apps/api/src/server/modules/**/storage/**/*.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+      ],
+      "rules": { "vitest/require-to-throw-message": "error" }
+    },
+    {
+      "files": ["tests/sync-e2e/**/*.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
+      "rules": {
+        "test-design/no-internal-imports-in-e2e": "error",
+        "test-design/no-prototype-spy-in-acceptance-tests": "error"
+      }
+    },
+    {
+      "files": [
+        "apps/obsidian-plugin/src/main.test.ts",
+        "apps/api/test/self-host/e2e.test.ts",
+        "**/{acceptance,*.acceptance}.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+      ],
+      "rules": { "test-design/no-prototype-spy-in-acceptance-tests": "error" }
     }
   ]
 }

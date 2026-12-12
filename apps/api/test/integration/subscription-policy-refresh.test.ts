@@ -26,7 +26,7 @@ describe("subscription policy refresh integration", () => {
 
 		await expect(store.upsertPolarSubscription({
 			...input, id: "isolated-sub-2", polarSubscriptionId: "isolated-polar-sub-2", organizationId: second.organizationId,
-		})).rejects.toThrow();
+		})).rejects.toThrow("UNIQUE constraint failed: organization.polar_customer_id");
 
 		expect(await store.readOrganizationSubscriptionStatuses(second.organizationId)).toEqual([]);
 		expect(await store.readOrganizationPolarCustomerId(second.organizationId)).toBeNull();

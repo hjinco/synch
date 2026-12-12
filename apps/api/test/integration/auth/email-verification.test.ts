@@ -128,7 +128,7 @@ describe("auth email verification integration", () => {
 				AUTH_ALLOWED_EMAILS: authAllowedEmails,
 			};
 
-			await expect(requestWithEnv("/health", testEnv)).rejects.toThrow();
+			await expect(requestWithEnv("/health", testEnv)).rejects.toThrow("AUTH_ALLOWED_EMAILS is required");
 		},
 	);
 

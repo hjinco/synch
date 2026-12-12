@@ -81,10 +81,10 @@ describe("SyncRealtimeClient connection health", () => {
       callbacks: { onError },
     });
     await vi.advanceTimersByTimeAsync(10);
-    const failed = expect(session.detachLocalVaultFromServer()).rejects.toMatchObject({ code: "local_vault_replaced" });
+    const pending = session.detachLocalVaultFromServer();
     await waitForSentMessage(socket, 2);
     socket.emitMessage({ type: "session_error", code: "local_vault_replaced", message: "replaced" });
-    await failed;
+    await expect(pending).rejects.toMatchObject({ code: "local_vault_replaced" });
     socket.emit("close", { code: 4409, reason: "replaced" });
     expect(onError).toHaveBeenCalledOnce();
     session.stopAutoSync();
@@ -124,10 +124,10 @@ describe("SyncRealtimeClient connection health", () => {
     });
 
     const pending = session.detachLocalVaultFromServer();
-    const failure = expect(pending).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
-    await vi.advanceTimersByTimeAsync(100);
-
-    await failure;
+    await Promise.all([
+      expect(pending).rejects.toBeInstanceOf(SyncRealtimeConnectionError),
+      vi.advanceTimersByTimeAsync(100),
+    ]);
     expect(errors).toEqual([]);
     expect(socket.closed).toBe(true);
   });

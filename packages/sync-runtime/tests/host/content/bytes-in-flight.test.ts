@@ -11,11 +11,10 @@ it("rejects queued and future file reads with the original JS disposal error", a
   const reason = new Error("vault closed");
   try {
     const waiting = runtime.hashFile(1, read);
-    const rejected = expect(waiting).rejects.toBe(reason);
     await new Promise(resolve => setTimeout(resolve, 0));
     budget.dispose(reason);
     budget.dispose(new Error("second shutdown"));
-    await rejected;
+    await expect(waiting).rejects.toBe(reason);
     await expect(runtime.hashFile(1, read)).rejects.toBe(reason);
     expect(read).not.toHaveBeenCalled();
   } finally {

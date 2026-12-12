@@ -131,6 +131,7 @@ function exportWorkspace(original, source) {
     "pnpm-lock.yaml",
     "tsconfig.base.json",
     ".oxlintrc.json",
+    "scripts/oxlint",
     "eslint.config.mjs",
     "manifest.json",
     "versions.json",
