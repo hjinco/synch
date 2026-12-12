@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { median, assertComparable, validateReport, renderReport, successful, type Report } from "./report";
 import { scenarios, selectScenarios } from "./profiles";
+import { options } from "./cli";
 import { SyncMetrics } from "./metrics";
 function report(): Report {
   return {
@@ -14,6 +15,33 @@ function report(): Report {
   };
 }
 describe("durable comparison results", () => {
+  it("defaults to both smoke clients on Node and preserves explicit server selection", () => {
+    expect(options([])).toMatchObject({ runtime: "node", iterations: 1 });
+    expect(options([], true).iterations).toBe(3);
+    expect(options([]).groups.map(g => [g.client, g.scenario.id])).toEqual([
+      ["node-wasm", "pull-notes-no-delay"], ["node-wasm", "push-mixed-no-delay"],
+      ["rust-native", "pull-notes-no-delay"], ["rust-native", "push-mixed-no-delay"],
+    ]);
+    expect(options(["--runtime", "cloudflare"]).runtime).toBe("cloudflare");
+    expect(() => options(["--client", "all", "--suite", "bandwidth"])).toThrow("smoke");
+  });
+
+  it("keys comparison groups by client and requires smoke milestones", () => {
+    const value = report();
+    const group = value.scenarios[0];
+    group.scenario = selectScenarios("smoke")[0];
+    group.client = "node-wasm";
+    group.samples[0].metrics!.firstNoteAppliedMs = 10;
+    group.samples[0].metrics!.filesApplied = 1;
+    value.scenarios.push({ ...group, client: "rust-native" });
+    validateReport(value);
+    const other = structuredClone(value);
+    other.scenarios.reverse();
+    expect(() => assertComparable(value, other)).toThrow("scenarios");
+    group.samples[0].metrics!.firstNoteAppliedMs = null;
+    expect(() => validateReport(value)).toThrow("Invalid");
+  });
+
   it("rejects changed workload, runtime, definition and fixture semantics", () => {
     for (const mutate of [
       (r: Report) => { r.runtime = "cloudflare"; },

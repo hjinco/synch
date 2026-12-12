@@ -2,7 +2,7 @@ import { createPasswordWrappedRemoteVaultKey, unwrapRemoteVaultKeyWithPassword, 
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { testEmail } from "./server";
 
-export async function signUp(baseUrl: string) {
+export async function signUpSession(baseUrl: string) {
   const response = await fetch(`${baseUrl}/v1/auth/sign-up/email`, {
     method: "POST", headers: { "content-type": "application/json", origin: baseUrl },
     body: JSON.stringify({ email: testEmail, password: "sync e2e account password", name: "Sync E2E" }),
@@ -10,7 +10,11 @@ export async function signUp(baseUrl: string) {
   if (!response.ok) throw new Error(`Signup: ${response.status} ${await response.text()}`);
   const cookie = response.headers.get("set-cookie")?.split(";")[0];
   if (!cookie) throw new Error("Signup did not issue a session");
-  return cookie;
+  return { cookie, bearer: response.headers.get("set-auth-token") };
+}
+
+export async function signUp(baseUrl: string) {
+  return (await signUpSession(baseUrl)).cookie;
 }
 
 export async function createVault(baseUrl: string, cookie: string) {

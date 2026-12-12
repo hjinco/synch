@@ -1,6 +1,6 @@
-import { isMemoryScenario, type Scenario, type Runtime } from "./profiles";
+import { isMemoryScenario, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
 import type { SyncMetrics } from "./metrics";
-export type Metrics = ReturnType<SyncMetrics["snapshot"]> & { pageRequests: number; downloadRequests: number; downloadedBytes: number; effectiveMiBPerSec?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
+export type Metrics = Pick<ReturnType<SyncMetrics["snapshot"]>, "totalMs" | "filesApplied"> & Partial<ReturnType<SyncMetrics["snapshot"]>> & { pageRequests?: number; downloadRequests?: number; downloadedBytes?: number; scanMs?: number; effectiveMiBPerSec?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
 const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup"] as const;
 export type PreparationTimings = Partial<Record<typeof preparationPhases[number], number>>;
 export type Sample = {
@@ -12,10 +12,10 @@ export type Sample = {
 };
 export type Report = {
   schemaVersion: 1; kind: "run"; runtime: Runtime; definition: string;
-  source: { commit: string; dirtyHash: string | null; lockfile: string };
+  source: { commit: string; dirtyHash: string | null; lockfile: string; cargoLockfile?: string };
   environment: Record<string, string | number>;
   options: { iterations: number; warmup: number; isolation: "fresh-process/prepared-session" };
-  scenarios: { scenario: Scenario; samples: Sample[] }[];
+  scenarios: { client?: Client; scenario: Scenario; samples: Sample[] }[];
 };
 export type Comparison = { schemaVersion: 1; kind: "comparison"; base: Report; candidate: Report };
 
@@ -28,7 +28,8 @@ export function assertComparable(base: Report, candidate: Report) {
   for (const field of ["runtime", "definition", "options", "environment"] as const) {
     if (JSON.stringify(base[field]) !== JSON.stringify(candidate[field])) throw new Error(`Incompatible comparison: ${field}`);
   }
-  if (JSON.stringify(base.scenarios.map(s => s.scenario)) !== JSON.stringify(candidate.scenarios.map(s => s.scenario))) throw new Error("Incompatible comparison: scenarios");
+  const definitions = (report: Report) => report.scenarios.map(g => [g.client ?? "node-wasm", g.scenario]);
+  if (JSON.stringify(definitions(base)) !== JSON.stringify(definitions(candidate))) throw new Error("Incompatible comparison: scenarios");
   for (let i = 0; i < base.scenarios.length; i++) {
     const fingerprints = [...base.scenarios[i].samples, ...candidate.scenarios[i].samples].filter(s => s.status === "passed").map(s => JSON.stringify({ fixture: s.fixture, policy: s.policy }));
     if (new Set(fingerprints).size > 1) throw new Error("Incompatible comparison: fixture/policy");
@@ -60,7 +61,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
   if (typeof source.commit !== "string" || !/^[a-f0-9]{40,64}$/.test(source.commit)
     || !nonnegative(options.iterations) || !Number.isInteger(options.iterations) || options.iterations < 1 || options.iterations > 100
     || !nonnegative(options.warmup) || !Number.isInteger(options.warmup) || options.warmup > 10) fail();
-  if (!fingerprint(source.lockfile) || !(source.dirtyHash === null || fingerprint(source.dirtyHash))
+  if (!fingerprint(source.lockfile) || (source.cargoLockfile !== undefined && !fingerprint(source.cargoLockfile)) || !(source.dirtyHash === null || fingerprint(source.dirtyHash))
     || options.isolation !== "fresh-process/prepared-session"
     || Object.values(environment).some(v => !(typeof v === "string" && v.length <= 2000) && !nonnegative(v))) fail();
   const groups = array(value.scenarios);
@@ -69,8 +70,11 @@ export function validateReport(input: unknown): asserts input is Report | Compar
   for (const rawGroup of groups) {
     const group = record(rawGroup), scenario = record(group.scenario), samples = array(group.samples);
     if (typeof scenario.id !== "string" || !/^[a-zA-Z0-9-]{1,80}$/.test(scenario.id)) return fail();
-    if (ids.has(scenario.id) || samples.length > 110) fail();
-    ids.add(scenario.id);
+    const client = group.client === undefined ? "node-wasm" : group.client;
+    if (client !== "node-wasm" && client !== "rust-native") return fail();
+    const key = `${client}/${scenario.id}`;
+    if (ids.has(key) || samples.length > 110) fail();
+    ids.add(key);
     if (scenario.bandwidth !== undefined) {
       const bandwidth = array(scenario.bandwidth);
       if (!bandwidth.length || bandwidth.length > 20) fail();
@@ -108,6 +112,11 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         if (n !== null && !nonnegative(n)) fail();
       }
       if (sample.status === "passed" && (!nonnegative(metrics.totalMs) || metrics.totalMs <= 0)) fail();
+      if (sample.status === "passed" && group.client !== undefined && smokeIds.includes(scenario.id)) {
+        const first = metrics[scenario.operation === "push" ? "firstNoteCommitAckMs" : "firstNoteAppliedMs"];
+        if (!nonnegative(first) || !nonnegative(metrics.totalMs) || first > metrics.totalMs
+          || metrics.filesApplied !== record(sample.fixture).files) fail();
+      }
     }
   }
 }
@@ -118,8 +127,12 @@ export function renderReport(input: Report | Comparison): string {
   validateReport(input);
   const reports = input.kind === "comparison" ? [input.base, input.candidate] : [input];
   let text = `<!-- synch-sync-client-benchmark -->\n## Sync benchmark (${reports[0].runtime})\n\n`;
-  text += "Real local server; Node client, filesystem vault, in-memory store. Fresh processes and prepared sessions.\n\n";
-  text += "| Scenario | Base median | Candidate median | Candidate min–max | Change | Samples |\n| --- | ---: | ---: | ---: | ---: | ---: |\n";
+  if (input.kind === "comparison" && input.base.source.commit === input.candidate.source.commit
+    && input.base.source.dirtyHash === input.candidate.source.dirtyHash) {
+    text += "A/A comparison on identical source. Differences show run-to-run variation.\n\n";
+  }
+  text += "Filesystem vaults and prepared sessions. Node/Wasm uses an in-memory store. Rust native uses SQLite.\n\n";
+  text += "| Client | Scenario | Base median | Candidate median | Candidate min–max | Change | Samples |\n| --- | --- | ---: | ---: | ---: | ---: | ---: |\n";
   const current = reports.at(-1)!;
   for (let i = 0; i < current.scenarios.length; i++) {
     const values = (r: Report) => r.scenarios[i].samples.filter(s => !s.rehearsal && s.status === "passed").map(s => s.metrics!.totalMs);
@@ -129,9 +142,21 @@ export function renderReport(input: Report | Comparison): string {
     const range = timings.length ? `${Math.min(...timings).toFixed(1)}–${Math.max(...timings).toFixed(1)} ms` : "—";
     const complete = reports.every(r => successful({ ...r, scenarios: [r.scenarios[i]] }));
     const delta = complete && before && after ? `${((after / before - 1) * 100).toFixed(1)}%` : "—";
-    text += `| ${current.scenarios[i].scenario.id} | ${before?.toFixed(1) ?? "—"} ms | ${after?.toFixed(1) ?? "—"} ms | ${range} | ${delta} | ${values(current).length}/${current.options.iterations}${complete ? "" : " (failed/incomplete)"} |\n`;
+    text += `| ${current.scenarios[i].client ?? "node-wasm"} | ${current.scenarios[i].scenario.id} | ${before?.toFixed(1) ?? "—"} ms | ${after?.toFixed(1) ?? "—"} ms | ${range} | ${delta} | ${values(current).length}/${current.options.iterations}${complete ? "" : " (failed/incomplete)"} |\n`;
   }
-  text += "\nNegative change means faster. Partial/failed runs are not valid performance comparisons. Raw JSON includes individual timings, completion metrics and sampled client RSS.\n";
+  text += "\nNegative change means faster. Partial/failed runs are not valid performance comparisons. Raw JSON includes individual samples. Node/Wasm also reports process RSS and JavaScript memory.\n";
+  text += "\n| Client | Scenario | First note event | Base (ms) | Current (ms) | Base scan (ms) | Current scan (ms) |\n| --- | --- | --- | ---: | ---: | ---: | ---: |\n";
+  for (const [i, group] of current.scenarios.entries()) {
+    const push = group.scenario.operation === "push";
+    const event = push ? "Commit acknowledgement" : "Applied locally";
+    const duration = (r: Report, key: keyof Metrics) => median(r.scenarios[i].samples.flatMap(s => {
+      const ms = s.metrics?.[key];
+      return !s.rehearsal && s.status === "passed" && typeof ms === "number" ? [ms] : [];
+    }))?.toFixed(1) ?? "—";
+    const note = push ? "firstNoteCommitAckMs" : "firstNoteAppliedMs";
+    const base = input.kind === "comparison" ? input.base : undefined;
+    text += `| ${group.client ?? "node-wasm"} | ${group.scenario.id} | ${event} | ${base ? duration(base, note) : "—"} | ${duration(current, note)} | ${push && base ? duration(base, "scanMs") : "—"} | ${push ? duration(current, "scanMs") : "—"} |\n`;
+  }
   if (current.scenarios.some(group => isMemoryScenario(group.scenario))) {
     text += "\n### Median sampled client peaks (MiB)\n\n";
     text += "| Scenario | Run | Scan RSS | Scan buffers | Transfer RSS | Transfer buffers |\n| --- | --- | ---: | ---: | ---: | ---: |\n";

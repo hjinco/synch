@@ -109,6 +109,9 @@ impl PullPlatform for Pull {
         Ok(None)
     }
     fn rollback(&self, e: Rollback<'_>) -> Result<()> {
+        if let Some(o) = &self.run.observer {
+            o.conflict();
+        }
         eprintln!(
             "Rollback rejected for {}: r{} to r{}",
             e.path, e.local_revision, e.remote_revision
@@ -208,10 +211,16 @@ impl Apply for Target {
     fn writable(&self, p: &str) -> Result<()> {
         vault::writable(&self.policy.host.vault, p)
     }
-    fn event(&self, _: &FileEvent, _: FileStatus<'_>) -> Result<()> {
+    fn event(&self, file: &FileEvent, status: FileStatus<'_>) -> Result<()> {
+        if let Some(observer) = &self.policy.host.observer {
+            observer.file(&file.path, status);
+        }
         Ok(())
     }
     fn conflict(&self, e: &pull::Conflict) -> Result<()> {
+        if let Some(o) = &self.policy.host.observer {
+            o.conflict();
+        }
         eprintln!("Conflict in {}: {}", e.original_path, e.reason);
         Ok(())
     }

@@ -23,7 +23,7 @@ export async function runComparisonSample(
     if (report.kind !== "run" || report.scenarios.length !== 1 || report.scenarios[0].samples.length !== 1) throw new Error("Missing comparison sample");
     assertComparable(expected, report);
     if (report.source.commit !== expected.source.commit || report.source.dirtyHash !== expected.source.dirtyHash ||
-        report.source.lockfile !== expected.source.lockfile) throw new Error("Unexpected comparison sample source");
+        report.source.lockfile !== expected.source.lockfile || report.source.cargoLockfile !== expected.source.cargoLockfile) throw new Error("Unexpected comparison sample source");
     result = { ...report.scenarios[0].samples[0], rehearsal };
   } catch (error) {
     errors.push(`Sample report failed: ${String(error)}`);

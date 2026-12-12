@@ -51,6 +51,7 @@ export class Device {
   readonly errors: string[] = [];
   private deferred = true;
   private measuring = false;
+  private readonly noteIds = new Set<string>();
   private localId = "";
   private bandwidth: SharedBandwidth | undefined;
   private profile: Scenario = directScenario;
@@ -73,11 +74,11 @@ export class Device {
       }
     },
     received: text => {
-      const message = JSON.parse(text) as { type: string; policy: { storageLimitBytes: number; maxFileSizeBytes: number }; cursor?: number; targetCursor?: number; results?: { status: string }[] };
+      const message = JSON.parse(text) as { type: string; policy: { storageLimitBytes: number; maxFileSizeBytes: number }; cursor?: number; targetCursor?: number; results?: { status: string; entryId: string }[] };
       if (message.type === "hello_ack") this.policy = message.policy;
       if (typeof message.cursor === "number") this.cursor = Math.max(this.cursor, message.cursor);
       if (typeof message.targetCursor === "number") this.cursor = Math.max(this.cursor, message.targetCursor);
-      if (this.measuring && message.type === "commit_mutations_committed" && message.results?.some((r: { status: string }) => r.status === "accepted")) this.metrics.commitAcknowledged();
+      if (this.measuring && message.type === "commit_mutations_committed" && message.results?.some((r: { status: string }) => r.status === "accepted")) this.metrics.commitAcknowledged(message.results.some(r => r.status === "accepted" && this.noteIds.has(r.entryId)));
     },
     beforeRequest: input => {
       if (!this.measuring || !input.url.includes("/blobs/")) return;
@@ -155,6 +156,7 @@ export class Device {
       const id = entries.get(path)?.entryId;
       const mutation = id ? mutations.get(id) : undefined;
       if (!mutation) throw new Error(`Missing mutation: ${path}`);
+      if (path.endsWith(".md")) this.noteIds.add(mutation.entryId);
       await replaceDirtyEntry(this.store, { ...mutation, createdAt: i + 1 });
     }
   }

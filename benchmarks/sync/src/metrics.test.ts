@@ -18,7 +18,7 @@ describe("push benchmark observations", () => {
     clock += 50;
     metrics.attachmentUploadCompleted();
     clock += 20;
-    metrics.commitAcknowledged();
+    metrics.commitAcknowledged(true);
     metrics.fileCompleted("attachment.bin");
     metrics.fileCompleted("note.md");
     clock += 10;
@@ -26,6 +26,7 @@ describe("push benchmark observations", () => {
     expect(metrics.snapshot()).toMatchObject({
       totalMs: 130,
       firstCommitAckMs: 40,
+      firstNoteCommitAckMs: 120,
       firstNoteAppliedMs: 50,
       noteAppliedP95Ms: 50,
       fileAppliedP95Ms: 120,

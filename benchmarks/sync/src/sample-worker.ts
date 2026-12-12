@@ -1,5 +1,5 @@
 import { attachVault } from "@synch/sync-testkit/account";
-import { applyChanges, verifyFiles, type Fixture } from "./fixtures";
+import { applyChanges, type Fixture } from "./fixtures";
 import { Device } from "./device";
 import type { Scenario } from "./profiles";
 
@@ -9,7 +9,7 @@ export type Command =
   | { type: "sync" }
   | { type: "change"; fixture: Fixture }
   | { type: "measure"; scenario: Scenario }
-  | { type: "verify"; fixture: Fixture; incremental: boolean; targetCursor: number }
+  | { type: "verify"; targetCursor: number }
   | { type: "close" };
 let device: Device | undefined;
 async function handle(command: Command) {
@@ -34,10 +34,6 @@ async function handle(command: Command) {
       try { return { metrics: await device.measure(command.scenario), cursor: device.cursor }; }
       catch (error) { return { metrics: { ...device.metrics.snapshot(), pageRequests: device.pageRequests, downloadRequests: device.downloadRequests, downloadedBytes: device.downloadedBytes }, cursor: device.cursor, error: String(error) }; }
     case "verify": {
-      await verifyFiles(command.fixture, device.vault.directory, command.incremental);
-      const paths = (await device.vault.listFiles()).map(f => f.path).sort();
-      const expected = command.fixture.entries.map(e => e.path).sort();
-      if (JSON.stringify(paths) !== JSON.stringify(expected)) throw new Error("Vault path/count mismatch");
       if (await device.store.getCursor() !== command.targetCursor || await device.runtime.hasPendingMutations()) throw new Error("Final state mismatch");
       break;
     }

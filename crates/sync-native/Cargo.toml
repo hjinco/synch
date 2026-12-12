@@ -32,3 +32,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"
+
+[[example]]
+name = "sync-benchmark-worker"
+path = "../../benchmarks/sync/native-worker.rs"

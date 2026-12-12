@@ -55,8 +55,13 @@ impl Host for Run {
     }
     async fn open(&self, c: Credentials, cursor: u64) -> Result<Socket> {
         let events = c.handshake.listener(self.clone(), ());
-        self.open_socket(&c.token, cursor, c.handshake.signal, events)
-            .await
+        let socket = self
+            .open_socket(&c.token, cursor, c.handshake.signal, events)
+            .await?;
+        if let Some(observer) = &self.observer {
+            observer.connected(socket.policy(), connection::Socket::cursor(&socket)?);
+        }
+        Ok(socket)
     }
     fn abort(&self) {
         self.live.connections.cancel_auto()
@@ -182,6 +187,9 @@ impl scheduler::Clock for Run {
     }
 }
 impl scheduler::Control for Run {
+    fn defer(&self) -> bool {
+        self.observer.as_ref().is_some_and(|o| o.defer())
+    }
     type Error = Error;
     fn scheduled(&self, _: bool) -> Result<()> {
         Ok(())
@@ -290,7 +298,18 @@ impl Run {
         );
         Ok(())
     }
-    async fn dispose(self, drain: bool) -> Result<()> {
+    pub fn check_errors(&self) -> Result<()> {
+        match self
+            .terminal
+            .borrow()
+            .clone()
+            .or_else(|| self.last_error.borrow().clone())
+        {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+    pub async fn dispose(self, drain: bool) -> Result<()> {
         self.watcher.take();
         self.engine
             .clone()

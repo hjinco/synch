@@ -1,29 +1,42 @@
 # Sync benchmarks
 
-System-level sync measurements against the production API over real HTTP and
-WebSocket. Local Cloudflare is the default; Node measures the self-hosted backend.
-The measured client uses Node, an ordinary filesystem vault and an in-memory sync
-store. Results do not represent deployed Cloudflare latency, Obsidian/Dexie, browser
-workers, mobile performance, or TCP behavior. Bandwidth profiles simulate shared body-byte
-capacity at the client transport boundary; they do not shape the loopback network.
-
-Requires Node 24, the [sync runtime build](../../CONTRIBUTING.md#build-the-sync-runtime), and permission to listen on
-loopback ports and start child processes. No deployed service, Cloudflare account,
-Obsidian installation, or local `.env` is needed. Temporary servers use synthetic
-accounts, real password-wrapped keys, and isolated storage.
+The default run exercises two client hosts against the local Node API over real
+HTTP and WebSocket. `node-wasm` runs the plugin's Wasm transfer engine with a Node
+filesystem vault and an in-memory sync store. `rust-native` runs the CLI's native
+session with its filesystem adapter and SQLite store in a release-mode worker.
+Each client has its own baseline. These measurements exclude Obsidian/Dexie,
+mobile devices and deployed network latency.
 
 ## Run
 
-From the repository root:
+Use Node 24, pnpm, the pinned Rust toolchain, and the
+[sync runtime build](../../CONTRIBUTING.md#build-the-sync-runtime). The harness
+starts temporary servers on loopback. Each sample uses an isolated synthetic
+account and real password-wrapped vault keys.
 
 ```sh
-pnpm bench:sync -- --runtime cloudflare --suite quick
-pnpm bench:sync -- --runtime node --suite full
-pnpm bench:sync:compare -- --base origin/main --runtime node --suite bandwidth
-pnpm bench:sync:compare -- --base HEAD --runtime node --suite memory --output /tmp/sync-memory.json
-pnpm bench:sync -- --runtime node --scenario pull-notes-no-delay --iterations 1 --warmup 0 --output /tmp/sync-run.json
-pnpm bench:sync:compare -- --base origin/main --runtime cloudflare --suite quick
+pnpm bench:sync
+pnpm bench:sync -- --client rust-native
+pnpm bench:sync:compare -- --base HEAD --candidate HEAD --output /tmp/sync-aa.json
+pnpm bench:sync:compare -- --base origin/main --server node --suite smoke
+pnpm bench:sync -- --server cloudflare --suite quick
+pnpm bench:sync:compare -- --client node-wasm --suite bandwidth
 ```
+
+`--server node|cloudflare` selects the API (`--runtime` is its legacy alias).
+`--client node-wasm|rust-native|all` selects the measured process. The default
+`smoke` suite runs the existing 500-note initial pull and the queued mixed push
+(240 notes and one 8 MiB attachment), both without artificial delays. Both
+clients run sequentially. The other suites currently use Node/Wasm. An explicit
+native request for unsupported workloads fails before starting samples.
+Node/Wasm seeds pull scenarios and independently receives and verifies pushes
+for either measured client.
+
+Local smoke runs once. Revision comparisons use three measured samples per side
+and alternate base/candidate order within each client and scenario. Use an A/A
+comparison with identical revisions to measure run-to-run variation before
+interpreting small changes. Native comparisons require the native worker host
+callbacks on both revisions. Use `--client node-wasm` for earlier baselines.
 
 Comparison defaults to a snapshot of the current working tree, including tracked
 edits and non-ignored untracked files. To compare committed revisions, specify
@@ -63,7 +76,7 @@ for size in 10000000 100000000 1000000000; do
 done
 ```
 
-Each profile uses no warmup and three measured samples by default.
+Runs default to zero warmups. Comparisons default to three measured samples.
 Increase `--iterations` when differences are small or sample timings vary widely.
 `--iterations` accepts 1–100; `--warmup` accepts 0–10. A single sample is useful for
 correctness verification, not evidence of a performance improvement.
@@ -147,9 +160,15 @@ are uncontrolled. This suite does not claim cold-disk or steady-state process ti
 
 ## Metrics
 
-All event timestamps are milliseconds since measurement started:
+Each client reports total duration, unique file completions, first note applied,
+first commit acknowledgement and first note acknowledgement when observed.
+Explicit push scans have a separate duration. Node/Wasm also instruments its
+transport and samples RSS and JavaScript allocations. Uninstrumented native
+metrics are omitted. Event offsets are milliseconds since measurement started:
 
 - `totalMs`: measured sync through drain/completion, including small RSS sampler overhead.
+- `firstNoteCommitAckMs`: first accepted push reply for a queued Markdown entry.
+  This measures the acknowledgement before local completion bookkeeping.
 - `firstCommitAckMs`: first successful commit acknowledgement seen by the client.
   This differs from the old fake server's pre-ack `firstCommitMs`.
 - `firstNoteAppliedMs`, `fileAppliedP95Ms`, `noteAppliedP95Ms`: unique local completion
@@ -179,14 +198,16 @@ never get a percentage speedup. Negative duration change means faster.
 
 ## CI and maintenance
 
-Use `@synch bench` on a PR for quick comparisons, or `@synch bench full` for all
-workloads. Manual workflow dispatch selects quick/full and compares the selected
-commit with its first parent. PR comparisons use the merge commit and its first
-parent, fixing the exact base included in that merge. Each runtime compares both
+Use `@synch bench` on a PR for both smoke clients on Node, or `@synch bench full`
+for the existing Node/Wasm full suite. Manual dispatch selects the suite and
+API server. When introducing the native worker to a branch, the first smoke
+comparison uses the candidate on both sides and labels the result A/A.
+Subsequent runs compare the selected commit with its first parent. PR comparisons use the merge commit and its first
+parent, fixing the exact base included in that merge. Each client compares both
 revisions within one runner; base/candidate sample order alternates.
 
 CI fails on execution, correctness, or invalid-report failures. Performance changes
-are initially informational. Results remain separate for Node and Cloudflare, with
+are initially informational. Reports identify the server and measured client, with
 raw artifacts retained for 30 days. Publishing uses trusted default-branch code
 with bounded artifact validation and a separate permission scope.
 

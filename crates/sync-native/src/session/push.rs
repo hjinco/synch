@@ -39,6 +39,9 @@ impl Files for Push {
         .await
     }
     fn conflict(&self, _: &str, _: Operation, p: &str, copy: Option<&str>) -> Result<()> {
+        if let Some(o) = &self.policy.host.observer {
+            o.conflict();
+        }
         eprintln!(
             "Conflict in {p}. Preserved copy: {}",
             copy.unwrap_or("(none)")
@@ -89,7 +92,10 @@ impl adapter::Host for Push {
     fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
         Ok(())
     }
-    fn event(&self, _: Operation, _: &str, _: FileStatus<'_>) -> Result<()> {
+    fn event(&self, _: Operation, path: &str, status: FileStatus<'_>) -> Result<()> {
+        if let Some(observer) = &self.policy.host.observer {
+            observer.file(path, status);
+        }
         Ok(())
     }
     fn notify_blocked(&self) -> Result<()> {
@@ -109,7 +115,15 @@ impl adapter::Host for Push {
     }
     async fn send(&self, p: Value) -> Result<Vec<commit::Reply>> {
         let reply = self.socket.request(Request::CommitMany, p).await?;
-        Ok(serde_json::from_value::<commit::BatchReply>(reply)?.results)
+        let results = serde_json::from_value::<commit::BatchReply>(reply)?.results;
+        if let Some(observer) = &self.policy.host.observer {
+            for result in &results {
+                if let Some((id, cursor)) = result.acknowledgement() {
+                    observer.accepted(id, cursor);
+                }
+            }
+        }
+        Ok(results)
     }
 }
 impl TransferHost for Run {

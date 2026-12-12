@@ -1,3 +1,5 @@
+export type Client = "node-wasm" | "rust-native";
+export const smokeIds = ["pull-notes-no-delay", "push-mixed-no-delay"];
 export type Runtime = "node" | "cloudflare";
 export type Scenario = {
   id: string;
@@ -42,12 +44,13 @@ export function isMemoryScenario(s: Scenario) {
 }
 
 export function selectScenarios(suite: string, id?: string) {
-  if (suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
+  if (suite !== "smoke" && suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
   if (id) {
     const selected = scenarios.find(s => s.id === id);
     if (!selected) throw new Error(`Unknown scenario: ${id}`);
     return [selected];
   }
+  if (suite === "smoke") return scenarios.filter(s => smokeIds.includes(s.id));
   if (suite === "memory") return scenarios.filter(isMemoryScenario);
   return scenarios.filter(s => !isMemoryScenario(s)).filter(s => suite === "full" || (suite === "bandwidth" ? !!s.bandwidth : s.fixture !== "bulk" && !s.bandwidth));
 }

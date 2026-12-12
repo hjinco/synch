@@ -49,7 +49,17 @@ impl connection::Abort for Cancellation {
         self.0.send_replace(true);
     }
 }
+/// Optional platform callbacks for clients that control when background work begins.
+pub trait SessionObserver {
+    fn defer(&self) -> bool;
+    fn connected(&self, policy: sync_runtime::realtime::Policy, cursor: u64);
+    fn file(&self, path: &str, status: sync_runtime::FileStatus<'_>);
+    fn accepted(&self, entry_id: &str, cursor: u64);
+    fn conflict(&self);
+}
+
 pub struct Session {
+    observer: Option<Rc<dyn SessionObserver>>,
     pub engine: Rc<SyncRuntime<Socket, Store>>,
     vault: Vault,
     store: Store,
@@ -77,13 +87,26 @@ impl Run {
         key: Zeroizing<Vec<u8>>,
         tasks: LocalTasks<Error>,
     ) -> Result<Self> {
+        Self::open_with_options(store, access, key, tasks, Default::default(), None).await
+    }
+
+    pub async fn open_with_options(
+        store: Store,
+        access: Access,
+        key: Zeroizing<Vec<u8>>,
+        tasks: LocalTasks<Error>,
+        file_rules: sync_runtime::rules::FileRules,
+        observer: Option<Rc<dyn SessionObserver>>,
+    ) -> Result<Self> {
         if key.len() != 32 {
             return Err(invalid("Invalid vault key"));
         }
-        let vault = store.vault()?;
+        let mut vault = store.vault()?;
+        std::sync::Arc::make_mut(&mut vault.rules).file_rules = file_rules;
         vault.recover_writes()?;
         let selection = Rc::new(FileSelection::new((*vault.rules).clone()));
         let run = Self(Rc::new(Session {
+            observer,
             engine: Default::default(),
             vault,
             store: store.clone(),

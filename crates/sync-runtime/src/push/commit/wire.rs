@@ -95,6 +95,14 @@ pub(super) enum Decision {
 }
 
 impl Reply {
+    /// Entry identified by a successful wire acknowledgement, before local application.
+    pub fn acknowledgement(&self) -> Option<(&str, u64)> {
+        match &self.outcome {
+            Outcome::Accepted { cursor, .. } => Some((&self.entry_id, cursor.as_u64()?)),
+            _ => None,
+        }
+    }
+
     /// Call only after matching both identities to the submitted request.
     pub(super) fn for_base(self, base: u64) -> Result<Decision, &'static str> {
         match self.outcome {

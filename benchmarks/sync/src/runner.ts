@@ -2,14 +2,15 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
-import { createVault, signUp } from "@synch/sync-testkit/account";
-import { materialize } from "./fixtures";
+import { createVault, signUpSession } from "@synch/sync-testkit/account";
+import { FilesystemVault } from "./vault";
+import { materialize, verifyVault } from "./fixtures";
 import { Worker } from "./worker";
-import type { Scenario, Runtime } from "./profiles";
+import { smokeIds, type Client, type Scenario, type Runtime } from "./profiles";
 import type { PreparationTimings, Sample } from "./report";
 
 /** One server, store, and client process per sample. Seeding clients stay separate. */
-export async function runSample(root: string, runtime: Runtime, scenario: Scenario, rehearsal: boolean, signal?: AbortSignal, template?: string): Promise<Sample> {
+export async function runSample(root: string, runtime: Runtime, scenario: Scenario, rehearsal: boolean, signal?: AbortSignal, template?: string, measuredClient: Client = "node-wasm"): Promise<Sample> {
   const directory = await mkdtemp(join(tmpdir(), "synch-benchmark-"));
   const workers = new Set<Worker>();
   let server: TestServer | undefined;
@@ -36,7 +37,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
     server = await startServer(runtime, root, template);
     finishPhase("server");
     signal?.throwIfAborted();
-    const cookie = await signUp(server.baseUrl);
+    const { cookie, bearer } = await signUpSession(server.baseUrl);
     const remote = await createVault(server.baseUrl, cookie);
     finishPhase("accountAndVault");
     const populatedVault = scenario.operation === "push" ? "client" : "seed";
@@ -48,8 +49,14 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
       signal?.throwIfAborted();
       const vaultDirectory = join(directory, name);
       await mkdir(vaultDirectory, { recursive: true });
-      const worker = new Worker(); workers.add(worker);
-      const session = await worker.call<{ policy: NonNullable<Sample["policy"]> }>({ type: "init", directory: vaultDirectory, baseUrl: server!.baseUrl, cookie, vaultId: remote.id, key: [...remote.key] });
+      const native = name === "client" && measuredClient === "rust-native";
+      if (native && !bearer) throw new Error("Server did not issue a native session token");
+      const worker = new Worker(native ? root : undefined);
+      workers.add(worker);
+      const session = await worker.call<{ policy: NonNullable<Sample["policy"]> }>({
+        type: "init", directory: vaultDirectory, baseUrl: server!.baseUrl, vaultId: remote.id,
+        ...(native ? { token: bearer!, key: [...await remote.unlock()] } : { cookie, key: [...remote.key] }),
+      });
       if (!session.policy) throw new Error("Server did not advertise policy");
       sample.policy = session.policy;
       // Account for authenticated-encryption overhead and incremental history conservatively.
@@ -89,11 +96,17 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
     targetCursor = scenario.operation === "push" ? result.cursor : targetCursor;
     if (result.cursor !== targetCursor) throw new Error("Measured client did not reach the seeded target");
     if (result.metrics.filesApplied !== (scenario.operation === "incremental" ? fixture.entries.filter(e => e.changed).length : fixture.entries.length)) throw new Error("Missing file completion observations");
-    await client.call({ type: "verify", fixture, incremental: scenario.operation === "incremental", targetCursor });
+    if (smokeIds.includes(scenario.id)) {
+      const first = result.metrics[scenario.operation === "push" ? "firstNoteCommitAckMs" : "firstNoteAppliedMs"];
+      if (typeof first !== "number" || !Number.isFinite(first) || first < 0 || first > result.metrics.totalMs) throw new Error("Missing first note observation");
+    }
+    await verifyVault(fixture, new FilesystemVault(join(directory, "client")), scenario.operation === "incremental", measuredClient === "rust-native");
+    await client.call({ type: "verify", targetCursor });
     if (scenario.operation === "push") {
       const receiver = await makeWorker("verifier");
       await receiver.call({ type: "sync" });
-      await receiver.call({ type: "verify", fixture, incremental: false, targetCursor });
+      await verifyVault(fixture, new FilesystemVault(join(directory, "verifier")), false);
+      await receiver.call({ type: "verify", targetCursor });
     }
     sample.verificationMs = performance.now() - verificationStart;
     sample.status = "passed";

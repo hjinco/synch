@@ -7,9 +7,14 @@ on:
     inputs:
       suite:
         type: choice
-        options: [quick, full]
-        default: quick
+        options: [smoke, quick, full, bandwidth, memory]
+        default: smoke
         description: Benchmark workload suite
+      server:
+        type: choice
+        options: [node, cloudflare]
+        default: node
+        description: API server
 
 permissions:
   contents: read
@@ -29,16 +34,12 @@ jobs:
         )
       )
     concurrency:
-      group: sync-benchmark-${{ github.event.issue.number || github.ref }}-${{ matrix.runtime }}
+      group: sync-benchmark-${{ github.event.issue.number || github.ref }}-${{ inputs.server || 'node' }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        runtime: [node, cloudflare]
     env:
-      SUITE: ${{ inputs.suite || (contains(github.event.comment.body, '@synch bench full') && 'full') || 'quick' }}
+      SUITE: ${{ inputs.suite || (contains(github.event.comment.body, '@synch bench full') && 'full') || 'smoke' }}
     steps:
       - name: Checkout requested revision
         uses: actions/checkout@v6
@@ -54,18 +55,27 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/setup-sync-wasm
       - run: node scripts/build-sync-wasm.mjs
+      - name: Select comparison baseline
+        id: baseline
+        run: |
+          base=HEAD^1
+          if [[ "$SUITE" == smoke ]] && ! git show HEAD^1:crates/sync-native/Cargo.toml | grep -q 'name = "sync-benchmark-worker"'; then
+            echo "Bootstrapping the native benchmark with a candidate A/A comparison." >> "$GITHUB_STEP_SUMMARY"
+            base=HEAD
+          fi
+          echo "ref=$base" >> "$GITHUB_OUTPUT"
       - name: Compare base and candidate with identical measurement definitions
         run: >-
           pnpm bench:sync:compare --
-          --base HEAD^1 --candidate HEAD
-          --runtime "${{ matrix.runtime }}" --suite "$SUITE"
-          --output "$RUNNER_TEMP/sync-benchmark-${{ matrix.runtime }}.json"
+          --base "${{ steps.baseline.outputs.ref }}" --candidate HEAD
+          --server "${{ inputs.server || 'node' }}" --suite "$SUITE"
+          --output "$RUNNER_TEMP/sync-benchmark-${{ inputs.server || 'node' }}.json"
       - name: Preserve raw results
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: sync-benchmark-${{ matrix.runtime }}
-          path: ${{ runner.temp }}/sync-benchmark-${{ matrix.runtime }}.json
+          name: sync-benchmark-${{ inputs.server || 'node' }}
+          path: ${{ runner.temp }}/sync-benchmark-${{ inputs.server || 'node' }}.json
           if-no-files-found: warn
           retention-days: 30
 

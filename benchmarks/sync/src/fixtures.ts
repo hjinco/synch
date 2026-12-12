@@ -1,3 +1,4 @@
+import type { FilesystemVault } from "./vault";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -64,4 +65,12 @@ export async function verifyFiles(fixture: Fixture, directory: string, increment
     const expected = incremental && entry.changed ? hash(bytesFor(fixture.kind, entry, true)) : entry.hash;
     if (bytes.length !== entry.size || hash(bytes) !== expected) throw new Error(`Content mismatch: ${entry.path}`);
   }
+}
+
+export async function verifyVault(fixture: Fixture, vault: FilesystemVault, incremental: boolean, native = false) {
+  await verifyFiles(fixture, vault.directory, incremental);
+  const paths = (await vault.listFiles()).map(f => f.path)
+    .filter(path => !(native && path === ".synch/directory-id")).sort();
+  const expected = fixture.entries.map(e => e.path).sort();
+  if (JSON.stringify(paths) !== JSON.stringify(expected)) throw new Error("Vault path/count mismatch");
 }

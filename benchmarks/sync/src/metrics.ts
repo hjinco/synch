@@ -3,6 +3,7 @@ export class SyncMetrics {
   private startedAt = 0;
   private totalMs = 0;
   private firstCommitAckMs: number | null = null;
+  private firstNoteCommitAckMs: number | null = null;
   private readonly completed = new Map<string, number>();
   private uploadCompletedMs: number | null = null;
   private uploadRequests = 0;
@@ -46,7 +47,8 @@ export class SyncMetrics {
     this.commitRequests += 1;
   }
 
-  commitAcknowledged(): void {
+  commitAcknowledged(note = false): void {
+    if (note) this.firstNoteCommitAckMs ??= this.elapsed();
     this.firstCommitAckMs ??= this.elapsed();
   }
 
@@ -62,6 +64,7 @@ export class SyncMetrics {
       .map(([, time]) => time);
     return {
       totalMs: this.totalMs,
+      firstNoteCommitAckMs: this.firstNoteCommitAckMs,
       firstCommitAckMs: this.firstCommitAckMs,
       firstNoteAppliedMs: notes.length ? Math.min(...notes) : null,
       fileAppliedP95Ms: percentile95(all),

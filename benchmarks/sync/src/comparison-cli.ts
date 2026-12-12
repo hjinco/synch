@@ -13,5 +13,5 @@ if (report.kind !== "run" || report.runtime !== config.runtime) throw new Error(
 await runReport({
   ...report,
   options: { ...report.options, iterations: config.iterations, warmup: config.warmup },
-  scenarios: config.scenarios.map(scenario => ({ scenario, samples: [] })),
+  scenarios: config.groups.map(group => ({ ...group, samples: [] })),
 }, config.output, template);
