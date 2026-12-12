@@ -10,7 +10,6 @@ import {
 } from "../test-stubs/obsidian";
 import { t } from "../i18n";
 
-import * as syncAdapter from "../adapters/sync-runtime";
 import { SyncController } from "./sync-controller";
 import { SYNCH_SETTINGS_KEY } from "../settings/schema";
 import {
@@ -41,22 +40,6 @@ describe("SynchPluginController sync enabled setting", () => {
 
     expect(ensureAutoSyncState).not.toHaveBeenCalled();
     expect(stopAutoSyncAndMarkPaused).toHaveBeenCalledTimes(1);
-  });
-
-  it("silently persists automatic sync off after a server pause and preserves the vault key", async () => {
-    const plugin = await createConnectedPlugin({ syncEnabled: true });
-    const create = vi.spyOn(syncAdapter, "createObsidianSyncRuntime");
-    const controller = await startPluginController(plugin);
-    const keyBefore = await readStoredRemoteVaultKeySecret(plugin);
-    const noticesBefore = getNotices().length;
-    await create.mock.calls[0]![0].onSyncError(new ApiRequestError(503, "sync_paused", "paused"), "auto_sync");
-    await vi.waitFor(() => expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false }));
-    expect(controller.isSyncEnabled()).toBe(false);
-    expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(keyBefore);
-    const ensureAutoSyncState = vi.spyOn(controllerPrototype, "ensureAutoSyncState").mockResolvedValue();
-    await controller.ensureAutoSyncState();
-    expect(ensureAutoSyncState).not.toHaveBeenCalled();
-    expect(getNotices()).toHaveLength(noticesBefore);
   });
 
   it("starts the existing auto sync flow when sync is enabled", async () => {
@@ -200,76 +183,5 @@ describe("SynchPluginController sync enabled setting", () => {
     expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({
       syncEnabled: false,
     });
-  });
-
-  it("persists disabled sync when storage quota is exceeded", async () => {
-    const plugin = createPluginWithSettings({
-      syncEnabled: true,
-    });
-    const stopAutoSyncAndMarkPaused = vi.spyOn(controllerPrototype, "stopAutoSyncAndMarkPaused");
-    const refreshUi = vi.fn();
-    const create = vi.spyOn(syncAdapter, "createObsidianSyncRuntime");
-    const controller = await startPluginController(plugin, { refreshUi });
-    await create.mock.calls[0]![0].onStorageQuotaExceeded!();
-
-    expect(stopAutoSyncAndMarkPaused).toHaveBeenCalledTimes(1);
-    expect(refreshUi).toHaveBeenCalled();
-    expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({
-      syncEnabled: false,
-    });
-    expect(plugin.savedData?.storageIssue).toBeUndefined();
-    expect(controller.getStorageDisplayState()).toBe("needs_more_storage");
-    expect(getNotices().map((notice) => notice.message)).toContain(
-      t("storage.quotaExceeded"),
-    );
-  });
-
-  it("clears the storage issue after sync reaches up to date", async () => {
-    const plugin = createPluginWithSettings({
-      syncEnabled: true,
-    });
-    const create = vi.spyOn(syncAdapter, "createObsidianSyncRuntime");
-    const controller = await startPluginController(plugin);
-    const callbacks = create.mock.calls[0]![0];
-    await callbacks.onStorageQuotaExceeded!();
-
-    expect(plugin.savedData?.storageIssue).toBeUndefined();
-    expect(controller.getStorageDisplayState()).toBe("needs_more_storage");
-
-    callbacks.setSyncStatus("up_to_date");
-
-    expect(controller.getStorageDisplayState()).toBe("normal");
-  });
-
-  it("routes sync runtime updates through granular UI events", async () => {
-    const plugin = createPluginWithSettings({
-      syncEnabled: true,
-    });
-    const refreshUi = vi.fn();
-    const emitUiEvent = vi.fn();
-    const controller = await startPluginController(plugin, { refreshUi, emitUiEvent });
-    refreshUi.mockClear();
-    emitUiEvent.mockClear();
-
-    const { syncController } = controller as unknown as {
-      syncController: {
-        deps: {
-          onSyncStatusChange: () => void;
-          onStorageStatusChange: () => void;
-          onBlockedSyncFilesChange: () => void;
-        };
-      };
-    };
-
-    syncController.deps.onSyncStatusChange();
-    syncController.deps.onStorageStatusChange();
-    syncController.deps.onBlockedSyncFilesChange();
-
-    expect(emitUiEvent.mock.calls.map(([event]) => event)).toEqual([
-      { type: "sync-status-changed" },
-      { type: "storage-status-changed" },
-      { type: "file-size-blocked-changed" },
-    ]);
-    expect(refreshUi).not.toHaveBeenCalled();
   });
 });

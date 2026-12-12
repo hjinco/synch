@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { MockWebSocket } from "@synch/sync-runtime/testing/integration";
+import { createPeer } from "../test/sync-peer";
 import type { Command } from "obsidian";
 import { afterEach, expect, it, vi } from "vitest";
 import { ObsidianSyncDiagnostics } from "./adapters/sync-diagnostics";
@@ -27,35 +27,6 @@ function createPlugin() {
   return new SynchPlugin(host.app, host.manifest);
 }
 
-function createPeer(cursor: number) {
-  const sockets: MockWebSocket[] = [];
-  const hello = Promise.withResolvers<void>();
-  const page = Promise.withResolvers<void>();
-  class PeerSocket extends MockWebSocket {
-    constructor() {
-      super();
-      sockets.push(this);
-      this.onSend = frame => {
-        if (frame.type === "hello") {
-          void hello.promise.then(() => this.emitMessage({
-            type: "hello_ack", requestId: frame.requestId, cursor,
-            policy: { storageLimitBytes: 1000000, maxFileSizeBytes: 100000 },
-            storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
-          }));
-        } else if (frame.type === "list_entry_states") {
-          void page.promise.then(() => this.emitMessage({
-            type: "entry_states_listed", requestId: frame.requestId, targetCursor: cursor,
-            totalEntries: 0, entries: [], hasMore: false, nextAfter: null,
-          }));
-        }
-      };
-      queueMicrotask(() => this.emit("open", undefined));
-    }
-  }
-  vi.stubGlobal("WebSocket", PeerSocket);
-  return { sockets, hello, page };
-}
-
 async function loadPlugin({ syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0 } = {}) {
   vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled } });
   const layout = Promise.withResolvers<void>();
@@ -69,8 +40,13 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
   Object.assign(plugin.app, { workspace, vault: Object.assign(vault, { on: vi.fn() }) });
   const statusBar = createEl("div");
   const addStatusBarItem = vi.fn(() => statusBar);
-  const addSettingTab = vi.fn<(tab: SynchSettingTab) => void>();
-  const addCommand = vi.fn((command: Command) => command);
+  const settingTabs: SynchSettingTab[] = [];
+  const addSettingTab = (tab: SynchSettingTab) => { settingTabs.push(tab); };
+  const commands = new Map<string, Command>();
+  const addCommand = (command: Command) => {
+    commands.set(command.id, command);
+    return command;
+  };
   Object.assign(plugin, { registerView: vi.fn(), registerDomEvent: vi.fn(), addStatusBarItem, addSettingTab, addCommand });
   vi.stubGlobal("activeDocument", { visibilityState: "visible" });
 
@@ -108,15 +84,15 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
   });
 
   await plugin.onload();
-  const syncNow = addCommand.mock.calls.map(([cmd]) => cmd).find(cmd => cmd.id === "sync-now")?.callback;
+  const syncNow = commands.get("sync-now")?.callback;
   if (!syncNow) throw new Error("Missing sync command");
   expect(addStatusBarItem).toHaveBeenCalledOnce();
-  expect(addCommand.mock.calls.map(([cmd]) => cmd.id)).not.toContain("disconnect-vault");
-  expect(addSettingTab.mock.calls[0]?.[0].getSettingDefinitions()).toEqual([
+  expect(commands.has("disconnect-vault")).toBe(false);
+  expect(settingTabs[0]?.getSettingDefinitions()).toEqual([
     { name: t("authentication"), desc: t("loading") },
   ]);
   expect(paths).toEqual(["/v1/obsidian-plugin/version-check", "/v1/auth/get-session"]);
-  return { plugin, statusBar, addCommand, layout, version, auth, bootstrap, paths, peer, syncNow };
+  return { plugin, statusBar, commands, layout, version, auth, bootstrap, paths, peer, syncNow };
 }
 
 const verified = { status: 200, json: { user: { id: "user", email: "test@example.com" } } };
@@ -221,7 +197,7 @@ it("loads the UI with both requests pending and shares vault restoration with a 
   await manual;
   expect(app.paths.filter(path => path.endsWith("/bootstrap"))).toHaveLength(1);
   expect(app.paths).toContain("/v1/sync/token");
-  expect(app.addCommand.mock.calls.map(([cmd]) => cmd.id)).toContain("disconnect-vault");
+  expect(app.commands.has("disconnect-vault")).toBe(true);
   app.plugin.onunload();
 });
 

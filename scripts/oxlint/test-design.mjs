@@ -1,4 +1,6 @@
 import { binding, unwrap } from "./ast.mjs";
+import noCallThroughMockHistory from "./no-call-through-mock-history.mjs";
+import noObjectCastForTestAccess from "./no-object-cast-for-test-access.mjs";
 import noDirectStubAssertion from "./no-direct-stub-assertion.mjs";
 import noFocusedFixtureTest from "./no-focused-fixture-test.mjs";
 import noInternalImportsInE2e from "./no-internal-imports-in-e2e.mjs";
@@ -52,6 +54,8 @@ const noSpyReceiverCall = {
 export default {
   meta: { name: "test-design" },
   rules: {
+    "no-call-through-mock-history": noCallThroughMockHistory,
+    "no-object-cast-for-test-access": noObjectCastForTestAccess,
     "no-spy-receiver-call": noSpyReceiverCall,
     "no-direct-stub-assertion": noDirectStubAssertion,
     "no-focused-fixture-test": noFocusedFixtureTest,

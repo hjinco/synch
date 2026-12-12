@@ -56,3 +56,16 @@ export function previousStatement(statement) {
   if (!Array.isArray(statements)) return undefined;
   return statements[statements.indexOf(statement) - 1];
 }
+
+export function isProductImport(context, object) {
+  const owner = object.type === "MemberExpression" ? object.object : object;
+  const def = importDefinition(context, owner);
+  if (!def || (object !== owner && def.node.type !== "ImportNamespaceSpecifier")) return false;
+  const specifier = def.parent.source.value;
+  if (specifier.startsWith(".")) {
+    const target = workspacePath(context.filename, specifier);
+    return /^(apps|packages)\/[^/]+\/src\//.test(target) &&
+      !/(?:^|\/)(?:__tests__|test-support|test-stubs)(?:\/|$)/.test(target);
+  }
+  return specifier.startsWith("@synch/") && !/^@synch\/(?:sync-testkit(?:\/|$)|[^/]+\/testing(?:\/|$))/.test(specifier);
+}

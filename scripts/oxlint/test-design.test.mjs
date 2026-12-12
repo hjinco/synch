@@ -122,3 +122,50 @@ check("no-focused-fixture-test", {
     "import { test } from './helpers'; test.skipIf(false).only('focused', run);",
   ].map(code => ({ code, errors: [{ messageId: "focused" }] })),
 });
+
+check("no-call-through-mock-history", {
+  valid: [
+    "expect(send).toHaveBeenCalledWith(message);",
+    "expect(send.mock.calls[0][0]).toBe(handler);",
+    "expect(send.mock.calls.map(([event]) => event)).toEqual(events);",
+    "send.mock.calls.at(-1)?.at(0);",
+    "const queued = add.mock.calls[0][0]; queued.then(onSettled);",
+    "const handler = send.mock.calls[0][0]; function run(handler) { handler(); }",
+    "let handler = send.mock.calls[0][0]; handler = fixture; handler();",
+    "const [...calls] = send.mock.calls; calls.map(inspect);",
+    "const { map } = send.mock.calls; map(inspect);",
+    "const history = db.calls; history[0][0]();",
+  ],
+  invalid: [
+    "send.mock.calls[0]![0].onError(err);",
+    "send.mock.calls[0][1]?.(event);",
+    "const options = send.mock.calls[0][0]; options.onReady();",
+    "const cb = send.mock.calls.at(-1)!.at(0); cb();",
+    "const [cb] = send.mock.calls.at(0); cb();",
+    "const [{ onReady: ready }] = send.mock.calls[0]; ready();",
+    "const { onReady } = send.mock.calls[0][0]; onReady();",
+    "const tuple = send['mock']['calls'][index]; tuple[0]();",
+  ].map(code => ({ code, errors: [{ messageId: "historyCall" }] })),
+});
+
+const castImports = "import { Controller } from './controller'; import { it as spec } from 'vitest';";
+function controllerTest(body) {
+  return { code: castImports + "spec('updates', async () => {" + body + "});", filename: acceptance };
+}
+check("no-object-cast-for-test-access", {
+  valid: [
+    controllerTest("const c = new Controller(); c.update();"),
+    controllerTest("const c = new Controller(); const sdk = c as unknown as SDK; register(sdk);"),
+    controllerTest("const c = new Controller(); const view = c as unknown as { deps: Deps }; register(view);"),
+    controllerTest("const c = { run() {} }; const { deps } = c as unknown as { deps: Deps };"),
+    { filename: acceptance, code: "import { SDK } from 'sdk'; it('x', () => { const c = new SDK(); (c as unknown as { deps: D }).deps; });" },
+    { filename: acceptance, code: castImports + "function helper() { const c = new Controller(); (c as unknown as { deps: D }).deps; }" },
+  ],
+  invalid: [
+    controllerTest("const c = new Controller(); const { deps } = c as unknown as { deps: Deps };"),
+    controllerTest("const c = new Controller(); (c as unknown as { deps: Deps }).deps.run();"),
+    controllerTest("const c = new Controller(); const view = c as unknown as { deps: Deps }; view.deps.run();"),
+    { filename: acceptance, options: [{ testFactories: ["startPluginController"] }], code:
+      "import { startPluginController as start } from './__tests__/factory'; it.each(rows)('x', async () => { const c = await start(); const { deps } = c as unknown as { deps: D }; });" },
+  ].map(test => ({ ...test, errors: [{ messageId: "castAccess" }] })),
+});

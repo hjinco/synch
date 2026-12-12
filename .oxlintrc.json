@@ -29,6 +29,21 @@
   },
   "overrides": [
     {
+      "files": ["packages/sync-runtime/src/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
+      "rules": {
+        "eslint/no-restricted-imports": ["error", {
+          "paths": [{ "name": "obsidian", "message": "Supply Obsidian APIs through the plugin host adapter." }]
+        }]
+      }
+    },
+    {
+      "files": ["apps/obsidian-plugin/src/{main,app/**/*}.{test,spec}.{ts,tsx}"],
+      "rules": {
+        "test-design/no-call-through-mock-history": "error",
+        "test-design/no-object-cast-for-test-access": ["error", { "testFactories": ["startPluginController"] }]
+      }
+    },
+    {
       "files": ["**/*.test.{ts,tsx}"],
       "rules": { "typescript/unbound-method": "off" }
     },
