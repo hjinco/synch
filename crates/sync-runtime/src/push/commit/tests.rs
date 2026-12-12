@@ -23,6 +23,16 @@ fn receipt(ids: &[&str], results: Vec<Value>) -> Result<Receipt, String> {
 }
 
 #[test]
+fn batch_reply_requires_a_results_array() {
+    let reply: BatchReply =
+        from_value(json!({"cursor": 1, "results": [accepted("a", 1)]})).unwrap();
+    assert_eq!(reply.results.len(), 1);
+    for invalid in [json!({}), json!({"results": null}), json!({"results": {}})] {
+        assert!(from_value::<BatchReply>(invalid).is_err());
+    }
+}
+
+#[test]
 fn rejects_ambiguous_or_unsafe_batches_before_returning_any_effect() {
     let a = accepted("a", 1);
     let mut request = request("a");

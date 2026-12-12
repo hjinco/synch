@@ -16,12 +16,6 @@ pub struct Push {
 }
 impl Files for Push {
     type Error = Error;
-    fn device(&self, p: &str) -> Result<bool> {
-        self.policy.excludes_upload(p)
-    }
-    async fn excluded(&self, p: &str) -> Result<bool> {
-        Ok(self.policy.alias(p).await?.excluded())
-    }
     async fn hidden(&self, p: &str) -> Result<bool> {
         self.policy.host.vault.excluded(p)
     }
@@ -118,8 +112,8 @@ impl adapter::Host for Push {
         Ok(Value::Array(rows))
     }
     async fn send(&self, p: Value) -> Result<Vec<commit::Reply>> {
-        let mut reply = self.socket.request(Request::CommitMany, p).await?;
-        Ok(serde_json::from_value(reply["results"].take())?)
+        let reply = self.socket.request(Request::CommitMany, p).await?;
+        Ok(serde_json::from_value::<commit::BatchReply>(reply)?.results)
     }
 }
 impl TransferHost for Run {

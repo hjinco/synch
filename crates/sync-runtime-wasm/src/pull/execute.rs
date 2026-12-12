@@ -73,20 +73,13 @@ impl Apply for Io {
     }
     async fn install(&self, id: &str) -> Result<(), JsValue> {
         self.content
-            .install(id, async |path, bytes| {
-                vault::write(&Primitives::writer(self.host.as_ref()), path, bytes).await
-            })
+            .install(id, &Primitives::writer(self.host.as_ref()))
             .await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool, JsValue> {
-        let bytes = self.content.conflict_copy(path)?;
-        vault::create(
-            &Primitives::writer(self.host.as_ref()),
-            path,
-            &bytes,
-            &Primitives::uuid(self.host.as_ref())?,
-        )
-        .await
+        self.content
+            .create_conflict_copy(path, &Primitives::writer(self.host.as_ref()))
+            .await
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile, JsValue> {
         self.content.destination(id)

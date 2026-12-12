@@ -212,7 +212,13 @@ impl<H: FileHost> crate::reconcile::ScanRules<H::Error> for FileOperation<H> {
     }
 }
 
-impl<H: FileHost> crate::push::workspace::Guard<H::Error> for FileOperation<H> {
+impl<H: FileHost> crate::push::workspace::FilePolicy<H::Error> for FileOperation<H> {
+    fn excludes_device(&self, path: &str) -> Result<bool, H::Error> {
+        self.excludes_upload(path)
+    }
+    async fn excludes_alias(&self, path: &str) -> Result<bool, H::Error> {
+        Ok(self.alias(path).await?.excluded())
+    }
     fn check_push(&self) -> Result<(), H::Error> {
         self.check("push")
     }

@@ -118,18 +118,6 @@ impl coordinator::Store for Disk {
 }
 impl workspace::Files for Disk {
     type Error = String;
-    fn device(&self, path: &str) -> Result<bool> {
-        Ok(self
-            .identity
-            .as_ref()
-            .unwrap()
-            .rules
-            .borrow()
-            .excludes_upload(path, true))
-    }
-    async fn excluded(&self, path: &str) -> Result<bool> {
-        Ok(self.alias(path).await?.excluded())
-    }
     async fn hidden(&self, path: &str) -> Result<bool> {
         Ok(self.hidden.contains(path))
     }

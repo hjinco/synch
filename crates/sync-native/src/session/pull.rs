@@ -174,20 +174,12 @@ impl Apply for Target {
         self.policy.host.store.remove_journal(id)
     }
     async fn conflict_copy(&self, p: &str) -> Result<bool> {
-        vault::create(
-            &self.policy.host.vault,
-            p,
-            &self.slot.conflict_copy(p)?,
-            &uuid::Uuid::new_v4().to_string(),
-        )
-        .await
+        self.slot
+            .create_conflict_copy(p, &self.policy.host.vault)
+            .await
     }
     async fn install(&self, id: &str) -> Result<()> {
-        self.slot
-            .install(id, async |p, b| {
-                vault::write(&self.policy.host.vault, p, b).await
-            })
-            .await
+        self.slot.install(id, &self.policy.host.vault).await
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile> {
         self.slot.destination(id)

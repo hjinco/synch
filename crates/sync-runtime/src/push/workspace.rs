@@ -91,8 +91,6 @@ pub trait Entries: Storage {
 #[allow(async_fn_in_trait)]
 pub trait Files {
     type Error;
-    fn device(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
     async fn same(&self, a: &str, b: &str) -> Result<bool, Self::Error>;
     async fn lookup(&self, path: &str) -> Result<Option<String>, Self::Error>;
@@ -117,12 +115,15 @@ pub struct Sizes {
     pub plaintext_bytes: f64,
 }
 
-/// Recheck the operation after waiting for locks or host I/O, before a new write.
-pub trait Guard<E> {
+#[allow(async_fn_in_trait)]
+pub trait FilePolicy<E> {
+    fn excludes_device(&self, path: &str) -> Result<bool, E>;
+    async fn excludes_alias(&self, path: &str) -> Result<bool, E>;
+    /// Recheck the operation after waiting for locks or host I/O, before a new write.
     fn check_push(&self) -> Result<(), E>;
 }
-pub struct Workspace<'a, S: Storage, O, V, W> {
-    pub guard: &'a dyn Guard<S::Error>,
+pub struct Workspace<'a, S: Storage, O, V, W, P> {
+    pub policy: &'a P,
     pub writer: &'a W,
     pub state: &'a Coordinator,
     pub owners: &'a O,
@@ -168,11 +169,12 @@ impl<
     O: coordinator::Store<Error = S::Error>,
     V: Files<Error = S::Error>,
     W: Writer<Error = S::Error>,
-> Workspace<'_, S, O, V, W>
+    P: FilePolicy<S::Error>,
+> Workspace<'_, S, O, V, W, P>
 {
     pub async fn open(&self, input: &Input, check_hidden: bool) -> Result<Open, S::Error> {
         let path = &input.path;
-        if self.files.device(path)? || self.files.excluded(path).await? {
+        if self.policy.excludes_device(path)? || self.policy.excludes_alias(path).await? {
             return Ok(Open::Deferred);
         }
         if check_hidden {
@@ -191,7 +193,7 @@ impl<
                 std::iter::once(path.as_str()).chain(remote.as_deref().filter(|p| *p != path))
             {
                 if !candidate.is_empty() && self.files.hidden(candidate).await? {
-                    self.guard.check_push()?;
+                    self.policy.check_push()?;
                     self.store.clear_dirty(&request.mutation_id).await?;
                     self.store.clear_local(id).await?;
                     return Ok(Open::Deferred);
@@ -224,7 +226,7 @@ impl<
             .resolve(self.owners)
             .await?;
         if let Some(row) = self.store.current(request).await? {
-            self.guard.check_push()?;
+            self.policy.check_push()?;
             self.store
                 .status(
                     row,
@@ -331,7 +333,7 @@ impl<
                 blocked_max_file_size_bytes: self.limit,
             });
         }
-        self.guard.check_push()?;
+        self.policy.check_push()?;
         self.store.apply(update.into()).await?;
         Ok(if blocked {
             Staged::Blocked
@@ -411,7 +413,7 @@ impl<
             if reason.is_some() {
                 continue;
             }
-            if self.files.excluded(&file.path).await? {
+            if self.policy.excludes_alias(&file.path).await? {
                 *reason = Some(Deferral::Excluded);
             } else if file.request.mutation.op == Operation::Delete {
                 keys.entries.push(file.request.entry_id.clone());
@@ -477,7 +479,7 @@ impl<
             if let Some(row) = &mut local {
                 row.blob_id = Some(blob_id.clone());
             }
-            self.guard.check_push()?;
+            self.policy.check_push()?;
             self.store
                 .replace(
                     id,
@@ -495,7 +497,7 @@ impl<
         if current.is_none() {
             return Err(self.files.rejected(error));
         }
-        self.guard.check_push()?;
+        self.policy.check_push()?;
         let copy = if matches!(action, Action::Copy) {
             Some(self.files.copy(path).await?)
         } else {

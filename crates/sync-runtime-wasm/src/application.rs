@@ -88,10 +88,8 @@ impl SyncRuntime {
         if self.disposed() {
             return Ok(());
         }
-        self.engine.stop_auto_sync(
-            &self.run()?,
-            scope.and_then(|s| s.as_string()).as_deref() != Some("auto-sync"),
-        )
+        self.engine
+            .stop_auto_sync(&self.run()?, crate::scheduler::StopScope::stops_all(scope))
     }
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
     pub fn drain(&self) -> Promise {

@@ -24,7 +24,7 @@ use sync_platform::Content as _;
 
 /// Before sending, validate both the attachment and live selection. After
 /// a server commit, persist the reply even if the selection has changed.
-pub(crate) trait Policy<E>: Guard<E> {
+pub(crate) trait Policy<E>: FilePolicy<E> {
     fn should_yield(&self, generation: u64) -> bool;
     fn check_attachment(&self) -> Result<(), E>;
     fn admit_upload(&self, path: &str) -> Result<(), E>;
@@ -54,9 +54,9 @@ struct Drain<'a, H: Host, R, T> {
     changes: super::blocked::Changes,
 }
 impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Drain<'_, H, R, T> {
-    fn workspace(&self) -> Workspace<'_, H::Store, H::Owners, H::Files, H::Writer> {
+    fn workspace(&self) -> Workspace<'_, H::Store, H::Owners, H::Files, H::Writer, R> {
         Workspace {
-            guard: &self.policy,
+            policy: &self.policy,
             state: &self.session.state,
             writer: self.host.writer(),
             owners: self.host.owners(),

@@ -8,46 +8,28 @@ use sync_runtime::{
 };
 use wasm_bindgen::prelude::*;
 
-pub(super) struct Vault {
-    pub(super) io: Io,
-    policy: crate::rules::Policy,
-}
-
-impl Vault {
-    pub(super) fn new(io: Io, policy: crate::rules::Policy) -> Self {
-        Self { policy, io }
-    }
-}
-
-impl Files for Vault {
+impl Files for Io {
     type Error = JsValue;
-    fn device(&self, path: &str) -> Result<bool, JsValue> {
-        self.policy.excludes_upload(path)
-    }
-    async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(self.policy.alias(path).await?.excluded())
-    }
     async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
-        self.io.hidden(path).await
+        crate::platform::Primitives::hidden(self.as_ref(), path).await
     }
     async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
-        self.io.same(a, b).await
+        crate::platform::Primitives::same(self.as_ref(), a, b).await
     }
     async fn lookup(&self, path: &str) -> Result<Option<String>, JsValue> {
-        decode(&self.io.present(path).await?)
+        decode(&self.present(path).await?)
     }
     fn supports_aliases(&self) -> bool {
-        self.io.aliases()
+        self.aliases()
     }
     async fn copy(&self, path: &str) -> Result<String, JsValue> {
-        let at = crate::rules::local_time(self.io.now())?;
+        let at = crate::rules::local_time(self.now())?;
         let writer = self
-            .io
             .copy_writer()
             .ok_or_else(|| Error::new("Conflict file writer is not configured."))?;
-        sync_runtime::vault::conflict_copy(&writer, path, at, &self.io.uuid()?, async || {
+        sync_runtime::vault::conflict_copy(&writer, path, at, &self.uuid()?, async || {
             crate::platform::bytes(
-                crate::platform::wait(crate::platform::Files::read(self.io.as_ref(), path)).await?,
+                crate::platform::wait(crate::platform::Files::read(self.as_ref(), path)).await?,
             )
         })
         .await
@@ -59,11 +41,11 @@ impl Files for Vault {
         path: &str,
         copy: Option<&str>,
     ) -> Result<(), JsValue> {
-        self.io.conflict(encode(&serde_json::json!({
+        self.conflict(encode(&serde_json::json!({
             "entryId": id, "op": op, "originalPath": path, "conflictPath": copy,
         }))?)
     }
     fn rejected(&self, error: &commit::ServerRejection) -> JsValue {
-        self.io.rejection(&error.code, &error.message)
+        self.rejection(&error.code, &error.message)
     }
 }

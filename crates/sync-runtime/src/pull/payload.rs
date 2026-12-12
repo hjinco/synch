@@ -616,23 +616,29 @@ impl<H: Host> PreparedSlot<H> {
             hash: Some(blob.hash.clone()),
         })
     }
-    pub fn conflict_copy(&self, path: &str) -> Result<H::Bytes, H::Error> {
-        self.payload()?
+    pub async fn create_conflict_copy(
+        &self,
+        path: &str,
+        writer: &impl crate::vault::Writer<Bytes = H::Bytes, Error = H::Error>,
+    ) -> Result<bool, H::Error> {
+        let bytes = self
+            .payload()?
             .copies
             .borrow()
             .get(path)
             .cloned()
-            .ok_or_else(|| H::invalid("Missing conflict copy"))
+            .ok_or_else(|| H::invalid("Missing conflict copy"))?;
+        crate::vault::create(writer, path, &bytes, &self.content.host.uuid()?).await
     }
     pub async fn install(
         &self,
         id: &str,
-        write: impl AsyncFnOnce(&str, &H::Bytes) -> Result<(), H::Error>,
+        writer: &impl crate::vault::Writer<Bytes = H::Bytes, Error = H::Error>,
     ) -> Result<(), H::Error> {
         let blob = self.payload()?.blob(id)?;
         let host = &self.content.host;
         host.begin(&blob.transfer, "write").await?;
-        let result = write(&blob.path, &blob.bytes).await;
+        let result = crate::vault::write(writer, &blob.path, &blob.bytes).await;
         host.finish_stage(&blob.transfer, "write", result, |_| true)
     }
 }

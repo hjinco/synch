@@ -19,6 +19,11 @@ pub struct Request {
 }
 
 #[derive(Deserialize)]
+pub struct BatchReply {
+    pub results: Vec<Reply>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
     mutation_id: String,

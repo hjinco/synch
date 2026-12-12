@@ -29,6 +29,12 @@ extern "C" {
     fn stale(this: &Io) -> JsValue;
 }
 
+impl StopScope {
+    pub(crate) fn stops_all(scope: Option<Self>) -> bool {
+        scope.and_then(|s| s.as_string()).as_deref() != Some("auto-sync")
+    }
+}
+
 pub(crate) type Live = sync_runtime::application::LiveSession<
     Socket,
     crate::connection::AbortController,
@@ -253,8 +259,7 @@ impl SyncRuntime {
         if self.disposed() {
             return Ok(());
         }
-        self.run()?
-            .stop(scope.and_then(|s| s.as_string()).as_deref() != Some("auto-sync"))
+        self.run()?.stop(StopScope::stops_all(scope))
     }
     #[wasm_bindgen(js_name=notifyLocalChange)]
     pub fn notify_local(&self) -> Result<(), JsValue> {

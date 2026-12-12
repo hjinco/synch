@@ -46,9 +46,9 @@ impl Vault {
             ..Default::default()
         }
     }
-    fn work(&self, limit: u64) -> Workspace<'_, Self, Self, Self, Self> {
+    fn work(&self, limit: u64) -> Workspace<'_, Self, Self, Self, Self, Self> {
         Workspace {
-            guard: self,
+            policy: self,
             writer: self,
             state: &self.state,
             owners: self,
@@ -61,7 +61,13 @@ impl Vault {
         assert!(!self.state.watch().current(&resources("a", None)));
     }
 }
-impl Guard<&'static str> for Vault {
+impl FilePolicy<&'static str> for Vault {
+    fn excludes_device(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn excludes_alias(&self, path: &str) -> Result<bool> {
+        Ok(self.excluded_path.get() == Some(path))
+    }
     fn check_push(&self) -> Result<()> {
         if self.invalidated {
             Err("changed")
@@ -151,12 +157,6 @@ impl Entries for Vault {
 }
 impl Files for Vault {
     type Error = &'static str;
-    fn device(&self, _: &str) -> Result<bool> {
-        Ok(false)
-    }
-    async fn excluded(&self, path: &str) -> Result<bool> {
-        Ok(self.excluded_path.get() == Some(path))
-    }
     async fn hidden(&self, path: &str) -> Result<bool> {
         Ok(self.hidden.as_deref() == Some(path))
     }
