@@ -14,7 +14,7 @@ use super::{
     interrupted, replay_download, replay_merge, save_copy,
 };
 use crate::{
-    Operation, crypto,
+    Operation, blob, crypto,
     mutation::Metadata,
     mutation::{Context, Row, Update, Writer},
     rules::{self, LocalTime},
@@ -162,13 +162,6 @@ impl MergeIntent {
     }
 }
 
-fn cipher_error<H: BlobIo>(error: crypto::Error<H::Error>) -> H::Error {
-    match error {
-        crypto::Error::Host(error) => error,
-        crypto::Error::Format(message) => H::invalid(&message),
-    }
-}
-
 fn remote(row: &Row) -> RemoteRow {
     RemoteRow {
         entry_id: row.entry_id.clone(),
@@ -228,7 +221,10 @@ impl<H: FileIo> Files<'_, H> {
     }
 
     async fn read_hash(&self, path: &str) -> Result<Option<String>, H::Error> {
-        Ok(self.read_file(path).await?.map(|(hash, _)| hash))
+        self.read_existing(path, async |size| {
+            crate::local::read::hash_file(self.host, path, size, &self.reservation).await
+        })
+        .await
     }
 }
 impl<H: BlobIo> Files<'_, H> {
@@ -239,16 +235,17 @@ impl<H: BlobIo> Files<'_, H> {
         hash: &str,
         error: &str,
     ) -> Result<H::Bytes, H::Error> {
-        let plaintext = self
-            .host
-            .cipher()
-            .decrypt_blob(ciphertext, blob_id)
-            .await
-            .map_err(cipher_error::<H>)?;
-        let (actual, bytes) = self.host.hash(plaintext).await?;
-        if actual != hash {
-            return Err(H::invalid(error));
-        }
+        let content = blob::decrypt(
+            self.host.cipher(),
+            ciphertext,
+            blob_id,
+            Some(hash),
+            H::invalid,
+        )
+        .await?;
+        let (_, bytes) = content
+            .verify(|bytes| self.host.hash(bytes), || H::invalid(error))
+            .await?;
         Ok(bytes)
     }
 
@@ -411,9 +408,15 @@ pub(crate) async fn replace_text<H: FileIo + JournalIo<H::Error, H::Bytes>>(
     if let Some(intent) = intent {
         save_merge(host, intent, false).await?;
     }
-    host.begin(transfer, "write").await?;
-    let installed = replace(host, path, source, bytes).await;
-    if !host.finish_stage(transfer, "write", installed, |written| *written)? {
+    let installed = host
+        .run_stage(
+            transfer,
+            "write",
+            replace(host, path, source, bytes),
+            |written| *written,
+        )
+        .await?;
+    if !installed {
         if let Some(intent) = intent {
             host.for_write()?.remove_journal(&intent.entry_id).await?;
         }
@@ -622,14 +625,16 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
         journal: &journal_id,
         entry_id: &revision.entry_id,
     };
-    host.begin(write.transfer, "write").await?;
-    let precondition = match (compare, plan.expected, host.creates_atomically()) {
-        (Some(bytes), _, _) => Install::Replace(bytes),
-        (None, None, true) => Install::Create,
-        (None, expected, _) => Install::Verify(expected),
+    let apply = async {
+        let precondition = match (compare, plan.expected, host.creates_atomically()) {
+            (Some(bytes), _, _) => Install::Replace(bytes),
+            (None, None, true) => Install::Create,
+            (None, expected, _) => Install::Verify(expected),
+        };
+        install(&target, precondition).await
     };
-    let installed = install(&target, precondition).await;
-    host.finish_stage(write.transfer, "write", installed, |written| *written)
+    host.run_stage(write.transfer, "write", apply, |written| *written)
+        .await
 }
 
 struct CapturedSource<B> {
@@ -670,7 +675,7 @@ async fn capture_source<H: FileIo + BlobIo>(
         .cipher()
         .encrypt_blob(&bytes, &blob_id)
         .await
-        .map_err(cipher_error::<H>)?;
+        .map_err(|error| error.into_host(H::invalid))?;
     Ok(Some(CapturedSource {
         blob: Blob { blob_id, hash },
         ciphertext: Some(sealed),
@@ -778,7 +783,7 @@ impl<H: Host, I> Writer for ReplayFile<'_, H, I> {
             .cipher()
             .encrypt_metadata(&metadata, &context)
             .await
-            .map_err(cipher_error::<H>)
+            .map_err(|error| error.into_host(H::invalid))
     }
 }
 
@@ -903,7 +908,7 @@ impl<H: Host> DownloadReplay<'_, H> {
         };
         files.host.retain(
             &files.reservation,
-            crate::memory::blob_working_bytes(cached.len() as f64),
+            blob::download_working_bytes(cached.len() as f64),
         )?;
         files
             .verified(

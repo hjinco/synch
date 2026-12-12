@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 
 import type { BlobObjectStorage } from "../../../server/modules/sync";
-import { limitBodySize } from "../../../server/modules/sync";
+import { consumeUploadBody } from "./upload-body";
 
 const LIST_BATCH_SIZE = 1000;
 
@@ -36,15 +36,11 @@ export class S3BlobObjectStorage implements BlobObjectStorage {
 		body: ReadableStream<Uint8Array>,
 		declaredSizeBytes: number,
 	): Promise<{ size: number; sizeMismatch: boolean }> {
-		const limited = limitBodySize(body, declaredSizeBytes);
-		const [readResult, sizeResult] = await Promise.allSettled([
-			new Response(limited.readable).arrayBuffer(),
-			limited.sizeMismatch,
-		]);
-		if (sizeResult.status === "rejected") throw sizeResult.reason;
-		if (sizeResult.value) return { size: 0, sizeMismatch: true };
-		if (readResult.status === "rejected") throw readResult.reason;
-		const buffer = readResult.value;
+		const read = await consumeUploadBody(body, declaredSizeBytes, (readable) =>
+			new Response(readable).arrayBuffer(),
+		);
+		if (read.sizeMismatch) return read;
+		const buffer = read.value;
 		const response = await this.client.fetch(this.objectUrl(key), {
 			method: "PUT",
 			body: buffer,

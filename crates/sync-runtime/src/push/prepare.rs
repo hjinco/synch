@@ -41,18 +41,26 @@ impl Input {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Action {
+pub(super) enum Action<'a> {
     Delete,
     Block,
-    Upload {
-        reuse_base: bool,
-        retain_ciphertext: bool,
-    },
+    Upload(UploadPlan<'a>),
+}
+
+/// Only an authenticated upsert has a content identity. Pass that identity
+/// through staging without looking it up again from the optional wire fields.
+#[derive(Debug, PartialEq)]
+pub(crate) struct UploadPlan<'a> {
+    pub path: &'a str,
+    pub blob_id: &'a str,
+    pub hash: &'a str,
+    pub reuse_base: bool,
+    pub retain_ciphertext: bool,
 }
 
 /// Deletes must still be able to remove a legacy incompatible path. An upsert
 /// must authenticate its content identity before the host reads any bytes.
-pub(super) fn inspect(input: &Input) -> Result<Action, String> {
+pub(super) fn inspect(input: &Input) -> Result<Action<'_>, String> {
     let mutation = &input.request.mutation;
     if mutation.op == Operation::Delete {
         return Ok(Action::Delete);
@@ -61,19 +69,22 @@ pub(super) fn inspect(input: &Input) -> Result<Action, String> {
         return Ok(Action::Block);
     }
     let id = &input.request.mutation_id;
-    if mutation.blob_id.as_deref().is_none_or(str::is_empty) {
+    let Some(blob_id) = input.blob_id().filter(|s| !s.is_empty()) else {
         return Err(format!("Upsert mutation {id} is missing a blobId."));
-    }
-    if mutation.hash.as_deref().is_none_or(str::is_empty) {
+    };
+    let Some(hash) = input.hash().filter(|s| !s.is_empty()) else {
         return Err(format!("Upsert mutation {id} is missing a hash."));
-    }
+    };
     if input.metadata_hash != mutation.hash {
         return Err(format!(
             "Upsert mutation {id} metadata hash does not match."
         ));
     }
-    Ok(Action::Upload {
+    Ok(Action::Upload(UploadPlan {
+        path: input.path(),
+        blob_id,
+        hash,
         reuse_base: mutation.references_base(),
         retain_ciphertext: rules::auto_merge(&input.path),
-    })
+    }))
 }

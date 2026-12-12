@@ -226,7 +226,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
             .cipher()
             .decrypt_metadata(&file.encrypted_metadata, &context)
             .await
-            .map_err(crypto_error::<H::Uploads>)?;
+            .map_err(|error| error.into_host(H::Uploads::invalid))?;
         let input = prepare::Input::new(file.request.clone(), metadata.path, metadata.hash);
         file.input
             .set(input)
@@ -274,17 +274,18 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
         }
         Ok(())
     }
-    async fn stage(&self, file: &Item<H>, reuse: bool, retain: bool) -> Result<Staged, H::Error> {
+    async fn stage(
+        &self,
+        file: &Item<H>,
+        plan: prepare::UploadPlan<'_>,
+    ) -> Result<Staged, H::Error> {
         let input = file.input()?;
-        let missing = || Self::invalid("Missing upload identity");
-        let blob = input.blob_id().ok_or_else(missing)?;
-        let hash = input.hash().ok_or_else(missing)?;
         let plaintext_bytes = *file.plaintext_bytes.borrow();
-        let transfer = self.host.transfer(input.path(), plaintext_bytes)?;
+        let transfer = self.host.transfer(plan.path, plaintext_bytes)?;
         let request = payload::Request {
-            path: input.path(),
-            blob_id: blob,
-            hash,
+            path: plan.path,
+            blob_id: plan.blob_id,
+            hash: plan.hash,
             metadata: &file.encrypted_metadata,
             plaintext_bytes,
             limit: self.workspace().limit,
@@ -295,10 +296,10 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
         let staged = self.session.uploads.stage_checked(
             upload.as_ref(),
             &self.session.vault,
-            blob,
-            reuse,
-            retain,
-            || self.policy.admit_upload(input.path()),
+            plan.blob_id,
+            plan.reuse_base,
+            plan.retain_ciphertext,
+            || self.policy.admit_upload(plan.path),
         );
         let outcome = self
             .workspace()
@@ -499,12 +500,6 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
     }
 }
 
-fn crypto_error<U: payload::Host>(error: crate::crypto::Error<U::Error>) -> U::Error {
-    match error {
-        crate::crypto::Error::Host(e) => e,
-        crate::crypto::Error::Format(m) => U::invalid(&m),
-    }
-}
 struct Metadata<'a, U>(&'a U);
 impl<U: payload::Host> MetadataCrypto for Metadata<'_, U> {
     type Error = U::Error;
@@ -518,6 +513,6 @@ impl<U: payload::Host> MetadataCrypto for Metadata<'_, U> {
             .cipher()
             .rebind_metadata(envelope, &from.context(), &to.context())
             .await
-            .map_err(crypto_error::<U>)
+            .map_err(|error| error.into_host(U::invalid))
     }
 }

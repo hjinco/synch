@@ -1,4 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
+import { TFile } from "obsidian";
 import { describe, expect, it, vi } from "vitest";
 
 import { createTestPlugin } from "../test-support/test-plugin";
@@ -189,5 +190,28 @@ describe("ObsidianSyncVaultAdapter", () => {
     await expect(files[0]?.readBytes()).resolves.toEqual(
       new TextEncoder().encode("hidden"),
     );
+  });
+
+  it("keeps the indexed file handle when a hidden folder also lists its path", async () => {
+    const plugin = createTestPlugin();
+    const vault = plugin.app.vault;
+    const indexed = Object.assign(new TFile(), {
+      path: ".assets/note.md", stat: { size: 3, mtime: 1, ctime: 1 },
+    });
+    vi.spyOn(vault, "getFiles").mockReturnValue([indexed]);
+    vault.readBinary = file => vault.adapter.readBinary(file.path);
+    const adapter = new ObsidianSyncVaultAdapter(plugin, () => ({
+      ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".assets"],
+    }));
+    await adapter.mkdir(".assets");
+    await adapter.writeText(indexed.path, "one");
+
+    const files = await adapter.listFiles();
+    expect(files.map(file => file.path)).toEqual([".assets/note.md"]);
+    await adapter.rename(indexed.path, "moved.md");
+    indexed.path = "moved.md";
+    await adapter.writeText(indexed.path, "new");
+    await adapter.writeText(".assets/note.md", "two");
+    await expect(files[0].readBytes()).resolves.toEqual(new TextEncoder().encode("new"));
   });
 });

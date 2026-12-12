@@ -70,8 +70,7 @@ pub trait Upload {
     async fn stage(
         &self,
         file: &Self::File,
-        reuse: bool,
-        retain: bool,
+        plan: prepare::UploadPlan<'_>,
     ) -> Result<Staged, Self::Error>;
     fn failed(&self, file: &Self::File, reason: &str) -> Result<(), Self::Error>;
     fn release(&self, file: &Self::File);

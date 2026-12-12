@@ -9,7 +9,8 @@ use super::{
     uploads::Transfer,
     workspace::{Sizes, UploadResult},
 };
-use crate::crypto::{self, Cipher, encrypted_blob_size};
+pub use crate::blob::sizes;
+use crate::crypto::Cipher;
 
 #[allow(async_fn_in_trait)]
 pub trait Host: sync_platform::Content {
@@ -52,20 +53,6 @@ impl Uploaded {
     }
 }
 
-/// The stored size of a blob. Files may exceed 4 GiB, so this does not
-/// count in `usize`, which is 32 bits in Wasm.
-pub fn sizes(plaintext_bytes: f64) -> Sizes {
-    Sizes {
-        plaintext_bytes,
-        stored_bytes: plaintext_bytes as u64 + encrypted_blob_size(0) as u64,
-    }
-}
-
-/// Allow for plaintext, ciphertext, the envelope and an HTTP body copy.
-fn working_bytes(sizes: &Sizes) -> f64 {
-    sizes.plaintext_bytes + 3.0 * sizes.stored_bytes as f64
-}
-
 fn oversized(sizes: &Sizes, limit: u64) -> Option<UploadResult> {
     (!super::blocked::fits(limit, Some(sizes.stored_bytes))).then_some(UploadResult::TooLarge {
         stored_bytes: sizes.stored_bytes,
@@ -102,7 +89,7 @@ impl<H: Host> Upload<H> {
         request: Request<'_>,
         transfer: H::Transfer,
     ) -> Result<Self, H::Error> {
-        let estimate = working_bytes(&sizes(request.plaintext_bytes.unwrap_or_default()));
+        let estimate = sizes(request.plaintext_bytes.unwrap_or_default()).upload_working_bytes();
         let reservation = host.reserve(estimate).await?;
         Ok(Self {
             host,
@@ -127,21 +114,6 @@ impl<H: Host> Upload<H> {
         self.host.release(&self.reservation);
     }
 
-    async fn stage<T>(
-        &self,
-        stage: &str,
-        work: impl AsyncFnOnce() -> Result<T, H::Error>,
-        ok: impl FnOnce(&T) -> bool,
-    ) -> Result<T, H::Error> {
-        self.host.begin(&self.transfer, stage).await?;
-        self.host
-            .finish_stage(&self.transfer, stage, work().await, ok)
-    }
-
-    fn changed(hash: String, sizes: Sizes) -> UploadResult {
-        UploadResult::Changed { hash, sizes }
-    }
-
     /// Verifies the exact bytes used for encryption, including on retries
     /// where the server already has the encrypted object. No plaintext
     /// leaves this function.
@@ -152,41 +124,41 @@ impl<H: Host> Upload<H> {
             self.blob_id.as_str(),
             self.hash.as_str(),
         );
-        let (bytes, sizes) = self
-            .stage(
+        let (bytes, sizes) = host
+            .run_stage(
+                &self.transfer,
                 "read",
-                async || {
+                async {
                     let bytes = host.read(path).await?;
                     let sizes = sizes(bytes.len() as f64);
                     host.observe(&self.transfer, sizes.plaintext_bytes);
-                    host.retain(&self.reservation, working_bytes(&sizes))?;
+                    host.retain(&self.reservation, sizes.upload_working_bytes())?;
                     Ok((bytes, sizes))
                 },
                 |_| true,
             )
             .await?;
-        let (hash, bytes) = self
-            .stage(
-                "verify",
-                async || host.hash(bytes).await,
-                |(h, _)| h == expected,
-            )
+        let (hash, bytes) = host
+            .run_stage(&self.transfer, "verify", host.hash(bytes), |(h, _)| {
+                h == expected
+            })
             .await?;
         if hash != expected {
-            return Ok(Self::changed(hash, sizes));
+            return Ok(UploadResult::Changed { hash, sizes });
         }
         if let Some(too_large) = oversized(&sizes, self.limit) {
             return Ok(too_large);
         }
         if encrypt {
-            let sealed = self
-                .stage(
+            let sealed = host
+                .run_stage(
+                    &self.transfer,
                     "encrypt",
-                    async || {
+                    async {
                         host.cipher()
                             .encrypt_blob(&bytes, blob)
                             .await
-                            .map_err(cipher_error::<H>)
+                            .map_err(|error| error.into_host(H::invalid))
                     },
                     |_| true,
                 )
@@ -194,13 +166,6 @@ impl<H: Host> Upload<H> {
             *self.bytes.borrow_mut() = Some(sealed);
         }
         Ok(UploadResult::Ready)
-    }
-}
-
-fn cipher_error<H: Host>(error: crypto::Error<H::Error>) -> H::Error {
-    match error {
-        crypto::Error::Host(error) => error,
-        crypto::Error::Format(message) => H::invalid(&message),
     }
 }
 

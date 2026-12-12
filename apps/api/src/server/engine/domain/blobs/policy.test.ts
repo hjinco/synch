@@ -54,6 +54,18 @@ describe("decideBlobStage", () => {
 		expect(decision).toEqual({ kind: "staged", storageDeltaBytes: 0 });
 	});
 
+	it("rechecks the file limit on retry after the vault quota drops below usage", () => {
+		const retry = {
+			...baseInput,
+			existing: { state: "staged" as const, sizeBytes: 100, lastUploadedAt: 990 },
+			storageLimitBytes: 400,
+		};
+		expect(decideBlobStage({ ...retry, maxFileSizeBytes: 100 }))
+			.toEqual({ kind: "staged", storageDeltaBytes: 0 });
+		expect(decideBlobStage({ ...retry, maxFileSizeBytes: 99 }))
+			.toEqual({ kind: "rejected", code: "file_too_large", sizeBytes: 100, maxFileSizeBytes: 99 });
+	});
+
 	it("rejects a new blob that exceeds the storage quota", () => {
 		const decision = decideBlobStage({
 			...baseInput,

@@ -1,12 +1,11 @@
 use crate::Operation;
+use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Clone, Copy, Debug)]
 pub struct Stat {
     pub mtime: f64,
     pub size: f64,
 }
-
-use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct Metadata {
@@ -164,6 +163,25 @@ impl From<Prepared> for Update {
     }
 }
 
+/// Choose the content ID before sealing revision metadata. A local edit
+/// supersedes the remote base, even when its bytes have since changed back.
+fn upsert_blob_id<W: Writer>(
+    io: &W,
+    previous: Option<&Row>,
+    base: Option<&Row>,
+    hash: &str,
+) -> Result<String, W::Error> {
+    let reusable = previous
+        .or(base)
+        .filter(|row| !row.deleted && row.hash.as_deref() == Some(hash))
+        .and_then(|row| row.blob_id.as_ref())
+        .filter(|id| !id.is_empty());
+    match reusable {
+        Some(id) => Ok(id.clone()),
+        None => io.uuid(),
+    }
+}
+
 /// The physical spelling can differ from the authenticated remote path.
 pub async fn prepare<W: Writer>(
     io: &W,
@@ -180,41 +198,19 @@ pub async fn prepare<W: Writer>(
             hash,
             previous,
             stat,
-        } => {
-            let reusable = previous
-                .or(base)
-                .filter(|r| !r.deleted && r.hash.as_deref() == Some(hash))
-                .and_then(|r| r.blob_id.as_ref())
-                .filter(|s| !s.is_empty());
-            let blob = match reusable {
-                Some(id) => id.clone(),
-                None => io.uuid()?,
-            };
-            (
-                Operation::Upsert,
-                Some(local_path.to_owned()),
-                Some(hash),
-                Some(blob),
-                stat,
-            )
-        }
+        } => (
+            Operation::Upsert,
+            Some(local_path.to_owned()),
+            Some(hash),
+            Some(upsert_blob_id(io, previous, base, hash)?),
+            stat,
+        ),
     };
     let revision = base.and_then(|r| r.revision).unwrap_or(0);
     let mutation_id = io.uuid()?;
-    let encrypted_metadata = io
-        .encrypt(
-            path,
-            hash,
-            Context {
-                entry_id: id,
-                revision: revision
-                    .checked_add(1)
-                    .ok_or_else(|| W::invalid("Invalid base revision"))?,
-                op,
-                blob_id: blob_id.as_deref(),
-            },
-        )
-        .await?;
+    let context = Context::pending(id, op, blob_id.as_deref(), revision)
+        .ok_or_else(|| W::invalid("Invalid base revision"))?;
+    let encrypted_metadata = io.encrypt(path, hash, context).await?;
     let now = io.now();
     let hash = hash.map(str::to_owned);
     let local = Row {

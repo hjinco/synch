@@ -5,7 +5,7 @@
 //! each call to JavaScript.
 
 mod content;
-pub use content::{Content, VaultContent};
+pub use content::{Content, VaultContent, merge_working_bytes};
 
 /// Byte buffer owned by the host.
 ///

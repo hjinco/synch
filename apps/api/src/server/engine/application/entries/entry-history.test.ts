@@ -1,5 +1,5 @@
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import type { RestoreInput } from "../../domain/replication/types";
@@ -7,7 +7,7 @@ import type { RestoreInput } from "../../domain/replication/types";
 afterEach(closeAllTestSqliteCoordinators);
 
 async function historyFixture(runtime = createTestRuntime()) {
-	const { engine, upload } = await createTestEngine({ runtime });
+	const { engine, upload, objects } = await createTestEngine({ runtime });
 	const { entries } = engine;
 	const entryId = "entry";
 	const list = () => entries.listStates({ sinceCursor: 0, targetCursor: null, after: null, limit: 10 });
@@ -24,8 +24,40 @@ async function historyFixture(runtime = createTestRuntime()) {
 		entryId, baseRevision: 3, versionId: target.versionId, op: "upsert", blobId: "blob",
 		encryptedMetadata: "client-reencrypted",
 	};
-	return { engine, entries, list, history, restore };
+	return { engine, entries, list, history, restore, objects };
 }
+
+it("checks a shared object once and reports missing objects separately from missing rows", async () => {
+	const { engine, upload, objects, blobStorage } = await createTestEngine();
+	await upload("shared", 10);
+	await engine.blobs.stage("token", author.vaultId, "missing", 20);
+	objects.add(`${author.vaultId}/untracked`);
+	using exists = vi.spyOn(blobStorage, "exists");
+	const result = await engine.entries.commit(author, {
+		mutations: ["shared", "missing", "untracked", "shared"].map((blobId, index) => ({
+			entryId: `e${index}`, mutationId: `m${index}`, op: "upsert", baseRevision: 0, blobId, encryptedMetadata: "sealed",
+		})),
+	});
+	expect(exists).toHaveBeenCalledTimes(3);
+	expect(result.results).toMatchObject([
+		{ status: "accepted", cursor: 1 },
+		{ status: "rejected", code: "blob_not_found" },
+		{ status: "rejected", code: "blob_not_staged" },
+		{ status: "accepted", cursor: 2 },
+	]);
+	expect(engine.vault.storageStatus().storageUsedBytes).toBe(30);
+});
+
+it("leaves history and the cursor intact when a restore's object is missing", async () => {
+	const { entries, history, restore, objects, list } = await historyFixture();
+	const before = history();
+	objects.delete(`${author.vaultId}/${restore.blobId}`);
+	await expect(entries.restore(author, { restores: [restore] })).resolves.toMatchObject({
+		cursor: 3, broadcastCursor: null, results: [{ status: "rejected", code: "blob_not_found" }],
+	});
+	expect(history()).toEqual(before);
+	expect(list().entries[0]?.revision).toBe(3);
+});
 
 it("restores eligible items, keeps the previous ciphertext in history and reports rejected siblings", async () => {
 	const { entries, list, history, restore } = await historyFixture();

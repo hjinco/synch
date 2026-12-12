@@ -14,15 +14,18 @@ export type BlobStageDecision =
 	| { kind: "rejected"; code: "quota_exceeded"; storageLimitBytes: number; usedBytes: number; sizeBytes: number }
 	| { kind: "staged"; storageDeltaBytes: number };
 
-export function decideBlobStage(input: {
+type StorageUsage = {
+	storageUsedBytes: number;
+	storageLimitBytes: number;
+};
+
+export function decideBlobStage(input: StorageUsage & {
 	blobId: string;
 	sizeBytes: number;
 	now: number;
 	staleAfterMs: number;
 	existing: ExistingBlobForStage | null;
 	isPinned: boolean;
-	storageUsedBytes: number;
-	storageLimitBytes: number;
 	maxFileSizeBytes: number;
 }): BlobStageDecision {
 	if (
@@ -38,14 +41,10 @@ export function decideBlobStage(input: {
 		};
 	}
 
-	if (input.maxFileSizeBytes > 0 && input.sizeBytes > input.maxFileSizeBytes) {
-		return {
-			kind: "rejected",
-			code: "file_too_large",
-			maxFileSizeBytes: input.maxFileSizeBytes,
-			sizeBytes: input.sizeBytes,
-		};
-	}
+	// A v2 file is one encrypted object. Retries still check the file limit
+	// even when the object already has a physical reservation.
+	const tooLarge = checkFileLimit(input.sizeBytes, input.maxFileSizeBytes);
+	if (tooLarge) return tooLarge;
 
 	if (input.existing && input.isPinned) {
 		return {
@@ -64,22 +63,26 @@ export function decideBlobStage(input: {
 		};
 	}
 
-	if (
-		!input.existing &&
-		input.storageLimitBytes > 0 &&
-		input.storageUsedBytes + input.sizeBytes > input.storageLimitBytes
-	) {
+	if (input.existing) return { kind: "staged", storageDeltaBytes: 0 };
+	return reserveStorage(input.sizeBytes, input);
+}
+
+function checkFileLimit(sizeBytes: number, maxFileSizeBytes: number) {
+	if (maxFileSizeBytes > 0 && sizeBytes > maxFileSizeBytes) {
+		return { kind: "rejected", code: "file_too_large", maxFileSizeBytes, sizeBytes } as const;
+	}
+	return null;
+}
+
+function reserveStorage(sizeBytes: number, { storageUsedBytes, storageLimitBytes }: StorageUsage): BlobStageDecision {
+	if (storageLimitBytes > 0 && storageUsedBytes + sizeBytes > storageLimitBytes) {
 		return {
 			kind: "rejected",
 			code: "quota_exceeded",
-			storageLimitBytes: input.storageLimitBytes,
-			sizeBytes: input.sizeBytes,
-			usedBytes: input.storageUsedBytes,
+			storageLimitBytes,
+			sizeBytes,
+			usedBytes: storageUsedBytes,
 		};
 	}
-
-	return {
-		kind: "staged",
-		storageDeltaBytes: input.existing ? 0 : input.sizeBytes,
-	};
+	return { kind: "staged", storageDeltaBytes: sizeBytes };
 }

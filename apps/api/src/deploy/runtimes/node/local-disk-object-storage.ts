@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import type { BlobObjectStorage } from "../../../server/modules/sync";
-import { limitBodySize } from "../../../server/modules/sync";
+import { consumeUploadBody } from "./upload-body";
 
 export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 	private get uploadsDir(): string {
@@ -38,17 +38,13 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 		const temporaryPath = path.join(this.uploadsDir, `${randomUUID()}.part`);
 		let completed = false;
 		try {
-			const limited = limitBodySize(body, declaredSizeBytes);
-			const [writeResult, sizeResult] = await Promise.allSettled([
+			const written = await consumeUploadBody(body, declaredSizeBytes, (readable) =>
 				pipeline(
-					Readable.fromWeb(limited.readable as unknown as import("node:stream/web").ReadableStream),
+					Readable.fromWeb(readable as unknown as import("node:stream/web").ReadableStream),
 					createWriteStream(temporaryPath, { flags: "wx" }),
 				),
-				limited.sizeMismatch,
-			]);
-			if (sizeResult.status === "rejected") throw sizeResult.reason;
-			if (sizeResult.value) return { size: 0, sizeMismatch: true };
-			if (writeResult.status === "rejected") throw writeResult.reason;
+			);
+			if (written.sizeMismatch) return written;
 			await rename(temporaryPath, filePath);
 			completed = true;
 			return { size: declaredSizeBytes, sizeMismatch: false };

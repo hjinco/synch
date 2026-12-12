@@ -15,10 +15,12 @@ export type EntryMutationDecision =
 			releasedBlobId: string | null;
 	  };
 
+export type BlobAvailability = "available" | "missing_object" | "missing_row";
+
 type MutationFacts = {
 	mutation: Mutation;
 	current: CurrentEntry | null;
-	blob: "available" | "missing_object" | "missing_row";
+	blob: BlobAvailability;
 	cursor: number;
 	author: EntryAuthor;
 	now: number;

@@ -7,7 +7,7 @@ import type {
   SyncVaultAdapter,
   SyncVaultFile,
 } from "@synch/sync-runtime/vault";
-import { asSyncableFile, isSyncableVaultPath } from "./vault-files";
+import { adapterFile, asSyncableFile, isSyncableVaultPath, readAdapterBytes, scanAdapterFolder } from "./vault-files";
 
 export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
   constructor(
@@ -29,23 +29,24 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async listFiles(): Promise<SyncVaultFile[]> {
     const byPath = new Map<string, SyncVaultFile>();
-    const visibleFiles = this.plugin.app.vault
-      .getFiles()
-      .filter((file) => this.isSyncablePath(file.path));
-
-    for (const file of visibleFiles) {
+    for (const file of this.plugin.app.vault.getFiles()) {
+      if (!this.isSyncablePath(file.path)) continue;
       byPath.set(file.path, {
         path: file.path,
         mtime: file.stat.mtime,
         size: file.stat.size,
-        readBytes: async () => await this.readFile(file),
+        readBytes: () => this.readFile(file),
       });
     }
 
-    for (const file of await this.listIncludedHiddenFiles()) {
-      if (!byPath.has(file.path)) {
-        byPath.set(file.path, file);
-      }
+    for (const folder of this.getSyncFileRules().includedHiddenFolders) {
+      await scanAdapterFolder(this.plugin.app.vault.adapter, folder, {
+        includeFolder: path => this.isScannableFolder(path),
+        includeFile: path => this.isSyncablePath(path),
+        onFile: file => {
+          if (!byPath.has(file.path)) byPath.set(file.path, file);
+        },
+      });
     }
 
     return [...byPath.values()];
@@ -55,8 +56,8 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     return new Uint8Array(await this.plugin.app.vault.readBinary(file));
   }
 
-  async readBytes(path: string): Promise<Uint8Array> {
-    return new Uint8Array(await this.plugin.app.vault.adapter.readBinary(path));
+  readBytes(path: string): Promise<Uint8Array> {
+    return readAdapterBytes(this.plugin.app.vault.adapter, path);
   }
 
   async statFile(path: string) {
@@ -79,7 +80,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     }
     if (stat?.type !== "file") return null;
     const storedPath = await this.storedPath(path, false);
-    return { path: storedPath, size: stat.size, mtime: stat.mtime, readBytes: () => this.readBytes(storedPath) };
+    return adapterFile(this.plugin.app.vault.adapter, storedPath, stat);
   }
 
   async resolvePath(path: string): Promise<string> {
@@ -190,7 +191,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     const adapter = this.plugin.app.vault.adapter;
     const scratch = this.stagedWritePath(operationId);
     try {
-      await adapter.writeBinary(scratch, toArrayBuffer(bytes));
+      await this.writeBinary(scratch, bytes);
       try {
         // DataAdapter.copy fails if another writer already created the destination.
         await adapter.copy(scratch, path);
@@ -225,49 +226,6 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async remove(path: string): Promise<void> {
     await this.plugin.app.vault.adapter.remove(path);
-  }
-
-  private async listIncludedHiddenFiles(): Promise<SyncVaultFile[]> {
-    const files: SyncVaultFile[] = [];
-    for (const folder of this.getSyncFileRules().includedHiddenFolders) {
-      const stat = await this.plugin.app.vault.adapter.stat(folder);
-      if (!stat || stat.type !== "folder") {
-        continue;
-      }
-
-      await this.collectHiddenFiles(folder, files);
-    }
-    return files;
-  }
-
-  private async collectHiddenFiles(
-    folder: string,
-    files: SyncVaultFile[],
-  ): Promise<void> {
-    const listed = await this.plugin.app.vault.adapter.list(folder);
-    for (const childFolder of listed.folders) {
-      if (this.isScannableFolder(childFolder)) {
-        await this.collectHiddenFiles(childFolder, files);
-      }
-    }
-
-    for (const filePath of listed.files) {
-      if (!this.isSyncablePath(filePath)) {
-        continue;
-      }
-
-      const stat = await this.plugin.app.vault.adapter.stat(filePath);
-      if (!stat || stat.type !== "file") {
-        continue;
-      }
-
-      files.push({
-        path: filePath,
-        mtime: stat.mtime,
-        size: stat.size,
-        readBytes: async () => await this.readBytes(filePath),
-      });
-    }
   }
 
   private isScannableFolder(path: string): boolean {

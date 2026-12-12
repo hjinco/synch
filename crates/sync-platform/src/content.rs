@@ -16,6 +16,18 @@ pub trait Content {
     async fn begin(&self, transfer: &Self::Transfer, stage: &str) -> Result<(), Self::Error>;
     fn end(&self, transfer: &Self::Transfer, stage: &str, ok: bool) -> Result<(), Self::Error>;
 
+    /// Wait for admission before polling file or crypto work.
+    async fn run_stage<T>(
+        &self,
+        transfer: &Self::Transfer,
+        stage: &str,
+        work: impl Future<Output = Result<T, Self::Error>>,
+        success: impl FnOnce(&T) -> bool,
+    ) -> Result<T, Self::Error> {
+        self.begin(transfer, stage).await?;
+        self.finish_stage(transfer, stage, work.await, success)
+    }
+
     /// Always close the stage. A diagnostic failure must preserve the original
     /// operation error so callers can still recognize retries and conflicts.
     fn finish_stage<T>(
@@ -30,6 +42,12 @@ pub trait Content {
         recorded?;
         Ok(value)
     }
+}
+
+/// Whole-buffer reads reserve room for local copies and text merging.
+/// Use the same estimate for admission, the actual read and any growth.
+pub fn merge_working_bytes(size: f64) -> f64 {
+    size * 8.0
 }
 
 #[allow(async_fn_in_trait)]
@@ -50,7 +68,7 @@ pub trait VaultContent: Content {
     ) -> Result<(), Self::Error> {
         let extra = bytes.len() as f64 - size;
         if extra > 0.0 {
-            self.retain(reservation, extra * 8.0)?;
+            self.retain(reservation, merge_working_bytes(extra))?;
         }
         Ok(())
     }
@@ -61,7 +79,7 @@ pub trait VaultContent: Content {
         size: f64,
         reservation: &Self::Reservation,
     ) -> Result<Self::Bytes, Self::Error> {
-        self.retain(reservation, size * 8.0)?;
+        self.retain(reservation, merge_working_bytes(size))?;
         let bytes = self.read(path).await?;
         self.charge_growth(reservation, size, &bytes)?;
         Ok(bytes)
@@ -73,7 +91,7 @@ pub trait VaultContent: Content {
         size: f64,
         reservation: &Self::Reservation,
     ) -> Result<(String, Self::Bytes), Self::Error> {
-        self.retain(reservation, size * 8.0)?;
+        self.retain(reservation, merge_working_bytes(size))?;
         let (hash, bytes) = self.read_and_hash(path).await?;
         self.charge_growth(reservation, size, &bytes)?;
         Ok((hash, bytes))

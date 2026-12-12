@@ -6,13 +6,14 @@ use super::{
     prepare::Input,
     service::{Deferral, Open, Staged},
 };
+pub use crate::blob::Sizes;
 use crate::{
     Operation,
     coordinator::{self, Coordinator, Resources, Watch},
     local::{Spellings, Stat},
     mutation::{self, Context, Row, Update, Writer},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,13 +111,6 @@ pub trait Files {
         copy: Option<&str>,
     ) -> Result<(), Self::Error>;
     fn rejected(&self, error: &ServerRejection) -> Self::Error;
-}
-
-#[derive(Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Sizes {
-    pub stored_bytes: u64,
-    pub plaintext_bytes: f64,
 }
 
 #[allow(async_fn_in_trait)]
@@ -461,16 +455,9 @@ impl<
             // and change the local reference only if it still names that file.
             let mutation_id = self.writer.uuid()?;
             let blob_id = self.writer.uuid()?;
-            let context = Context {
-                entry_id: id,
-                revision: mutation
-                    .base_revision
-                    .checked_add(1)
-                    .filter(|r| *r <= super::ports::MAX_SAFE_REVISION)
-                    .ok_or_else(|| W::invalid("Invalid push revision"))?,
-                op: mutation.op,
-                blob_id: Some(&blob_id),
-            };
+            let context = Context::pending(id, mutation.op, Some(&blob_id), mutation.base_revision)
+                .filter(|ctx| ctx.revision <= super::ports::MAX_SAFE_REVISION)
+                .ok_or_else(|| W::invalid("Invalid push revision"))?;
             let encrypted_metadata = self
                 .writer
                 .encrypt(path, mutation.hash.as_deref(), context)

@@ -1,5 +1,4 @@
-import type { BlobOperationLocks } from "../blobs/operation-locks";
-import type { BlobStore } from "../ports/blob-store";
+import { withCommitReferences, type CommitReferenceDependencies } from "../blobs/references";
 import type { ReportError } from "../ports/runtime";
 import { SyncCoordinatorApplicationError } from "../errors";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
@@ -15,10 +14,8 @@ import type { EntryAuthor, CommitMutationBatchResult, Mutation, CommitResult } f
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 type CommitOptions = { forcedHistoryBefore?: "before_restore" | null };
 
-type Dependencies = {
-	blobLocks: BlobOperationLocks;
+type Dependencies = CommitReferenceDependencies & {
 	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "blobs" | "blobReferences" | "state" | "gc" | "maintenance">;
-	blobExists: (vaultId: string, blobId: string) => Promise<boolean>;
 	now: () => number;
 	newId: () => string;
 	reportError: ReportError;
@@ -29,33 +26,18 @@ export type Commit = ReturnType<typeof createCommit>;
 
 export function createCommit({
 	unitOfWork,
-	blobLocks,
-	blobExists,
 	now: readTime,
 	newId,
 	reportError,
 	ensureMaintenanceArmed,
+	...references
 }: Dependencies) {
 	return async function commit(
 		author: EntryAuthor,
 		input: { mutations: Mutation[] },
 		options: CommitOptions = {},
 	): Promise<CommitResult> {
-		const upsertBlobIds = new Set<string>();
-		for (const { op, blobId } of input.mutations) {
-			if (op === "upsert" && blobId) upsertBlobIds.add(blobId);
-		}
-		const result = await blobLocks.run(upsertBlobIds, async () => {
-			const unavailableBlobIds = new Set<string>();
-			await Promise.all(
-				Array.from(upsertBlobIds, async (blobId) => {
-					const exists = await blobExists(author.vaultId, blobId);
-					if (!exists) {
-						unavailableBlobIds.add(blobId);
-					}
-				}),
-			);
-
+		const result = await withCommitReferences(references, author.vaultId, input.mutations, (checkReference) => {
 			const now = readTime();
 			return unitOfWork.run((stores) => {
 				if (stores.state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
@@ -76,7 +58,7 @@ export function createCommit({
 						decideNewEntryMutation({
 							mutation,
 							current,
-							blob: readBlobAvailability(mutation, unavailableBlobIds, stores.blobs),
+							blob: checkReference(mutation, stores),
 							cursor: broadcastCursor ?? initialCursor,
 							author,
 							now,
@@ -114,10 +96,4 @@ export function createCommit({
 		}
 		return result;
 	};
-}
-
-function readBlobAvailability(mutation: Mutation, unavailable: ReadonlySet<string>, blobs: BlobStore) {
-	if (mutation.op === "delete" || !mutation.blobId) return "available";
-	if (unavailable.has(mutation.blobId)) return "missing_object";
-	return blobs.readBlob(mutation.blobId) ? "available" : "missing_row";
 }

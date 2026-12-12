@@ -51,12 +51,8 @@ export function decideBlobCollection(
 	if (facts.deleteAfter > now) {
 		return { kind: "retained", reason: "grace_period" };
 	}
-	if (facts.hasCurrentReference) {
-		return { kind: "retained", reason: "current_reference" };
-	}
-	if (facts.hasRetainedHistory) {
-		return { kind: "retained", reason: "retained_history" };
-	}
+	const reason = pinReason(facts);
+	if (reason) return { kind: "retained", reason };
 	return { kind: "collectible" };
 }
 
@@ -67,12 +63,8 @@ export function decidePendingDelete(
 	if (facts.state === "staged") {
 		return { kind: "retain", reason: "staged" };
 	}
-	if (facts.hasCurrentReference) {
-		return { kind: "retain", reason: "current_reference" };
-	}
-	if (facts.hasRetainedHistory) {
-		return { kind: "retain", reason: "retained_history" };
-	}
+	const reason = pinReason(facts);
+	if (reason) return { kind: "retain", reason };
 
 	return {
 		kind: "mark_pending_delete",
@@ -82,8 +74,14 @@ export function decidePendingDelete(
 }
 
 /** Current entries and unexpired history pin ciphertext independently of staging. */
+function pinReason(facts: BlobReferenceFacts) {
+	if (facts.hasCurrentReference) return "current_reference";
+	if (facts.hasRetainedHistory) return "retained_history";
+	return null;
+}
+
 export function isBlobPinned(facts: BlobReferenceFacts): boolean {
-	return facts.hasCurrentReference || facts.hasRetainedHistory;
+	return pinReason(facts) !== null;
 }
 
 export function earliestGcDeadline(

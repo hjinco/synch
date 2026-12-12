@@ -1,10 +1,13 @@
-//! Downloads one remote blob and verifies it against its authenticated hash.
-//! Used where no window or transfer log is involved, such as vault config
-//! restores and version previews. Bytes stay in host buffers.
+//! Whole-file v2 reads and sizing shared by sync, preview and recovery.
+//! Only remote callers need a fetcher. File bytes stay in host buffers.
+
+mod size;
+pub(crate) use size::plaintext_hint;
+pub use size::{Sizes, download_working_bytes, sizes};
 
 use sync_platform::Crypto;
 
-use crate::crypto::{self, Cipher};
+use crate::crypto::Cipher;
 
 #[allow(async_fn_in_trait)]
 pub trait Fetch {
@@ -26,6 +29,47 @@ pub struct Verified<B> {
     pub ciphertext: Option<B>,
 }
 
+/// Decryption authenticates the envelope and its ID. Keep the plaintext
+/// private until the digest also matches the expected revision. These two
+/// steps run in separate transfer stages during pull.
+pub(crate) struct Unverified<'a, B> {
+    plaintext: B,
+    expected: Option<&'a str>,
+}
+
+pub(crate) async fn decrypt<'a, C: Crypto>(
+    cipher: &Cipher<C>,
+    encrypted: &C::Bytes,
+    blob_id: &str,
+    expected: Option<&'a str>,
+    invalid: impl FnOnce(&str) -> C::Error,
+) -> Result<Unverified<'a, C::Bytes>, C::Error> {
+    let plaintext = cipher
+        .decrypt_blob(encrypted, blob_id)
+        .await
+        .map_err(|error| error.into_host(invalid))?;
+    Ok(Unverified {
+        plaintext,
+        expected,
+    })
+}
+
+impl<B> Unverified<'_, B> {
+    /// Hashing can transfer ownership to a worker. Only its returned buffer
+    /// is valid for installation.
+    pub(crate) async fn verify<E>(
+        self,
+        hash: impl AsyncFnOnce(B) -> Result<(String, B), E>,
+        mismatch: impl FnOnce() -> E,
+    ) -> Result<(String, B), E> {
+        let (actual, bytes) = hash(self.plaintext).await?;
+        if Some(actual.as_str()) != self.expected {
+            return Err(mismatch());
+        }
+        Ok((actual, bytes))
+    }
+}
+
 /// Fails with `mismatch` unless the plaintext hashes to `expected`.
 pub async fn download<F: Fetch>(
     fetch: &F,
@@ -35,20 +79,12 @@ pub async fn download<F: Fetch>(
     keep_ciphertext: bool,
 ) -> Result<Verified<F::Bytes>, F::Error> {
     let encrypted = fetch.download(blob_id).await?;
-    let plaintext = fetch
-        .cipher()
-        .decrypt_blob(&encrypted, blob_id)
-        .await
-        .map_err(|error| match error {
-            crypto::Error::Host(error) => error,
-            crypto::Error::Format(message) => F::invalid(&message),
-        })?;
+    let content = decrypt(fetch.cipher(), &encrypted, blob_id, expected, F::invalid).await?;
     // Drop the envelope before hashing unless the caller keeps it.
     let ciphertext = keep_ciphertext.then_some(encrypted);
-    let (hash, bytes) = fetch.hash(plaintext).await?;
-    if Some(hash.as_str()) != expected {
-        return Err(F::invalid(mismatch));
-    }
+    let (hash, bytes) = content
+        .verify(|bytes| fetch.hash(bytes), || F::invalid(mismatch))
+        .await?;
     Ok(Verified {
         bytes,
         hash,
@@ -82,6 +118,35 @@ mod tests {
         assert_eq!(kept.ciphertext.as_deref(), Some(remote.blob.as_slice()));
         let dropped = run(download(&remote, "b", Some(&hash), "bad", false)).unwrap();
         assert!(dropped.ciphertext.is_none());
+    }
+
+    #[test]
+    fn verification_uses_the_worker_buffer_and_preserves_hash_errors() {
+        let remote = remote("b", b"body");
+        let open = || {
+            run(decrypt(
+                remote.cipher(),
+                &remote.blob,
+                "b",
+                Some("digest"),
+                str::to_owned,
+            ))
+            .unwrap()
+        };
+        let returned = b"body".to_vec();
+        let ptr = returned.as_ptr();
+        let (_, bytes) = run(open().verify(
+            async |input| {
+                assert_eq!(input, returned);
+                Ok(("digest".to_owned(), returned))
+            },
+            || "mismatch",
+        ))
+        .unwrap();
+        assert_eq!(bytes.as_ptr(), ptr);
+
+        let failed = run(open().verify(async |_| Err("worker closed"), || "mismatch"));
+        assert_eq!(failed.unwrap_err(), "worker closed");
     }
 
     #[test]

@@ -27,15 +27,12 @@ pub(super) async fn prepare<I: Upload>(
             io.block(file, None).await?;
             Ok(Outcome::IncompatiblePath)
         }
-        prepare::Action::Upload {
-            reuse_base,
-            retain_ciphertext,
-        } => {
+        prepare::Action::Upload(plan) => {
             if let Some(bytes) = io.size(file).await? {
                 io.block(file, Some(bytes)).await?;
                 return Ok(Outcome::FileTooLarge);
             }
-            Ok(match io.stage(file, reuse_base, retain_ciphertext).await? {
+            Ok(match io.stage(file, plan).await? {
                 Staged::Ready => Outcome::Ready(input.request),
                 Staged::Retry => Outcome::Retry,
                 Staged::Quota => Outcome::Quota,

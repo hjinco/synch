@@ -1,4 +1,5 @@
 use super::{fixture::*, *};
+use crate::crypto::encrypted_blob_size;
 use futures_util::FutureExt;
 
 fn run<F: std::future::Future>(future: F) -> F::Output {
@@ -133,20 +134,7 @@ fn rejected_uploads_map_to_quota_and_size_results() {
 }
 
 #[test]
-fn sizes_count_past_4_gib() {
-    let large = sizes(2f64.powi(32) + 17.0);
-    assert_eq!(
-        large.stored_bytes,
-        (1 << 32) + 17 + encrypted_blob_size(0) as u64
-    );
-    let stored = large.stored_bytes as f64;
-    assert_eq!(working_bytes(&large), large.plaintext_bytes + 3.0 * stored);
-    for plaintext in [0usize, 1, 64] {
-        assert_eq!(
-            sizes(plaintext as f64).stored_bytes,
-            encrypted_blob_size(plaintext) as u64
-        );
-    }
+fn zero_limit_and_exact_encrypted_size_are_allowed() {
     assert_eq!(oversized(&sizes(10.0), 0), None);
     assert_eq!(oversized(&sizes(10.0), sizes(10.0).stored_bytes), None);
 }

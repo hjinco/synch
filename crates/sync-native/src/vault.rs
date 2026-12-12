@@ -15,7 +15,7 @@ use sync_runtime::{
     rules::{self, LocalTime, PathClass, PathRules},
     vault::{Expected, Writer},
 };
-use tempfile::Builder;
+use tempfile::{Builder, NamedTempFile};
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]
@@ -50,6 +50,14 @@ fn stat(m: &fs::Metadata) -> Result<Stat> {
         mtime: ms,
         size: m.len() as f64,
     })
+}
+// Re-resolve the path at each check. An editor can replace the directory
+// entry while the open file still has the expected size and timestamp.
+fn check_identity(open: &same_file::Handle, path: PathBuf) -> Result<()> {
+    if *open != same_file::Handle::from_path(path)? {
+        return Err(Error::StaleLocal);
+    }
+    Ok(())
 }
 pub fn local_time() -> LocalTime {
     let t = Local::now();
@@ -219,26 +227,44 @@ impl Vault {
         files.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(files)
     }
+    fn check_listed_file(
+        &self,
+        path: &str,
+        file: &same_file::Handle,
+        expected: Stat,
+    ) -> Result<()> {
+        let now = stat(&file.as_file().metadata()?)?;
+        if now.mtime != expected.mtime || now.size != expected.size {
+            return Err(Error::StaleLocal);
+        }
+        check_identity(file, self.path(path)?)
+    }
     // Stream hashes so scanning an attachment does not allocate its body.
-    // Check the open descriptor and the directory entry before using its hash.
     pub fn hash(&self, path: &str, expected: Stat) -> Result<String> {
-        let file = fs::File::open(self.path(path)?)?;
-        let handle = same_file::Handle::from_file(file.try_clone()?)?;
-        let check = || -> Result<()> {
-            let now = stat(&file.metadata()?)?;
-            if now.mtime != expected.mtime
-                || now.size != expected.size
-                || handle != same_file::Handle::from_path(self.path(path)?)?
-            {
-                return Err(Error::StaleLocal);
-            }
-            Ok(())
-        };
-        check()?;
+        let mut file = same_file::Handle::from_file(fs::File::open(self.path(path)?)?)?;
+        self.check_listed_file(path, &file, expected)?;
         let mut digest = Sha256::new();
-        io::copy(&mut &file, &mut digest)?;
-        check()?;
+        io::copy(file.as_file_mut(), &mut digest)?;
+        self.check_listed_file(path, &file, expected)?;
         Ok(format!("{:x}", digest.finalize()))
+    }
+    pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        let mut file = fs::File::open(self.target(path)?)?;
+        let before = file.metadata()?;
+        if !before.is_file() {
+            return Err(Error::Local(format!("Not a regular file: {path}")));
+        }
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(before.len().saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != before.len()
+            || file.metadata()?.modified()? != before.modified()?
+        {
+            return Err(Error::StaleLocal);
+        }
+        check_identity(&same_file::Handle::from_file(file)?, self.target(path)?)?;
+        Ok(bytes)
     }
     fn stage(&self, path: &str, bytes: &[u8], create: bool) -> Result<bool> {
         let target = self.target(path)?;
@@ -246,19 +272,22 @@ impl Vault {
             .prefix(".synch-write-")
             .tempfile_in(target.parent().unwrap())?;
         tmp.write_all(bytes)?;
+        self.install(path, tmp, create)
+    }
+    fn install(&self, path: &str, tmp: NamedTempFile, create: bool) -> Result<bool> {
         self.sync_install(tmp.as_file())?;
         let dest = self.target(path)?;
         if create {
-            match tmp.persist_noclobber(dest) {
+            match tmp.persist_noclobber(&dest) {
                 Ok(_) => (),
                 Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
                 Err(e) => return Err(e.error.into()),
             }
         } else {
-            tmp.persist(dest).map_err(|e| e.error)?;
+            tmp.persist(&dest).map_err(|e| e.error)?;
         }
         #[cfg(unix)]
-        self.sync_install(&fs::File::open(target.parent().unwrap())?)?;
+        self.sync_install(&fs::File::open(dest.parent().unwrap())?)?;
         Ok(true)
     }
     // Order ordinary file installation ahead of later SQLite commits. On macOS
@@ -286,25 +315,6 @@ impl Vault {
             // Older volumes can lack barrier support. Keep the full flush there.
         }
         file.sync_all()
-    }
-    pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>> {
-        let p = self.target(path)?;
-        let mut f = fs::File::open(&p)?;
-        let before = f.metadata()?;
-        if !before.is_file() {
-            return Err(Error::Local(format!("Not a regular file: {path}")));
-        }
-        let mut bytes = Vec::new();
-        (&mut f)
-            .take(before.len().saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != before.len()
-            || f.metadata()?.modified()? != before.modified()?
-            || same_file::Handle::from_file(f)? != same_file::Handle::from_path(self.target(path)?)?
-        {
-            return Err(Error::StaleLocal);
-        }
-        Ok(bytes)
     }
 }
 pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
@@ -384,11 +394,60 @@ impl Writer for Vault {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    #[test]
+    fn hashing_checks_the_listing_before_accepting_a_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), dir.path()).unwrap();
+        let path = "file.bin";
+        fs::write(dir.path().join(path), b"data").unwrap();
+        let listed = vault.file_stat(path).unwrap().unwrap();
+        assert_eq!(
+            vault.hash(path, listed).unwrap(),
+            format!("{:x}", Sha256::digest(b"data"))
+        );
+
+        fs::write(dir.path().join(path), b"longer").unwrap();
+        assert!(matches!(vault.hash(path, listed), Err(Error::StaleLocal)));
+    }
+
+    #[test]
+    fn scan_rejects_a_replaced_file_even_when_the_open_file_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), dir.path()).unwrap();
+        let path = "note.md";
+        fs::write(dir.path().join(path), b"old").unwrap();
+        let listed = vault.file_stat(path).unwrap().unwrap();
+        let open = same_file::Handle::from_path(dir.path().join(path)).unwrap();
+        vault.check_listed_file(path, &open, listed).unwrap();
+
+        vault.stage(path, b"new", false).unwrap();
+        assert!(matches!(
+            vault.check_listed_file(path, &open, listed),
+            Err(Error::StaleLocal)
+        ));
+        assert_eq!(vault.read_bytes(path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn create_preserves_a_file_saved_while_the_download_was_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), dir.path()).unwrap();
+        let mut tmp = NamedTempFile::new_in(dir.path()).unwrap();
+        tmp.write_all(b"download").unwrap();
+        fs::write(dir.path().join("note.md"), b"edit").unwrap();
+
+        assert!(!vault.install("note.md", tmp, true).unwrap());
+        assert_eq!(vault.read_bytes("note.md").unwrap(), b"edit");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn skips_link_trees_and_aborts_inaccessible_scans() {
         let vault_dir = tempfile::tempdir().unwrap();

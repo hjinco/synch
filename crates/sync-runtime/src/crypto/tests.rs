@@ -121,12 +121,3 @@ fn envelopes_reject_invalid_fields() {
         assert_eq!(message(envelope(&input)), expected, "{input}");
     }
 }
-
-#[test]
-fn blob_frames_bind_the_blob_id() {
-    let frame = BlobFrame::new([7; NONCE_BYTES], "blob-1");
-    assert_eq!(&frame.header[..5], b"SYNB\x02");
-    assert_eq!(frame.nonce(), [7; NONCE_BYTES]);
-    assert_eq!(frame.aad, b"synch.sync-blob\nv2\nblob-1");
-    assert_eq!(encrypted_blob_size(3), 36);
-}

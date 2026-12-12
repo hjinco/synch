@@ -194,7 +194,7 @@ fn invalid_identity_and_crypto_failure_never_write_or_retry() {
 
 #[test]
 fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() {
-    use crate::push::prepare::{Action, inspect};
+    use crate::push::prepare::{Action, UploadPlan, inspect};
 
     for (original, path, retain_ciphertext) in
         [("a.md", "moved.md", true), ("a.mp4", "moved.mp4", false)]
@@ -235,10 +235,13 @@ fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() 
         let rename = from_value(input).unwrap();
         assert_eq!(
             inspect(&rename).unwrap(),
-            Action::Upload {
+            Action::Upload(UploadPlan {
+                path,
+                blob_id: "b",
+                hash: "h",
                 reuse_base: true,
-                retain_ciphertext
-            }
+                retain_ciphertext,
+            })
         );
         let accepted = Acknowledgement::new(&rename, 5, 13);
         let store = Store {

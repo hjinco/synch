@@ -153,17 +153,15 @@ impl Upload for Vault<'_> {
         self.pending.borrow_mut().remove(id);
         Ok(())
     }
-    async fn stage(&self, id: &usize, reuse: bool, retain: bool) -> Result<Staged, String> {
-        assert!(!reuse && retain);
+    async fn stage(&self, id: &usize, plan: prepare::UploadPlan<'_>) -> Result<Staged, String> {
+        assert!(!plan.reuse_base && plan.retain_ciphertext);
         if let Some(host) = self.files.get(*id) {
-            let input: prepare::Input = from_value(self.header(*id)).unwrap();
-            let blob = input.blob_id().unwrap();
             let upload = payload::Upload::reserve(
                 host,
                 payload::Request {
-                    path: input.path(),
-                    blob_id: blob,
-                    hash: input.hash().unwrap(),
+                    path: plan.path,
+                    blob_id: plan.blob_id,
+                    hash: plan.hash,
                     metadata: "metadata",
                     plaintext_bytes: Some(host.file.len() as f64),
                     limit: 0,
@@ -173,7 +171,13 @@ impl Upload for Vault<'_> {
             .await?;
             let result = self
                 .uploads
-                .stage(&upload, "vault", blob, reuse, retain)
+                .stage(
+                    &upload,
+                    "vault",
+                    plan.blob_id,
+                    plan.reuse_base,
+                    plan.retain_ciphertext,
+                )
                 .await;
             if matches!(result, Ok(UploadResult::Ready)) {
                 assert!(self.staged.borrow_mut().insert(*id, upload).is_none());

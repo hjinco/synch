@@ -5,10 +5,11 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+use crate::blob::{self, Verified, plaintext_hint};
 use crate::recovery::host::{self as recovery, MergeIntent, MergeMutation, Staged};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
-use sync_platform::{Bytes, Crypto};
+use sync_platform::{Bytes, Crypto, merge_working_bytes};
 
 use super::{Base, Download, Merge, Metadata, Pending};
 use crate::{Operation, conflict::merge_bytes, crypto, mutation::Context};
@@ -59,11 +60,7 @@ pub trait Host: sync_platform::VaultContent {
     fn now(&self) -> f64;
 }
 
-pub use crate::memory::blob_working_bytes as working_bytes;
-
-fn plaintext_hint(stored: f64) -> f64 {
-    (stored - crypto::encrypted_blob_size(0) as f64).max(0.0)
-}
+pub use crate::blob::download_working_bytes as working_bytes;
 
 /// A merge ready to install.
 enum Prepared<B> {
@@ -204,13 +201,6 @@ pub struct Payloads<H: Host> {
     slots: RefCell<HashMap<usize, Rc<Payload<H>>>>,
 }
 
-fn cipher_error<H: Host>(error: crypto::Error<H::Error>) -> H::Error {
-    match error {
-        crypto::Error::Host(error) => error,
-        crypto::Error::Format(message) => H::invalid(&message),
-    }
-}
-
 impl<H: Host> Payloads<H> {
     pub fn new(host: H) -> Self {
         Self {
@@ -249,7 +239,7 @@ impl<H: Host> Payloads<H> {
         let mut bytes: f64 = sizes.iter().map(|size| working_bytes(*size as f64)).sum();
         for path in paths {
             if self.host.exists(path).await? {
-                bytes += self.host.size(path).await? * 8.0;
+                bytes += merge_working_bytes(self.host.size(path).await?);
             }
         }
         Ok(bytes)
@@ -318,54 +308,14 @@ impl<H: Host> Payloads<H> {
             .blob_id
             .as_deref()
             .ok_or_else(|| H::invalid("Missing pull blob"))?;
-        let host = &self.host;
-        let transfer = host.transfer(plan.final_path, state.blob_size.map(plaintext_hint))?;
-        check("pull")?;
-        let encrypted = host.download(blob_id, &transfer).await?;
-        check("pull")?;
-        let stored = encrypted.len() as f64;
-        if state.blob_size.is_some_and(|size| size != stored) {
-            return Err(H::invalid(&format!(
-                "Entry state {} blob size does not match metadata.",
-                state.entry_id
-            )));
-        }
-        host.observe(&transfer, plaintext_hint(stored));
-        host.retain(&payload.reservation, working_bytes(stored))?;
-        let plaintext = self
-            .stage(&transfer, stage::DECRYPT, async || {
-                host.cipher()
-                    .decrypt_blob(&encrypted, blob_id)
-                    .await
-                    .map_err(cipher_error::<H>)
-            })
+        let (transfer, verified) = self
+            .download(&payload.reservation, plan, blob_id, check)
             .await?;
-        let mismatch = || {
-            H::invalid(&format!(
-                "Entry state {}@{} hash does not match metadata.",
-                state.entry_id, state.revision
-            ))
-        };
-        let (hash, bytes) = self
-            .stage(&transfer, stage::VERIFY, async || {
-                let (hash, bytes) = host.hash(plaintext).await?;
-                if hash != plan.hash {
-                    return Err(mismatch());
-                }
-                Ok((hash, bytes))
-            })
-            .await?;
-        if plan.cache_base {
-            check("pull")?;
-            host.cache(Cached {
-                blob_id,
-                hash: &hash,
-                bytes: &encrypted,
-                entry_id: &state.entry_id,
-            })
-            .await?;
-        }
-        let ciphertext = (!plan.cache_base && !host.atomic_writes()).then_some(encrypted);
+        let Verified {
+            hash,
+            bytes,
+            ciphertext,
+        } = verified;
         let loaded = Loaded {
             revision: recovery::DownloadRevision {
                 entry_id: state.entry_id.clone(),
@@ -395,15 +345,75 @@ impl<H: Host> Payloads<H> {
         Ok(())
     }
 
-    async fn stage<T>(
+    /// Only verified files can populate the merge cache or enter an install slot.
+    async fn download(
         &self,
-        transfer: &H::Transfer,
-        stage: &str,
-        work: impl AsyncFnOnce() -> Result<T, H::Error>,
-    ) -> Result<T, H::Error> {
-        self.host.begin(transfer, stage).await?;
-        self.host
-            .finish_stage(transfer, stage, work().await, |_| true)
+        reservation: &H::Reservation,
+        plan: &Download<'_>,
+        blob_id: &str,
+        check: super::Check<'_, H::Error>,
+    ) -> Result<(H::Transfer, Verified<H::Bytes>), H::Error> {
+        let state = plan.state;
+        let host = &self.host;
+        let transfer = host.transfer(plan.final_path, state.blob_size.map(plaintext_hint))?;
+        check("pull")?;
+        let encrypted = host.download(blob_id, &transfer).await?;
+        check("pull")?;
+        let stored = encrypted.len() as f64;
+        if state.blob_size.is_some_and(|size| size != stored) {
+            return Err(H::invalid(&format!(
+                "Entry state {} blob size does not match metadata.",
+                state.entry_id
+            )));
+        }
+        host.observe(&transfer, plaintext_hint(stored));
+        host.retain(reservation, working_bytes(stored))?;
+        let decrypt = async {
+            blob::decrypt(
+                host.cipher(),
+                &encrypted,
+                blob_id,
+                Some(plan.hash),
+                H::invalid,
+            )
+            .await
+        };
+        let content = host
+            .run_stage(&transfer, stage::DECRYPT, decrypt, |_| true)
+            .await?;
+        let mismatch = || {
+            H::invalid(&format!(
+                "Entry state {}@{} hash does not match metadata.",
+                state.entry_id, state.revision
+            ))
+        };
+        let (hash, bytes) = host
+            .run_stage(
+                &transfer,
+                stage::VERIFY,
+                content.verify(|bytes| host.hash(bytes), mismatch),
+                |_| true,
+            )
+            .await?;
+        if plan.cache_base {
+            check("pull")?;
+            host.cache(Cached {
+                blob_id,
+                hash: &hash,
+                bytes: &encrypted,
+                entry_id: &state.entry_id,
+            })
+            .await?;
+        }
+        let ciphertext = (!plan.cache_base && !host.atomic_writes()).then_some(encrypted);
+        Ok((
+            transfer,
+            Verified {
+                bytes,
+                hash,
+                ciphertext,
+            },
+        ))
     }
 
     /// The local file already holds the remote content. Verify it and cache
@@ -442,7 +452,7 @@ impl<H: Host> Payloads<H> {
             .cipher()
             .encrypt_blob(&bytes, blob_id)
             .await
-            .map_err(cipher_error::<H>)?;
+            .map_err(|error| error.into_host(H::invalid))?;
         check("pull")?;
         host.cache(Cached {
             blob_id,
@@ -477,12 +487,15 @@ impl<H: Host> Payloads<H> {
         if &cached_hash != base_hash || !host.exists(path).await? {
             return Ok(None);
         }
-        host.retain(&payload.reservation, cached.len() as f64 * 8.0)?;
+        host.retain(
+            &payload.reservation,
+            merge_working_bytes(cached.len() as f64),
+        )?;
         let base_bytes = host
             .cipher()
             .decrypt_blob(&cached, base_blob)
             .await
-            .map_err(cipher_error::<H>)?;
+            .map_err(|error| error.into_host(H::invalid))?;
         let local = self.read(&payload, path).await?;
         let local_text = local.to_vec();
         let Some(merged) = merge_bytes(&base_bytes.to_vec(), &local_text, &remote.to_vec()) else {
@@ -555,7 +568,7 @@ impl<H: Host> Payloads<H> {
                 .encrypt_blob(bytes, id)
                 .await
                 .map(|sealed| STANDARD.encode(sealed.to_vec()))
-                .map_err(cipher_error::<H>)
+                .map_err(|error| error.into_host(H::invalid))
         };
         let staged = Staged {
             source_ciphertext: seal(local, &source_blob_id).await?,
@@ -576,7 +589,7 @@ impl<H: Host> Payloads<H> {
         let encrypted_metadata = cipher
             .encrypt_metadata(&metadata, &context)
             .await
-            .map_err(cipher_error::<H>)?;
+            .map_err(|error| error.into_host(H::invalid))?;
         Ok(Box::new(MergeIntent {
             entry_id: input.dirty.entry_id.clone(),
             path: input.path.into(),
@@ -661,8 +674,7 @@ impl<H: Host> PreparedSlot<H> {
         let payload = self.payload()?;
         let blob = payload.blob(id)?;
         let host = &self.content.host;
-        host.begin(&blob.transfer, "write").await?;
-        let result = async {
+        let apply = async {
             let path = &blob.path;
             match expected {
                 Absent => {
@@ -694,8 +706,8 @@ impl<H: Host> PreparedSlot<H> {
             }
             vault::write(writer, path, &blob.bytes).await?;
             Ok(true)
-        }
-        .await;
-        host.finish_stage(&blob.transfer, "write", result, |ok| *ok)
+        };
+        host.run_stage(&blob.transfer, "write", apply, |written| *written)
+            .await
     }
 }

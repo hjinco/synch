@@ -1,4 +1,4 @@
-use super::prepare::{self, Action};
+use super::prepare::{Action, UploadPlan, inspect};
 use super::*;
 use serde_json::{Value, from_value, json};
 
@@ -8,36 +8,58 @@ fn mutation() -> Value {
 
 #[test]
 fn upload_checks_portability_and_selects_merge_bases_before_io() {
-    let inspect = |path: &str, mutation: Value| {
-        let mut input = mutation;
-        input["entryId"] = json!("e");
-        input["mutationId"] = json!("m");
-        input["metadataHash"] = json!("h");
-        input["path"] = json!(path);
-        prepare::inspect(&from_value(input).unwrap())
+    let input = |path: &str, mut mutation: Value| {
+        mutation["entryId"] = json!("e");
+        mutation["mutationId"] = json!("m");
+        mutation["metadataHash"] = json!("h");
+        mutation["path"] = json!(path);
+        from_value(mutation).unwrap()
     };
-    assert_eq!(inspect("note:bad.md", mutation()).unwrap(), Action::Block);
+    assert_eq!(
+        inspect(&input("note:bad.md", mutation())).unwrap(),
+        Action::Block
+    );
     let mut delete = mutation();
     delete["op"] = json!("delete");
-    assert_eq!(inspect("note:bad.md", delete).unwrap(), Action::Delete);
+    delete["blobId"] = Value::Null;
+    delete["hash"] = Value::Null;
     assert_eq!(
-        inspect("folder/note.MD", mutation()).unwrap(),
-        Action::Upload {
+        inspect(&input("note:bad.md", delete)).unwrap(),
+        Action::Delete
+    );
+    assert_eq!(
+        inspect(&input("folder/note.MD", mutation())).unwrap(),
+        Action::Upload(UploadPlan {
+            path: "folder/note.MD",
+            blob_id: "b",
+            hash: "h",
             reuse_base: true,
-            retain_ciphertext: true
-        }
+            retain_ciphertext: true,
+        })
     );
     let mut changed = mutation();
     changed["blobId"] = json!("new");
     assert_eq!(
-        inspect("image.png", changed.clone()).unwrap(),
-        Action::Upload {
+        inspect(&input("image.png", changed)).unwrap(),
+        Action::Upload(UploadPlan {
+            path: "image.png",
+            blob_id: "new",
+            hash: "h",
             reuse_base: false,
-            retain_ciphertext: false
-        }
+            retain_ciphertext: false,
+        })
     );
-    changed["hash"] = json!("other");
-    assert!(inspect("image.png", changed).is_err());
+    for (field, value) in [
+        ("hash", json!("other")),
+        ("hash", json!("")),
+        ("hash", Value::Null),
+        ("blobId", Value::Null),
+        ("blobId", json!("")),
+    ] {
+        let mut invalid = mutation();
+        invalid[field] = value;
+        assert!(inspect(&input("image.png", invalid)).is_err());
+    }
 }
 
 #[test]

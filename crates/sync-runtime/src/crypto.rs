@@ -10,9 +10,12 @@ use base64::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use sync_platform::{AES_GCM_NONCE_BYTES as NONCE_BYTES, AES_GCM_TAG_BYTES, Bytes, Crypto};
+use sync_platform::{AES_GCM_NONCE_BYTES as NONCE_BYTES, Bytes, Crypto};
 
 use crate::{Operation, mutation::Context, mutation::Metadata};
+
+mod blob_v2;
+pub use blob_v2::{BLOB_HEADER_BYTES, encrypted_blob_size};
 
 /// One cipher per operation, including retries. A failed key lookup does not
 /// initialize the slot. Cloning a handle keeps in-flight work alive.
@@ -39,18 +42,7 @@ impl<C: Clone> OperationCipher<C> {
 }
 
 const METADATA_VERSION: u8 = 1;
-const BLOB_VERSION: u8 = 2;
 pub const METADATA_USAGE: &str = "sync-metadata:v1";
-const BLOB_USAGE: &str = "sync-blob:v2";
-const BLOB_MAGIC: &[u8; 4] = b"SYNB";
-const BLOB_VERSION_OFFSET: usize = BLOB_MAGIC.len();
-const BLOB_NONCE_OFFSET: usize = BLOB_VERSION_OFFSET + 1;
-pub const BLOB_HEADER_BYTES: usize = BLOB_NONCE_OFFSET + NONCE_BYTES;
-
-/// Exact size of a v2 blob envelope, including its authentication tag.
-pub fn encrypted_blob_size(plaintext: usize) -> usize {
-    BLOB_HEADER_BYTES + plaintext + AES_GCM_TAG_BYTES
-}
 
 #[derive(Debug, PartialEq)]
 pub enum Error<E> {
@@ -58,34 +50,18 @@ pub enum Error<E> {
     Format(String),
 }
 
-fn format<E>(message: impl Into<String>) -> Error<E> {
-    Error::Format(message.into())
-}
-
-/// Authenticated header and associated data for a v2 blob.
-struct BlobFrame {
-    header: [u8; BLOB_HEADER_BYTES],
-    aad: Vec<u8>,
-}
-
-impl BlobFrame {
-    fn new(nonce: [u8; NONCE_BYTES], blob_id: &str) -> Self {
-        let mut header = [0; BLOB_HEADER_BYTES];
-        header[..BLOB_VERSION_OFFSET].copy_from_slice(BLOB_MAGIC);
-        header[BLOB_VERSION_OFFSET] = BLOB_VERSION;
-        header[BLOB_NONCE_OFFSET..].copy_from_slice(&nonce);
-        Self {
-            header,
-            aad: blob_aad(blob_id),
+impl<E> Error<E> {
+    /// Keep host errors intact so cancellation and retry checks can identify them.
+    pub(crate) fn into_host(self, invalid: impl FnOnce(&str) -> E) -> E {
+        match self {
+            Self::Host(error) => error,
+            Self::Format(message) => invalid(&message),
         }
     }
-    fn nonce(&self) -> [u8; NONCE_BYTES] {
-        nonce(&self.header[BLOB_NONCE_OFFSET..])
-    }
 }
 
-fn nonce(bytes: &[u8]) -> [u8; NONCE_BYTES] {
-    bytes.try_into().expect("nonce slice")
+fn format<E>(message: impl Into<String>) -> Error<E> {
+    Error::Format(message.into())
 }
 
 /// Encrypts and decrypts sync payloads for one vault key. Derived keys are
@@ -167,58 +143,6 @@ impl<C: Crypto> Cipher<C> {
         self.encrypt_metadata(&metadata, to).await
     }
 
-    pub async fn encrypt_blob(
-        &self,
-        plaintext: &C::Bytes,
-        blob_id: &str,
-    ) -> Result<C::Bytes, Error<C::Error>> {
-        let key = self.key(&self.blob, BLOB_USAGE).await?;
-        let frame = BlobFrame::new(self.nonce()?, blob_id);
-        let sealed = self
-            .crypto
-            .seal(&key, &frame.nonce(), &frame.aad, &frame.header, plaintext)
-            .await
-            .map_err(Error::Host)?;
-        if sealed.len() != encrypted_blob_size(plaintext.len()) {
-            return Err(format("Unexpected encrypted blob length."));
-        }
-        Ok(sealed)
-    }
-
-    pub async fn decrypt_blob(
-        &self,
-        envelope: &C::Bytes,
-        blob_id: &str,
-    ) -> Result<C::Bytes, Error<C::Error>> {
-        if envelope.len() < encrypted_blob_size(0) {
-            return Err(format("Encrypted sync blob v2 payload is too short."));
-        }
-        let mut header = [0; BLOB_HEADER_BYTES];
-        envelope.read(0, &mut header);
-        if &header[..BLOB_VERSION_OFFSET] != BLOB_MAGIC {
-            return Err(format(
-                "Encrypted sync blob v2 payload has an invalid magic header.",
-            ));
-        }
-        let version = header[BLOB_VERSION_OFFSET];
-        if version != BLOB_VERSION {
-            return Err(format(format!(
-                "Unsupported sync blob binary envelope version: {version}."
-            )));
-        }
-        let key = self.key(&self.blob, BLOB_USAGE).await?;
-        self.crypto
-            .open(
-                &key,
-                &nonce(&header[BLOB_NONCE_OFFSET..]),
-                &blob_aad(blob_id),
-                envelope,
-                BLOB_HEADER_BYTES,
-            )
-            .await
-            .map_err(Error::Host)
-    }
-
     fn nonce(&self) -> Result<[u8; NONCE_BYTES], Error<C::Error>> {
         let mut nonce = [0; NONCE_BYTES];
         self.crypto.random(&mut nonce).map_err(Error::Host)?;
@@ -266,12 +190,6 @@ fn metadata_aad(context: &Context<'_>) -> Vec<u8> {
     ]
     .join("\n")
     .into_bytes()
-}
-
-fn blob_aad(blob_id: &str) -> Vec<u8> {
-    ["synch.sync-blob", &format!("v{BLOB_VERSION}"), blob_id]
-        .join("\n")
-        .into_bytes()
 }
 
 /// JavaScript `String.prototype.trim`, which earlier clients used.

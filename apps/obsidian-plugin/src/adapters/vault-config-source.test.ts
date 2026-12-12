@@ -1,5 +1,5 @@
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianVaultConfigSource } from "./vault-config-source";
@@ -29,17 +29,16 @@ describe("ObsidianVaultConfigSource", () => {
       communityPluginData: false,
     }));
 
-    await expect(source.listFiles()).resolves.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ path: `${configDir}/app.json` }),
-        expect.objectContaining({
-          path: `${configDir}/plugins/calendar/manifest.json`,
-        }),
-      ]),
-    );
-    expect((await source.listFiles()).map((file) => file.path).sort()).toEqual([
+    const read = vi.spyOn(plugin.app.vault.adapter, "readBinary");
+    const files = await source.listFiles();
+    expect(files.map((file) => file.path).sort()).toEqual([
       `${configDir}/app.json`,
       `${configDir}/plugins/calendar/manifest.json`,
     ]);
+    expect(read).not.toHaveBeenCalled();
+    const updated = '{"updated":true}';
+    await plugin.app.vault.adapter.write(`${configDir}/app.json`, updated);
+    const app = files.find(file => file.path === `${configDir}/app.json`);
+    await expect(app?.readBytes()).resolves.toEqual(new TextEncoder().encode(updated));
   });
 });
