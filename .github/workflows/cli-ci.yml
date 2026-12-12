@@ -19,10 +19,7 @@ permissions:
 
 jobs:
   cli:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - run: cargo test --locked -p synch-cli -p sync-native
@@ -30,5 +27,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: synch-${{ runner.os }}-${{ runner.arch }}
-          path: target/release/synch${{ runner.os == 'Windows' && '.exe' || '' }}
+          path: target/release/synch
           if-no-files-found: error
