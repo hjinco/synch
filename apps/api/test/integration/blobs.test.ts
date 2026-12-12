@@ -1,3 +1,4 @@
+import { testId } from "../helpers/uuid";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -8,7 +9,6 @@ import {
 	initializeCoordinatorState,
 	issueSyncToken,
 	signUpAndCreateVault,
-	uniqueId,
 } from "../helpers/api";
 
 describe("blob integration", () => {
@@ -17,9 +17,9 @@ describe("blob integration", () => {
 		const token = await issueSyncToken(
 			primary.sessionCookie,
 			primary.vaultId,
-			"blob-before-state-device",
+			testId("blob-before-state-device"),
 		);
-		const blobId = uniqueId("blob");
+		const blobId = crypto.randomUUID();
 		const payload = new TextEncoder().encode("blob before state");
 
 		const rejected = await apiRequest(
@@ -40,8 +40,8 @@ describe("blob integration", () => {
 	it("round-trips blob bytes through the vault blob endpoints", async () => {
 		const primary = await signUpAndCreateVault();
 		await initializeCoordinatorState(primary.vaultId);
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "blob-device");
-		const blobId = uniqueId("blob");
+		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("blob-device"));
+		const blobId = crypto.randomUUID();
 		const payload = new TextEncoder().encode("blob bytes from vitest");
 
 		const uploaded = await apiRequest(`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`, {
@@ -62,7 +62,7 @@ describe("blob integration", () => {
 		expect(downloaded.status).toBe(200);
 		expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(payload);
 
-		const missing = await apiRequest(`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/missing-blob`, {
+		const missing = await apiRequest(`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${testId("missing-blob")}`, {
 			headers: {
 				authorization: `Bearer ${token.token}`,
 			},
@@ -76,8 +76,8 @@ describe("blob integration", () => {
 		await initializeCoordinatorState(primary.vaultId, {
 			storageLimitBytes,
 		});
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "quota-device");
-		const firstBlobId = uniqueId("blob");
+		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("quota-device"));
+		const firstBlobId = crypto.randomUUID();
 		const firstPayload = new TextEncoder().encode("1234");
 
 		const firstUpload = await apiRequest(
@@ -101,7 +101,7 @@ describe("blob integration", () => {
 			);
 		});
 
-		const secondBlobId = uniqueId("blob");
+		const secondBlobId = crypto.randomUUID();
 		const secondPayload = new TextEncoder().encode("12");
 		const rejected = await apiRequest(
 			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${secondBlobId}`,
@@ -131,8 +131,8 @@ describe("blob integration", () => {
 		const primary = await signUpAndCreateVault();
 		const freePolicy = getSubscriptionPlanPolicy("free");
 		await initializeCoordinatorState(primary.vaultId, freePolicy.limits);
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "size-limit-device");
-		const blobId = uniqueId("blob");
+		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("size-limit-device"));
+		const blobId = crypto.randomUUID();
 		const payload = new TextEncoder().encode("small body");
 
 		const rejected = await apiRequest(`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`, {
@@ -150,8 +150,8 @@ describe("blob integration", () => {
 	it("rejects uploads whose declared size does not match R2's stored size", async () => {
 		const primary = await signUpAndCreateVault();
 		await initializeCoordinatorState(primary.vaultId);
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "size-device");
-		const blobId = uniqueId("blob");
+		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("size-device"));
+		const blobId = crypto.randomUUID();
 		const payload = new TextEncoder().encode("actual bytes");
 
 		const uploaded = await apiRequest(`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`, {

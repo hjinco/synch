@@ -1,3 +1,4 @@
+import { testId } from "../../../../../test/helpers/uuid";
 import { describe, expect, it, vi } from "vitest";
 
 import { VaultAccessError } from "../../../engine";
@@ -41,11 +42,11 @@ describe("coordinator HTTP routes", () => {
 		[new VaultAccessError(503, "sync_paused", "repair"), 503, "sync_paused"],
 	] as const)("preserves the HTTP error when access changes during a wait (%s)", async (error, status, code) => {
 		const { app, services } = appWithBlobError(error);
-		const response = await app.request("/internal/v1/vaults/vault-1/blobs/blob-1", {
+		const response = await app.request(`/internal/v1/vaults/${testId("vault-1")}/blobs/${testId("blob-1")}`, {
 			headers: { authorization: "Bearer token" },
 		});
 
-		expect(services.canReadBlob).toHaveBeenCalledWith("vault-1", "blob-1", "token");
+		expect(services.canReadBlob).toHaveBeenCalledWith(testId("vault-1"), testId("blob-1"), "token");
 		expect(response.status).toBe(status);
 		await expect(response.json()).resolves.toMatchObject({ error: code });
 	});
@@ -55,7 +56,7 @@ describe("coordinator HTTP routes", () => {
 			new SyncAccessApplicationError("missing_token"),
 		);
 		const response = await app.request(
-			"/internal/v1/vaults/vault-1/blobs/blob-1/stage",
+			`/internal/v1/vaults/${testId("vault-1")}/blobs/${testId("blob-1")}/stage`,
 			{
 				method: "PUT",
 				headers: { [BLOB_SIZE_HEADER]: "42" },
@@ -64,13 +65,13 @@ describe("coordinator HTTP routes", () => {
 
 		expect(response.status).toBe(401);
 		await expect(response.json()).resolves.toMatchObject({ error: "unauthorized" });
-		expect(services.stageBlob).toHaveBeenCalledWith(null, "vault-1", "blob-1", 42);
+		expect(services.stageBlob).toHaveBeenCalledWith(null, testId("vault-1"), testId("blob-1"), 42);
 	});
 
 	it("maps a vault mismatch on blob stage to 403 forbidden", async () => {
 		const { app } = appWithBlobError(new SyncAccessApplicationError("vault_mismatch"));
 		const response = await app.request(
-			"/internal/v1/vaults/vault-1/blobs/blob-1/stage",
+			`/internal/v1/vaults/${testId("vault-1")}/blobs/${testId("blob-1")}/stage`,
 			{
 				method: "PUT",
 				headers: { [BLOB_SIZE_HEADER]: "42" },

@@ -1,3 +1,4 @@
+import { testId } from "../../helpers/uuid";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
@@ -11,7 +12,7 @@ import { createAuthorizedSyncSession } from "./helpers";
 
 describe("sync durable object route integration", () => {
 	it("auto-responds to the fixed heartbeat and still handles legacy request IDs", async () => {
-		const { primary, stub, token } = await createAuthorizedSyncSession("heartbeat-device");
+		const { primary, stub, token } = await createAuthorizedSyncSession(testId("heartbeat-device"));
 		const response = await apiRequest(`/v1/vaults/${primary.vaultId}/socket`, {
 			headers: { authorization: `Bearer ${token.token}`, upgrade: "websocket" },
 		});
@@ -41,9 +42,19 @@ describe("sync durable object route integration", () => {
 		const vault = await signUpAndCreateVault(" Notes ");
 		expect(vault.vaultName).toBe("Notes");
 
-		const token = await issueSyncToken(vault.sessionCookie, ` ${vault.vaultId} `, " device ");
+		const token = await issueSyncToken(vault.sessionCookie, ` ${vault.vaultId} `, ` ${testId("device")} `);
 		expect(token.vaultId).toBe(vault.vaultId);
-		expect(token.localVaultId).toBe("device");
+		expect(token.localVaultId).toBe(testId("device"));
+	});
+
+	it("rejects an invalid local vault ID before issuing a token", async () => {
+		const vault = await signUpAndCreateVault();
+		const result = await apiRequest("/v1/sync/token", {
+			method: "POST",
+			headers: { cookie: vault.sessionCookie, "content-type": "application/json" },
+			body: JSON.stringify({ vaultId: vault.vaultId, localVaultId: "not-a-uuid" }),
+		});
+		expect(result.status).toBe(400);
 	});
 
 	it("rejects a sync token that targets a different vault", async () => {
@@ -52,7 +63,7 @@ describe("sync durable object route integration", () => {
 		const secondaryToken = await issueSyncToken(
 			secondary.sessionCookie,
 			secondary.vaultId,
-			"local-vault-secondary",
+			testId("local-vault-secondary"),
 		);
 
 		const denied = await jsonRequest(
@@ -69,7 +80,7 @@ describe("sync durable object route integration", () => {
 
 	it("does not expose sync coordinator control APIs over HTTP", async () => {
 		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "local-vault-a");
+		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("local-vault-a"));
 
 		const changes = await jsonRequest(
 			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/changes?since=0`,
@@ -112,7 +123,7 @@ describe("sync durable object route integration", () => {
 					authorization: `Bearer ${token.token}`,
 					"content-type": "application/json",
 				},
-				body: JSON.stringify({ versionId: "version-1" }),
+				body: JSON.stringify({ versionId: testId("version-1") }),
 			},
 		);
 		expect(restore.response.status).toBe(404);

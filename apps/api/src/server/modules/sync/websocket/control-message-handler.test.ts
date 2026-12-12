@@ -1,3 +1,4 @@
+import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createMockCoordinatorSocketService, socketServiceMock, testSocketSession,
@@ -59,9 +60,9 @@ describe("coordinator websocket control messages", () => {
 					results: [
 						{
 							status: "accepted",
-							mutationId: "mutation-1",
+							mutationId: testId("mutation-1"),
 							cursor: 42,
-							entryId: "entry-1",
+							entryId: testId("entry-1"),
 							revision: 3,
 						},
 					],
@@ -75,8 +76,8 @@ describe("coordinator websocket control messages", () => {
 				requestId: "request-commit",
 				mutations: [
 					{
-						mutationId: "mutation-1",
-						entryId: "entry-1",
+						mutationId: testId("mutation-1"),
+						entryId: testId("entry-1"),
 						op: "delete",
 						baseRevision: 2,
 						blobId: null,
@@ -91,8 +92,8 @@ describe("coordinator websocket control messages", () => {
 			requestId: "request-commit",
 			mutations: [
 				{
-					mutationId: "mutation-1",
-					entryId: "entry-1",
+					mutationId: testId("mutation-1"),
+					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 2,
 					blobId: null,
@@ -107,9 +108,9 @@ describe("coordinator websocket control messages", () => {
 			results: [
 				{
 					status: "accepted",
-					mutationId: "mutation-1",
+					mutationId: testId("mutation-1"),
 					cursor: 42,
-					entryId: "entry-1",
+					entryId: testId("entry-1"),
 					revision: 3,
 				},
 			],
@@ -136,9 +137,9 @@ describe("coordinator websocket control messages", () => {
 				results: [
 					{
 						status: "accepted",
-						mutationId: "mutation-1",
+						mutationId: testId("mutation-1"),
 						cursor: 42,
-						entryId: "entry-1",
+						entryId: testId("entry-1"),
 						revision: 3,
 					},
 				],
@@ -156,8 +157,8 @@ describe("coordinator websocket control messages", () => {
 					requestId: "request-commit",
 					mutations: [
 						{
-							mutationId: "mutation-1",
-							entryId: "entry-1",
+							mutationId: testId("mutation-1"),
+							entryId: testId("entry-1"),
 							op: "delete",
 							baseRevision: 2,
 							blobId: null,
@@ -178,9 +179,9 @@ describe("coordinator websocket control messages", () => {
 			results: [
 				{
 					status: "accepted",
-					mutationId: "mutation-1",
+					mutationId: testId("mutation-1"),
 					cursor: 42,
-					entryId: "entry-1",
+					entryId: testId("entry-1"),
 					revision: 3,
 				},
 			],
@@ -204,8 +205,8 @@ describe("coordinator websocket control messages", () => {
 				message: {
 					type: "entry_version_restored",
 					requestId: "request-restore",
-					entryId: "entry-1",
-					restoredFromVersionId: "version-1",
+					entryId: testId("entry-1"),
+					restoredFromVersionId: testId("version-1"),
 					restoredFromRevision: 1,
 					cursor: 42,
 					revision: 3,
@@ -217,11 +218,11 @@ describe("coordinator websocket control messages", () => {
 			JSON.stringify({
 				type: "restore_entry_version",
 				requestId: "request-restore",
-				entryId: "entry-1",
-				versionId: "version-1",
+				entryId: testId("entry-1"),
+				versionId: testId("version-1"),
 				baseRevision: 2,
 				op: "upsert",
-				blobId: "blob-1",
+				blobId: testId("blob-1"),
 				encryptedMetadata: "ciphertext",
 			}),
 		);
@@ -229,18 +230,18 @@ describe("coordinator websocket control messages", () => {
 		expect(restoreEntryVersion).toHaveBeenCalledWith(session, {
 			type: "restore_entry_version",
 			requestId: "request-restore",
-			entryId: "entry-1",
-			versionId: "version-1",
+			entryId: testId("entry-1"),
+			versionId: testId("version-1"),
 			baseRevision: 2,
 			op: "upsert",
-			blobId: "blob-1",
+			blobId: testId("blob-1"),
 			encryptedMetadata: "ciphertext",
 		});
 		expect(socketService.sendSocketMessage).toHaveBeenCalledWith("test", {
 			type: "entry_version_restored",
 			requestId: "request-restore",
-			entryId: "entry-1",
-			restoredFromVersionId: "version-1",
+			entryId: testId("entry-1"),
+			restoredFromVersionId: testId("version-1"),
 			restoredFromRevision: 1,
 			cursor: 42,
 			revision: 3,
@@ -390,13 +391,13 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "watch_presence",
-				entryIds: ["entry-1", "entry-2"],
+				entryIds: [testId("entry-1"), testId("entry-2")],
 			}),
 		);
 
 		expect(socketService.attachSocketSession).toHaveBeenCalledWith("test", {
 			...session,
-			presenceWatchEntryIds: ["entry-1", "entry-2"],
+			presenceWatchEntryIds: [testId("entry-1"), testId("entry-2")],
 			wantsPresence: true,
 		});
 	});
@@ -409,7 +410,7 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "presence_update",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 				selection: presenceSelection(1, 2),
 			}),
 			"peer",
@@ -417,14 +418,14 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "watch_presence",
-				entryIds: ["entry-1"],
+				entryIds: [testId("entry-1")],
 			}),
 			"watcher",
 		);
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "presence_update",
-				entryId: "entry-2",
+				entryId: testId("entry-2"),
 				selection: presenceSelection(3, 4),
 			}),
 			"other",
@@ -432,7 +433,7 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "presence_update",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 				selection: presenceSelection(5, 6),
 			}),
 			"watcher",
@@ -441,7 +442,7 @@ describe("coordinator websocket control messages", () => {
 		expect(socketService.sendSocketMessage).toHaveBeenCalledWith("watcher", {
 			type: "presence_updated",
 			presenceId: "peer",
-			entryId: "entry-1",
+			entryId: testId("entry-1"),
 			userId: "user-1",
 			displayName: "User",
 			selection: presenceSelection(1, 2),
@@ -451,7 +452,7 @@ describe("coordinator websocket control messages", () => {
 			{
 				type: "presence_updated",
 				presenceId: "other",
-				entryId: "entry-2",
+				entryId: testId("entry-2"),
 				userId: "user-1",
 				displayName: "User",
 				selection: presenceSelection(3, 4),
@@ -463,12 +464,12 @@ describe("coordinator websocket control messages", () => {
 		const sessions = {
 			peer: testSocketSession({
 				userId: "ada",
-				localVaultId: "phone",
+				localVaultId: testId("phone"),
 				wantsPresence: true,
 			}),
 			watcher: testSocketSession({
 				userId: "bob",
-				localVaultId: "laptop",
+				localVaultId: testId("laptop"),
 				wantsPresence: true,
 			}),
 		};
@@ -483,7 +484,7 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "presence_update",
-				entryId: "entry-2",
+				entryId: testId("entry-2"),
 				selection: presenceSelection(1, 2),
 			}),
 			"peer",
@@ -491,7 +492,7 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "watch_presence",
-				entryIds: ["entry-1", "entry-2"],
+				entryIds: [testId("entry-1"), testId("entry-2")],
 			}),
 			"watcher",
 		);
@@ -499,7 +500,7 @@ describe("coordinator websocket control messages", () => {
 		expect(socketService.sendSocketMessage).toHaveBeenCalledWith("watcher", {
 			type: "presence_updated",
 			presenceId: "peer",
-			entryId: "entry-2",
+			entryId: testId("entry-2"),
 			userId: "ada",
 			displayName: "User",
 			selection: presenceSelection(1, 2),
@@ -510,13 +511,13 @@ describe("coordinator websocket control messages", () => {
 		const sessions: Record<string, ReturnType<typeof testSocketSession>> = {
 			peer: testSocketSession({
 				userId: "ada",
-				localVaultId: "phone",
+				localVaultId: testId("phone"),
 				displayName: "Ada",
 				wantsPresence: true,
 			}),
 			watcher: testSocketSession({
 				userId: "bob",
-				localVaultId: "laptop",
+				localVaultId: testId("laptop"),
 				wantsPresence: true,
 			}),
 		};
@@ -530,7 +531,7 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "presence_update",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 				selection: presenceSelection(1, 2),
 			}),
 			"peer",
@@ -538,26 +539,26 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "watch_presence",
-				entryIds: ["entry-1"],
+				entryIds: [testId("entry-1")],
 			}),
 			"watcher",
 		);
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "presence_update",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 				selection: presenceSelection(3, 4),
 			}),
 			"watcher",
 		);
 
 		expect(socketService.broadcastPresenceToWatchers).toHaveBeenCalledWith(
-			"entry-1",
+			testId("entry-1"),
 			"peer",
 			{
 				type: "presence_updated",
 				presenceId: "peer",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 				userId: "ada",
 				displayName: "Ada",
 				selection: presenceSelection(1, 2),
@@ -566,7 +567,7 @@ describe("coordinator websocket control messages", () => {
 		expect(socketService.sendSocketMessage).toHaveBeenCalledWith("watcher", {
 			type: "presence_updated",
 			presenceId: "peer",
-			entryId: "entry-1",
+			entryId: testId("entry-1"),
 			userId: "ada",
 			displayName: "Ada",
 			selection: presenceSelection(1, 2),
@@ -581,18 +582,18 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "presence_update",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 				selection: presenceSelection(1, 2),
 			}),
 		);
 
 		expect(socketService.broadcastPresenceToWatchers).toHaveBeenCalledWith(
-			"entry-1",
+			testId("entry-1"),
 			"test",
 			{
 				type: "presence_updated",
 				presenceId: "test",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 				userId: "user-1",
 				displayName: "User",
 				selection: presenceSelection(1, 2),
@@ -608,7 +609,7 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "presence_update",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 				selection: presenceSelection(1, 2),
 			}),
 		);
@@ -617,7 +618,7 @@ describe("coordinator websocket control messages", () => {
 		);
 
 		expect(socketService.broadcastPresenceToWatchers).toHaveBeenCalledWith(
-			"entry-1",
+			testId("entry-1"),
 			"test",
 			{
 				type: "presence_cleared",
@@ -634,14 +635,14 @@ describe("coordinator websocket control messages", () => {
 		await service.handleSocketMessage(
 			JSON.stringify({
 				type: "presence_update",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 				selection: presenceSelection(1, 2),
 			}),
 		);
 		service.handleSocketDisconnect();
 
 		expect(socketService.broadcastPresenceToWatchers).toHaveBeenCalledWith(
-			"entry-1",
+			testId("entry-1"),
 			"test",
 			{
 				type: "presence_cleared",
@@ -670,7 +671,7 @@ describe("coordinator websocket control messages", () => {
 			policy: { maxFileSizeBytes: 0, storageLimitBytes: 0 },
 			storageStatus: { storageUsedBytes: 0, storageLimitBytes: 0 },
 		});
-		await upload("unlimited", 50_000_000);
+		await upload(testId("unlimited"), 50_000_000);
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(socket.broadcastStorageStatus).toHaveBeenLastCalledWith({
 			storageStatus: { storageUsedBytes: 50_000_000, storageLimitBytes: 0 },
@@ -686,16 +687,16 @@ describe("coordinator websocket control messages", () => {
 		const session = testSocketSession();
 		const { engine, upload, objects, blobStorage } = await createTestEngine();
 		const service = createCoordinatorApi(engine);
-		await upload("blob", 10);
+		await upload(testId("blob"), 10);
 		await engine.entries.commit(session, { mutations: [
-			{ entryId: "entry", mutationId: "m1", baseRevision: 0, op: "upsert", blobId: "blob", encryptedMetadata: "meta" },
-			{ entryId: "entry", mutationId: "m2", baseRevision: 1, op: "delete", blobId: null, encryptedMetadata: "deleted" },
+			{ entryId: testId("entry"), mutationId: testId("m1"), baseRevision: 0, op: "upsert", blobId: testId("blob"), encryptedMetadata: "meta" },
+			{ entryId: testId("entry"), mutationId: testId("m2"), baseRevision: 1, op: "delete", blobId: null, encryptedMetadata: "deleted" },
 		] });
 		blobStorage.deleteMany.mockRejectedValueOnce(new Error("object store unavailable"));
 		await expect(service.purgeDeletedEntries(session, {
-			type: "purge_deleted_entries", requestId: "purge", entries: [{ entryId: "entry", revision: 2 }],
+			type: "purge_deleted_entries", requestId: "purge", entries: [{ entryId: testId("entry"), revision: 2 }],
 		})).resolves.toEqual({
-			message: { type: "deleted_entries_purged", requestId: "purge", results: [{ entryId: "entry", status: "accepted" }] },
+			message: { type: "deleted_entries_purged", requestId: "purge", results: [{ entryId: testId("entry"), status: "accepted" }] },
 		});
 		expect(blobStorage.deleteMany).not.toHaveBeenCalled();
 		await expect(service.runGc(session.vaultId)).rejects.toThrow("object store unavailable");
@@ -708,7 +709,7 @@ describe("coordinator websocket control messages", () => {
 		const socket = socketServiceMock();
 		const { engine, sqlite, upload, objects } = await createTestEngine({ socketGateway: socket });
 		const service = createCoordinatorApi(engine);
-		await upload("orphan", 100);
+		await upload(testId("orphan"), 100);
 		let closing: Promise<void> | undefined;
 		vi.mocked(socket.closeAllSockets).mockImplementation(() => { closing = service.handleSocketClose(); });
 		await service.purgeVault(author.vaultId);

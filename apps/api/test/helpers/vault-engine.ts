@@ -1,3 +1,4 @@
+import { testId } from "./uuid";
 import { onTestFinished, vi } from "vitest";
 import {
 	createVaultEngine, PersistentMaintenanceScheduler, type MaintenanceAlarm, type VaultEngineDependencies, type VaultSyncStatusWriter,
@@ -6,7 +7,7 @@ import { createTestRuntime } from "./engine-runtime";
 import { createMockCoordinatorSocketService } from "./coordinator";
 import { createSqliteCoordinator, DEFAULT_TEST_LIMITS } from "./sqlite-coordinator";
 
-export const author = { userId: "user-1", vaultId: "vault-1", localVaultId: "local-1" };
+export const author = { userId: "user-1", vaultId: testId("vault-1"), localVaultId: testId("local-1") };
 
 type Options = Pick<VaultEngineDependencies, "runtime" | "socketGateway" | "blobGracePeriodMs" | "createVerifier" | "initialLimits" | "canApplyPolicy" | "readAccess">;
 

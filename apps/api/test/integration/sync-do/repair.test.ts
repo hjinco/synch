@@ -1,9 +1,10 @@
+import { testId } from "../../helpers/uuid";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
 import { createManagedApp } from "../../../src/deploy/targets/cloudflare-managed/worker";
-import { apiRequest, issueSyncToken, signUpAndCreateVault, uniqueId } from "../../helpers/api";
+import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
 import { uploadBlob } from "./helpers";
 
 const ADMIN_TOKEN = "integration-admin-token";
@@ -14,16 +15,16 @@ describe("admin sync repair integration", () => {
 		const syncToken = await issueSyncToken(
 			primary.sessionCookie,
 			primary.vaultId,
-			"repair-device",
+			testId("repair-device"),
 		);
-		const blobId = uniqueId("repair-blob");
+		const blobId = crypto.randomUUID();
 		await uploadBlob(primary.vaultId, syncToken.token, blobId, "stale blob");
 
 		const now = Date.now();
 		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
 		await runInDurableObject(stub, async (_instance, state) => {
 			state.storage.sql.exec(
-				"UPDATE blobs SET created_at = ?, last_uploaded_at = ?, delete_after = ? WHERE blob_id = ?",
+				"UPDATE blobs SET created_at = ?, last_uploaded_at = ?, delete_after = ? WHERE blob_id = unhex(?, '-')",
 				now - 2 * 60 * 60 * 1000,
 				now - 2 * 60 * 60 * 1000,
 				now - 60 * 60 * 1000,
@@ -39,7 +40,7 @@ describe("admin sync repair integration", () => {
 		const pausedToken = await apiRequest("/v1/sync/token", {
 			method: "POST",
 			headers: { cookie: primary.sessionCookie, "content-type": "application/json" },
-			body: JSON.stringify({ vaultId: primary.vaultId, localVaultId: "repair-device" }),
+			body: JSON.stringify({ vaultId: primary.vaultId, localVaultId: testId("repair-device") }),
 		});
 		expect(pausedToken.status).toBe(503);
 		expect(await pausedToken.json()).toMatchObject({ error: "sync_paused" });
@@ -71,12 +72,12 @@ describe("admin sync repair integration", () => {
 				)
 				.toArray()[0]?.sync_paused_at ?? null,
 			blob: durableState.storage.sql
-				.exec<{ blob_id: string }>("SELECT blob_id FROM blobs WHERE blob_id = ?", blobId)
+				.exec<{ blob_id: string }>("SELECT blob_id FROM blobs WHERE blob_id = unhex(?, '-')", blobId)
 				.toArray()[0],
 		}));
 		expect(state.pause).toBeNull();
 		expect(state.blob).toBeUndefined();
-		const renewed = await issueSyncToken(primary.sessionCookie, primary.vaultId, "repair-device");
+		const renewed = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("repair-device"));
 		await uploadBlob(primary.vaultId, renewed.token, blobId, "retry after repair");
 		const downloaded = await apiRequest(`/v1/vaults/${primary.vaultId}/blobs/${blobId}`, {
 			headers: { authorization: `Bearer ${renewed.token}` },
@@ -114,8 +115,8 @@ async function adminRequest(vaultId: string, action: string, reason?: string): P
 describe("admin sync pause integration", () => {
 	it("blocks socket reconnects and blob transfers until resume, preserving stored ciphertext", async () => {
 		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "pause-device");
-		const blobId = uniqueId("pause-blob");
+		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("pause-device"));
+		const blobId = crypto.randomUUID();
 		await uploadBlob(primary.vaultId, token.token, blobId, "keep this ciphertext");
 		const headers = { authorization: `Bearer ${token.token}` };
 		const socketUrl = `/v1/vaults/${primary.vaultId}/socket`;
@@ -136,7 +137,7 @@ describe("admin sync pause integration", () => {
 		expect(await (await adminRequest(primary.vaultId, "sync-pause", "retry")).json()).toEqual(pauseState);
 		expect((await adminRepairRequest(primary.vaultId)).status).toBe(409);
 
-		const blockedUrl = `/v1/vaults/${primary.vaultId}/blobs/${uniqueId("blocked")}`;
+		const blockedUrl = `/v1/vaults/${primary.vaultId}/blobs/${crypto.randomUUID()}`;
 		const blobUrl = `/v1/vaults/${primary.vaultId}/blobs/${blobId}`;
 		const requests: [string, RequestInit][] = [
 			[socketUrl, { headers: { ...headers, upgrade: "websocket" } }],
@@ -153,19 +154,19 @@ describe("admin sync pause integration", () => {
 		expect((await apiRequest(blockedUrl, { headers })).status).toBe(404);
 		const downloaded = await apiRequest(blobUrl, { headers });
 		expect(await downloaded.text()).toBe("keep this ciphertext");
-		await issueSyncToken(primary.sessionCookie, primary.vaultId, "pause-device");
+		await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("pause-device"));
 	});
 });
 
 it("allows an authorized explicit restart but never resumes through automatic token refresh", async () => {
 	const owner = await signUpAndCreateVault();
 	const other = await signUpAndCreateVault();
-	const token = await issueSyncToken(owner.sessionCookie, owner.vaultId, "restart-device");
-	await uploadBlob(owner.vaultId, token.token, uniqueId("restart-blob"), "preserve");
+	const token = await issueSyncToken(owner.sessionCookie, owner.vaultId, testId("restart-device"));
+	await uploadBlob(owner.vaultId, token.token, crypto.randomUUID(), "preserve");
 	expect((await adminRequest(owner.vaultId, "sync-pause", "manual restart test")).status).toBe(200);
 	const requestToken = (cookie: string, resumeSync?: boolean) => apiRequest("/v1/sync/token", {
 		method: "POST", headers: { cookie, "content-type": "application/json" },
-		body: JSON.stringify({ vaultId: owner.vaultId, localVaultId: "restart-device", ...(resumeSync ? { resumeSync } : {}) }),
+		body: JSON.stringify({ vaultId: owner.vaultId, localVaultId: testId("restart-device"), ...(resumeSync ? { resumeSync } : {}) }),
 	});
 	const refresh = await requestToken(owner.sessionCookie);
 	expect(refresh.status).toBe(503);

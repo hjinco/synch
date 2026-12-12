@@ -1,3 +1,5 @@
+import { trimmedUuid } from "../../../platform/uuid";
+
 export type SyncTokenClaimValues = {
 	accessVersion?: number;
 	sub: string;
@@ -12,11 +14,7 @@ export type SyncTokenClaimValues = {
 /** Default lifetime for short-lived sync tokens; configurable via env. */
 export const DEFAULT_SYNC_TOKEN_TTL_SECONDS = 120;
 
-/**
- * Mirrors the existing JWT claim validation without bringing a schema/runtime
- * dependency into the domain layer. JWT decoding and error translation remain
- * in the Jose adapter.
- */
+/** JWT decoding and error translation remain in the Jose adapter. */
 export function parseSyncTokenClaimValues(value: unknown): SyncTokenClaimValues | null {
 	if (!value || typeof value !== "object") {
 		return null;
@@ -25,8 +23,6 @@ export function parseSyncTokenClaimValues(value: unknown): SyncTokenClaimValues 
 	const claims = value as Record<string, unknown>;
 	if (
 		typeof claims.sub !== "string" ||
-		typeof claims.vaultId !== "string" ||
-		typeof claims.localVaultId !== "string" ||
 		claims.scope !== "vault:sync" ||
 		typeof claims.iat !== "number" ||
 		typeof claims.exp !== "number" ||
@@ -37,9 +33,9 @@ export function parseSyncTokenClaimValues(value: unknown): SyncTokenClaimValues 
 	}
 
 	const sub = claims.sub.trim();
-	const vaultId = claims.vaultId.trim();
-	const localVaultId = claims.localVaultId.trim();
-	if (!sub || !vaultId || !localVaultId) {
+	const vaultId = trimmedUuid.safeParse(claims.vaultId);
+	const localVaultId = trimmedUuid.safeParse(claims.localVaultId);
+	if (!sub || !vaultId.success || !localVaultId.success) {
 		return null;
 	}
 
@@ -47,8 +43,8 @@ export function parseSyncTokenClaimValues(value: unknown): SyncTokenClaimValues 
 	return {
 		...(claims.accessVersion === undefined ? {} : { accessVersion: claims.accessVersion }),
 		sub,
-		vaultId,
-		localVaultId,
+		vaultId: vaultId.data,
+		localVaultId: localVaultId.data,
 		displayName: typeof claims.displayName === "string" ? claims.displayName.trim() : "",
 		scope: "vault:sync",
 		iat: claims.iat,

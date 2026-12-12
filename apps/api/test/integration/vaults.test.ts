@@ -1,3 +1,4 @@
+import { testId } from "../helpers/uuid";
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { createScheduledController } from "cloudflare:test";
@@ -148,7 +149,7 @@ describe("vault integration", () => {
 			},
 			body: JSON.stringify({
 				vaultId: secondary.vaultId,
-				localVaultId: "foreign-local-vault",
+				localVaultId: testId("foreign-local-vault"),
 			}),
 		});
 
@@ -158,9 +159,9 @@ describe("vault integration", () => {
 	it("deletes a vault and immediately denies future access", async () => {
 		const primary = await signUpAndCreateVault();
 
-		const key = blobObjectKey(primary.vaultId, "old-blob");
+		const key = blobObjectKey(primary.vaultId, testId("old-blob"));
 		await env.SYNC_BLOBS.put(key, "encrypted payload");
-		const previousToken = await issueSyncToken(primary.sessionCookie, primary.vaultId, "existing-device");
+		const previousToken = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("existing-device"));
 
 		const deleted = await jsonRequest(`/v1/vaults/${encodeURIComponent(primary.vaultId)}`, {
 			method: "DELETE",
@@ -179,7 +180,7 @@ describe("vault integration", () => {
 		expect(await env.SYNC_BLOBS.head(key)).toBeNull();
 		expect(await env.DB.prepare("SELECT id FROM vault WHERE id = ?").bind(primary.vaultId).first()).toBeNull();
 		expect(await env.DB.prepare("SELECT vault_id FROM vault_purge_job WHERE vault_id = ?").bind(primary.vaultId).first()).toBeNull();
-		const staleDownload = await jsonRequest(`/v1/vaults/${primary.vaultId}/blobs/old-blob`, {
+		const staleDownload = await jsonRequest(`/v1/vaults/${primary.vaultId}/blobs/${testId("old-blob")}`, {
 			headers: { authorization: `Bearer ${previousToken.token}` },
 		});
 		expect(staleDownload.response.status).toBe(403);
@@ -212,7 +213,7 @@ describe("vault integration", () => {
 			},
 			body: JSON.stringify({
 				vaultId: primary.vaultId,
-				localVaultId: "deleted-local-vault",
+				localVaultId: testId("deleted-local-vault"),
 			}),
 		});
 		expect(issued.response.status).toBe(403);
@@ -411,7 +412,7 @@ describe("vault integration", () => {
 			},
 			body: JSON.stringify({
 				vaultId: primary.vaultId,
-				localVaultId: "member-local-vault",
+				localVaultId: testId("member-local-vault"),
 			}),
 		});
 		expect(denied.response.status).toBe(403);

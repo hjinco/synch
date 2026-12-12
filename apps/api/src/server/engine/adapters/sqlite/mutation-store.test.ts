@@ -1,3 +1,4 @@
+import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoordinatorBlobStore } from "./blob-store";
 
@@ -19,8 +20,8 @@ describe("sqlite backend: mutation commits", () => {
 		const result = await commitEntries(session, {
 			mutations: [
 				{
-					mutationId: "mutation-1",
-					entryId: "entry-1",
+					mutationId: testId("mutation-1"),
+					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 0,
 					blobId: null,
@@ -32,13 +33,13 @@ describe("sqlite backend: mutation commits", () => {
 		expect(result.results).toMatchObject([
 			{
 				status: "accepted",
-				mutationId: "mutation-1",
-				entryId: "entry-1",
+				mutationId: testId("mutation-1"),
+				entryId: testId("entry-1"),
 				revision: 1,
 			},
 		]);
-		expect(entryStore.readEntry("entry-1")).toMatchObject({
-			entryId: "entry-1",
+		expect(entryStore.readEntry(testId("entry-1"))).toMatchObject({
+			entryId: testId("entry-1"),
 			revision: 1,
 			encryptedMetadata: "ciphertext-a",
 			deleted: false,
@@ -52,16 +53,16 @@ describe("sqlite backend: mutation commits", () => {
 		const result = await commitEntries(session, {
 			mutations: [
 				{
-					mutationId: "dup",
-					entryId: "entry-1",
+					mutationId: testId("dup"),
+					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 0,
 					blobId: null,
 					encryptedMetadata: "a",
 				},
 				{
-					mutationId: "dup",
-					entryId: "entry-2",
+					mutationId: testId("dup"),
+					entryId: testId("entry-2"),
 					op: "upsert",
 					baseRevision: 0,
 					blobId: null,
@@ -71,8 +72,8 @@ describe("sqlite backend: mutation commits", () => {
 		});
 
 		expect(result.results).toMatchObject([
-			{ status: "accepted", mutationId: "dup" },
-			{ status: "rejected", mutationId: "dup", code: "duplicate_mutation_id" },
+			{ status: "accepted", mutationId: testId("dup") },
+			{ status: "rejected", mutationId: testId("dup"), code: "duplicate_mutation_id" },
 		]);
 	});
 
@@ -84,7 +85,7 @@ describe("sqlite backend: mutation commits", () => {
 				mutations: [
 					{
 						mutationId,
-						entryId: "entry-1",
+						entryId: testId("entry-1"),
 						op: "upsert",
 						baseRevision,
 						blobId: null,
@@ -93,13 +94,13 @@ describe("sqlite backend: mutation commits", () => {
 				],
 			});
 
-		await commit("mutation-1", 0);
-		const stale = await commit("mutation-2", 0);
+		await commit(testId("mutation-1"), 0);
+		const stale = await commit(testId("mutation-2"), 0);
 
 		expect(stale.results).toMatchObject([
 			{
 				status: "rejected",
-				mutationId: "mutation-2",
+				mutationId: testId("mutation-2"),
 				code: "stale_revision",
 				expectedBaseRevision: 1,
 				receivedBaseRevision: 0,
@@ -113,8 +114,8 @@ describe("sqlite backend: mutation commits", () => {
 		const message = {
 			mutations: [
 				{
-					mutationId: "mutation-1",
-					entryId: "entry-1",
+					mutationId: testId("mutation-1"),
+					entryId: testId("entry-1"),
 					op: "upsert" as const,
 					baseRevision: 0,
 					blobId: null,
@@ -132,17 +133,17 @@ describe("sqlite backend: mutation commits", () => {
 	it("advances only for new writes in a batch with a replay and a rejection", async () => {
 		const { commitEntries, cursorStore, historyStore, blobStore } = await createSqliteCoordinator();
 		const session = testSession();
-		const blobId = "mixed-batch-blob";
+		const blobId = testId("mixed-batch-blob");
 		const now = Date.now();
 		blobStore.persistStage(blobId, { sizeBytes: 16, now, deleteAfter: now + 60_000 });
 		const original = {
-			entryId: "existing", mutationId: "original", baseRevision: 0,
+			entryId: testId("existing"), mutationId: testId("original"), baseRevision: 0,
 			op: "upsert" as const, blobId, encryptedMetadata: "v1",
 		};
 		await commitEntries(session, { mutations: [original] });
-		const update = { ...original, mutationId: "update", baseRevision: 1, encryptedMetadata: "v2" };
-		const fresh = { ...original, mutationId: "fresh", entryId: "other" };
-		const stale = { ...original, mutationId: "stale" };
+		const update = { ...original, mutationId: testId("update"), baseRevision: 1, encryptedMetadata: "v2" };
+		const fresh = { ...original, mutationId: testId("fresh"), entryId: testId("other") };
+		const stale = { ...original, mutationId: testId("stale") };
 		using blobReads = vi.spyOn(CoordinatorBlobStore.prototype, "readBlob");
 		const mixed = await commitEntries(session, {
 			mutations: [fresh, original, stale, update, update],
@@ -166,10 +167,10 @@ describe("sqlite backend: mutation commits", () => {
 		expect(replay.cursor).toBe(2);
 		expect(replay.broadcastCursor).toBeNull();
 		expect(cursorStore.currentCursor()).toBe(3);
-		expect(historyStore.listEntryVersions("existing", null, 0, 10)).toMatchObject([
+		expect(historyStore.listEntryVersions(testId("existing"), null, 0, 10)).toMatchObject([
 			{ sourceRevision: 2, encryptedMetadata: "v2" },
 		]);
-		expect(historyStore.listEntryVersions("other", null, 0, 10)).toEqual([]);
+		expect(historyStore.listEntryVersions(testId("other"), null, 0, 10)).toEqual([]);
 	});
 
 	it("commits accepted mutations in a batch alongside a rejected sibling", async () => {
@@ -180,34 +181,34 @@ describe("sqlite backend: mutation commits", () => {
 		const result = await commitEntries(session, {
 			mutations: [
 				{
-					mutationId: "mutation-ok",
-					entryId: "entry-1",
+					mutationId: testId("mutation-ok"),
+					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 0,
 					blobId: null,
 					encryptedMetadata: "ciphertext-a",
 				},
 				{
-					mutationId: "mutation-bad-blob",
-					entryId: "entry-2",
+					mutationId: testId("mutation-bad-blob"),
+					entryId: testId("entry-2"),
 					op: "upsert",
 					baseRevision: 0,
-					blobId: "unstaged-blob",
+					blobId: testId("unstaged-blob"),
 					encryptedMetadata: "ciphertext-b",
 				},
 			],
 		});
 
 		expect(result.results).toMatchObject([
-			{ status: "accepted", mutationId: "mutation-ok", entryId: "entry-1" },
+			{ status: "accepted", mutationId: testId("mutation-ok"), entryId: testId("entry-1") },
 			{
 				status: "rejected",
-				mutationId: "mutation-bad-blob",
+				mutationId: testId("mutation-bad-blob"),
 				code: "blob_not_staged",
 			},
 		]);
-		expect(entryStore.readEntry("entry-1")).toMatchObject({ revision: 1 });
-		expect(entryStore.readEntry("entry-2")).toBeNull();
+		expect(entryStore.readEntry(testId("entry-1"))).toMatchObject({ revision: 1 });
+		expect(entryStore.readEntry(testId("entry-2"))).toBeNull();
 		expect(cursorStore.currentCursor()).toBe(1);
 	});
 
@@ -227,8 +228,8 @@ describe("sqlite backend: mutation commits", () => {
 				commitEntries(session, {
 					mutations: [
 						{
-							mutationId: `mutation-race-${index}`,
-							entryId: "entry-1",
+							mutationId: testId(`mutation-race-${index}`),
+							entryId: testId("entry-1"),
 							op: "upsert",
 							baseRevision: 0,
 							blobId: null,
@@ -251,7 +252,7 @@ describe("sqlite backend: mutation commits", () => {
 				.filter((result) => result.status === "rejected")
 				.every((result) => result.code === "stale_revision"),
 		).toBe(true);
-		expect(entryStore.readEntry("entry-1")).toMatchObject({ revision: 1 });
+		expect(entryStore.readEntry(testId("entry-1"))).toMatchObject({ revision: 1 });
 		expect(cursorStore.currentCursor()).toBe(1);
 	});
 
@@ -262,8 +263,8 @@ describe("sqlite backend: mutation commits", () => {
 		await commitEntries(session, {
 			mutations: [
 				{
-					mutationId: "m1",
-					entryId: "entry-1",
+					mutationId: testId("m1"),
+					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 0,
 					blobId: null,
@@ -276,8 +277,8 @@ describe("sqlite backend: mutation commits", () => {
 			{
 				mutations: [
 					{
-						mutationId: "m2",
-						entryId: "entry-1",
+						mutationId: testId("m2"),
+						entryId: testId("entry-1"),
 						op: "upsert",
 						baseRevision: 1,
 						blobId: null,
@@ -288,7 +289,7 @@ describe("sqlite backend: mutation commits", () => {
 			{ forcedHistoryBefore: "before_restore" },
 		);
 
-		const versions = historyStore.listEntryVersions("entry-1", null, 0, 10);
+		const versions = historyStore.listEntryVersions(testId("entry-1"), null, 0, 10);
 		expect(versions.map((version) => version.reason)).toEqual([
 			"before_restore",
 		]);

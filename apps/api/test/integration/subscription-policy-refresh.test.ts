@@ -3,11 +3,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 
 import { createQueueConsumer } from "../../src/deploy/targets/cloudflare-managed/queue";
-import {
-	getSubscriptionPlanPolicy,
-	type SubscriptionPlanPolicy,
-} from "../../src/server/modules/subscription/policy";
-import { signUpAndCreateVault } from "../helpers/api";
+import { getSubscriptionPlanPolicy } from "../../src/server/modules/subscription/policy";
+import { initializeCoordinatorState, signUpAndCreateVault } from "../helpers/api";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import { DrizzleBillingStore } from "../../src/server/modules/billing/storage/drizzle";
 
@@ -39,7 +36,7 @@ describe("subscription policy refresh integration", () => {
 		const freePolicy = getSubscriptionPlanPolicy("free");
 		const starterPolicy = getSubscriptionPlanPolicy("starter");
 
-		await initializeVaultPolicyState(primary.vaultId, freePolicy);
+		await initializeCoordinatorState(primary.vaultId, freePolicy.limits);
 		await upsertSubscription({
 			organizationId: primary.organizationId,
 			productId: starterProductId,
@@ -73,36 +70,6 @@ describe("subscription policy refresh integration", () => {
 		expect(message.retry).not.toHaveBeenCalled();
 	});
 });
-
-async function initializeVaultPolicyState(
-	vaultId: string,
-	policy: SubscriptionPlanPolicy,
-): Promise<void> {
-	const stub = env.SYNC_COORDINATOR.getByName(vaultId);
-	await runInDurableObject(stub, async (_instance, state) => {
-		state.storage.sql.exec(
-			`
-			INSERT INTO coordinator_state (
-				id,
-				vault_id,
-				storage_limit_bytes,
-				max_file_size_bytes,
-				version_history_retention_days
-			)
-			VALUES (1, ?, ?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET
-				vault_id = excluded.vault_id,
-				storage_limit_bytes = excluded.storage_limit_bytes,
-				max_file_size_bytes = excluded.max_file_size_bytes,
-				version_history_retention_days = excluded.version_history_retention_days
-			`,
-			vaultId,
-			policy.limits.storageLimitBytes,
-			policy.limits.maxFileSizeBytes,
-			policy.limits.versionHistoryRetentionDays,
-		);
-	});
-}
 
 async function readVaultPolicyState(
 	vaultId: string,

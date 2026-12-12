@@ -18,15 +18,16 @@ export function registerCoordinatorAdminRoutes(
 		if (!hasAdminAuthorization(c.req.raw, expectedToken)) return c.json({ error: "unauthorized" }, 401);
 		await next();
 	});
-	app.get("/admin/v1/vaults/:vaultId/sync-state", async (c) =>
-		c.json({ syncPause: await deps.coordinatorClient.readSyncPause(c.req.param("vaultId")) }),
+	app.get("/admin/v1/vaults/:vaultId/sync-state", vaultParams, async (c) =>
+		c.json({ syncPause: await deps.coordinatorClient.readSyncPause(c.req.valid("param").vaultId) }),
 	);
 	app.post("/admin/v1/vaults/:vaultId/sync-pause",
+		vaultParams,
 		zValidator("json", z.object({ reason: z.string().trim().min(1).max(500) })),
-		(c) => deps.coordinatorClient.setSyncPause(c.req.param("vaultId"), c.req.valid("json").reason),
+		(c) => deps.coordinatorClient.setSyncPause(c.req.valid("param").vaultId, c.req.valid("json").reason),
 	);
-	app.post("/admin/v1/vaults/:vaultId/sync-resume", (c) =>
-		deps.coordinatorClient.setSyncPause(c.req.param("vaultId"), null),
+	app.post("/admin/v1/vaults/:vaultId/sync-resume", vaultParams, (c) =>
+		deps.coordinatorClient.setSyncPause(c.req.valid("param").vaultId, null),
 	);
 	app.post(
 		"/admin/v1/vaults/:vaultId/sync-repair",

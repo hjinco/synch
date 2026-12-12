@@ -1,6 +1,7 @@
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
+import { trimmedUuid } from "../../../platform/uuid";
 
 import { displayNameFromAuthenticatedUser, type SessionReader } from "../../auth";
 import type { IssueSyncToken } from "./token";
@@ -17,8 +18,8 @@ export function registerSyncAccessRoutes(
 		zValidator(
 			"json",
 			z.object({
-				vaultId: z.string().trim().min(1),
-				localVaultId: z.string().trim().min(1),
+				vaultId: trimmedUuid,
+				localVaultId: trimmedUuid,
 				resumeSync: z.boolean().optional(),
 			}),
 		),

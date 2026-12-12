@@ -6,11 +6,6 @@ import {
 	retainedBlobReference,
 } from "./blob-reference-facts";
 
-/** One JSON bind keeps a full GC batch under the Durable Object parameter limit. */
-export function blobIdIn(blobIds: readonly string[]): SQL {
-	return sql`${doSchema.blobs.blobId} IN (SELECT value FROM json_each(${JSON.stringify(blobIds)}))`;
-}
-
 // With a known page of keys, force point lookups. SQLite otherwise prefers
 // the (state, delete_after) index and probes the entire overdue backlog.
 // Unary + disqualifies only this term from index selection (state is TEXT).

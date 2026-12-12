@@ -1,3 +1,4 @@
+import { testId } from "../../../test/helpers/uuid";
 import { createTestRuntime } from "../../../test/helpers/engine-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { socketServiceMock } from "../../../test/helpers/coordinator";
@@ -15,9 +16,9 @@ it("rejects a commit revoked during object preflight and accepts the new access 
 	const { engine, upload, holdNextPreflight, sqlite } = await createTestEngine({
 		readAccess: async () => ({ suspended: false, grants: [{ userId: author.userId, accessVersion: 2 }] }),
 	});
-	await upload("blob", 3);
+	await upload(testId("blob"), 3);
 	const input = { mutations: [{
-		entryId: "note", mutationId: "add", op: "upsert" as const, blobId: "blob", baseRevision: 0, encryptedMetadata: "meta",
+		entryId: testId("note"), mutationId: testId("add"), op: "upsert" as const, blobId: testId("blob"), baseRevision: 0, encryptedMetadata: "meta",
 	}] };
 	const preflight = holdNextPreflight();
 	const pending = engine.entries.commit(author, input);
@@ -26,7 +27,7 @@ it("rejects a commit revoked during object preflight and accepts the new access 
 	preflight.release();
 	await expect(pending).rejects.toMatchObject({ code: "vault_access_denied" });
 	expect(sqlite.cursorStore.currentCursor()).toBe(0);
-	expect(sqlite.blobStore.readBlob("blob")?.state).toBe("staged");
+	expect(sqlite.blobStore.readBlob(testId("blob"))?.state).toBe("staged");
 	await expect(engine.entries.commit({ ...author, accessVersion: 2 }, input)).resolves.toMatchObject({ cursor: 1 });
 });
 
@@ -54,7 +55,7 @@ it.each(["transient", "replay", "restart"] as const)("acknowledges and broadcast
 
 	const message = {
 		type: "commit_mutations" as const, requestId: "write",
-		mutations: [{ entryId: "entry", mutationId: "m1", baseRevision: 0, op: "upsert" as const, blobId: null, encryptedMetadata: "encrypted" }],
+		mutations: [{ entryId: testId("entry"), mutationId: testId("m1"), baseRevision: 0, op: "upsert" as const, blobId: null, encryptedMetadata: "encrypted" }],
 	};
 	await handler.handle("sender", message);
 	const ack = { type: "commit_mutations_committed", cursor: 1, results: [expect.objectContaining({ status: "accepted", cursor: 1, revision: 1 })] };
@@ -88,7 +89,7 @@ it("rolls entries and GC back together when the health job cannot be saved, then
 		WHEN NEW.key = 'health_summary_flush' BEGIN SELECT RAISE(ABORT, 'job unavailable'); END`);
 	const input = {
 		mutations: [0, 1].map((baseRevision) => ({
-			entryId: "entry", mutationId: "m" + baseRevision, baseRevision,
+			entryId: testId("entry"), mutationId: testId("m" + baseRevision), baseRevision,
 			op: "upsert" as const, blobId: null, encryptedMetadata: "encrypted-" + baseRevision,
 		})),
 	};

@@ -1,3 +1,4 @@
+import { testId } from "./uuid";
 import { BlobOperationLocks } from "../../src/server/engine/application/blobs/operation-locks";
 import { systemRuntime } from "../../src/server/engine/adapters/runtime";
 import type Database from "better-sqlite3";
@@ -33,7 +34,7 @@ const openConnections: Array<{ sqlite: Database.Database; dir: string }> = [];
  * `afterEach` to release the file handle and temp directory.
  */
 export async function createSqliteCoordinator(
-	vaultId = "vault-1",
+	vaultId = testId("vault-1"),
 	limits: VaultStateLimits = DEFAULT_TEST_LIMITS,
 ) {
 	const dir = mkdtempSync(path.join(tmpdir(), "synch-sqlite-test-"));
@@ -105,8 +106,8 @@ export function testSession(
 ): SocketSession {
 	return {
 		userId: "user-1",
-		vaultId: "vault-1",
-		localVaultId: "local-vault-1",
+		vaultId: testId("vault-1"),
+		localVaultId: testId("local-vault-1"),
 		displayName: "User",
 		wantsStorageStatus: false,
 		wantsPresence: false,

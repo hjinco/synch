@@ -1,15 +1,9 @@
-import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
-import { z } from "zod";
+import { blobParams } from "../../../platform/http/vault-params";
 
 import { parseBearerToken } from "../access/token";
 import type { DownloadBlob, UploadBlob } from "./contracts";
 import { BLOB_SIZE_HEADER, parseBlobSizeHeader } from "../../../platform/http/blob-size";
-import { SAFE_ID_PATTERN } from "./id-policy";
-
-const safeIdSchema = z.string().trim().min(1).regex(SAFE_ID_PATTERN);
-
-const safeBlobParams = zValidator("param", z.object({ vaultId: safeIdSchema, blobId: safeIdSchema }));
 
 export function registerBlobTransferRoutes(
 	app: Hono,
@@ -17,7 +11,7 @@ export function registerBlobTransferRoutes(
 ): void {
 	app.put(
 		"/v1/vaults/:vaultId/blobs/:blobId",
-		safeBlobParams,
+		blobParams,
 		async (c) => {
 			const request = c.req.raw;
 			const { vaultId, blobId } = c.req.valid("param");
@@ -68,7 +62,7 @@ export function registerBlobTransferRoutes(
 
 	app.get(
 		"/v1/vaults/:vaultId/blobs/:blobId",
-		safeBlobParams,
+		blobParams,
 		async (c) => {
 			const request = c.req.raw;
 			const { vaultId, blobId } = c.req.valid("param");

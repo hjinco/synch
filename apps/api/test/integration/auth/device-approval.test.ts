@@ -1,3 +1,4 @@
+import { testId } from "../../helpers/uuid";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -140,7 +141,7 @@ describe("auth device approval integration", () => {
 			},
 			body: JSON.stringify({
 				vaultId,
-				localVaultId: "obsidian-local-vault",
+				localVaultId: testId("obsidian-local-vault"),
 			}),
 		});
 		expect(syncTokenResponse.response.status).toBe(200);

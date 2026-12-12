@@ -1,3 +1,4 @@
+import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
@@ -13,15 +14,15 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
 		const fixture = await createGcFixture();
 		const { clock, engine, upload } = fixture;
 		const purges: PurgeInput["entries"] = [];
-		for (const [id, size] of [["a", 10], ["b", 20], ["pinned", 40]] as const) {
+		for (const [id, size] of [[testId("a"), 10], [testId("b"), 20], [testId("pinned"), 40]] as const) {
 			await upload(id, size);
-			if (mode === "purged history" || id === "pinned") {
+			if (mode === "purged history" || id === testId("pinned")) {
 				await engine.entries.commit(author, { mutations: [{
 					entryId: id, op: "upsert", blobId: id, mutationId: id, baseRevision: 0, encryptedMetadata: id,
 				}] });
-				if (id !== "pinned") {
+				if (id !== testId("pinned")) {
 					await engine.entries.commit(author, { mutations: [{
-						entryId: id, op: "delete", blobId: null, mutationId: id + "-delete", baseRevision: 1, encryptedMetadata: "",
+						entryId: id, op: "delete", blobId: null, mutationId: testId(id + "-delete"), baseRevision: 1, encryptedMetadata: "",
 					}] });
 					purges.push({ entryId: id, revision: 2 });
 				}
@@ -39,7 +40,7 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
 		blobStorage.deleteMany.mockImplementationOnce(async (keys) => {
 			usageAtDelete.push(usage());
 			if (failure === "unavailable") throw new Error("object store unavailable");
-			const failedKeys = failure === "partial" ? ["vault-1/b"] : [];
+			const failedKeys = failure === "partial" ? [testBlobKey("b")] : [];
 			for (const key of keys) if (!failedKeys.includes(key)) objects.delete(key);
 			return { failedKeys };
 		});
@@ -51,11 +52,11 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
 		}
 		expect(usageAtDelete).toEqual([70]);
 		const remaining = failure === "partial" ? ["b"] : failure === "unavailable" ? ["a", "b"] : [];
-		expect([...objects].sort()).toEqual([...remaining, "pinned"].map((id) => "vault-1/" + id));
+		expect([...objects].sort()).toEqual([...remaining, "pinned"].map(label => testBlobKey(label)).sort());
 		expect(usage()).toBe(failure === "partial" ? 60 : failure === "unavailable" ? 70 : 40);
 
 		await engine.blobs.runGc();
-		expect([...objects]).toEqual(["vault-1/pinned"]);
+		expect([...objects]).toEqual([testBlobKey("pinned")]);
 		expect(usage()).toBe(40);
 	});
 
@@ -65,23 +66,23 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
 		const collection = collect();
 		await deletion.started;
 		const commit = () => engine.entries.commit(author, { mutations: [{
-			entryId: "new", op: "upsert", blobId: "a", mutationId: "new", baseRevision: 0, encryptedMetadata: "new",
+			entryId: testId("new"), op: "upsert", blobId: testId("a"), mutationId: testId("new"), baseRevision: 0, encryptedMetadata: "new",
 		}] });
 		try {
 			if (operation === "commit") {
 				await expect(commit()).resolves.toMatchObject({ results: [{ status: "rejected", code: "blob_not_found" }] });
 			} else {
-				await expect(upload("a", 10)).rejects.toMatchObject({ code: "blob_already_live" });
+				await expect(upload(testId("a"), 10)).rejects.toMatchObject({ code: "blob_already_live" });
 			}
-			await upload("other", 5);
+			await upload(testId("other"), 5);
 			expect(usage()).toBe(75);
 		} finally {
 			deletion.release();
 			await collection;
 		}
 		expect(usage()).toBe(45);
-		expect(objects.has("vault-1/a")).toBe(false);
-		await upload("a", 10);
+		expect(objects.has(testBlobKey("a"))).toBe(false);
+		await upload(testId("a"), 10);
 		expect(usage()).toBe(55);
 	});
 
@@ -89,19 +90,19 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
 		const { engine, objects, blobStorage, upload, usage, collect, holdNextPreflight } = await prepare();
 		const preflight = holdNextPreflight();
 		const commit = engine.entries.commit(author, { mutations: [{
-			entryId: "new", op: "upsert", blobId: "a", mutationId: "new", baseRevision: 0, encryptedMetadata: "new",
+			entryId: testId("new"), op: "upsert", blobId: testId("a"), mutationId: testId("new"), baseRevision: 0, encryptedMetadata: "new",
 		}] });
 		await preflight.started;
 		await collect();
-		await upload("other", 5);
+		await upload(testId("other"), 5);
 		preflight.release();
 		if (mode === "purged history") {
 			await expect(commit).resolves.toMatchObject({ results: [{ status: "rejected", code: "blob_not_found" }] });
 		} else {
 			await expect(commit).resolves.toMatchObject({ results: [{ status: "accepted" }] });
 		}
-		expect(blobStorage.deleteMany).toHaveBeenCalledExactlyOnceWith(["vault-1/b"]);
-		expect([...objects].sort()).toEqual(["vault-1/a", "vault-1/other", "vault-1/pinned"]);
+		expect(blobStorage.deleteMany).toHaveBeenCalledExactlyOnceWith([testBlobKey("b")]);
+		expect([...objects].sort()).toEqual([testBlobKey("a"), testBlobKey("other"), testBlobKey("pinned")].sort());
 		expect(usage()).toBe(55);
 		await collect();
 		expect(usage()).toBe(mode === "purged history" ? 45 : 55);
@@ -118,78 +119,78 @@ it("handles empty purge and GC after vault deletion", async () => {
 
 it("keeps both vaults intact when GC names another vault", async () => {
 	const { clock, engine, upload, objects } = await createGcFixture();
-	await upload("blob", 7);
-	objects.add("other/blob");
+	await upload(testId("blob"), 7);
+	objects.add(testBlobKey("blob", "other"));
 	clock.advanceTo(111);
-	await expect(engine.blobs.runGc("other")).rejects.toMatchObject({ code: "vault_mismatch" });
-	expect([...objects].sort()).toEqual(["other/blob", "vault-1/blob"]);
+	await expect(engine.blobs.runGc(testId("other"))).rejects.toMatchObject({ code: "vault_mismatch" });
+	expect([...objects].sort()).toEqual([testBlobKey("blob", "other"), testBlobKey("blob")].sort());
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
 });
 
 it("rejects a foreign vault purge without closing the local coordinator or deleting any prefix", async () => {
 	const { engine, upload, objects } = await createGcFixture();
-	objects.add("other/key");
-	await upload("first", 1);
-	await expect(engine.vault.purge("other")).rejects.toMatchObject({ code: "vault_mismatch" });
-	await upload("second", 2);
-	expect([...objects].sort()).toEqual(["other/key", "vault-1/first", "vault-1/second"]);
+	objects.add(testBlobKey("key", "other"));
+	await upload(testId("first"), 1);
+	await expect(engine.vault.purge(testId("other"))).rejects.toMatchObject({ code: "vault_mismatch" });
+	await upload(testId("second"), 2);
+	expect([...objects].sort()).toEqual([testBlobKey("key", "other"), testBlobKey("first"), testBlobKey("second")].sort());
 });
 
 it("does not block a commit to a protected key behind a different object's deletion", async () => {
 	const { engine, clock, upload, holdNextDeletion, objects } = await createGcFixture();
-	await upload("old", 4);
+	await upload(testId("old"), 4);
 	clock.advanceTo(110);
-	await upload("readable", 3);
+	await upload(testId("readable"), 3);
 	const deletion = holdNextDeletion();
 	const gc = engine.blobs.runGc();
 	await deletion.started;
 	const commit = engine.entries.commit(author, { mutations: [{
-		entryId: "note", mutationId: "new", op: "upsert", baseRevision: 0, blobId: "readable", encryptedMetadata: "abc",
+		entryId: testId("note"), mutationId: testId("new"), op: "upsert", baseRevision: 0, blobId: testId("readable"), encryptedMetadata: "abc",
 	}] });
 	try {
 		await new Promise<void>(resolve => setImmediate(resolve));
 		expect(await engine.entries.listStates(author, { sinceCursor: 0, targetCursor: null, after: null, limit: 10 }))
-			.toMatchObject({ entries: [{ blobId: "readable" }] });
+			.toMatchObject({ entries: [{ blobId: testId("readable") }] });
 	} finally {
 		deletion.release();
 		await gc;
 	}
 	await expect(commit).resolves.toMatchObject({ results: [{ status: "accepted" }] });
-	expect([...objects]).toEqual(["vault-1/readable"]);
+	expect([...objects]).toEqual([testBlobKey("readable")]);
 });
 
 it("retries after object deletion succeeds but accounting rolls back", async () => {
 	const { clock, engine, sqlite, upload, objects } = await createGcFixture();
-	await upload("blob", 7);
+	await upload(testId("blob"), 7);
 	clock.advanceTo(110);
 	sqlite.handle.exec(`CREATE TRIGGER fail_gc_accounting BEFORE UPDATE OF storage_used_bytes ON coordinator_state
 		BEGIN SELECT RAISE(ABORT, 'accounting failed'); END`);
 
 	await expect(engine.blobs.runGc()).rejects.toThrow("accounting failed");
 	expect(objects.size).toBe(0);
-	expect(sqlite.blobStore.readBlob("blob")).toMatchObject({ state: "deleting", sizeBytes: 7 });
-	await expect(upload("blob", 7)).rejects.toMatchObject({ code: "blob_already_live" });
+	expect(sqlite.blobStore.readBlob(testId("blob"))).toMatchObject({ state: "deleting", sizeBytes: 7 });
+	await expect(upload(testId("blob"), 7)).rejects.toMatchObject({ code: "blob_already_live" });
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
 	sqlite.handle.exec("DROP TRIGGER fail_gc_accounting");
 	await engine.blobs.runGc();
-	expect(sqlite.blobStore.readBlob("blob")).toBeNull();
+	expect(sqlite.blobStore.readBlob(testId("blob"))).toBeNull();
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
-	await upload("blob", 7);
+	await upload(testId("blob"), 7);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
 });
 
 it("retries an interrupted delete after restart and releases its key only after confirmation", async () => {
 	const { engine, sqlite, clock, objects, usage, upload } = await createGcFixture();
-	await upload("old", 8);
+	await upload(testId("old"), 8);
 	// The previous process stopped after the claim, before it could settle.
-	sqlite.blobStore.updateState("old", "deleting", 30_100);
-	await expect(upload("old", 8)).rejects.toMatchObject({ code: "blob_already_live" });
-	expect(await engine.blobs.canRead(author.vaultId, "old")).toBe(false);
+	sqlite.blobStore.updateState(testId("old"), "deleting", 30_100);
+	await expect(upload(testId("old"), 8)).rejects.toMatchObject({ code: "blob_already_live" });
+	expect(await engine.blobs.canRead(author.vaultId, testId("old"))).toBe(false);
 	clock.advanceTo(60_100);
 	await engine.maintenance.run();
 	expect(objects.size).toBe(0);
 	expect(usage()).toBe(0);
-	expect(sqlite.blobStore.readBlob("old")).toBeNull();
-	await upload("old", 8);
+	expect(sqlite.blobStore.readBlob(testId("old"))).toBeNull();
+	await upload(testId("old"), 8);
 	expect(usage()).toBe(8);
 });

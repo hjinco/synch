@@ -1,6 +1,7 @@
 import { env, exports as workerExports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 
+import { encodeId } from "../../src/server/db/do/uuid";
 import { createCommunityApp } from "../../src/deploy/targets/cloudflare-community/worker";
 import { createApiRequest, createTestApiClient, uniqueId, type TestAccount } from "./api-client";
 
@@ -50,7 +51,7 @@ export async function initializeCoordinatorState(
 				max_file_size_bytes = excluded.max_file_size_bytes,
 				version_history_retention_days = excluded.version_history_retention_days
 			`,
-			vaultId,
+			encodeId(vaultId),
 			resolvedLimits.storageLimitBytes,
 			resolvedLimits.maxFileSizeBytes,
 			resolvedLimits.versionHistoryRetentionDays,

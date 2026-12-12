@@ -1,8 +1,9 @@
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
 import type { EntryVersionCaptureReason } from "../../domain/replication/types";
 import type { EntryVersionRecord } from "../../domain/replication/revision";
-import { and, eq, gt, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, lt, or, sql } from "drizzle-orm";
 
+import { encodeId } from "../../../db/do/uuid";
 import * as doSchema from "../../../db/do";
 import type { EntryVersionPageCursor } from "../../domain/replication/types";
 import type {
@@ -20,55 +21,33 @@ export class CoordinatorEntryVersionStore {
 		now: number,
 		limit: number,
 	): EntryVersionSummary[] {
-		const rows = this.handle
-			.exec<{
-				version_id: string;
-				source_revision: number;
-				op_type: string;
-				blob_id: string | null;
-				encrypted_metadata: string;
-				reason: string;
-				captured_at: number;
-			}>(
-				`
-				SELECT
-					version_id,
-					source_revision,
-					op_type,
-					blob_id,
-					encrypted_metadata,
-					reason,
-					captured_at
-				FROM entry_versions
-				WHERE entry_id = ?
-					AND expires_at > ?
-					AND (
-						? IS NULL
-						OR captured_at < ?
-						OR (captured_at = ? AND version_id < ?)
-					)
-				ORDER BY captured_at DESC, version_id DESC
-				LIMIT ?
-				`,
-				entryId,
-				now,
-				before?.capturedAt ?? null,
-				before?.capturedAt ?? null,
-				before?.capturedAt ?? null,
-				before?.versionId ?? null,
-				limit,
-			)
-			.toArray();
-
-		return rows.map((row) => ({
-			versionId: row.version_id,
-			sourceRevision: Number(row.source_revision),
-			op: row.op_type as EntryVersionSummary["op"],
-			blobId: row.blob_id,
-			encryptedMetadata: row.encrypted_metadata,
-			reason: row.reason as EntryVersionCaptureReason,
-			capturedAt: Number(row.captured_at),
-		}));
+		const versions = doSchema.entryVersions;
+		return this.handle.db.select({
+			versionId: versions.versionId,
+			sourceRevision: versions.sourceRevision,
+			op: versions.opType,
+			blobId: versions.blobId,
+			encryptedMetadata: versions.encryptedMetadata,
+			reason: versions.reason,
+			capturedAt: versions.capturedAt,
+		})
+			.from(versions)
+			.where(and(
+				eq(versions.entryId, entryId),
+				gt(versions.expiresAt, now),
+				before ? or(
+					lt(versions.capturedAt, before.capturedAt),
+					and(eq(versions.capturedAt, before.capturedAt), lt(versions.versionId, before.versionId)),
+				) : undefined,
+			))
+			.orderBy(desc(versions.capturedAt), desc(versions.versionId))
+			.limit(limit)
+			.all()
+			.map(row => ({
+				...row,
+				op: row.op as EntryVersionSummary["op"],
+				reason: row.reason as EntryVersionCaptureReason,
+			}));
 	}
 
 	readRestoreSource(
@@ -134,6 +113,7 @@ export class CoordinatorEntryVersionStore {
 	purgeEntryVersions(entryId: string, now: number): void {
 		// A previous GC pass may have deferred a shared blob to the expiry of
 		// this entry. Recompute its deadline while the affected IDs are indexed.
+		const storedId = encodeId(entryId);
 		this.handle.exec(
 			`UPDATE blobs SET state = 'pending_delete', delete_after = coalesce((
 				SELECT max(expires_at) FROM entry_versions
@@ -142,7 +122,7 @@ export class CoordinatorEntryVersionStore {
 			 WHERE blob_id IN (SELECT blob_id FROM entry_versions WHERE entry_id = ? AND blob_id IS NOT NULL)
 			   AND +state IN ('live', 'pending_delete')
 			   AND NOT EXISTS (SELECT 1 FROM entries WHERE blob_id = blobs.blob_id)`,
-			entryId, now, now, entryId,
+			storedId, now, now, storedId,
 		);
 		this.handle.db
 			.delete(doSchema.entryVersions)

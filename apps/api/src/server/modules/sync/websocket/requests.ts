@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { trimmedUuid } from "../../../platform/uuid";
 
 const nonEmptyString = z.string().trim().min(1);
 
@@ -7,11 +8,11 @@ const positiveInteger = z.number().int().positive();
 
 const commitMutationPayloadSchema = z
 	.object({
-		mutationId: nonEmptyString,
-		entryId: nonEmptyString,
+		mutationId: trimmedUuid,
+		entryId: trimmedUuid,
 		op: z.enum(["upsert", "delete"]),
 		baseRevision: nonNegativeInteger,
-		blobId: nonEmptyString.nullable(),
+		blobId: trimmedUuid.nullable(),
 		encryptedMetadata: nonEmptyString,
 	})
 	.superRefine((mutation, ctx) => {
@@ -45,7 +46,7 @@ const commitMutationsMessageSchema = z.object({
 
 const entryStatePageCursorSchema = z.object({
 	updatedSeq: nonNegativeInteger,
-	entryId: nonEmptyString,
+	entryId: trimmedUuid,
 });
 
 const listEntryStatesMessageSchema = z.object({
@@ -55,23 +56,23 @@ const listEntryStatesMessageSchema = z.object({
 	targetCursor: nonNegativeInteger.nullable(),
 	after: entryStatePageCursorSchema.nullable(),
 	limit: positiveInteger,
-	entryIds: z.array(nonEmptyString).min(1).max(100).optional(),
+	entryIds: z.array(trimmedUuid).min(1).max(100).optional(),
 });
 
 const entryVersionPageCursorSchema = z.object({
 	capturedAt: nonNegativeInteger,
-	versionId: nonEmptyString,
+	versionId: trimmedUuid,
 });
 
 const deletedEntryPageCursorSchema = z.object({
 	deletedAt: nonNegativeInteger,
-	entryId: nonEmptyString,
+	entryId: trimmedUuid,
 });
 
 const listEntryVersionsMessageSchema = z.object({
 	type: z.literal("list_entry_versions"),
 	requestId: nonEmptyString,
-	entryId: nonEmptyString,
+	entryId: trimmedUuid,
 	before: entryVersionPageCursorSchema.nullable(),
 	limit: positiveInteger,
 });
@@ -86,11 +87,11 @@ const listDeletedEntriesMessageSchema = z.object({
 const restoreEntryVersionMessageSchema = z.object({
 	type: z.literal("restore_entry_version"),
 	requestId: nonEmptyString,
-	entryId: nonEmptyString,
-	versionId: nonEmptyString,
+	entryId: trimmedUuid,
+	versionId: trimmedUuid,
 	baseRevision: nonNegativeInteger,
 	op: z.enum(["upsert", "delete"]),
-	blobId: nonEmptyString.nullable(),
+	blobId: trimmedUuid.nullable(),
 	encryptedMetadata: nonEmptyString,
 });
 
@@ -106,7 +107,7 @@ const restoreEntryVersionsMessageSchema = z.object({
 });
 
 const purgeDeletedEntryPayloadSchema = z.object({
-	entryId: nonEmptyString,
+	entryId: trimmedUuid,
 	revision: nonNegativeInteger,
 });
 
@@ -136,7 +137,7 @@ const unwatchStorageStatusMessageSchema = z.object({
 
 const watchPresenceMessageSchema = z.object({
 	type: z.literal("watch_presence"),
-	entryIds: z.array(nonEmptyString).max(100),
+	entryIds: z.array(trimmedUuid).max(100),
 });
 
 const unwatchPresenceMessageSchema = z.object({
@@ -155,7 +156,7 @@ const presenceSelectionSchema = z.object({
 
 const presenceUpdateMessageSchema = z.object({
 	type: z.literal("presence_update"),
-	entryId: nonEmptyString,
+	entryId: trimmedUuid,
 	selection: presenceSelectionSchema,
 });
 

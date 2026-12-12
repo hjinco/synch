@@ -1,3 +1,4 @@
+import { testId } from "../../helpers/uuid";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -91,7 +92,7 @@ describe.each(["/api/auth", "/v1/auth"])("auth session integration through %s", 
 			},
 			body: JSON.stringify({
 				vaultId: bearerAccount.vaultId,
-				localVaultId: "mobile-vault",
+				localVaultId: testId("mobile-vault"),
 			}),
 		});
 

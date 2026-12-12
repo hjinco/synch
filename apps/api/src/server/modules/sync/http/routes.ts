@@ -38,19 +38,20 @@ export function createCoordinatorApp(deps: {
 }) {
 	const app = new Hono();
 	app.post("/internal/v1/vaults/:vaultId/sync-pause",
+		vaultParams,
 		zValidator("json", z.object({ reason: z.string().trim().min(1).max(500) })),
-		(c) => c.json(deps.services.setSyncPause(c.req.param("vaultId"), c.req.valid("json").reason)),
+		(c) => c.json(deps.services.setSyncPause(c.req.valid("param").vaultId, c.req.valid("json").reason)),
 	);
-	app.post("/internal/v1/vaults/:vaultId/sync-resume", (c) =>
-		c.json(deps.services.setSyncPause(c.req.param("vaultId"), null)),
+	app.post("/internal/v1/vaults/:vaultId/sync-resume", vaultParams, (c) =>
+		c.json(deps.services.setSyncPause(c.req.valid("param").vaultId, null)),
 	);
-	app.post("/internal/v1/vaults/:vaultId/authorize", async (c) => {
+	app.post("/internal/v1/vaults/:vaultId/authorize", vaultParams, async (c) => {
 		if (!deps.authorize) return c.json({ error: "access_unavailable" }, 503);
-		await deps.authorize(readSyncTokenFromRequest(c.req.raw), c.req.param("vaultId"));
+		await deps.authorize(readSyncTokenFromRequest(c.req.raw), c.req.valid("param").vaultId);
 		return c.json({ ok: true });
 	});
-	app.post("/internal/v1/vaults/:vaultId/sharing-refresh", async (c) => {
-		await deps.refreshSharing?.(c.req.param("vaultId"));
+	app.post("/internal/v1/vaults/:vaultId/sharing-refresh", vaultParams, async (c) => {
+		await deps.refreshSharing?.(c.req.valid("param").vaultId);
 		return c.json({ ok: true });
 	});
 
@@ -128,7 +129,7 @@ export function createCoordinatorApp(deps: {
 		async (c) => {
 			const { vaultId } = c.req.valid("param");
 			const body = c.req.valid("json");
-			await deps.refreshSharing?.(c.req.param("vaultId"));
+			await deps.refreshSharing?.(vaultId);
 			if (deps.canApplyPolicy && !(await deps.canApplyPolicy(vaultId)))
 				return c.json({ applied: false });
 			const result = await deps.services.applyVaultPolicy(vaultId, body.limits);

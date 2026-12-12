@@ -1,3 +1,4 @@
+import { testId } from "../../../../../test/helpers/uuid";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -6,7 +7,7 @@ import {
 } from "./protocol";
 
 describe("sync protocol schema", () => {
-	it.each([[], [""], Array.from({ length: 101 }, (_, index) => `entry-${index}`)].map((entryIds) => ({ entryIds })))(
+	it.each([[], [""], ["bad-id"], [testId("entry").toUpperCase()], Array.from({ length: 101 }, (_, index) => testId(`entry-${index}`))].map((entryIds) => ({ entryIds })))(
 		"rejects invalid recovery entry IDs $entryIds", ({ entryIds }) => {
 			expect(parseClientControlMessage({
 				type: "list_entry_states", requestId: "recovery", sinceCursor: 0,
@@ -74,7 +75,7 @@ describe("sync protocol schema", () => {
 			targetCursor: 20,
 			after: {
 				updatedSeq: 14,
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 			},
 			limit: 100,
 		});
@@ -91,7 +92,7 @@ describe("sync protocol schema", () => {
 			targetCursor: 20,
 			after: {
 				updatedSeq: 14,
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 			},
 			limit: 100,
 		});
@@ -101,7 +102,7 @@ describe("sync protocol schema", () => {
 		const parsed = parseClientControlMessage({
 			type: "list_entry_versions",
 			requestId: "request-history",
-			entryId: "entry-1",
+			entryId: testId("entry-1"),
 			before: null,
 			limit: 100,
 		});
@@ -114,7 +115,7 @@ describe("sync protocol schema", () => {
 		expect(parsed.data).toEqual({
 			type: "list_entry_versions",
 			requestId: "request-history",
-			entryId: "entry-1",
+			entryId: testId("entry-1"),
 			before: null,
 			limit: 100,
 		});
@@ -126,7 +127,7 @@ describe("sync protocol schema", () => {
 			requestId: "request-deleted",
 			before: {
 				deletedAt: 20,
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 			},
 			limit: 25,
 		});
@@ -141,7 +142,7 @@ describe("sync protocol schema", () => {
 			requestId: "request-deleted",
 			before: {
 				deletedAt: 20,
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 			},
 			limit: 25,
 		});
@@ -151,11 +152,11 @@ describe("sync protocol schema", () => {
 		const parsed = parseClientControlMessage({
 			type: "restore_entry_version",
 			requestId: "request-restore",
-			entryId: "entry-1",
-			versionId: "version-1",
+			entryId: testId("entry-1"),
+			versionId: testId("version-1"),
 			baseRevision: 2,
 			op: "upsert",
-			blobId: "blob-1",
+			blobId: testId("blob-1"),
 			encryptedMetadata: "ciphertext",
 		});
 
@@ -167,11 +168,11 @@ describe("sync protocol schema", () => {
 		expect(parsed.data).toEqual({
 			type: "restore_entry_version",
 			requestId: "request-restore",
-			entryId: "entry-1",
-			versionId: "version-1",
+			entryId: testId("entry-1"),
+			versionId: testId("version-1"),
 			baseRevision: 2,
 			op: "upsert",
-			blobId: "blob-1",
+			blobId: testId("blob-1"),
 			encryptedMetadata: "ciphertext",
 		});
 	});
@@ -182,11 +183,11 @@ describe("sync protocol schema", () => {
 			requestId: "request-restore-batch",
 			restores: [
 				{
-					entryId: "entry-1",
-					versionId: "version-1",
+					entryId: testId("entry-1"),
+					versionId: testId("version-1"),
 					baseRevision: 2,
 					op: "upsert",
-					blobId: "blob-1",
+					blobId: testId("blob-1"),
 					encryptedMetadata: "ciphertext",
 				},
 			],
@@ -202,11 +203,11 @@ describe("sync protocol schema", () => {
 			requestId: "request-restore-batch",
 			restores: [
 				{
-					entryId: "entry-1",
-					versionId: "version-1",
+					entryId: testId("entry-1"),
+					versionId: testId("version-1"),
 					baseRevision: 2,
 					op: "upsert",
-					blobId: "blob-1",
+					blobId: testId("blob-1"),
 					encryptedMetadata: "ciphertext",
 				},
 			],
@@ -219,8 +220,8 @@ describe("sync protocol schema", () => {
 			requestId: "request-commit",
 			mutations: [
 				{
-					mutationId: "mutation-1",
-					entryId: "entry-1",
+					mutationId: testId("mutation-1"),
+					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 1,
 					blobId: null,
@@ -239,8 +240,8 @@ describe("sync protocol schema", () => {
 			requestId: "request-commit",
 			mutations: [
 				{
-					mutationId: "mutation-1",
-					entryId: "entry-1",
+					mutationId: testId("mutation-1"),
+					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 1,
 					blobId: null,
@@ -256,11 +257,11 @@ describe("sync protocol schema", () => {
 			requestId: "request-commit",
 			mutations: [
 				{
-					mutationId: "mutation-1",
+					mutationId: testId("mutation-1"),
 					entryId: "   ",
 					op: "upsert",
 					baseRevision: 0,
-					blobId: "blob-1",
+					blobId: testId("blob-1"),
 					encryptedMetadata: "ciphertext",
 				},
 			],
@@ -282,8 +283,8 @@ describe("sync protocol schema", () => {
 			requestId: "request-commit",
 			mutations: [
 				{
-					mutationId: "mutation-1",
-					entryId: "entry-1",
+					mutationId: testId("mutation-1"),
+					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 0,
 					blobId: null,
@@ -308,11 +309,11 @@ describe("sync protocol schema", () => {
 			requestId: "request-commit",
 			mutations: [
 				{
-					mutationId: "mutation-1",
-					entryId: "entry-1",
+					mutationId: testId("mutation-1"),
+					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 1,
-					blobId: "blob-1",
+					blobId: testId("blob-1"),
 					encryptedMetadata: "ciphertext",
 				},
 			],
@@ -331,19 +332,19 @@ describe("sync protocol schema", () => {
 	it("accepts presence watch and update messages", () => {
 		const watch = parseClientControlMessage({
 			type: "watch_presence",
-			entryIds: ["entry-1", "entry-2"],
+			entryIds: [testId("entry-1"), testId("entry-2")],
 		});
 		expect(watch.success).toBe(true);
 		expect(
 			parseClientControlMessage({
 				type: "watch_presence",
-				entryId: "entry-1",
+				entryId: testId("entry-1"),
 			}).success,
 		).toBe(false);
 
 		const update = parseClientControlMessage({
 			type: "presence_update",
-			entryId: "entry-1",
+			entryId: testId("entry-1"),
 			selection: presenceSelection(3, 4),
 		});
 		expect(update.success).toBe(true);
@@ -352,7 +353,7 @@ describe("sync protocol schema", () => {
 		}
 		expect(update.data).toEqual({
 			type: "presence_update",
-			entryId: "entry-1",
+			entryId: testId("entry-1"),
 			selection: presenceSelection(3, 4),
 		});
 
@@ -368,7 +369,7 @@ describe("sync protocol schema", () => {
 	it("rejects a presence update without an active file", () => {
 		const parsed = parseClientControlMessage({
 			type: "presence_update",
-			entryId: "entry-1",
+			entryId: testId("entry-1"),
 		});
 		expect(parsed.success).toBe(false);
 	});

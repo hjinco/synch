@@ -1,3 +1,5 @@
+import { encodeId } from "../../../db/do/uuid";
+import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { BlobOperationLocks } from "../blobs/operation-locks";
 import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
@@ -31,7 +33,7 @@ describe("vault sync repair", () => {
 		const now = repairTime;
 		stageBlobForTest(
 			sqlite.unitOfWork,
-			"blob-stale",
+			testId("blob-stale"),
 			100,
 			now - STAGED_BLOB_STALE_MS - 1,
 			now - 1,
@@ -48,7 +50,7 @@ describe("vault sync repair", () => {
 		};
 		const service = createRepairControls(sqlite, blobStorage, blobGcService);
 
-		const result = await service.repairSyncState("vault-1");
+		const result = await service.repairSyncState(testId("vault-1"));
 
 		expect(result).toMatchObject({
 			status: "repaired",
@@ -56,8 +58,8 @@ describe("vault sync repair", () => {
 			remainingStaleStagedBlobCount: 0,
 			pause: null,
 		});
-		expect(blobStorage.delete).toHaveBeenCalledWith("vault-1/blob-stale");
-		expect(sqlite.blobStore.readBlob("blob-stale")).toBeNull();
+		expect(blobStorage.delete).toHaveBeenCalledWith(testBlobKey("blob-stale"));
+		expect(sqlite.blobStore.readBlob(testId("blob-stale"))).toBeNull();
 		expect(sqlite.cursorStore.readSyncPause()).toBeNull();
 		expect(blobGcService.scheduleNow).toHaveBeenCalledWith(expect.any(Number));
 	});
@@ -65,7 +67,7 @@ describe("vault sync repair", () => {
 	it("skips a stale staging row that a commit makes live while repair waits", async () => {
 		const runtime = createTestRuntime();
 		const { engine, upload, blobStorage, objects } = await createTestEngine({ runtime });
-		await upload("blob", 7);
+		await upload(testId("blob"), 7);
 		runtime.advanceTo(runtime.now() + STAGED_BLOB_STALE_MS);
 
 		const started = Promise.withResolvers<void>();
@@ -76,7 +78,7 @@ describe("vault sync repair", () => {
 			return objects.has(key);
 		});
 		const commit = engine.entries.commit(author, { mutations: [{
-			entryId: "note", op: "upsert", blobId: "blob", mutationId: "add", baseRevision: 0, encryptedMetadata: "note",
+			entryId: testId("note"), op: "upsert", blobId: testId("blob"), mutationId: testId("add"), baseRevision: 0, encryptedMetadata: "note",
 		}] });
 		await started.promise;
 		const repair = engine.vault.repair(author.vaultId);
@@ -86,16 +88,16 @@ describe("vault sync repair", () => {
 		await expect(repair).resolves.toMatchObject({
 			status: "not_paused", deletedStagedBlobCount: 0, remainingStaleStagedBlobCount: 0,
 		});
-		expect(objects.has("vault-1/blob")).toBe(true);
+		expect(objects.has(testBlobKey("blob"))).toBe(true);
 	});
 
 	it("preserves a recently retried upload when its original stage is stale", async () => {
 		const sqlite = await createSqliteCoordinator();
 		const firstStage = repairTime - STAGED_BLOB_STALE_MS;
-		stageBlobForTest(sqlite.unitOfWork, "retry", 100, firstStage, firstStage + 10);
-		stageBlobForTest(sqlite.unitOfWork, "retry", 100, repairTime - 1, repairTime + 10);
+		stageBlobForTest(sqlite.unitOfWork, testId("retry"), 100, firstStage, firstStage + 10);
+		stageBlobForTest(sqlite.unitOfWork, testId("retry"), 100, repairTime - 1, repairTime + 10);
 		const storage = createBlobStorage();
-		const result = await createRepairControls(sqlite, storage).repairSyncState("vault-1");
+		const result = await createRepairControls(sqlite, storage).repairSyncState(testId("vault-1"));
 
 		expect(result).toMatchObject({ deletedStagedBlobCount: 0, remainingStaleStagedBlobCount: 0 });
 		expect(storage.delete).not.toHaveBeenCalled();
@@ -108,7 +110,7 @@ describe("vault sync repair", () => {
 		const now = repairTime;
 		stageBlobForTest(
 			sqlite.unitOfWork,
-			"blob-referenced",
+			testId("blob-referenced"),
 			100,
 			now - STAGED_BLOB_STALE_MS - 1,
 			now - 1,
@@ -121,16 +123,16 @@ describe("vault sync repair", () => {
 				updated_by_local_vault_id, last_mutation_id
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`,
-			"entry-1",
+			encodeId(testId("entry-1")),
 			1,
-			"blob-referenced",
+			encodeId(testId("blob-referenced")),
 			"metadata",
 			0,
 			1,
 			now,
 			"user-1",
-			"local-1",
-			"mutation-1",
+			encodeId(testId("local-1")),
+			encodeId(testId("mutation-1")),
 		);
 		sqlite.handle.exec(
 			"UPDATE coordinator_state SET sync_paused_at = ?, sync_pause_reason = ? WHERE id = 1",
@@ -140,7 +142,7 @@ describe("vault sync repair", () => {
 		const blobStorage = createBlobStorage();
 		const service = createRepairControls(sqlite, blobStorage);
 
-		const result = await service.repairSyncState("vault-1");
+		const result = await service.repairSyncState(testId("vault-1"));
 
 		expect(result).toMatchObject({
 			status: "manual_repair_required",
@@ -164,7 +166,7 @@ describe("vault sync repair", () => {
 		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
-		).repairSyncState("vault-1");
+		).repairSyncState(testId("vault-1"));
 
 		expect(result).toMatchObject({
 			status: "repaired",
@@ -181,7 +183,7 @@ describe("vault sync repair", () => {
 		const now = repairTime;
 		stageBlobForTest(
 			sqlite.unitOfWork,
-			"blob-stale",
+			testId("blob-stale"),
 			100,
 			now - STAGED_BLOB_STALE_MS - 1,
 			now - 1,
@@ -200,7 +202,7 @@ describe("vault sync repair", () => {
 		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
-		).repairSyncState("vault-1");
+		).repairSyncState(testId("vault-1"));
 
 		expect(result).toMatchObject({
 			status: "manual_repair_required",
@@ -208,7 +210,7 @@ describe("vault sync repair", () => {
 			deletedStagedBlobCount: 0,
 			remainingStaleStagedBlobCount: 0,
 		});
-		expect(sqlite.blobStore.readBlob("blob-stale")).toMatchObject({ state: "deleting" });
+		expect(sqlite.blobStore.readBlob(testId("blob-stale"))).toMatchObject({ state: "deleting" });
 		expect(sqlite.healthStore.readStorageStatus().storageUsedBytes).toBe(100);
 		expect(sqlite.cursorStore.readSyncPause()).not.toBeNull();
 	});
@@ -221,7 +223,7 @@ describe("vault sync repair", () => {
 		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
-		).repairSyncState("vault-1");
+		).repairSyncState(testId("vault-1"));
 
 		expect(result).toMatchObject({
 			status: "not_paused",
@@ -239,7 +241,7 @@ describe("vault sync repair", () => {
 		const now = repairTime;
 		stageBlobForTest(
 			sqlite.unitOfWork,
-			"blob-stale",
+			testId("blob-stale"),
 			100,
 			now - STAGED_BLOB_STALE_MS - 1,
 			now - 1,
@@ -254,7 +256,7 @@ describe("vault sync repair", () => {
 		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
-		).repairSyncState("vault-1");
+		).repairSyncState(testId("vault-1"));
 
 		expect(result).toMatchObject({
 			status: "manual_repair_required",
@@ -268,7 +270,7 @@ describe("vault sync repair", () => {
 			},
 		});
 		expect(blobStorage.delete).not.toHaveBeenCalled();
-		expect(sqlite.blobStore.readBlob("blob-stale")).not.toBeNull();
+		expect(sqlite.blobStore.readBlob(testId("blob-stale"))).not.toBeNull();
 		expect(sqlite.cursorStore.readSyncPause()).toMatchObject({
 			reason: "manual operator hold",
 		});
@@ -281,7 +283,7 @@ describe("vault sync repair", () => {
 		for (let index = 0; index < staleCount; index += 1) {
 			stageBlobForTest(
 				sqlite.unitOfWork,
-				`blob-stale-${index}`,
+				testId(`blob-stale-${index}`),
 				100,
 				now - STAGED_BLOB_STALE_MS - 1,
 				now - 1,
@@ -297,7 +299,7 @@ describe("vault sync repair", () => {
 		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
-		).repairSyncState("vault-1");
+		).repairSyncState(testId("vault-1"));
 
 		expect(result).toMatchObject({
 			status: "manual_repair_required",
@@ -308,7 +310,7 @@ describe("vault sync repair", () => {
 		});
 		expect(blobStorage.delete).not.toHaveBeenCalled();
 		expect(sqlite.cursorStore.readSyncPause()).not.toBeNull();
-		expect(sqlite.blobStore.readBlob("blob-stale-0")).not.toBeNull();
+		expect(sqlite.blobStore.readBlob(testId("blob-stale-0"))).not.toBeNull();
 	});
 });
 
@@ -354,14 +356,14 @@ describe("manual sync pause", () => {
 	it("persists a manual pause, preserves it across repair, and resumes idempotently", async () => {
 		const sqlite = await createSqliteCoordinator();
 		const service = createRepairControls(sqlite, createBlobStorage());
-		const first = service.setSyncPause("vault-1", "excessive requests");
+		const first = service.setSyncPause(testId("vault-1"), "excessive requests");
 		expect(first.syncPause).toMatchObject({ reason: "manual: excessive requests" });
-		expect(service.setSyncPause("vault-1", "another reason")).toEqual(first);
+		expect(service.setSyncPause(testId("vault-1"), "another reason")).toEqual(first);
 		const fresh = createRepairControls(sqlite, createBlobStorage());
-		expect(fresh.readSyncPause("vault-1")).toEqual(first.syncPause);
-		expect(await fresh.repairSyncState("vault-1")).toMatchObject({ status: "manual_repair_required", issue: "unsupported_pause_reason" });
-		expect(fresh.setSyncPause("vault-1", null)).toEqual({ syncPause: null });
-		expect(fresh.setSyncPause("vault-1", null)).toEqual({ syncPause: null });
+		expect(fresh.readSyncPause(testId("vault-1"))).toEqual(first.syncPause);
+		expect(await fresh.repairSyncState(testId("vault-1"))).toMatchObject({ status: "manual_repair_required", issue: "unsupported_pause_reason" });
+		expect(fresh.setSyncPause(testId("vault-1"), null)).toEqual({ syncPause: null });
+		expect(fresh.setSyncPause(testId("vault-1"), null)).toEqual({ syncPause: null });
 	});
 
 	it("does not overwrite or clear an existing repair pause", async () => {
@@ -369,7 +371,7 @@ describe("manual sync pause", () => {
 		sqlite.cursorStore.pauseSync(123, "repair required");
 		const service = createRepairControls(sqlite, createBlobStorage());
 		for (const reason of ["excessive requests", null]) {
-			expect(() => service.setSyncPause("vault-1", reason)).toThrow("sync_repair_required");
+			expect(() => service.setSyncPause(testId("vault-1"), reason)).toThrow("sync_repair_required");
 		}
 		expect(sqlite.cursorStore.readSyncPause()).toEqual({ pausedAt: 123, reason: "repair required" });
 		expect(() => service.setSyncPause("wrong-vault", null)).toThrow();
@@ -379,13 +381,13 @@ describe("manual sync pause", () => {
 		const sqlite = await createSqliteCoordinator();
 		const committing = sqlite.commitEntries(testSession(), {
 			mutations: [{
-				mutationId: "delete-1", entryId: "entry-1", op: "delete", baseRevision: 0,
+				mutationId: testId("delete-1"), entryId: testId("entry-1"), op: "delete", baseRevision: 0,
 				blobId: null, encryptedMetadata: "metadata",
 			}],
 		});
 		sqlite.cursorStore.pauseSync(repairTime, "manual: stop");
 		await expect(committing).rejects.toMatchObject({ code: "sync_paused" });
 		expect(sqlite.cursorStore.currentCursor()).toBe(0);
-		expect(sqlite.entryStore.readEntry("entry-1")).toBeNull();
+		expect(sqlite.entryStore.readEntry(testId("entry-1"))).toBeNull();
 	});
 });

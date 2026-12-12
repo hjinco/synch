@@ -1,3 +1,4 @@
+import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	createSqliteCoordinator,
@@ -26,7 +27,7 @@ describe("SQL and domain GC contract", () => {
 				for (const deleteAfter of [null, now - 1, now, now + 1]) {
 					for (const current of [false, true]) {
 						for (const historyExpiry of [null, now - 1, now, now + 1]) {
-							const id = `blob-${count++}`;
+							const id = testId(`blob-${count++}`);
 							stores.blobs.persistStage(id, {
 								sizeBytes: 1,
 								now: 1,
@@ -43,7 +44,7 @@ describe("SQL and domain GC contract", () => {
 									updatedSeq: 1,
 									updatedAt: 1,
 									updatedByUserId: "user",
-									updatedByLocalVaultId: "local",
+									updatedByLocalVaultId: testId("local"),
 									lastMutationId: id,
 								});
 							if (historyExpiry !== null)
@@ -59,7 +60,7 @@ describe("SQL and domain GC contract", () => {
 									createdAt: 1,
 									expiresAt: historyExpiry,
 									createdByUserId: "user",
-									createdByLocalVaultId: "local",
+									createdByLocalVaultId: testId("local"),
 								});
 							const facts = {
 								state,
@@ -88,7 +89,7 @@ describe("SQL and domain GC contract", () => {
 			}
 			stores.state.adjustStorageUsedBytes(count);
 		});
-		const ids = Array.from({ length: count }, (_, i) => `blob-${i}`);
+		const ids = Array.from({ length: count }, (_, i) => testId(`blob-${i}`));
 		const claims = unitOfWork.run(stores => claimForDeletion(stores, ids, now));
 		expect(claims.sort()).toEqual(expected.sort());
 		const deleted = unitOfWork.run(stores => settleDeletion(stores, claims));
@@ -102,7 +103,7 @@ describe("SQL and domain GC contract", () => {
 		const { unitOfWork } = await createSqliteCoordinator();
 		unitOfWork.run((stores) => {
 			for (let i = 0; i < 12; i++) {
-				const id = `blob-${String(i).padStart(2, "0")}`;
+				const id = testId(`blob-${String(i).padStart(2, "0")}`);
 				stores.blobs.persistStage(id, { sizeBytes: 1, now: 1, deleteAfter: 2 });
 				if (i < 10)
 					stores.entries.upsertEntry({
@@ -114,7 +115,7 @@ describe("SQL and domain GC contract", () => {
 						updatedSeq: 1,
 						updatedAt: 1,
 						updatedByUserId: "user",
-						updatedByLocalVaultId: "local",
+						updatedByLocalVaultId: testId("local"),
 						lastMutationId: id,
 					});
 			}
@@ -124,6 +125,6 @@ describe("SQL and domain GC contract", () => {
 		expect(first).toHaveLength(10);
 		expect(unitOfWork.run(stores => claimForDeletion(stores, first, 2))).toEqual([]);
 		const next = gc.dueBlobIds(2, 1, 2);
-		expect(eligibleClaims(gc, next, 2)).toEqual(["blob-10"]);
+		expect(eligibleClaims(gc, next, 2)).toEqual([testId("blob-10")]);
 	});
 });

@@ -1,3 +1,4 @@
+import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMockCoordinatorSocketService } from "../../../../../test/helpers/coordinator";
@@ -14,7 +15,7 @@ it("reserves storage, notifies connected clients and collects an abandoned uploa
 	const clock = createTestRuntime();
 	const sockets = createMockCoordinatorSocketService();
 	const { engine, upload, objects, alarm } = await createTestEngine({ runtime: clock, socketGateway: sockets });
-	await upload("blob", 100);
+	await upload(testId("blob"), 100);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(100);
 	clock.advanceTo(600);
 	expect(sockets.broadcastStorageStatus).toHaveBeenCalledWith({
@@ -32,20 +33,20 @@ it("quarantines a referenced stale staging record and blocks subsequent transfer
 	const clock = createTestRuntime();
 	const sockets = createMockCoordinatorSocketService();
 	const { engine, sqlite, objects, upload } = await createTestEngine({ runtime: clock, socketGateway: sockets });
-	await upload("blob", 42);
+	await upload(testId("blob"), 42);
 	await engine.entries.commit(author, { mutations: [{
-		entryId: "entry", mutationId: "m1", op: "upsert", blobId: "blob", baseRevision: 0, encryptedMetadata: "encrypted",
+		entryId: testId("entry"), mutationId: testId("m1"), op: "upsert", blobId: testId("blob"), baseRevision: 0, encryptedMetadata: "encrypted",
 	}] });
 	// Simulate a damaged vault with an existing entry pointing at a staged object.
-	sqlite.blobStore.updateState("blob", "staged", 200);
+	sqlite.blobStore.updateState(testId("blob"), "staged", 200);
 	clock.advanceTo(101 + STAGED_BLOB_STALE_MS);
-	await expect(engine.blobs.stage("token", author.vaultId, "blob", 42)).rejects.toMatchObject({ code: "sync_paused" });
-	expect(engine.vault.readSyncPause(author.vaultId)?.reason).toContain("blob");
+	await expect(engine.blobs.stage("token", author.vaultId, testId("blob"), 42)).rejects.toMatchObject({ code: "sync_paused" });
+	expect(engine.vault.readSyncPause(author.vaultId)?.reason).toContain(testId("blob"));
 	expect(sockets.closeAllSockets).toHaveBeenCalledWith(1013, "sync paused for vault repair");
-	await expect(engine.blobs.stage("token", author.vaultId, "new", 3)).rejects.toMatchObject({ code: "sync_paused" });
-	await expect(engine.blobs.delete("token", author.vaultId, "blob")).rejects.toMatchObject({ code: "sync_paused" });
-	await engine.blobs.abort(author.vaultId, "blob");
-	expect([...objects]).toEqual(["vault-1/blob"]);
+	await expect(engine.blobs.stage("token", author.vaultId, testId("new"), 3)).rejects.toMatchObject({ code: "sync_paused" });
+	await expect(engine.blobs.delete("token", author.vaultId, testId("blob"))).rejects.toMatchObject({ code: "sync_paused" });
+	await engine.blobs.abort(author.vaultId, testId("blob"));
+	expect([...objects]).toEqual([testBlobKey("blob")]);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(42);
 });
 
@@ -59,18 +60,18 @@ it("retains an authenticated upload when cancellation arrives after token expiry
 			},
 		}),
 	});
-	await upload("blob", 3);
+	await upload(testId("blob"), 3);
 	expired = true;
-	await engine.blobs.abort(author.vaultId, "blob");
-	await expect(engine.blobs.abort("other-vault", "blob")).rejects.toMatchObject({ code: "vault_mismatch" });
-	expect([...objects]).toEqual(["vault-1/blob"]);
+	await engine.blobs.abort(author.vaultId, testId("blob"));
+	await expect(engine.blobs.abort("other-vault", testId("blob"))).rejects.toMatchObject({ code: "vault_mismatch" });
+	expect([...objects]).toEqual([testBlobKey("blob")]);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(3);
 });
 
 it("rejects a misrouted reservation before allocating storage", async () => {
 	const { engine, sqlite } = await createTestEngine();
-	await expect(engine.blobs.stage("token", "other", "blob", 5)).rejects.toMatchObject({ code: "vault_mismatch" });
-	expect(sqlite.blobStore.readBlob("blob")).toBeNull();
+	await expect(engine.blobs.stage("token", "other", testId("blob"), 5)).rejects.toMatchObject({ code: "vault_mismatch" });
+	expect(sqlite.blobStore.readBlob(testId("blob"))).toBeNull();
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
 });
 
@@ -87,10 +88,10 @@ it("revalidates the upload token after waiting for quota cleanup", async () => {
 		}),
 	});
 	await engine.vault.applyPolicy(author.vaultId, { ...DEFAULT_TEST_LIMITS, storageLimitBytes: 3 });
-	await upload("old", 3);
+	await upload(testId("old"), 3);
 	clock.advanceTo(110);
 	const deletion = holdNextDeletion();
-	const queued = upload("next", 3);
+	const queued = upload(testId("next"), 3);
 	await deletion.started;
 	expired = true;
 	deletion.release();
@@ -101,7 +102,7 @@ it("revalidates the upload token after waiting for quota cleanup", async () => {
 it("retries a transient alarm failure without reserving upload bytes twice", async () => {
 	const { engine, upload, alarm } = await createTestEngine({ runtime: createTestRuntime(), blobGracePeriodMs: 10 });
 	alarm.setAlarm.mockImplementationOnce(() => { throw new Error("alarm unavailable"); });
-	await upload("blob", 9);
+	await upload(testId("blob"), 9);
 	expect(alarm.setAlarm).toHaveBeenCalledTimes(2);
 	expect(alarm.getAlarm()).toBe(30_100);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(9);
@@ -109,20 +110,20 @@ it("retries a transient alarm failure without reserving upload bytes twice", asy
 
 it("keeps a referenced blob on explicit deletion", async () => {
 	const { engine, upload, objects } = await createTestEngine();
-	await upload("blob", 42);
+	await upload(testId("blob"), 42);
 	await engine.entries.commit(author, { mutations: [{
-		entryId: "entry", mutationId: "m1", op: "upsert", blobId: "blob", baseRevision: 0, encryptedMetadata: "encrypted",
+		entryId: testId("entry"), mutationId: testId("m1"), op: "upsert", blobId: testId("blob"), baseRevision: 0, encryptedMetadata: "encrypted",
 	}] });
-	await engine.blobs.delete("token", author.vaultId, "blob");
-	expect([...objects]).toEqual(["vault-1/blob"]);
+	await engine.blobs.delete("token", author.vaultId, testId("blob"));
+	expect([...objects]).toEqual([testBlobKey("blob")]);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(42);
 });
 
 it("rejects a size conflict or exhausted quota without increasing usage", async () => {
 	const { engine, upload } = await createTestEngine();
 	await engine.vault.applyPolicy(author.vaultId, { ...DEFAULT_TEST_LIMITS, storageLimitBytes: 43 });
-	await upload("blob", 43);
-	await expect(engine.blobs.stage("token", author.vaultId, "blob", 42)).rejects.toMatchObject({ code: "blob_size_changed" });
-	await expect(engine.blobs.stage("token", author.vaultId, "new", 1)).rejects.toMatchObject({ code: "quota_exceeded" });
+	await upload(testId("blob"), 43);
+	await expect(engine.blobs.stage("token", author.vaultId, testId("blob"), 42)).rejects.toMatchObject({ code: "blob_size_changed" });
+	await expect(engine.blobs.stage("token", author.vaultId, testId("new"), 1)).rejects.toMatchObject({ code: "quota_exceeded" });
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(43);
 });

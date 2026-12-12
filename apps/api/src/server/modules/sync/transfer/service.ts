@@ -1,3 +1,4 @@
+import { uuid } from "../../../platform/uuid";
 import type {
 	BlobDownloadInput,
 	BlobObjectKeyBuilder,
@@ -9,7 +10,6 @@ import type {
 	UploadBlob,
 } from "./contracts";
 import { BlobTransferApplicationError } from "./errors";
-import { isSafeBlobId } from "./id-policy";
 
 export class BlobTransferService implements UploadBlob, DownloadBlob {
 	constructor(
@@ -22,7 +22,7 @@ export class BlobTransferService implements UploadBlob, DownloadBlob {
 	) {}
 
 	async uploadBlob(input: BlobUploadInput): Promise<BlobUploadResponse> {
-		if (!isSafeBlobId(input.vaultId) || !isSafeBlobId(input.blobId)) {
+		if (!uuid.safeParse(input.vaultId).success || !uuid.safeParse(input.blobId).success) {
 			throw new BlobTransferApplicationError("invalid_id");
 		}
 		await this.tokenVerifier.verifySyncToken(input.token, input.vaultId);
@@ -69,7 +69,7 @@ export class BlobTransferService implements UploadBlob, DownloadBlob {
 	}
 
 	async downloadBlob(input: BlobDownloadInput): Promise<ReadableStream<Uint8Array> | null> {
-		if (!isSafeBlobId(input.vaultId) || !isSafeBlobId(input.blobId)) {
+		if (!uuid.safeParse(input.vaultId).success || !uuid.safeParse(input.blobId).success) {
 			throw new BlobTransferApplicationError("invalid_id");
 		}
 		await this.tokenVerifier.verifySyncToken(input.token, input.vaultId);

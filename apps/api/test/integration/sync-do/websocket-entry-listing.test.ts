@@ -1,3 +1,4 @@
+import { testId } from "../../helpers/uuid";
 import { describe, expect, it } from "vitest";
 import type { ClientControlMessage } from "../../../src/server/modules/sync/websocket/requests";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
@@ -14,7 +15,7 @@ async function withVaultSocket(
 	run: (connection: { socket: WebSocket; vaultId: string; token: string }) => Promise<void>,
 ) {
 	const { vaultId, sessionCookie } = await signUpAndCreateVault();
-	const { token } = await issueSyncToken(sessionCookie, vaultId, "entry-listing-device");
+	const { token } = await issueSyncToken(sessionCookie, vaultId, testId("entry-listing-device"));
 	const response = await apiRequest(`/v1/vaults/${vaultId}/socket`, {
 		headers: { authorization: `Bearer ${token}`, upgrade: "websocket" },
 	});
@@ -37,7 +38,7 @@ async function saveEntry(
 ) {
 	const { socket, vaultId, token } = connection;
 	const revision = baseRevision + 1;
-	const blobId = `${entryId}-blob-${revision}`;
+	const blobId = testId(`${entryId}-blob-${revision}`);
 	const encryptedMetadata = `metadata-${entryId}-${revision}`;
 	const body = new TextEncoder().encode(`ciphertext-${entryId}-${revision}`);
 	const uploaded = await apiRequest(`/v1/vaults/${vaultId}/blobs/${blobId}`, {
@@ -55,7 +56,7 @@ async function saveEntry(
 		requestId: `commit-${entryId}-${revision}`,
 		mutations: [{
 			entryId,
-			mutationId: `mutation-${entryId}-${revision}`,
+			mutationId: testId(`mutation-${entryId}-${revision}`),
 			op: "upsert",
 			baseRevision,
 			blobId,
@@ -72,8 +73,8 @@ async function saveEntry(
 describe("WebSocket entry listing", () => {
 	it("returns a page of persisted entry-state deltas", async () => {
 		await withVaultSocket(async (connection) => {
-			await saveEntry(connection, "earlier-entry");
-			const later = await saveEntry(connection, "later-entry");
+			await saveEntry(connection, testId("earlier-entry"));
+			const later = await saveEntry(connection, testId("later-entry"));
 
 			const reply = await sendControlMessage(connection.socket, {
 				type: "list_entry_states",
@@ -98,8 +99,8 @@ describe("WebSocket entry listing", () => {
 
 	it("returns only the entry requested for targeted recovery", async () => {
 		await withVaultSocket(async (connection) => {
-			await saveEntry(connection, "unrequested-entry");
-			const requested = await saveEntry(connection, "requested-entry");
+			await saveEntry(connection, testId("unrequested-entry"));
+			const requested = await saveEntry(connection, testId("requested-entry"));
 
 			const reply = await sendControlMessage(connection.socket, {
 				type: "list_entry_states",
@@ -108,7 +109,7 @@ describe("WebSocket entry listing", () => {
 				targetCursor: null,
 				after: null,
 				limit: 10,
-				entryIds: [requested.entryId, "missing-entry"],
+				entryIds: [requested.entryId, testId("missing-entry")],
 			});
 
 			expect(reply).toMatchObject({
@@ -142,8 +143,8 @@ describe("WebSocket entry listing", () => {
 
 	it("returns persisted entry versions", async () => {
 		await withVaultSocket(async (connection) => {
-			await saveEntry(connection, "entry-with-history");
-			const current = await saveEntry(connection, "entry-with-history", 1);
+			await saveEntry(connection, testId("entry-with-history"));
+			const current = await saveEntry(connection, testId("entry-with-history"), 1);
 
 			const reply = await sendControlMessage(connection.socket, {
 				type: "list_entry_versions",

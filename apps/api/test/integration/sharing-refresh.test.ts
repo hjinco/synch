@@ -1,3 +1,4 @@
+import { testId } from "../helpers/uuid";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
@@ -25,7 +26,7 @@ describe("scheduled sharing refresh", () => {
 		await db.insert(schema.vaultMembership).values({
 			vaultId: owner.vaultId, userId: member.userId, status: "active",
 		});
-		const token = await issueSyncToken(member.sessionCookie, owner.vaultId, "member-device");
+		const token = await issueSyncToken(member.sessionCookie, owner.vaultId, testId("member-device"));
 		const response = await apiRequest(`/v1/vaults/${owner.vaultId}/socket`, {
 			headers: {
 				Upgrade: "websocket",

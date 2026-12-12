@@ -1,3 +1,4 @@
+import { testId } from "../../../../../test/helpers/uuid";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
@@ -9,19 +10,19 @@ afterEach(closeAllTestSqliteCoordinators);
 async function historyFixture(runtime = createTestRuntime()) {
 	const { engine, upload, objects } = await createTestEngine({ runtime });
 	const { entries } = engine;
-	const entryId = "entry";
+	const entryId = testId("entry");
 	const list = () => entries.listStates(author, { sinceCursor: 0, targetCursor: null, after: null, limit: 10 });
 	const history = async () => (await entries.listVersions(author, { entryId, before: null, limit: 10 })).versions;
-	await upload("blob", 10);
+	await upload(testId("blob"), 10);
 	for (const [baseRevision, encryptedMetadata] of ["created", "sampled", "current"].entries()) {
 		await entries.commit(author, { mutations: [{
-			entryId, baseRevision, encryptedMetadata, mutationId: encryptedMetadata, op: "upsert", blobId: "blob",
+			entryId, baseRevision, encryptedMetadata, mutationId: testId(encryptedMetadata), op: "upsert", blobId: testId("blob"),
 		}] });
 	}
 	const target = (await history()).find((version) => version.sourceRevision === 2);
 	if (!target) throw new Error("missing sampled version");
 	const restore: RestoreInput = {
-		entryId, baseRevision: 3, versionId: target.versionId, op: "upsert", blobId: "blob",
+		entryId, baseRevision: 3, versionId: target.versionId, op: "upsert", blobId: testId("blob"),
 		encryptedMetadata: "client-reencrypted",
 	};
 	return { engine, entries, list, history, restore, objects };
@@ -29,13 +30,13 @@ async function historyFixture(runtime = createTestRuntime()) {
 
 it("checks a shared object once and reports missing objects separately from missing rows", async () => {
 	const { engine, upload, objects, blobStorage } = await createTestEngine();
-	await upload("shared", 10);
-	await engine.blobs.stage("token", author.vaultId, "missing", 20);
-	objects.add(`${author.vaultId}/untracked`);
+	await upload(testId("shared"), 10);
+	await engine.blobs.stage("token", author.vaultId, testId("missing"), 20);
+	objects.add(`${author.vaultId}/${testId("untracked")}`);
 	using exists = vi.spyOn(blobStorage, "exists");
 	const result = await engine.entries.commit(author, {
-		mutations: ["shared", "missing", "untracked", "shared"].map((blobId, index) => ({
-			entryId: `e${index}`, mutationId: `m${index}`, op: "upsert", baseRevision: 0, blobId, encryptedMetadata: "sealed",
+		mutations: [testId("shared"), testId("missing"), testId("untracked"), testId("shared")].map((blobId, index) => ({
+			entryId: testId(`e${index}`), mutationId: testId(`m${index}`), op: "upsert", baseRevision: 0, blobId, encryptedMetadata: "sealed",
 		})),
 	});
 	expect(exists).toHaveBeenCalledTimes(3);
@@ -77,7 +78,7 @@ it("restores eligible items, keeps the previous ciphertext in history and report
 			{ status: "rejected", code: "stale_revision", expectedBaseRevision: 4, receivedBaseRevision: 3 },
 		],
 	});
-	expect((await list()).entries).toMatchObject([{ revision: 4, blobId: "blob", encryptedMetadata: "client-reencrypted" }]);
+	expect((await list()).entries).toMatchObject([{ revision: 4, blobId: testId("blob"), encryptedMetadata: "client-reencrypted" }]);
 	expect((await history()).filter((version) => version.reason === "before_restore")).toMatchObject([
 		{ sourceRevision: 3, encryptedMetadata: "current" },
 	]);
@@ -86,7 +87,7 @@ it("restores eligible items, keeps the previous ciphertext in history and report
 it("keeps deleted history when a paused vault rejects purge", async () => {
 	const { engine, entries, history, restore } = await historyFixture();
 	await entries.commit(author, { mutations: [{
-		entryId: restore.entryId, baseRevision: 3, mutationId: "delete", op: "delete", blobId: null, encryptedMetadata: "deleted",
+		entryId: restore.entryId, baseRevision: 3, mutationId: testId("delete"), op: "delete", blobId: null, encryptedMetadata: "deleted",
 	}] });
 	const before = await history();
 	engine.vault.setSyncPause(author.vaultId, "stop");

@@ -1,3 +1,4 @@
+import { testId } from "../../../../../test/helpers/uuid";
 import { describe, expect, it } from "vitest";
 
 import { VerifySyncTokenService } from "./service";
@@ -12,8 +13,8 @@ describe("sync token request authentication", () => {
 		const verifier = createRequestTokenVerifier(new VerifySyncTokenService(codec));
 		const bearer = await codec.signSyncToken({
 			sub: "user-1",
-			vaultId: "vault-1",
-			localVaultId: "local-vault-1",
+			vaultId: testId("vault-1"),
+			localVaultId: testId("local-vault-1"),
 			displayName: "User",
 			scope: "vault:sync",
 			iat: Math.floor(Date.now() / 1000),
@@ -21,8 +22,8 @@ describe("sync token request authentication", () => {
 		});
 		const protocol = await codec.signSyncToken({
 			sub: "user-1",
-			vaultId: "vault-2",
-			localVaultId: "local-vault-1",
+			vaultId: testId("vault-2"),
+			localVaultId: testId("local-vault-1"),
 			displayName: "User",
 			scope: "vault:sync",
 			iat: Math.floor(Date.now() / 1000),
@@ -36,8 +37,8 @@ describe("sync token request authentication", () => {
 		});
 
 		expect(readSyncTokenFromRequest(request)).toBe(bearer);
-		await expect(verifier.requireSyncToken(request, "vault-1")).resolves.toMatchObject({
-			vaultId: "vault-1",
+		await expect(verifier.requireSyncToken(request, testId("vault-1"))).resolves.toMatchObject({
+			vaultId: testId("vault-1"),
 		});
 	});
 

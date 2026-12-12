@@ -2,7 +2,8 @@ import type {
 	CurrentEntry,
 	CommittedEntry,
 } from "../../domain/replication/revision";
-import { eq } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gt, inArray, isNotNull, lt, lte, or } from "drizzle-orm";
+import { compareIds, idBatches } from "./id-batches";
 
 import * as doSchema from "../../../db/do";
 import type { DeletedEntryPageCursor, EntryStatePageCursor } from "../../domain/replication/types";
@@ -11,6 +12,15 @@ import type {
 	EntryState,
 } from "../../domain/replication/projections";
 import type { CoordinatorStorageHandle } from "./storage-handle";
+
+function stateFilter(since: number, target: number, ids?: string[]) {
+	const { entries } = doSchema;
+	return and(
+		gt(entries.updatedSeq, since),
+		lte(entries.updatedSeq, target),
+		ids && inArray(entries.entryId, ids),
+	);
+}
 
 export class CoordinatorEntryStore {
 	constructor(private readonly handle: CoordinatorStorageHandle) {}
@@ -22,79 +32,55 @@ export class CoordinatorEntryStore {
 		limit: number,
 		entryIds?: readonly string[],
 	): EntryState[] {
-		const rows = this.handle
-			.exec<{
-				entry_id: string;
-				revision: number;
-				blob_id: string | null;
-				blob_size: number | null;
-				encrypted_metadata: string;
-				deleted: number;
-				updated_seq: number;
-				updated_at: number;
-			}>(
-				`
-				SELECT
-					entry_id,
-					revision,
-					blob_id,
-					encrypted_metadata,
-					deleted,
-					updated_seq,
-					updated_at,
-					(SELECT size_bytes FROM blobs WHERE blobs.blob_id = entries.blob_id) AS blob_size
-				FROM entries
-				WHERE updated_seq > ?
-					AND updated_seq <= ?
-					${entryIds ? "AND entry_id IN (SELECT value FROM json_each(?))" : ""}
-					AND (
-						? IS NULL
-						OR updated_seq > ?
-						OR (updated_seq = ? AND entry_id > ?)
-					)
-				ORDER BY updated_seq ASC, entry_id ASC
-				LIMIT ?
-				`,
-				sinceCursor,
-				targetCursor,
-				...(entryIds ? [JSON.stringify(entryIds)] : []),
-				after?.updatedSeq ?? null,
-				after?.updatedSeq ?? null,
-				after?.updatedSeq ?? null,
-				after?.entryId ?? null,
-				limit,
-			)
-			.toArray();
+		const { entries, blobs } = doSchema;
+		const batches = entryIds ? idBatches(entryIds) : [undefined];
+		const rows = batches.flatMap(ids => this.handle.db.select({
+			entryId: entries.entryId,
+			revision: entries.revision,
+			blobId: entries.blobId,
+			blobSize: blobs.sizeBytes,
+			encryptedMetadata: entries.encryptedMetadata,
+			deleted: entries.deleted,
+			updatedSeq: entries.updatedSeq,
+			updatedAt: entries.updatedAt,
+		})
+			.from(entries)
+			.leftJoin(blobs, eq(entries.blobId, blobs.blobId))
+			.where(and(
+				stateFilter(sinceCursor, targetCursor, ids),
+				after ? or(
+					gt(entries.updatedSeq, after.updatedSeq),
+					and(eq(entries.updatedSeq, after.updatedSeq), gt(entries.entryId, after.entryId)),
+				) : undefined,
+			))
+			.orderBy(asc(entries.updatedSeq), asc(entries.entryId))
+			.limit(limit)
+			.all());
 
-		return rows.map((row) => ({
-			entryId: row.entry_id,
-			revision: Number(row.revision),
-			blobId: row.blob_id,
-			blobSize: Number(row.deleted) !== 0 || row.blob_size === null ? null : Number(row.blob_size),
-			encryptedMetadata: row.encrypted_metadata,
-			deleted: Number(row.deleted) !== 0,
-			updatedSeq: Number(row.updated_seq),
-			updatedAt: Number(row.updated_at),
+		// Each batch can contribute at most one page. Merge before trimming so
+		// the continuation is independent of the caller's ID order.
+		if (batches.length > 1) {
+			rows.sort((a, b) => a.updatedSeq - b.updatedSeq || compareIds(a.entryId, b.entryId));
+			rows.length = Math.min(rows.length, limit);
+		}
+		return rows.map(row => ({
+			...row,
+			blobSize: row.deleted ? null : row.blobSize,
+			deleted: Boolean(row.deleted),
 		}));
 	}
 
 	countEntryStates(sinceCursor: number, targetCursor: number, entryIds?: readonly string[]): number {
-		const row = this.handle
-			.exec<{ total: number }>(
-				`
-				SELECT COUNT(*) AS total
-				FROM entries
-				WHERE updated_seq > ?
-					AND updated_seq <= ?
-					${entryIds ? "AND entry_id IN (SELECT value FROM json_each(?))" : ""}
-				`,
-				sinceCursor,
-				targetCursor,
-				...(entryIds ? [JSON.stringify(entryIds)] : []),
-			)
-			.one();
-
-		return Number(row.total);
+		const batches = entryIds ? idBatches(entryIds) : [undefined];
+		let total = 0;
+		for (const ids of batches) {
+			const row = this.handle.db.select({ total: count() })
+				.from(doSchema.entries)
+				.where(stateFilter(sinceCursor, targetCursor, ids))
+				.get();
+			total += row!.total;
+		}
+		return total;
 	}
 
 	listDeletedEntries(
@@ -102,53 +88,31 @@ export class CoordinatorEntryStore {
 		now: number,
 		limit: number,
 	): DeletedEntry[] {
-		const rows = this.handle
-			.exec<{
-				entry_id: string;
-				revision: number;
-				encrypted_metadata: string;
-				deleted_at: number;
-			}>(
-				`
-				SELECT
-					entry_id,
-					revision,
-					encrypted_metadata,
-					updated_at AS deleted_at
-				FROM entries
-				WHERE deleted = 1
-					AND revision > 0
-					AND (
-						? IS NULL
-						OR updated_at < ?
-						OR (updated_at = ? AND entry_id < ?)
-					)
-					AND EXISTS (
-						SELECT 1
-						FROM entry_versions
-						WHERE entry_versions.entry_id = entries.entry_id
-							AND entry_versions.op_type = 'upsert'
-							AND entry_versions.blob_id IS NOT NULL
-							AND entry_versions.expires_at > ?
-					)
-				ORDER BY updated_at DESC, entry_id DESC
-				LIMIT ?
-				`,
-				before?.deletedAt ?? null,
-				before?.deletedAt ?? null,
-				before?.deletedAt ?? null,
-				before?.entryId ?? null,
-				now,
-				limit,
-			)
-			.toArray();
-
-		return rows.map((row) => ({
-			entryId: row.entry_id,
-			revision: Number(row.revision),
-			encryptedMetadata: row.encrypted_metadata,
-			deletedAt: Number(row.deleted_at),
-		}));
+		const { entries, entryVersions } = doSchema;
+		return this.handle.db.select({
+			entryId: entries.entryId,
+			revision: entries.revision,
+			encryptedMetadata: entries.encryptedMetadata,
+			deletedAt: entries.updatedAt,
+		})
+			.from(entries)
+			.where(and(
+				eq(entries.deleted, 1),
+				gt(entries.revision, 0),
+				before ? or(
+					lt(entries.updatedAt, before.deletedAt),
+					and(eq(entries.updatedAt, before.deletedAt), lt(entries.entryId, before.entryId)),
+				) : undefined,
+				exists(this.handle.db.select({ id: entryVersions.entryId }).from(entryVersions).where(and(
+					eq(entryVersions.entryId, entries.entryId),
+					eq(entryVersions.opType, "upsert"),
+					isNotNull(entryVersions.blobId),
+					gt(entryVersions.expiresAt, now),
+				))),
+			))
+			.orderBy(desc(entries.updatedAt), desc(entries.entryId))
+			.limit(limit)
+			.all();
 	}
 
 	readEntry(entryId: string): CurrentEntry | null {

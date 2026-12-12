@@ -64,6 +64,13 @@
       "when": 1790557279952,
       "tag": "0008_sync_access_revocations",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797081661541,
+      "tag": "0009_pack_uuid_ids",
+      "breakpoints": true
     }
   ]
 }

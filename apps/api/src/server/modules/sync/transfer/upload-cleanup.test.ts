@@ -1,3 +1,4 @@
+import { testId } from "../../../../../test/helpers/uuid";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -46,7 +47,7 @@ it("retains a completed object after a failed retry until GC removes its object 
 		mayCollect: async () => true,
 	});
 	const verifier = { verifySyncToken: vi.fn(async () => ({
-		sub: "user", displayName: "User", vaultId: "vault-1", localVaultId: "device", scope: "vault:sync" as const, iat: 0, exp: 10_000,
+		sub: "user", displayName: "User", vaultId: testId("vault-1"), localVaultId: testId("device"), scope: "vault:sync" as const, iat: 0, exp: 10_000,
 	})) };
 	const blobs = createBlobOperations({
 		activity,
@@ -65,24 +66,24 @@ it("retains a completed object after a failed retry until GC removes its object 
 		canReadBlob: ({ vaultId, blobId, token }) => blobs.canRead(vaultId, blobId, token),
 	}, storage, keys);
 	const upload = (text: string) => transfer.uploadBlob({
-		vaultId: "vault-1", blobId: "blob", token: "token", declaredSizeBytes: 4,
+		vaultId: testId("vault-1"), blobId: testId("blob"), token: "token", declaredSizeBytes: 4,
 		body: new Response(text).body!,
 	});
 
 	await upload("good");
 	runtime.advanceTo(1_010);
 	await expect(upload("bad")).rejects.toMatchObject({ code: "size_mismatch" });
-	expect(await new Response(await storage.download("vault-1/blob")).text()).toBe("good");
-	expect(blobStore.readBlob("blob")).toMatchObject({ state: "staged", deleteAfter: 1_110 });
+	expect(await new Response(await storage.download(`${testId("vault-1")}/${testId("blob")}`)).text()).toBe("good");
+	expect(blobStore.readBlob(testId("blob"))).toMatchObject({ state: "staged", deleteAfter: 1_110 });
 	expect(healthStore.readStorageStatus().storageUsedBytes).toBe(4);
 	expect(scheduler.ensureArmed).toHaveBeenCalled();
 
 	runtime.advanceTo(1_109);
-	await gc.runGc("vault-1");
-	expect(await storage.exists("vault-1/blob")).toBe(true);
+	await gc.runGc(testId("vault-1"));
+	expect(await storage.exists(`${testId("vault-1")}/${testId("blob")}`)).toBe(true);
 	runtime.advanceTo(1_110);
-	await gc.runGc("vault-1");
-	expect(await storage.exists("vault-1/blob")).toBe(false);
-	expect(blobStore.readBlob("blob")).toBeNull();
+	await gc.runGc(testId("vault-1"));
+	expect(await storage.exists(`${testId("vault-1")}/${testId("blob")}`)).toBe(false);
+	expect(blobStore.readBlob(testId("blob"))).toBeNull();
 	expect(healthStore.readStorageStatus().storageUsedBytes).toBe(0);
 });

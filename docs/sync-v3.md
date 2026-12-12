@@ -315,8 +315,8 @@ The manifest ID is the root ID. Generate random UUIDs unique across kinds
 within a vault. For each new v3 reservation, generate a separate random
 UUIDv4 on the server and persist it as `blobs.storage_generation` in the
 reservation transaction. Use its canonical lowercase text in the physical
-key. Keep logical IDs as TEXT for compatibility. Clients cannot choose the
-generation. It stays out of manifests, encryption contexts and wire IDs.
+key. Clients cannot choose the generation. It stays out of manifests,
+encryption contexts and wire IDs.
 Retries and reused blocks keep it. A new allocation after row removal gets
 a fresh generation, so a delayed DELETE targets only the old physical key.
 This also avoids reissuing a sequence after database recovery.
@@ -334,10 +334,8 @@ identifiers appear. Bind binary values in raw SQL, including lookup keys.
 | `blobs.storage_generation` | Unique UUIDv4 per physical v3 allocation. Null for legacy objects. |
 | `transfers.transfer_id` | One UUID per upload session or read lease. |
 
-Keep all existing identifiers and their references as TEXT, including
-blob, root, object, entry, owner, user, local vault and mutation IDs.
-Existing values may be opaque strings. No legacy ID conversion or object
-rename is required. Digests and request hashes remain 32-byte values.
+Store UUIDs and their references as 16-byte BLOBs. Better Auth user IDs
+remain TEXT. Digests and request hashes remain 32-byte values.
 
 ### Recovery
 
@@ -867,7 +865,7 @@ The following checks belong to the implementation PR. Use synthetic
 metadata, bounded fixtures and simulated storage responses on Cloudflare
 and Node. A physical 1 TB test vault is unnecessary.
 
-- Upgrade populated 0008 databases using the bundled and filesystem
+- Upgrade populated 0009 databases using the bundled and filesystem
   migrations. Verify the three new tables, v2 defaults, unchanged keys,
   preserved limits and counters, and ordered purge with foreign keys enabled.
 - Exercise root kinds, envelope bounds, ownership, duplicate reservations,
@@ -911,7 +909,7 @@ and [compatibility fixtures](../packages/sync-runtime/tests/fixtures/README.md).
 
 ## Appendix. Vault database migration
 
-This SQL is a design draft against the current 0008 schema. The follow-up
+This SQL is a design draft against the current 0009 schema. The follow-up
 PR will package it for both runtimes. Retain the existing `(state, delete_after)`
 index. Membership foreign keys protect roots and children until detachment.
 Validate leases transactionally because expired session rows may outlive
@@ -923,7 +921,7 @@ enabled and verify the legacy usage counter and object keys after upgrade.
 
 ```sql
 ALTER TABLE blobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'whole';
-ALTER TABLE blobs ADD COLUMN owner_entry_id TEXT;
+ALTER TABLE blobs ADD COLUMN owner_entry_id BLOB;
 ALTER TABLE blobs ADD COLUMN cipher_sha256 BLOB;
 ALTER TABLE blobs ADD COLUMN io_until INTEGER;
 ALTER TABLE blobs ADD COLUMN storage_generation BLOB
@@ -939,8 +937,8 @@ ALTER TABLE coordinator_state ADD COLUMN usage_epoch INTEGER NOT NULL DEFAULT 0
     CHECK (usage_epoch >= 0);
 
 CREATE TABLE root_members (
-    root_id TEXT NOT NULL REFERENCES blobs(blob_id),
-    object_id TEXT NOT NULL REFERENCES blobs(blob_id),
+    root_id BLOB NOT NULL REFERENCES blobs(blob_id),
+    object_id BLOB NOT NULL REFERENCES blobs(blob_id),
     declaration_page INTEGER NOT NULL CHECK (declaration_page >= 0),
     PRIMARY KEY (root_id, object_id),
     CHECK (root_id <> object_id)
@@ -951,8 +949,8 @@ CREATE INDEX idx_members_page ON root_members(root_id, declaration_page, object_
 CREATE TABLE transfers (
     transfer_id BLOB PRIMARY KEY NOT NULL CHECK (length(transfer_id) = 16),
     direction TEXT NOT NULL CHECK (direction IN ('upload','read')),
-    user_id TEXT NOT NULL, local_vault_id TEXT NOT NULL, entry_id TEXT NOT NULL,
-    root_id TEXT NOT NULL, mutation_id TEXT, base_revision INTEGER,
+    user_id TEXT NOT NULL, local_vault_id BLOB NOT NULL, entry_id BLOB NOT NULL,
+    root_id BLOB NOT NULL, mutation_id BLOB, base_revision INTEGER,
     phase TEXT NOT NULL CHECK (phase IN ('open','sealed','committed','closed')),
     expires_at INTEGER NOT NULL, next_page INTEGER NOT NULL DEFAULT 0,
     expected_members INTEGER, declared_members INTEGER NOT NULL DEFAULT 0,
@@ -969,8 +967,8 @@ CREATE UNIQUE INDEX idx_active_upload_mutation ON transfers(local_vault_id, muta
     WHERE direction = 'upload' AND phase IN ('open','sealed');
 
 CREATE TABLE mutation_receipts (
-    local_vault_id TEXT NOT NULL, mutation_id TEXT NOT NULL,
-    user_id TEXT NOT NULL, entry_id TEXT NOT NULL,
+    local_vault_id BLOB NOT NULL, mutation_id BLOB NOT NULL,
+    user_id TEXT NOT NULL, entry_id BLOB NOT NULL,
     request_hash BLOB NOT NULL CHECK (length(request_hash) = 32),
     restore_source_revision INTEGER CHECK (restore_source_revision > 0),
     revision INTEGER NOT NULL CHECK (revision > 0),

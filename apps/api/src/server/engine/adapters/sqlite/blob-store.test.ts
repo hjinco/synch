@@ -1,3 +1,5 @@
+import { encodeId } from "../../../db/do/uuid";
+import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SyncCoordinatorApplicationError } from "../../application/errors";
@@ -21,10 +23,10 @@ describe("sqlite backend: blob staging", () => {
 		const { unitOfWork, blobStore, healthStore } =
 			await createSqliteCoordinator();
 
-		await stage(unitOfWork, "blob-1", 1_000, 100, 200);
+		await stage(unitOfWork, testId("blob-1"), 1_000, 100, 200);
 
-		expect(blobStore.readBlob("blob-1")).toMatchObject({
-			blobId: "blob-1",
+		expect(blobStore.readBlob(testId("blob-1"))).toMatchObject({
+			blobId: testId("blob-1"),
 			state: "staged",
 			sizeBytes: 1_000,
 		});
@@ -34,16 +36,16 @@ describe("sqlite backend: blob staging", () => {
 	it("retries an unreferenced stale stage without pausing or changing its creation time", async () => {
 		const { unitOfWork, blobStore, cursorStore } =
 			await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-stale", 1_000, 100, 200);
+		await stage(unitOfWork, testId("blob-stale"), 1_000, 100, 200);
 
 		const retriedAt = 100 + 60 * 60 * 1000;
 		await expect(
-			stage(unitOfWork, "blob-stale", 1_000, retriedAt, retriedAt + 100),
+			stage(unitOfWork, testId("blob-stale"), 1_000, retriedAt, retriedAt + 100),
 		).resolves.toEqual({
 			status: "staged",
 		});
 		expect(cursorStore.readSyncPause()).toBeNull();
-		expect(blobStore.readBlob("blob-stale")).toMatchObject({
+		expect(blobStore.readBlob(testId("blob-stale"))).toMatchObject({
 			createdAt: 100,
 			lastUploadedAt: retriedAt,
 			deleteAfter: retriedAt + 100,
@@ -51,41 +53,41 @@ describe("sqlite backend: blob staging", () => {
 	});
 
 	it("rejects a blob larger than the configured max file size", async () => {
-		const { unitOfWork } = await createSqliteCoordinator("vault-1", {
+		const { unitOfWork } = await createSqliteCoordinator(testId("vault-1"), {
 			storageLimitBytes: 1_000_000_000,
 			maxFileSizeBytes: 10,
 			versionHistoryRetentionDays: 1,
 		});
 
-		await expect(stage(unitOfWork, "blob-1", 11, 100, 200)).rejects.toThrow(
+		await expect(stage(unitOfWork, testId("blob-1"), 11, 100, 200)).rejects.toThrow(
 			SyncCoordinatorApplicationError,
 		);
 	});
 
 	it("rejects a blob that would exceed the vault storage quota", async () => {
-		const { unitOfWork } = await createSqliteCoordinator("vault-1", {
+		const { unitOfWork } = await createSqliteCoordinator(testId("vault-1"), {
 			storageLimitBytes: 1_000,
 			maxFileSizeBytes: 10_000_000,
 			versionHistoryRetentionDays: 1,
 		});
 
-		await expect(stage(unitOfWork, "blob-1", 2_000, 100, 200)).rejects.toThrow(
+		await expect(stage(unitOfWork, testId("blob-1"), 2_000, 100, 200)).rejects.toThrow(
 			SyncCoordinatorApplicationError,
 		);
 	});
 
 	it("does not mutate storage_used_bytes when a stage is rejected mid-transaction", async () => {
 		const { unitOfWork, blobStore, healthStore } =
-			await createSqliteCoordinator("vault-1", {
+			await createSqliteCoordinator(testId("vault-1"), {
 				storageLimitBytes: 1_000,
 				maxFileSizeBytes: 10_000_000,
 				versionHistoryRetentionDays: 1,
 			});
 
-		await stage(unitOfWork, "blob-a", 500, 100, 200);
+		await stage(unitOfWork, testId("blob-a"), 500, 100, 200);
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(500);
 
-		await expect(stage(unitOfWork, "blob-b", 900, 100, 200)).rejects.toThrow(
+		await expect(stage(unitOfWork, testId("blob-b"), 900, 100, 200)).rejects.toThrow(
 			SyncCoordinatorApplicationError,
 		);
 
@@ -94,52 +96,52 @@ describe("sqlite backend: blob staging", () => {
 		// stage. This is the transactional invariant the DO model gets for
 		// free from `this.getDb().transaction(...)`; better-sqlite3's sync
 		// transaction must roll back the same way on a thrown error.
-		expect(blobStore.readBlob("blob-b")).toBeNull();
+		expect(blobStore.readBlob(testId("blob-b"))).toBeNull();
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(500);
 	});
 
 	it("rejects re-staging a blob that is already live", async () => {
 		const { unitOfWork, blobStore, commitEntries } =
 			await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-1", 100, 1_000, 2_000);
+		await stage(unitOfWork, testId("blob-1"), 100, 1_000, 2_000);
 		await commitEntries(testSession(), {
 			mutations: [
 				{
-					mutationId: "m1",
-					entryId: "entry-1",
+					mutationId: testId("m1"),
+					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 0,
-					blobId: "blob-1",
+					blobId: testId("blob-1"),
 					encryptedMetadata: "ciphertext",
 				},
 			],
 		});
 
-		expect(blobStore.readBlob("blob-1")?.state).toBe("live");
+		expect(blobStore.readBlob(testId("blob-1"))?.state).toBe("live");
 		await expect(
-			stage(unitOfWork, "blob-1", 100, 3_000, 4_000),
+			stage(unitOfWork, testId("blob-1"), 100, 3_000, 4_000),
 		).rejects.toThrow(SyncCoordinatorApplicationError);
 	});
 
 	it("collects a staged-but-never-committed blob once its grace period passes", async () => {
 		const { unitOfWork, blobStore, blobGcStore } =
 			await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-1", 100, 1_000, 1_500);
+		await stage(unitOfWork, testId("blob-1"), 100, 1_000, 1_500);
 
 		unitOfWork.stores.versions.expireEntryVersions(2_000);
-		const ready = eligibleClaims(blobGcStore, ["blob-1"], 2_000);
-		expect(ready).toContain("blob-1");
+		const ready = eligibleClaims(blobGcStore, [testId("blob-1")], 2_000);
+		expect(ready).toContain(testId("blob-1"));
 
-		deleteCollectible(unitOfWork, ["blob-1"], 2_000);
-		expect(blobStore.readBlob("blob-1")).toBeNull();
+		deleteCollectible(unitOfWork, [testId("blob-1")], 2_000);
+		expect(blobStore.readBlob(testId("blob-1"))).toBeNull();
 	});
 
 	it("claims a collectible batch and skips referenced blobs", async () => {
 		const { unitOfWork, blobStore, handle, healthStore } =
 			await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-a", 100, 1_000, 1_500);
-		await stage(unitOfWork, "blob-b", 50, 1_000, 1_500);
-		await stage(unitOfWork, "blob-referenced", 25, 1_000, 1_500);
+		await stage(unitOfWork, testId("blob-a"), 100, 1_000, 1_500);
+		await stage(unitOfWork, testId("blob-b"), 50, 1_000, 1_500);
+		await stage(unitOfWork, testId("blob-referenced"), 25, 1_000, 1_500);
 		handle.exec(
 			`
 			INSERT INTO entries (
@@ -148,37 +150,37 @@ describe("sqlite backend: blob staging", () => {
 				updated_by_local_vault_id, last_mutation_id
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`,
-			"entry-referenced",
+			encodeId(testId("entry-referenced")),
 			1,
-			"blob-referenced",
+			encodeId(testId("blob-referenced")),
 			"metadata",
 			0,
 			1,
 			1_000,
 			"user-1",
-			"local-1",
-			"mutation-1",
+			encodeId(testId("local-1")),
+			encodeId(testId("mutation-1")),
 		);
 
 		expect(
 			deleteCollectible(
 				unitOfWork,
-				["blob-a", "blob-b", "blob-referenced"],
+				[testId("blob-a"), testId("blob-b"), testId("blob-referenced")],
 				2_000,
 			)
 				.map((blob) => blob.blobId)
 				.sort(),
-		).toEqual(["blob-a", "blob-b"]);
-		expect(blobStore.readBlob("blob-a")).toBeNull();
-		expect(blobStore.readBlob("blob-b")).toBeNull();
-		expect(blobStore.readBlob("blob-referenced")?.state).toBe("staged");
+		).toEqual([testId("blob-a"), testId("blob-b")]);
+		expect(blobStore.readBlob(testId("blob-a"))).toBeNull();
+		expect(blobStore.readBlob(testId("blob-b"))).toBeNull();
+		expect(blobStore.readBlob(testId("blob-referenced"))?.state).toBe("staged");
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(25);
 	});
 
 	it("deletes more collectible blobs than the durable object parameter limit allows", async () => {
 		const { unitOfWork, blobStore, healthStore } =
 			await createSqliteCoordinator();
-		const blobIds = Array.from({ length: 101 }, (_, index) => `blob-${index}`);
+		const blobIds = Array.from({ length: 101 }, (_, index) => testId(`blob-${index}`));
 		for (const blobId of blobIds) {
 			await stage(unitOfWork, blobId, 1, 1_000, 1_500);
 		}
@@ -197,18 +199,18 @@ describe("sqlite backend: blob staging", () => {
 	it("releases an unreferenced stage only once and removes its row", async () => {
 		const { unitOfWork, blobStore, healthStore } =
 			await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-1", 100, 1_000, 2_000);
+		await stage(unitOfWork, testId("blob-1"), 100, 1_000, 2_000);
 
-		expect(deleteCollectible(unitOfWork, ["blob-1"], 2_000)).toHaveLength(1);
-		expect(blobStore.readBlob("blob-1")).toBeNull();
+		expect(deleteCollectible(unitOfWork, [testId("blob-1")], 2_000)).toHaveLength(1);
+		expect(blobStore.readBlob(testId("blob-1"))).toBeNull();
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(0);
-		expect(deleteCollectible(unitOfWork, ["blob-1"], 2_000)).toHaveLength(0);
+		expect(deleteCollectible(unitOfWork, [testId("blob-1")], 2_000)).toHaveLength(0);
 	});
 
 	it("does not delete a staged blob that is still referenced", async () => {
 		const { unitOfWork, blobStore, handle, healthStore } =
 			await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-1", 100, 1_000, 2_000);
+		await stage(unitOfWork, testId("blob-1"), 100, 1_000, 2_000);
 		handle.exec(
 			`
 			INSERT INTO entries (
@@ -217,21 +219,21 @@ describe("sqlite backend: blob staging", () => {
 				updated_by_local_vault_id, last_mutation_id
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`,
-			"entry-1",
+			encodeId(testId("entry-1")),
 			1,
-			"blob-1",
+			encodeId(testId("blob-1")),
 			"metadata",
 			0,
 			1,
 			1_000,
 			"user-1",
-			"local-1",
-			"mutation-1",
+			encodeId(testId("local-1")),
+			encodeId(testId("mutation-1")),
 		);
 
-		expect(deleteCollectible(unitOfWork, ["blob-1"], 2_000)).toHaveLength(0);
-		expect(blobStore.readBlob("blob-1")).toMatchObject({
-			blobId: "blob-1",
+		expect(deleteCollectible(unitOfWork, [testId("blob-1")], 2_000)).toHaveLength(0);
+		expect(blobStore.readBlob(testId("blob-1"))).toMatchObject({
+			blobId: testId("blob-1"),
 			state: "staged",
 		});
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(100);
@@ -240,26 +242,26 @@ describe("sqlite backend: blob staging", () => {
 	it("marks a live blob pending-delete once its entry stops referencing it", async () => {
 		const { unitOfWork, blobStore, commitEntries } =
 			await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-1", 100, 1_000, 2_000);
+		await stage(unitOfWork, testId("blob-1"), 100, 1_000, 2_000);
 		await commitEntries(testSession(), {
 			mutations: [
 				{
-					mutationId: "m-live",
-					entryId: "entry-1",
+					mutationId: testId("m-live"),
+					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 0,
-					blobId: "blob-1",
+					blobId: testId("blob-1"),
 					encryptedMetadata: "ciphertext",
 				},
 			],
 		});
-		expect(blobStore.readBlob("blob-1")?.state).toBe("live");
+		expect(blobStore.readBlob(testId("blob-1"))?.state).toBe("live");
 
 		await commitEntries(testSession(), {
 			mutations: [
 				{
-					mutationId: "m-delete",
-					entryId: "entry-1",
+					mutationId: testId("m-delete"),
+					entryId: testId("entry-1"),
 					op: "delete",
 					baseRevision: 1,
 					blobId: null,
@@ -268,44 +270,44 @@ describe("sqlite backend: blob staging", () => {
 			],
 		});
 
-		expect(blobStore.readBlob("blob-1")?.state).toBe("pending_delete");
+		expect(blobStore.readBlob(testId("blob-1"))?.state).toBe("pending_delete");
 	});
 
 	it("retires a shared blob only after its last current reference and reuses it without charging twice", async () => {
 		const { unitOfWork, blobStore, commitEntries, cursorStore, blobGcStore } = await createSqliteCoordinator();
-		await stage(unitOfWork, "shared", 100, 1_000, 2_000);
+		await stage(unitOfWork, testId("shared"), 100, 1_000, 2_000);
 		const change = (entryId: string, baseRevision: number, op: "upsert" | "delete") => ({
-			entryId, baseRevision, op, mutationId: entryId + "-" + baseRevision,
-			blobId: op === "upsert" ? "shared" : null, encryptedMetadata: "ciphertext",
+			entryId, baseRevision, op, mutationId: testId(entryId + "-" + baseRevision),
+			blobId: op === "upsert" ? testId("shared") : null, encryptedMetadata: "ciphertext",
 		});
 		const session = testSession();
 		await commitEntries(session, { mutations: [
-			change("a", 0, "upsert"), change("b", 0, "upsert"), change("a", 1, "delete"),
+			change(testId("a"), 0, "upsert"), change(testId("b"), 0, "upsert"), change(testId("a"), 1, "delete"),
 		] });
-		expect(blobStore.readBlob("shared")?.state).toBe("live");
+		expect(blobStore.readBlob(testId("shared"))?.state).toBe("live");
 
-		await commitEntries(session, { mutations: [change("b", 1, "delete")] });
-		expect(blobStore.readBlob("shared")?.state).toBe("pending_delete");
-		expect(eligibleClaims(blobGcStore, ["shared"], Date.now())).toEqual([]);
+		await commitEntries(session, { mutations: [change(testId("b"), 1, "delete")] });
+		expect(blobStore.readBlob(testId("shared"))?.state).toBe("pending_delete");
+		expect(eligibleClaims(blobGcStore, [testId("shared")], Date.now())).toEqual([]);
 
-		const result = await commitEntries(session, { mutations: [change("a", 2, "upsert")] });
+		const result = await commitEntries(session, { mutations: [change(testId("a"), 2, "upsert")] });
 		expect(result.broadcastCursor).toBe(5);
-		expect(blobStore.readBlob("shared")).toMatchObject({ state: "live", deleteAfter: null });
+		expect(blobStore.readBlob(testId("shared"))).toMatchObject({ state: "live", deleteAfter: null });
 		expect(cursorStore.readStorageUsedBytes()).toBe(100);
 	});
 
 	it("marks an unreferenced live blob pending-delete through the GC store", async () => {
 		const { unitOfWork, blobStore, handle } = await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-1", 100, 1_000, 2_000);
+		await stage(unitOfWork, testId("blob-1"), 100, 1_000, 2_000);
 		handle.exec(
 			"UPDATE blobs SET state = ?, delete_after = NULL WHERE blob_id = ?",
 			"live",
-			"blob-1",
+			encodeId(testId("blob-1")),
 		);
 
-		unitOfWork.run(stores => enqueueBlobDeletion(stores, "blob-1", 3_000));
+		unitOfWork.run(stores => enqueueBlobDeletion(stores, testId("blob-1"), 3_000));
 
-		expect(blobStore.readBlob("blob-1")).toMatchObject({
+		expect(blobStore.readBlob(testId("blob-1"))).toMatchObject({
 			state: "pending_delete",
 			deleteAfter: 3_000,
 		});
@@ -313,12 +315,12 @@ describe("sqlite backend: blob staging", () => {
 
 	it("keeps a blob collectible only after retained history expires", async () => {
 		const { unitOfWork, blobGcStore, handle } = await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-history", 100, 1_000, 1_500);
+		await stage(unitOfWork, testId("blob-history"), 100, 1_000, 1_500);
 		handle.exec(
 			"UPDATE blobs SET state = ?, delete_after = ? WHERE blob_id = ?",
 			"pending_delete",
 			1_500,
-			"blob-history",
+			encodeId(testId("blob-history")),
 		);
 		handle.exec(
 			`
@@ -328,43 +330,43 @@ describe("sqlite backend: blob staging", () => {
 				expires_at, created_by_user_id, created_by_local_vault_id
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`,
-			"version-1",
-			"entry-1",
+			encodeId(testId("version-1")),
+			encodeId(testId("entry-1")),
 			1,
 			"upsert",
-			"blob-history",
+			encodeId(testId("blob-history")),
 			"metadata",
 			"auto",
 			null,
 			1_000,
 			3_000,
 			"user-1",
-			"local-1",
+			encodeId(testId("local-1")),
 		);
 
 		unitOfWork.stores.versions.expireEntryVersions(2_000);
-		expect(eligibleClaims(blobGcStore, ["blob-history"], 2_000)).toEqual([]);
+		expect(eligibleClaims(blobGcStore, [testId("blob-history")], 2_000)).toEqual([]);
 
 		unitOfWork.stores.versions.expireEntryVersions(3_000);
 		expect(
-			eligibleClaims(blobGcStore, ["blob-history"], 3_000)[0],
-		).toBe("blob-history");
+			eligibleClaims(blobGcStore, [testId("blob-history")], 3_000)[0],
+		).toBe(testId("blob-history"));
 	});
 
 	it("returns the earliest future GC deadline", async () => {
 		const { unitOfWork, blobGcStore } = await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-deadline", 100, 1_000, 5_000);
+		await stage(unitOfWork, testId("blob-deadline"), 100, 1_000, 5_000);
 
 		expect(blobGcStore.nextDeadline(2_000)).toBe(5_000);
 		expect(blobGcStore.nextDeadline(5_000)).toBe(5_000);
-		deleteCollectible(unitOfWork, ["blob-deadline"], 5_000);
+		deleteCollectible(unitOfWork, [testId("blob-deadline")], 5_000);
 		expect(blobGcStore.nextDeadline(5_000)).toBeNull();
 	});
 
 	it("keeps due GC work scheduled after the first deletion batch", async () => {
 		const { unitOfWork, blobGcStore } = await createSqliteCoordinator();
 		for (let i = 0; i < GC_BATCH_SIZE + 1; i += 1) {
-			await stage(unitOfWork, `blob-${i}`, 1, 1_000, 1_500);
+			await stage(unitOfWork, testId(`blob-${i}`), 1, 1_000, 1_500);
 		}
 
 		const firstBatch = blobGcStore.dueBlobIds(2_000, GC_BATCH_SIZE, 2_000);
@@ -382,7 +384,7 @@ describe("sqlite backend: blob staging", () => {
 
 	it("moves a referenced stage out of the scheduling index after a bounded inspection", async () => {
 		const { unitOfWork, blobGcStore, handle } = await createSqliteCoordinator();
-		await stage(unitOfWork, "blob-referenced-due", 100, 1_000, 1_500);
+		await stage(unitOfWork, testId("blob-referenced-due"), 100, 1_000, 1_500);
 		handle.exec(
 			`
 			INSERT INTO entries (
@@ -391,19 +393,19 @@ describe("sqlite backend: blob staging", () => {
 				updated_by_local_vault_id, last_mutation_id
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`,
-			"entry-referenced-due",
+			encodeId(testId("entry-referenced-due")),
 			1,
-			"blob-referenced-due",
+			encodeId(testId("blob-referenced-due")),
 			"metadata",
 			0,
 			1,
 			1_000,
 			"user-1",
-			"local-1",
-			"mutation-1",
+			encodeId(testId("local-1")),
+			encodeId(testId("mutation-1")),
 		);
 
-		blobGcStore.deferProtected(["blob-referenced-due"], 2_000);
+		blobGcStore.deferProtected([testId("blob-referenced-due")], 2_000);
 		expect(blobGcStore.nextDeadline(2_000)).toBeNull();
 	});
 });

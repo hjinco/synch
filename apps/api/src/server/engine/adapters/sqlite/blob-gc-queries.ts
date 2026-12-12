@@ -1,10 +1,12 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, eq, inArray, lte, sql } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
 import type {
 	BlobGcCandidate,
 	BlobGcQueries,
 } from "../../application/ports/blob-gc-queries";
-import { blobIdIn, pageState } from "./blob-collectability";
+import { decodeId, type StoredId } from "../../../db/do/uuid";
+import { compareIds, idBatches } from "./id-batches";
+import { pageState } from "./blob-collectability";
 import { blobReferenceColumns } from "./blob-reference-facts";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
@@ -14,18 +16,18 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 	// Look up only the supplied page. The domain evaluates these facts once
 	// for normal collection, retries and manual history removal.
 	readCandidates(ids: readonly string[], now: number): BlobGcCandidate[] {
-		if (!ids.length) return [];
 		const { blobs } = doSchema;
-		return this.handle.db.select({
+		return idBatches(ids).flatMap(batch => this.handle.db.select({
 			blobId: blobs.blobId,
 			state: blobs.state,
 			deleteAfter: blobs.deleteAfter,
 			...blobReferenceColumns(now),
 		})
 			.from(blobs)
-			.where(blobIdIn(ids))
-			.orderBy(asc(blobs.deleteAfter), asc(blobs.blobId))
-			.all()
+			.where(inArray(blobs.blobId, batch))
+			.all())
+			.sort((a, b) => (a.deleteAfter ?? -Infinity) - (b.deleteAfter ?? -Infinity)
+				|| compareIds(a.blobId, b.blobId))
 			.map(row => ({
 				blobId: row.blobId,
 				state: row.state as BlobGcCandidate["state"],
@@ -51,46 +53,49 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 	dueBlobIds(now: number, limit: number, retryBefore: number) {
 		// Merge three ordered (state, delete_after) index ranges. A failed
 		// claim moves behind older work when its retry deadline advances.
-		return this.handle.exec<{ blob_id: string }>(
-			`SELECT blob_id, delete_after FROM blobs WHERE state = 'deleting' AND delete_after <= ?
+		return this.handle.db.all<{ blob_id: StoredId }>(sql`
+			SELECT blob_id, delete_after FROM blobs WHERE state = 'deleting' AND delete_after <= ${retryBefore}
 			 UNION ALL
-			 SELECT blob_id, delete_after FROM blobs WHERE state = 'pending_delete' AND delete_after <= ?
+			 SELECT blob_id, delete_after FROM blobs WHERE state = 'pending_delete' AND delete_after <= ${now}
 			 UNION ALL
-			 SELECT blob_id, delete_after FROM blobs WHERE state = 'staged' AND delete_after <= ?
-			 ORDER BY delete_after LIMIT ?`,
-			retryBefore, now, now, limit,
-		).toArray().map(row => row.blob_id);
+			 SELECT blob_id, delete_after FROM blobs WHERE state = 'staged' AND delete_after <= ${now}
+			 ORDER BY delete_after LIMIT ${limit}
+		`).map(row => decodeId(row.blob_id));
 	}
 
 	deferProtected(ids: readonly string[], now: number) {
-		if (!ids.length) return;
+		const { blobs } = doSchema;
 		// Replacing a current reference sets a new deadline. Otherwise wait for history expiry.
-		this.handle.exec(`
-			UPDATE blobs SET delete_after = CASE
-				WHEN EXISTS (SELECT 1 FROM entries WHERE blob_id = blobs.blob_id) THEN NULL
-				ELSE (SELECT max(expires_at) FROM entry_versions WHERE blob_id = blobs.blob_id)
-			END
-			WHERE blob_id IN (SELECT value FROM json_each(?))
-				AND +state IN ('staged', 'pending_delete') AND delete_after <= ?`,
-			JSON.stringify(ids), now,
-		);
+		for (const batch of idBatches(ids)) {
+			this.handle.db.update(blobs).set({
+				deleteAfter: sql`CASE
+					WHEN EXISTS (SELECT 1 FROM entries WHERE blob_id = blobs.blob_id) THEN NULL
+					ELSE (SELECT max(expires_at) FROM entry_versions WHERE blob_id = blobs.blob_id)
+				END`,
+			}).where(and(
+				inArray(blobs.blobId, batch),
+				inArray(pageState, ["staged", "pending_delete"]),
+				lte(blobs.deleteAfter, now),
+			)).run();
+		}
 	}
 
 	// The charge is frozen once a key enters deleting.
 	claim(ids: readonly string[], retryAt: number) {
-		if (!ids.length) return;
-		this.handle.exec(`
-			UPDATE blobs SET state = 'deleting', delete_after = ?
-			WHERE blob_id IN (SELECT value FROM json_each(?))`,
-			retryAt, JSON.stringify(ids),
-		);
+		const { blobs } = doSchema;
+		for (const batch of idBatches(ids)) {
+			this.handle.db.update(blobs)
+				.set({ state: "deleting", deleteAfter: retryAt })
+				.where(inArray(blobs.blobId, batch))
+				.run();
+		}
 	}
 
 	settle(ids: readonly string[]) {
 		const { blobs } = doSchema;
-		return this.handle.db.delete(blobs)
-			.where(and(blobIdIn(ids), eq(pageState, "deleting")))
+		return idBatches(ids).flatMap(batch => this.handle.db.delete(blobs)
+			.where(and(inArray(blobs.blobId, batch), eq(pageState, "deleting")))
 			.returning({ blobId: blobs.blobId, sizeBytes: blobs.sizeBytes })
-			.all();
+			.all());
 	}
 }

@@ -1,3 +1,4 @@
+import { testId } from "./uuid";
 import { vi } from "vitest";
 
 import type { SocketSession } from "../../src/server/engine";
@@ -11,8 +12,8 @@ export function testSocketSession(
 ): SocketSession {
 	return {
 		userId: "user-1",
-		vaultId: "vault-1",
-		localVaultId: "local-vault-1",
+		vaultId: testId("vault-1"),
+		localVaultId: testId("local-vault-1"),
 		displayName: "User",
 		wantsStorageStatus: false,
 		wantsPresence: false,

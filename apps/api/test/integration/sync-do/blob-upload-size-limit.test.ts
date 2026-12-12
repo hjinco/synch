@@ -1,3 +1,4 @@
+import { testId } from "../../helpers/uuid";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -5,15 +6,14 @@ import {
 	initializeCoordinatorState,
 	issueSyncToken,
 	signUpAndCreateVault,
-	uniqueId,
 } from "../../helpers/api";
 
 describe("blob upload: declared-size enforcement", () => {
 	it("rejects an oversized body without consuming the whole stream", async () => {
 		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "local-vault-oversize");
+		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("local-vault-oversize"));
 		await initializeCoordinatorState(primary.vaultId);
-		const blobId = uniqueId("oversize-blob");
+		const blobId = crypto.randomUUID();
 
 		// Declares 1 byte, but streams far more. The native fixed-length stream
 		// should stop the source shortly after the declared length.
@@ -47,9 +47,9 @@ describe("blob upload: declared-size enforcement", () => {
 
 	it("still accepts a body that matches its declared size", async () => {
 		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "local-vault-exact");
+		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("local-vault-exact"));
 		await initializeCoordinatorState(primary.vaultId);
-		const blobId = uniqueId("exact-blob");
+		const blobId = crypto.randomUUID();
 		const payload = new TextEncoder().encode("exact-size body");
 
 		const uploaded = await apiRequest(`/v1/vaults/${primary.vaultId}/blobs/${blobId}`, {

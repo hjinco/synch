@@ -1,3 +1,4 @@
+import { testId } from "../../../../../test/helpers/uuid";
 import { describe, expect, it, vi } from "vitest";
 import type { BlobObjectStorage } from "./contracts";
 
@@ -34,21 +35,21 @@ describe("blob transfer use cases", () => {
 
 		await expect(
 			useCase.uploadBlob({
-				vaultId: "vault-1",
-				blobId: "blob-1",
+				vaultId: testId("vault-1"),
+				blobId: testId("blob-1"),
 				declaredSizeBytes: 3,
 				token: "token",
 				body: body("abc"),
 			}),
-		).resolves.toEqual({ ok: true, blobId: "blob-1" });
-		expect(verifier.verifySyncToken).toHaveBeenCalledWith("token", "vault-1");
+		).resolves.toEqual({ ok: true, blobId: testId("blob-1") });
+		expect(verifier.verifySyncToken).toHaveBeenCalledWith("token", testId("vault-1"));
 		expect(stager.stageBlob).toHaveBeenCalledWith({
-			vaultId: "vault-1",
-			blobId: "blob-1",
+			vaultId: testId("vault-1"),
+			blobId: testId("blob-1"),
 			sizeBytes: 3,
 			token: "token",
 		});
-		expect(blobStorage.upload).toHaveBeenCalledWith("vault-1/blob-1", expect.anything(), 3);
+		expect(blobStorage.upload).toHaveBeenCalledWith(`${testId("vault-1")}/${testId("blob-1")}`, expect.anything(), 3);
 	});
 
 	it("leaves partial object cleanup to storage before aborting a size mismatch", async () => {
@@ -65,8 +66,8 @@ describe("blob transfer use cases", () => {
 
 		await expect(
 			useCase.uploadBlob({
-				vaultId: "vault-1",
-				blobId: "blob-1",
+				vaultId: testId("vault-1"),
+				blobId: testId("blob-1"),
 				declaredSizeBytes: 3,
 				token: "token",
 				body: body("abc"),
@@ -93,8 +94,8 @@ describe("blob transfer use cases", () => {
 
 		await expect(
 			useCase.uploadBlob({
-				vaultId: "vault-1",
-				blobId: "blob-1",
+				vaultId: testId("vault-1"),
+				blobId: testId("blob-1"),
 				declaredSizeBytes: 3,
 				token: "token",
 				body: body("abc"),
@@ -123,8 +124,8 @@ describe("blob transfer use cases", () => {
 		);
 		await expect(
 			useCase.uploadBlob({
-				vaultId: "v",
-				blobId: "b",
+				vaultId: testId("v"),
+				blobId: testId("b"),
 				declaredSizeBytes: 3,
 				token: "t",
 				body: body("abc"),
@@ -140,8 +141,8 @@ describe("blob transfer use cases", () => {
 
 		await expect(
 			useCase.uploadBlob({
-				vaultId: "vault-1/other",
-				blobId: "blob-1",
+				vaultId: `${testId("vault-1")}/${testId("other")}`,
+				blobId: testId("blob-1"),
 				declaredSizeBytes: 3,
 				token: "token",
 				body: body("abc"),
@@ -160,12 +161,12 @@ describe("blob transfer use cases", () => {
 			blobStorage,
 			objectKeyBuilder,
 		);
-		const stream = await useCase.downloadBlob({ vaultId: "vault-1", blobId: "blob-1", token: "token" });
+		const stream = await useCase.downloadBlob({ vaultId: testId("vault-1"), blobId: testId("blob-1"), token: "token" });
 		expect(verifier.verifySyncToken).toHaveBeenCalledBefore(canReadBlob);
-		expect(canReadBlob).toHaveBeenCalledWith({ vaultId: "vault-1", blobId: "blob-1", token: "token" });
+		expect(canReadBlob).toHaveBeenCalledWith({ vaultId: testId("vault-1"), blobId: testId("blob-1"), token: "token" });
 		if (visible) {
 			expect(stream).toBeInstanceOf(ReadableStream);
-			expect(blobStorage.download).toHaveBeenCalledWith("vault-1/blob-1");
+			expect(blobStorage.download).toHaveBeenCalledWith(`${testId("vault-1")}/${testId("blob-1")}`);
 		} else {
 			expect(stream).toBeNull();
 			expect(blobStorage.download).not.toHaveBeenCalled();

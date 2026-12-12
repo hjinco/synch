@@ -1,3 +1,4 @@
+import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, expect, it, vi } from "vitest";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
@@ -12,7 +13,7 @@ afterEach(() => {
 
 it("keeps postponing cleanup under continuous traffic and yields between pages", async () => {
 	const { engine, clock, sqlite, upload, blobStorage, usage } = await createGcFixture();
-	for (let i = 0; i <= GC_BATCH_SIZE; i++) await upload("key-" + i, 1);
+	for (let i = 0; i <= GC_BATCH_SIZE; i++) await upload(testId("key-" + i), 1);
 	for (let n = 0; n < 130; n++) {
 		clock.advanceTo(clock.now() + 29_000);
 		await engine.entries.listStates(author, { sinceCursor: 0, targetCursor: null, after: null, limit: 10 });
@@ -33,14 +34,14 @@ it("keeps postponing cleanup under continuous traffic and yields between pages",
 it("does not scan global deadlines at commit and does not starve work behind a pinned prefix", async () => {
 	const { engine, sqlite, clock, upload, objects } = await createGcFixture();
 	const deadlines = vi.spyOn(CoordinatorBlobGcQueries.prototype, "nextDeadline");
-	await upload("live", 1);
+	await upload(testId("live"), 1);
 	await engine.entries.commit(author, { mutations: [{
-		entryId: "note", mutationId: "m", op: "upsert", baseRevision: 0, blobId: "live", encryptedMetadata: "abc",
+		entryId: testId("note"), mutationId: testId("m"), op: "upsert", baseRevision: 0, blobId: testId("live"), encryptedMetadata: "abc",
 	}] });
 	expect(deadlines).not.toHaveBeenCalled();
 	sqlite.unitOfWork.run(stores => {
 		for (let i = 0; i < GC_BATCH_SIZE; i++) {
-			const blobId = "pinned-" + i;
+			const blobId = testId("pinned-" + i);
 			stores.blobs.persistStage(blobId, { now: 100, sizeBytes: 1, deleteAfter: 101 });
 			stores.blobs.updateState(blobId, "pending_delete", 101);
 			stores.versions.insertEntryVersion({
@@ -51,23 +52,23 @@ it("does not scan global deadlines at commit and does not starve work behind a p
 		}
 		stores.state.adjustStorageUsedBytes(GC_BATCH_SIZE);
 	});
-	await upload("free", 1);
+	await upload(testId("free"), 1);
 	clock.advanceTo(30_100);
 	await engine.maintenance.run();
-	expect(objects.has("vault-1/free")).toBe(true);
+	expect(objects.has(testBlobKey("free"))).toBe(true);
 	clock.advanceTo(31_100);
 	await engine.maintenance.run();
-	expect([...objects]).toEqual(["vault-1/live"]);
-	expect(sqlite.blobStore.readBlob("pinned-0")?.deleteAfter).toBe(50_000);
+	expect([...objects]).toEqual([testBlobKey("live")]);
+	expect(sqlite.blobStore.readBlob(testId("pinned-0"))?.deleteAfter).toBe(50_000);
 });
 
 it("postpones scheduled GC after a read without writing a transfer record", async () => {
 	const { engine, clock, upload, usage, sqlite } = await createGcFixture();
-	await upload("old", 3);
+	await upload(testId("old"), 3);
 	clock.advanceTo(30_099);
 	const changes = () => sqlite.handle.exec("SELECT total_changes() AS writes").one();
 	const before = changes();
-	expect(await engine.blobs.canRead(author.vaultId, "old")).toBe(true);
+	expect(await engine.blobs.canRead(author.vaultId, testId("old"))).toBe(true);
 	expect(changes()).toEqual(before);
 	clock.advanceTo(30_100);
 	await engine.maintenance.run();
@@ -79,12 +80,12 @@ it("postpones scheduled GC after a read without writing a transfer record", asyn
 
 it("keeps the next GC deadline across shutdown while a delete is in flight", async () => {
 	const { engine, clock, upload, alarm, scheduler, holdNextDeletion, usage } = await createGcFixture();
-	await upload("first", 1);
+	await upload(testId("first"), 1);
 	clock.advanceTo(clock.now() + GC_QUIET_MS);
 	const deletion = holdNextDeletion();
 	const maintenance = engine.maintenance.run();
 	await deletion.started;
-	await upload("second", 2);
+	await upload(testId("second"), 2);
 	const shutdown = engine.stopMaintenance();
 	deletion.release();
 	await Promise.all([maintenance, shutdown]);
@@ -98,12 +99,12 @@ it("keeps the next GC deadline across shutdown while a delete is in flight", asy
 
 it("collects other overdue objects even when a full page of deletes keeps failing", async () => {
 	const { engine, clock, upload, blobStorage, usage, objects } = await createGcFixture();
-	for (let i = 0; i < GC_BATCH_SIZE; i++) await upload("failed-" + i, 1);
+	for (let i = 0; i < GC_BATCH_SIZE; i++) await upload(testId("failed-" + i), 1);
 	clock.advanceTo(200);
-	await upload("other", 5);
+	await upload(testId("other"), 5);
 	blobStorage.deleteMany.mockImplementation(async keys => {
-		for (const key of keys) if (key.endsWith("/other")) objects.delete(key);
-		return { failedKeys: keys.filter(key => key.includes("/failed-")) };
+		for (const key of keys) if (key === testBlobKey("other")) objects.delete(key);
+		return { failedKeys: keys.filter(key => key !== testBlobKey("other")) };
 	});
 	vi.spyOn(console, "error").mockImplementation(() => {});
 	clock.advanceTo(clock.now() + GC_QUIET_MS);
@@ -111,21 +112,21 @@ it("collects other overdue objects even when a full page of deletes keeps failin
 	expect(usage()).toBe(GC_BATCH_SIZE + 5);
 	clock.advanceTo(clock.now() + maintenanceRetryDelayMs(1));
 	await engine.maintenance.run();
-	expect(objects.has("vault-1/other")).toBe(false);
+	expect(objects.has(testBlobKey("other"))).toBe(false);
 	expect(usage()).toBe(GC_BATCH_SIZE);
 	expect(blobStorage.deleteMany.mock.calls.map(([keys]) => keys.length)).toEqual([GC_BATCH_SIZE, GC_BATCH_SIZE]);
 });
 
 it("executes one pass for competing alarms and drains it before removing the vault", async () => {
 	const { engine, clock, upload, blobStorage, sqlite, holdNextDeletion } = await createGcFixture();
-	await upload("stale", 9);
+	await upload(testId("stale"), 9);
 	clock.advanceTo(30_100);
 	const deletion = holdNextDeletion();
 	const first = engine.maintenance.run();
 	await deletion.started;
 	const second = engine.maintenance.run();
 	const purge = engine.vault.purge(author.vaultId);
-	expect(sqlite.blobStore.readBlob("stale")?.state).toBe("deleting");
+	expect(sqlite.blobStore.readBlob(testId("stale"))?.state).toBe("deleting");
 	deletion.release();
 	await Promise.all([first, second, purge]);
 	expect(blobStorage.deleteMany).toHaveBeenCalledTimes(1);
@@ -134,7 +135,7 @@ it("executes one pass for competing alarms and drains it before removing the vau
 
 it("keeps a GC deadline added while the alarm is finishing its previous batch", async () => {
 	const { clock, engine, objects, upload, alarm, scheduler, sqlite } = await createGcFixture();
-	await upload("first", 7);
+	await upload(testId("first"), 7);
 	const due = alarm.getAlarm();
 	if (due === null) throw new Error("expected a GC alarm");
 	clock.advanceTo(due + 1);
@@ -144,10 +145,10 @@ it("keeps a GC deadline added while the alarm is finishing its previous batch", 
 	vi.spyOn(scheduler, "defer").mockImplementationOnce(async (key, at, now) => {
 		expect(key).toBe("health_summary_flush");
 		await defer(key, at, now);
-		await upload("second", 9);
+		await upload(testId("second"), 9);
 	});
 	await engine.maintenance.run();
-	expect([...objects]).toEqual(["vault-1/second"]);
+	expect([...objects]).toEqual([testBlobKey("second")]);
 	const next = sqlite.handle.exec<{ due_at: number }>(
 		"SELECT due_at FROM maintenance_jobs WHERE key = 'blob_gc'",
 	).one().due_at;
@@ -163,7 +164,7 @@ it("rechecks disabled cleanup after an hour and clears the job when finished", a
 	const canApplyPolicy = vi.fn(async () => true).mockResolvedValueOnce(false);
 	const { clock, engine, upload, usage, sqlite } = await createGcFixture({ canApplyPolicy });
 	const jobs = () => sqlite.handle.exec("SELECT due_at FROM maintenance_jobs WHERE key = 'blob_gc'").toArray();
-	await upload("old", 1);
+	await upload(testId("old"), 1);
 	clock.advanceTo(30_100);
 	await engine.maintenance.run();
 	expect(usage()).toBe(1);
