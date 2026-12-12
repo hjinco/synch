@@ -131,10 +131,10 @@ export async function createNodeRuntime(config: NodeRuntimeConfig) {
 		fetch: (request: Request) => application.app.fetch(request),
 		coordinatorNamespace,
 		syncTokenVerifier: application.syncTokenVerifier,
-		dispose: () => {
+		dispose: async () => {
 			clearInterval(purgeTimer);
 			clearInterval(sharingRefreshTimer);
-			coordinatorNamespace.closeAll();
+			await coordinatorNamespace.closeAll();
 			client.close();
 		},
 	};

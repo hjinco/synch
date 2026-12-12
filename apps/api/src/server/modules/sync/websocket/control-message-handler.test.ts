@@ -696,8 +696,9 @@ describe("coordinator websocket control messages", () => {
 			type: "purge_deleted_entries", requestId: "purge", entries: [{ entryId: "entry", revision: 2 }],
 		})).resolves.toEqual({
 			message: { type: "deleted_entries_purged", requestId: "purge", results: [{ entryId: "entry", status: "accepted" }] },
-			candidateBlobIds: ["blob"],
 		});
+		expect(blobStorage.deleteMany).not.toHaveBeenCalled();
+		await expect(service.runGc(session.vaultId)).rejects.toThrow("object store unavailable");
 		expect(objects.size).toBe(1);
 		await service.runGc(session.vaultId);
 		expect(objects.size).toBe(0);

@@ -123,6 +123,7 @@ export function createCoordinatorApplication(
 		}),
 		services,
 		socketMessageHandler,
+		stopMaintenance: engine.stopMaintenance,
 		dispose: engine.dispose,
 	};
 }

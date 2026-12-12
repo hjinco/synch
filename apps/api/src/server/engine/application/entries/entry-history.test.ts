@@ -10,15 +10,15 @@ async function historyFixture(runtime = createTestRuntime()) {
 	const { engine, upload, objects } = await createTestEngine({ runtime });
 	const { entries } = engine;
 	const entryId = "entry";
-	const list = () => entries.listStates({ sinceCursor: 0, targetCursor: null, after: null, limit: 10 });
-	const history = () => entries.listVersions({ entryId, before: null, limit: 10 }).versions;
+	const list = () => entries.listStates(author, { sinceCursor: 0, targetCursor: null, after: null, limit: 10 });
+	const history = async () => (await entries.listVersions(author, { entryId, before: null, limit: 10 })).versions;
 	await upload("blob", 10);
 	for (const [baseRevision, encryptedMetadata] of ["created", "sampled", "current"].entries()) {
 		await entries.commit(author, { mutations: [{
 			entryId, baseRevision, encryptedMetadata, mutationId: encryptedMetadata, op: "upsert", blobId: "blob",
 		}] });
 	}
-	const target = history().find((version) => version.sourceRevision === 2);
+	const target = (await history()).find((version) => version.sourceRevision === 2);
 	if (!target) throw new Error("missing sampled version");
 	const restore: RestoreInput = {
 		entryId, baseRevision: 3, versionId: target.versionId, op: "upsert", blobId: "blob",
@@ -50,13 +50,13 @@ it("checks a shared object once and reports missing objects separately from miss
 
 it("leaves history and the cursor intact when a restore's object is missing", async () => {
 	const { entries, history, restore, objects, list } = await historyFixture();
-	const before = history();
+	const before = await history();
 	objects.delete(`${author.vaultId}/${restore.blobId}`);
 	await expect(entries.restore(author, { restores: [restore] })).resolves.toMatchObject({
 		cursor: 3, broadcastCursor: null, results: [{ status: "rejected", code: "blob_not_found" }],
 	});
-	expect(history()).toEqual(before);
-	expect(list().entries[0]?.revision).toBe(3);
+	expect(await history()).toEqual(before);
+	expect((await list()).entries[0]?.revision).toBe(3);
 });
 
 it("restores eligible items, keeps the previous ciphertext in history and reports rejected siblings", async () => {
@@ -77,8 +77,8 @@ it("restores eligible items, keeps the previous ciphertext in history and report
 			{ status: "rejected", code: "stale_revision", expectedBaseRevision: 4, receivedBaseRevision: 3 },
 		],
 	});
-	expect(list().entries).toMatchObject([{ revision: 4, blobId: "blob", encryptedMetadata: "client-reencrypted" }]);
-	expect(history().filter((version) => version.reason === "before_restore")).toMatchObject([
+	expect((await list()).entries).toMatchObject([{ revision: 4, blobId: "blob", encryptedMetadata: "client-reencrypted" }]);
+	expect((await history()).filter((version) => version.reason === "before_restore")).toMatchObject([
 		{ sourceRevision: 3, encryptedMetadata: "current" },
 	]);
 });
@@ -88,22 +88,22 @@ it("keeps deleted history when a paused vault rejects purge", async () => {
 	await entries.commit(author, { mutations: [{
 		entryId: restore.entryId, baseRevision: 3, mutationId: "delete", op: "delete", blobId: null, encryptedMetadata: "deleted",
 	}] });
-	const before = history();
+	const before = await history();
 	engine.vault.setSyncPause(author.vaultId, "stop");
-	await expect(entries.purge(author.vaultId, { entries: [{ entryId: restore.entryId, revision: 4 }] }))
+	await expect(entries.purge(author, { entries: [{ entryId: restore.entryId, revision: 4 }] }))
 		.rejects.toMatchObject({ code: "sync_paused" });
-	expect(history()).toEqual(before);
+	expect(await history()).toEqual(before);
 });
 
 it("stops listing and restoring a version exactly at its persisted expiry", async () => {
 	const runtime = createTestRuntime(100);
 	const { entries, history, restore, list } = await historyFixture(runtime);
 	runtime.advanceTo(100 + 86_400_000 - 1);
-	expect(history().map(version => version.versionId)).toContain(restore.versionId);
+	expect((await history()).map(version => version.versionId)).toContain(restore.versionId);
 	runtime.advanceTo(100 + 86_400_000);
-	expect(history()).toEqual([]);
+	expect(await history()).toEqual([]);
 	await expect(entries.restore(author, { restores: [restore] })).resolves.toMatchObject({
 		cursor: 3, broadcastCursor: null, results: [{ status: "rejected", code: "not_found" }],
 	});
-	expect(list().entries[0]?.revision).toBe(3);
+	expect((await list()).entries[0]?.revision).toBe(3);
 });

@@ -32,7 +32,8 @@ export type BlobStageInput = {
 	token: string | null | undefined;
 };
 
-export interface CoordinatorBlobStager {
+export interface BlobCoordinator {
+	canReadBlob(input: BlobDownloadInput): Promise<boolean>;
 	stageBlob(input: BlobStageInput): Promise<void>;
 	abortStagedBlob(input: Pick<BlobStageInput, "vaultId" | "blobId">): Promise<void>;
 }

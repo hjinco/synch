@@ -1,58 +1,48 @@
+import { enqueueCommitMaintenance } from "../maintenance/jobs";
 import { SyncCoordinatorApplicationError } from "../errors";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import { decideDeletedEntryPurge } from "../../domain/replication/entry-policy";
 import type { PurgeInput, PurgeDeletedEntryBatchResult } from "../../domain/replication/types";
 
-type PurgeOutcome = { result: PurgeDeletedEntryBatchResult; candidateBlobIds: string[] };
-
 export async function purgeEntries(
-	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "state">,
-	collectPurgedBlobs: (vaultId: string, ids: readonly string[]) => Promise<void>,
+	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "state" | "maintenance">,
+	wake: (vaultId: string) => Promise<void>,
 	vaultId: string,
 	input: PurgeInput,
 	now: number,
 ) {
-	if (unitOfWork.stores.state.readVaultId() !== vaultId) throw new SyncCoordinatorApplicationError("vault_mismatch");
-	const results: PurgeDeletedEntryBatchResult[] = [];
-	const candidateBlobIds = new Set<string>();
-	for (const entry of input.entries) {
-		const outcome = unitOfWork.run((stores): PurgeOutcome => {
-			if (stores.state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
-			const { entryId, revision } = entry;
+	const results = unitOfWork.run(stores => {
+		if (stores.state.readVaultId() !== vaultId) throw new SyncCoordinatorApplicationError("vault_mismatch");
+		if (stores.state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
+
+		const outcomes = input.entries.map(({ entryId, revision }): PurgeDeletedEntryBatchResult => {
 			const decision = decideDeletedEntryPurge({
 				current: stores.entries.readEntry(entryId),
 				receivedRevision: revision,
 				hasRestorableHistory: stores.versions.hasRestorableHistory(entryId, now),
 			});
 			if (decision.kind === "accepted") {
-				const blobIds = stores.versions.listBlobIds(entryId);
-				stores.versions.deleteEntryVersions(entryId);
-				return { result: { status: "accepted", entryId }, candidateBlobIds: blobIds };
+				stores.versions.purgeEntryVersions(entryId, now);
+				return { status: "accepted", entryId };
 			}
-			const code = decision.kind;
-			const result: PurgeDeletedEntryBatchResult =
-				code === "stale_revision"
-					? {
-							status: "rejected",
-							entryId,
-							code,
-							expectedRevision: decision.expectedRevision,
-							message: `expected revision ${decision.expectedRevision} but received ${revision}`,
-						}
-					: { status: "rejected", entryId, code, message: purgeRejectionMessages[code] };
-			return { result, candidateBlobIds: [] };
+			if (decision.kind === "stale_revision") {
+				return {
+					status: "rejected",
+					entryId,
+					code: decision.kind,
+					expectedRevision: decision.expectedRevision,
+					message: `expected revision ${decision.expectedRevision} but received ${revision}`,
+				};
+			}
+			return { status: "rejected", entryId, code: decision.kind, message: purgeRejectionMessages[decision.kind] };
 		});
-		results.push(outcome.result);
-		for (const blobId of outcome.candidateBlobIds) {
-			candidateBlobIds.add(blobId);
-		}
-	}
-	const blobIds = [...candidateBlobIds];
-	await collectPurgedBlobs(vaultId, blobIds);
-	return {
-		results,
-		candidateBlobIds: blobIds,
-	};
+		const changed = outcomes.some(result => result.status === "accepted");
+		if (changed) enqueueCommitMaintenance(stores, now, now);
+		return { outcomes, changed };
+	});
+
+	if (results.changed) await wake(vaultId);
+	return { results: results.outcomes };
 }
 
 const purgeRejectionMessages = {

@@ -2,13 +2,18 @@ import type { CoordinatorClient } from "../coordinator-client";
 import { BlobTransferApplicationError } from "./errors";
 import type {
 	BlobStageInput,
-	CoordinatorBlobStager,
+	BlobDownloadInput,
+	BlobCoordinator,
 } from "./contracts";
 
-type BlobStageTransport = Pick<CoordinatorClient, "stageBlob" | "abortStagedBlob">;
+type BlobTransport = Pick<CoordinatorClient, "stageBlob" | "abortStagedBlob" | "canReadBlob">;
 
-export class CoordinatorBlobStagerAdapter implements CoordinatorBlobStager {
-	constructor(private readonly coordinator: BlobStageTransport) {}
+export class BlobCoordinatorAdapter implements BlobCoordinator {
+	constructor(private readonly coordinator: BlobTransport) {}
+
+	canReadBlob({ vaultId, blobId, token }: BlobDownloadInput) {
+		return this.coordinator.canReadBlob(vaultId, blobId, token ? "Bearer " + token : undefined);
+	}
 
 	async stageBlob(input: BlobStageInput): Promise<void> {
 		const authorization = input.token ? `Bearer ${input.token}` : undefined;

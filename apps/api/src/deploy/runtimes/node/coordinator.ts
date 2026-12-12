@@ -31,21 +31,17 @@ export interface NodeCoordinatorSharedDeps extends Pick<CoordinatorApplicationCo
  * service graph; this runtime supplies SqliteCoordinatorStorage,
  * NodeSocketGateway and NodeMaintenanceScheduler in place of DO adapters.
  *
- * A Durable Object also serializes every request to a given instance via
- * input gates - two concurrent requests for the same vault never interleave
- * their storage access. A Node process has no such guarantee, so every
- * coordinator SQLite entry point (HTTP requests, socket messages, and
- * the socket connect/close lifecycle) is funneled through `vaultLock` to
- * reproduce that serialization. See `VaultLockRegistry` for why this is
- * necessary and what it doesn't cover (cross-process races, handled instead
- * by the process-level exclusive SQLite lock).
+ * Keep socket messages ordered independently of access changes and vault
+ * lifecycle operations. A message waiting for quota must let a pause,
+ * revocation or purge take effect before it resumes.
  */
 export function createNodeCoordinatorRuntime(
 	vaultId: string,
 	sqlite: Database.Database,
 	deps: NodeCoordinatorSharedDeps,
 ) {
-	const vaultLock = new VaultLockRegistry();
+	const lifecycle = new VaultLockRegistry();
+	const socketMessages = new VaultLockRegistry();
 	const storage = new SqliteCoordinatorStorage(sqlite);
 	const storageHandle = new SqliteCoordinatorStorageHandle(sqlite);
 	const socketService = new NodeSocketGateway();
@@ -57,7 +53,7 @@ export function createNodeCoordinatorRuntime(
 		storageHandle,
 		async () => {
 			try {
-				await vaultLock.run(vaultId, () => application.services.handleAlarm());
+				await application.services.handleAlarm();
 			} catch (error) {
 				// Mirrors `SyncCoordinator.alarm()`'s catch: an unhandled rejection
 				// here would crash the whole Node process (unlike a DO, where a
@@ -101,20 +97,26 @@ export function createNodeCoordinatorRuntime(
 		authorizeSyncAccess: (input: VerifiedVaultAccess) =>
 			ready.then(() => application.authorizeSyncAccess(input)),
 		app: {
-			fetch: (request: Request) =>
-				vaultLock.run(vaultId, () => application.app.fetch(request)),
+			fetch: (request: Request) => {
+				const path = new URL(request.url).pathname;
+				if (path.startsWith(`/internal/v1/vaults/${vaultId}/blobs/`)) {
+					return application.app.fetch(request);
+				}
+				return lifecycle.run(vaultId, () => application.app.fetch(request));
+			},
 		},
 		services: {
 			handleSocketClose: () =>
-				vaultLock.run(vaultId, () => application.services.handleSocketClose()),
+				lifecycle.run(vaultId, () => application.services.handleSocketClose()),
 		},
 		socketMessageHandler: {
-			handle: (connectionId: string, message: ClientControlMessage) =>
-				vaultLock.run(vaultId, () =>
-					application.socketMessageHandler.handle(connectionId, message),
-				),
+			handle: (connectionId: string, message: ClientControlMessage) => {
+				const handle = () => application.socketMessageHandler.handle(connectionId, message);
+				// A waiting data request must never delay a heartbeat.
+				return message.type === "heartbeat" ? handle() : socketMessages.run(vaultId, handle);
+			},
 			handleDisconnect: (connectionId: string) =>
-				vaultLock.run(vaultId, () => {
+				socketMessages.run(vaultId, () => {
 					application.socketMessageHandler.handleDisconnect(connectionId);
 				}),
 		},
@@ -123,17 +125,18 @@ export function createNodeCoordinatorRuntime(
 			assertSessionAccess: (session: SocketSession) =>
 				application.services.assertSessionAccess(session),
 			prepareSocketSession: (token: string | null, id: string) =>
-				vaultLock.run(vaultId, () =>
+				lifecycle.run(vaultId, () =>
 					application.services.prepareSocketSession(token, id),
 				),
 			completeSocketOpen: () =>
-				vaultLock.run(vaultId, () =>
+				lifecycle.run(vaultId, () =>
 					application.services.completeSocketOpen(),
 				),
 		},
 		socketGateway: socketService,
 		ready,
-		close: () => {
+		close: async () => {
+			await application.stopMaintenance();
 			application.dispose();
 			maintenanceScheduler.dispose();
 			sqlite.close();

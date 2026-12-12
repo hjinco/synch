@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { VaultAccessError } from "../../../engine";
 import { SyncAccessApplicationError } from "../access/errors";
 import { BLOB_SIZE_HEADER } from "../../../platform/http/blob-size";
 import { createCoordinatorApp, type CoordinatorHttpServices } from "./routes";
@@ -8,7 +9,7 @@ function unused(): never {
 	throw new Error("unexpected coordinator use case call");
 }
 
-function appWithStageError(error: SyncAccessApplicationError) {
+function appWithBlobError(error: Error) {
 	const services = {
 		repairSyncState: unused,
 		readSyncPause: unused,
@@ -17,6 +18,7 @@ function appWithStageError(error: SyncAccessApplicationError) {
 			throw error;
 		}),
 		abortStagedBlob: unused,
+		canReadBlob: vi.fn(async () => { throw error; }),
 		applyVaultPolicy: unused,
 		purgeVault: unused,
 		prepareSocketSession: unused,
@@ -33,8 +35,23 @@ function appWithStageError(error: SyncAccessApplicationError) {
 }
 
 describe("coordinator HTTP routes", () => {
+	it.each([
+		[new VaultAccessError(403, "vault_access_denied", "revoked"), 403, "forbidden"],
+		[new VaultAccessError(403, "sharing_suspended", "disabled"), 403, "forbidden"],
+		[new VaultAccessError(503, "sync_paused", "repair"), 503, "sync_paused"],
+	] as const)("preserves the HTTP error when access changes during a wait (%s)", async (error, status, code) => {
+		const { app, services } = appWithBlobError(error);
+		const response = await app.request("/internal/v1/vaults/vault-1/blobs/blob-1", {
+			headers: { authorization: "Bearer token" },
+		});
+
+		expect(services.canReadBlob).toHaveBeenCalledWith("vault-1", "blob-1", "token");
+		expect(response.status).toBe(status);
+		await expect(response.json()).resolves.toMatchObject({ error: code });
+	});
+
 	it("maps a missing sync token on blob stage to 401 unauthorized", async () => {
-		const { app, services } = appWithStageError(
+		const { app, services } = appWithBlobError(
 			new SyncAccessApplicationError("missing_token"),
 		);
 		const response = await app.request(
@@ -51,7 +68,7 @@ describe("coordinator HTTP routes", () => {
 	});
 
 	it("maps a vault mismatch on blob stage to 403 forbidden", async () => {
-		const { app } = appWithStageError(new SyncAccessApplicationError("vault_mismatch"));
+		const { app } = appWithBlobError(new SyncAccessApplicationError("vault_mismatch"));
 		const response = await app.request(
 			"/internal/v1/vaults/vault-1/blobs/blob-1/stage",
 			{

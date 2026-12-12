@@ -108,7 +108,7 @@ export class CoordinatorControlMessageHandler
 				try {
 					this.socketService.sendSocketMessage(
 						connectionId,
-						this.services.listEntryStates(session, parsed),
+						await this.services.listEntryStates(session, parsed),
 					);
 				} catch (error) {
 					this.sendRequestError(connectionId, parsed.requestId, "entry_states_list_failed", "entry states list failed", error);

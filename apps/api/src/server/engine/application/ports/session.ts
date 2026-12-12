@@ -1,4 +1,7 @@
 import type { StorageStatusSnapshot, VaultPolicySnapshot } from "../../domain/vault-health/state";
+import type { EntryAuthor } from "../../domain/replication/types";
+
+export type EntrySession = EntryAuthor & Pick<SocketSession, "accessVersion">;
 
 export type SocketSession = {
 	accessVersion?: number;

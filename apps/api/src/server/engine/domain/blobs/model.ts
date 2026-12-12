@@ -1,6 +1,6 @@
-export type BlobState = "staged" | "live" | "pending_delete";
-export const STAGED_BLOB_STALE_MS = 60 * 60 * 1000;
+export type BlobState = "staged" | "live" | "pending_delete" | "deleting";
 
+export const STAGED_BLOB_STALE_MS = 60 * 60 * 1000;
 
 export type BlobRow = {
 	blobId: string;

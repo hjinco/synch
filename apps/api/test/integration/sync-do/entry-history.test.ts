@@ -1,4 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
 
@@ -274,8 +275,8 @@ describe("sync durable object entry history integration", () => {
 		});
 		expect(beforeExpiry.blob.state).toBe("pending_delete");
 		expect(
-			beforeExpiry.blob.deleteAfter ?? Number.POSITIVE_INFINITY,
-		).toBeLessThanOrEqual(Date.now());
+			beforeExpiry.blob.deleteAfter ?? 0,
+		).toBeGreaterThan(Date.now());
 		expect(beforeExpiry.version).toEqual({
 			reason: "before_delete",
 			blob_id: blobId,
@@ -290,6 +291,7 @@ describe("sync durable object entry history integration", () => {
 			},
 		);
 		expect(stillDownloadable.status).toBe(200);
+		await stillDownloadable.arrayBuffer();
 
 		await runInDurableObject(stub, async (instance, state) => {
 			state.storage.sql.exec(
@@ -311,7 +313,7 @@ describe("sync durable object entry history integration", () => {
 		expect(deleted.status).toBe(404);
 	});
 
-	it("purges deleted entry history and immediately reclaims unpinned blob storage", async () => {
+	it("closes access when history is purged and releases bytes only after R2 deletion", async () => {
 		const { primary, stub, session, token } = await createAuthorizedSyncSession("local-vault-purge-history");
 		const entryId = "entry-purge-history";
 		const blobId = uniqueId("blob-purge-history");
@@ -392,8 +394,8 @@ describe("sync durable object entry history integration", () => {
 			};
 		});
 		expect(afterPurge).toEqual({
-			storageUsedBytes: 0,
-			hasBlob: false,
+			storageUsedBytes: beforePurge,
+			hasBlob: true,
 			versionCount: 0,
 			entry: {
 				deleted: 1,
@@ -410,6 +412,23 @@ describe("sync durable object entry history integration", () => {
 			},
 		);
 		expect(deletedBlob.status).toBe(404);
+		const key = `${primary.vaultId}/${blobId}`;
+		expect(await env.SYNC_BLOBS.head(key)).not.toBeNull();
+		await runInDurableObject(stub, async (instance, state) => {
+			await instance.runGc();
+			expect(state.storage.sql.exec("SELECT storage_used_bytes FROM coordinator_state WHERE id = 1").one())
+				.toEqual({ storage_used_bytes: 0 });
+			expect(state.storage.sql.exec("SELECT blob_id FROM blobs WHERE blob_id = ?", blobId).toArray())
+				.toEqual([]);
+		});
+		expect(await env.SYNC_BLOBS.head(key)).toBeNull();
+		const retry = await apiRequest(`/v1/vaults/${primary.vaultId}/blobs/${blobId}`, {
+			method: "PUT",
+			headers: { authorization: `Bearer ${token.token}`, "x-blob-size": "4" },
+			body: "test",
+		});
+		expect(retry.ok).toBe(true);
+		expect(await (await env.SYNC_BLOBS.get(key))?.text()).toBe("test");
 	});
 
 	it("does not delete purged history blobs that are still pinned by another version", async () => {
@@ -455,6 +474,7 @@ describe("sync durable object entry history integration", () => {
 			},
 		);
 		expect(stillDownloadable.status).toBe(200);
+		await stillDownloadable.arrayBuffer();
 
 		const state = await runInDurableObject(stub, async (_instance, storageState) => {
 			const versions = storageState.storage.sql
@@ -676,21 +696,9 @@ describe("sync durable object entry history integration", () => {
 					entryId,
 				)
 				.toArray()[0];
-			const blob1 = state.storage.sql
-				.exec<{ blob_id: string }>("SELECT blob_id FROM blobs WHERE blob_id = ?", blobIds[0])
-				.toArray()[0];
-			const blob30 = state.storage.sql
-				.exec<{ blob_id: string }>("SELECT blob_id FROM blobs WHERE blob_id = ?", blobIds[29])
-				.toArray()[0];
-			const blob31 = state.storage.sql
-				.exec<{ blob_id: string }>("SELECT blob_id FROM blobs WHERE blob_id = ?", blobIds[30])
-				.toArray()[0];
-			return {
-				version,
-				hasBlob1: !!blob1,
-				hasBlob30: !!blob30,
-				hasBlob31: !!blob31,
-			};
+			const readState = (blobId: string) => state.storage.sql
+				.exec<{ state: string }>("SELECT state FROM blobs WHERE blob_id = ?", blobId).toArray()[0]?.state;
+			return { version, first: readState(blobIds[0]), previous: readState(blobIds[29]), current: readState(blobIds[30]) };
 		});
 
 		expect(collected.version).toEqual({
@@ -698,9 +706,9 @@ describe("sync durable object entry history integration", () => {
 			blob_id: blobIds[1],
 			encrypted_metadata: "meta-2",
 		});
-		expect(collected.hasBlob1).toBe(false);
-		expect(collected.hasBlob30).toBe(false);
-		expect(collected.hasBlob31).toBe(true);
+		expect(collected.first).toBeUndefined();
+		expect(collected.previous).toBeUndefined();
+		expect(collected.current).toBe("live");
 
 		const history = await listEntryVersions(stub, session, {
 			entryId,

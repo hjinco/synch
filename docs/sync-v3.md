@@ -1,8 +1,9 @@
 # Synch v3 sync design
 
 **Proposal · 2026-12-12** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
-The active sync path still writes v2. FastCDC is specified here for a
-future client implementation. This proposal supersedes the
+The active sync path still writes v2. Section 8 describes the shared server
+GC and request handling. The v3 protocol, schema and transfer protections
+are planned for a follow-up PR. This proposal supersedes the
 layout and rollout choices in [the earlier storage proposal](sync-content-layout.md).
 
 After activation, **every new or edited file uses v3**. File size determines
@@ -257,13 +258,13 @@ bytes on HTTP. Paths below are relative to `/v1/vaults/{vaultId}`.
 | `PUT /transfers/{t}/single` | Combine reservation, binary upload and sealing, with metadata and ciphertext SHA-256 in headers |
 | `PUT /transfers/{t}/members/{p}` | Declare up to 256 distinct Chunked children and return missing IDs |
 | `PUT /transfers/{t}/objects/{id}` | Store a reserved root or declared child after length and checksum validation |
-| `GET /transfers/{t}?after=…` | Page through acknowledged objects |
+| `GET /transfers/{t}?after=…` | Return root status and page through declared children with their current upload status |
 | `POST /transfers/{t}/renew` | Extend a valid session |
 | `POST /transfers/{t}/seal` | Freeze a complete private root |
-| `DELETE /transfers/{t}` | Release only this unpublished transfer's pins |
+| `DELETE /transfers/{t}` | Close the unpublished upload and release its root lease |
 | `PUT /roots/{r}/reads/{id}` | Authorize a current or retained version and acquire or renew a device read lease |
 | `GET /roots/{r}/objects/{id}` | Read the root or one of its declared children under the lease |
-| `GET /roots/{r}/members?after=…` | Page through Chunked membership |
+| `GET /roots/{r}/members?after=…` | Page through Chunked membership under the read lease |
 | `DELETE /roots/{r}/reads/{id}` | Release the read lease |
 
 Bind entryId, mutationId, baseRevision, rootId, layout,
@@ -322,8 +323,8 @@ This also avoids reissuing a sequence after database recovery.
 
 ### UUID storage in SQLite
 
-Migration 0009 introduces two UUIDs. Store each as 16 bytes in canonical
-UUID byte order. Both runtimes use the same [Drizzle codec](../apps/api/src/server/db/do/uuid-blob.ts).
+The proposed migration introduces two UUID fields. Store each as 16 bytes
+in canonical UUID byte order. Use a shared Drizzle codec on both runtimes.
 Application code uses lowercase, hyphenated strings. Keep that representation
 in HTTP paths, WebSocket messages and physical object keys wherever those
 identifiers appear. Bind binary values in raw SQL, including lookup keys.
@@ -331,7 +332,7 @@ identifiers appear. Bind binary values in raw SQL, including lookup keys.
 | Column | Representation and lifetime |
 | --- | --- |
 | `blobs.storage_generation` | Unique UUIDv4 per physical v3 allocation. Null for legacy objects. |
-| `transfers.transfer_id`, `transfer_objects.transfer_id` | One UUID per upload or read lease, shared by its parent and detail rows. |
+| `transfers.transfer_id` | One UUID per upload session or read lease. |
 
 Keep all existing identifiers and their references as TEXT, including
 blob, root, object, entry, owner, user, local vault and mutation IDs.
@@ -356,7 +357,7 @@ for ordinary sync, quota and GC.
 
 ### Schema responsibilities
 
-Keep seven application tables and add four. Exclude Drizzle's migration
+Keep seven application tables and add three. Exclude Drizzle's migration
 journal from this count. Both runtimes use the same SQL and invariants.
 
 | Tables | Change and responsibility |
@@ -365,8 +366,8 @@ journal from this count. Both runtimes use the same SQL and invariants.
 | `blobs` | Extend the existing inventory with object kind, ownership, generation, integrity and GC state. |
 | `coordinator_state` | Add reader and writer versions, write pause and usage epoch. |
 | `maintenance_jobs`, `local_vault_connections`, `sync_access_revocations` | Keep existing tables. Schedule expiry and GC through the shared scheduler. |
-| `root_members` | Store one durable edge per distinct manifest child for reads and GC. |
-| `transfers`, `transfer_objects` | Track leases and temporary upload progress. Reads pin only their root. |
+| `root_members` | Record each distinct manifest child once at declaration. Use the same edge for upload resume, reads and GC. |
+| `transfers` | Pin one root per upload or read lease. Keep upload progress counters on the session. |
 | `mutation_receipts` | Retain replay results separately from entry history and transfer cleanup. |
 
 ### Validation and transaction boundaries
@@ -400,35 +401,59 @@ same checks.
   base revision, layout, root and ciphertext lengths. Reject a mismatch before
   changing quota, history or the cursor.
 
-1. **Reserve.** Check receipts and existing transfers before charging. Permit
-   one open or sealed upload per root and per local vault and mutation.
-   Resume identical requests, reject conflicting plans and close expired
-   sessions transactionally before reusing an active index slot.
-   Match Single to single and Chunked to manifest. Whole is
-   read-only. Register the root in transfer_objects at declaration page −1.
-   Count a missing root once. Never make it its own child.
-2. **Declare.** Send sorted distinct child IDs in batches of 1 to 256.
-   Atomically persist each batch, membership, reservations, next page and
-   counts. Accept identical retries and reject cross-page duplicates.
-   Reuse only confirmed blocks with the same owner entry. Clients also
-   verify the content key version before proposing reuse.
-   Reject a second reservation of a still-missing ID. Wait for confirmation
-   or replan with fresh IDs. Check that a block has a positive payload of
-   at most 8 MiB plus the defined framing overhead. Only the authenticated
-   manifest identifies the final block, so clients check the minimum.
-3. **Store.** Pin the checksum on first PUT. Perform storage I/O outside SQL.
-   Verify kind, actual length and checksum. Resolve ambiguous PUTs against
-   storage. A pinned checksum alone cannot prove storage succeeded. Atomically
-   move the reservation to live, mark its transfer object stored and decrement
-   missing_count once. Never reuse a Single as a block.
-4. **Seal.** Require a confirmed root, declared_members equal to expected_members
-   and zero missing objects. Freeze membership. The combined Single endpoint
-   commits reservation before I/O and confirms and seals afterwards.
-5. **Publish.** Check access and receipts as in section 5. For a new
-   mutation recheck write policy, base revision, lease and sealed state.
-   Commit entry, history, root references, cursor and receipt atomically.
-   Acquire durable references before releasing session pins. Broadcast after
-   commit. Sealing, publishing and read renewal must avoid per-block rewrites.
+### Upload progress and publication
+
+Each upload owns a fresh root. `transfers.root_id` identifies it directly.
+A Single has no membership rows. For Chunked, `root_members` holds the
+complete set of declared children, including reused blocks. A membership
+edge protects the child as soon as the declaration commits. Only publication
+makes the root available to other readers.
+
+1. **Reserve.** Check receipts and existing transfers before charging. Allow
+   one active writer per root and per local vault and mutation. Resume an
+   identical session. Reject conflicting plans and attempts to take over
+   an abandoned root. Close expired sessions transactionally before reusing
+   an active index slot. Reserve a `single` root for Single or a `manifest`
+   root for Chunked. Start it in `staged` with `missing_count = 1`.
+   Whole is read-only once v3 is active.
+2. **Declare.** Send sorted, distinct child IDs in consecutive pages of
+   1 to 256 members, starting at zero. In one transaction reserve missing
+   objects, insert the edges, advance `next_page` and update the counters.
+   `declared_members` counts distinct children. Add only new, unconfirmed
+   reservations to `missing_count`. Reject gaps and cross-page duplicates.
+   For a repeated page, compare the exact IDs, kinds and sizes with the
+   stored declaration. Return the current missing IDs without changing
+   counters, edges or quota.
+3. **Store.** Write only a `staged` root or child reserved by this open
+   session. A matching retry for a confirmed object returns its status
+   without rewriting ciphertext. Reject mismatches. Pin the checksum on
+   first PUT and perform storage I/O outside SQL. Verify kind, length and
+   checksum. Resolve ambiguous PUTs against storage before confirming.
+   On the first confirmed `staged → live` transition for that generation,
+   decrement the owning session's `missing_count` in the same transaction.
+   Duplicate confirmations change nothing. Section 8 covers late completions.
+4. **Seal.** Require a confirmed root, `declared_members = expected_members`
+   and `missing_count = 0`. Freeze membership. The combined Single endpoint
+   reserves before I/O and confirms and seals afterwards.
+5. **Publish.** Check access and receipts as in section 5. For a new mutation,
+   recheck write policy, base revision, lease and sealed state. Commit entry,
+   history, root references, cursor, receipt and session completion atomically.
+   Broadcast after commit. Sealing, publication and read renewal touch a
+   bounded number of rows regardless of file size.
+
+`declaration_page` records which HTTP request declared a child. The
+encrypted manifest alone defines file order and repetitions. To resume,
+return the root's status separately and seek by `(declaration_page, object_id)`
+within that root.
+Join the bounded page to `blobs` to distinguish staged and confirmed objects.
+A client can requery a page after a lost PUT response. No per-child progress
+rows need to be copied or removed at commit.
+
+Reuse only confirmed blocks with the same owner entry. Clients also verify
+the content key version. Never share an unconfirmed reservation between
+uploads. Wait for confirmation or replan with fresh IDs. Enforce a positive
+block payload of at most 8 MiB plus framing. Only the authenticated manifest
+identifies the final block, so clients check the minimum.
 
 For each accepted content edit, compare the current and replacement root
 kinds from the database in the publication transaction. When a live
@@ -460,7 +485,7 @@ partition rules inside an encrypted manifest.
 
 ## 7. Quota and accounting
 
-Migration 0009 preserves `max_file_size_bytes`. Advertise the stored limit
+The proposed migration preserves `max_file_size_bytes`. Advertise the stored limit
 as `maxFileSizeBytes` on connection and policy changes. The active v2 path
 checks the entire encrypted object on upload and retry. Free allows 3 MB,
 Starter 5 MB and Plus 100 MB per file. Self-hosted vaults use zero for
@@ -510,78 +535,155 @@ One membership row protects A and U includes its ciphertext once.
 
 ## 8. Garbage collection
 
-Current entries, retained history, active transfers and in-flight writes
-protect objects. A pinned manifest protects its members. Read leases survive
-history expiry, subject to access checks. Start with 24 hours since upload
-progress and 15 minutes since read renewal. Renew before expiry and reject
-new requests after revocation. Expired readers must revalidate the revision.
+Use the [shared vault GC](../apps/api/src/server/engine/application/blobs/gc.ts)
+for Whole, Single, Manifest, block and page objects. Keep one `blob_gc` job,
+one running pass per vault and one accounting path. Extend eligibility checks
+with root leases, membership and unresolved writes. Dispatch storage requests
+using the object's kind and physical key.
 
-Use the same transactional eligibility check for scheduled GC, cancellation,
-repair, history expiry and manual history purge. Check current and retained
-roots, active transfer roots, active transfer objects, reverse membership
-edges and unresolved I/O. Every remaining edge protects its child until
-detached. Recheck under the claim transaction even after a candidate query
-or a wait for a lock. Never delete storage based solely on a v2 reference
-check or remove a reservation row before confirming physical deletion.
+### Scheduling and quota pressure
 
-1. Recheck affected IDs on replacement, deletion, expiry or cancellation.
-   Schedule pending_delete and the blob_gc deadline atomically when the
-   last pin disappears. Allow a validated reference to cancel the proposed
-   30-minute grace period.
-2. At the deadline, recheck protection and writes transactionally. Claim
-   an eligible root as retiring. Block new attachments, reads and restores.
-3. Detach at most 256 manifest memberships per transaction. Check the reverse
-   index and transfer pins before starting a child's own grace period. Resume
-   from remaining rows after interruption. Other object kinds skip this step.
-4. Recheck eligibility, mark the v3 object `deleting` and set a non-null
-   retry deadline in `delete_after`. This transition is irreversible. Reject
-   new references, uploads and restores. Capture the exact physical key
-   and its generation before issuing the storage DELETE outside SQL.
-5. On success or confirmed absence, delete the row only if the blob ID,
-   storage generation and `deleting` state still match. Subtract the bytes
-   returned by that DELETE in the same transaction. An earlier attempt's
-   success remains valid for this immutable key even after a retry. A
-   duplicate completion or a different generation releases zero bytes.
-6. Keep the charge on failure or uncertainty. Advance the retry deadline
-   using exponential backoff only if the same generation is still deleting
-   and the deadline matches the one observed at dispatch. A late failure
-   cannot overwrite a newer deadline, revive a row or change accounting.
-   Resume due deletions after restart. Keep legacy WholeV2 cleanup separate
-   because those keys have no storage generation.
+- **Ordinary cleanup.** Wait for 30 seconds of vault inactivity. Recheck
+  activity after asynchronous policy checks. Process up to 100 expired
+  versions and 100 object candidates per pass. Yield for at least one second
+  between scheduled passes. New activity defers subsequent passes. An open,
+  silent socket alone does not postpone cleanup.
+- **Quota pressure.** If a reservation exceeds available space but could fit
+  within the vault limit, check for due cleanup or a running pass. With
+  nothing to reclaim, return the normal quota result. Otherwise pause new
+  sync data requests for that vault. Scheduled GC alone never pauses sync.
 
-Match PUT completions to the original reservation and generation.
-Serialize PUTs per key and set io_until before writing. A timeout alone
-cannot establish that a write has stopped. Reconcile uncertain writes before
-deleting and reject late completions after a claim. Never reuse a physical generation.
-Only confirmed objects can enter live or the reusable pending_delete state.
-After draining I/O, move abandoned, unconfirmed reservations directly to
-non-reusable retirement and cleanup. Detach manifest edges before deletion
-even if the root PUT never completed. Only a committed reference publishes
-a file. Include legacy staged objects in U and keep legacy stale-upload
-warnings separate from long-running v3 sessions.
+The coordinator owns the pause. Clients keep their existing HTTP requests
+and WebSocket connections open. Heartbeats continue. Other vaults operate
+independently. The server sends no GC messages or temporary rejection codes.
+
+1. Release the failed reservation's transaction, object locks and place
+   among active requests. Close admission before counting the remaining
+   work. Concurrent quota failures share one pause and deadline.
+2. Let admitted coordinator operations finish. Hold new uploads, download
+   checks, entry queries, commits, restores and history purges. Allow cleanup
+   callbacks to complete. A waiter never holds an object lock or transaction.
+3. Once admitted work drains, recheck policy and usage. Join or run up to
+   eight bounded passes, stopping once there is room or no eligible work.
+   Pressure bypasses only the idle delay. Honor protection checks, grace
+   periods and retry deadlines.
+4. Reopen admission on completion, failure or **two seconds from the start
+   of the pause**, including drain time. If draining times out, skip the
+   pressure pass. A DELETE already dispatched may finish later. Keep its
+   claim and charge until confirmed. Never extend the pause for a late
+   arrival or start another pause behind the same slow DELETE.
+5. Recheck access and current state on admission. Retry the triggering
+   reservation once. Queued allocations check their own quota against
+   confirmed usage without starting another pause for the same request.
+   If space is still insufficient, return the usual `413 quota_exceeded`.
+
+Access revocation and repair pauses take precedence when a request resumes.
+On vault removal or shutdown, reject queued work and let admitted operations
+and any outstanding deletion settle before releasing the database.
+
+The current v2 coordinator sees staging and download authorization. The
+storage streams run outside it and continue during the pause. The drain
+covers coordinator operations only. In v3, apply admission per object
+request, including the next block of an ongoing transfer. Allow in-flight
+completions, cancellations and lease renewals to proceed. The root lease,
+membership and unresolved-write checks below protect the file between
+requests and after a timeout. Never wait for the entire file to finish.
+
+Inactivity alone never authorizes deletion. A history purge blocks new
+reads and restores of that revision and schedules cleanup in one transaction.
+Acknowledge the purge without waiting for storage deletion.
+
+### Protection and state transitions
+
+| Object | What protects it |
+| --- | --- |
+| Whole, Single or Manifest root | Current entry, unexpired history, active upload session or valid read lease |
+| Block or page | Any remaining `root_members` edge, including an unpublished declaration |
+| Any object | Unresolved storage write to its physical key |
+
+Pin only the root for a transfer. Upload sessions expire after 24 hours
+without progress. Read leases last 15 minutes and must be renewed before
+expiry. A valid reader can finish after history expires, subject to access
+checks on each request.
+An expired reader must revalidate the revision. Reject new reads of an
+unpublished root and check membership before serving a child.
+
+Use the same eligibility rules for replacement, cancellation, expiry, purge
+and repair. Recheck inside the claim transaction, including after waiting
+for a lock. Use the reverse membership index to check for other roots.
+For v3, `live` means storage has confirmed the object. Read authorization
+still requires a published revision or an existing valid lease.
+
+| Transition | Rule |
+| --- | --- |
+| `staged → live` | Confirm the reservation's exact ciphertext and generation. Publication is a separate transaction. |
+| `live → pending_delete` | When the last reference, edge or lease disappears, set `delete_after` and enqueue GC atomically. Start the proposed 30-minute v3 grace period once. |
+| `pending_delete → live` | Allow validated reuse of a confirmed block during grace. Attach the new edge and clear the deadline atomically. |
+| `pending_delete → deleting` | After grace, recheck protection and claim the object irreversibly. |
+| `staged → deleting` | Claim an abandoned, unconfirmed v3 reservation only after its protections and outstanding I/O have cleared. |
+| `deleting → row removed` | Require zero remaining edges and confirmed physical deletion or absence. Release the charge once. |
+
+Keep legacy staging deadlines and warnings separate from v3 session expiry.
+After the vault switches to v3, legacy objects keep their original keys
+and remain read-only. Include outstanding legacy reservations in usage.
+
+### Bounded deletion and recovery
+
+1. **Claim.** Set `deleting` and a durable, non-null `delete_after` in one
+   transaction. Block new attachments, PUTs, reads and restores. Capture the
+   object ID, exact physical key and storage generation. Whole keys have
+   no generation.
+2. **Detach.** For a deleting Manifest, remove at most 100 membership rows
+   across the pass, in primary-key order. In the same transaction, recheck
+   each affected child. Leave shared children protected. Schedule newly
+   unreferenced children for their own grace period or staged cleanup.
+   This also applies to an abandoned manifest whose PUT never finished.
+   If edges remain, schedule continuation and skip the root's storage DELETE.
+   After a restart, resume from the remaining rows. Other kinds skip this step.
+3. **Delete.** Once the root has no members, or a child has no parent edges,
+   persist the retry deadline and issue the exact key's DELETE outside SQL.
+   Use the shared batch path and let unrelated sync operations continue.
+4. **Settle.** For each confirmed deletion or absence, delete the row only
+   when the ID, `deleting` state and storage generation still match. Subtract
+   only bytes returned by that SQL DELETE in the same transaction. Repeated
+   confirmations and stale generations release zero bytes. Keep failed or
+   uncertain keys charged. Resume due retries after restart. On failure,
+   apply exponential backoff only if the generation, state and previously
+   observed deadline still match.
+
+For example, collecting M7 from section 3 detaches A, B, C and D. M8 still
+protects A, C and D. Only B starts its own grace period. The remaining
+membership rows record progress even if cleanup stops halfway through.
+
+Serialize PUTs per physical key and set `io_until` before writing. A timeout
+triggers reconciliation. It cannot prove that a write has stopped. Match
+completion to the original session, reservation and generation. Reject
+late publication after cancellation or a deletion claim. Keep unresolved
+writes protected across restarts and reconcile them before deletion.
+Never reuse a physical generation.
 
 ### Expiry and purge
 
-Use `maintenance_jobs` for GC, transfer expiry, terminal transfer cleanup
-and receipt expiry. Keep the earliest deadline for each job. Process at
-most 256 rows per batch and reschedule remaining work. Query one transfer
-phase at a time with `WHERE phase = ? AND expires_at <= ? ORDER BY
-expires_at, transfer_id LIMIT 256` so the TTL index supplies the order.
-Compare phase deadlines to schedule the next run.
+Use `maintenance_jobs` to schedule the earliest deadline for each job.
+Expire sessions and receipts in indexed batches of up to 100 rows.
+For sessions, query one phase at a time using `WHERE phase = ? AND
+expires_at <= ? ORDER BY expires_at, transfer_id LIMIT 100`. Reschedule
+remaining work. The HTTP declaration limit of 256 is independent of GC.
 
-- Retain affected root IDs, delete expired versions and recheck those roots
-  for GC in one transaction.
-- Close expired open or sealed sessions and recheck root protection in
-  the same transaction. On commit or close, make terminal sessions due
-  for cleanup immediately. Remove their detail rows in batches before
-  removing the parent. Never release a committed file's durable references.
+- When history expires, recheck affected roots and enqueue eligible ones
+  in the transaction that removes those versions.
+- On cancellation, lease release or expiry, close the session and recheck
+  the root in one transaction. On publication the entry takes over protection
+  from the upload session. Mark closed and committed sessions due for cleanup
+  immediately. Remove only the session row. Membership stays with the root
+  until GC detaches it.
 - Delete expired receipts using their expiry index. No file lookup is needed.
 
 For full vault deletion, persist the access revocation, stop new work, drain
 I/O and confirm removal of the vault's storage prefix. Keep the vault blocked
 across restarts. Clear rows in dependency order with foreign keys enabled.
 
-1. Remove `transfer_objects`, then `transfers` and `mutation_receipts`.
+1. Remove `transfers` and `mutation_receipts`.
 2. Remove `root_members`, `entry_versions` and `entries`, then `blobs`.
 3. Clear maintenance jobs, local connections and coordinator state. Preserve
    the deletion marker in `sync_access_revocations` to reject old tokens.
@@ -712,10 +814,11 @@ an unresolved rename and retry when capabilities, revision or intent change.
 
 ## 12. Implementation and rollout
 
-1. Freeze message contracts, content references, cryptographic vectors and
-   error handling. Deploy additive migrations, object storage, transfers,
-   receipts and GC on both servers with v2 defaults. Verify with a test
-   client before enabling v3 for any production vault.
+1. In the implementation PR, freeze message contracts, content references,
+   cryptographic vectors and error handling. Add v3 protection checks
+   to the shared server GC. Ship the GC changes and v3 support together, with v2 defaults.
+   Verify migrations, storage, transfers and receipts with a test client
+   before enabling v3 for any production vault.
 2. Extend the shared engine, native and plugin adapters with bounded sources
    and recoverable installations. Preserve open-file identity, vault boundaries,
    symlink checks and Obsidian event handling. Verify bounded v2 current and
@@ -760,25 +863,33 @@ more cuts. Test all-zero input at 8 MiB and 8 MiB plus one byte, empty
 input, short reads and page-count overflow. These are correctness checks.
 Measure memory and throughput on devices before activation.
 
-SQLite models paged through a million synthetic records and reopened after
-801 pages. Earlier transaction models exercised shared blocks, retries,
-quota rollback, retained history, leases, partial deletion and duplicate
-completions. Both SQLite runtimes test generation checks, stale retry
-deadlines and single accounting on repeated success. Storage responses
-are simulated.
+The following checks belong to the implementation PR. Use synthetic
+metadata, bounded fixtures and simulated storage responses on Cloudflare
+and Node. A physical 1 TB test vault is unnecessary.
 
-Local Cloudflare and Node tests upgrade populated 0008 databases with the
-bundled and filesystem migrations respectively. They verify v2 defaults,
-legacy data, preserved file limits, duplicate reservations, negative counters
-and ordered purge with foreign keys enabled. Cloudflare tests reject a
-3,000,001-byte Free upload, vault quota overruns and legacy uploads using
-reserved v3 IDs. Legacy deletion and GC exclude v3 objects.
-Domain tests cover root kinds, envelope sizes, invalid object metadata,
-distinct member counts and incomplete seals.
-Phase-specific expiry queries used the TTL index without a temporary sort.
-Direct SQL bypasses domain checks. Before activation, test every v3 write
-path through the server, especially direct block references and membership
-under a non-manifest root.
+- Upgrade populated 0008 databases using the bundled and filesystem
+  migrations. Verify the three new tables, v2 defaults, unchanged keys,
+  preserved limits and counters, and ordered purge with foreign keys enabled.
+- Exercise root kinds, envelope bounds, ownership, duplicate reservations,
+  negative counters and incomplete seals. Reject direct entry references
+  to blocks, non-manifest parents and v2 access to v3 objects.
+- Resume after a lost declaration or PUT response. Replay a page and a
+  confirmation, reject cross-page duplicates and verify that reused blocks
+  never increase `missing_count`. Confirm that Single has no membership
+  rows and that publishing or closing a session preserves all edges.
+- Interrupt deletion after the first 100 edges of a larger manifest. Restart
+  and verify that the root survives until all edges are detached, shared
+  blocks survive and unshared children are scheduled exactly once.
+  Repeat with a cancelled upload whose root PUT never completed.
+- Exercise read renewal across history expiry, unresolved PUTs after a
+  restart, partial deletion, duplicate success and stale failures after
+  generation changes. Check both the physical keys and charged bytes.
+- Verify idle deferral and a shared two-second limit across drain and
+  cleanup. Exercise concurrent reservations, delayed storage, access changes
+  while queued, vault removal, heartbeat delivery and independent vaults.
+  Confirm that a transfer can finish its current block, wait on the next
+  and resume without replaying the file. Check query plans for page resume,
+  reverse membership, phase expiry and early and late cursor pages.
 
 Before release, verify empty files, both sides of the 2 MiB threshold,
 prefix insertions, repeated blocks, corruption, interrupted transfers,
@@ -800,11 +911,11 @@ and [compatibility fixtures](../packages/sync-runtime/tests/fixtures/README.md).
 
 ## Appendix. Vault database migration
 
-The deployment source is [migration 0009](../apps/api/drizzle-do/0009_sync_v3_storage.sql).
-Retain the existing state and delete_after index. Membership foreign keys
-prevent premature removal. Validate leases
-transactionally because expired transfer records may outlive objects.
-Cross-row invariants belong to section 6.
+This SQL is a design draft against the current 0008 schema. The follow-up
+PR will package it for both runtimes. Retain the existing `(state, delete_after)`
+index. Membership foreign keys protect roots and children until detachment.
+Validate leases transactionally because expired session rows may outlive
+objects. See section 6 for cross-row invariants.
 Use a separate Drizzle statement breakpoint for each statement when packaging
 the migration. Measure upgrade time on populated vaults before deployment.
 New CHECK constraints and indexes can scan existing rows. Keep foreign keys
@@ -830,10 +941,12 @@ ALTER TABLE coordinator_state ADD COLUMN usage_epoch INTEGER NOT NULL DEFAULT 0
 CREATE TABLE root_members (
     root_id TEXT NOT NULL REFERENCES blobs(blob_id),
     object_id TEXT NOT NULL REFERENCES blobs(blob_id),
+    declaration_page INTEGER NOT NULL CHECK (declaration_page >= 0),
     PRIMARY KEY (root_id, object_id),
     CHECK (root_id <> object_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX idx_members_object ON root_members(object_id, root_id);
+CREATE INDEX idx_members_page ON root_members(root_id, declaration_page, object_id);
 
 CREATE TABLE transfers (
     transfer_id BLOB PRIMARY KEY NOT NULL CHECK (length(transfer_id) = 16),
@@ -854,15 +967,6 @@ CREATE UNIQUE INDEX idx_one_writer ON transfers(root_id)
     WHERE direction = 'upload' AND phase IN ('open','sealed');
 CREATE UNIQUE INDEX idx_active_upload_mutation ON transfers(local_vault_id, mutation_id)
     WHERE direction = 'upload' AND phase IN ('open','sealed');
-
-CREATE TABLE transfer_objects (
-    transfer_id BLOB NOT NULL REFERENCES transfers(transfer_id) CHECK (length(transfer_id) = 16),
-    object_id TEXT NOT NULL, declaration_page INTEGER NOT NULL CHECK (declaration_page >= -1),
-    status TEXT NOT NULL,
-    PRIMARY KEY (transfer_id, object_id)
-) STRICT, WITHOUT ROWID;
-CREATE INDEX idx_transfer_page ON transfer_objects(transfer_id, declaration_page, object_id);
-CREATE INDEX idx_transfer_object ON transfer_objects(object_id, transfer_id);
 
 CREATE TABLE mutation_receipts (
     local_vault_id TEXT NOT NULL, mutation_id TEXT NOT NULL,

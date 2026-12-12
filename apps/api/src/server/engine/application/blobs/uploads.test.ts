@@ -67,6 +67,46 @@ it("retains an authenticated upload when cancellation arrives after token expiry
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(3);
 });
 
+it("rejects a misrouted reservation before allocating storage", async () => {
+	const { engine, sqlite } = await createTestEngine();
+	await expect(engine.blobs.stage("token", "other", "blob", 5)).rejects.toMatchObject({ code: "vault_mismatch" });
+	expect(sqlite.blobStore.readBlob("blob")).toBeNull();
+	expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
+});
+
+it("revalidates the upload token after waiting for quota cleanup", async () => {
+	let expired = false;
+	const clock = createTestRuntime();
+	const { engine, upload, holdNextDeletion } = await createTestEngine({
+		runtime: clock, blobGracePeriodMs: 10,
+		createVerifier: () => ({
+			verifySyncToken: async () => {
+				if (expired) throw new Error("expired token");
+				return { ...author, sub: author.userId, displayName: "user", exp: 200 };
+			},
+		}),
+	});
+	await engine.vault.applyPolicy(author.vaultId, { ...DEFAULT_TEST_LIMITS, storageLimitBytes: 3 });
+	await upload("old", 3);
+	clock.advanceTo(110);
+	const deletion = holdNextDeletion();
+	const queued = upload("next", 3);
+	await deletion.started;
+	expired = true;
+	deletion.release();
+	await expect(queued).rejects.toThrow("expired token");
+	expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
+});
+
+it("retries a transient alarm failure without reserving upload bytes twice", async () => {
+	const { engine, upload, alarm } = await createTestEngine({ runtime: createTestRuntime(), blobGracePeriodMs: 10 });
+	alarm.setAlarm.mockImplementationOnce(() => { throw new Error("alarm unavailable"); });
+	await upload("blob", 9);
+	expect(alarm.setAlarm).toHaveBeenCalledTimes(2);
+	expect(alarm.getAlarm()).toBe(30_100);
+	expect(engine.vault.storageStatus().storageUsedBytes).toBe(9);
+});
+
 it("keeps a referenced blob on explicit deletion", async () => {
 	const { engine, upload, objects } = await createTestEngine();
 	await upload("blob", 42);

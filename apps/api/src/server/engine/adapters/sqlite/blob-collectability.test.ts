@@ -4,7 +4,8 @@ import {
 	closeAllTestSqliteCoordinators,
 } from "../../../../../test/helpers/sqlite-coordinator";
 import { decideBlobCollection } from "../../domain/blobs/gc-policy";
-import { deleteCollectibleBlobRecords } from "../../application/blobs/accounting";
+import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/blobs/accounting";
+import { blobAvailability } from "../../application/blobs/references";
 import type { BlobState } from "../../domain/blobs/model";
 
 afterEach(closeAllTestSqliteCoordinators);
@@ -20,6 +21,7 @@ describe("SQL and domain GC contract", () => {
 				"staged",
 				"live",
 				"pending_delete",
+				"deleting",
 			] satisfies BlobState[]) {
 				for (const deleteAfter of [null, now - 1, now, now + 1]) {
 					for (const current of [false, true]) {
@@ -70,9 +72,13 @@ describe("SQL and domain GC contract", () => {
 								hasCurrentReference: facts.hasCurrentReference,
 								hasRetainedHistory: facts.hasRetainedHistory,
 							});
+							const read = blobAvailability(stores, id, now);
+							const readable = state === "live" || state === "staged" ||
+								(state === "pending_delete" && (current || facts.hasRetainedHistory));
+							expect(read === "available").toBe(readable);
 							const collectible =
 								decideBlobCollection(facts, now).kind === "collectible";
-							expect(stores.gc.listCollectibleBlobs(now, 1, [id]).length > 0).toBe(
+							expect(eligibleClaims(stores.gc, [id], now).length > 0).toBe(
 								collectible,
 							);
 							if (collectible) expected.push(id);
@@ -82,33 +88,17 @@ describe("SQL and domain GC contract", () => {
 			}
 			stores.state.adjustStorageUsedBytes(count);
 		});
-		const listed = unitOfWork.stores.gc.listCollectibleBlobs(now, count);
-		expect(listed.map((row) => row.blobId).sort()).toEqual(expected.sort());
-		for (const row of listed)
-			expect(
-				decideBlobCollection(
-					{
-						state: row.state,
-						deleteAfter: row.deleteAfter,
-						...row.referenceFacts,
-					},
-					now,
-				).kind,
-			).toBe("collectible");
-		const deleted = unitOfWork.run((stores) =>
-			deleteCollectibleBlobRecords(
-				stores,
-				Array.from({ length: count }, (_, i) => `blob-${i}`),
-				now,
-			),
-		);
+		const ids = Array.from({ length: count }, (_, i) => `blob-${i}`);
+		const claims = unitOfWork.run(stores => claimForDeletion(stores, ids, now));
+		expect(claims.sort()).toEqual(expected.sort());
+		const deleted = unitOfWork.run(stores => settleDeletion(stores, claims));
 		expect(deleted.map((row) => row.blobId).sort()).toEqual(expected);
 		expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(
 			count - expected.length,
 		);
 	});
 
-	it("applies reference filtering before LIMIT so pinned rows cannot starve collectible rows", async () => {
+	it("moves a bounded page of pinned rows aside so later candidates become reachable", async () => {
 		const { unitOfWork } = await createSqliteCoordinator();
 		unitOfWork.run((stores) => {
 			for (let i = 0; i < 12; i++) {
@@ -129,8 +119,11 @@ describe("SQL and domain GC contract", () => {
 					});
 			}
 		});
-		expect(
-			unitOfWork.stores.gc.listCollectibleBlobs(2, 1).map((row) => row.blobId),
-		).toEqual(["blob-10"]);
+		const { gc } = unitOfWork.stores;
+		const first = gc.dueBlobIds(2, 10, 2);
+		expect(first).toHaveLength(10);
+		expect(unitOfWork.run(stores => claimForDeletion(stores, first, 2))).toEqual([]);
+		const next = gc.dueBlobIds(2, 1, 2);
+		expect(eligibleClaims(gc, next, 2)).toEqual(["blob-10"]);
 	});
 });

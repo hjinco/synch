@@ -1,6 +1,6 @@
 import { withCommitReferences, type CommitReferenceDependencies } from "../blobs/references";
 import type { ReportError } from "../ports/runtime";
-import { SyncCoordinatorApplicationError } from "../errors";
+import type { EntrySession } from "../ports/session";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import { enqueueCommitMaintenance, wakeCommittedMaintenance } from "../maintenance/jobs";
 import {
@@ -9,13 +9,14 @@ import {
 	type EntryMutationDecision,
 } from "../../domain/replication/entry-policy";
 import { persistMutation } from "./persist-mutation";
-import type { EntryAuthor, CommitMutationBatchResult, Mutation, CommitResult } from "../../domain/replication/types";
+import type { CommitMutationBatchResult, Mutation, CommitResult } from "../../domain/replication/types";
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 type CommitOptions = { forcedHistoryBefore?: "before_restore" | null };
 
 type Dependencies = CommitReferenceDependencies & {
-	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "blobs" | "blobReferences" | "state" | "gc" | "maintenance">;
+	requireSessionAccess: (session: EntrySession) => void;
+	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "blobs" | "blobReferences" | "state" | "maintenance">;
 	now: () => number;
 	newId: () => string;
 	reportError: ReportError;
@@ -26,6 +27,7 @@ export type Commit = ReturnType<typeof createCommit>;
 
 export function createCommit({
 	unitOfWork,
+	requireSessionAccess,
 	now: readTime,
 	newId,
 	reportError,
@@ -33,20 +35,22 @@ export function createCommit({
 	...references
 }: Dependencies) {
 	return async function commit(
-		author: EntryAuthor,
+		author: EntrySession,
 		input: { mutations: Mutation[] },
 		options: CommitOptions = {},
 	): Promise<CommitResult> {
 		const result = await withCommitReferences(references, author.vaultId, input.mutations, (checkReference) => {
 			const now = readTime();
 			return unitOfWork.run((stores) => {
-				if (stores.state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
+				// Access or the repair pause may have changed during object preflight.
+				requireSessionAccess(author);
 				if (stores.state.readVaultId() !== author.vaultId) throw new Error("durable object vault id mismatch");
 				const initialCursor = stores.state.currentCursor();
 				const versionExpiresAt = now + stores.state.readVersionHistoryRetentionDays() * DAY_IN_MS;
 				const seen = new Set<string>();
 				const results: CommitMutationBatchResult[] = [];
 				let broadcastCursor: number | null = null;
+				let gcAt: number | null = null;
 				let highestResponseCursor: number | null = null;
 				for (const raw of input.mutations) {
 					const mutation = { ...raw, mutationId: raw.mutationId.trim() };
@@ -58,7 +62,7 @@ export function createCommit({
 						decideNewEntryMutation({
 							mutation,
 							current,
-							blob: checkReference(mutation, stores),
+							blob: checkReference(mutation, stores, now),
 							cursor: broadcastCursor ?? initialCursor,
 							author,
 							now,
@@ -70,7 +74,8 @@ export function createCommit({
 						continue;
 					}
 					if (decision.status === "apply") {
-						persistMutation(stores, decision, newId);
+						const deadline = persistMutation(stores, decision, newId);
+						if (deadline !== null) gcAt = Math.min(gcAt ?? deadline, deadline);
 						broadcastCursor = decision.result.cursor;
 					}
 					results.push(decision.result);
@@ -79,7 +84,7 @@ export function createCommit({
 
 				if (broadcastCursor !== null) {
 					stores.state.saveCommit(broadcastCursor, now);
-					enqueueCommitMaintenance(stores, now);
+					enqueueCommitMaintenance(stores, now, gcAt);
 				}
 				const responseCursor = highestResponseCursor ?? initialCursor;
 				return {

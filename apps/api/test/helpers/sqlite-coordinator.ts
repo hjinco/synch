@@ -8,6 +8,7 @@ import { SqliteCoordinatorUnitOfWork } from "../../src/server/engine/adapters/sq
 
 import type { SocketSession, VaultStateLimits } from "../../src/server/engine";
 import { createCommit } from "../../src/server/engine/application/entries/commit";
+import { SyncCoordinatorApplicationError } from "../../src/server/engine/application/errors";
 import { CoordinatorHealthStore } from "../../src/server/engine/adapters/sqlite/health-store";
 import {
 	openExclusiveSqliteConnection,
@@ -57,6 +58,9 @@ export async function createSqliteCoordinator(
 	const commit = createCommit({
 		blobLocks: new BlobOperationLocks(),
 		unitOfWork,
+		requireSessionAccess: () => {
+			if (cursorStore.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
+		},
 		blobExists: async () => true,
 		now: systemRuntime.now,
 		newId: systemRuntime.newId,

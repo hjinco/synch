@@ -21,7 +21,7 @@ export interface NodeShutdownResult {
 export async function shutdownNodeServer(input: {
 	server: Server;
 	webSockets: NodeWebSocketShutdown;
-	dispose: () => void;
+	dispose: () => void | Promise<void>;
 	timeoutMs?: number;
 	forceSettleMs?: number;
 }): Promise<NodeShutdownResult> {
@@ -40,14 +40,14 @@ export async function shutdownNodeServer(input: {
 	);
 
 	if (result.status === "closed") {
-		input.dispose();
+		await input.dispose();
 		return { forced: false };
 	}
 
 	input.server.closeAllConnections();
 	input.webSockets.terminate();
 	await withTimeout(closing, input.forceSettleMs ?? DEFAULT_FORCE_SETTLE_MS, undefined);
-	input.dispose();
+	await input.dispose();
 
 	return {
 		forced: true,

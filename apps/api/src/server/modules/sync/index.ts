@@ -20,7 +20,7 @@ export { createCoordinatorApp } from "./http/routes";
 export { VaultSyncStatusRepository } from "./status-repository";
 export { limitBodySize } from "./transfer/body-size";
 export type { BlobObjectStorage, DownloadBlob, UploadBlob } from "./transfer/contracts";
-export { CoordinatorBlobStagerAdapter } from "./transfer/coordinator";
+export { BlobCoordinatorAdapter } from "./transfer/coordinator";
 export { mapBlobTransferApplicationError } from "./transfer/error-mapper";
 export { registerBlobTransferRoutes } from "./transfer/routes";
 export { BlobTransferService } from "./transfer/service";

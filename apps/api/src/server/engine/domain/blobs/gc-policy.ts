@@ -6,6 +6,14 @@ import type { BlobState } from "./model";
  * collectability contract in one place.
  */
 export const DEFAULT_BLOB_GRACE_PERIOD_MS = 30 * 60 * 1000;
+export const GC_BATCH_SIZE = 100;
+export const GC_QUIET_MS = 30_000;
+export const GC_CONTINUE_AFTER_MS = 1_000;
+export const GC_POLICY_RECHECK_MS = 60 * 60_000;
+export const GC_PRESSURE_WAIT_MS = 2_000;
+export const GC_MAX_PRESSURE_PASSES = 8;
+
+export type GcPassResult = "completed" | "busy" | "disabled";
 
 export type BlobCollectionFacts = {
 	state: BlobState;
@@ -25,6 +33,7 @@ export type BlobCollectionDecision =
 			kind: "retained";
 			reason:
 				| "live"
+				| "deleting"
 				| "grace_period"
 				| "current_reference"
 				| "retained_history"
@@ -35,14 +44,15 @@ export type PendingDeleteDecision =
 	| { kind: "mark_pending_delete"; deleteAfter: number }
 	| {
 			kind: "retain";
-			reason: "staged" | "current_reference" | "retained_history";
+			reason: "staged" | "deleting" | "current_reference" | "retained_history";
 	  };
 
 export function decideBlobCollection(
 	facts: BlobCollectionFacts,
 	now: number,
 ): BlobCollectionDecision {
-	if (facts.state === "live") {
+	if (facts.state === "deleting") return { kind: "retained", reason: "deleting" };
+	if (facts.state !== "staged" && facts.state !== "pending_delete") {
 		return { kind: "retained", reason: "live" };
 	}
 	if (facts.deleteAfter === null) {
@@ -60,7 +70,8 @@ export function decidePendingDelete(
 	facts: BlobCollectionFacts,
 	now: number,
 ): PendingDeleteDecision {
-	if (facts.state === "staged") {
+	if (facts.state === "deleting") return { kind: "retain", reason: "deleting" };
+	if (facts.state !== "live" && facts.state !== "pending_delete") {
 		return { kind: "retain", reason: "staged" };
 	}
 	const reason = pinReason(facts);
@@ -82,25 +93,4 @@ function pinReason(facts: BlobReferenceFacts) {
 
 export function isBlobPinned(facts: BlobReferenceFacts): boolean {
 	return pinReason(facts) !== null;
-}
-
-export function earliestGcDeadline(
-	deadlines: readonly number[],
-	now: number,
-): number | null {
-	if (deadlines.length === 0) {
-		return null;
-	}
-
-	const earliest = Math.min(...deadlines);
-	// Keep already-due work schedulable so callers can arm an immediate GC run.
-	return earliest <= now ? now : earliest;
-}
-
-export function reclaimedBlobIds(
-	objects: readonly { blobId: string; key: string }[],
-	failedKeys: readonly string[],
-): string[] {
-	const failed = new Set(failedKeys);
-	return objects.filter(({ key }) => !failed.has(key)).map(({ blobId }) => blobId);
 }

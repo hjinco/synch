@@ -15,7 +15,7 @@ import { mapSyncCoordinatorApplicationError } from "./error-mapper";
 
 export type CoordinatorHttpServices = Pick<CoordinatorApi,
 	| "setSyncPause" | "repairSyncState" | "readSyncPause"
-	| "stageBlob" | "abortStagedBlob" | "applyVaultPolicy" | "purgeVault"
+	| "stageBlob" | "abortStagedBlob" | "canReadBlob" | "applyVaultPolicy" | "purgeVault"
 	| "prepareSocketSession" | "completeSocketOpen" | "assertSessionAccess"
 >;
 
@@ -71,6 +71,13 @@ export function createCoordinatorApp(deps: {
 			return c.json({ syncPause: deps.services.readSyncPause(vaultId) });
 		},
 	);
+
+	// The authenticated download handler must not serve logically deleted objects.
+	app.get("/internal/v1/vaults/:vaultId/blobs/:blobId", blobParams, async (c) => {
+		const { vaultId, blobId } = c.req.valid("param");
+		const allowed = await deps.services.canReadBlob(vaultId, blobId, readSyncTokenFromRequest(c.req.raw));
+		return new Response(null, { status: allowed ? 204 : 404 });
+	});
 
 	app.put(
 		"/internal/v1/vaults/:vaultId/blobs/:blobId/stage",

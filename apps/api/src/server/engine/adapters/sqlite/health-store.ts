@@ -1,5 +1,5 @@
 import type { SQL } from "drizzle-orm";
-import { eq, gte, sql } from "drizzle-orm";
+import { eq, gte, inArray, sql } from "drizzle-orm";
 
 import type { VaultHealthSnapshot } from "../../application/ports/health-store";
 import * as doSchema from "../../../db/do";
@@ -47,7 +47,7 @@ export class CoordinatorHealthStore {
 				),
 				pendingDeleteBlobCount: scalarCount(
 					doSchema.blobs,
-					eq(doSchema.blobs.state, "pending_delete"),
+					inArray(doSchema.blobs.state, ["pending_delete", "deleting"]),
 				),
 				collectiblePendingDeleteBlobCount: scalarCount(
 					doSchema.blobs,

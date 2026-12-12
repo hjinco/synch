@@ -42,7 +42,7 @@ function createScheduler(runtime: "cloudflare" | "node", handle: CoordinatorStor
 }
 
 describe.each(["cloudflare", "node"] as const)("%s durable maintenance", (runtime) => {
-	it("keeps the earliest schedule, buckets GC, drains in order and clears its alarm", async () => {
+	it("keeps the earliest schedule, leaves a quiet window for GC, drains in order and clears its alarm", async () => {
 		const { handle } = await createSqliteCoordinator();
 		const { scheduler, armed } = createScheduler(runtime, handle);
 		await scheduler.defer("blob_gc", 1_001);
@@ -51,14 +51,14 @@ describe.each(["cloudflare", "node"] as const)("%s durable maintenance", (runtim
 		await scheduler.defer("health_summary_flush", 3_000);
 		expect(handle.exec("SELECT key, due_at FROM maintenance_jobs ORDER BY due_at").toArray()).toEqual([
 			{ key: "health_summary_flush", due_at: 3_000 },
-			{ key: "blob_gc", due_at: 1_800_000 },
+			{ key: "blob_gc", due_at: 31_000 },
 		]);
 		expect(await armed()).toBe(true);
 		const order: string[] = [];
 		await scheduler.drain({
 			blob_gc: async () => { order.push("gc"); return null; },
 			health_summary_flush: async () => { order.push("health"); return null; },
-		}, 1_800_000);
+		}, 31_000);
 		expect(order).toEqual(["health", "gc"]);
 		expect(handle.exec("SELECT * FROM maintenance_jobs").toArray()).toEqual([]);
 		expect(await armed()).toBe(false);

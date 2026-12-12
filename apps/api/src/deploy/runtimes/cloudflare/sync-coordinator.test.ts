@@ -19,7 +19,7 @@ vi.mock(
 
 vi.mock("./coordinator", () => runtimeMocks);
 
-import { SyncCoordinatorApplicationError } from "../../../server/engine/application/errors";
+import { SyncCoordinatorApplicationError, VaultAccessError } from "../../../server/engine";
 import type { CommitMutationMessage } from "../../../server/modules/sync";
 import type { SocketSession } from "../../../server/engine";
 import { CloudflareSyncCoordinator } from "./sync-coordinator";
@@ -86,6 +86,16 @@ describe("SyncCoordinator error boundaries", () => {
 
 		expect(runtime.services.commitMutation).not.toHaveBeenCalled();
 		expect(consoleError).toHaveBeenCalled();
+	});
+
+	it.each([
+		new VaultAccessError(503, "sync_paused", "vault paused"),
+		new VaultAccessError(403, "vault_access_denied", "access revoked"),
+	])("preserves $code when access changes during a commit", async error => {
+		runtime.services.commitMutation.mockRejectedValueOnce(error);
+		await expect(coordinator.commitMutation({} as SocketSession, {} as CommitMutationMessage))
+			.rejects.toMatchObject({ status: error.status, cause: { code: error.code } });
+		expect(consoleError).not.toHaveBeenCalled();
 	});
 
 	it("keeps application RPC error mapping while logging and rethrowing unknown errors", async () => {

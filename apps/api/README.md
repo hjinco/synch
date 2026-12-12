@@ -55,7 +55,7 @@ Node shutdown cancels the timer but leaves persisted jobs recoverable on restart
 The parity tests exercise both adapters against real SQLite. Preserve the early
 return for an already-earlier job: scheduling from the mutation path should not
 rewrite the same job or reset its alarm. See the
-[vault engine guide](src/server/engine/README.md) for transaction, blob accounting,
+[vault engine source](src/server/engine/) for transaction, blob accounting,
 purge and repair invariants, and the [billing guide](src/server/modules/billing/README.md) for
 payment-provider boundaries.
 

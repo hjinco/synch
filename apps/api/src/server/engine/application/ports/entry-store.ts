@@ -43,7 +43,6 @@ export interface EntryVersionStore {
 	): RestoreSource | null;
 	insertEntryVersion(input: EntryVersionRecord): boolean;
 	hasRestorableHistory(entryId: string, now: number): boolean;
-	listBlobIds(entryId: string): string[];
-	deleteEntryVersions(entryId: string): void;
-	expireEntryVersions(now: number): void;
+	purgeEntryVersions(entryId: string, now: number): void;
+	expireEntryVersions(now: number, limit?: number): void;
 }

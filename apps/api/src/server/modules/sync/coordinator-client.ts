@@ -121,6 +121,18 @@ export class CoordinatorClient {
 		return this.request(vaultId, `blobs/${encodeURIComponent(blobId)}/stage`, { method: "PUT", headers });
 	}
 
+	async canReadBlob(vaultId: string, blobId: string, authorization?: string) {
+		const result = await this.request(vaultId, "blobs/" + encodeURIComponent(blobId), {
+			headers: authorization ? { authorization } : undefined,
+		});
+		if (result.status === 401) throw new SyncAccessApplicationError("invalid_token");
+		if (result.status === 403) throw new SyncAccessApplicationError("vault_access_denied");
+		if (result.status === 404) return false;
+		if (result.status === 503) throw new SyncAccessApplicationError("sync_paused");
+		if (!result.ok) throw new Error("failed to check blob availability: " + result.status);
+		return true;
+	}
+
 	abortStagedBlob(vaultId: string, blobId: string, authorization?: string | null) {
 		return this.request(vaultId, `blobs/${encodeURIComponent(blobId)}/stage`, {
 			method: "DELETE",

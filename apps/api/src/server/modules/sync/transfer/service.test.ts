@@ -25,6 +25,7 @@ describe("blob transfer use cases", () => {
 	it("stages, uploads, and returns the blob id", async () => {
 		const blobStorage = storage();
 		const stager = {
+			canReadBlob: vi.fn(),
 			stageBlob: vi.fn(async () => {}),
 			abortStagedBlob: vi.fn(async () => {}),
 		};
@@ -55,6 +56,7 @@ describe("blob transfer use cases", () => {
 			upload: vi.fn(async () => ({ size: 2, sizeMismatch: true })),
 		});
 		const stager = {
+			canReadBlob: vi.fn(),
 			stageBlob: vi.fn(async () => {}),
 			abortStagedBlob: vi.fn(async () => {}),
 		};
@@ -82,6 +84,7 @@ describe("blob transfer use cases", () => {
 			}),
 		});
 		const stager = {
+			canReadBlob: vi.fn(),
 			stageBlob: vi.fn(async () => {}),
 			abortStagedBlob: vi.fn(async () => {}),
 		};
@@ -105,6 +108,7 @@ describe("blob transfer use cases", () => {
 		const useCase = new BlobTransferService(
 			{ verifySyncToken: vi.fn(async () => undefined) },
 			{
+				canReadBlob: vi.fn(),
 				stageBlob: vi.fn(async () => {}),
 				abortStagedBlob: vi.fn(async () => {
 					throw new Error("expired token");
@@ -130,7 +134,7 @@ describe("blob transfer use cases", () => {
 
 	it("verifies before touching storage and rejects unsafe ids", async () => {
 		const blobStorage = storage();
-		const stager = { stageBlob: vi.fn(), abortStagedBlob: vi.fn() };
+		const stager = { stageBlob: vi.fn(), abortStagedBlob: vi.fn(), canReadBlob: vi.fn() };
 		const verifier = { verifySyncToken: vi.fn() };
 		const useCase = new BlobTransferService(verifier, stager, blobStorage, objectKeyBuilder);
 
@@ -146,19 +150,25 @@ describe("blob transfer use cases", () => {
 		expect(verifier.verifySyncToken).not.toHaveBeenCalled();
 	});
 
-	it("downloads only after token verification", async () => {
+	it.each([true, false])("checks blob visibility after authentication before opening storage (visible=%s)", async visible => {
 		const blobStorage = storage();
 		const verifier = { verifySyncToken: vi.fn(async () => undefined) };
+		const canReadBlob = vi.fn(async () => visible);
 		const useCase = new BlobTransferService(
 			verifier,
-			{ stageBlob: vi.fn(), abortStagedBlob: vi.fn() },
+			{ stageBlob: vi.fn(), abortStagedBlob: vi.fn(), canReadBlob },
 			blobStorage,
 			objectKeyBuilder,
 		);
-
-		await expect(
-			useCase.downloadBlob({ vaultId: "vault-1", blobId: "blob-1", token: "token" }),
-		).resolves.toBeInstanceOf(ReadableStream);
-		expect(blobStorage.download).toHaveBeenCalledWith("vault-1/blob-1");
+		const stream = await useCase.downloadBlob({ vaultId: "vault-1", blobId: "blob-1", token: "token" });
+		expect(verifier.verifySyncToken).toHaveBeenCalledBefore(canReadBlob);
+		expect(canReadBlob).toHaveBeenCalledWith({ vaultId: "vault-1", blobId: "blob-1", token: "token" });
+		if (visible) {
+			expect(stream).toBeInstanceOf(ReadableStream);
+			expect(blobStorage.download).toHaveBeenCalledWith("vault-1/blob-1");
+		} else {
+			expect(stream).toBeNull();
+			expect(blobStorage.download).not.toHaveBeenCalled();
+		}
 	});
 });

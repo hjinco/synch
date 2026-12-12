@@ -1,6 +1,7 @@
+import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
 import type { EntryVersionCaptureReason } from "../../domain/replication/types";
 import type { EntryVersionRecord } from "../../domain/replication/revision";
-import { and, eq, gt, lte, isNotNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, sql } from "drizzle-orm";
 
 import * as doSchema from "../../../db/do";
 import type { EntryVersionPageCursor } from "../../domain/replication/types";
@@ -130,29 +131,29 @@ export class CoordinatorEntryVersionStore {
 				.get() !== undefined
 		);
 	}
-	listBlobIds(entryId: string): string[] {
-		return this.handle.db
-			.selectDistinct({ blobId: doSchema.entryVersions.blobId })
-			.from(doSchema.entryVersions)
-			.where(
-				and(
-					eq(doSchema.entryVersions.entryId, entryId),
-					isNotNull(doSchema.entryVersions.blobId),
-				),
-			)
-			.all()
-			.flatMap((row) => (row.blobId === null ? [] : [row.blobId]));
-	}
-	deleteEntryVersions(entryId: string): void {
+	purgeEntryVersions(entryId: string, now: number): void {
+		// A previous GC pass may have deferred a shared blob to the expiry of
+		// this entry. Recompute its deadline while the affected IDs are indexed.
+		this.handle.exec(
+			`UPDATE blobs SET state = 'pending_delete', delete_after = coalesce((
+				SELECT max(expires_at) FROM entry_versions
+				WHERE blob_id = blobs.blob_id AND entry_id <> ? AND expires_at > ?
+			 ), ?)
+			 WHERE blob_id IN (SELECT blob_id FROM entry_versions WHERE entry_id = ? AND blob_id IS NOT NULL)
+			   AND +state IN ('live', 'pending_delete')
+			   AND NOT EXISTS (SELECT 1 FROM entries WHERE blob_id = blobs.blob_id)`,
+			entryId, now, now, entryId,
+		);
 		this.handle.db
 			.delete(doSchema.entryVersions)
 			.where(eq(doSchema.entryVersions.entryId, entryId))
 			.run();
 	}
-	expireEntryVersions(now: number): void {
-		this.handle.db
-			.delete(doSchema.entryVersions)
-			.where(lte(doSchema.entryVersions.expiresAt, now))
-			.run();
+	expireEntryVersions(now: number, limit = GC_BATCH_SIZE): void {
+		this.handle.exec(
+			`DELETE FROM entry_versions WHERE rowid IN (
+				SELECT rowid FROM entry_versions WHERE expires_at <= ? ORDER BY expires_at LIMIT ?
+			)`, now, limit,
+		);
 	}
 }

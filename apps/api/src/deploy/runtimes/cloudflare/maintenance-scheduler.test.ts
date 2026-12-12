@@ -8,7 +8,7 @@ describe("CoordinatorMaintenanceScheduler", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("buckets blob GC alarms to the next 30 minute boundary", async () => {
+	it("keeps the original deadline for a future collection", async () => {
 		const job: TestJob = {
 			key: "blob_gc",
 			dueAt: 0,
@@ -23,11 +23,11 @@ describe("CoordinatorMaintenanceScheduler", () => {
 		await scheduler.defer("blob_gc", 30 * 60 * 1000 + 1, 1_000);
 
 		expect(job).toMatchObject({
-			dueAt: 60 * 60 * 1000,
+			dueAt: 30 * 60 * 1000 + 1,
 			retryCount: 0,
 			updatedAt: 1_000,
 		});
-		expect(ctx.storage.setAlarm).toHaveBeenCalledWith(60 * 60 * 1000);
+		expect(ctx.storage.setAlarm).toHaveBeenCalledWith(30 * 60 * 1000 + 1);
 	});
 
 	it("does not reset the durable object alarm when it is already scheduled for the next job", async () => {
@@ -46,6 +46,20 @@ describe("CoordinatorMaintenanceScheduler", () => {
 
 		expect(ctx.storage.getAlarm).toHaveBeenCalled();
 		expect(ctx.storage.setAlarm).not.toHaveBeenCalled();
+	});
+
+	it.each(["rearm", "ensureArmed"] as const)("uses the latest deadline after an asynchronous alarm read in %s", async method => {
+		const job: TestJob = {
+			key: "blob_gc", dueAt: 60_000, retryCount: 0, lastError: null, lastErrorAt: null, updatedAt: 0,
+		};
+		const ctx = createTestDurableObjectState(job, 60_000);
+		const scheduler = new CoordinatorMaintenanceScheduler(ctx);
+		vi.mocked(ctx.storage.getAlarm).mockImplementationOnce(async () => {
+			job.dueAt = 35_000;
+			return 60_000;
+		});
+		await scheduler[method]();
+		expect(ctx.storage.setAlarm).toHaveBeenCalledExactlyOnceWith(35_000);
 	});
 
 	it("skips deferring a job when an existing schedule is already sooner", async () => {
@@ -70,7 +84,7 @@ describe("CoordinatorMaintenanceScheduler", () => {
 		expect(ctx.storage.getAlarm).not.toHaveBeenCalled();
 	});
 
-	it("skips repeated blob GC defers within the same alarm bucket", async () => {
+	it("skips repeated requests for the same GC deadline", async () => {
 		const bucket = 60 * 60 * 1000;
 		const job: TestJob = {
 			key: "blob_gc",
@@ -83,7 +97,7 @@ describe("CoordinatorMaintenanceScheduler", () => {
 		const ctx = createTestDurableObjectState(job, bucket);
 		const scheduler = new CoordinatorMaintenanceScheduler(ctx);
 
-		await scheduler.defer("blob_gc", 45 * 60 * 1000, 1_000);
+		await scheduler.defer("blob_gc", bucket, 1_000);
 
 		expect(job).toMatchObject({
 			dueAt: bucket,

@@ -85,7 +85,7 @@ install.publishIfUnchanged()
 | [Client state](../packages/sync-runtime/src/store/records.ts) and [restore](../crates/sync-runtime/src/history/restore.rs) | Translate existing live, base, dirty and historical blob references at persistence and protocol boundaries. Keep null and deletion semantics. Restore rebinds metadata to the new revision. |
 | [Content runtime](../packages/sync-runtime/src/content/runtime.ts) and host adapters | Own bounded reads, byte reservations and cancellation. Expose host support for staged installation. Keep existing v2 whole-buffer costs visible. |
 | [Vault crypto](../packages/vault-crypto/src/crypto.ts) | Own envelope versions, key separation, authenticated context and encoded size calculation. Preserve v2 test vectors. |
-| [Vault engine](../apps/api/src/server/engine/README.md) | Keep entry commits and history independent of object layout. Centralize availability, pinning and accounting behind the existing storage transaction boundary. |
+| [Vault engine](../apps/api/src/server/engine/) | Keep entry commits and history independent of object layout. Centralize availability, pinning and accounting behind the existing storage transaction boundary. |
 
 The first client refactor uses these boundaries with v2 only. Push reserves
 memory before watching state and holds it through commit. Recovery can open a

@@ -55,10 +55,8 @@ export class NodeCoordinatorNamespace {
 		return runtime;
 	}
 
-	closeAll(): void {
-		for (const runtime of this.runtimes.values()) {
-			runtime.close();
-		}
+	async closeAll(): Promise<void> {
+		await Promise.all([...this.runtimes.values()].map(runtime => runtime.close()));
 		this.runtimes.clear();
 	}
 

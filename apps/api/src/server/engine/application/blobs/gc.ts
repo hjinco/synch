@@ -1,206 +1,168 @@
+import { wakeCommittedMaintenance } from "../maintenance/jobs";
 import type { BlobOperationLocks } from "./operation-locks";
 import { SyncCoordinatorApplicationError } from "../errors";
-import type { ReportError } from "../ports/runtime";
-import { markUnpinnedBlobPendingDelete } from "./references";
-import { deleteCollectibleBlobRecords } from "./accounting";
-import { decideBlobCollection, earliestGcDeadline, reclaimedBlobIds } from "../../domain/blobs/gc-policy";
-import type { BlobGcCandidate } from "../ports/blob-gc-queries";
+import type { EngineRuntime } from "../ports/runtime";
+import {
+	GC_BATCH_SIZE,
+	GC_CONTINUE_AFTER_MS,
+	GC_POLICY_RECHECK_MS,
+	GC_QUIET_MS,
+	type GcPassResult,
+} from "../../domain/blobs/gc-policy";
+import { createQuotaReclaimer } from "./pressure";
+import { claimForDeletion, settleDeletion } from "./accounting";
+import type { VaultActivity } from "../vault/activity";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import type { BlobObjectKeyBuilder, BlobObjectRepository } from "../ports/blob-objects";
-import type { MaintenanceScheduler } from "../ports/maintenance";
+import type { MaintenanceRunner, MaintenanceScheduler } from "../ports/maintenance";
 import type { StorageChangeNotifications } from "../ports/health-store";
 
-/** Matches R2/S3 bulk-delete limits so one GC tick is one object-store round trip. */
-export const GC_BATCH_SIZE = 1000;
+type Trigger = "idle" | "manual" | "pressure";
 
-export class BlobObjectBatchDeleteError extends Error {
+class BlobObjectBatchDeleteError extends Error {
 	readonly name = "BlobObjectBatchDeleteError";
 
-	constructor(
-		readonly failedKeys: readonly string[],
-		readonly deletedCount: number,
-	) {
+	constructor(readonly failedKeys: readonly string[]) {
 		super("blob_object_batch_delete_failed");
 	}
 }
 
-export type RunBlobGcOptions = {
-	now?: number;
-	scheduleHealthFlush?: boolean;
-	scheduleNextGc?: boolean;
-};
-
 type Dependencies = {
 	blobLocks: BlobOperationLocks;
-	now: () => number;
-	reportError: ReportError;
-	unitOfWork: CoordinatorUnitOfWork<"gc" | "blobs" | "blobReferences" | "versions" | "state">;
+	runtime: Pick<EngineRuntime, "now" | "reportError" | "scheduleTimer">;
+	activity: VaultActivity;
+	unitOfWork: CoordinatorUnitOfWork<"maintenance" | "gc" | "versions" | "state">;
 	blobStorage: BlobObjectRepository;
 	objectKeyBuilder: BlobObjectKeyBuilder;
-	maintenanceScheduler: MaintenanceScheduler;
+	maintenanceScheduler: MaintenanceScheduler & Pick<MaintenanceRunner, "ensureArmed">;
 	healthService: StorageChangeNotifications;
-	mayCollect?: (vaultId: string) => Promise<boolean>;
+	mayCollect: (vaultId: string) => Promise<boolean>;
 };
 
 export type BlobGc = ReturnType<typeof createBlobGc>;
 
 export function createBlobGc({
-	now: readTime, reportError, blobLocks,
+	runtime,
+	blobLocks,
 	unitOfWork,
 	blobStorage,
 	objectKeyBuilder,
 	maintenanceScheduler,
 	healthService,
 	mayCollect,
+	activity,
 }: Dependencies) {
-	async function scheduleAt(dueAt: number, now = readTime()): Promise<void> {
-		await maintenanceScheduler.defer("blob_gc", dueAt, now);
+	const { now: readTime, reportError } = runtime;
+	let active: Promise<GcPassResult> | undefined;
+
+	const reclaimForReservation = createQuotaReclaimer({
+		activity,
+		runtime,
+		state: unitOfWork.stores.state,
+		hasWork: now => active !== undefined || readNextGcAt(now) === now,
+		collect: deadline => collect("pressure", deadline),
+	});
+
+	function wake(vaultId: string) {
+		return wakeCommittedMaintenance(() => maintenanceScheduler.ensureArmed(), vaultId, reportError);
 	}
 
-	async function scheduleNext(now = readTime()): Promise<number | null> {
-		const nextGcAt = readNextGcAt(now);
-		if (nextGcAt !== null) {
-			await scheduleAt(nextGcAt, now);
-		}
-		return nextGcAt;
+	function readNextGcAt(now = readTime()) {
+		return unitOfWork.stores.gc.nextDeadline(now);
 	}
 
-	function readNextGcAt(now = readTime()): number | null {
-		return earliestGcDeadline(unitOfWork.stores.gc.readGcDeadlines(now), now);
+	function scheduleNow(now = readTime()) {
+		return maintenanceScheduler.defer("blob_gc", now, now);
 	}
 
-	async function scheduleNow(now = readTime()): Promise<void> {
-		await scheduleAt(now, now);
+	// Share the work, but let each caller decide when it can run again.
+	// An idle delay must never become the retry deadline for a reservation.
+	function collect(trigger: Trigger, deadline = Infinity) {
+		active ??= collectDue(trigger, deadline).finally(() => { active = undefined; });
+		return active;
 	}
 
-	async function collectDue(vaultId: string | undefined, options: RunBlobGcOptions): Promise<() => number | null> {
-		const effectiveVaultId = unitOfWork.stores.state.readVaultId();
-		if (vaultId !== undefined && effectiveVaultId !== null && vaultId !== effectiveVaultId) {
+	function idleGcAt(now: number) {
+		return activity.lastActiveAt(now) + GC_QUIET_MS;
+	}
+
+	async function collectDue(trigger: Trigger, deadline: number): Promise<GcPassResult> {
+		const vaultId = unitOfWork.stores.state.readVaultId();
+		if (!vaultId) return "disabled";
+		const start = readTime();
+		if (trigger === "idle" && idleGcAt(start) > start) return "busy";
+		if (activity.isClosed) return "busy";
+		if (!(await mayCollect(vaultId))) return "disabled";
+
+		// Policy verification may have yielded to a foreground operation or timeout.
+		const now = readTime();
+		if (activity.isClosed || now >= deadline) return "busy";
+		if (trigger === "idle" && idleGcAt(now) > now) return "busy";
+		const retryBefore = trigger === "manual" ? Number.MAX_SAFE_INTEGER : now;
+		const claims = unitOfWork.run(stores => {
+			stores.versions.expireEntryVersions(now, GC_BATCH_SIZE);
+			const ids = stores.gc.dueBlobIds(now, GC_BATCH_SIZE, retryBefore);
+			return claimForDeletion(stores, blobLocks.available(ids), now, retryBefore);
+		});
+		if (claims.length) await deleteClaimedBatch(vaultId, claims);
+		if (activity.isClosed) return "busy";
+		unitOfWork.stores.state.recordGcCompleted(now);
+		// Coalesce the expensive aggregate while more pages are due.
+		if (readNextGcAt(now) === now) await healthService.scheduleSummaryFlush(now);
+		else await maintenanceScheduler.defer("health_summary_flush", now, now);
+		return "completed";
+	}
+
+	function nextDeadline(result: GcPassResult, trigger: "idle" | "manual") {
+		// Shutdown still needs the durable continuation. Vault purge clears jobs
+		// together with the rest of the vault after maintenance drains.
+		const now = readTime();
+		const due = readNextGcAt(now);
+		if (due === null) return null;
+		if (result === "disabled") return Math.max(due, now + GC_POLICY_RECHECK_MS);
+		if (trigger === "manual") return due;
+		return Math.max(due, now + GC_CONTINUE_AFTER_MS, idleGcAt(now));
+	}
+
+	async function runScheduledGc() {
+		const result = await collect("idle");
+		// Read after any concurrent writes, just before updating the durable job.
+		return () => nextDeadline(result, "idle");
+	}
+
+	async function runGc(vaultId?: string): Promise<number | null> {
+		if (activity.isClosed) return null;
+		const stored = unitOfWork.stores.state.readVaultId();
+		if (vaultId !== undefined && stored !== null && vaultId !== stored) {
 			throw new SyncCoordinatorApplicationError("vault_mismatch");
 		}
-		if (!effectiveVaultId) {
-			return () => null;
-		}
-
-		if (mayCollect && !(await mayCollect(effectiveVaultId))) {
-			const retryAt = (options.now ?? readTime()) + 60 * 60 * 1000;
-			return () => retryAt;
-		}
-		const now = options.now ?? readTime();
-		unitOfWork.stores.versions.expireEntryVersions(now);
-		const due = unitOfWork.stores.gc.listCollectibleBlobs(now, GC_BATCH_SIZE);
-		let deletedCount = 0;
-		try {
-			deletedCount = await deleteCollectibleBatch(effectiveVaultId, due, now);
-		} catch (error) {
-			if (error instanceof BlobObjectBatchDeleteError && error.deletedCount > 0) {
-				healthService.notifyStorageStatusChanged();
-			}
-			throw error;
-		}
-
-		unitOfWork.stores.state.recordGcCompleted(now);
-		if (options.scheduleHealthFlush ?? true) {
-			await maintenanceScheduler.defer("health_summary_flush", now, now);
-		}
-		if (deletedCount > 0) {
-			healthService.notifyStorageStatusChanged();
-		}
-		return () => readNextGcAt(now);
+		let result = await collect("manual");
+		if (result === "busy" && !activity.isClosed) result = await collect("manual");
+		if (activity.isClosed) return null;
+		const next = nextDeadline(result, "manual");
+		if (next !== null) await maintenanceScheduler.defer("blob_gc", next, readTime());
+		return next;
 	}
 
-	async function runGc(vaultId?: string, options: RunBlobGcOptions = {}): Promise<number | null> {
-		const nextDeadline = await collectDue(vaultId, options);
-		const nextGcAt = nextDeadline();
-		if ((options.scheduleNextGc ?? true) && nextGcAt !== null) {
-			await scheduleAt(nextGcAt, options.now);
-		}
-		return nextGcAt;
+	// The durable claim excludes new writes and references. Nothing needs
+	// to hold a lock while the object store processes a batch.
+	async function deleteClaimedBatch(vaultId: string, claims: readonly string[]) {
+		const keys = claims.map((blobId) => objectKeyBuilder.blobObjectKey(vaultId, blobId));
+		const { failedKeys } = await blobStorage.deleteMany(keys);
+		const failed = new Set(failedKeys);
+		const confirmed = claims.filter((_, index) => !failed.has(keys[index]));
+		const deleted = unitOfWork.run(stores => settleDeletion(stores, confirmed));
+		if (deleted.length) healthService.notifyStorageStatusChanged();
+		if (failedKeys.length) throw new BlobObjectBatchDeleteError(failedKeys);
 	}
 
-	function runScheduledGc(now: number) {
-		return collectDue(undefined, { now });
-	}
-
-	async function collectPurgedBlobs(vaultId: string, blobIds: readonly string[]): Promise<void> {
-		if (mayCollect && !(await mayCollect(vaultId))) return;
-		const uniqueBlobIds = [...new Set(blobIds)];
-		if (uniqueBlobIds.length === 0) {
-			return;
-		}
-
-		const now = readTime();
-		unitOfWork.stores.versions.expireEntryVersions(now);
-		unitOfWork.run((stores) => {
-			for (const blobId of uniqueBlobIds) markUnpinnedBlobPendingDelete(stores, blobId, now);
-		});
-
-		let deletedCount = 0;
-		for (let offset = 0; offset < uniqueBlobIds.length; offset += GC_BATCH_SIZE) {
-			const batch = uniqueBlobIds.slice(offset, offset + GC_BATCH_SIZE);
-			try {
-				const collectible = unitOfWork.stores.gc.listCollectibleBlobs(now, batch.length, batch);
-				deletedCount += await deleteCollectibleBatch(vaultId, collectible, now);
-			} catch (error) {
-				if (error instanceof BlobObjectBatchDeleteError) deletedCount += error.deletedCount;
-				reportError("[sync-coordinator] immediate purged blob deletion failed", {
-					vaultId,
-					blobIds: batch,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			}
-		}
-
-		await scheduleNext(now);
-		await healthService.scheduleSummaryFlush(now);
-		if (deletedCount > 0) {
-			healthService.notifyStorageStatusChanged();
-		}
-	}
-
-	async function deleteCollectibleBatch(
-		vaultId: string,
-		blobs: readonly BlobGcCandidate[],
-		now: number,
-	): Promise<number> {
-		if (blobs.length === 0) {
-			return 0;
-		}
-
-		const ids = blobs.map(({ blobId }) => blobId);
-		return blobLocks.run(ids, async (waited) => {
-			// Waiting for another commit, stage or deletion invalidates the selection.
-			const candidates = waited ? unitOfWork.stores.gc.listCollectibleBlobs(now, ids.length, ids) : blobs;
-			const objects = candidates.filter((blob) => isCollectible(blob, now)).map(({ blobId }) => ({
-				blobId,
-				key: objectKeyBuilder.blobObjectKey(vaultId, blobId),
-			}));
-			if (objects.length === 0) return 0;
-			const { failedKeys } = await blobStorage.deleteMany(objects.map(({ key }) => key));
-			const succeededBlobIds = reclaimedBlobIds(objects, failedKeys);
-			const deletedCount =
-				succeededBlobIds.length === 0
-					? 0
-					: unitOfWork.run((stores) => deleteCollectibleBlobRecords(stores, succeededBlobIds, now).length);
-			if (failedKeys.length > 0) {
-				throw new BlobObjectBatchDeleteError(failedKeys, deletedCount);
-			}
-			return deletedCount;
-		});
-	}
-
-	return { scheduleAt, scheduleNext, readNextGcAt, scheduleNow, runGc, runScheduledGc, collectPurgedBlobs };
-}
-
-function isCollectible(blob: BlobGcCandidate, now: number): boolean {
-	return (
-		decideBlobCollection(
-			{
-				state: blob.state,
-				deleteAfter: blob.deleteAfter,
-				...blob.referenceFacts,
-			},
-			now,
-		).kind === "collectible"
-	);
+	return {
+		readNextGcAt,
+		scheduleNow,
+		runGc,
+		runScheduledGc,
+		reclaimForReservation,
+		wake,
+		get activePass() { return active; },
+	};
 }

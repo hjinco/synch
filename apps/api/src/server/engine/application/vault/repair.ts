@@ -1,5 +1,5 @@
 import type { BlobOperationLocks } from "../blobs/operation-locks";
-import { deleteUnreferencedStagedBlob } from "../blobs/accounting";
+import { claimForDeletion, settleDeletion } from "../blobs/accounting";
 import type { BlobGc } from "../blobs/gc";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
@@ -10,7 +10,7 @@ type Dependencies = {
 	blobLocks: BlobOperationLocks;
 	now: () => number;
 	reportError: ReportError;
-	unitOfWork: CoordinatorUnitOfWork<"blobs" | "blobReferences" | "state">;
+	unitOfWork: CoordinatorUnitOfWork<"blobs" | "state" | "gc" | "maintenance">;
 	deleteObject: (vaultId: string, blobId: string) => Promise<void>;
 	gc: Pick<BlobGc, "readNextGcAt" | "scheduleNow">;
 };
@@ -45,21 +45,15 @@ export async function repairSyncState(
 		await blobLocks.run([blob.blobId], async () => {
 			const current = unitOfWork.stores.blobs.readBlob(blob.blobId);
 			if (current?.state !== "staged" || current.lastUploadedAt > now - STAGED_BLOB_STALE_MS) return;
-			// Drop the staged row first so a concurrent commit cannot mark the
-			// blob live after its object has already been deleted. A leftover
-			// object is recoverable; a live entry pointing at missing ciphertext
-			// is not.
-			const metadataResult = unitOfWork.run((stores) =>
-				deleteUnreferencedStagedBlob(stores, blob.blobId, now),
-			);
-			if (metadataResult === "missing") return;
-			if (metadataResult === "referenced") {
+			const claims = unitOfWork.run(stores => claimForDeletion(stores, [blob.blobId], now));
+			if (!claims.length) {
 				issue = "referenced_staged_blob";
 				return;
 			}
 
 			try {
 				await deleteObject(vaultId, blob.blobId);
+				unitOfWork.run(stores => settleDeletion(stores, claims));
 			} catch (error) {
 				reportError("[sync-repair] blob object deletion failed", {
 					vaultId,
@@ -80,9 +74,7 @@ export async function repairSyncState(
 	);
 	const nextGcAt = gc.readNextGcAt(now);
 
-	// Re-arm the shared GC job after repair. The scheduler buckets this to
-	// the next alarm boundary and the normal GC handler will remove the job
-	// or compute the next real deadline.
+	// Retry unfinished deletes via the same durable scheduler.
 	await gc.scheduleNow(now);
 
 	const result = finishRepair(pause, deletedStagedBlobCount, remainingStaleBlobs.length, nextGcAt, issue);

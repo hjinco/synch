@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
 	decideBlobCollection,
 	decidePendingDelete,
-	earliestGcDeadline,
 	isBlobPinned,
 } from "./gc-policy";
 
@@ -95,13 +94,6 @@ describe("blob GC policy", () => {
 				5,
 			),
 		).toEqual({ kind: "retain", reason: "current_reference" });
-	});
-
-	it("selects the earliest deadline and keeps due work schedulable", () => {
-		expect(earliestGcDeadline([2, 8, 4], 3)).toBe(3);
-		expect(earliestGcDeadline([4, 8], 3)).toBe(4);
-		expect(earliestGcDeadline([1, 2], 3)).toBe(3);
-		expect(earliestGcDeadline([], 3)).toBeNull();
 	});
 
 	it.each([

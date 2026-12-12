@@ -17,7 +17,7 @@ Only the Managed deployment loads `billing/managed.ts` and its Polar integration
 | `redirect` | Device flow redirects to a local client |
 
 [Composition](../composition/) connects the account database, services and
-runtime adapters. The [engine](../engine/README.md) operates on one vault's
+runtime adapters. The [engine](../engine/) operates on one vault's
 local state. Keep protocol fields and response mapping in `sync`.
 
 ## Following a change

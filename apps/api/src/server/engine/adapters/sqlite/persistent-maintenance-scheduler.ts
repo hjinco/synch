@@ -8,7 +8,7 @@ import type {
 	MaintenanceScheduler,
 } from "../../application/ports/maintenance";
 
-import { maintenanceJobDueAt, maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";
+import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";
 import { SqliteMaintenanceJobStore } from "./maintenance-job-store";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
@@ -76,27 +76,23 @@ export class PersistentMaintenanceScheduler implements MaintenanceScheduler, Mai
 		await this.rearm();
 	}
 
-	async rearm(): Promise<void> {
-		const next = this.readNextDueAt();
-		if (next === null) {
-			await this.alarm.deleteAlarm();
-			return;
-		}
-
-		const existing = await this.alarm.getAlarm();
-		if (existing !== next) {
-			await this.alarm.setAlarm(next);
-		}
+	rearm(): Promise<void> {
+		return this.updateAlarm("replace");
 	}
 
-	async ensureArmed(): Promise<void> {
-		const next = this.readNextDueAt();
-		if (next === null) {
-			return;
-		}
+	ensureArmed(): Promise<void> {
+		return this.updateAlarm("earlier");
+	}
 
+	private async updateAlarm(mode: "replace" | "earlier") {
+		// Read the durable deadline after the await. Another request may
+		// have enqueued earlier work while the runtime looked up the alarm.
 		const existing = await this.alarm.getAlarm();
-		if (existing === null || existing > next) {
+		const next = this.readNextDueAt();
+		if (existing === next) return;
+		if (next === null) {
+			if (mode === "replace") await this.alarm.deleteAlarm();
+		} else if (mode === "replace" || existing === null || next < existing) {
 			await this.alarm.setAlarm(next);
 		}
 	}
@@ -155,7 +151,6 @@ export class PersistentMaintenanceScheduler implements MaintenanceScheduler, Mai
 		dueAt: number,
 		now: number,
 	): void {
-		const scheduledDueAt = maintenanceJobDueAt(key, dueAt);
 		this.sql.exec(
 			`
 			INSERT INTO maintenance_jobs (key, due_at, retry_count, updated_at)
@@ -168,7 +163,7 @@ export class PersistentMaintenanceScheduler implements MaintenanceScheduler, Mai
 				updated_at = excluded.updated_at
 			`,
 			key,
-			scheduledDueAt,
+			dueAt,
 			now,
 		);
 	}

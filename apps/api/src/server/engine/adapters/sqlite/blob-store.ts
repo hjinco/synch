@@ -2,7 +2,6 @@ import { and, asc, eq, lte } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
 import type { BlobStore } from "../../application/ports/blob-store";
 import type { BlobRow, BlobState } from "../../domain/blobs/model";
-import { blobIdIn, collectibleBlob } from "./blob-collectability";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorBlobStore implements BlobStore {
@@ -49,35 +48,6 @@ export class CoordinatorBlobStore implements BlobStore {
 			.set({ state, deleteAfter })
 			.where(eq(doSchema.blobs.blobId, blobId))
 			.run();
-	}
-	deleteBlobRecord(blobId: string, expectedState?: BlobState): BlobRow[] {
-		return this.handle.db
-			.delete(doSchema.blobs)
-			.where(
-				and(
-					eq(doSchema.blobs.blobId, blobId),
-					expectedState === undefined
-						? undefined
-						: eq(doSchema.blobs.state, expectedState),
-				),
-			)
-			.returning()
-			.all()
-			.map(toBlobRow);
-	}
-	deleteCollectibleBlobs(blobIds: readonly string[], now: number): BlobRow[] {
-		if (blobIds.length === 0) return [];
-		return this.handle.db
-			.delete(doSchema.blobs)
-			.where(
-				and(
-					blobIdIn(blobIds),
-					collectibleBlob(now),
-				),
-			)
-			.returning()
-			.all()
-			.map(toBlobRow);
 	}
 	listStaleStagedBlobs(uploadedBefore: number, limit: number): BlobRow[] {
 		return this.handle.db

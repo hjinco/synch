@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { EntryVersionRecord, CommittedEntry } from "../../domain/replication/revision";
-import { deleteCollectibleBlobRecords, deleteUnreferencedStagedBlob } from "../../application/blobs/accounting";
+import { claimForDeletion, settleDeletion } from "../../application/blobs/accounting";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
@@ -115,25 +115,28 @@ describe("coordinator unit of work", () => {
 		stageBlobForTest(unitOfWork, "blob", 10, 100, 200);
 		handle.exec(`CREATE TRIGGER fail_accounting BEFORE UPDATE OF storage_used_bytes ON coordinator_state
    BEGIN SELECT RAISE(ABORT, 'storage accounting write failed'); END`);
-		expect(() =>
-			unitOfWork.run((stores) =>
-				deleteCollectibleBlobRecords(stores, ["blob"], 200),
-			),
-		).toThrow("storage accounting write failed");
-		expect(unitOfWork.stores.blobs.readBlob("blob")).not.toBeNull();
+		const claims = unitOfWork.run(stores => claimForDeletion(stores, ["blob"], 200));
+		const settle = () => unitOfWork.run(stores => settleDeletion(stores, claims));
+		expect(settle).toThrow("storage accounting write failed");
+		expect(unitOfWork.stores.blobs.readBlob("blob")?.state).toBe("deleting");
 		expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(10);
 		handle.exec("DROP TRIGGER fail_accounting");
-		expect(
-			unitOfWork.run((stores) =>
-				deleteUnreferencedStagedBlob(stores, "blob", 200),
-			),
-		).toBe("deleted");
-		expect(
-			unitOfWork.run((stores) =>
-				deleteUnreferencedStagedBlob(stores, "blob", 200),
-			),
-		).toBe("missing");
+		expect(settle()).toHaveLength(1);
+		expect(settle()).toHaveLength(0);
 		expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(0);
+	});
+
+	it("ignores a repeated GC confirmation after the ID has been staged again", async () => {
+		const { unitOfWork } = await createSqliteCoordinator();
+		stageBlobForTest(unitOfWork, "blob", 10, 100, 200);
+		const claims = unitOfWork.run(stores => claimForDeletion(stores, ["blob"], 200));
+		const confirm = () => unitOfWork.run(stores => settleDeletion(stores, claims));
+		expect(confirm()).toEqual([{ blobId: "blob", sizeBytes: 10 }]);
+
+		stageBlobForTest(unitOfWork, "blob", 25, 300, 400);
+		expect(confirm()).toEqual([]);
+		expect(unitOfWork.stores.blobs.readBlob("blob")).toMatchObject({ state: "staged", sizeBytes: 25 });
+		expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(25);
 	});
 
 	it("reports version conflicts without overwriting the first snapshot in a bucket", async () => {

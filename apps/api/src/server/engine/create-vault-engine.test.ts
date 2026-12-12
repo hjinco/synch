@@ -11,6 +11,25 @@ afterEach(() => {
 	closeAllTestSqliteCoordinators();
 });
 
+it("rejects a commit revoked during object preflight and accepts the new access version", async () => {
+	const { engine, upload, holdNextPreflight, sqlite } = await createTestEngine({
+		readAccess: async () => ({ suspended: false, grants: [{ userId: author.userId, accessVersion: 2 }] }),
+	});
+	await upload("blob", 3);
+	const input = { mutations: [{
+		entryId: "note", mutationId: "add", op: "upsert" as const, blobId: "blob", baseRevision: 0, encryptedMetadata: "meta",
+	}] };
+	const preflight = holdNextPreflight();
+	const pending = engine.entries.commit(author, input);
+	await preflight.started;
+	await engine.access.refreshSharing(author.vaultId);
+	preflight.release();
+	await expect(pending).rejects.toMatchObject({ code: "vault_access_denied" });
+	expect(sqlite.cursorStore.currentCursor()).toBe(0);
+	expect(sqlite.blobStore.readBlob("blob")?.state).toBe("staged");
+	await expect(engine.entries.commit({ ...author, accessVersion: 2 }, input)).resolves.toMatchObject({ cursor: 1 });
+});
+
 it("rechecks the vault pause before accepting a prepared socket", async () => {
 	const { engine } = await createTestEngine();
 	const prepared = await engine.connections.prepare("token", author.vaultId);
@@ -74,7 +93,7 @@ it("rolls entries and GC back together when the health job cannot be saved, then
 		})),
 	};
 	await expect(engine.entries.commit(author, input)).rejects.toThrow("job unavailable");
-	expect(engine.entries.listStates({ sinceCursor: 0, targetCursor: null, after: null, limit: 1 })).toMatchObject({
+	expect(await engine.entries.listStates(author, { sinceCursor: 0, targetCursor: null, after: null, limit: 1 })).toMatchObject({
 		targetCursor: 0, entries: [],
 	});
 	await scheduler.ensureArmed();

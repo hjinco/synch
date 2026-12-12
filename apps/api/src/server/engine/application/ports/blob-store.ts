@@ -11,9 +11,6 @@ export interface BlobStore {
 		state: BlobState,
 		deleteAfter: number | null,
 	): void;
-	/** Returns only rows actually removed. The caller accounts for them in the same transaction. */
-	deleteBlobRecord(blobId: string, expectedState?: BlobState): BlobRow[];
-	deleteCollectibleBlobs(blobIds: readonly string[], now: number): BlobRow[];
 	listStaleStagedBlobs(uploadedBefore: number, limit: number): BlobRow[];
 }
 export interface BlobReferenceStore {

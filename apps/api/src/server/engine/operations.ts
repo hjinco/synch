@@ -1,3 +1,5 @@
+import { SyncCoordinatorApplicationError } from "./application/errors";
+import { VaultActivity } from "./application/vault/activity";
 import { BlobOperationLocks } from "./application/blobs/operation-locks";
 import { createStorageStatusBroadcast } from "./application/maintenance/storage-status-broadcast";
 import type { EngineRuntime } from "./application/ports/runtime";
@@ -8,7 +10,7 @@ import { createConnections } from "./application/connections/operations";
 import { createQueries } from "./application/entries/queries";
 import { restoreEntries } from "./application/entries/restore";
 import { purgeEntries } from "./application/entries/purge";
-import type { EntryAuthor, Mutation, PurgeInput, RestoreInput } from "./domain/replication/types";
+import type { Mutation, PurgeInput, RestoreInput } from "./domain/replication/types";
 import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "./domain/vault-health/health-policy";
 import { HealthService } from "./application/maintenance/health-service";
 import { runMaintenance } from "./application/maintenance/jobs";
@@ -21,7 +23,7 @@ import type { BlobObjectKeyBuilder, BlobObjectRepository } from "./application/p
 import type { CoordinatorStorageLifecycle } from "./application/ports/storage-lifecycle";
 import type { MaintenanceRunner, MaintenanceScheduler } from "./application/ports/maintenance";
 import type { VaultStateLimits } from "./domain/vault-health/state";
-import type { SocketSession, VaultConnections } from "./application/ports/session";
+import type { EntrySession, SocketSession, VaultConnections } from "./application/ports/session";
 import type { CoordinatorUnitOfWork } from "./application/ports/unit-of-work";
 import type { HealthStateStore, VaultSyncStatusWriter } from "./application/ports/health-store";
 import type { SyncTokenVerifier } from "./application/ports/token-verifier";
@@ -45,7 +47,7 @@ type Dependencies = OperationConfig & {
 	healthStore: HealthStateStore;
 	statusWriter: VaultSyncStatusWriter | null;
 	syncTokenService: SyncTokenVerifier;
-	requireSessionAccess: (session: SocketSession) => void;
+	requireSessionAccess: (session: Pick<SocketSession, "userId" | "vaultId" | "accessVersion">) => void;
 	storageStatusBroadcastDelayMs?: number;
 };
 
@@ -73,10 +75,12 @@ export function createOperations(deps: Dependencies) {
 	const scheduleSummaryFlush = (now?: number) => healthService.scheduleSummaryFlush(now);
 	const blobHealth = { scheduleSummaryFlush, notifyStorageStatusChanged: broadcasts.notifyStorageStatusChanged };
 	const blobLocks = new BlobOperationLocks();
+	const activity = new VaultActivity(runtime.now);
+	let maintenance: Promise<void> | undefined;
 	const gc = createBlobGc({
+		activity,
+		runtime,
 		blobLocks,
-		now: runtime.now,
-		reportError: runtime.reportError,
 		unitOfWork,
 		blobStorage: deps.blobStorage,
 		objectKeyBuilder,
@@ -85,20 +89,20 @@ export function createOperations(deps: Dependencies) {
 		mayCollect: deps.canApplyPolicy,
 	});
 	const blobs = createBlobOperations({
+		activity,
 		blobLocks,
 		now: runtime.now,
 		syncTokenService,
 		unitOfWork,
 		gc,
 		socketService: deps.socketGateway,
-		blobRepository: deps.blobStorage,
-		objectKeyBuilder,
 		blobGracePeriodMs,
 		healthService: blobHealth,
 	});
 	const commit = createCommit({
 		blobLocks,
 		unitOfWork,
+		requireSessionAccess,
 		blobExists: (vaultId, blobId) =>
 			deps.blobStorage.exists(objectKeyBuilder.blobObjectKey(vaultId, blobId)),
 		now: runtime.now,
@@ -130,22 +134,46 @@ export function createOperations(deps: Dependencies) {
 		deleteObject: (id: string, blob: string) =>
 			deps.blobStorage.delete(objectKeyBuilder.blobObjectKey(id, blob)),
 	};
+	const queries = createQueries(runtime.now, unitOfWork.stores);
+	function entryRequest<A, R>(operation: (author: EntrySession, input: A) => R | Promise<R>) {
+		return (session: EntrySession, input: A) =>
+			activity.run(waited => {
+				if (waited) requireSessionAccess(session);
+				return operation(session, input);
+			});
+	}
+	function query<A, R>(read: (input: A) => R) {
+		return entryRequest((_, input: A) => read(input));
+	}
+
+	async function stopMaintenance() {
+		// Reject queued requests before draining operations that still use storage.
+		await Promise.allSettled([activity.close(), gc.activePass, maintenance]);
+	}
+
 	return {
 		prepareStoredVault: lifecycle.prepareStoredVault,
 		entries: {
-			...createQueries(runtime.now, unitOfWork.stores),
-			commit: (author: EntryAuthor, input: { mutations: Mutation[] }) => commit(author, input),
-			restore: (author: EntryAuthor, input: { restores: RestoreInput[] }) =>
-				restoreEntries(unitOfWork.stores, commit, author, input, runtime.now(), runtime.newId),
-			purge: (vaultId: string, input: PurgeInput) =>
-				purgeEntries(unitOfWork, gc.collectPurgedBlobs, vaultId, input, runtime.now()),
+			listStates: query(queries.listStates),
+			listDeleted: query(queries.listDeleted),
+			listVersions: query(queries.listVersions),
+			commit: entryRequest((author, input: { mutations: Mutation[] }) => commit(author, input)),
+			restore: entryRequest((author, input: { restores: RestoreInput[] }) =>
+				restoreEntries(unitOfWork.stores, commit, author, input, runtime.now(), runtime.newId)),
+			purge: entryRequest((author, input: PurgeInput) =>
+				purgeEntries(unitOfWork, gc.wake, author.vaultId, input, runtime.now())),
 		},
 		blobs: { ...blobs, runGc: gc.runGc },
 		vault: {
 			...createPauseControls(runtime, state, deps.socketGateway),
 			repair: (id: string) => repairSyncState(repairDependencies, id),
 			applyPolicy: limits.applyVaultPolicy,
-			purge: lifecycle.purge,
+			purge: async (id: string) => {
+				const stored = state.readVaultId();
+				if (stored !== null && stored !== id) throw new SyncCoordinatorApplicationError("vault_mismatch");
+				await stopMaintenance();
+				await lifecycle.purge(id);
+			},
 			storageStatus: () => healthStore.readStorageStatus(),
 		},
 		connections: createConnections({
@@ -160,10 +188,14 @@ export function createOperations(deps: Dependencies) {
 		}),
 		maintenance: {
 			run: async () => {
-				if (!lifecycle.isPurged()) await runMaintenance(deps.maintenanceScheduler, gc, healthService, runtime.now());
+				if (activity.isClosed || lifecycle.isPurged()) return;
+				maintenance ??= runMaintenance(deps.maintenanceScheduler, gc, healthService, runtime.now())
+					.finally(() => { maintenance = undefined; });
+				await maintenance;
 			},
 			flushSummary: healthService.flushSummary.bind(healthService),
 		},
+		stopMaintenance,
 		dispose: broadcasts.dispose,
 	};
 }

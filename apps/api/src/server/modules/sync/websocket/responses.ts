@@ -10,14 +10,14 @@ export type CommitMutationsCommittedMessage = Reply<
 	"commit_mutations_committed",
 	Pick<Commit, "cursor" | "results">
 >;
-export type EntryStatesListedMessage = Reply<"entry_states_listed", ReturnType<Entries["listStates"]>>;
+export type EntryStatesListedMessage = Reply<"entry_states_listed", Awaited<ReturnType<Entries["listStates"]>>>;
 export type EntryVersionsListedMessage = Reply<
 	"entry_versions_listed",
-	ReturnType<Entries["listVersions"]>
+	Awaited<ReturnType<Entries["listVersions"]>>
 >;
 export type DeletedEntriesListedMessage = Reply<
 	"deleted_entries_listed",
-	ReturnType<Entries["listDeleted"]>
+	Awaited<ReturnType<Entries["listDeleted"]>>
 >;
 export type EntryVersionsRestoredMessage = Reply<
 	"entry_versions_restored",
@@ -171,5 +171,4 @@ export type RestoreEntryVersionsResult = {
 
 export type DeletedEntriesPurgeResult = {
 	message: DeletedEntriesPurgedMessage;
-	candidateBlobIds: string[];
 };

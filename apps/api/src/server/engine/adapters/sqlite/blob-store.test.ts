@@ -2,13 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { SyncCoordinatorApplicationError } from "../../application/errors";
 import type { CoordinatorUnitOfWork } from "../../application/ports/unit-of-work";
-import { GC_BATCH_SIZE } from "../../application/blobs/gc";
-import {
-	deleteCollectibleBlobRecords,
-	deleteUnreferencedStagedBlob as deleteStaged,
-} from "../../application/blobs/accounting";
-import { markUnpinnedBlobPendingDelete } from "../../application/blobs/references";
-import { earliestGcDeadline } from "../../domain/blobs/gc-policy";
+import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
+import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/blobs/accounting";
+import { enqueueBlobDeletion } from "../../application/blobs/references";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
@@ -131,14 +127,14 @@ describe("sqlite backend: blob staging", () => {
 		await stage(unitOfWork, "blob-1", 100, 1_000, 1_500);
 
 		unitOfWork.stores.versions.expireEntryVersions(2_000);
-		const ready = blobGcStore.listCollectibleBlobs(2_000, 10);
-		expect(ready.map((row) => row.blobId)).toContain("blob-1");
+		const ready = eligibleClaims(blobGcStore, ["blob-1"], 2_000);
+		expect(ready).toContain("blob-1");
 
 		deleteCollectible(unitOfWork, ["blob-1"], 2_000);
 		expect(blobStore.readBlob("blob-1")).toBeNull();
 	});
 
-	it("deletes a collectible batch in one statement and skips referenced blobs", async () => {
+	it("claims a collectible batch and skips referenced blobs", async () => {
 		const { unitOfWork, blobStore, handle, healthStore } =
 			await createSqliteCoordinator();
 		await stage(unitOfWork, "blob-a", 100, 1_000, 1_500);
@@ -198,19 +194,15 @@ describe("sqlite backend: blob staging", () => {
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(0);
 	});
 
-	it("deletes an unreferenced staged blob and reports a missing row", async () => {
+	it("releases an unreferenced stage only once and removes its row", async () => {
 		const { unitOfWork, blobStore, healthStore } =
 			await createSqliteCoordinator();
 		await stage(unitOfWork, "blob-1", 100, 1_000, 2_000);
 
-		expect(deleteUnreferencedStagedBlob(unitOfWork, "blob-1", 1_500)).toBe(
-			"deleted",
-		);
+		expect(deleteCollectible(unitOfWork, ["blob-1"], 2_000)).toHaveLength(1);
 		expect(blobStore.readBlob("blob-1")).toBeNull();
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(0);
-		expect(deleteUnreferencedStagedBlob(unitOfWork, "blob-1", 1_500)).toBe(
-			"missing",
-		);
+		expect(deleteCollectible(unitOfWork, ["blob-1"], 2_000)).toHaveLength(0);
 	});
 
 	it("does not delete a staged blob that is still referenced", async () => {
@@ -237,9 +229,7 @@ describe("sqlite backend: blob staging", () => {
 			"mutation-1",
 		);
 
-		expect(deleteUnreferencedStagedBlob(unitOfWork, "blob-1", 1_500)).toBe(
-			"referenced",
-		);
+		expect(deleteCollectible(unitOfWork, ["blob-1"], 2_000)).toHaveLength(0);
 		expect(blobStore.readBlob("blob-1")).toMatchObject({
 			blobId: "blob-1",
 			state: "staged",
@@ -296,7 +286,7 @@ describe("sqlite backend: blob staging", () => {
 
 		await commitEntries(session, { mutations: [change("b", 1, "delete")] });
 		expect(blobStore.readBlob("shared")?.state).toBe("pending_delete");
-		expect(blobGcStore.listCollectibleBlobs(Date.now(), 1, ["shared"])).toEqual([]);
+		expect(eligibleClaims(blobGcStore, ["shared"], Date.now())).toEqual([]);
 
 		const result = await commitEntries(session, { mutations: [change("a", 2, "upsert")] });
 		expect(result.broadcastCursor).toBe(5);
@@ -313,7 +303,7 @@ describe("sqlite backend: blob staging", () => {
 			"blob-1",
 		);
 
-		markBlobPendingDeleteIfUnpinned(unitOfWork, "blob-1", 3_000);
+		unitOfWork.run(stores => enqueueBlobDeletion(stores, "blob-1", 3_000));
 
 		expect(blobStore.readBlob("blob-1")).toMatchObject({
 			state: "pending_delete",
@@ -353,30 +343,22 @@ describe("sqlite backend: blob staging", () => {
 		);
 
 		unitOfWork.stores.versions.expireEntryVersions(2_000);
-		expect(blobGcStore.listCollectibleBlobs(2_000, 1, ["blob-history"])).toEqual([]);
+		expect(eligibleClaims(blobGcStore, ["blob-history"], 2_000)).toEqual([]);
 
 		unitOfWork.stores.versions.expireEntryVersions(3_000);
 		expect(
-			blobGcStore.listCollectibleBlobs(3_000, 1, ["blob-history"])[0],
-		).toMatchObject({
-			blobId: "blob-history",
-		});
+			eligibleClaims(blobGcStore, ["blob-history"], 3_000)[0],
+		).toBe("blob-history");
 	});
 
 	it("returns the earliest future GC deadline", async () => {
 		const { unitOfWork, blobGcStore } = await createSqliteCoordinator();
 		await stage(unitOfWork, "blob-deadline", 100, 1_000, 5_000);
 
-		expect(earliestGcDeadline(blobGcStore.readGcDeadlines(2_000), 2_000)).toBe(
-			5_000,
-		);
-		expect(earliestGcDeadline(blobGcStore.readGcDeadlines(5_000), 5_000)).toBe(
-			5_000,
-		);
+		expect(blobGcStore.nextDeadline(2_000)).toBe(5_000);
+		expect(blobGcStore.nextDeadline(5_000)).toBe(5_000);
 		deleteCollectible(unitOfWork, ["blob-deadline"], 5_000);
-		expect(
-			earliestGcDeadline(blobGcStore.readGcDeadlines(5_000), 5_000),
-		).toBeNull();
+		expect(blobGcStore.nextDeadline(5_000)).toBeNull();
 	});
 
 	it("keeps due GC work scheduled after the first deletion batch", async () => {
@@ -385,22 +367,20 @@ describe("sqlite backend: blob staging", () => {
 			await stage(unitOfWork, `blob-${i}`, 1, 1_000, 1_500);
 		}
 
-		const firstBatch = blobGcStore.listCollectibleBlobs(2_000, GC_BATCH_SIZE);
+		const firstBatch = blobGcStore.dueBlobIds(2_000, GC_BATCH_SIZE, 2_000);
 		expect(firstBatch).toHaveLength(GC_BATCH_SIZE);
 		expect(
 			deleteCollectible(
 				unitOfWork,
-				firstBatch.map((blob) => blob.blobId),
+				firstBatch,
 				2_000,
 			),
 		).toHaveLength(GC_BATCH_SIZE);
 
-		expect(earliestGcDeadline(blobGcStore.readGcDeadlines(2_000), 2_000)).toBe(
-			2_000,
-		);
+		expect(blobGcStore.nextDeadline(2_000)).toBe(2_000);
 	});
 
-	it("does not keep scheduling a due staged blob that is referenced", async () => {
+	it("moves a referenced stage out of the scheduling index after a bounded inspection", async () => {
 		const { unitOfWork, blobGcStore, handle } = await createSqliteCoordinator();
 		await stage(unitOfWork, "blob-referenced-due", 100, 1_000, 1_500);
 		handle.exec(
@@ -423,9 +403,8 @@ describe("sqlite backend: blob staging", () => {
 			"mutation-1",
 		);
 
-		expect(
-			earliestGcDeadline(blobGcStore.readGcDeadlines(2_000), 2_000),
-		).toBeNull();
+		blobGcStore.deferProtected(["blob-referenced-due"], 2_000);
+		expect(blobGcStore.nextDeadline(2_000)).toBeNull();
 	});
 });
 
@@ -438,28 +417,12 @@ async function stage(
 ) {
 	return stageBlobForTest(unitOfWork, blobId, sizeBytes, now, deleteAfter);
 }
-function deleteUnreferencedStagedBlob(
-	unitOfWork: CoordinatorUnitOfWork,
-	blobId: string,
-	now: number,
-) {
-	return unitOfWork.run((stores) => deleteStaged(stores, blobId, now));
-}
-function markBlobPendingDeleteIfUnpinned(
-	unitOfWork: CoordinatorUnitOfWork,
-	blobId: string,
-	now: number,
-) {
-	return unitOfWork.run((stores) =>
-		markUnpinnedBlobPendingDelete(stores, blobId, now),
-	);
-}
+
 function deleteCollectible(
 	unitOfWork: CoordinatorUnitOfWork,
 	ids: readonly string[],
 	now: number,
 ) {
-	return unitOfWork.run((stores) =>
-		deleteCollectibleBlobRecords(stores, ids, now),
-	);
+	const claims = unitOfWork.run(stores => claimForDeletion(stores, ids, now));
+	return unitOfWork.run(stores => settleDeletion(stores, claims));
 }

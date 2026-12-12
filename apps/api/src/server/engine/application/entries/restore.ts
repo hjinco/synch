@@ -1,13 +1,14 @@
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import type { Commit } from "./commit";
 import { decideRestore, rejectedRestore } from "../../domain/replication/restore-policy";
-import type { EntryAuthor, RestoreInput, RestoreResult, RestoreEntryVersionBatchResult } from "../../domain/replication/types";
+import type { RestoreInput, RestoreResult, RestoreEntryVersionBatchResult } from "../../domain/replication/types";
+import type { EntrySession } from "../ports/session";
 
 type Stores = Pick<CoordinatorStores, "entries" | "versions" | "state">;
 export async function restoreEntries(
 	stores: Stores,
 	commitBatch: Commit,
-	author: EntryAuthor,
+	author: EntrySession,
 	input: { restores: RestoreInput[] },
 	now: number,
 	newId: () => string,

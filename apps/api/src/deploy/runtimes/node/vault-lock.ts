@@ -1,14 +1,9 @@
 /**
  * Serializes async work per vault within a single process.
  *
- * A Durable Object gets this for free: exactly one instance ever handles a
- * given vault, and JS run-to-completion means nothing else touches its
- * storage between an `await` in one request and the next. A self-hosted
- * Node process has neither guarantee — one process can hold many vaults,
- * and two requests for the same vault can genuinely interleave across an
- * `await` (e.g. a blob upload confirmation between a stage and a commit).
- * `VaultLockRegistry` re-creates the DO's serialization by queuing callers
- * per vault ID; unrelated vaults never block each other.
+ * Each registry orders only the operations submitted to it. The engine
+ * protects shared state across queues with synchronous transactions and
+ * per-blob locks.
  *
  * This is separate from the process-level exclusive SQLite lock
  * (`openExclusiveSqliteConnection`), which guards against a second *process*

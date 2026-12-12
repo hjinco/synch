@@ -45,13 +45,13 @@ describe("decideBlobStage", () => {
 		});
 	});
 
-	it("does not charge storage again when restaging an existing blob", () => {
+	it.each(["live", "pending_delete", "deleting"] as const)("rejects restaging a %s ID", state => {
 		const decision = decideBlobStage({
 			...baseInput,
-			existing: { state: "pending_delete", sizeBytes: 100, lastUploadedAt: 900 },
+			existing: { state, sizeBytes: 100, lastUploadedAt: 900 },
 		});
 
-		expect(decision).toEqual({ kind: "staged", storageDeltaBytes: 0 });
+		expect(decision).toMatchObject({ kind: "rejected", code: "blob_already_live" });
 	});
 
 	it("rechecks the file limit on retry after the vault quota drops below usage", () => {

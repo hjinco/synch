@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { CoordinatorApi } from "../../../server/modules/sync";
 import type { VaultAccessDecision, VerifiedVaultAccess } from "../../../server/engine";
-import { SyncCoordinatorApplicationError } from "../../../server/engine";
+import { SyncCoordinatorApplicationError, VaultAccessError } from "../../../server/engine";
 import { apiError } from "../../../server/http/errors";
 import { decodeSocketMessage } from "../../../server/modules/sync";
 import { formatLogError, formatRequestForLog } from "../../../server/platform/logging";
@@ -256,6 +256,7 @@ function internalErrorResponse(): Response {
 }
 
 function mapCoordinatorRpcError(error: unknown): unknown {
+	if (error instanceof VaultAccessError) return apiError(error.status, error.code, error.message);
 	if (!(error instanceof SyncCoordinatorApplicationError)) return error;
 	if (error.code === "sync_paused") {
 		return apiError(

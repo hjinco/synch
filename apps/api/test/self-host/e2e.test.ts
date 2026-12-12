@@ -19,6 +19,7 @@ import { createNodeRuntime } from "../../src/deploy/targets/node-community/appli
 import { createNodeWebSocketUpgradeHandler } from "../../src/deploy/runtimes/node/websocket";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/node/local-disk-object-storage";
 import {
+	CoordinatorClient,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
 	SYNC_WEBSOCKET_PROTOCOL,
 } from "../../src/server/modules/sync";
@@ -75,8 +76,23 @@ async function reserveFreePort(): Promise<number> {
 	});
 }
 
+class SlowDeleteDisk extends LocalDiskBlobObjectStorage {
+	readonly started = Promise.withResolvers<void>();
+	readonly resume = Promise.withResolvers<void>();
+	readonly batches: string[][] = [];
+
+	override async deleteMany(keys: readonly string[]) {
+		this.batches.push([...keys]);
+		this.started.resolve();
+		await this.resume.promise;
+		return super.deleteMany(keys);
+	}
+}
+
 /** Boots a full self-hosted Node runtime (libSQL app DB + SQLite coordinator + local disk blobs) against an ephemeral port. */
-async function bootServer(existingDataDir?: string, oidc?: OidcProviderConfig) {
+async function bootServer(
+	existingDataDir?: string, oidc?: OidcProviderConfig, storage?: LocalDiskBlobObjectStorage,
+) {
 	const dataDir = existingDataDir ?? mkdtempSync(path.join(tmpdir(), "synch-self-host-e2e-"));
 	const port = await reserveFreePort();
 	const baseUrl = `http://127.0.0.1:${port}`;
@@ -86,7 +102,7 @@ async function bootServer(existingDataDir?: string, oidc?: OidcProviderConfig) {
 		betterAuthSecret: "test-secret-test-secret-test-secret",
 		authAllowedEmails: `${SELF_HOST_ALLOWED_EMAIL},member@test.invalid`,
 		syncTokenSecret: "test-sync-token-secret-test-sync",
-		blobStorage: new LocalDiskBlobObjectStorage(path.join(dataDir, "blobs")),
+		blobStorage: storage ?? new LocalDiskBlobObjectStorage(path.join(dataDir, "blobs")),
 		oidc,
 	});
 	const { wss, handleUpgrade } = createNodeWebSocketUpgradeHandler(runtime, baseUrl);
@@ -249,12 +265,16 @@ function connectSocket(baseUrl: string, vaultId: string, token: string): Promise
 	});
 }
 
+function decodeMessage(data: WebSocket.RawData): Record<string, unknown> {
+	const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(new Uint8Array(data));
+	return JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+}
+
 function nextMessage(ws: WebSocket, matching?: (msg: Record<string, unknown>) => boolean): Promise<Record<string, unknown>> {
 	return new Promise((resolve, reject) => {
 		const timeout = setTimeout(() => reject(new Error("timed out waiting for message")), 5000);
 		const onMessage = (data: WebSocket.RawData) => {
-			const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(new Uint8Array(data));
-			const parsed = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+			const parsed = decodeMessage(data);
 			if (matching && !matching(parsed)) {
 				return;
 			}
@@ -287,7 +307,7 @@ function commitFirstEntry(ws: WebSocket, encryptedMetadata: string) {
 	return nextMessage(ws, (message) => message.type === "commit_mutations_committed");
 }
 
-function listEntryStates(ws: WebSocket) {
+function requestEntryStates(ws: WebSocket) {
 	ws.send(JSON.stringify({
 		type: "list_entry_states",
 		requestId: "list-1",
@@ -296,6 +316,10 @@ function listEntryStates(ws: WebSocket) {
 		after: null,
 		limit: 10,
 	}));
+}
+
+function listEntryStates(ws: WebSocket) {
+	requestEntryStates(ws);
 	return nextMessage(ws, (message) => message.type === "entry_states_listed");
 }
 
@@ -317,7 +341,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 
 		const namespace = runtime.coordinatorNamespace;
 		await namespace.getOrCreateRuntime("restored").ready;
-		namespace.closeAll();
+		await namespace.closeAll();
 		const db = new Database(path.join(dataDir, "vaults", "restored.sqlite"));
 		try {
 			db.prepare(`INSERT INTO coordinator_state (id, vault_id, storage_limit_bytes, max_file_size_bytes)
@@ -655,6 +679,193 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		});
 	});
 
+	it("acknowledges a purge without waiting for disk and lets only an existing download finish", async () => {
+		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-purge-"));
+		const started = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const deletes: string[] = [];
+		class SlowDownload extends LocalDiskBlobObjectStorage {
+			private firstRead = true;
+
+			override async download(key: string) {
+				if (this.firstRead) {
+					this.firstRead = false;
+					started.resolve();
+					await resume.promise;
+				}
+				return super.download(key);
+			}
+			override async deleteMany(keys: readonly string[]) {
+				deletes.push(...keys);
+				return super.deleteMany(keys);
+			}
+		}
+		const disk = new SlowDownload(path.join(dataDir, "blobs"));
+		const { runtime, server, wss, baseUrl, api } = await bootServer(dataDir, undefined, disk);
+		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
+		cleanup.push(() => runtime.dispose());
+		cleanup.push(() => closeServer(server, wss));
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
+		const { token: a } = await api.issueSyncToken(sessionCookie, vaultId, "a");
+		const { token: b } = await api.issueSyncToken(sessionCookie, vaultId, "b");
+		const first = await connectSocket(baseUrl, vaultId, a);
+		const second = await connectSocket(baseUrl, vaultId, b);
+		cleanup.push(() => first.terminate(), () => second.terminate(), () => resume.resolve());
+		await sendHello(first, "a");
+		await sendHello(second, "b");
+		const ids = ["reading", "unused"];
+		for (const id of ids) await uploadBlob(baseUrl, a, vaultId, id, "body");
+		for (const op of ["upsert", "delete"]) {
+			first.send(JSON.stringify({
+				type: "commit_mutations", requestId: op,
+				mutations: ids.map(id => ({
+					entryId: id, op, mutationId: op + id, baseRevision: op === "upsert" ? 0 : 1,
+					blobId: op === "upsert" ? id : null, encryptedMetadata: "meta",
+				})),
+			}));
+			expect(await nextMessage(first, m => m.requestId === op))
+				.toMatchObject({ results: ids.map(() => ({ status: "accepted" })) });
+		}
+		const download = (id: string) => fetch(`${baseUrl}/v1/vaults/${vaultId}/blobs/${id}`, {
+			headers: { authorization: `Bearer ${b}` },
+		});
+		const active = download("reading");
+		await started.promise;
+		first.send(JSON.stringify({
+			type: "purge_deleted_entries", requestId: "purge", entries: ids.map(entryId => ({ entryId, revision: 2 })),
+		}));
+		expect(await nextMessage(first, m => m.requestId === "purge"))
+			.toMatchObject({ results: ids.map(() => ({ status: "accepted" })) });
+		await listEntryStates(second);
+		expect(deletes).toEqual([]);
+		for (const id of ids) {
+			expect(await disk.exists(`${vaultId}/${id}`)).toBe(true);
+			expect((await download(id)).status).toBe(404);
+		}
+		second.send(JSON.stringify({
+			type: "commit_mutations", requestId: "reuse",
+			mutations: [{ entryId: "copy", op: "upsert", mutationId: "copy", baseRevision: 0,
+				blobId: "reading", encryptedMetadata: "meta" }],
+		}));
+		expect(await nextMessage(second, m => m.requestId === "reuse"))
+			.toMatchObject({ results: [{ status: "rejected", code: "blob_not_found" }] });
+		resume.resolve();
+		expect(await (await active).text()).toBe("body");
+	});
+
+	async function startQuotaCleanup() {
+		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-pressure-"));
+		const disk = new SlowDeleteDisk(path.join(dataDir, "blobs"));
+		const { runtime, server, wss, baseUrl, api } = await bootServer(dataDir, undefined, disk);
+		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
+		cleanup.push(() => runtime.dispose());
+		cleanup.push(() => closeServer(server, wss));
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
+		const { token } = await api.issueSyncToken(sessionCookie, vaultId, "pressure");
+		const ws = await connectSocket(baseUrl, vaultId, token);
+		cleanup.push(() => ws.terminate(), () => disk.resume.resolve());
+		await sendHello(ws, "hello");
+		const coordinator = new CoordinatorClient(runtime.coordinatorNamespace);
+		const policy = await coordinator.applyVaultPolicy(vaultId, {
+			syncedVaults: 1, storageLimitBytes: 4, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+		});
+		expect(await policy.json()).toMatchObject({ applied: true });
+		await uploadBlob(baseUrl, token, vaultId, "blob-1", "body");
+		await commitFirstEntry(ws, "before");
+		ws.send(JSON.stringify({
+			type: "commit_mutations", requestId: "del",
+			mutations: [{ mutationId: "delete", entryId: "entry-1", baseRevision: 1, op: "delete", blobId: null, encryptedMetadata: "deleted" }],
+		}));
+		expect(await nextMessage(ws, m => m.requestId === "del")).toMatchObject({ results: [{ status: "accepted" }] });
+		ws.send(JSON.stringify({
+			type: "purge_deleted_entries", requestId: "purge", entries: [{ entryId: "entry-1", revision: 2 }],
+		}));
+		expect(await nextMessage(ws, m => m.requestId === "purge")).toMatchObject({ results: [{ status: "accepted" }] });
+
+		const upload = fetch(`${baseUrl}/v1/vaults/${vaultId}/blobs/replacement`, {
+			method: "PUT", headers: { authorization: `Bearer ${token}`, "x-blob-size": "4" }, body: "next",
+		});
+		await disk.started.promise;
+		return { upload, ws, coordinator, vaultId, disk };
+	}
+
+	it("holds new sync requests during quota cleanup while heartbeats keep the same socket alive", async () => {
+		const { upload, ws, vaultId, disk } = await startQuotaCleanup();
+		const replies: string[] = [];
+		const list = listEntryStates(ws).then(() => replies.push("list"));
+		ws.send(JSON.stringify({ type: "heartbeat", requestId: "ping" }));
+		const heartbeat = await nextMessage(ws, m => m.requestId === "ping");
+		expect(heartbeat.type).toBe("heartbeat_ack");
+		expect(replies).toEqual([]);
+		expect(await disk.exists(vaultId + "/blob-1")).toBe(true);
+		disk.resume.resolve();
+		const [response] = await Promise.all([upload, list]);
+		expect(response.status).toBe(201);
+		expect(replies).toEqual(["list"]);
+		expect(await disk.exists(vaultId + "/blob-1")).toBe(false);
+		expect(await disk.exists(vaultId + "/replacement")).toBe(true);
+	}, 15_000);
+
+	it("applies access changes while a WebSocket query is waiting for quota cleanup", async () => {
+		const { upload, ws, coordinator, vaultId, disk } = await startQuotaCleanup();
+		const closed = new Promise<number>(resolve => ws.once("close", code => resolve(code)));
+		const replies: Record<string, unknown>[] = [];
+		ws.on("message", data => replies.push(decodeMessage(data)));
+		requestEntryStates(ws);
+		// The heartbeat confirms the earlier message reached the server.
+		ws.send(JSON.stringify({ type: "heartbeat", requestId: "ping" }));
+		await nextMessage(ws, m => m.requestId === "ping");
+		await coordinator.refreshSharingAccess(vaultId);
+		expect((await coordinator.setSyncPause(vaultId, "maintenance")).status).toBe(200);
+		expect(await closed).toBe(1013);
+		disk.resume.resolve();
+		expect((await upload).status).toBe(503);
+		expect(replies).not.toContainEqual(expect.objectContaining({ type: "entry_states_listed" }));
+	});
+
+	it("restarts a pending GC job without blocking an unrelated WebSocket commit on disk deletion", async () => {
+		const first = await bootServer();
+		cleanup.push(() => rmSync(first.dataDir, { recursive: true, force: true }));
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
+		const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, "device-a");
+		const original = await connectSocket(first.baseUrl, vaultId, token);
+		await sendHello(original, "hello");
+		await uploadBlob(first.baseUrl, token, vaultId, "abandoned", "old");
+		await uploadBlob(first.baseUrl, token, vaultId, "blob-1", "good");
+		original.terminate();
+		await closeServer(first.server, first.wss);
+		await first.runtime.dispose();
+
+		const db = new Database(path.join(first.dataDir, "vaults", vaultId + ".sqlite"));
+		try {
+			db.exec("UPDATE blobs SET delete_after=1 WHERE blob_id='abandoned'; UPDATE maintenance_jobs SET due_at=1 WHERE key='blob_gc'");
+		} finally { db.close(); }
+
+		const disk = new SlowDeleteDisk(path.join(first.dataDir, "blobs"));
+		const second = await bootServer(first.dataDir, undefined, disk);
+		cleanup.push(() => second.runtime.dispose());
+		cleanup.push(() => closeServer(second.server, second.wss));
+		try {
+			await second.runtime.coordinatorNamespace.getOrCreateRuntime(vaultId).ready;
+			await disk.started.promise;
+			const socket = await connectSocket(second.baseUrl, vaultId, token);
+			cleanup.push(() => socket.terminate());
+			await sendHello(socket, "hello");
+			socket.send(JSON.stringify({
+				type: "commit_mutations", requestId: "late",
+				mutations: [{ entryId: "old", mutationId: "late", op: "upsert", baseRevision: 0,
+					blobId: "abandoned", encryptedMetadata: "late" }],
+			}));
+			expect(await nextMessage(socket, m => m.requestId === "late")).toMatchObject({
+				results: [{ status: "rejected", code: "blob_not_found" }],
+			});
+			expect(await commitFirstEntry(socket, "new")).toMatchObject({ results: [{ status: "accepted" }] });
+			expect(disk.batches).toEqual([[vaultId + "/abandoned"]]);
+		} finally {
+			disk.resume.resolve();
+		}
+	}, 15_000);
+
 	it("survives a clean process restart without losing committed data", async () => {
 		const first = await bootServer();
 
@@ -673,7 +884,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		// fresh process recover it - see the SIGKILL test below for that.
 		device.terminate();
 		await closeServer(first.server, first.wss);
-		first.runtime.dispose();
+		await first.runtime.dispose();
 
 		// "Restart": open a brand new runtime against the same data directory,
 		// as a fresh process would. The session cookie from before the crash

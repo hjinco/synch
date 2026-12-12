@@ -1,14 +1,13 @@
+import { initialJobDeadline } from "../../application/maintenance/jobs";
 import type { MaintenanceJobKey } from "../../domain/vault-health/deadlines";
 import type { MaintenanceJobStore } from "../../application/ports/maintenance";
 import type { CoordinatorStorageHandle } from "./storage-handle";
-
-import { maintenanceJobDueAt } from "../../domain/vault-health/deadlines";
 
 export class SqliteMaintenanceJobStore implements MaintenanceJobStore {
 	constructor(private readonly sql: Pick<CoordinatorStorageHandle, "exec">) {}
 
 	enqueueEarlier(key: MaintenanceJobKey, dueAt: number, now: number): boolean {
-		const scheduledDueAt = maintenanceJobDueAt(key, dueAt);
+		const scheduledDueAt = initialJobDeadline(key, dueAt, now);
 		const existing = this.sql.exec<{ due_at: number }>(
 			"SELECT due_at FROM maintenance_jobs WHERE key = ?", key,
 		).toArray()[0];

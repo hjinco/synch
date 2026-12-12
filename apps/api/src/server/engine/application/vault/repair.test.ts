@@ -176,7 +176,7 @@ describe("vault sync repair", () => {
 		expect(sqlite.cursorStore.readSyncPause()).toBeNull();
 	});
 
-	it("keeps the pause when object deletion fails after the staged row is dropped", async () => {
+	it("retains the charge and a durable claim on failed repair deletion", async () => {
 		const sqlite = await createSqliteCoordinator();
 		const now = repairTime;
 		stageBlobForTest(
@@ -208,8 +208,8 @@ describe("vault sync repair", () => {
 			deletedStagedBlobCount: 0,
 			remainingStaleStagedBlobCount: 0,
 		});
-		expect(sqlite.blobStore.readBlob("blob-stale")).toBeNull();
-		expect(sqlite.healthStore.readStorageStatus().storageUsedBytes).toBe(0);
+		expect(sqlite.blobStore.readBlob("blob-stale")).toMatchObject({ state: "deleting" });
+		expect(sqlite.healthStore.readStorageStatus().storageUsedBytes).toBe(100);
 		expect(sqlite.cursorStore.readSyncPause()).not.toBeNull();
 	});
 

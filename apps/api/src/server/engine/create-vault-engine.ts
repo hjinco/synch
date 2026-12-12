@@ -35,7 +35,7 @@ export function createVaultEngine(deps: VaultEngineDependencies) {
 		() => cursorStore.readSyncPause() !== null,
 	);
 	const syncTokenService = deps.createVerifier((access) => syncAccess.require(access));
-	const requireSessionAccess = (session: SocketSession) =>
+	const requireSessionAccess = (session: Pick<SocketSession, "userId" | "vaultId" | "accessVersion">) =>
 		syncAccess.require({
 			vaultId: session.vaultId,
 			userId: session.userId,

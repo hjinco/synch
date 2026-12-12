@@ -1,9 +1,13 @@
-import type { BlobReferenceFacts } from "../../domain/blobs/gc-policy";
-import type { BlobRow } from "../../domain/blobs/model";
+import type { BlobCollectionFacts } from "../../domain/blobs/gc-policy";
 
-export type BlobGcCandidate = BlobRow & { referenceFacts: BlobReferenceFacts };
-/** SQL prefilters collectible candidates before LIMIT; facts remain explicit for domain validation. */
+export type BlobGcCandidate = BlobCollectionFacts & { blobId: string };
+export type DeletedBlob = { blobId: string; sizeBytes: number };
+
 export interface BlobGcQueries {
-	listCollectibleBlobs(now: number, limit: number, blobIds?: readonly string[]): BlobGcCandidate[];
-	readGcDeadlines(now: number): readonly number[];
+	readCandidates(ids: readonly string[], now: number): BlobGcCandidate[];
+	nextDeadline(now: number): number | null;
+	dueBlobIds(now: number, limit: number, retryBefore: number): string[];
+	deferProtected(ids: readonly string[], now: number): void;
+	claim(ids: readonly string[], retryAt: number): void;
+	settle(ids: readonly string[]): DeletedBlob[];
 }

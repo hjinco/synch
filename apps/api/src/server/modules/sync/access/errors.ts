@@ -1,4 +1,4 @@
-import { StaleSocketSessionError } from "../../../engine";
+import { StaleSocketSessionError, VaultAccessError } from "../../../engine";
 export type SyncAccessApplicationErrorCode =
 	| "missing_token"
 	| "invalid_token"
@@ -52,6 +52,11 @@ export const SYNC_ACCESS_PUBLIC_ERROR = {
 
 export function syncAccessPublicError(error: unknown): SyncAccessPublicError | undefined {
 	if (error instanceof StaleSocketSessionError) return SYNC_ACCESS_PUBLIC_ERROR.invalid_token;
+	if (error instanceof VaultAccessError) {
+		return error.code === "sync_paused"
+			? SYNC_ACCESS_PUBLIC_ERROR.sync_paused
+			: SYNC_ACCESS_PUBLIC_ERROR.vault_access_denied;
+	}
 	if (!(error instanceof SyncAccessApplicationError)) {
 		return undefined;
 	}

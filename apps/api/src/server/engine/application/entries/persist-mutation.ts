@@ -7,8 +7,9 @@ export function persistMutation(
 	stores: Pick<CoordinatorStores, "entries" | "versions" | "blobs" | "blobReferences">,
 	{ entry, history, releasedBlobId }: Extract<EntryMutationDecision, { status: "apply" }>,
 	newId: () => string,
-): void {
+): number | null {
 	stores.entries.upsertEntry(entry);
-	if (history) stores.versions.insertEntryVersion({ ...history, versionId: newId() });
-	replaceBlobReference(stores, releasedBlobId, entry.blobId, entry.updatedAt);
+	const expiry = history && stores.versions.insertEntryVersion({ ...history, versionId: newId() })
+		? history.expiresAt : null;
+	return replaceBlobReference(stores, releasedBlobId, entry.blobId, entry.updatedAt) ?? expiry;
 }

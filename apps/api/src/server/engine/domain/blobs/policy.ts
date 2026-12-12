@@ -46,7 +46,8 @@ export function decideBlobStage(input: StorageUsage & {
 	const tooLarge = checkFileLimit(input.sizeBytes, input.maxFileSizeBytes);
 	if (tooLarge) return tooLarge;
 
-	if (input.existing && input.isPinned) {
+	// Only an unpublished upload can retry under the same key.
+	if (input.existing && (input.isPinned || input.existing.state !== "staged")) {
 		return {
 			kind: "rejected",
 			code: "blob_already_live",
