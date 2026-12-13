@@ -81,48 +81,19 @@ impl<I: Preparation> PullService<'_, I> {
         Ok(writes)
     }
 
-    async fn primary_mutation(&self, plan: &Plan) -> Result<Option<Pending>, I::Error> {
-        let dirty = plan.stored.as_ref().and_then(|s| s.dirty.as_ref());
-        if dirty.is_some() || plan.placement.adopted().is_some() {
-            return Ok(dirty.cloned());
-        }
-        // Only search the destination and the current local path. A tombstone's
-        // historical path may already belong to another entry.
-        let destination = plan.path();
-        let current = plan.existing.as_ref().and_then(|row| row.path.as_deref());
-        if destination.is_none() && current.is_none() {
-            return Ok(None);
-        }
-        for mutation in self.io.mutations().await? {
-            let metadata = self.io.pending_metadata(&mutation).await?;
-            let path = Some(metadata.path.as_str());
-            if path == destination || path == current {
-                return Ok(Some(mutation));
-            }
-        }
-        Ok(None)
-    }
-
-    async fn pending_for(&self, plan: &Plan) -> Result<Vec<Pending>, I::Error> {
-        let primary = self.primary_mutation(plan).await?;
-        let displaced = if let Some(owner) = plan.placement.displaced()
-            && primary
-                .as_ref()
-                .is_none_or(|m| m.entry_id != owner.entry_id)
-        {
-            self.io.dirty(&owner.entry_id).await?
-        } else {
-            None
+    // A reused path can name an unrelated pending delete. Only this entry and
+    // the owner explicitly taken over by its placement participate in resolution.
+    async fn pending_for(
+        &self,
+        plan: &Plan,
+    ) -> Result<impl Iterator<Item = Pending> + use<I>, I::Error> {
+        let primary = plan.stored.as_ref().and_then(|s| s.dirty.clone());
+        let previous = match &plan.placement {
+            Placement::Adopt { draft, .. } if !draft.hash_matches => Some(draft.pending.clone()),
+            Placement::Supersede { owner, .. } => self.io.dirty(&owner.entry_id).await?,
+            _ => None,
         };
-        let adoption = plan
-            .placement
-            .adopted()
-            .filter(|a| !a.hash_matches)
-            .map(|a| a.pending.clone());
-        Ok([primary, displaced, adoption]
-            .into_iter()
-            .flatten()
-            .collect())
+        Ok(primary.into_iter().chain(previous))
     }
 
     async fn prefer_remote(&self, path: &str) -> Result<bool, I::Error> {

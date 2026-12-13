@@ -116,9 +116,11 @@ fn first_deferred(entries: &[Candidate], sequences: &HashMap<&str, u64>) -> Opti
 }
 
 fn plan_pull(input: &PullInput) -> Vec<PullAction> {
+    // A rollback still participates in checkpoint ordering but never frees its path.
     let sequences = input
         .entries
         .iter()
+        .filter(|item| !item.rollback)
         .map(|item| (item.entry_id.as_str(), item.updated_seq))
         .collect();
     let boundary = if input.final_window {

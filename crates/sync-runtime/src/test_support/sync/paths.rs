@@ -497,6 +497,38 @@ fn an_already_acknowledged_revision_keeps_local_stats_without_another_write() {
 }
 
 #[test]
+fn rolled_back_owner_keeps_its_path_and_pending_edit_in_either_order() {
+    for owner_first in [true, false] {
+        for paged in [false, true] {
+            let (first, second) = if owner_first {
+                (at("a", SHARED, 6, 3), at("b", SHARED, 7, 1))
+            } else {
+                (at("b", SHARED, 6, 1), at("a", SHARED, 7, 3))
+            };
+            let pages = if paged {
+                vec![page(7, true, vec![first]), page(7, false, vec![second])]
+            } else {
+                vec![page(7, false, vec![first, second])]
+            };
+            let mut v = Vault::write_files(pages, &[("a", "stale"), ("b", "incoming")]);
+            v.options.window_size = 1;
+            v.disk.seed("a", SHARED, 5, Some("base"));
+            v.disk.edit("a", SHARED, "unpublished", 5);
+            let before = v.disk.state("a");
+
+            let result = v.pull();
+            assert_eq!(v.disk.text(SHARED).as_deref(), Some("unpublished"));
+            assert_eq!(result.unwrap().cursor, 7);
+            assert_eq!(v.disk.state("a"), before);
+            assert_eq!(*v.rollbacks.borrow(), [json!(["a", SHARED, 5, 3])]);
+            assert_eq!(v.disk.text(COPY).as_deref(), Some("incoming"));
+            assert_eq!(v.disk.state("b")["local"]["path"], COPY);
+            assert_eq!(v.disk.conflicts.borrow().len(), 1);
+        }
+    }
+}
+
+#[test]
 fn diverted_remote_keeps_the_pending_owner_under_both_policies() {
     for prefer_remote in [false, true] {
         let v = Vault::write_files(

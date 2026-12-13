@@ -543,3 +543,43 @@ fn competing_remote_claims_adopt_a_local_draft_only_once() {
         assert_eq!(c.cursor(), 2);
     });
 }
+
+#[test]
+fn remote_creation_at_a_renamed_path_does_not_cancel_unrelated_pending_delete() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.publish("old.md", "original").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let original = b.entry_id("old.md").await;
+        b.rename("old.md", "new.md").await;
+        b.remove("new.md").await;
+        let pending = b.vault.mutations().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        let delete = &pending[0];
+        assert_eq!(delete.entry_id, original);
+        assert_eq!(delete.op, crate::Operation::Delete);
+        assert_eq!(
+            b.vault.pending_metadata(delete).await.unwrap().path,
+            "new.md"
+        );
+
+        a.publish("new.md", "replacement").await;
+        let replacement = a.entry_id("new.md").await;
+        assert_ne!(original, replacement);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let remaining = b.vault.mutations().await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].mutation_id, delete.mutation_id);
+        assert!(b.disk().conflicts.borrow().is_empty());
+
+        assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
+        a.pull(PullMode::Scheduled).await.unwrap();
+        for device in [&a, &b] {
+            assert_eq!(device.disk().state(&original)["remote"]["deleted"], true);
+            assert_eq!(device.disk().text("old.md"), None);
+            assert_eq!(device.entry_id("new.md").await, replacement);
+            assert_eq!(device.disk().text("new.md").as_deref(), Some("replacement"));
+            assert!(device.vault.mutations().await.unwrap().is_empty());
+        }
+    });
+}
