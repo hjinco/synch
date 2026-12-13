@@ -1,6 +1,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use sync_content::ports;
+use sync_content::{memory::Reservation, ports};
 use sync_runtime::vault::VaultContent;
 use sync_runtime::{
     memory::{ContentReservation, RetryCache},
@@ -40,6 +40,13 @@ impl<C> ports::Stages<Error> for Io<C> {
 
 impl<C> VaultContent for Io<C> {
     type Reservation = Lease;
+    async fn hash_file(&self, path: &str, reservation: &Lease) -> Result<String> {
+        // Check that the operation still owns its slot. The digest retains no file bytes.
+        reservation.retain(0.)?;
+        let vault = self.run.vault.clone();
+        let path = path.to_owned();
+        blocking(move || vault.hash_current(&path)).await
+    }
     async fn exists(&self, path: &str) -> Result<bool> {
         sync_runtime::vault::Writer::exists(&self.run.vault, path).await
     }

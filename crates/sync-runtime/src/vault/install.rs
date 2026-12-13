@@ -27,18 +27,19 @@ impl<W: Writer> ContentInstaller<'_, W> {
         if !local.exists(self.path).await? {
             return Ok(false);
         }
-        let size = local.size(self.path).await?;
-        let (hash, current) = local.verified_read(self.path, size, reservation).await?;
-        if hash != expected_hash {
+        let bytes = self.content.bytes();
+        if rules::auto_merge(self.path) {
+            let size = local.size(self.path).await?;
+            let (hash, current) = local.verified_read(self.path, size, reservation).await?;
+            if hash != expected_hash {
+                return Ok(false);
+            }
+            if can_replace_text(local, self.path, &current, bytes)? {
+                return replace(self.writer, self.path, Expected::Bytes(&current), bytes).await;
+            }
+        } else if local.hash_file(self.path, reservation).await? != expected_hash {
             return Ok(false);
         }
-        let bytes = self.content.bytes();
-        if rules::auto_merge(self.path) && can_replace_text(local, self.path, &current, bytes)? {
-            return replace(self.writer, self.path, Expected::Bytes(&current), bytes).await;
-        }
-        // The fallback writer only needs the new payload. Release the old
-        // whole-file buffer before the host may allocate a copy.
-        drop(current);
         // Preserve v2's existing whole-file write after the snapshot check.
         // This fallback cannot provide atomic compare-and-replace for v3.
         write(self.writer, self.path, bytes).await?;

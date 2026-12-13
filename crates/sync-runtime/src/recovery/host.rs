@@ -176,13 +176,12 @@ impl<H: FileIo> Files<'_, H> {
     async fn read_existing<T>(
         &self,
         path: &str,
-        read: impl AsyncFnOnce(f64) -> Result<T, H::Error>,
+        read: impl Future<Output = Result<T, H::Error>>,
     ) -> Result<Option<T>, H::Error> {
         if self.host.kind(path).await? != Some(PathKind::File) {
             return Ok(None);
         }
-        let result = async { read(self.host.size(path).await?).await }.await;
-        match result {
+        match read.await {
             Ok(value) => Ok(Some(value)),
             Err(_) if self.host.kind(path).await? != Some(PathKind::File) => Ok(None),
             Err(error) => Err(error),
@@ -191,17 +190,16 @@ impl<H: FileIo> Files<'_, H> {
 
     /// The bytes and hash of a regular file, charging its working memory.
     async fn read_file(&self, path: &str) -> Result<Option<(String, H::Bytes)>, H::Error> {
-        self.read_existing(path, async |size| {
+        self.read_existing(path, async {
+            let size = self.host.size(path).await?;
             self.host.verified_read(path, size, &self.reservation).await
         })
         .await
     }
 
     async fn read_hash(&self, path: &str) -> Result<Option<String>, H::Error> {
-        self.read_existing(path, async |size| {
-            crate::local::read::hash_file(self.host, path, size, &self.reservation).await
-        })
-        .await
+        self.read_existing(path, self.host.hash_file(path, &self.reservation))
+            .await
     }
 }
 

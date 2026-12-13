@@ -183,8 +183,8 @@ impl<H: Host> Payloads<H> {
         if !self.host.exists(path).await? {
             return Ok(None);
         }
-        let size = self.host.size(path).await?;
-        crate::local::read::hash_file(&self.host, path, size, &payload.reservation)
+        self.host
+            .hash_file(path, &payload.reservation)
             .await
             .map(Some)
     }

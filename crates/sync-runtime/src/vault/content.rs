@@ -18,6 +18,19 @@ pub trait VaultContent: Read {
         self.hash(self.read(path).await?).await
     }
 
+    /// A digest-only check must observe the same stable file as a verified read.
+    /// Hosts that can stream the digest can avoid materializing the file here.
+    async fn hash_file(
+        &self,
+        path: &str,
+        reservation: &Self::Reservation,
+    ) -> Result<String, Self::Error> {
+        let size = self.size(path).await?;
+        self.verified_read(path, size, reservation)
+            .await
+            .map(|(hash, _)| hash)
+    }
+
     /// The file can grow between the initial stat and the read.
     fn charge_growth(
         &self,

@@ -61,6 +61,10 @@ impl ports::Hash for Local<'_> {
 }
 impl ports::Read for Local<'_> {
     async fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        assert!(
+            rules::auto_merge(path),
+            "only text comparisons need the original bytes"
+        );
         self.0.read(path).await
     }
 }
@@ -71,6 +75,9 @@ impl VaultContent for Local<'_> {
     }
     async fn size(&self, path: &str) -> Result<f64, String> {
         Ok(self.0.files.borrow()[path].len() as f64)
+    }
+    async fn hash_file(&self, path: &str, _: &Self::Reservation) -> Result<String, String> {
+        Ok(digest(&self.0.files.borrow()[path]))
     }
     fn comparable(&self, _: &Vec<u8>, _: &str) -> Result<bool, String> {
         Ok(true)

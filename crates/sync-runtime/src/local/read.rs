@@ -8,18 +8,5 @@ pub async fn hash_listed<R, E>(
     hash().await
 }
 
-/// Pull and recovery already own a reservation. Extend it without waiting
-/// while holding the file path.
-pub(crate) async fn hash_file<H: crate::vault::VaultContent>(
-    host: &H,
-    path: &str,
-    size: f64,
-    reservation: &H::Reservation,
-) -> Result<String, H::Error> {
-    host.verified_read(path, size, reservation)
-        .await
-        .map(|(hash, _)| hash)
-}
-
 #[cfg(test)]
 mod tests;
