@@ -15,7 +15,7 @@ use sync_content::memory::Reservation;
 use sync_platform::Crypto;
 
 /// Diagnostics stages, matching the host's transfer log.
-pub mod stage {
+mod stage {
     pub const DECRYPT: &str = "decrypt";
     pub const VERIFY: &str = "verify";
 }
@@ -81,7 +81,7 @@ impl<H: Host, R> RecoveryFor<H> for R where
 {
 }
 
-pub use crate::blob::download_working_bytes as working_bytes;
+pub(crate) use crate::blob::download_working_bytes as working_bytes;
 
 /// A merge ready to install.
 enum Prepared<B> {
@@ -97,11 +97,11 @@ enum Prepared<B> {
     KeepSource { bytes: B, intent: Box<MergeIntent> },
 }
 
-pub struct Loaded<H: Host> {
+pub(crate) struct Loaded<H: Host> {
     revision: recovery::DownloadRevision,
     previous: Option<recovery::Blob>,
     pub path: String,
-    pub transfer: H::Transfer,
+    transfer: H::Transfer,
     pub bytes: H::Bytes,
     ciphertext: Option<H::Bytes>,
     // Snapshot the prepared merge before awaiting host I/O without copying file buffers.
@@ -115,7 +115,7 @@ pub struct Payload<H: Host> {
 }
 
 impl<H: Host> Payload<H> {
-    pub fn blob(&self, id: &str) -> Result<Rc<Loaded<H>>, H::Error> {
+    pub(crate) fn blob(&self, id: &str) -> Result<Rc<Loaded<H>>, H::Error> {
         self.blobs
             .borrow()
             .get(id)
@@ -125,7 +125,7 @@ impl<H: Host> Payload<H> {
 }
 
 /// The slots of one pull. Each slot owns its reservation and content.
-pub struct Payloads<H: Host> {
+pub(crate) struct Payloads<H: Host> {
     pub host: H,
     slots: RefCell<HashMap<usize, Rc<Payload<H>>>>,
 }

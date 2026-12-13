@@ -17,25 +17,26 @@ mod run;
 mod selection;
 mod service;
 mod session;
-pub use session::{ContentSource, PullContent};
+pub(crate) use session::{ContentSource, PullContent};
 mod window;
 
 pub use application::{
     Application, AppliedFiles, ApplyFailure, Conflict, DiskExpectation, Download, FileEvent, Merge,
-    Remote, Write,
 };
+pub(crate) use application::{Remote, Write};
 pub use content::Content;
-pub use execute::{Apply, ExpectedFile, JournalPlan, execute};
-use model::{Adoption, Batch, Entry, Move, Plan, unique};
+pub(crate) use execute::execute;
+pub use execute::{Apply, ExpectedFile, JournalPlan};
+use model::{Adoption, Batch, Entry, Locks, Move, Plan, unique};
 pub use model::{
-    After, Base, Locks, Marker, Metadata, Options, Page, Pending, Progress, Request, Rollback, Row,
-    State, StoredEntry,
+    After, Base, Marker, Metadata, Options, Page, Pending, Progress, Request, Rollback, Row, State,
+    StoredEntry,
 };
 use placement::Placement;
 pub use ports::*;
 pub use run::{ResultSummary, Totals};
-pub use selection::{SelectionCache, SelectionCheck, has_newly_included_files};
-pub use service::PullService;
+pub(crate) use selection::{SelectionCache, SelectionCheck, has_newly_included_files};
+pub(crate) use service::PullService;
 
 use groups::group_applications;
 use manifest::{Inspection, Item, Manifest};

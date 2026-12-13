@@ -6,7 +6,7 @@ use std::{cell::OnceCell, rc::Rc};
 
 /// Authorization precedes content access. A metadata-only pull need not open
 /// a cipher or allocate slots. Releasing a failed slot must never open either.
-pub struct PullContent<H: Host> {
+pub(crate) struct PullContent<H: Host> {
     vault: OnceCell<String>,
     payloads: OnceCell<Rc<Payloads<H>>>,
 }
@@ -28,7 +28,7 @@ impl<H: Host> PullContent<H> {
     }
 }
 
-pub trait ContentSource: PathFilter {
+pub(crate) trait ContentSource: PathFilter {
     type Host: Host<Error = Self::Error>;
     fn content_state(&self) -> &PullContent<Self::Host>;
     fn open_content(&self, vault: String) -> Result<Self::Host, Self::Error>;

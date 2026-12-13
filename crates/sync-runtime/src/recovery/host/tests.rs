@@ -1,3 +1,4 @@
+use crate::test_support::run_immediate as run;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -126,12 +127,6 @@ fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-fn run<F: std::future::Future>(future: F) -> F::Output {
-    future
-        .now_or_never()
-        .expect("the fake host completes synchronously")
 }
 
 #[derive(Clone, Default)]

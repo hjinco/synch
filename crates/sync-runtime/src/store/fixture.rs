@@ -1,10 +1,5 @@
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    future::Future,
-    pin::pin,
-    task::{Context, Poll, Waker},
-};
+pub(crate) use crate::test_support::run_immediate as block_on;
+use std::{cell::RefCell, collections::BTreeMap};
 
 use serde_json::{Value, json};
 
@@ -147,13 +142,6 @@ impl Memory {
         *self.entries.borrow_mut() = entries;
         self.progress.borrow_mut().add(writes.progress);
         Ok(true)
-    }
-}
-
-pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
-    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(value) => value,
-        Poll::Pending => panic!("memory store completes synchronously"),
     }
 }
 

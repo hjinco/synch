@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::run_immediate as run;
 use crate::{blob::Fetch, crypto::Cipher};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -8,11 +9,6 @@ use sync_native::{MappedCrypto, NativeCrypto};
 use zeroize::Zeroizing;
 
 type Vault = Cipher<NativeCrypto>;
-
-fn run<T>(work: impl Future<Output = T>) -> T {
-    work.now_or_never()
-        .expect("history fixture must finish immediately")
-}
 
 fn vault() -> Vault {
     Cipher::new(NativeCrypto, Zeroizing::new(vec![7; 32]))

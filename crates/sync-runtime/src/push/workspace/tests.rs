@@ -1,12 +1,9 @@
 use super::*;
 use crate::local_fixture::{Log, Logged, Result, row};
-use futures_util::FutureExt;
+use crate::test_support::run_immediate as run;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 
-fn run<T>(f: impl Future<Output = T>) -> T {
-    f.now_or_never().expect("unexpected lock wait")
-}
 fn input(op: Operation) -> Input {
     serde_json::from_value(
         json!({"entryId":"a","mutationId":"m","baseRevision":2,"op":op,

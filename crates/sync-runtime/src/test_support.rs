@@ -66,6 +66,14 @@ pub(crate) fn rules(enabled: bool) -> PathRules {
     }
 }
 
+/// Require a synchronous fixture to finish on its first poll. Tests with
+/// gates or cooperating tasks should poll explicitly or use `run_ready`.
+#[track_caller]
+pub(crate) fn run_immediate<T>(work: impl Future<Output = T>) -> T {
+    use futures_util::FutureExt;
+    work.now_or_never().expect("fixture unexpectedly suspended")
+}
+
 /// Drive cooperating in-memory tasks until completion. No external executor
 /// can wake them once a poll returns without scheduling another turn.
 pub(crate) fn run_ready<T>(work: impl Future<Output = T>) -> T {

@@ -1,12 +1,6 @@
 use super::{fixture::*, *};
 use crate::crypto::encrypted_blob_size;
-use futures_util::FutureExt;
-
-fn run<F: std::future::Future>(future: F) -> F::Output {
-    future
-        .now_or_never()
-        .expect("the fake host completes synchronously")
-}
+use crate::test_support::run_immediate as run;
 
 fn upload<'a>(host: &'a Fake, hash: &str, known: Option<f64>, limit: u64) -> Upload<&'a Fake> {
     let request = Request {
