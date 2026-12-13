@@ -130,6 +130,23 @@ fn replacement_rechecks_the_local_hash_and_respects_a_declined_write() {
     assert_eq!(writer.files.borrow()["a.md"], b"remote");
     assert_eq!(writer.text_writes.get(), 1);
 
+    // A Markdown path may contain binary data. The fallback must still
+    // recheck the old content and publish the verified bytes unchanged.
+    let binary = verified(&[0xff, 0xfe]);
+    let fallback = |expected: &[u8]| {
+        run(ContentInstaller {
+            writer: &writer,
+            path: "a.md",
+            content: &binary,
+        }
+        .replace_if_unchanged(&local, &grant, &digest(expected)))
+    };
+    assert_eq!(fallback(b"stale"), Ok(false));
+    assert_eq!(writer.files.borrow()["a.md"], b"remote");
+    assert_eq!(fallback(b"remote"), Ok(true));
+    assert_eq!(writer.files.borrow()["a.md"], [0xff, 0xfe]);
+    assert_eq!(writer.text_writes.get(), 1);
+
     run(writer.binary("a.bin", &b"old".to_vec())).unwrap();
     assert_eq!(replace("a.bin", b"changed"), Ok(false));
     assert_eq!(writer.files.borrow()["a.bin"], b"old");

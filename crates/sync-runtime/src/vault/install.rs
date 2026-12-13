@@ -78,6 +78,9 @@ impl<W: Writer> ContentInstaller<'_, W> {
             if can_replace_text(local, self.path, &current, bytes)? {
                 return replace(self.writer, self.path, Expected::Bytes(&current), bytes).await;
             }
+            // The fallback may copy the replacement while staging it. Release
+            // the old whole-file buffer before handing off to the host.
+            drop(current);
             return self.write_replica().await;
         }
         let staged = self.writer.stage_verified(self.path, self.content).await?;
