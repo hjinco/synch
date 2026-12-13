@@ -200,6 +200,7 @@ export const ja = {
     "sync.fileSizeBlocked": ({ count }: { count: number }) => `${count}件のファイルが同期サイズ制限を超えています。`,
     "sync.incompatiblePathBlocked": "このファイルのパスには互換性がないため、Synch は同期できません。ファイル名またはフォルダ名を変更してください。",
     "sync.incompatiblePathBlockedCount": ({ count }: { count: number }) => `${count}件のファイルに互換性のないパスがあります。`,
+    "sync.runtimeUnavailable": "同期を開始できませんでした。Obsidian を再起動してください。",
     "sync.label": "同期",
     "sync.now": "今すぐ同期",
     "sync.frequency": "同期間隔",

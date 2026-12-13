@@ -200,6 +200,7 @@ export const zhCn = {
     "sync.fileSizeBlocked": ({ count }: { count: number }) => `${count} 个文件超出同步大小限制。`,
     "sync.incompatiblePathBlocked": "此文件的路径不兼容，因此 Synch 无法同步。请重命名文件或文件夹。",
     "sync.incompatiblePathBlockedCount": ({ count }: { count: number }) => `${count} 个文件的路径不兼容。`,
+    "sync.runtimeUnavailable": "无法启动同步。请重启 Obsidian 后重试。",
     "sync.label": "同步",
     "sync.now": "立即同步",
     "sync.frequency": "同步频率",

@@ -195,6 +195,7 @@ export const ko = {
     "sync.fileSizeBlocked": ({ count }: { count: number }) => `${count}개 파일이 동기화 크기 제한을 초과했습니다.`,
     "sync.incompatiblePathBlocked": "이 파일의 경로가 호환되지 않아 Synch가 동기화할 수 없습니다. 파일 또는 폴더 이름을 변경하세요.",
     "sync.incompatiblePathBlockedCount": ({ count }: { count: number }) => `${count}개 파일의 경로가 호환되지 않습니다.`,
+    "sync.runtimeUnavailable": "동기화를 시작할 수 없습니다. Obsidian을 다시 시작해 주세요.",
     "sync.label": "동기화",
     "sync.now": "지금 동기화",
     "sync.frequency": "동기화 주기",

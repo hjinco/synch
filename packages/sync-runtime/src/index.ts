@@ -1,3 +1,4 @@
+export { ensureInitialized as initializeSyncRuntime } from "./wasm/bindings.js";
 export type { SyncAccess, AuthorizedRequests, SyncRequest, SyncTokenResponse } from "@synch/sync-transport/access";
 export type { ReconcileOnceResult, SyncResult } from "./host/local";
 export type {

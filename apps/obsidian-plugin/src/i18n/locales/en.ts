@@ -213,6 +213,7 @@ export const en = {
     "sync.fileSizeBlocked": ({ count }: { count: number }) => `${count} ${count === 1 ? "file exceeds" : "files exceed"} the sync size limit.`,
     "sync.incompatiblePathBlocked": "Synch cannot sync this file because its path is incompatible. Rename the file or folder to continue.",
     "sync.incompatiblePathBlockedCount": ({ count }: { count: number }) => `${count} ${count === 1 ? "file has" : "files have"} an incompatible path.`,
+    "sync.runtimeUnavailable": "Synch couldn’t start syncing. Restart Obsidian to try again.",
     "sync.label": "Sync",
     "sync.now": "Sync now",
     "sync.frequency": "Sync frequency",

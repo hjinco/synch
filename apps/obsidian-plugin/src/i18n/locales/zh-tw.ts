@@ -200,6 +200,7 @@ export const zhTw = {
     "sync.fileSizeBlocked": ({ count }: { count: number }) => `${count} 個檔案超出同步大小限制。`,
     "sync.incompatiblePathBlocked": "此檔案的路徑不相容，因此 Synch 無法同步。請重新命名檔案或資料夾。",
     "sync.incompatiblePathBlockedCount": ({ count }: { count: number }) => `${count} 個檔案的路徑不相容。`,
+    "sync.runtimeUnavailable": "無法啟動同步。請重新啟動 Obsidian 後再試一次。",
     "sync.label": "同步",
     "sync.now": "立即同步",
     "sync.frequency": "同步頻率",

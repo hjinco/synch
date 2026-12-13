@@ -51,7 +51,7 @@ function deferInitialization(source, name) {
   assert.deepEqual(guarded.sort(byName), expected.filter(entry => entry !== "export function initSync").sort(byName),
     "Unexpected wasm-bindgen entry points. Check lazy initialization.");
   return code + `
-function ensureInitialized() {
+export function ensureInitialized() {
     if (wasm !== undefined) return;
     // Uint8Array.from on a string can allocate a large temporary array in V8.
     const binary = atob(wasmBase64);
@@ -109,7 +109,7 @@ for (const [name, module, dest] of [
   mkdirSync(dest, { recursive: true });
   for (const [extension, extra] of [
     ["js", 'export const wasmBase64 = "' + bytes + '";'],
-    ["d.ts", "export declare const wasmBase64: string;"],
+    ["d.ts", "export declare const wasmBase64: string;" + (isVaultCrypto ? "" : "\nexport declare function ensureInitialized(): void;")],
   ]) {
     const file = name + "." + extension;
     const source = readFileSync(join(out, file), "utf8").replace(/^ *\/\* (?:tslint:disable|eslint-disable) \*\/\n/gm, "");

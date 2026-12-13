@@ -218,6 +218,7 @@ export const de = {
     "sync.fileSizeBlocked": ({ count }: { count: number }) => `${count === 1 ? "1 Datei überschreitet" : `${count} Dateien überschreiten`} das Sync-Größenlimit.`,
     "sync.incompatiblePathBlocked": "Der Pfad dieser Datei ist nicht kompatibel und kann nicht synchronisiert werden. Benennen Sie die Datei oder den Ordner um.",
     "sync.incompatiblePathBlockedCount": ({ count }: { count: number }) => `${count === 1 ? "1 Datei hat" : `${count} Dateien haben`} einen inkompatiblen Pfad.`,
+    "sync.runtimeUnavailable": "Die Synchronisierung konnte nicht gestartet werden. Starte Obsidian neu, um es erneut zu versuchen.",
     "sync.label": "Synchronisierung",
     "sync.now": "Jetzt synchronisieren",
     "sync.frequency": "Sync-Häufigkeit",
