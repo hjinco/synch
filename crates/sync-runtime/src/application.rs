@@ -29,7 +29,7 @@ mod periodic;
 mod requests;
 mod rules;
 use crate::scheduler::queue::SerialQueue;
-use requests::Slot;
+use requests::{Rescans, ScanRequests, Slot};
 
 // Native executors can drop a suspended future. Restore timer and queue state
 // on cancellation as well as on normal completion.
@@ -44,10 +44,8 @@ pub(crate) struct Session<E> {
     periodic: Slot<E>,
     enabled: Cell<bool>,
     rules: rules::RuleUpdates,
-    queued: Slot<E>,
-    scanning: Slot<E>,
-    rescan: Slot<E>,
-    rescans: SerialQueue,
+    scans: ScanRequests<E>,
+    rescans: Rescans<E>,
     epoch: Cell<u64>,
 }
 impl<E> Default for Session<E> {
@@ -57,9 +55,7 @@ impl<E> Default for Session<E> {
             enabled: Default::default(),
             rules: Default::default(),
             epoch: Default::default(),
-            queued: Default::default(),
-            scanning: Default::default(),
-            rescan: Default::default(),
+            scans: Default::default(),
             rescans: Default::default(),
         }
     }
@@ -67,8 +63,8 @@ impl<E> Default for Session<E> {
 impl<E> Session<E> {
     pub(crate) fn invalidate(&self) {
         self.enabled.set(false);
-        self.forget_scans();
-        self.rescan.clear();
+        self.scans.forget();
+        self.rescans.forget();
         self.epoch.set(self.epoch.get().wrapping_add(1));
     }
     fn current(&self, epoch: u64) -> bool {

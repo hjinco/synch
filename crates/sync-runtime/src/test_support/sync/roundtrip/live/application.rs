@@ -165,6 +165,58 @@ fn manual_requests_share_a_scan_unless_the_host_polls_files() {
 }
 
 #[test]
+fn cancelled_scan_is_not_joinable_while_its_followers_are_still_waiting() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.live.scanning.close();
+        let mut owner = Box::pin(a.engine.start_auto_sync(&a));
+        assert!(owner.as_mut().now_or_never().is_none());
+        let mut follower = Box::pin(a.engine.sync_now(&a));
+        assert!(follower.as_mut().now_or_never().is_none());
+        drop(owner);
+
+        // A follower still holds the cancelled job until the executor polls it.
+        a.live.scanning.open();
+        a.engine.start_auto_sync(&a).await.unwrap();
+        assert_eq!(scans(&a), 2);
+        assert_eq!(follower.await.unwrap_err(), "Sync request was cancelled.");
+    });
+}
+
+#[test]
+fn cancelling_a_queued_listing_allows_a_fresh_followup_before_followers_resume() {
+    for watcher in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, _) = pair();
+            a.live.polling.set(true);
+            a.live.scanning.close();
+            let request = async || {
+                if watcher {
+                    a.engine.request_reconcile(&a).await
+                } else {
+                    a.engine.sync_now(&a).await
+                }
+            };
+            let mut running = Box::pin(request());
+            let mut queued = Box::pin(request());
+            let mut follower = Box::pin(request());
+            assert!(running.as_mut().now_or_never().is_none());
+            assert!(queued.as_mut().now_or_never().is_none());
+            assert!(follower.as_mut().now_or_never().is_none());
+            drop(queued);
+            let mut retry = Box::pin(request());
+            assert!(retry.as_mut().now_or_never().is_none());
+
+            a.live.scanning.open();
+            running.await.unwrap();
+            retry.await.unwrap();
+            assert_eq!(scans(&a), 2);
+            assert_eq!(follower.await.unwrap_err(), "Sync request was cancelled.");
+        });
+    }
+}
+
+#[test]
 fn watching_registers_before_listing_and_pulls_even_on_a_clean_device() {
     async {
         let (a, b) = pair();

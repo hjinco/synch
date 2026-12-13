@@ -1,5 +1,5 @@
 use super::*;
-use crate::{scheduler::connection::Change, scheduler::queue::SerialQueue};
+use crate::scheduler::connection::Change;
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -56,32 +56,141 @@ impl<E> Slot<E> {
     pub(super) fn set(&self, j: &Rc<Job<E>>) {
         self.0.replace(Rc::downgrade(j));
     }
-    pub(super) fn clear(&self) {
+    // A cancelled owner can still have followers holding the job and waiting
+    // on its queue. Stop admitting new followers as soon as this scope ends.
+    fn track<'a>(&'a self, job: &'a Rc<Job<E>>) -> impl Drop + 'a {
+        self.set(job);
+        OnDrop(|| self.remove(job))
+    }
+    fn clear(&self) {
         self.0.take();
     }
+    fn holds(&self, job: &Rc<Job<E>>) -> bool {
+        self.0.borrow().ptr_eq(&Rc::downgrade(job))
+    }
     pub(super) fn remove(&self, j: &Rc<Job<E>>) {
-        if self.0.borrow().ptr_eq(&Rc::downgrade(j)) {
+        if self.holds(j) {
             self.clear();
         }
     }
 }
 
-// A manual request on a polling host needs a listing started after its request.
-fn shared_scan<T>(
-    running: Option<T>,
+#[derive(Debug, PartialEq)]
+enum ScanRequest<T> {
+    Join(T),
+    Queue { previous: Option<T> },
+}
+
+fn select_scan<T>(
+    running: impl Fn() -> Option<T>,
     queued: impl FnOnce() -> Option<T>,
     startup: bool,
     polling: impl FnOnce() -> bool,
-) -> Option<T> {
-    running.filter(|_| startup || !polling()).or_else(queued)
-}
-
-impl<E> Session<E> {
-    pub(super) fn forget_scans(&self) {
-        self.scanning.clear();
-        self.queued.clear();
+) -> ScanRequest<T> {
+    // Manual polling needs a fresh listing. Reading host settings can change
+    // the rules or cancel a scan, so select from the slots after the callback.
+    let fresh = !startup && running().is_some() && polling();
+    let previous = running();
+    if !fresh && let Some(job) = previous {
+        return ScanRequest::Join(job);
+    }
+    match queued() {
+        Some(job) => ScanRequest::Join(job),
+        None => ScanRequest::Queue { previous },
     }
 }
+
+// A polling host can have both a running listing and a queued follow-up.
+// A rule change stops sharing both jobs without cancelling their owners.
+pub(super) struct ScanRequests<E> {
+    queued: Slot<E>,
+    running: Slot<E>,
+}
+impl<E> Default for ScanRequests<E> {
+    fn default() -> Self {
+        Self {
+            queued: Slot::default(),
+            running: Slot::default(),
+        }
+    }
+}
+impl<E> ScanRequests<E> {
+    pub(super) fn forget(&self) {
+        self.running.clear();
+        self.queued.clear();
+    }
+
+    fn select(&self, startup: bool, polling: impl FnOnce() -> bool) -> ScanRequest<Rc<Job<E>>> {
+        select_scan(
+            || self.running.get(),
+            || self.queued.get(),
+            startup,
+            polling,
+        )
+    }
+
+    async fn begin<'a>(
+        &'a self,
+        job: &'a Rc<Job<E>>,
+        previous: Option<Rc<Job<E>>>,
+        turn: impl AsyncFnOnce(),
+    ) -> Option<impl Drop + 'a>
+    where
+        E: Clone,
+    {
+        let _queued = self.queued.track(job);
+        turn().await;
+        if let Some(previous) = previous {
+            let _ = previous.join().await;
+        }
+        // An older job must never replace a newer listing after forget().
+        self.queued.holds(job).then(|| self.running.track(job))
+    }
+}
+
+// Watcher notifications only coalesce until their scan enters the FIFO.
+// Keep the FIFO across session changes so drain still covers earlier work.
+pub(super) struct Rescans<E> {
+    pending: Slot<E>,
+    queue: SerialQueue,
+}
+impl<E> Default for Rescans<E> {
+    fn default() -> Self {
+        Self {
+            pending: Slot::default(),
+            queue: SerialQueue::default(),
+        }
+    }
+}
+impl<E> Rescans<E> {
+    pub(super) fn forget(&self) {
+        self.pending.clear();
+    }
+    pub(super) fn busy(&self) -> bool {
+        self.queue.busy()
+    }
+    async fn run(
+        &self,
+        job: &Rc<Job<E>>,
+        turn: impl AsyncFnOnce(),
+        work: impl Future<Output = Result<(), E>>,
+    ) -> Result<(), E>
+    where
+        E: Clone,
+    {
+        let ticket = self.queue.reserve();
+        job.run(async {
+            {
+                let _pending = self.pending.track(job);
+                turn().await;
+                ticket.enter().await;
+            }
+            work.await
+        })
+        .await
+    }
+}
+
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub async fn start_watching(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
         let _task = self.core.scheduler.session_task();
@@ -100,34 +209,31 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     }
     pub async fn request_reconcile(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
         let state = &self.session;
-        if let Some(job) = state.rescan.get() {
+        if let Some(job) = state.rescans.pending.get() {
             return job.join().await;
         }
         let job = Job::new(state.epoch.get(), h);
-        state.rescan.set(&job);
-        let ticket = state.rescans.reserve();
-        job.run(async {
-            h.yield_turn().await;
-            ticket.enter().await;
-            state.rescan.remove(&job);
-            if !state.current(job.epoch) {
-                return Ok(());
-            }
-            let result = async { queue_scan(h.scan_io())?.await }.await;
-            if !state.current(job.epoch) {
-                return Ok(());
-            }
-            // A removed symlink may expose remote files without a local mutation.
-            let result = result.and_then(|_| self.core.scheduler.notify_local(h));
-            if let Err(e) = result {
-                h.failure(e, "reconcile").await?;
-            }
-            Ok(())
-        })
-        .await
+        state
+            .rescans
+            .run(&job, async || h.yield_turn().await, async {
+                if !state.current(job.epoch) {
+                    return Ok(());
+                }
+                let result = async { queue_scan(h.scan_io())?.await }.await;
+                if !state.current(job.epoch) {
+                    return Ok(());
+                }
+                // A removed symlink may expose remote files without a local mutation.
+                let result = result.and_then(|_| self.core.scheduler.notify_local(h));
+                if let Err(e) = result {
+                    h.failure(e, "reconcile").await?;
+                }
+                Ok(())
+            })
+            .await
     }
     pub(crate) async fn wait_rescans(&self) {
-        self.session.rescans.reserve().wait().await
+        self.session.rescans.queue.reserve().wait().await
     }
     pub(crate) async fn realtime(
         &self,
@@ -138,36 +244,28 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let _task = self.core.scheduler.session_task();
         let state = &self.session;
         let epoch = state.epoch.get();
-        let previous = state.scanning.get();
-        let shared = shared_scan(
-            previous.clone(),
-            || state.queued.get(),
-            startup,
-            || h.polling(),
-        );
+        let request = state.scans.select(startup, || h.polling());
         if !state.current(epoch) {
             return Ok(());
         }
-        if let Some(job) = shared {
-            job.start.set(job.start.get() || startup);
-            job.force.set(job.force.get() || force);
-            return job.join().await;
-        }
+        let previous = match request {
+            ScanRequest::Join(job) => {
+                job.start.set(job.start.get() || startup);
+                job.force.set(job.force.get() || force);
+                return job.join().await;
+            }
+            ScanRequest::Queue { previous } => previous,
+        };
         let job = Job::new(epoch, h);
         job.start.set(startup);
         job.force.set(force);
-        state.queued.set(&job);
         job.run(async {
-            h.yield_turn().await;
-            if let Some(previous) = previous {
-                let _ = previous.join().await;
-            }
+            let running = state
+                .scans
+                .begin(&job, previous, async || h.yield_turn().await)
+                .await;
             if !state.current(job.epoch) {
                 return Ok(());
-            }
-            if state.queued.get().is_some_and(|q| Rc::ptr_eq(&q, &job)) {
-                state.queued.clear();
-                state.scanning.set(&job);
             }
             let source = if startup {
                 Source::Startup
@@ -175,8 +273,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 Source::Manual
             };
             let result = async {
-                let scan = self.scan_cycle(h, source).await?;
-                state.scanning.remove(&job);
+                let scan = {
+                    let _running = running;
+                    self.scan_cycle(h, source).await?
+                };
                 if !self.can_sync(h, job.epoch) {
                     return Ok(());
                 }
@@ -192,7 +292,6 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 Ok(())
             }
             .await;
-            state.scanning.remove(&job);
             if let Err(e) = result
                 && state.current(job.epoch)
             {
@@ -222,17 +321,37 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::shared_scan;
+    use super::{
+        ScanRequest::{Join, Queue},
+        select_scan,
+    };
 
     #[test]
     fn startup_joins_the_running_scan_without_polling_or_reading_the_queue() {
-        let scan = shared_scan(
-            Some("active"),
+        let scan = select_scan(
+            || Some("active"),
             || panic!("joining the running scan should skip the queue lookup"),
             true,
             || panic!("startup should skip the polling check"),
         );
-        assert_eq!(scan, Some("active"));
+        assert_eq!(scan, Join("active"));
+    }
+
+    #[test]
+    fn polling_cannot_join_or_wait_on_a_forgotten_listing() {
+        for polling in [true, false] {
+            let running = std::cell::Cell::new(Some("obsolete"));
+            let scan = select_scan(
+                || running.get(),
+                || None,
+                false,
+                || {
+                    running.set(None);
+                    polling
+                },
+            );
+            assert_eq!(scan, Queue { previous: None });
+        }
     }
 
     #[test]
@@ -244,17 +363,27 @@ mod tests {
             (false, true, false),
         ] {
             for (running, queued, expected) in [
-                (None, None, None),
-                (None, Some("next"), Some("next")),
-                (Some("active"), None, reuse.then_some("active")),
+                (None, None, Queue { previous: None }),
+                (None, Some("next"), Join("next")),
+                (
+                    Some("active"),
+                    None,
+                    if reuse {
+                        Join("active")
+                    } else {
+                        Queue {
+                            previous: Some("active"),
+                        }
+                    },
+                ),
                 (
                     Some("active"),
                     Some("next"),
-                    Some(if reuse { "active" } else { "next" }),
+                    Join(if reuse { "active" } else { "next" }),
                 ),
             ] {
                 assert_eq!(
-                    shared_scan(running, || queued, startup, || polling),
+                    select_scan(|| running, || queued, startup, || polling),
                     expected
                 );
             }
