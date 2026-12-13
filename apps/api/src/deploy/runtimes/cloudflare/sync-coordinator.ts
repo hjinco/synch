@@ -6,6 +6,7 @@ import { apiError } from "../../../server/http/errors";
 import { decodeSocketMessage } from "../../../server/modules/sync";
 import { formatLogError, formatRequestForLog } from "../../../server/platform/logging";
 import { createCoordinatorRuntime, type CoordinatorPolicyFactory } from "./coordinator";
+import type { CloudflareRuntimeEnv } from "./config";
 
 const ALARM_FAILURE_RETRY_MS = 30 * 1000;
 
@@ -16,10 +17,10 @@ type SocketTermination =
 	| { event: "webSocketClose"; code: number; wasClean: boolean }
 	| { event: "webSocketError"; errorType: string };
 
-export abstract class CloudflareSyncCoordinator extends DurableObject {
+export abstract class CloudflareSyncCoordinator extends DurableObject<CloudflareRuntimeEnv> {
 	private readonly runtime: ReturnType<typeof createCoordinatorRuntime>;
 
-	protected constructor(ctx: DurableObjectState, env: Env, policy: CoordinatorPolicyFactory) {
+	protected constructor(ctx: DurableObjectState, env: CloudflareRuntimeEnv, policy: CoordinatorPolicyFactory) {
 		super(ctx, env);
 		this.runtime = createCoordinatorRuntime(ctx, env, policy);
 	}

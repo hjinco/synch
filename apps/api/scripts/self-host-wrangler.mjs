@@ -119,7 +119,6 @@ function bootstrap(path, local, upstream, warn) {
 	if (local === undefined) return upstream;
 	if (path === "build.watch_dir" && local === "./web") return upstream;
 	if (path === "vars.SELF_HOSTED" && local === true) return upstream;
-	if (path === "env.managed.vars.SELF_HOSTED" && local === false) return upstream;
 	if (upstream === undefined) return local;
 	if (path === "migrations" || path === "durable_objects" || path.startsWith("durable_objects.") ||
 		path === "triggers" || path === "triggers.crons") {
@@ -152,6 +151,19 @@ export function mergeWrangler(base, local, upstream, warn) {
 		if (path.length === 1 && deploymentKeys.has(key)) return current;
 		if (path.length === 1 && resources.has(key)) {
 			return mergeResources(key, base, current, next, merge);
+		}
+		// Managed moved to its own file. Retire only a known, unchanged
+		// template. Older updaters sometimes kept local queues while saving
+		// a newer template, so differences cannot safely be discarded.
+		if (path.length === 1 && key === "env" && previous?.managed && next === undefined && isObject(current)) {
+			// Merge by environment even when upstream removed the entire map.
+			const remaining = merge(previous, current, {}, path);
+			return Object.keys(remaining).length ? remaining : undefined;
+		}
+		if (path.length === 2 && key === "env.managed" && previous && current && next === undefined &&
+			!equal(current, previous)) {
+			warn("Kept your local `env.managed` settings. Synch now uses a separate wrangler.managed.jsonc.");
+			return current;
 		}
 		// An existing deployment may intentionally omit required secrets, even
 		// the entire list. A newly added environment is copied as a whole below.

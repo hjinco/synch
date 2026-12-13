@@ -9,9 +9,30 @@ function readConfig(path: string) {
 	return { url, config };
 }
 
+it("keeps the deployed Worker names and shared settings while isolating managed bindings", () => {
+	const community = readConfig("../../wrangler.jsonc").config;
+	const managed = readConfig("../../wrangler.managed.jsonc").config;
+	expect(community.name).toBe("synch-api");
+	expect(managed.name).toBe("synch-api-managed");
+	expect(community.main).toBe("src/deploy/targets/cloudflare-community/worker.ts");
+	expect(managed.main).toBe("src/deploy/targets/cloudflare-managed/worker.ts");
+	expect(community.env).toBeUndefined();
+	expect(community.queues).toBeUndefined();
+	expect(community.send_email).toBeUndefined();
+	expect(community.d1_databases[0].database_id).toBeUndefined();
+	expect(managed.d1_databases[0].database_id).toBeTruthy();
+	for (const key of [
+		"compatibility_date", "compatibility_flags", "build", "assets", "upload_source_maps",
+		"rules", "migrations", "durable_objects",
+	]) {
+		expect(community[key], key).toBeDefined();
+		expect(managed[key], key).toEqual(community[key]);
+	}
+});
+
 it("runs the managed Worker with local resources and no deployment secrets", () => {
-	const deployment = readConfig("../../wrangler.jsonc");
-	const managed = deployment.config.env.managed;
+	const deployment = readConfig("../../wrangler.managed.jsonc");
+	const managed = deployment.config;
 	const { url, config } = readConfig("../wrangler.jsonc");
 
 	expect(config.secrets).toBeUndefined();
