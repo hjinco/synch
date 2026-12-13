@@ -1,5 +1,5 @@
 //! Rust and Wasm callers join one FIFO before the executor polls their futures.
-use super::{Budget, count};
+use super::{Budget, Policy};
 use std::{
     cell::RefCell,
     future::poll_fn,
@@ -21,7 +21,7 @@ impl<K: PartialEq, V> Budget<K, V> {
         budget: &SharedBudget<K, V>,
         bytes: f64,
     ) -> Result<impl Future<Output = Option<Rc<Lease<K, V>>>> + use<K, V>, &'static str> {
-        let bytes = count(bytes)?;
+        let bytes = budget.borrow().validate_request(bytes)?;
         let slot = Rc::new(RefCell::new(State::Waiting(None)));
         if budget.borrow_mut().admit(bytes) {
             slot.replace(State::Active {
@@ -60,7 +60,7 @@ impl<K: PartialEq, V> Budget<K, V> {
 
     fn allocate(&mut self, bytes: f64) -> bool {
         // An oversized file must run alone, even if another holder uses zero bytes.
-        if !self.make_room(bytes) && self.active != 0 {
+        if !self.make_room(bytes) && (self.active != 0 || self.policy == Policy::Bounded) {
             return false;
         }
         self.active += 1;
@@ -112,6 +112,33 @@ pub struct Lease<K: PartialEq, V> {
 }
 
 impl<K: PartialEq, V> Lease<K, V> {
+    /// Grow to a total size without jumping the queue or disturbing caches
+    /// when the other active grants leave too little room.
+    pub fn try_grow_to(&self, total: u64) -> Result<bool, &'static str> {
+        let mut state = self.slot.borrow_mut();
+        let State::Active { size, .. } = &mut *state else {
+            return Err("Content reservation was released.");
+        };
+        let mut budget = self.budget.borrow_mut();
+        if budget.policy != Policy::Bounded {
+            return Err("Explicit growth requires a bounded budget.");
+        }
+        let total = budget.validate_request(total as f64)?;
+        if total <= *size {
+            return Ok(true);
+        }
+        let extra = total - *size;
+        if !budget.waiting.is_empty() || extra > budget.limit - budget.reserved {
+            return Ok(false);
+        }
+        if !budget.make_room(extra) {
+            return Ok(false);
+        }
+        budget.reserved += extra;
+        *size = total;
+        Ok(true)
+    }
+
     pub fn retain(&self, bytes: f64) -> Result<(), &'static str> {
         let mut state = self.slot.borrow_mut();
         let State::Active { size, retained } = &mut *state else {
@@ -121,10 +148,14 @@ impl<K: PartialEq, V> Lease<K, V> {
         {
             return Err("Invalid retained byte count.");
         }
+        let mut budget = self.budget.borrow_mut();
+        if budget.policy == Policy::Bounded && bytes > *size - *retained {
+            return Err("Retained bytes exceed the bounded reservation.");
+        }
         *retained += bytes;
+        budget.retained += bytes;
         if *retained > *size {
             // A running operation must never wait for its own buffers.
-            let mut budget = self.budget.borrow_mut();
             budget.reserved += *retained - *size;
             *size = *retained;
             budget.make_room(0.0);
@@ -137,9 +168,10 @@ impl<K: PartialEq, V> Lease<K, V> {
         let wake = {
             let mut budget = self.budget.borrow_mut();
             match state {
-                State::Active { size, .. } => {
+                State::Active { size, retained } => {
                     budget.active -= 1;
                     budget.reserved -= size;
+                    budget.retained -= retained;
                 }
                 State::Waiting(_) => budget
                     .waiting

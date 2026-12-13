@@ -1,6 +1,6 @@
 //! Budget clones share reservations, eviction order and cancellation.
 //! A caller chooses each ciphertext cache's capacity and lifetime.
-use super::{Budget, CacheId, Lease, Reservation, SharedBudget};
+use super::{Budget, CacheId, Lease, MemoryUsage, Policy, Reservation, SharedBudget};
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
@@ -20,13 +20,34 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     pub fn pending(&self) -> usize {
         self.inner.borrow().pending()
     }
+
+    pub fn usage(&self) -> MemoryUsage {
+        let budget = self.inner.borrow();
+        MemoryUsage {
+            reserved: budget.reserved,
+            retained: budget.retained,
+            cached: budget.cached_bytes(),
+            pending: budget.pending(),
+        }
+    }
 }
 
 impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
+    /// Whole-file admission for v2, including oversized exclusive requests.
     pub fn new(limit: Option<f64>, invalid: fn(&str) -> E) -> Result<Self, E> {
         let limit = limit.unwrap_or_else(|| super::budget(None, false));
+        Self::with_policy(limit, invalid, Policy::WholeFile)
+    }
+
+    /// All readers sharing this budget must acquire capacity before allocating.
+    /// An impossible request fails immediately, even when the queue is empty.
+    pub fn bounded(limit: u64, invalid: fn(&str) -> E) -> Result<Self, E> {
+        Self::with_policy(limit as f64, invalid, Policy::Bounded)
+    }
+
+    fn with_policy(limit: f64, invalid: fn(&str) -> E, policy: Policy) -> Result<Self, E> {
         Ok(Self {
-            inner: Rc::new(RefCell::new(Budget::new(limit).map_err(invalid)?)),
+            inner: Rc::new(RefCell::new(Budget::new(limit, policy).map_err(invalid)?)),
             closed: Rc::default(),
             invalid,
         })
@@ -56,18 +77,19 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         let request = self
             .check()
             .and_then(|()| Budget::request(&self.inner, bytes).map_err(invalid));
-        let closed = self.closed.clone();
+        let budget = self.clone();
         async move {
             let lease = request?.await.ok_or_else(|| {
-                closed
-                    .get()
+                budget
+                    .reason()
                     .expect("only cancellation rejects pending requests")
                     .clone()
             })?;
-            Ok(ContentReservation { lease, invalid })
+            Ok(ContentReservation { lease, budget })
         }
     }
 
+    /// Legacy oversized admission. Bounded budgets reject this request.
     pub fn exclusive(
         &self,
     ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
@@ -90,13 +112,62 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
 #[derive(Clone)]
 pub struct ContentReservation<B, E> {
     lease: Rc<Lease<Scope, B>>,
-    invalid: fn(&str) -> E,
+    budget: ByteBudget<B, E>,
+}
+
+impl<B: Bytes + Clone, E: Clone> ContentReservation<B, E> {
+    /// Try to reserve a total capacity before growing a bounded buffer.
+    /// On contention, leave both the grant and the cache unchanged.
+    pub fn try_grow_to(&self, total: u64) -> Result<bool, E> {
+        self.budget.check()?;
+        self.lease.try_grow_to(total).map_err(self.budget.invalid)
+    }
+
+    /// Pass in all buffers covered by this grant. If the new capacity cannot
+    /// be acquired immediately, drop them and return the old grant before
+    /// joining the FIFO. A missing buffer means the reader must start over.
+    pub fn grow_or_restart<T>(
+        self,
+        total: u64,
+        buffers: T,
+    ) -> impl Future<Output = Result<ReadWindow<T, Self>, E>> {
+        ReadWindow {
+            buffers: Some(buffers),
+            reservation: self,
+        }
+        .grow(total)
+    }
+}
+
+/// Keep the window intact while reading. Fields drop in declaration order:
+/// even an unpolled or cancelled read frees buffers before waking waiters.
+pub struct ReadWindow<T, R> {
+    pub buffers: Option<T>,
+    pub reservation: R,
+}
+
+impl<T, B: Bytes + Clone, E: Clone> ReadWindow<T, ContentReservation<B, E>> {
+    async fn grow(mut self, total: u64) -> Result<Self, E> {
+        if self.reservation.try_grow_to(total)? {
+            return Ok(self);
+        }
+        self.buffers = None;
+        let previous = &self.reservation;
+        if Rc::strong_count(&previous.lease) != 1 {
+            return Err((previous.budget.invalid)(
+                "Cannot restart a shared reservation.",
+            ));
+        }
+        previous.release();
+        self.reservation = previous.budget.request(total as f64).await?;
+        Ok(self)
+    }
 }
 
 impl<B, E> Reservation for ContentReservation<B, E> {
     type Error = E;
     fn retain(&self, bytes: f64) -> Result<(), E> {
-        self.lease.retain(bytes).map_err(self.invalid)
+        self.lease.retain(bytes).map_err(self.budget.invalid)
     }
     fn release(&self) {
         self.lease.release();

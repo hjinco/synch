@@ -15,7 +15,7 @@ type Memory = SharedBudget<Scope, Rc<u8>>;
 const SCOPE: Scope = ("vault", "metadata");
 
 fn memory() -> Memory {
-    Rc::new(RefCell::new(Budget::new(10.).unwrap()))
+    Rc::new(RefCell::new(Budget::new(10., Policy::WholeFile).unwrap()))
 }
 
 fn acquire(b: &Memory, bytes: f64) -> Rc<Lease<Scope, Rc<u8>>> {

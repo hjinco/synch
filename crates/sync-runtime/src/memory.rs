@@ -1,6 +1,6 @@
 //! Sync sessions choose how much ciphertext to retain for retries.
 pub use sync_content::memory::{
-    ByteBudget, CiphertextCache as RetryCache, ContentReservation, budget,
+    ByteBudget, CiphertextCache as RetryCache, ContentReservation, MemoryUsage, ReadWindow, budget,
 };
 
 pub const RETRY_CACHE_BYTES: u64 = 8 * 1024 * 1024;
