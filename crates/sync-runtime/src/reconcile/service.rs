@@ -1,9 +1,9 @@
 use super::*;
-use crate::coordinator::{Resources, Watch};
+use crate::coordinator::Watch;
 use crate::{
     local::{self, events::Events},
     mutation::{self, Edit, Row, Update, Writer},
-    store::{Op, read},
+    store::read,
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
 
@@ -108,109 +108,6 @@ pub trait Scan {
     type Budget;
     fn budget(&self) -> Self::Budget;
     async fn hash(&self, budget: &Self::Budget, file: &Listed) -> Result<String, Self::Error>;
-}
-
-pub(super) const BATCH: usize = 500;
-#[derive(Default)]
-pub(super) struct Changes {
-    pub updates: Vec<Update>,
-    pub excluded: Vec<String>,
-    pub canceled: Vec<(String, String)>,
-    pub baselines: Vec<Update>,
-    pub positions: HashMap<String, usize>,
-    displaced_paths: Vec<String>,
-}
-impl Entry {
-    fn paths(&self) -> impl Iterator<Item = &String> {
-        self.local
-            .iter()
-            .chain(&self.remote)
-            .filter_map(|row| row.path.as_ref())
-    }
-}
-impl Changes {
-    // Keep only paths that selection may discard before we know the write set.
-    pub fn remember_paths(&mut self, e: &Entry) {
-        self.displaced_paths.extend(e.paths().cloned());
-    }
-
-    pub fn clear(&mut self, e: &Entry, forget: bool) {
-        self.remember_paths(e);
-        if forget {
-            self.positions.remove(&e.entry_id);
-            self.excluded.push(e.entry_id.clone());
-        }
-        self.updates.push(Update {
-            entry_id: e.entry_id.clone(),
-            clear_dirty: true,
-            delete_entry: e.remote.as_ref().and_then(|r| r.revision).unwrap_or(0) == 0,
-            ..Default::default()
-        });
-    }
-    async fn persist<S: Scan>(
-        mut self,
-        io: &S,
-        watch: &Watch,
-        before_write: impl Fn() -> Result<(), S::Error>,
-        entries: &[Entry],
-    ) -> Result<Vec<(String, String)>, S::Error> {
-        let mut remaining = vec![];
-        let mut queued = HashSet::new();
-        for update in self.updates {
-            if update.dirty.is_some() {
-                queued.insert(update.entry_id.clone());
-            }
-            if let Some(&index) = self.positions.get(&update.entry_id) {
-                let base = &mut self.baselines[index];
-                if update.local.is_some() {
-                    base.local = update.local;
-                }
-                if update.dirty.is_some() {
-                    base.dirty = update.dirty;
-                    base.require_base_blob = update.require_base_blob;
-                }
-                base.clear_dirty |= update.clear_dirty;
-                base.delete_entry |= update.delete_entry;
-            } else {
-                remaining.push(update)
-            }
-        }
-        self.canceled.retain(|(id, _)| !queued.contains(id));
-        self.baselines
-            .retain(|u| self.positions.contains_key(&u.entry_id));
-        if !remaining.is_empty() || !self.baselines.is_empty() {
-            // Prepare every batch before taking the lock or modifying the store.
-            // Displaced path owners must be restored in a single transaction.
-            let mut batches = vec![];
-            if !self.baselines.is_empty() {
-                batches.push(Op::reconcile(&self.baselines));
-            }
-            for chunk in remaining.chunks(BATCH) {
-                batches.push(Op::reconcile(chunk));
-            }
-            let updates = self.baselines.iter().chain(&remaining);
-            let ids: HashSet<_> = updates.clone().map(|u| &u.entry_id).collect();
-            let mut paths = self.displaced_paths;
-            for entry in entries.iter().filter(|e| ids.contains(&e.entry_id)) {
-                paths.extend(entry.paths().cloned());
-            }
-            paths.extend(updates.filter_map(|u| u.local.as_ref()?.path.clone()));
-            let resources = Resources {
-                entries: ids.into_iter().cloned().collect(),
-                paths,
-            };
-            let _guard = watch.acquire(&resources).await.ok_or_else(|| io.stale())?;
-            for id in self.excluded {
-                before_write()?;
-                io.local().commit(Op::ClearLocal(id)).await?;
-            }
-            for batch in batches {
-                before_write()?;
-                io.local().commit(batch).await?;
-            }
-        }
-        Ok(self.canceled)
-    }
 }
 
 async fn hashes<S: Scan>(
@@ -330,7 +227,7 @@ pub(crate) async fn attempt<S: Scan>(
             && !owners.pending_delete(&entries, path)
             && row.live_hash(path) == Some(&hash)
         {
-            changes.updates.push(Update {
+            changes.push(Update {
                 entry_id: row.entry_id.clone(),
                 local: Some(local::refresh(row.clone(), file.stat)),
                 ..Default::default()
@@ -373,7 +270,7 @@ pub(crate) async fn attempt<S: Scan>(
             previous,
             stat: Some(file.stat),
         };
-        changes.updates.push(
+        changes.push(
             mutation::prepare(
                 io.local(),
                 &id,
@@ -408,23 +305,19 @@ pub(crate) async fn attempt<S: Scan>(
             )
             .await?;
             update.local.updated_at = now;
-            changes.updates.push(update.into());
+            changes.push(update.into());
             summary.queued_deletes.push(path.to_owned());
         } else {
-            changes.clear(e, false);
+            changes.clear_pending(e);
         }
     }
-    summary.canceled_deletes = changes
-        .persist(
-            io,
-            &watch,
-            || {
-                check()?;
-                writing();
-                Ok(())
-            },
-            &entries,
-        )
+    let plan = changes.plan(&entries);
+    summary.canceled_deletes = plan
+        .commit(io, &watch, || {
+            check()?;
+            writing();
+            Ok(())
+        })
         .await?;
     Ok(summary)
 }

@@ -1,9 +1,5 @@
-use super::{owners::Files, service::Changes, *};
-use crate::{
-    Operation,
-    local::Paths,
-    mutation::{Update, Writer},
-};
+use super::{owners::Files, *};
+use crate::{Operation, local::Paths, mutation::Writer};
 
 /// Reuse storage lookups only within this scan attempt. Device rules are live.
 #[derive(Default)]
@@ -26,17 +22,6 @@ impl Exclusions {
     }
 }
 
-fn cancel(changes: &mut Changes, e: &Entry) {
-    if let Some(path) = e
-        .remote
-        .as_ref()
-        .filter(|r| !r.deleted)
-        .and_then(|r| r.path.as_ref())
-        .filter(|p| !p.is_empty())
-    {
-        changes.canceled.push((e.entry_id.clone(), path.clone()));
-    }
-}
 pub(super) async fn select<S: Scan>(
     io: &S,
     rules: &impl ScanRules<S::Error>,
@@ -51,13 +36,13 @@ pub(super) async fn select<S: Scan>(
     let mut kept = 0;
     let mut excluded = HashSet::new();
     'entry: for i in 0..entries.len() {
-        if i % service::BATCH == 0 {
+        if i % BATCH == 0 {
             io.yield_if_needed().await?;
         }
         let e = &mut entries[i];
         let local = e.local.as_ref().and_then(|r| r.path.as_deref());
         if e.local.as_ref().is_some_and(|r| r.deleted) && e.dirty.is_none() {
-            cancel(changes, e)
+            changes.cancel_delete(e)
         }
         let deletion = e.dirty.as_ref().is_some_and(|p| p.op == Operation::Delete);
         let mutation = match &e.dirty {
@@ -77,7 +62,7 @@ pub(super) async fn select<S: Scan>(
             .flatten()
             {
                 if !path.is_empty() && seen.insert(path) && io.hidden(path).await? {
-                    changes.clear(e, true);
+                    changes.forget_local(e);
                     continue 'entry;
                 }
             }
@@ -95,8 +80,8 @@ pub(super) async fn select<S: Scan>(
         } else if let Some(path) = delete.filter(|s| !s.is_empty())
             && !rules.included(path)?
         {
-            changes.clear(e, false);
-            cancel(changes, e);
+            changes.clear_pending(e);
+            changes.cancel_delete(e);
             continue;
         }
         e.delete_path = delete.filter(|s| !s.is_empty()).map(str::to_owned);
@@ -119,33 +104,16 @@ pub(super) async fn select<S: Scan>(
                 row.local_size = None;
                 Some(row)
             };
-            changes.remember_paths(e);
-            e.local = local.clone();
-            e.dirty = None;
-            e.delete_path = None;
-            changes
-                .positions
-                .insert(e.entry_id.clone(), changes.baselines.len());
-            changes.baselines.push(Update {
-                entry_id: e.entry_id.clone(),
-                local,
-                delete_entry: restore.delete_entry,
-                clear_dirty: !restore.delete_entry,
-                ..Default::default()
-            });
+            changes.restore(e, local);
         }
     }
     kept = 0;
     for i in 0..entries.len() {
-        if i % service::BATCH == 0 {
+        if i % BATCH == 0 {
             io.yield_if_needed().await?;
         }
         let e = &entries[i];
-        if changes
-            .positions
-            .get(&e.entry_id)
-            .is_some_and(|&i| changes.baselines[i].delete_entry)
-        {
+        if changes.removes_entry(&e.entry_id) {
             continue;
         }
         if let Some(path) = e
@@ -157,8 +125,8 @@ pub(super) async fn select<S: Scan>(
             && (!rules.included(path)?
                 || (!files.contains(path) && exclusions.excluded(rules, path).await?))
         {
-            if e.dirty.is_some() || e.remote.as_ref().and_then(|r| r.revision).unwrap_or(0) == 0 {
-                changes.clear(e, false)
+            if e.dirty.is_some() || !server_backed(e.remote.as_ref()) {
+                changes.clear_pending(e)
             }
         } else {
             entries.swap(i, kept);

@@ -502,11 +502,8 @@ fn a_discarded_rows_original_path_still_invalidates_the_scan() {
         .unwrap();
     assert_eq!(result.err(), Some("stale"));
     assert!(
-        !v.log
-            .calls
-            .borrow()
-            .iter()
-            .any(|call| call.starts_with("commit"))
+        v.log.calls.borrow().is_empty(),
+        "stale scan attempted a write"
     );
 }
 

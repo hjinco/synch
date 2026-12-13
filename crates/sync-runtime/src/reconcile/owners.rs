@@ -1,4 +1,4 @@
-use super::{service::Changes, *};
+use super::*;
 use crate::{
     local::{Paths, Spellings},
     mutation::Row,
@@ -28,7 +28,7 @@ impl Files {
         exclusions: &mut selection::Exclusions,
     ) -> Result<(), E> {
         for (i, slot) in self.order.iter_mut().enumerate() {
-            if i % service::BATCH == 0 {
+            if i % BATCH == 0 {
                 io.yield_if_needed().await?;
             }
             if let Some(file) = slot
@@ -156,7 +156,7 @@ impl<S: Scan, R: ScanRules<S::Error>> Lookup<'_, S, R> {
             || (self.options.exclusions && io.hidden(&file.path).await?)
         {
             if e.local.is_some() || e.dirty.is_some() {
-                self.changes.clear(e, true)
+                self.changes.forget_local(e)
             }
             return Ok(Excluded);
         }
@@ -196,7 +196,7 @@ pub(super) async fn index<S: Scan>(
         aliases: None,
     };
     for (i, e) in entries.iter().enumerate() {
-        if i % service::BATCH == 0 {
+        if i % BATCH == 0 {
             io.yield_if_needed().await?;
         }
         if let Some(path) = live(e.local.as_ref()) {
