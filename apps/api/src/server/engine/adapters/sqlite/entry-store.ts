@@ -2,7 +2,7 @@ import type {
 	CurrentEntry,
 	CommittedEntry,
 } from "../../domain/replication/revision";
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, lt, lte, or } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, lt, lte, or, sql } from "drizzle-orm";
 import { compareIds, idBatches } from "./id-batches";
 
 import * as doSchema from "../../../db/do";
@@ -13,10 +13,15 @@ import type {
 } from "../../domain/replication/projections";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
-function stateFilter(since: number, target: number, ids?: string[]) {
+function stateFilter(since: number, target: number, after: EntryStatePageCursor | null, ids?: string[]) {
 	const { entries } = doSchema;
+	// Seek from the stronger lower bound. Bind the UUID through its column
+	// encoder so SQLite compares both keys in the index's binary order.
+	const lowerBound = after && after.updatedSeq > since
+		? sql`(${entries.updatedSeq}, ${entries.entryId}) > (${after.updatedSeq}, ${sql.param(after.entryId, entries.entryId)})`
+		: gt(entries.updatedSeq, since);
 	return and(
-		gt(entries.updatedSeq, since),
+		lowerBound,
 		lte(entries.updatedSeq, target),
 		ids && inArray(entries.entryId, ids),
 	);
@@ -46,13 +51,7 @@ export class CoordinatorEntryStore {
 		})
 			.from(entries)
 			.leftJoin(blobs, eq(entries.blobId, blobs.blobId))
-			.where(and(
-				stateFilter(sinceCursor, targetCursor, ids),
-				after ? or(
-					gt(entries.updatedSeq, after.updatedSeq),
-					and(eq(entries.updatedSeq, after.updatedSeq), gt(entries.entryId, after.entryId)),
-				) : undefined,
-			))
+			.where(stateFilter(sinceCursor, targetCursor, after, ids))
 			.orderBy(asc(entries.updatedSeq), asc(entries.entryId))
 			.limit(limit)
 			.all());

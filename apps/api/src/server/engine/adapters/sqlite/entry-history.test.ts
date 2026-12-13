@@ -33,6 +33,27 @@ async function commit(
 }
 
 describe("sqlite backend: entry state listing", () => {
+	it("intersects the page key with the open lower and closed upper cursor bounds", async () => {
+		const { entryStore } = await createSqliteCoordinator();
+		const sequences = [1, 2, 2, 3, 4, 4, 5];
+		const ids = sequences.map((_, i) => testId(`entry-${i}`)).sort();
+		for (const [i, updatedSeq] of sequences.entries()) {
+			entryStore.upsertEntry({
+				entryId: ids[i], revision: 1, blobId: null, encryptedMetadata: "encrypted", deleted: false,
+				updatedSeq, updatedAt: 1, updatedByUserId: "user",
+				updatedByLocalVaultId: testId("local"), lastMutationId: testId(`mutation-${i}`),
+			});
+		}
+		const pageAfter = (i: number) => entryStore.listEntryStates(
+			2, 4, { updatedSeq: sequences[i], entryId: ids[i] }, 10,
+		).map(row => row.entryId);
+		expect(pageAfter(0)).toEqual(ids.slice(3, 6));
+		expect(pageAfter(1)).toEqual(ids.slice(3, 6));
+		expect(pageAfter(3)).toEqual(ids.slice(4, 6));
+		expect(pageAfter(4)).toEqual([ids[5]]);
+		expect(pageAfter(6)).toEqual([]);
+	});
+
 	it("filters recovery pages, including tombstones, within the snapshot", async () => {
 		const { entryStore } = await createSqliteCoordinator();
 		for (let index = 1; index <= 4; index++) {

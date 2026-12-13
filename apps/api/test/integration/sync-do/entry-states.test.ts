@@ -1,10 +1,55 @@
 import { testId } from "../../helpers/uuid";
 import { runInDurableObject } from "cloudflare:test";
+import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
 
+import * as schema from "../../../src/server/db/do";
+import { CoordinatorEntryStore } from "../../../src/server/engine/adapters/sqlite/entry-store";
 import { createAuthorizedSyncSession, createSyncSession, commitMutation, listEntryStates, uploadBlob } from "./helpers";
 
 describe("sync durable object entry-state integration", () => {
+	it("seeks first and late pages with bounded reads even when many entries share a sequence", async () => {
+		const { stub } = await createSyncSession(testId("paging-device"));
+		await runInDurableObject(stub, (_instance, state) => {
+			const { sql } = state.storage;
+			// The second half of the index has a single sequence, so the seek needs both keys.
+			const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+			sql.exec(`
+				WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 4096)
+				INSERT INTO entries (entry_id, revision, encrypted_metadata, updated_seq, updated_at,
+					updated_by_user_id, updated_by_local_vault_id)
+				SELECT unhex(printf('00000000000040008000%012x', n)), 1, 'encrypted', min(n, 2048), 1,
+					'user', unhex(?, '-') FROM seq
+			`, testId("paging-device"));
+
+			// Measure the actual statements and UUID bindings generated for the store.
+			const statements: { query: string; params: unknown[] }[] = [];
+			const db = drizzle(state.storage, {
+				schema,
+				logger: { logQuery: (query, params) => statements.push({ query, params }) },
+			});
+			const store = new CoordinatorEntryStore({ db, exec: (query, ...params) => sql.exec(query, ...params) });
+			const limit = 100;
+			const first = store.listEntryStates(0, 2048, null, limit);
+			const late = store.listEntryStates(0, 2048, { updatedSeq: 2048, entryId: id(3996) }, limit);
+			expect(first.map(row => row.entryId)).toEqual(Array.from({ length: limit }, (_, i) => id(i + 1)));
+			expect(late.map(row => row.entryId)).toEqual(Array.from({ length: limit }, (_, i) => id(i + 3997)));
+			expect(statements).toHaveLength(2);
+			for (const { query, params } of statements) {
+				const plan = sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params).toArray();
+				const details = plan.map(row => row.detail).join("\n");
+				const page = sql.exec(query, ...params);
+				const returned = page.toArray().length;
+				expect(details).toMatch(/SEARCH entries USING .*idx_entries_updated_seq_entry_id/);
+				expect(details).not.toContain("USE TEMP B-TREE");
+				expect(returned).toBe(limit);
+				expect(page.rowsRead).toBeGreaterThanOrEqual(returned);
+				// Allow for the seek boundary and join, but never scan the skipped prefix.
+				expect(page.rowsRead).toBeLessThanOrEqual(2 * returned);
+			}
+		});
+	});
+
 	it("stores UUIDs as 16 bytes and resolves a full filter page using the original wire IDs", async () => {
 		const local = crypto.randomUUID();
 		const { primary, stub, session, token } = await createAuthorizedSyncSession(local);
