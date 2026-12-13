@@ -33,7 +33,7 @@ async function commit(
 }
 
 describe("sqlite backend: entry state listing", () => {
-	it("filters recovery pages and counts, including tombstones, within the snapshot", async () => {
+	it("filters recovery pages, including tombstones, within the snapshot", async () => {
 		const { entryStore } = await createSqliteCoordinator();
 		for (let index = 1; index <= 4; index++) {
 			entryStore.upsertEntry({
@@ -44,14 +44,14 @@ describe("sqlite backend: entry state listing", () => {
 			});
 		}
 		const ids = [testId("entry-1"), testId("entry-3"), testId("entry-4"), testId("missing"), testId("entry-1")];
-		expect(entryStore.countEntryStates(0, 3, ids)).toBe(2);
+		expect(entryStore.listEntryStates(0, 3, null, 10, ids)).toHaveLength(2);
 		const first = entryStore.listEntryStates(0, 3, null, 1, ids);
 		expect(first.map((entry) => entry.entryId)).toEqual([testId("entry-1")]);
 		expect(entryStore.listEntryStates(0, 3, { updatedSeq: 1, entryId: testId("entry-1") }, 1, ids))
 			.toMatchObject([{ entryId: testId("entry-3"), deleted: true }]);
 		expect(entryStore.listEntryStates(1, 3, null, 10, ids).map((entry) => entry.entryId))
 			.toEqual([testId("entry-3")]);
-		expect(entryStore.countEntryStates(0, 3, [])).toBe(0);
+		expect(entryStore.listEntryStates(0, 3, null, 10, [])).toEqual([]);
 	});
 
 	it("lists stored encrypted blob sizes without dropping entries with no blob", async () => {
@@ -89,8 +89,6 @@ describe("sqlite backend: entry state listing", () => {
 			2,
 		);
 		expect(secondPage.map((row) => row.entryId)).toEqual([testId("entry-3")]);
-
-		expect(entryStore.countEntryStates(0, 3)).toBe(3);
 	});
 });
 

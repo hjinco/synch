@@ -19,7 +19,7 @@ it("merges filtered UUID pages in SQLite order and deduplicates across batches",
 	}
 	const filter = [...ids].reverse();
 	filter[99] = filter[0];
-	expect(entryStore.countEntryStates(0, 1, filter)).toBe(99);
+	expect(entryStore.listEntryStates(0, 1, null, 100, filter)).toHaveLength(99);
 	const page = entryStore.listEntryStates(0, 1, null, 15, [...ids].reverse());
 	expect(page.map(row => row.entryId)).toEqual(ids.slice(0, 15));
 	const after = { updatedSeq: 1, entryId: ids[14] };

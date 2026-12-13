@@ -27,12 +27,10 @@ export function createQueries(readTime: () => number, stores: Pick<CoordinatorSt
 			effectiveLimit + 1,
 			input.entryIds,
 		);
-		const totalEntries = stores.entries.countEntryStates(input.sinceCursor, targetCursor, input.entryIds);
 		const { page, hasMore, continuation } = pageWindow(entries, effectiveLimit);
 
 		return {
 			targetCursor,
-			totalEntries,
 			hasMore,
 			nextAfter:
 				continuation

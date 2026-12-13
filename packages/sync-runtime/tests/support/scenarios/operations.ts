@@ -32,7 +32,7 @@ export function createPushSession(
 ): SyncRealtimeSession {
   return testSession({
     async listEntryStates({ sinceCursor }) {
-      return { targetCursor: sinceCursor, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+      return { targetCursor: sinceCursor, hasMore: false, nextAfter: null, entries: [] };
     },
     async commitMutations(mutations): Promise<CommitMutationsResult> {
       if (commitMutations) {

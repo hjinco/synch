@@ -63,7 +63,7 @@ it("pulls a delta page over the live socket", async ({ store }) => {
   expect(request).toMatchObject({ type: "list_entry_states", sinceCursor: 0 });
   socket.emitMessage({
     type: "entry_states_listed", requestId: request.requestId, targetCursor: 10,
-    totalEntries: 0, entries: [], hasMore: false, nextAfter: null,
+    entries: [], hasMore: false, nextAfter: null,
   });
   await pull;
   expect(socket.sent).toHaveLength(2);
@@ -83,7 +83,7 @@ it("rejects an overflowing blob size before advancing the cursor", async ({ stor
   const { requestId } = socket.sentMessageAt(1);
   // JSON.stringify would replace Infinity with null.
   socket.emit("message", {
-    data: `{"type":"entry_states_listed","requestId":${JSON.stringify(requestId)},"targetCursor":10,"totalEntries":1,"entries":[{"entryId":"bad","blobSize":1e400}],"hasMore":false,"nextAfter":null}`,
+    data: `{"type":"entry_states_listed","requestId":${JSON.stringify(requestId)},"targetCursor":10,"entries":[{"entryId":"bad","blobSize":1e400}],"hasMore":false,"nextAfter":null}`,
   });
   await pull;
   expect(errors).toContainEqual(expect.objectContaining({ message: expect.stringContaining("invalid blob size") }));

@@ -85,11 +85,11 @@ describe("WebSocket entry listing", () => {
 				limit: 10,
 			});
 
+			expect(reply).not.toHaveProperty("totalEntries");
 			expect(reply).toMatchObject({
 				type: "entry_states_listed",
 				requestId: "entry-delta",
 				targetCursor: 2,
-				totalEntries: 1,
 				hasMore: false,
 				nextAfter: null,
 				entries: [{ ...later, deleted: false, updatedSeq: 2 }],
@@ -112,10 +112,10 @@ describe("WebSocket entry listing", () => {
 				entryIds: [requested.entryId, testId("missing-entry")],
 			});
 
+			expect(reply).not.toHaveProperty("totalEntries");
 			expect(reply).toMatchObject({
 				type: "entry_states_listed",
 				requestId: "recovery",
-				totalEntries: 1,
 				hasMore: false,
 				entries: [requested],
 			});

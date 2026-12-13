@@ -62,7 +62,6 @@ export type EntryStatePageCursor = {
 
 export type EntryStates = {
 	targetCursor: number;
-	totalEntries: number;
 	hasMore: boolean;
 	nextAfter: EntryStatePageCursor | null;
 	entries: Array<{

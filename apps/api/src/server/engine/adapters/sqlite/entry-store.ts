@@ -2,7 +2,7 @@ import type {
 	CurrentEntry,
 	CommittedEntry,
 } from "../../domain/replication/revision";
-import { and, asc, count, desc, eq, exists, gt, inArray, isNotNull, lt, lte, or } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, lt, lte, or } from "drizzle-orm";
 import { compareIds, idBatches } from "./id-batches";
 
 import * as doSchema from "../../../db/do";
@@ -68,19 +68,6 @@ export class CoordinatorEntryStore {
 			blobSize: row.deleted ? null : row.blobSize,
 			deleted: Boolean(row.deleted),
 		}));
-	}
-
-	countEntryStates(sinceCursor: number, targetCursor: number, entryIds?: readonly string[]): number {
-		const batches = entryIds ? idBatches(entryIds) : [undefined];
-		let total = 0;
-		for (const ids of batches) {
-			const row = this.handle.db.select({ total: count() })
-				.from(doSchema.entries)
-				.where(stateFilter(sinceCursor, targetCursor, ids))
-				.get();
-			total += row!.total;
-		}
-		return total;
 	}
 
 	listDeletedEntries(

@@ -84,7 +84,7 @@ export function createRealtimeClient(
       const session: SyncRealtimeSession = testSession({
         serverCursor,
         async listEntryStates(request) {
-          return { targetCursor: Math.max(serverCursor, request.sinceCursor), totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+          return { targetCursor: Math.max(serverCursor, request.sinceCursor), hasMore: false, nextAfter: null, entries: [] };
         },
         async commitMutations(mutations) {
           return {

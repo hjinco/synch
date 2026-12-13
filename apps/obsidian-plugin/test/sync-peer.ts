@@ -19,7 +19,7 @@ export function createPeer(cursor = 0, maxFileSizeBytes = 100000) {
         } else if (frame.type === "list_entry_states") {
           void page.promise.then(() => this.emitMessage({
             type: "entry_states_listed", requestId: frame.requestId, targetCursor: cursor,
-            totalEntries: 0, entries: [], hasMore: false, nextAfter: null,
+            entries: [], hasMore: false, nextAfter: null,
           }));
         } else if (frame.type === "commit_mutations" && Array.isArray(frame.mutations)) {
           const results = frame.mutations.map(({ mutationId, entryId, baseRevision }) => ({

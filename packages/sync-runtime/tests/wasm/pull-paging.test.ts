@@ -80,7 +80,7 @@ describe("Pull paging", () => {
       serverCursor: end,
       async listEntryStates(request) {
         cursors.push(request.sinceCursor);
-        return { targetCursor: end, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+        return { targetCursor: end, hasMore: false, nextAfter: null, entries: [] };
       },
     }));
     expect(errors).toEqual([]);

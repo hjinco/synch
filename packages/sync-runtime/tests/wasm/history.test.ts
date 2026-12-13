@@ -237,7 +237,7 @@ async function createService(store: SyncStore, options: {
   await attachTestStore(syncRuntime, store);
   const session = options.session ?? testSession();
   session.listEntryStates = vi.fn(async () => ({
-    targetCursor: 0, totalEntries: 0, hasMore: false, nextAfter: null, entries: [],
+    targetCursor: 0, hasMore: false, nextAfter: null, entries: [],
   }));
   const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession")
     .mockImplementation(options.open ?? (async () => session));

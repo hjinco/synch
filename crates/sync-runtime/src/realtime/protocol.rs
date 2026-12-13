@@ -58,13 +58,7 @@ impl Request {
                 Fields(&["sinceCursor", "targetCursor", "after", "limit", "entryIds"]),
                 "entry_states_listed",
                 "list entry states",
-                &[
-                    "targetCursor",
-                    "totalEntries",
-                    "hasMore",
-                    "nextAfter",
-                    "entries",
-                ],
+                &["targetCursor", "hasMore", "nextAfter", "entries"],
             ),
             Versions => spec(
                 "list_entry_versions",

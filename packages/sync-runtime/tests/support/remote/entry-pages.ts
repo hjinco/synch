@@ -66,10 +66,6 @@ export function createRealtimeSession(input: { pages: Array<TestChangePage | Err
 
       return {
         targetCursor: page.cursor,
-        totalEntries: input.pages.reduce(
-          (total, changePage) => (changePage instanceof Error ? total : total + changePage.commits.length),
-          0,
-        ),
         hasMore: page.hasMore,
         nextAfter: page.hasMore
           ? lastEntry

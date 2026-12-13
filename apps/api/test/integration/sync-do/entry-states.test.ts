@@ -19,7 +19,7 @@ describe("sync durable object entry-state integration", () => {
 			sinceCursor: 0, targetCursor: null, after: null, limit: 10,
 			entryIds: [...Array.from({ length: 99 }, () => crypto.randomUUID()), entryId],
 		});
-		expect(page.totalEntries).toBe(1);
+		expect(page).not.toHaveProperty("totalEntries");
 		expect(page.entries).toMatchObject([{ entryId, blobId, blobSize: 14 }]);
 		await runInDurableObject(stub, (_instance, state) => {
 			const row = state.storage.sql.exec(`
@@ -91,12 +91,21 @@ describe("sync durable object entry-state integration", () => {
 			sinceCursor: 0,
 			targetCursor: null,
 			after: null,
-			limit: 10,
+			limit: 1,
 		});
 
-		expect(page.targetCursor).toBe(4);
-		expect(page.hasMore).toBe(false);
-		expect(page.entries).toEqual([
+		expect(page).not.toHaveProperty("totalEntries");
+		expect(page).toMatchObject({
+			targetCursor: 4, hasMore: true,
+			nextAfter: { updatedSeq: 2, entryId: testId("entry-a") },
+		});
+		const last = await listEntryStates(stub, session, {
+			sinceCursor: 0, targetCursor: page.targetCursor, after: page.nextAfter, limit: 1,
+		});
+		expect(last).not.toHaveProperty("totalEntries");
+		expect(last).toMatchObject({ targetCursor: 4, hasMore: false, nextAfter: null });
+		expect(page.entries).toHaveLength(1);
+		expect([...page.entries, ...last.entries]).toEqual([
 			expect.objectContaining({
 				entryId: testId("entry-a"),
 				revision: 2,
@@ -118,7 +127,7 @@ describe("sync durable object entry-state integration", () => {
 			sinceCursor: 0, targetCursor: null, after: null, limit: 100,
 			entryIds: [testId("entry-b"), ...Array.from({ length: 99 }, (_, index) => testId(`missing-${index}`))],
 		});
-		expect(recovered).toMatchObject({ targetCursor: 4, totalEntries: 1, hasMore: false });
+		expect(recovered).toMatchObject({ targetCursor: 4, hasMore: false });
 		expect(recovered.entries).toEqual([expect.objectContaining({
 			entryId: testId("entry-b"), revision: 2, deleted: true,
 		})]);

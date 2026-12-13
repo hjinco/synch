@@ -83,7 +83,6 @@ export async function syncPage(
       if (request.sinceCursor < cursor) return session.listEntryStates(request);
       return {
         targetCursor: request.sinceCursor,
-        totalEntries: 0,
         hasMore: false,
         nextAfter: null,
         entries: [],

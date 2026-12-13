@@ -19,7 +19,6 @@ export interface EntryStore {
 		limit: number,
 		entryIds?: readonly string[],
 	): EntryState[];
-	countEntryStates(sinceCursor: number, targetCursor: number, entryIds?: readonly string[]): number;
 	listDeletedEntries(
 		before: DeletedEntryPageCursor | null,
 		now: number,
