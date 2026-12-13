@@ -325,7 +325,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             .scheduler
             .track_session(async {
                 if self.links.policy(&self.core.scheduler, host).await? {
-                    self.core.scheduler.run_sync(host, false).await?;
+                    self.core.scheduler.run_scheduled(host).await?;
                 }
                 Ok(())
             })

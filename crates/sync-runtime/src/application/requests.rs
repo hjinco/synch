@@ -9,8 +9,7 @@ use std::{
 // for that same result, including errors from the host's error reporter.
 pub(super) struct Job<E> {
     pub(super) epoch: u64,
-    start: Cell<bool>,
-    force: Cell<bool>,
+    transfer: Cell<TransferRequest>,
     done: SerialQueue,
     result: RefCell<Option<Result<(), E>>>,
     invalid: fn(&'static str) -> E,
@@ -22,8 +21,7 @@ impl<E: Clone> Job<E> {
     ) -> Rc<Self> {
         Rc::new(Self {
             epoch,
-            start: Cell::new(false),
-            force: Cell::new(false),
+            transfer: Cell::default(),
             done: Default::default(),
             result: Default::default(),
             invalid: H::invalid,
@@ -84,12 +82,12 @@ enum ScanRequest<T> {
 fn select_scan<T>(
     running: impl Fn() -> Option<T>,
     queued: impl FnOnce() -> Option<T>,
-    startup: bool,
+    request: TransferRequest,
     polling: impl FnOnce() -> bool,
 ) -> ScanRequest<T> {
     // Manual polling needs a fresh listing. Reading host settings can change
     // the rules or cancel a scan, so select from the slots after the callback.
-    let fresh = !startup && running().is_some() && polling();
+    let fresh = !request.start_session && running().is_some() && polling();
     let previous = running();
     if !fresh && let Some(job) = previous {
         return ScanRequest::Join(job);
@@ -120,11 +118,15 @@ impl<E> ScanRequests<E> {
         self.queued.clear();
     }
 
-    fn select(&self, startup: bool, polling: impl FnOnce() -> bool) -> ScanRequest<Rc<Job<E>>> {
+    fn select(
+        &self,
+        request: TransferRequest,
+        polling: impl FnOnce() -> bool,
+    ) -> ScanRequest<Rc<Job<E>>> {
         select_scan(
             || self.running.get(),
             || self.queued.get(),
-            startup,
+            request,
             polling,
         )
     }
@@ -200,7 +202,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             return Ok(());
         }
         let scan = self.scan_cycle(h, Source::Startup).await?;
-        if self.transfer_cycle(h, epoch, &scan, true, true).await? {
+        if self
+            .transfer_cycle(h, epoch, &scan, TransferRequest::START_AND_SYNC)
+            .await?
+        {
             h.report(Event::SyncCompleted {
                 source: Source::Startup,
             })?;
@@ -236,30 +241,27 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub(crate) async fn wait_rescans(&self) {
         self.session.rescans.queue.reserve().wait().await
     }
-    pub(crate) async fn realtime(
+    pub(super) async fn realtime(
         &self,
         h: &impl ApplicationHost<S>,
-        startup: bool,
-        force: bool,
+        transfer: TransferRequest,
     ) -> Result<(), S::Error> {
         let _task = self.core.scheduler.session_task();
         let state = &self.session;
         let epoch = state.epoch.get();
-        let request = state.scans.select(startup, || h.polling());
+        let request = state.scans.select(transfer, || h.polling());
         if !state.current(epoch) {
             return Ok(());
         }
         let previous = match request {
             ScanRequest::Join(job) => {
-                job.start.set(job.start.get() || startup);
-                job.force.set(job.force.get() || force);
+                job.transfer.set(job.transfer.get().merge(transfer));
                 return job.join().await;
             }
             ScanRequest::Queue { previous } => previous,
         };
         let job = Job::new(epoch, h);
-        job.start.set(startup);
-        job.force.set(force);
+        job.transfer.set(transfer);
         job.run(async {
             let running = state
                 .scans
@@ -268,7 +270,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             if !state.current(job.epoch) {
                 return Ok(());
             }
-            let source = if startup {
+            let source = if transfer.start_session {
                 Source::Startup
             } else {
                 Source::Manual
@@ -281,13 +283,11 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 if !self.can_sync(h, job.epoch) {
                     return Ok(());
                 }
-                if job.start.get() {
+                let requested = job.transfer.get();
+                if requested.start_session {
                     self.links.change(h, Change::Storage(true))?;
                 }
-                if self
-                    .transfer_cycle(h, job.epoch, &scan, job.start.get(), job.force.get())
-                    .await?
-                {
+                if self.transfer_cycle(h, job.epoch, &scan, requested).await? {
                     h.report(Event::SyncCompleted { source })?;
                 }
                 Ok(())
@@ -296,18 +296,13 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             if let Err(e) = result
                 && state.current(job.epoch)
             {
-                if job.start.get() {
+                let phase = if job.transfer.get().start_session {
                     self.clear_subscriptions(h)?;
-                }
-                h.failure(
-                    e,
-                    if job.start.get() {
-                        "auto_sync_initialization"
-                    } else {
-                        "auto_sync"
-                    },
-                )
-                .await?;
+                    "auto_sync_initialization"
+                } else {
+                    "auto_sync"
+                };
+                h.failure(e, phase).await?;
             }
             Ok(())
         })
@@ -324,7 +319,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 mod tests {
     use super::{
         ScanRequest::{Join, Queue},
-        select_scan,
+        TransferRequest, select_scan,
     };
 
     #[test]
@@ -332,7 +327,7 @@ mod tests {
         let scan = select_scan(
             || Some("active"),
             || panic!("joining the running scan should skip the queue lookup"),
-            true,
+            TransferRequest::START,
             || panic!("startup should skip the polling check"),
         );
         assert_eq!(scan, Join("active"));
@@ -345,7 +340,7 @@ mod tests {
             let scan = select_scan(
                 || running.get(),
                 || None,
-                false,
+                TransferRequest::SYNC_NOW,
                 || {
                     running.set(None);
                     polling
@@ -357,11 +352,12 @@ mod tests {
 
     #[test]
     fn startup_and_watcher_requests_share_a_running_scan_while_manual_polling_uses_the_queue() {
-        for (startup, polling, reuse) in [
-            (true, false, true),
-            (true, true, true),
-            (false, false, true),
-            (false, true, false),
+        for (request, polling, reuse) in [
+            (TransferRequest::START, false, true),
+            (TransferRequest::START, true, true),
+            (TransferRequest::START_AND_SYNC, true, true),
+            (TransferRequest::SYNC_NOW, false, true),
+            (TransferRequest::SYNC_NOW, true, false),
         ] {
             for (running, queued, expected) in [
                 (None, None, Queue { previous: None }),
@@ -384,7 +380,7 @@ mod tests {
                 ),
             ] {
                 assert_eq!(
-                    select_scan(|| running, || queued, startup, || polling),
+                    select_scan(|| running, || queued, request, || polling),
                     expected
                 );
             }

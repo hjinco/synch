@@ -190,11 +190,11 @@ fn manual_requests_share_a_scan_unless_the_host_polls_files() {
             let (a, _) = pair();
             a.live.polling.set(polling);
             a.live.scanning.close();
-            let mut start = Box::pin(a.engine.realtime(&a, true, false));
+            let mut start = Box::pin(a.engine.start_auto_sync(&a));
             assert!(start.as_mut().now_or_never().is_none());
-            let mut manual = Box::pin(a.engine.realtime(&a, false, true));
+            let mut manual = Box::pin(a.engine.sync_now(&a));
             assert!(manual.as_mut().now_or_never().is_none());
-            let mut again = Box::pin(a.engine.realtime(&a, false, true));
+            let mut again = Box::pin(a.engine.sync_now(&a));
             assert!(again.as_mut().now_or_never().is_none());
             a.live.scanning.open();
             start.await.unwrap();
@@ -206,6 +206,34 @@ fn manual_requests_share_a_scan_unless_the_host_polls_files() {
         }
         .now_or_never()
         .unwrap()
+    }
+}
+
+#[test]
+fn startup_and_manual_sync_share_both_requests_in_either_order() {
+    for manual_first in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, b) = pair();
+            b.publish(PATH, "remote").await;
+            a.live.scanning.close();
+            let request = async |manual| {
+                if manual {
+                    a.engine.sync_now(&a).await
+                } else {
+                    a.engine.start_auto_sync(&a).await
+                }
+            };
+            let mut first = Box::pin(request(manual_first));
+            let mut follower = Box::pin(request(!manual_first));
+            assert!(first.as_mut().now_or_never().is_none());
+            assert!(follower.as_mut().now_or_never().is_none());
+            a.live.scanning.open();
+            first.await.unwrap();
+            follower.await.unwrap();
+            assert_eq!(scans(&a), 1);
+            assert!(a.engine.links.session().unwrap().watching_storage.get());
+            assert_eq!(a.disk().text(PATH).as_deref(), Some("remote"));
+        });
     }
 }
 
@@ -334,7 +362,7 @@ fn stopped_startup_cannot_open_a_connection() {
     async {
         let (a, _) = pair();
         a.live.scanning.close();
-        let mut first = Box::pin(a.engine.realtime(&a, true, true));
+        let mut first = Box::pin(a.engine.start_auto_sync(&a));
         assert!(first.as_mut().now_or_never().is_none());
         a.engine.stop(&a, true).unwrap();
         a.live.scanning.open();

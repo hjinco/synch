@@ -72,6 +72,36 @@ impl<E> Session<E> {
     }
 }
 
+// A shared listing must honor both a startup and a manual request, even on
+// a clean device. The original caller still determines the reported source.
+#[derive(Clone, Copy, Default)]
+struct TransferRequest {
+    start_session: bool,
+    sync_even_if_clean: bool,
+}
+
+impl TransferRequest {
+    const START: Self = Self {
+        start_session: true,
+        sync_even_if_clean: false,
+    };
+    const SYNC_NOW: Self = Self {
+        start_session: false,
+        sync_even_if_clean: true,
+    };
+    const START_AND_SYNC: Self = Self {
+        start_session: true,
+        sync_even_if_clean: true,
+    };
+
+    fn merge(self, other: Self) -> Self {
+        Self {
+            start_session: self.start_session || other.start_session,
+            sync_even_if_clean: self.sync_even_if_clean || other.sync_even_if_clean,
+        }
+    }
+}
+
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
@@ -167,7 +197,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let result = async {
             let scan = self.scan_cycle(host, Source::Manual).await?;
             scanned(&scan)?;
-            let complete = self.transfer_cycle(host, epoch, &scan, true, true).await?
+            let complete = self
+                .transfer_cycle(host, epoch, &scan, TransferRequest::START_AND_SYNC)
+                .await?
                 && !self.has_pending_mutations().await?
                 && self.session.current(epoch);
             if complete {
@@ -193,20 +225,19 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         host: &impl ApplicationHost<S>,
         epoch: u64,
         scan: &ScanResult,
-        start: bool,
-        force: bool,
+        request: TransferRequest,
     ) -> Result<bool, S::Error> {
         let current = || self.can_sync(host, epoch);
         if !current() {
             return Ok(false);
         }
-        if start {
+        if request.start_session {
             self.start(host).await?;
         }
         if !current() {
             return Ok(false);
         }
-        let needed = force
+        let needed = request.sync_even_if_clean
             || scan.files_queued_for_upsert > 0
             || scan.files_queued_for_delete > 0
             || self.has_pending_mutations().await?;
