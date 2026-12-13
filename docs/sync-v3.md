@@ -5,16 +5,20 @@ The active sync path still writes v2. Section 8 describes the shared server
 GC and request handling. The v3 protocol, schema and transfer protections
 are planned for a follow-up PR.
 
-After activation, **every new or edited file uses v3**. File size determines
-the layout before encryption. Both layouts use the same publication, history,
-quota and garbage collection rules. Every Chunked write uses Manifest v1
-with FastCDC 2020 and fixed 1/4/8 MiB minimum, target and maximum sizes.
+After activation, **every new or edited file uses the same v3 block format**.
+Partition plaintext with FastCDC 2020 using fixed 1/4/8 MiB minimum, target
+and maximum sizes. Reference the block directly when there is one cut.
+For two or more occurrences, reference a manifest that orders the blocks.
 
-| Layout | Plaintext bytes | Root | Additional objects |
-| --- | ---: | --- | --- |
-| Single | 0–2,097,152 | Encrypted body | None |
-| Chunked | 2,097,153 and above | Encrypted manifest | Encrypted blocks and optional index pages |
-| Whole v2 | Existing revisions only | Original ciphertext | None |
+| Root kind | When to use it | How to read it |
+| --- | --- | --- |
+| `block` | One block, including an authenticated zero-length block for an empty file | Decrypt the block as the file |
+| `manifest` | Two or more block occurrences | Read Manifest v1, any index pages and the blocks in order |
+| `whole` | Existing v2 content only | Decode the original v2 ciphertext |
+
+The root kind selects the decoder. A page can only belong to a manifest.
+A block can serve as a root and a manifest child
+at the same time, sharing one ciphertext, storage key and quota charge.
 
 A 1 TB vault is a design target. Bound active buffers independently of file
 size and bound work per change independently of vault size. Validate with
@@ -59,68 +63,88 @@ verified = content.readVerified(remote.ref, remote.hash, install, budget, cancel
 install.publishIfUnchanged(verified)
 ```
 
-- Persist a typed reference, `WholeV2(blobId)`, `SingleV3(rootId)` or
-  `ChunkedV3(rootId)`. A tombstone has no content. An empty file has a
-  Single root and an authentication tag. A one-block manifest remains Chunked.
-- Choose reuse, Single or Chunked before sealing revision metadata. Pin the
-  operation ID, source identity, base revision, layout, root, local key versions,
-  length and digest in the journal. Resume Chunked writes with the same
-  manifest version.
+- Represent a content reference as `WholeV2(blobId)`, `Block(blockId)`
+  or `Manifest(manifestId)`. A tombstone has no content reference.
+- Journal the operation ID, source identity, base revision, local key versions
+  and partition version before scanning. Pin the resulting content reference,
+  length, digest and any manifest version before sealing revision metadata.
+  Resume with the same cuts and object IDs.
 - Renames and authorized restores preserve the root and rebind metadata.
-  Reevaluate size on edits, merges and conflict copies. Crossing the threshold
-  creates a new root. Keep the entry ID and retain older versions until GC.
+  Recompute cuts on edits, merges and conflict copies. Growing or shrinking
+  a file can change the root kind in an ordinary edit. Preserve the entry
+  ID across these changes and retain older versions until GC.
   Existing v2 files migrate on edit without a vault-wide rewrite.
   Reading and scanning never trigger migration.
 - A source exposes bounded sequential reads and identity checks. Random
   access is optional. Only a ready result permits commit. Distinguish source
   changes, retry deadlines, cancellation, quota, space and unsupported hosts.
-  Ignore stale completions for a different operation, root, layout or key version.
+  Ignore stale completions for a different operation, content reference
+  or key version.
 
 ## 3. Content and encryption
 
-A Single body needs no manifest, membership rows or chunker. Editing it
-replaces the entire object. Each Chunked version is independently readable.
+### Root selection and block reuse
+
+Count occurrences before deduplication. A sequence `A A` needs a manifest
+with two ordered records even though it has one distinct child. Each revision
+is independently readable.
+
+```text
+revision 1    Block(A)
+revision 2    Manifest(M2) -> A B
+revision 3    Block(B)
+```
+
+If appending data preserves the cut after A, upload only B and M2. If the
+file then shrinks to exactly B, publish B directly without a storage PUT.
+Neither transition moves or re-encrypts a reused block. Appending to a
+short note usually changes the last block. For example, a 10 KiB note
+cannot become the first block of a longer sequence because every nonfinal
+block must be at least 1 MiB. Recompute cuts before matching bytes.
+
+For a block root, index the previous block from its authenticated revision.
+For a manifest root, index the verified block records. Match plaintext
+length and SHA-256 at any position. Restrict reuse to verified blocks in
+the same vault, entry and content key version. A conflict copy with a new
+entry ID needs fresh blocks. Spill large indexes to disk. The FastCDC gear
+hash has no role in identity. A full sequential local scan may be required.
 
 ```text
 revision 7    M7 -> A B C D
 revision 8    M8 -> A X C D
 ```
 
-Here the client uploads X and M8. If history retains M7, it protects B. An insertion
-can shift offsets and affect neighboring cuts. Reuse matching blocks wherever
-they occur in the same entry and content key version. A full sequential local scan may
-still be required.
+In this separate example the client uploads X and M8. If history retains
+M7, it protects B. An insertion can shift offsets and affect neighboring cuts.
 
 ### FastCDC 2020
 
-Manifest v1 defines one partition rule for native Rust and Wasm. The
-reference for both implementations is
+Native Rust and Wasm use the same v3 partition rule (v1). The reference is
 [`fastcdc` 5.0.0, `v2020::FastCDC::with_level_and_seed`](https://docs.rs/fastcdc/5.0.0/fastcdc/v2020/struct.FastCDC.html#method.with_level_and_seed).
 Pin the reference Gear tables and masks using normalization Level1 and seed
 zero. Set the minimum to 1,048,576 bytes, the target to 4,194,304 bytes
-and the maximum to 8,388,608 bytes. Actual means depend on input. The
-2 MiB Single threshold is independent of the minimum block length.
+and the maximum to 8,388,608 bytes. Actual means depend on input.
 
 1. Feed plaintext fragments into one reusable 8 MiB window. Fill it or
    confirm EOF before cutting. A short read alone does not establish EOF.
 2. Emit the first reference cut, retain the suffix and refill. At EOF drain
    every remaining cut. Only the last block may be shorter than 1 MiB.
-   Never emit an empty block or flush after a failed read.
-3. Resume from a committed block boundary after revalidating the source.
+   The chunker emits no empty cuts. Never flush after a failed read.
+3. If the first cut leaves a suffix or another byte follows, build a manifest.
+   If the first cut fills the 8 MiB window, probe for EOF and retain any
+   byte read for the next window. If the first cut ends at EOF, use that
+   block as the root. Only verified empty input gets a zero-length block.
+4. Resume from a committed block boundary after revalidating the source.
    Discard speculative read-ahead and restart the hash at that boundary.
    Require identical results across host read sizes, native Rust and Wasm.
 
-Changing cuts requires a new manifest version and a compatibility rollout
+Changing cuts requires a new partition version and a compatibility rollout
 before any writer uses it. A library update must preserve the v1 vectors.
 Readers reconstruct files from authenticated lengths and IDs without running
 FastCDC. Defer unknown versions without touching the existing local file.
 Keep the rules out of vault settings, per-file parameters and handshakes.
 
 ### Manifest
-
-Index previous blocks by plaintext length and SHA-256, spilling large indexes
-to disk. Restrict reuse to verified objects from the same entry and content key version.
-The FastCDC gear hash has no role in identity.
 
 Authenticate manifest version, vault, root ID, content key version, total length,
 block count and whole-file SHA-256. Each ordered record carries an immutable
@@ -138,7 +162,8 @@ These are client decoding bounds for the initial manifest format. Use a
 versioned, deeper page tree before exceeding them. Never truncate a file.
 Validate page coverage, ordering, safe integer arithmetic and lengths before
 allocation. For N block records and logical length L, check
-`ceil(L/max) ≤ N ≤ ceil(L/min)`. Only the last block may be short.
+`N ≥ 2` and `ceil(L/max) ≤ N ≤ ceil(L/min)`. Each block must contain
+1 byte to 8 MiB. Only the last block may be shorter than 1 MiB.
 Require zero pages for N ≤ 256 and `ceil(N/1024)` thereafter. Fill each
 nonfinal page completely.
 
@@ -157,18 +182,29 @@ Only retry identical ciphertext under the same ID.
 
 | Payload | Authenticated context |
 | --- | --- |
-| Single | Format, role, vault, entry, content key version, root ID and length |
 | Block | Format, role, vault, content key version, block ID, length and frame index zero |
 | Manifest and page | Format, role, vault, content key version, root ID, plus page ID and ordinal for pages |
-| Revision | Format, role, vault, entry, revision, operation, metadata key version, layout and root ID |
+| Revision | Format, role, vault, entry, revision, operation, metadata key version, root kind and root ID |
+
+Use the same header, key derivation, role and authenticated context for
+every block. Keep the revision's root kind, parent ID and position out
+of the block context so references can change without changing ciphertext.
 
 Clients select the metadata key using the version in the envelope header
-and authenticate that header with the revision. Keep the content key
-version, length and file digest inside the encrypted revision. Bind the
-same content key version to the encrypted manifest and verify agreement
-before accepting any block. Use the authenticated revision for Single.
-A WholeV2 reference uses the legacy decoder and may lack length or digest.
-A tombstone has null layout, root, content key version, length and digest.
+and authenticate that header with the revision. Every v3 revision binds
+the entry to `rootKind` and `rootId`. Authenticate this pair before choosing
+a decoder. Reject any mismatch with the advertised reference. Keep the
+content key version, length and file digest inside the encrypted revision.
+
+- `block` — Authenticate the block under the root ID and verify its length
+  and SHA-256 against the revision, including for empty input.
+- `manifest` — Verify the manifest's key version, total length and file
+  digest against the revision before using its ordered records to
+  authenticate blocks.
+- `whole` — Use the legacy decoder. Original v2 revisions retain their
+  existing authentication rules and may lack length or digest.
+
+A tombstone has a null content reference, content key version, length and digest.
 
 On rename or restore, seal the revision under the current metadata key
 while preserving the original content key version. Keep old keys available
@@ -182,7 +218,7 @@ Clients enforce key compatibility on reuse and resume. The server checks
 entry ownership and storage integrity. It cannot verify which key encrypted
 a block. The metadata envelope header can reveal its key version. The
 content key version stays out of object rows, storage keys and transfer
-fields. Sizes, timing, opaque IDs, layouts, membership and reuse remain
+fields. Sizes, timing, opaque IDs, root kinds, membership and reuse remain
 visible. The encrypted manifest binds block order and repetitions, though
 timing may reveal some order. Paths and plaintext digests stay encrypted.
 Vault keys stay on devices.
@@ -204,11 +240,13 @@ buffers across scans, events, hashing, crypto, transport, installs and retries.
 | Concurrent large blocks across both directions | Start at 2, cap at 3 | 1 |
 | Lookahead descriptors without bytes | 8 | 2 |
 
-Reserve `4 × maximum block size + 4 MiB` per block, initially 36 MiB.
-Use actual Single length for a maximum of 12 MiB. Prefer a bounded read of
-at most 2 MiB plus one byte when choosing Single. Replan on growth.
-Include the reusable 8 MiB cut window in the reservation and charge any
-extra read-ahead separately. Three desktop slots reserve 108 MiB, leaving
+Reserve `4 × maximum block size + 4 MiB` per block, initially 36 MiB
+regardless of root kind. Include the reusable 8 MiB window and EOF probe.
+Charge any extra read-ahead separately. For small notes, start with a
+bounded read of up to 1 MiB plus one byte. At confirmed EOF up to the
+minimum cut size, use the sole block directly. Reserve for the actual
+buffer bound and acquire additional capacity before growing the window.
+Three desktop slots reserve 108 MiB, leaving
 28 MiB after the notes reserve. One mobile slot leaves 20 MiB after notes.
 The current v2 admission policy stays in effect until v3 integration.
 Measure process RSS separately.
@@ -236,50 +274,88 @@ Otherwise report an unsupported legacy read and keep syncing other files.
 ## 5. Transfer protocol
 
 Keep the `synch.v1` WebSocket subprotocol. Clients advertise supported
-content versions and layouts in `hello`. A missing capability
+content versions and root kinds in `hello`. A missing capability
 list implies a legacy client. Return `minReaderVersion`, `writeVersion`,
 `writesPaused` and object limits in `hello_ack` for
 capable clients. Enforce the stored policy on every operation, including
 HTTP and existing connections. A handshake cannot grant permanent access.
 
-Use `contentRef` (version, layout and root ID) in negotiated entry, history,
-commit and restore messages. A new upload also supplies `transferId`.
+Use `contentRef = { rootKind, rootId }` in negotiated entry, history,
+commit and restore messages. The kind identifies the content format.
+`whole` uses v2, while `block` and `manifest` use v3. A new upload also
+supplies `transferId`. Deletion uses a null reference.
+
 Report only the root's stored ciphertext size in cleartext. Clients read
 the file length from authenticated, encrypted revision metadata before
 planning a download. A manifest's stored size cannot predict the assembled
-file size. Deletion uses a null reference. After publication, `cursor_advanced`
-signals peers to call `list_entry_states`. Keep membership pages and file
+file size. After publication, `cursor_advanced` signals peers to call
+`list_entry_states`. Keep membership pages and file
 bytes on HTTP. Paths below are relative to `/v1/vaults/{vaultId}`.
 
 | Request | Effect |
 | --- | --- |
-| `PUT /transfers/{t}` | Begin or resume a scoped upload |
-| `PUT /transfers/{t}/single` | Combine reservation, binary upload and sealing, with metadata and ciphertext SHA-256 in headers |
-| `PUT /transfers/{t}/members/{p}` | Declare up to 256 distinct Chunked children and return missing IDs |
-| `PUT /transfers/{t}/objects/{id}` | Store a reserved root or declared child after length and checksum validation |
-| `GET /transfers/{t}?after=…` | Return root status and page through declared children with their current upload status |
+| `PUT /transfers/{t}` | Create or resume a transfer. Seal a block root in this request or open a manifest upload |
+| `PUT /transfers/{t}/members/{p}` | Declare up to 256 distinct manifest children and return missing IDs |
+| `PUT /transfers/{t}/objects/{id}` | Store the reserved manifest or a declared child after length and checksum validation |
+| `GET /transfers/{t}?after=…` | Return the transfer phase, root status and a page of declared children, if any |
 | `POST /transfers/{t}/renew` | Extend a valid session |
-| `POST /transfers/{t}/seal` | Freeze a complete private root |
+| `POST /transfers/{t}/seal` | Seal a complete manifest upload and freeze its membership |
 | `DELETE /transfers/{t}` | Close the unpublished upload and release its root lease |
-| `PUT /roots/{r}/reads/{id}` | Authorize a current or retained version and acquire or renew a device read lease |
-| `GET /roots/{r}/objects/{id}` | Read the root or one of its declared children under the lease |
-| `GET /roots/{r}/members?after=…` | Page through Chunked membership under the read lease |
-| `DELETE /roots/{r}/reads/{id}` | Release the read lease |
+| `PUT /roots/{r}/reads/{id}` | Acquire or renew a device read lease for a manifest or legacy whole root |
+| `GET /roots/{r}/objects/{id}` | Authorize and stream a direct block, or read an object under a device lease |
+| `GET /roots/{r}/members?after=…` | Page through manifest membership under the read lease |
+| `DELETE /roots/{r}/reads/{id}` | Release a device read lease |
 
-Bind entryId, mutationId, baseRevision, rootId, layout,
-rootCipherBytes and expectedMembers. Manifest v1 support is
-part of the v3 Chunked capability. The server never chooses chunk boundaries.
-Check user, vault, device, access and request fingerprint on retries.
-Use one PUT per object. [R2](https://developers.cloudflare.com/r2/objects/upload-objects/#part-size-limits)
+### Upload by root kind
+
+Generate and journal `transferId` on the client before the first request.
+Send `entryId`, `mutationId`, `baseRevision`, `contentRef`, `rootCipherBytes`,
+`expectedMembers` and `reuseRoot` in the headers of `PUT /transfers/{t}`.
+Persist a SHA-256 fingerprint of these canonical fields and the supplied
+ciphertext checksum, if any, in `transfers.request_hash` at reservation.
+Check user, vault, device, access and fingerprint on retries.
+
+**Block root.** Match v2's two sequential client round trips for an
+ordinary upload on established connections, excluding retries.
+
+```text
+HTTP PUT /transfers/{t}   → reserve, store and seal  → sealed
+WS   commit_mutations     → publish                  → commit acknowledgement
+```
+
+Set `expectedMembers = 0`. For a new block, include the ciphertext SHA-256
+in the headers and stream the encrypted block as the request body. Even
+an empty file sends its authenticated envelope. Set `reuseRoot = true`
+only to reference a confirmed block by ID. Omit the body in that case.
+The server pins and seals the reused block without a storage PUT.
+Return `sealed` only after the section 6 checks succeed. Proceed directly
+to commit without a status query, separate object PUT or seal request.
+
+**Manifest root.** Begin with a bodyless PUT and set `expectedMembers`
+to the distinct block and page count. Declare membership, upload missing
+children and the manifest via `PUT /transfers/{t}/objects/{id}`, then
+call `POST /transfers/{t}/seal` before commit. Only manifest transfers
+accept these separate declaration, object upload and seal requests.
+
+Use one storage PUT per new object. [R2](https://developers.cloudflare.com/r2/objects/upload-objects/#part-size-limits)
 and [S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html)
-multipart minimums would constrain small nonfinal parts. A normal Single
-requires one storage PUT and one GET on a cache miss, excluding control traffic.
+multipart minimums would constrain small nonfinal parts.
+
+### Upload retry and commit
+
+If the block PUT response is lost, query the transfer by ID. Commit a
+sealed transfer directly. For an open transfer, let the server reconcile
+outstanding writes. Resend the original PUT with identical ciphertext
+only if the block is still missing. A matching retry of a sealed transfer
+returns its status without charging, storing or sealing again. If the
+commit response is lost, replay the original mutation for receipt lookup.
 
 Persist block offsets, lengths and hashes incrementally. Recheck source
 identity and hashes on a second pass. Keep unacknowledged ciphertext in a
 bounded cache. Resolve lost responses from server state first. If ciphertext
 is lost, resolve any ambiguous commit before restarting an unpublished plan
-with new mutation and root IDs. Reuse verified blocks in the new session.
+with a new mutation ID and fresh IDs for newly encrypted objects. Reuse
+verified, confirmed blocks in the new session.
 
 WebSocket `commit_mutations` accepts up to 100 mutations. Journal a stable
 client-generated mutation ID per item, including restores. Scope receipts by
@@ -300,18 +376,47 @@ with the journal before retrying. An absent receipt cannot prove failure.
 Never rebase an ambiguous restore automatically. A receipt holds no object
 pin and does not authorize a download.
 
+### Download by root kind
+
+**Block root.** With revision metadata already available, match v2's one
+client round trip on an established connection. One GET returns the
+ciphertext and requires one storage GET on a cache miss. The client sends
+no lease creation, renewal or release requests.
+
+```text
+GET /roots/{r}/objects/{r}  → authorize and pin → stream ciphertext → release
+```
+
+Send the entry ID and requested revision with the GET. Require the two
+path IDs to match and the stored root kind to be `block`. In one transaction,
+verify access to that exact current or retained revision, check that it
+directly references the live block owned by the entry and acquire the
+server-managed read lease described in section 8. Open the storage stream
+only after the transaction commits. A manifest edge alone never grants
+direct access to a block.
+
+**Manifest root.** Acquire a device lease before fetching the manifest.
+Use it across membership queries, page reads and block reads. Check
+membership for each child, renew before expiry and release after the last
+read. The manifest GET itself requires this lease even when the two path
+IDs match. Legacy `whole` roots retain the explicit device lease and the
+decoder in section 4.
+
+Section 8 tracks an [open question about direct block leases](#can-gc-grace-cover-direct-block-reads).
+
 ## 6. Object keys and per-vault SQLite
 
 | blobs.kind | R2 and S3 key |
 | --- | --- |
 | whole | `{vaultId}/{blobId}` |
-| single | `{vaultId}/v3/singles/{rootId}/{generation}` |
 | manifest | `{vaultId}/v3/manifests/{manifestId}/{generation}` |
 | block | `{vaultId}/v3/blocks/{blockId}/{generation}` |
 | page | `{vaultId}/v3/pages/{pageId}/{generation}` |
 
-The manifest ID is the root ID. Generate random UUIDs unique across kinds
-within a vault. For each new v3 reservation, generate a separate random
+Use the object's ID as `rootId` and its stored `blobs.kind` as `rootKind`.
+A block keeps kind `block` whether referenced directly or by a manifest.
+Generate random UUIDs unique across kinds within a vault.
+For each new v3 reservation, generate a separate random
 UUIDv4 on the server and persist it as `blobs.storage_generation` in the
 reservation transaction. Use its canonical lowercase text in the physical
 key. Clients cannot choose the generation. It stays out of manifests,
@@ -364,7 +469,7 @@ journal from this count. Both runtimes use the same SQL and invariants.
 | `coordinator_state` | Add reader and writer versions, write pause and usage epoch. |
 | `maintenance_jobs`, `local_vault_connections`, `sync_access_revocations` | Keep existing tables. Schedule expiry and GC through the shared scheduler. |
 | `root_members` | Record each distinct manifest child once at declaration. Use the same edge for upload resume, reads and GC. |
-| `transfers` | Pin one root per upload or read lease. Keep upload progress counters on the session. |
+| `transfers` | Pin one root per upload, device read lease or server-managed block GET. Keep upload progress counters on the session. |
 | `mutation_receipts` | Retain replay results separately from entry history and transfer cleanup. |
 
 ### Validation and transaction boundaries
@@ -380,42 +485,56 @@ two partial unique indexes depend on them. A null mutation ID could bypass
 uniqueness. Every v3 object needs a distinct physical generation. The
 domain checks its UUID format, owner, digest and GC state.
 
-Clients choose Single or Chunked from the plaintext length before encryption.
-The server checks the declared layout against the root kind and enforces
-ciphertext bounds for each kind. It never requests a plaintext size to
-justify a layout. Keep existing roots readable if the selection policy changes.
-Validate progress against the declared number of distinct children when
-changing references. Route HTTP, WebSocket and restore operations through the
-same checks.
+For a new root, persist the requested `rootKind` in `blobs.kind` at reservation.
+For an existing root, look up `blobs.kind` by ID and reject any conflicting
+`rootKind`. Apply the same checks to HTTP, WebSocket and restore operations.
+Enforce ciphertext bounds and validate progress against the declared number
+of distinct children. Only clients can check the occurrence count inside
+an encrypted manifest.
 
-- A non-deleted entry or version may reference only a Whole, Single or
-  Manifest root. Require the correct owner for v3 and the exact authorized
-  previous root for legacy reuse. Tombstones have no root.
-- Only a Manifest can own membership rows. Children must be blocks or pages
-  with the same owner entry. A page belongs to one root and
-  occurs once. Validate new edges at declaration so publication stays bounded.
+- Only `block` and `manifest` qualify as new roots. A page cannot be a root.
+  Require the correct owner for v3 and the exact authorized previous root
+  for legacy `whole` reuse. Tombstones have no root.
+- Only a manifest can own membership rows. Children must be nonempty blocks
+  or pages with the same owner entry. A page belongs to one manifest and
+  occurs once. A block may have any number of incoming edges, including
+  while directly referenced. Validate edges at declaration so publication
+  stays bounded.
 - The upload must match its authenticated caller, device, entry, mutation,
-  base revision, layout, root and ciphertext lengths. Reject a mismatch before
+  base revision, content reference and ciphertext lengths. Reject a mismatch before
   changing quota, history or the cursor.
 
 ### Upload progress and publication
 
-Each upload owns a fresh root. `transfers.root_id` identifies it directly.
-A Single has no membership rows. For Chunked, `root_members` holds the
-complete set of declared children, including reused blocks. A membership
-edge protects the child as soon as the declaration commits. Only publication
-makes the root available to other readers.
+`transfers.root_id` pins a new or reused block or a fresh manifest.
+Each `root_members` edge protects a distinct child
+as soon as its declaration commits. Publication makes the new revision
+available to readers. Existing revisions keep their own access rights.
+
+For both root reservations and child declarations, distinguish new IDs
+from reuse requests. Clients verify content key compatibility and plaintext
+identity under section 3. In one transaction, check the vault, owner entry,
+kind `block` and ciphertext length, then attach the session or edge. Accept
+only confirmed blocks in `live` or still within `pending_delete` grace.
+For the latter, restore `live` and clear the deadline in that transaction.
+If reuse fails, replan with fresh IDs as needed. Never overwrite an
+existing block or share a staged reservation between uploads.
 
 1. **Reserve.** Check receipts and existing transfers before charging. Allow
    one active writer per root and per local vault and mutation. Resume an
    identical session. Reject conflicting plans and attempts to take over
    an abandoned root. Close expired sessions transactionally before reusing
-   an active index slot. Reserve a `single` root for Single or a `manifest`
-   root for Chunked. Start it in `staged` with `missing_count = 1`.
-   Whole is read-only once v3 is active.
-2. **Declare.** Send sorted, distinct child IDs in consecutive pages of
-   1 to 256 members, starting at zero. In one transaction reserve missing
-   objects, insert the edges, advance `next_page` and update the counters.
+   an active index slot. For a new block or manifest, reserve its bytes
+   and start in `staged` with `missing_count = 1`. For a reused direct
+   block, pin the existing generation with `missing_count = 0` and seal
+   in the same transaction without charging. The one-writer limit applies
+   to uploads rooted at that block. Other manifests can still reference it.
+   The `whole` kind is read-only once v3 is active.
+2. **Declare.** Skip this step for a block root. For a manifest, send
+   distinct children sorted by kind then ID in consecutive pages of
+   1 to 256 members, starting at zero. Require the first member
+   to be a block. In one transaction reserve new objects, attach reused
+   blocks, insert the edges, advance `next_page` and update the counters.
    `declared_members` counts distinct children. Add only new, unconfirmed
    reservations to `missing_count`. Reject gaps and cross-page duplicates.
    For a repeated page, compare the exact IDs, kinds and sizes with the
@@ -425,13 +544,20 @@ makes the root available to other readers.
    session. A matching retry for a confirmed object returns its status
    without rewriting ciphertext. Reject mismatches. Pin the checksum on
    first PUT and perform storage I/O outside SQL. Verify kind, length and
-   checksum. Resolve ambiguous PUTs against storage before confirming.
+   checksum. For a new block root, reserve before streaming the initial
+   PUT body to storage. Resolve ambiguous PUTs before confirming.
    On the first confirmed `staged → live` transition for that generation,
    decrement the owning session's `missing_count` in the same transaction.
    Duplicate confirmations change nothing. Section 8 covers late completions.
 4. **Seal.** Require a confirmed root, `declared_members = expected_members`
-   and `missing_count = 0`. Freeze membership. The combined Single endpoint
-   reserves before I/O and confirms and seals afterwards.
+   and `missing_count = 0`. A manifest must have at least one declared
+   block. A block root must have zero outgoing edges. Incoming edges
+   impose no restriction. Freeze the root reference and its membership.
+   For a new block root, mark the transfer `sealed` in the same transaction
+   that confirms storage and decrements `missing_count`. Recheck the active
+   session and generation before sealing, including during recovery.
+   A failed or unresolved write cannot seal the transfer. Only the
+   subsequent commit publishes the revision.
 5. **Publish.** Check access and receipts as in section 5. For a new mutation,
    recheck write policy, base revision, lease and sealed state. Commit entry,
    history, root references, cursor, receipt and session completion atomically.
@@ -446,15 +572,9 @@ Join the bounded page to `blobs` to distinguish staged and confirmed objects.
 A client can requery a page after a lost PUT response. No per-child progress
 rows need to be copied or removed at commit.
 
-Reuse only confirmed blocks with the same owner entry. Clients also verify
-the content key version. Never share an unconfirmed reservation between
-uploads. Wait for confirmation or replan with fresh IDs. Enforce a positive
-block payload of at most 8 MiB plus framing. Only the authenticated manifest
-identifies the final block, so clients check the minimum.
-
 For each accepted content edit, compare the current and replacement root
 kinds from the database in the publication transaction. When a live
-`whole` root changes to `single` or `manifest`, capture the previous revision,
+`whole` root changes to `block` or `manifest`, capture the previous revision,
 blob ID and encrypted metadata with reason `before_v3` and a null bucket.
 This bypasses the five-minute automatic history bucket. Reference the
 existing ciphertext and apply normal retention without charging it twice.
@@ -468,17 +588,15 @@ or `before_delete` reason and creates only one snapshot. New files, renames
 and v3-to-v3 edits follow normal history rules. No per-entry flag or
 history scan is needed.
 
-The draft storage validator assumes a 12-byte nonce and 16-byte tag, with
-a 12-byte Single header or a 4-byte block header. Confirm these sizes with
-shared crypto vectors before enabling v3. A Single has zero children and
-stores 40 to 2,097,192 bytes including framing. An empty Single stores
-40 bytes. A block stores 33 to 8,388,640 bytes including framing. The
-fixed overhead reveals individual Single and block lengths even without
-a separate plaintext length field. Each stored
-manifest and page must exceed the nonce and tag size and fit in 128 KiB.
-Chunked requires at least one distinct child. Count each block
-or page ID once. Only clients can verify the ordered plaintext totals and
-partition rules inside an encrypted manifest.
+The draft block envelope has a 4-byte header, 12-byte nonce and 16-byte
+tag. Confirm these sizes with shared crypto vectors before enabling v3.
+The fixed overhead reveals each plaintext block length. A direct block
+stores 32 to 8,388,640 bytes. Only an empty file may use 32 bytes.
+Manifest children of kind `block` store 33 to 8,388,640 bytes. Clients
+check the minimum cut size for nonfinal occurrences. Each stored manifest
+and page must exceed the nonce and tag size and fit in 128 KiB. Require
+at least one distinct block per manifest, including when all records
+repeat the same ID.
 
 ## 7. Quota and accounting
 
@@ -494,11 +612,11 @@ so clients can skip the affected file and continue syncing.
 | Logical length L | Plaintext bytes, including every repeated block in order |
 | Vault usage U | Sum of blobs.size_bytes once per unique object ID, including reservations, history and pending or failed deletions |
 
-Keep L in encrypted revision metadata, the encrypted manifest for Chunked
+Keep L in encrypted revision metadata, the encrypted manifest when present
 and the local client database. Clients use L for progress, disk reservation
 and final verification. Keep unknown v2 lengths unknown. The server accounts
 for stored bytes only. Reserve exact ciphertext bytes including
-framing, nonce and tag. Even an empty Single consumes storage. Track database
+framing, nonce and tag. Even an empty file consumes storage. Track database
 and device cache costs separately.
 
 For each root or declaration page, compute Δ over newly reserved IDs only.
@@ -513,7 +631,7 @@ Allow reads and cleanup after quota reduction. Show remaining capacity as
 
 Assume history has captured M7, each encrypted block occupies 4,194,336 bytes
 and each manifest occupies 512 bytes, with no pages. Overhead is illustrative.
-Each revision in section 3 has L = 16 MiB.
+Revisions 7 and 8 in section 3 each have L = 16 MiB.
 
 | Event | Change | U in bytes |
 | --- | ---: | ---: |
@@ -529,11 +647,12 @@ With a 20,000,000-byte limit, reserving M8 succeeds but adding X would
 exceed the limit by 972,704 bytes. The M8 reservation remains charged until
 cleanup. If a manifest references A three times, L includes three copies.
 One membership row protects A and U includes its ciphertext once.
+Publishing A as a root while M8 still references it also adds zero bytes.
 
 ## 8. Garbage collection
 
 Use the [shared vault GC](../apps/api/src/server/engine/application/blobs/gc.ts)
-for Whole, Single, Manifest, block and page objects. Keep one `blob_gc` job,
+for whole, block, manifest and page objects. Keep one `blob_gc` job,
 one running pass per vault and one accounting path. Extend eligibility checks
 with root leases, membership and unresolved writes. Dispatch storage requests
 using the object's kind and physical key.
@@ -582,7 +701,7 @@ The current v2 coordinator sees staging and download authorization. The
 storage streams run outside it and continue during the pause. The drain
 covers coordinator operations only. In v3, apply admission per object
 request, including the next block of an ongoing transfer. Allow in-flight
-completions, cancellations and lease renewals to proceed. The root lease,
+completions, cancellations, lease renewals and releases to proceed. The root lease,
 membership and unresolved-write checks below protect the file between
 requests and after a timeout. Never wait for the entire file to finish.
 
@@ -594,16 +713,34 @@ Acknowledge the purge without waiting for storage deletion.
 
 | Object | What protects it |
 | --- | --- |
-| Whole, Single or Manifest root | Current entry, unexpired history, active upload session or valid read lease |
-| Block or page | Any remaining `root_members` edge, including an unpublished declaration |
+| `whole` or `manifest` | Current entry, unexpired history, active root upload or valid root read lease |
+| `block` | Any of the root protections above **or** any incoming `root_members` edge, including an unpublished declaration |
+| `page` | Its incoming `root_members` edge |
 | Any object | Unresolved storage write to its physical key |
 
+For a block, always check both direct references and incoming edges. Use
+indexed lookups by ID in `entries`, `entry_versions`, `transfers` and
+`root_members.object_id`. An edge protects the block until detached, even
+while its manifest is being deleted. Outgoing edges do not keep an
+unreferenced manifest alive.
+
 Pin only the root for a transfer. Upload sessions expire after 24 hours
-without progress. Read leases last 15 minutes and must be renewed before
-expiry. A valid reader can finish after history expires, subject to access
-checks on each request.
-An expired reader must revalidate the revision. Reject new reads of an
-unpublished root and check membership before serving a child.
+without progress. Read leases last 15 minutes. A valid reader can finish
+after history expires, subject to access checks on each request. A new
+read after expiry requires a current or retained revision.
+
+For each direct block GET, the server creates a distinct `transfers` row
+with `direction = 'read'`, `phase = 'open'` and a fresh internal transfer
+ID. Keep that ID private. Reject client lease operations on block roots.
+Concurrent streams pin the same block independently.
+
+Keep the lease through the response body, including time spent waiting
+for a slow client. The server renews it before expiry while streaming.
+If renewal fails, stop the stream before protection lapses. On completion,
+cancellation or error, stop storage I/O and close only that stream's lease
+using the transaction below. Returning response headers leaves the lease
+active. If the server crashes or cleanup fails, the persisted deadline
+allows the expiry job to release the abandoned lease.
 
 Use the same eligibility rules for replacement, cancellation, expiry, purge
 and repair. Recheck inside the claim transaction, including after waiting
@@ -615,7 +752,7 @@ still requires a published revision or an existing valid lease.
 | --- | --- |
 | `staged → live` | Confirm the reservation's exact ciphertext and generation. Publication is a separate transaction. |
 | `live → pending_delete` | When the last reference, edge or lease disappears, set `delete_after` and enqueue GC atomically. Start the proposed 30-minute v3 grace period once. |
-| `pending_delete → live` | Allow validated reuse of a confirmed block during grace. Attach the new edge and clear the deadline atomically. |
+| `pending_delete → live` | During grace, attach a validated direct upload pin or manifest edge to a confirmed block and clear its deadline atomically. |
 | `pending_delete → deleting` | After grace, recheck protection and claim the object irreversibly. |
 | `staged → deleting` | Claim an abandoned, unconfirmed v3 reservation only after its protections and outstanding I/O have cleared. |
 | `deleting → row removed` | Require zero remaining edges and confirmed physical deletion or absence. Release the charge once. |
@@ -624,21 +761,40 @@ Keep legacy staging deadlines and warnings separate from v3 session expiry.
 After the vault switches to v3, legacy objects keep their original keys
 and remain read-only. Include outstanding legacy reservations in usage.
 
+### Can GC grace cover direct block reads?
+
+**Open question.** The current proposal keeps server-managed read leases.
+Review whether the proposed 30-minute grace period is sufficient. Measure
+the cost of inserting, closing and cleaning up a lease per GET during an
+initial sync of many small files. Manifest and legacy reads are outside
+this review.
+
+The decision depends on verifying all three conditions on both server runtimes.
+
+- Authorization checks a current or unexpired direct reference and captures
+  the exact `live` storage generation in one transaction.
+- Losing the last reference immediately after authorization still leaves
+  the full grace period before physical deletion, even under quota pressure.
+- Storage reads finish or are cancelled before grace can expire, counting
+  from authorization and including queueing, stalls and slow clients.
+  An 8 MiB size limit alone gives no time bound. Retries reauthorize.
+
 ### Bounded deletion and recovery
 
 1. **Claim.** Set `deleting` and a durable, non-null `delete_after` in one
    transaction. Block new attachments, PUTs, reads and restores. Capture the
    object ID, exact physical key and storage generation. Whole keys have
    no generation.
-2. **Detach.** For a deleting Manifest, remove at most 100 membership rows
+2. **Detach.** For a deleting manifest, remove at most 100 membership rows
    across the pass, in primary-key order. In the same transaction, recheck
-   each affected child. Leave shared children protected. Schedule newly
-   unreferenced children for their own grace period or staged cleanup.
+   each affected child, including direct block references and leases.
+   Leave shared children protected. Schedule newly unreferenced children
+   for their own grace period or staged cleanup.
    This also applies to an abandoned manifest whose PUT never finished.
    If edges remain, schedule continuation and skip the root's storage DELETE.
    After a restart, resume from the remaining rows. Other kinds skip this step.
-3. **Delete.** Once the root has no members, or a child has no parent edges,
-   persist the retry deadline and issue the exact key's DELETE outside SQL.
+3. **Delete.** Require a durable claim and no remaining incoming or outgoing
+   edges. Persist the retry deadline and issue the exact key's DELETE outside SQL.
    Use the shared batch path and let unrelated sync operations continue.
 4. **Settle.** For each confirmed deletion or absence, delete the row only
    when the ID, `deleting` state and storage generation still match. Subtract
@@ -648,9 +804,11 @@ and remain read-only. Include outstanding legacy reservations in usage.
    apply exponential backoff only if the generation, state and previously
    observed deadline still match.
 
-For example, collecting M7 from section 3 detaches A, B, C and D. M8 still
-protects A, C and D. Only B starts its own grace period. The remaining
-membership rows record progress even if cleanup stops halfway through.
+In section 3, expiring revision 1 leaves A protected by M2. When M2
+loses its last reference and GC detaches its edges, A can enter grace.
+Revision 3 still references B directly, even if M2 held its last incoming
+edge. A read lease or an upload that pins B as its root would also keep B
+alive. If GC claims a block first, both forms of reuse must fail.
 
 Serialize PUTs per physical key and set `io_until` before writing. A timeout
 triggers reconciliation. It cannot prove that a write has stopped. Match
@@ -667,8 +825,10 @@ For sessions, query one phase at a time using `WHERE phase = ? AND
 expires_at <= ? ORDER BY expires_at, transfer_id LIMIT 100`. Reschedule
 remaining work. The HTTP declaration limit of 256 is independent of GC.
 
-- When history expires, recheck affected roots and enqueue eligible ones
-  in the transaction that removes those versions.
+- When a revision changes root, acquires a history reference or is deleted,
+  apply all reference changes before rechecking the displaced root in the
+  same transaction. When history expires, recheck affected roots and
+  enqueue eligible ones in the transaction that removes those versions.
 - On cancellation, lease release or expiry, close the session and recheck
   the root in one transaction. On publication the entry takes over protection
   from the upload session. Mark closed and committed sessions due for cleanup
@@ -696,13 +856,16 @@ after grace. Flag missing referenced objects for repair.
 
 Authenticate revision metadata, check bounds and free space, then write
 verified bytes to a private temporary file excluded from sync. Verify every
-block, complete length and file digest. Journal operation, layout, root,
+block, complete length and file digest. Journal operation, content reference,
 paths, expected local and remote versions, recovery phase and verified
 contiguous offset. Keep plaintext out of the sync database and retry queue.
 
-Restart incomplete Single downloads. For Chunked, validate the staged prefix
-and rebuild hash state before continuing. Restart safely if validation or
-truncation is unavailable. Recheck path ownership, revisions, attachment,
+For an interrupted block root download, discard the incomplete ciphertext
+and retry the GET from the beginning with fresh authorization. If the
+revision is no longer available, reconcile and leave the local file intact.
+For a manifest, validate the staged prefix and rebuild hash state before
+continuing. Restart safely if validation or truncation is unavailable.
+Recheck path ownership, revisions, attachment,
 rules and local edits under lock immediately before installation. Create
 without clobbering or replace conditionally. Preserve both files on a race.
 Recover related renames together. After a crash compare original, temporary
@@ -733,8 +896,8 @@ with the same limit, checking both query plans and work per returned row.
 
 - **Received cursor R** advances to T only after the final page and durable
   storage of authenticated metadata and outstanding work.
-- **Inbox** keeps the latest revision, path, root, deletion flag, earliest
-  unresolved sequence, path dependencies and deferral reason per entry.
+- **Inbox** keeps the latest revision, path, content reference, deletion flag,
+  earliest unresolved sequence, path dependencies and deferral reason per entry.
   Preserve the original edit base across newer arrivals.
 - **Applied cursor A** equals R when settled, otherwise the lesser of R and
   the earliest unresolved sequence minus one. Never advance it from the
@@ -745,11 +908,11 @@ the video locally and query beyond 42 on reconnect. Advance A to 42 after
 installation. An explicit remote-only policy can settle metadata without
 claiming installation.
 
-A million 1 MB files need a million Single objects before history. A thousand
-1 GB files at a 4 MiB mean need roughly 239,000 blocks plus roots and any
+A million 1 MB files need a million direct blocks before history. A thousand
+1 GB files at a 4 MiB mean need roughly 239,000 blocks plus manifests and any
 pages. Model item count, version churn and retained bytes independently.
 
-### Single database capacity
+### Per-vault database capacity
 
 Keep entries, history, reservations, receipts, membership and GC in one
 SQLite database per vault on both runtimes. Keep object bodies in storage.
@@ -762,13 +925,13 @@ from U. Warn before exhausting capacity and reserve headroom for commits
 and cleanup. If a new allocation would consume that headroom, reject it
 with a distinct metadata capacity error. Allow reads, cancellation and GC.
 Never silently shorten retention. A 1 TB payload target assumes a file count
-and history workload that fit this single database.
+and history workload that fit the vault database.
 
 ## 11. Plugin-only mobile support
 
-Apply the same Single and Chunked formats on every device. A 2 MiB cutoff
-selects a layout only. Evaluate each operation independently for the actual
-OS, Obsidian version and WebView. No companion service or native extension
+Apply the same partition rule and block format on every device. A root
+block can reach 8 MiB. Evaluate each operation independently for the
+actual OS, Obsidian version and WebView. No companion service or native extension
 is required. A device can download a new large file even when it cannot
 upload or replace one.
 
@@ -779,7 +942,7 @@ upload or replace one.
 | Upload a local file | Stable bounded reads for planning and transfer, or a proven whole-file memory bound | Keep the local edit pending |
 | Delete an installed file | Verify the installed file is unchanged and still owned by this entry | Preserve it and flag the unresolved deletion |
 
-**Download.** For a 1 GB Chunked file, verify the manifest and stream its
+**Download.** For a 1 GB file, verify the manifest and stream its
 pages. Fetch one encrypted block at a time, authenticate it, update the
 whole-file hash, append the verified bytes to a private staging file and
 release the buffers. Never concatenate the blocks in memory. Check final
@@ -844,7 +1007,7 @@ available. Never lower either version while v3 content remains reachable.
 
 ## 13. Validation and limits
 
-The Manifest v1 test vector starts with xorshift32 state `0x13579bdf`.
+The partition v1 test vector starts with xorshift32 state `0x13579bdf`.
 For each byte apply XOR shifts left 13, right 17 and left 5 in sequence
 with 32-bit wrapping, then emit the high byte. Generate 24 MiB plus 37
 bytes. The pinned reference produces the following block lengths in bytes.
@@ -856,8 +1019,9 @@ bytes. The pinned reference produces the following block lengths in bytes.
 Verify whole-input and 17,011-byte fragmented reads, restart after the
 second cut and exact reconstruction. Prepending byte `0x42` increases
 only the first length by one for this fixture. Other inputs may change
-more cuts. Test all-zero input at 8 MiB and 8 MiB plus one byte, empty
-input, short reads and page-count overflow. These are correctness checks.
+more cuts. Test all-zero input at 8 MiB and 8 MiB plus one byte, short
+reads, a failed EOF probe and page-count overflow. Verify identical cuts
+and root kinds across native and Wasm writers. These are correctness checks.
 Measure memory and throughput on devices before activation.
 
 The following checks belong to the implementation PR. Use synthetic
@@ -867,13 +1031,48 @@ and Node. A physical 1 TB test vault is unnecessary.
 - Upgrade populated 0009 databases using the bundled and filesystem
   migrations. Verify the three new tables, v2 defaults, unchanged keys,
   preserved limits and counters, and ordered purge with foreign keys enabled.
+- Trace a block root upload on established connections. Require one
+  transfer PUT and one WebSocket commit round trip, matching v2. Count
+  one storage PUT for a new block and zero for reuse. Test an empty file,
+  a small note and an 8 MiB root. Confirm manifests still require explicit
+  sealing and that one commit can batch both root kinds.
+- Trace a direct block download with known revision metadata. Require one
+  client GET, no lease requests and one storage GET on a cache miss. Cover
+  empty files, small notes and 8 MiB blocks. Verify that a manifest root
+  and its children still require a valid device lease.
+- Stream the same block twice while its last history reference expires.
+  Cancel one GET and verify the other remains protected through renewal
+  and final body delivery. Reject a new GET for the expired revision.
+  Test storage failure, failed renewal, crash recovery and duplicate
+  release. Check that GC reconsiders the block after the last lease ends.
+- Lose the block PUT response before and after sealing. Retry across a
+  restart, reject changed metadata or checksums and verify one reservation
+  and one charge. Interrupt the body or cancel during storage I/O and
+  verify that no incomplete transfer can seal or publish.
+- Verify empty input produces a 32-byte authenticated block and deletion
+  produces no root. Reject empty children, one-record manifests, page
+  roots, non-manifest parents, mismatched root kinds and v2 access to v3
+  objects. Accept repeated records with one distinct block.
 - Exercise root kinds, envelope bounds, ownership, duplicate reservations,
-  negative counters and incomplete seals. Reject direct entry references
-  to blocks, non-manifest parents and v2 access to v3 objects.
+  negative counters and incomplete seals. Reject cross-entry reuse and
+  verify that a child cannot be read directly without root authorization.
+- Round-trip `contentRef` through upload, journal replay, history and
+  restore. Change only `rootKind` while preserving `rootId`. Verify that
+  the server rejects a mismatch with `blobs.kind` and clients reject
+  a mismatch with the authenticated revision before decoding the root.
+- Exercise `block → manifest → block` with a preserved cut and with a
+  changed EOF cut. Verify unchanged blocks keep the same ID, ciphertext,
+  generation and charge. Check that a reused direct block needs no PUT
+  to storage. Verify the same block vector as a root and a manifest child.
 - Resume after a lost declaration or PUT response. Replay a page and a
   confirmation, reject cross-page duplicates and verify that reused blocks
-  never increase `missing_count`. Confirm that Single has no membership
-  rows and that publishing or closing a session preserves all edges.
+  never increase `missing_count`. Confirm a block root has no outgoing edges
+  and that publishing or closing a session preserves all incoming edges.
+- Drop the last direct reference and last manifest edge in both orders.
+  Repeat with history, a read lease, a cancelled upload and an unpublished
+  declaration. Race both forms of reuse against a GC claim during cleanup.
+  Verify the winning attachment prevents deletion or the winning claim
+  rejects reuse. Release the charge exactly once after final deletion.
 - Interrupt deletion after the first 100 edges of a larger manifest. Restart
   and verify that the root survives until all edges are detached, shared
   blocks survive and unshared children are scheduled exactly once.
@@ -888,7 +1087,7 @@ and Node. A physical 1 TB test vault is unnecessary.
   and resume without replaying the file. Check query plans for page resume,
   reverse membership, phase expiry and early and late cursor pages.
 
-Before release, verify empty files, both sides of the 2 MiB threshold,
+Before release, verify empty files, the first cut and exact window boundary,
 prefix insertions, repeated blocks, corruption, interrupted transfers,
 concurrent edits, restore, quota and GC races. Verify one capture per
 conversion, including a new edit after v2 restore. Test duplicate requests
@@ -918,7 +1117,8 @@ New CHECK constraints and indexes can scan existing rows. Keep foreign keys
 enabled and verify the legacy usage counter and object keys after upgrade.
 
 ```sql
-ALTER TABLE blobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'whole';
+ALTER TABLE blobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'whole'
+    CHECK (kind IN ('whole', 'block', 'manifest', 'page'));
 ALTER TABLE blobs ADD COLUMN owner_entry_id BLOB;
 ALTER TABLE blobs ADD COLUMN cipher_sha256 BLOB;
 ALTER TABLE blobs ADD COLUMN io_until INTEGER;
@@ -949,11 +1149,13 @@ CREATE TABLE transfers (
     direction TEXT NOT NULL CHECK (direction IN ('upload','read')),
     user_id TEXT NOT NULL, local_vault_id BLOB NOT NULL, entry_id BLOB NOT NULL,
     root_id BLOB NOT NULL, mutation_id BLOB, base_revision INTEGER,
+    request_hash BLOB,
     phase TEXT NOT NULL CHECK (phase IN ('open','sealed','committed','closed')),
     expires_at INTEGER NOT NULL, next_page INTEGER NOT NULL DEFAULT 0,
     expected_members INTEGER, declared_members INTEGER NOT NULL DEFAULT 0,
     missing_count INTEGER NOT NULL DEFAULT 0,
-    CHECK (direction <> 'upload' OR mutation_id IS NOT NULL),
+    CHECK (direction <> 'upload' OR
+           (mutation_id IS NOT NULL AND request_hash IS NOT NULL AND length(request_hash) = 32)),
     CHECK (base_revision >= 0 AND expected_members >= 0),
     CHECK (expires_at >= 0 AND next_page >= 0 AND declared_members >= 0 AND missing_count >= 0)
 ) STRICT;
