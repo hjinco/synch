@@ -99,7 +99,7 @@ fn excluded_remote_changes_preserve_local_edits_until_inclusion() {
             assert_eq!(b.disk().text(PDF).as_deref(), Some("local edit"));
             assert_eq!(b.vault.downloads.borrow().len(), 1);
             b.select(DeviceRules::RegularFiles);
-            (&b).scan().await.unwrap();
+            b.scan().await.unwrap();
             assert_eq!(b.disk().state(&id)["dirty"]["baseRevision"], 1);
             b.pull(PullMode::Scheduled).await.unwrap();
             assert_eq!(
@@ -136,7 +136,7 @@ fn excluded_pending_edits_and_deletes_are_rediscovered_on_inclusion() {
             assert_eq!(a.remote.cursor.get(), 1);
             assert!(b.vault.mutations().await.unwrap().is_empty());
             b.select(DeviceRules::RegularFiles);
-            (&b).scan().await.unwrap();
+            b.scan().await.unwrap();
             let row = b.disk().state(&id);
             assert_eq!(row["dirty"]["op"], op);
             assert_eq!(row["dirty"]["baseRevision"], 1);

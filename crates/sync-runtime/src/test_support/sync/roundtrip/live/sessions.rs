@@ -570,7 +570,7 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
             for i in 0..FILES {
                 a.disk().put(&format!("{i}.md"), &i.to_string());
             }
-            (&a).scan().await.unwrap();
+            a.scan().await.unwrap();
             a.remote.upload_gate.close();
             a.engine.core.scheduler.notify_local(&a).unwrap();
             let mut push = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));

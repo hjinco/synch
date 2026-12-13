@@ -406,7 +406,7 @@ fn stale_watcher_writes_leave_the_previous_base_for_the_next_scan() {
                 gate.open();
                 assert_eq!(edit.await.unwrap_err(), error, "{stage:?}");
                 assert_eq!(a.disk().state(&id), before);
-                (&a).scan().await.unwrap();
+                a.scan().await.unwrap();
                 assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
                 b.pull(PullMode::Scheduled).await.unwrap();
                 assert_eq!(b.disk().text("note.md"), a.disk().text("note.md"));

@@ -61,7 +61,7 @@ fn stale_push_recovers_both_edits_without_skipping_the_regular_pull() {
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.vault.cursor.get(), 2);
         assert_eq!(b.disk().conflicts.borrow().len(), 1);
-        (&b).scan().await.unwrap();
+        b.scan().await.unwrap();
         assert!(b.vault.mutations().await.unwrap().is_empty());
         // Conflict copies stay local until the user gives them a regular name.
         b.rename(&copy, "recovered.bin").await;
@@ -275,7 +275,7 @@ fn replay_preserves_an_edit_made_after_an_interrupted_download() {
         assert_eq!(b.vault.cursor.get(), 1);
         assert_eq!(b.disk().journals.borrow().len(), 1);
         b.disk().put(PATH, "independent edit");
-        (&b).recover().await.unwrap();
+        b.recover().await.unwrap();
         assert!(b.disk().journals.borrow().is_empty());
         assert_eq!(b.disk().text(PATH).as_deref(), Some("independent edit"));
         assert_eq!(b.vault.cursor.get(), 1);
@@ -338,12 +338,12 @@ fn interrupted_journal_replay_keeps_the_partial_file_and_resumes_once() {
         assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
         b.crash_and_reopen();
         b.disk().fail_write.set(Some(PATH));
-        assert_eq!((&b).recover().await.unwrap_err(), "write failed");
+        assert_eq!(b.recover().await.unwrap_err(), "write failed");
         assert_eq!(b.cursor(), 0);
         assert_eq!(b.disk().journals.borrow().len(), 1);
         b.crash_and_reopen();
-        (&b).recover().await.unwrap();
-        (&b).recover().await.unwrap();
+        b.recover().await.unwrap();
+        b.recover().await.unwrap();
         assert!(b.disk().journals.borrow().is_empty());
         assert_eq!(b.cursor(), 0);
         b.pull(PullMode::Scheduled).await.unwrap();

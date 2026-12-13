@@ -167,6 +167,8 @@ impl<H: LocalHost> Drop for ScanStatus<H> {
     }
 }
 
+type ListingResult<Open, E> = Result<(reconcile::Options, Open), E>;
+
 /// Platform listing primitives for a scan. The runtime owns queue admission,
 /// recovery, stale-listing retries and the reconciliation commit.
 #[allow(async_fn_in_trait)]
@@ -175,13 +177,7 @@ pub trait ScanHost: LocalHost<FileStore: SessionStore<Error = Self::Error>> {
     fn prepare_listing(
         &self,
         store: Self::FileStore,
-    ) -> Result<
-        (
-            reconcile::Options,
-            impl AsyncFn() -> Result<Self::Listing, Self::Error>,
-        ),
-        Self::Error,
-    >;
+    ) -> ListingResult<impl AsyncFn() -> Result<Self::Listing, Self::Error>, Self::Error>;
     fn stale_listing(&self, error: &Self::Error) -> bool;
 }
 

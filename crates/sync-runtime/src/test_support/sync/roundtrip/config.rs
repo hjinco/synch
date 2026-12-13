@@ -103,7 +103,7 @@ async fn canceled() -> (Device, Device, String) {
     b.remove(APP).await;
     assert_eq!(b.disk().state(&id)["dirty"]["op"], "delete");
     b.select(DeviceRules::RegularFiles);
-    (&b).scan().await.unwrap();
+    b.scan().await.unwrap();
     assert!(b.vault.mutations().await.unwrap().is_empty());
     (a, b, id)
 }
@@ -122,7 +122,7 @@ fn reenable_after_canceled_delete_restores_only_if_still_missing() {
             }
             b.download().open();
             assert_eq!(restore.await.unwrap(), usize::from(!recreated));
-            (&b).scan().await.unwrap();
+            b.scan().await.unwrap();
             if recreated {
                 assert_eq!(b.disk().text(APP).as_deref(), Some(LOCAL));
                 let state = b.disk().state(&id);
@@ -163,7 +163,7 @@ fn skipped_config_rechecks_live_rules_before_installing_or_caching() {
         assert_eq!(b.disk().state(&id), state);
         b.select(DeviceRules::WithConfig);
         assert_eq!(reapply(&b).await.unwrap(), 1);
-        (&b).scan().await.unwrap();
+        b.scan().await.unwrap();
         assert_eq!(b.disk().text(APP).as_deref(), Some(REMOTE));
         assert_eq!(
             b.disk().cached.borrow()[blob].1,
@@ -198,7 +198,7 @@ fn disabling_main_settings_during_the_delete_check_keeps_the_remote_file() {
         lookup.open();
         assert!(!push.await.unwrap());
         assert_eq!(b.remote.cursor.get(), 1);
-        (&b).scan().await.unwrap();
+        b.scan().await.unwrap();
         assert!(b.vault.mutations().await.unwrap().is_empty());
         let state = b.disk().state(&id);
         assert_eq!(state["remote"]["revision"], 1);
@@ -247,7 +247,7 @@ fn failed_restore_retries_without_a_new_remote_revision_live_or_after_restart() 
                 assert_eq!(b.disk().text(APP), None);
                 b.restart();
                 assert!(!b.engine.core.pending_config(&&b).unwrap());
-                (&b).scan().await.unwrap();
+                b.scan().await.unwrap();
                 assert!(b.engine.core.pending_config(&&b).unwrap());
                 b.start_connected().await.unwrap();
             }

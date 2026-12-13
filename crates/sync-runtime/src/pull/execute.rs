@@ -345,10 +345,7 @@ async fn writes<A: Apply>(
                     DiskExpectation::Replica => (),
                     DiskExpectation::Absent if io.hash(path).await?.is_none() => continue,
                     DiskExpectation::Present(hash)
-                        if io.hash(path).await?.as_ref() == Some(hash) =>
-                    {
-                        ()
-                    }
+                        if io.hash(path).await?.as_ref() == Some(hash) => {}
                     _ => return Err(io.changed(vec![path.clone()])),
                 }
                 progress.started = true;

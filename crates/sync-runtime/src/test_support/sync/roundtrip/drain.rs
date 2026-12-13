@@ -184,7 +184,7 @@ fn interrupt_finishes_started_uploads_and_restart_drains_only_the_remainder() {
         for i in 0..COUNT {
             a.disk().put(&format!("{i}.md"), &i.to_string());
         }
-        (&a).scan().await.unwrap();
+        a.scan().await.unwrap();
         a.remote.upload_gate.close();
         let started = {
             let mut push = Box::pin(a.push());

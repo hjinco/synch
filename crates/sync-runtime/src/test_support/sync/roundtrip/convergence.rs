@@ -101,7 +101,7 @@ fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
         assert_eq!(b.disk().journals.borrow().len(), 1);
         b.disk().put(PATH, "second");
         b.restart();
-        (&b).recover().await.unwrap();
+        b.recover().await.unwrap();
         c.edit(PATH, "third").await;
         c.live.fail_upload.set(Some("disconnected"));
         assert_eq!(c.push().await.err().unwrap(), "disconnected");

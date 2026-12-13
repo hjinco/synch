@@ -183,7 +183,7 @@ fn scan_and_watcher_preserve_the_same_edit_base_and_file_stat() {
             if watcher {
                 b.notify(PATH, crate::local::events::Change::Modify).await;
             } else {
-                (&b).scan().await.unwrap();
+                b.scan().await.unwrap();
             }
             let stat = b.disk().stat_for(PATH).unwrap();
             let state = b.disk().state(&id);
@@ -265,7 +265,7 @@ fn scan_setup_cannot_attach_an_old_listing_to_a_new_operation() {
                 }
             );
             assert!(a.vault.mutations().await.unwrap().is_empty());
-            (&a).scan().await.unwrap();
+            a.scan().await.unwrap();
             assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
         });
     }

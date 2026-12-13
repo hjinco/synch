@@ -132,8 +132,8 @@ fn recovery_can_itself_crash_and_preserves_a_later_offline_edit() {
         b.touch();
         b.disk().put(PATH, "editor save");
         b.crash_and_reopen();
-        (&b).recover().await.unwrap();
-        (&b).recover().await.unwrap();
+        b.recover().await.unwrap();
+        b.recover().await.unwrap();
         let versions = || {
             let mut files = b.copies();
             files.push(b.disk().text(PATH).unwrap());
@@ -231,7 +231,7 @@ fn corrupted_reopened_ciphertext_cannot_replace_a_partial_file_or_advance_the_cu
         };
         flip_tag(&b);
         b.crash_and_reopen();
-        let error = (&b).recover().await.unwrap_err();
+        let error = b.recover().await.unwrap_err();
         assert!(error.contains("Decryption failed"), "{error}");
         assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
         assert!(b.copies().is_empty());

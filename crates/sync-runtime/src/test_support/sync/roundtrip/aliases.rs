@@ -102,7 +102,7 @@ fn scan_and_delayed_watcher_use_the_stored_folder_spelling() {
                 a.push().await.unwrap();
                 assert_eq!(a.upload_reads.get(), 0);
                 assert_eq!(a.remote.cursor.get(), 0);
-                (&a).scan().await.unwrap();
+                a.scan().await.unwrap();
                 assert!(a.vault.mutations().await.unwrap().is_empty());
                 assert_eq!(a.disk().text(NOTE).as_deref(), Some("private"));
             }
@@ -122,7 +122,7 @@ fn missing_children_of_an_excluded_alias_are_protected_in_both_directions() {
         b.disk().writer.files.borrow_mut().remove(NOTE);
         b.disk().spellings.map("archive", "Archive");
         b.select(DeviceRules::WithoutFolder("Archive"));
-        (&b).scan().await.unwrap();
+        b.scan().await.unwrap();
         assert!(b.vault.mutations().await.unwrap().is_empty());
         a.publish("archive/new/photo.md", "new").await;
         b.sync().await.unwrap();
@@ -148,7 +148,7 @@ fn an_excluded_remote_delete_replays_after_rule_or_directory_change_without_a_ne
             let id = b.entry_id(NOTE).await;
             b.disk().spellings.map("archive", "Archive");
             b.select(DeviceRules::WithoutFolder("Archive"));
-            (&b).scan().await.unwrap();
+            b.scan().await.unwrap();
             a.remove(NOTE).await;
             a.push().await.unwrap();
             b.pull(PullMode::Scheduled).await.unwrap();
@@ -182,7 +182,7 @@ fn resolving_an_excluded_folder_during_delete_defers_only_that_entry() {
         let id = a.entry_id(NOTE).await;
         a.select(DeviceRules::WithoutFolder("Archive"));
         a.disk().writer.files.borrow_mut().clear();
-        (&a).scan().await.unwrap();
+        a.scan().await.unwrap();
         assert_eq!(a.vault.mutations().await.unwrap().len(), 2);
         let paths = &a.disk().spellings;
         paths.lookup.close();
@@ -235,7 +235,7 @@ fn a_restored_unlisted_file_is_requeued_while_the_other_delete_commits() {
         b.pull(PullMode::Scheduled).await.unwrap();
         let id = a.entry_id(NOTE).await;
         a.disk().writer.files.borrow_mut().clear();
-        (&a).scan().await.unwrap();
+        a.scan().await.unwrap();
         assert_eq!(a.vault.mutations().await.unwrap().len(), 2);
         let paths = &a.disk().spellings;
         paths.lookup.close();
@@ -390,7 +390,7 @@ fn interrupted_download_recovers_the_directory_spelling_with_and_without_sibling
             assert!(b.disk().journals.borrow().contains_key(&id));
             b.restart();
             // Inspect replay before another server page can change the stored paths.
-            (&b).recover().await.unwrap();
+            b.recover().await.unwrap();
             assert_eq!(b.cursor(), 1);
             let physical = if shared { NOTE } else { destination };
             assert_eq!(b.disk().text(physical).as_deref(), Some("remote"));

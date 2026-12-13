@@ -21,7 +21,7 @@ struct LockedJournal<'a, H: Host> {
 enum Discovery<'a, H: Host> {
     Gone,
     Excluded,
-    Ready(LockedJournal<'a, H>),
+    Ready(Box<LockedJournal<'a, H>>),
 }
 
 impl<H: Host> Reservation<'_, H> {
@@ -51,11 +51,11 @@ impl<H: Host> Reservation<'_, H> {
             paths: std::iter::once(path).chain(local_path).cloned().collect(),
         };
         let guard = watch.request(resources).resolve(owners).await?;
-        Ok(Discovery::Ready(LockedJournal {
+        Ok(Discovery::Ready(Box::new(LockedJournal {
             files: &self.0,
             stored,
             _guard: guard,
-        }))
+        })))
     }
 }
 
