@@ -37,7 +37,7 @@ export function createQueueConsumer(env: ManagedEnv): QueueConsumer {
 	);
 }
 
-export class QueueConsumer {
+class QueueConsumer {
 	constructor(
 		private readonly policyRefreshConsumer: SubscriptionPolicyRefreshConsumer,
 		private readonly retentionEmailConsumer: VaultRetentionEmailConsumer,
@@ -65,8 +65,3 @@ function isQueueMessage<T extends QueueMessage["type"]>(
 ): message is Message<Extract<QueueMessage, { type: T }>> {
 	return message.body?.type === type;
 }
-
-export type {
-	SubscriptionPolicyRefreshMessage,
-	VaultRetentionEmailMessage
-};

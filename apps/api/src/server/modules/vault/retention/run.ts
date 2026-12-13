@@ -6,8 +6,6 @@ import type { VaultLifecycleStore } from "../storage/contracts";
 
 const SCAN_PAGE_SIZE = 100;
 
-export type RunVaultRetention = Pick<RunVaultRetentionService, "run">;
-
 export class RunVaultRetentionService {
 	constructor(
 		private readonly store: Pick<

@@ -1,6 +1,6 @@
 import { isMemoryScenario, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
 import type { SyncMetrics } from "./metrics";
-export type Metrics = Pick<ReturnType<SyncMetrics["snapshot"]>, "totalMs" | "filesApplied"> & Partial<ReturnType<SyncMetrics["snapshot"]>> & { pageRequests?: number; downloadRequests?: number; downloadedBytes?: number; scanMs?: number; effectiveMiBPerSec?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
+type Metrics = Pick<ReturnType<SyncMetrics["snapshot"]>, "totalMs" | "filesApplied"> & Partial<ReturnType<SyncMetrics["snapshot"]>> & { pageRequests?: number; downloadRequests?: number; downloadedBytes?: number; scanMs?: number; effectiveMiBPerSec?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
 const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup"] as const;
 export type PreparationTimings = Partial<Record<typeof preparationPhases[number], number>>;
 export type Sample = {

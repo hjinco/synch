@@ -571,7 +571,7 @@ fn a_path_writer_after_delete_verification_invalidates_dispatch_even_if_it_alrea
     assert!(dispatch.current());
     let keys = Resources {
         entries: vec![],
-        paths: vec![file.path.clone()],
+        paths: vec![file.path],
     };
     drop(run(v.state.acquire(&keys, &[])).unwrap());
     let result: Result<()> =

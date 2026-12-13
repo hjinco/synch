@@ -3,16 +3,8 @@ import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch
 import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createSyncEngine, createTestSyncStore, InMemoryVaultAdapter, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
-import type { TestVault } from "./account";
+import type { TestVault } from "@synch/sync-testkit/account";
 import { DeviceNetwork } from "./network";
-
-export type DeviceRuntime = Pick<SyncEngine,
-  | "attachVault" | "registerVaultEvents" | "invalidateDeviceFileRules" | "startAutoSync"
-  | "drain" | "stopAutoSync" | "syncNow" | "dispose"
-  | "hasPendingMutations" | "getEntryIdForPath" | "getPathForEntryId" | "reconcileOnce"
->;
-export type RuntimeFactory = (deps: SyncEngineDeps) => DeviceRuntime;
-export const createWasmRuntime: RuntimeFactory = createSyncEngine;
 
 export class Device {
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
@@ -22,14 +14,14 @@ export class Device {
   readonly diagnostics = new InMemorySyncDiagnostics("sync-e2e");
   readonly errors: unknown[] = [];
   readonly conflicts: Parameters<SyncEngineDeps["notifySyncConflict"]>[0][] = [];
-  readonly runtime: DeviceRuntime;
+  readonly runtime: SyncEngine;
   key: Uint8Array;
   private events!: SyncChangeSourceContext;
   private localVaultId = "";
 
-  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array, createRuntime: RuntimeFactory = createWasmRuntime) {
+  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array) {
     this.key = key;
-    this.runtime = createRuntime({
+    this.runtime = createSyncEngine({
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },
       changeSource: { start: context => { this.events = context; } },
       createWebSocket: this.network.createWebSocket,

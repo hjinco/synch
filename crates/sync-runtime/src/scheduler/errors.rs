@@ -198,7 +198,7 @@ mod tests {
         facts.code = Some("sync_paused".into());
         assert_eq!(facts.clone().classify(), Some(Kind::Paused));
         facts.unavailable = true;
-        assert_eq!(facts.clone().classify(), Some(Kind::Unavailable));
+        assert_eq!(facts.classify(), Some(Kind::Unavailable));
     }
 
     #[test]

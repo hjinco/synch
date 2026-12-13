@@ -1,5 +1,3 @@
-export { startServer, testEmail, type Runtime, type TestServer } from "@synch/sync-testkit/server";
-
 import type { Runtime } from "@synch/sync-testkit/server";
 
 export function testRuntimes(): Runtime[] {

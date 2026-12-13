@@ -359,8 +359,6 @@ export const Platform = {
   isAndroidApp: false,
 };
 
-export class FileSystemAdapter {}
-
 export class TAbstractFile {
   constructor(public path: string) {}
 }
@@ -398,8 +396,6 @@ export class Plugin {
 
   registerEditorExtension(_extension: unknown): void {}
 }
-
-export const editorInfoField = {};
 
 /** Adapt the deliberately partial Obsidian host at the test boundary. */
 export function createMockPlugin(): ObsidianPlugin {
@@ -469,8 +465,6 @@ export class PluginSettingTab {
   setControlValue(_key: string, _value: unknown): void {}
 
   update(): void {}
-
-  refreshDomState(): void {}
 
   hide(): void {}
 }

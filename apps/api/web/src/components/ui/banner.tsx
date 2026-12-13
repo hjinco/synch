@@ -22,6 +22,7 @@ import {
   usePresence,
   useReducedMotion,
   useTransform,
+  type PresenceContextProps,
   type ValueAnimationTransition,
 } from "motion/react";
 import { cn } from "@/lib/utils";
@@ -222,7 +223,7 @@ interface BannerMotionProps {
 
 function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionProps) {
   // A banner that is open on first render arrives already in place.
-  const appear = useContext(PresenceContext)?.initial !== false;
+  const appear = useContext<PresenceContextProps | null>(PresenceContext)?.initial !== false;
   const [isPresent, safeToRemove] = usePresence();
   // AnimatePresence hands out a new `safeToRemove` on every render while a
   // banner leaves, and the config may change mid-flight. Reading both

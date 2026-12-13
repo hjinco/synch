@@ -120,13 +120,6 @@ export interface MarkEntryDirtyOptions {
   requireBaseBlob?: boolean;
 }
 
-export interface SyncReconcileEntryState {
-  entryId: string;
-  remote: RemoteSyncEntryRow | null;
-  local: LocalSyncEntryRow | null;
-  dirty: PendingMutationRow | null;
-}
-
 export interface SyncReconcileEntryUpdate {
   entryId: string;
   local?: LocalSyncEntryRow;

@@ -21,7 +21,7 @@ export interface VaultConnections {
 	listSocketSessions(): {
 		connectionId: string;
 		session: SocketSession;
-		close(code: number, reason: string): void;
+		close: (code: number, reason: string) => void;
 	}[];
 	closeSocket(connectionId: string, code: number, reason: string): void;
 	closeAllSockets(code: number, reason: string): void;

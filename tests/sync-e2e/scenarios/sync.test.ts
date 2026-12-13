@@ -1,14 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createVault, signUp, type TestVault } from "../harness/account";
-import { Device, createWasmRuntime, type RuntimeFactory } from "../harness/device";
-import { startServer, testRuntimes, type TestServer } from "../harness/server";
+import { createVault, signUp, type TestVault } from "@synch/sync-testkit/account";
+import { startServer, type TestServer } from "@synch/sync-testkit/server";
+import { Device } from "../harness/device";
+import { testRuntimes } from "../harness/server";
 
-
-const clients = [
-  { name: "Wasm + Wasm", first: createWasmRuntime, second: createWasmRuntime },
-];
-
-for (const runtime of testRuntimes()) describe.each(clients)(`encrypted sync (${runtime}, $name)`, ({ first, second }) => {
+describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
   let server: TestServer;
   let cookie: string;
   let remote: TestVault;
@@ -21,8 +17,8 @@ for (const runtime of testRuntimes()) describe.each(clients)(`encrypted sync (${
   beforeEach(async () => {
     devices = [];
     remote = await createVault(server.baseUrl, cookie);
-    a = await device("A", remote.key, first);
-    b = await device("B", await remote.unlock(), second);
+    a = await device("A", remote.key);
+    b = await device("B", await remote.unlock());
   });
   afterEach(async context => {
     if (context.task.result?.state === "fail") {
@@ -31,8 +27,8 @@ for (const runtime of testRuntimes()) describe.each(clients)(`encrypted sync (${
     }
     await Promise.all(devices.map(device => device.close()));
   });
-  async function device(name: string, key: Uint8Array, createRuntime: RuntimeFactory) {
-    const value = new Device(name, server.baseUrl, remote, key, createRuntime);
+  async function device(name: string, key: Uint8Array) {
+    const value = new Device(name, server.baseUrl, remote, key);
     devices.push(value);
     await value.initialize(remote);
     return value;

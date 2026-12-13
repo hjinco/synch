@@ -5,9 +5,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createVault, signUp } from "@synch/sync-testkit/account";
+import { startServer, testEmail, type TestServer } from "@synch/sync-testkit/server";
 import { Device } from "../harness/device";
-import { startServer, testEmail, testRuntimes, type TestServer } from "../harness/server";
-import { createVault, signUp } from "../harness/account";
+import { testRuntimes } from "../harness/server";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const exec = promisify(execFile);

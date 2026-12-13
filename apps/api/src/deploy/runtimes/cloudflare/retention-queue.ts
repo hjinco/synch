@@ -1,7 +1,5 @@
 import type { RetentionEmailQueue, VaultInactivityNotice, VaultRetentionEmailMessage } from "../../../server/modules/vault";
 
-export type { VaultInactivityNotice };
-
 export class CloudflareVaultRetentionEmailQueue
 	implements RetentionEmailQueue
 {

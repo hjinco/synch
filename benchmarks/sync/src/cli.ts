@@ -43,7 +43,7 @@ export function options(args: string[], compare = false): BenchmarkOptions {
 }
 // Comparison worktrees and definition hashes must contain the same measurement inputs.
 export const generatedDirectories = new Set(["node_modules", "dist", "benchmark-results"]);
-export async function definitionFingerprint(checkout = root) {
+async function definitionFingerprint(checkout: string) {
   const hash = createHash("sha256");
   async function walk(directory: string) {
     for (const entry of (await readdir(join(checkout, directory), { withFileTypes: true })).sort((a,b) => a.name.localeCompare(b.name))) {
@@ -118,12 +118,12 @@ export function nativeBuildArgs(checkout: string) {
     "-p", "sync-native", "--example", "sync-benchmark-worker"];
 }
 
-export async function main(args = process.argv.slice(2), template?: string) {
-  const config = options(args);
+async function main() {
+  const config = options(process.argv.slice(2));
   if (config.groups.some(g => g.client === "rust-native")) {
     execFileSync("cargo", nativeBuildArgs(root), { cwd: root, stdio: "inherit" });
   }
-  await runReport(await createReport(config), config.output, template);
+  await runReport(await createReport(config), config.output);
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(error => { console.error(String(error)); process.exitCode = 1; });

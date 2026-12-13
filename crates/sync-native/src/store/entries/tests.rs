@@ -54,7 +54,7 @@ fn columns_round_trip_and_scan_matches_the_runtime_query() {
     for record in [blocked, deletion, incomplete] {
         put(&db, std::slice::from_ref(&record)).unwrap();
         let stored = lookups(&db, &[Lookup::All]).unwrap().pop().unwrap();
-        assert_eq!(stored, [empty.clone(), record.clone()]);
+        assert_eq!(stored, [empty.clone(), record]);
         let expected: Vec<_> = stored
             .iter()
             .map(|r| {

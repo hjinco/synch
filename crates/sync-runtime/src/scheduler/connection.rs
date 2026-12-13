@@ -300,13 +300,12 @@ impl<S: Socket> Connections<S> {
             } else {
                 errors::respond(io, &error, errors::report(kind))?;
             }
-            self.schedule_retry(ops, io, run)?;
+            Self::schedule_retry(ops, io, run)?;
         }
         Ok(())
     }
 
     fn schedule_retry<H: Host<Socket = S, Error = S::Error>>(
-        &self,
         ops: &Scheduler,
         io: &H,
         run: u64,
@@ -359,7 +358,7 @@ impl<S: Socket> Connections<S> {
             return Ok(());
         }
         self.detach(io, Reset::Disconnect)?;
-        self.schedule_retry(ops, io, status.generation)
+        Self::schedule_retry(ops, io, status.generation)
     }
     pub async fn resume<H: Host<Socket = S, Error = S::Error>>(
         &self,

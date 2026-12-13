@@ -10,8 +10,6 @@ mod cache;
 use cache::Cache;
 use cache::CacheId;
 
-pub use crate::blob::download_working_bytes as blob_working_bytes;
-
 /// Memory held by an active content operation. If the handle is cloneable,
 /// releasing it invalidates every clone, including those held by suspended work.
 pub trait Reservation {

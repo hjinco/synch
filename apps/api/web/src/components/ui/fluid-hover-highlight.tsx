@@ -4,6 +4,7 @@ import {
   motion,
   AnimatePresence,
   useReducedMotion,
+  type ResolvedValues,
   type Transition,
 } from "motion/react";
 import type { ReactNode } from "react";
@@ -149,7 +150,7 @@ export function FluidHoverHighlight(props: FluidHoverHighlightProps) {
           transition={resolveHighlightTransition(transition, reduceMotion)}
           onUpdate={
             onFrame
-              ? (latest) => {
+              ? (latest: ResolvedValues) => {
                   const n = (v: unknown, d: number) => (typeof v === "number" ? v : d);
                   onFrame({
                     y: n(latest.y, rect.top),

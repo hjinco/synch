@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { freePort, testEmail } from "@synch/sync-testkit/server";
 import { expect, it, vi } from "vitest";
-import { createVault, signUp } from "../harness/account";
+import { createVault, signUp } from "@synch/sync-testkit/account";
 import { Device } from "../harness/device";
 
 const exec = promisify(execFile);

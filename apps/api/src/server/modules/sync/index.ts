@@ -25,7 +25,7 @@ export { mapBlobTransferApplicationError } from "./transfer/error-mapper";
 export { registerBlobTransferRoutes } from "./transfer/routes";
 export { BlobTransferService } from "./transfer/service";
 export { CoordinatorControlMessageHandler } from "./websocket/control-message-handler";
-export { decodeSocketMessage, parseClientControlMessage } from "./websocket/protocol";
+export { decodeSocketMessage } from "./websocket/protocol";
 export type {
 	ClientControlMessage,
 	CommitMutationMessage,

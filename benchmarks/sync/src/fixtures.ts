@@ -4,9 +4,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Scenario } from "./profiles";
 
-export type Entry = { path: string; size: number; hash: string; seed: number; changed: boolean };
+type Entry = { path: string; size: number; hash: string; seed: number; changed: boolean };
 export type Fixture = { version: 1; kind: Scenario["fixture"]; entries: Entry[]; bytes: number; fingerprint: string };
-export const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 function bytesFor(kind: Scenario["fixture"], entry: Omit<Entry, "hash">, changed: boolean): Uint8Array {
   if (kind === "mixed") return entry.path.endsWith(".bin")
@@ -59,16 +59,13 @@ export async function applyChanges(fixture: Fixture, directory: string) {
     await writeFile(join(directory, entry.path), bytes);
   }
 }
-export async function verifyFiles(fixture: Fixture, directory: string, incremental = false) {
+
+export async function verifyVault(fixture: Fixture, vault: FilesystemVault, incremental: boolean, native = false) {
   for (const entry of fixture.entries) {
-    const bytes = await readFile(join(directory, entry.path));
+    const bytes = await readFile(join(vault.directory, entry.path));
     const expected = incremental && entry.changed ? hash(bytesFor(fixture.kind, entry, true)) : entry.hash;
     if (bytes.length !== entry.size || hash(bytes) !== expected) throw new Error(`Content mismatch: ${entry.path}`);
   }
-}
-
-export async function verifyVault(fixture: Fixture, vault: FilesystemVault, incremental: boolean, native = false) {
-  await verifyFiles(fixture, vault.directory, incremental);
   const paths = (await vault.listFiles()).map(f => f.path)
     .filter(path => !(native && path === ".synch/directory-id")).sort();
   const expected = fixture.entries.map(e => e.path).sort();

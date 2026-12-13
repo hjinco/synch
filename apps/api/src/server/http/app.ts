@@ -50,8 +50,6 @@ export type AppConfig = {
 	adminToken?: string;
 };
 
-export type { VaultRecord } from "../modules/vault";
-
 export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 	const app = new Hono();
 
