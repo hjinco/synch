@@ -36,8 +36,8 @@ impl FileHost for Host {
     }
 }
 
-struct Journal(Rc<Cell<usize>>);
-impl JournalSource<Host> for Journal {
+struct Journal<F>(F);
+impl<F: FnOnce() + 'static> JournalSource<Host> for Journal<F> {
     type Store = Rc<Vault>;
     fn owners(_: &Host, store: &Self::Store) -> impl coordinator::Store<Error = String> {
         Owners(store.as_ref())
@@ -48,7 +48,7 @@ impl JournalSource<Host> for Journal {
         _: &'a FileOperation<Host>,
         check: Check<'a, String>,
     ) -> Result<impl crate::recovery::host::Host<Error = String> + 'a> {
-        self.0.set(self.0.get() + 1);
+        (self.0)();
         Ok(store.disk.journal_host(check))
     }
 }
@@ -61,9 +61,10 @@ fn replay_opens_only_for_admitted_work_and_retries_after_failure() {
     let opens = Rc::new(Cell::new(0));
     let state = device.engine.coordinator().unwrap();
     let replay = || {
+        let count = opens.clone();
         device.session.replay_writes(
             &operation,
-            Journal(opens.clone()),
+            Journal(move || count.set(count.get() + 1)),
             device.vault.clone(),
             state.clone(),
         )
@@ -83,4 +84,20 @@ fn replay_opens_only_for_admitted_work_and_retries_after_failure() {
     host.0.core.invalidate();
     assert_eq!(device.executor.run(replay()), Err("rules changed".into()));
     assert_eq!(opens.get(), 3);
+}
+
+#[test]
+fn invalidation_while_opening_the_journal_stops_before_restoring_files() {
+    let (mut device, _) = pair();
+    let host = Host(device.engine.clone());
+    let operation = FileOperation::new(&host, true);
+    let engine = device.engine.clone();
+    let replay = device.session.replay_writes(
+        &operation,
+        Journal(move || engine.core.invalidate()),
+        device.vault.clone(),
+        device.engine.coordinator().unwrap(),
+    );
+    assert_eq!(device.executor.run(replay), Err("rules changed".into()));
+    assert_eq!(device.disk().trace.restore_attempts.get(), 0);
 }
