@@ -1,0 +1,114 @@
+import { testPull, type PullDeps } from "../operations";
+export { createVaultAdapter } from "../memory/recording-vault";
+export { createCommit, createRealtimeSession, encryptRemoteMetadata, remoteCommit, remotePage, remotePages, servePage, singlePageSession } from "../remote/entry-pages";
+import { createTestContentRuntime } from "../fixtures/content-runtime";
+import { createBlobClient, encryptTestBlob } from "../remote/blob-client";
+
+import { hashBytes } from "@synch/sync-runtime/content";
+import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixtures/sync";
+
+
+
+import type { SyncStore } from "@synch/sync-runtime/store";
+import { applyLocalState } from "../entries";
+
+export async function arrangePendingUpsertWithCachedBase(
+  store: SyncStore,
+  input: {
+    entryId: string;
+    path: string;
+    baseRevision: number;
+    baseBlobId: string;
+    baseHash: string;
+    baseBytes: Uint8Array;
+    localBlobId: string;
+    localHash: string;
+    createdAt: number;
+    mutationId?: string;
+  },
+): Promise<void> {
+  const { path, entryId, baseRevision, baseBlobId, baseHash, baseBytes, localBlobId, localHash, createdAt } =
+    input;
+  await store.upsertEntry(
+    syncedEntry({ entryId, path, revision: baseRevision, blobId: baseBlobId, hash: baseHash }),
+  );
+  await store.putBlob({
+    blobId: baseBlobId,
+    hash: baseHash,
+    encryptedBytes: await encryptTestBlob(baseBlobId, baseBytes),
+    role: "base",
+    refEntryId: entryId,
+    cachedAt: 1,
+  });
+  await applyLocalState(store, {
+    entryId,
+    path,
+    blobId: localBlobId,
+    hash: localHash,
+    deleted: false,
+    updatedAt: 2,
+    localMtime: null,
+    localSize: null,
+  });
+  await queueMutation(
+    store,
+    {
+      entryId,
+      path,
+      baseRevision,
+      baseBlobId,
+      baseHash,
+      blobId: localBlobId,
+      hash: localHash,
+      createdAt,
+      mutationId: input.mutationId ?? `mutation-${entryId}`,
+    },
+    { requireBaseBlob: true },
+  );
+}
+
+export function createPullService(
+  store: NonNullable<ReturnType<PullDeps["getSyncStore"]>>,
+  vaultAdapter: PullDeps["vaultAdapter"],
+  options: Partial<Omit<PullDeps, "vaultAdapter">> = {},
+) {
+  return testPull({
+    vaultAdapter,
+    getSyncStore: () => store,
+    contentRuntime: options.contentRuntime ?? createTestContentRuntime(),
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    getSyncToken: async () => createToken(),
+    blobClient: createBlobClient({}),
+    ...options,
+  });
+}
+
+export { createToken, TEST_VAULT_KEY };
+
+export async function seedPendingEdit(
+  store: SyncStore,
+  base: string | Uint8Array,
+  localHash: string,
+  overrides: Partial<Parameters<typeof arrangePendingUpsertWithCachedBase>[1]> = {},
+) {
+  const baseBytes = typeof base === "string" ? new TextEncoder().encode(base) : base;
+  await arrangePendingUpsertWithCachedBase(store, {
+    entryId: "entry-note",
+    path: "Folder/note.md",
+    baseRevision: 2,
+    baseBlobId: "blob-base",
+    localBlobId: "blob-local",
+    baseBytes,
+    baseHash: await hashBytes(baseBytes),
+    localHash,
+    createdAt: 3,
+    ...overrides,
+  });
+}
+
+export {
+  createBlobClient,
+  encryptedBlobs,
+  encryptTestBlob,
+  hashText
+} from "../remote/blob-client";

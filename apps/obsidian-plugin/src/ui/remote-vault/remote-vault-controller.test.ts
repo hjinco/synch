@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-client/core";
 import {
   createMockPlugin,
   findLatestButton,
@@ -39,9 +38,6 @@ describe("SynchRemoteVaultController", () => {
       syncController: {} as RemoteVaultSyncPort,
       clearSyncTokenState: vi.fn(),
       getApiBaseUrl: () => "https://api.synch.run",
-      getSyncFileRules: () => ({
-        ...DEFAULT_SYNC_FILE_RULES,
-      }),
       getStoredRemoteVaultId: () => null,
       createVaultAccessContext: vi.fn(),
       hasConnectedRemoteVault: () => false,
@@ -79,7 +75,6 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
     remoteVaultManager: { bootstrapRemoteVault: bootstrap } as unknown as RemoteVaultPort,
     syncController: {} as RemoteVaultSyncPort,
     clearSyncTokenState: vi.fn(), getApiBaseUrl: () => "https://api.synch.run",
-    getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES }),
     getStoredRemoteVaultId: () => null,
     createVaultAccessContext: vi.fn(async () => ({
       manager: { client: { organizations: async () => [{
@@ -99,18 +94,13 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
 describe("connection flow wiring", () => {
   beforeEach(resetObsidianMocks);
 
-  it("keeps personal file confirmation and starts sync only after connection succeeds", async () => {
+  it("connects a personal vault with existing files and starts sync on submission", async () => {
     const { controller, deps, bootstrap } = connectionFixture("owner", ["note.md"]);
     const result = controller.connectRemoteVaultFromPrompt();
     await nextTask();
     await latestButton("Notes").click();
     await getTextComponents().at(-1)?.change("my password");
-    const submission = latestButton(t("vault.connect")).click();
-    await nextTask();
-    expect(getCreatedElementTexts()).toContain(t("vault.connectExistingConflict"));
-    expect(bootstrap).not.toHaveBeenCalled();
-    await latestButton(t("connectAnyway")).click();
-    await submission;
+    await latestButton(t("vault.connect")).click();
     await result;
     expect(bootstrap).toHaveBeenCalledOnce();
     expect(deps.initializeSyncStoreForActiveRemoteVault).toHaveBeenCalledOnce();
@@ -118,13 +108,12 @@ describe("connection flow wiring", () => {
     expect(deps.notifyError).not.toHaveBeenCalled();
   });
 
-  it("blocks invited vaults before offering a file merge or password", async () => {
+  it("blocks invited vaults before asking for a password", async () => {
     const { controller, deps, bootstrap } = connectionFixture("member", ["note.md"]);
     const result = controller.connectRemoteVaultFromPrompt();
     await nextTask();
     await latestButton("Notes").click();
     expect(getCreatedElementTexts()).toContain(t("vault.invitedNeedsEmpty"));
-    expect(getCreatedElementTexts()).not.toContain(t("vault.connectExistingConflict"));
     expect(getTextComponents()).toHaveLength(0);
     getOpenModals().at(-1)?.close();
     await result;

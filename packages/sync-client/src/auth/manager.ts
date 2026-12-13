@@ -1,5 +1,5 @@
-import { hostTimers } from "../platform/timers";
-import { isOffline as detectOffline, isOfflineLikeError, type OfflineDetector } from "../http/network-status";
+import { hostTimers } from "@synch/sync-transport/platform";
+import { isOffline as detectOffline, isOfflineLikeError, type OfflineDetector } from "@synch/sync-transport/http";
 import {
   AuthClient,
   type AuthenticatedUserSession,

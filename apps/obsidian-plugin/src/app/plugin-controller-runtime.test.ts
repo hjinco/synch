@@ -1,0 +1,132 @@
+import { TFile } from "obsidian";
+import { afterEach, expect, it, vi } from "vitest";
+import { createDexieSyncStore } from "../adapters/dexie-store";
+import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
+import { t } from "../i18n";
+import { SYNCH_SETTINGS_KEY } from "../settings/schema";
+import { createPeer } from "../../test/sync-peer";
+import { createTestPlugin } from "../test-support/test-plugin";
+import { getNotices, resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
+import { bootstrapResponse, createConnectedPlugin, sessionResponse, startPluginController, storedConnection } from "./__tests__/readiness-helpers";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetObsidianMocks();
+});
+
+async function openVault(options: {
+  note?: string;
+  maxFileSizeBytes?: number;
+  tokenFailure?: { status: number; json: { error: string } };
+  upload?: () => { status: number; json?: { error: string } };
+} = {}) {
+  const plugin = await createConnectedPlugin({ syncEnabled: true });
+  const vault = createTestPlugin().app.vault;
+  const files: TFile[] = [];
+  if (options.note !== undefined) {
+    const path = "note.md";
+    await vault.adapter.write(path, options.note);
+    files.push(Object.assign(new TFile(), { path, stat: await vault.adapter.stat(path) }));
+  }
+  Object.assign(plugin.app, { vault: Object.assign(vault, {
+    getFiles: () => files, readBinary: (file: TFile) => vault.adapter.readBinary(file.path), on: vi.fn(),
+  }), workspace: { getLeavesOfType: () => [] } });
+  const store = await createDexieSyncStore(plugin);
+  let localVaultId: string;
+  try {
+    localVaultId = await store.readLocalVaultId();
+    await store.writeSyncConnection({ ...storedConnection(), localVaultId });
+  } finally {
+    await store.close();
+  }
+
+  const tokenRequests = vi.fn(() => options.tokenFailure ?? {
+    status: 200, json: { token: "test-token", expiresAt: Math.floor(Date.now() / 1000) + 120, vaultId: "vault-1", localVaultId },
+  });
+  setRequestUrlMock(async input => {
+    const { url, method } = input as { url: string; method: string };
+    const path = new URL(url).pathname;
+    switch (path) {
+      case "/v1/obsidian-plugin/version-check": return { status: 200, json: { status: "ok", apiMajor: 1, minVersion: "0.0.1" } };
+      case "/v1/auth/get-session": return sessionResponse();
+      case "/v1/vaults/vault-1/bootstrap": return bootstrapResponse();
+      case "/v1/sync/token": return tokenRequests();
+    }
+    if (method === "PUT" && path.startsWith("/v1/vaults/vault-1/blobs/") && options.upload) return options.upload();
+    throw new Error(`Unexpected request ${method} ${path}`);
+  });
+  const peer = createPeer(0, options.maxFileSizeBytes);
+  const refreshUi = vi.fn();
+  const emitUiEvent = vi.fn();
+  const controller = await startPluginController(plugin, { refreshUi, emitUiEvent });
+  return { plugin, controller, peer, tokenRequests, refreshUi, emitUiEvent };
+}
+
+it("silently persists disabled sync after the server pauses sync and keeps the vault key", async () => {
+  const { controller, plugin, tokenRequests, peer } = await openVault({
+    tokenFailure: { status: 503, json: { error: "sync_paused" } },
+  });
+  try {
+    const key = await readStoredRemoteVaultKeySecret(plugin);
+    expect(key).toBeTruthy();
+    const notices = getNotices();
+    await controller.ensureAutoSyncState();
+    await vi.waitFor(() => expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false }));
+    expect(controller.isSyncEnabled()).toBe(false);
+    expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(key);
+    tokenRequests.mockClear();
+    await controller.ensureAutoSyncState();
+    expect(tokenRequests).not.toHaveBeenCalled();
+    expect(peer.sockets).toHaveLength(0);
+    expect(getNotices()).toEqual(notices);
+  } finally { await controller.stop(); }
+});
+
+it("pauses on an upload quota rejection and clears the warning after a successful retry", async () => {
+  let quotaExceeded = true;
+  const upload = vi.fn(() => quotaExceeded ? { status: 413, json: { error: "quota_exceeded" } } : { status: 201 });
+  const { controller, plugin, peer, refreshUi } = await openVault({ note: "offline edit", upload });
+  const visibleSyncSettings: boolean[] = [];
+  refreshUi.mockImplementation(() => { visibleSyncSettings.push(controller.isSyncEnabled()); });
+  peer.hello.resolve();
+  peer.page.resolve();
+  try {
+    await controller.ensureAutoSyncState();
+    await vi.waitFor(() => expect(getNotices().map(notice => notice.message)).toContain(t("storage.quotaExceeded")));
+    expect(controller.getStorageDisplayState()).toBe("needs_more_storage");
+    expect(visibleSyncSettings).toContain(false);
+    expect(upload).toHaveBeenCalledOnce();
+    expect(controller.isSyncEnabled()).toBe(false);
+    expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
+    expect(plugin.savedData?.storageIssue).toBeUndefined();
+
+    quotaExceeded = false;
+    await controller.setSyncEnabled(true);
+    await vi.waitFor(() => expect(controller.getSyncState()).toBe("up_to_date"));
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(controller.getStorageDisplayState()).toBe("normal");
+  } finally { await controller.stop(); }
+});
+
+it("publishes granular UI events for a sync that discovers an oversized note", async () => {
+  const { controller, peer, emitUiEvent, refreshUi } = await openVault({ note: "oversized note", maxFileSizeBytes: 1 });
+  const started = controller.ensureAutoSyncState();
+  try {
+    await vi.waitFor(() => expect(peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    refreshUi.mockClear();
+    emitUiEvent.mockClear();
+    peer.hello.resolve();
+    peer.page.resolve();
+    await started;
+    await vi.waitFor(async () => expect(await controller.listBlockedSyncFiles()).toMatchObject([{ path: "note.md" }]));
+    expect(emitUiEvent).toHaveBeenCalledWith({ type: "sync-status-changed" });
+    expect(emitUiEvent).toHaveBeenCalledWith({ type: "storage-status-changed" });
+    expect(emitUiEvent).toHaveBeenCalledWith({ type: "file-size-blocked-changed" });
+    expect(refreshUi).not.toHaveBeenCalled();
+  } finally {
+    peer.hello.resolve();
+    peer.page.resolve();
+    await started;
+    await controller.stop();
+  }
+});

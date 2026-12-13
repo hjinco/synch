@@ -1,4 +1,4 @@
-import { stripTrailingSlash, type HttpClient } from "../http/request";
+import { stripTrailingSlash, type HttpClient } from "@synch/sync-transport/http";
 
 export type BillingPlanId = "free" | "starter" | "plus" | "self_hosted";
 export type BillingInterval = "monthly" | "annual";

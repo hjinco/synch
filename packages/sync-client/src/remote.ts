@@ -12,18 +12,6 @@ export {
 } from "./remote-vault/input";
 export * from "./remote-vault/manager";
 export * from "./remote-vault/types";
-export * from "./remote-vault/unavailable";
-export * from "./sync/remote/access/client";
-export { isSyncPausedError } from "./sync/remote/sync-pause";
-export type {
-  DeletedEntryPageCursor,
-  EntryVersion,
-  EntryVersionPageCursor,
-  PresenceUpdatedPush,
-  SyncStorageStatus,
-  WebSocketFactory,
-} from "./sync/remote/realtime/protocol";
-export * from "./sync/remote/access/token-manager";
-
+export * from "./access";
 export * from "./sharing/client";
 export * from "./sharing/manager";

@@ -1,0 +1,196 @@
+//! The scheduler chooses the connection, pull mode and generation. Hosts open
+//! the platform I/O for the attachment captured by the runtime.
+use super::{SyncRuntime, activity};
+use crate::{
+    SessionStore,
+    operations::{Attachment, FileOperation, PullMode, ScanHost},
+    pull,
+    push::adapter,
+    scheduler::{self, Control, PushResult, connection::Host},
+    store,
+};
+use std::{borrow::Borrow, rc::Rc};
+
+pub struct Upload<T, H> {
+    pub store: T,
+    pub policy: FileOperation<H>,
+    pub vault: String,
+}
+
+#[allow(async_fn_in_trait)]
+pub trait TransferHost: Host {
+    type Store: SessionStore<Error = Self::Error>;
+    type Files<'a>: ScanHost<Error = Self::Error, FileStore = Self::Store>
+    where
+        Self: 'a;
+    type Workspace: pull::Workspace<Error = Self::Error>;
+    fn runtime(&self) -> &Rc<SyncRuntime<Self::Socket, Self::Store>>;
+    fn files(&self) -> Self::Files<'_>;
+    fn progress(&self) -> &impl activity::Host<Self::Store, Error = Self::Error>;
+    fn scheduled_transfer(
+        &self,
+        _socket: &Self::Socket,
+        _kind: activity::Kind,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn pull_workspace(
+        &self,
+        store: Self::Store,
+        policy: FileOperation<Self::Files<'_>>,
+        socket: &Self::Socket,
+        activity: u64,
+    ) -> (impl Borrow<Self::Workspace>, pull::Options);
+    fn upload_limits(&self, socket: &Self::Socket) -> (u64, Option<usize>);
+    async fn upload_vault(&self) -> Result<String, Self::Error>;
+    fn open_upload<'a>(
+        &'a self,
+        socket: &'a Self::Socket,
+        upload: Upload<Self::Store, Self::Files<'a>>,
+    ) -> Result<impl adapter::Host<Error = Self::Error> + 'a, Self::Error>;
+    async fn quota_exceeded(&self) -> Result<(), Self::Error>;
+    fn stale_revision(&self) -> Self::Error;
+
+    async fn pull_session(&self, socket: &Self::Socket, mode: PullMode) -> Result<(), Self::Error> {
+        pull_attached(self, socket, self.runtime().attachment()?, mode).await
+    }
+}
+
+async fn pull_attached<H: TransferHost + ?Sized>(
+    host: &H,
+    socket: &H::Socket,
+    attachment: Attachment<H::Store>,
+    mode: PullMode,
+) -> Result<(), H::Error> {
+    let engine = host.runtime();
+    engine
+        .activity(host.progress(), activity::Kind::Pull, async |id| {
+            engine
+                .pull::<_, H::Workspace, _>(&host.files(), attachment, mode, |store, policy| {
+                    host.pull_workspace(store, policy, socket, id)
+                })
+                .await
+        })
+        .await
+}
+
+/// The socket and local attachment that admitted a scheduled batch.
+/// Stale-revision checks and recovery use the same store as the submitted push.
+pub struct TransferSession<S, T> {
+    socket: S,
+    attachment: Attachment<T>,
+}
+
+impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver for H {
+    type Session = TransferSession<H::Socket, H::Store>;
+    async fn connect(&self) -> Result<Option<Self::Session>, Self::Error> {
+        let engine = self.runtime();
+        let watch = engine.core.scheduler.watch_store();
+        engine.links.ensure(&engine.core.scheduler, self).await?;
+        let Some(socket) = engine.links.session() else {
+            return Ok(None);
+        };
+        watch.check(H::Store::changed)?;
+        Ok(Some(TransferSession {
+            socket,
+            attachment: engine.attachment()?,
+        }))
+    }
+    async fn pull(&self, session: &Self::Session) -> Result<(), Self::Error> {
+        session.attachment.watch.check(H::Store::changed)?;
+        self.scheduled_transfer(&session.socket, activity::Kind::Pull)?;
+        pull_attached(
+            self,
+            &session.socket,
+            session.attachment.clone(),
+            PullMode::Scheduled,
+        )
+        .await
+    }
+    async fn recover(&self, session: &Self::Session, ids: Vec<String>) -> Result<(), Self::Error> {
+        pull_attached(
+            self,
+            &session.socket,
+            session.attachment.clone(),
+            PullMode::Recover(ids),
+        )
+        .await
+    }
+    async fn push(
+        &self,
+        session: &Self::Session,
+        run: u64,
+        priority: Vec<String>,
+    ) -> Result<PushResult, Self::Error> {
+        session.attachment.watch.check(H::Store::changed)?;
+        let socket = &session.socket;
+        self.scheduled_transfer(socket, activity::Kind::Push)?;
+        let engine = self.runtime();
+        engine
+            .activity(self.progress(), activity::Kind::Push, async |id| {
+                let (limit, workers) = self.upload_limits(socket);
+                engine
+                    .push(
+                        &self.files(),
+                        session.attachment.clone(),
+                        adapter::Batch {
+                            limit,
+                            report: &|snapshot| {
+                                engine.report_progress(self.progress(), id, snapshot)
+                            },
+                            priority,
+                            workers,
+                            generation: Some(run),
+                        },
+                        async || self.upload_vault().await,
+                        |store, policy, vault| {
+                            self.open_upload(
+                                socket,
+                                Upload {
+                                    store,
+                                    policy,
+                                    vault,
+                                },
+                            )
+                        },
+                    )
+                    .await
+            })
+            .await
+    }
+    async fn base(&self, session: &Self::Session, id: &str) -> Result<Option<u64>, Self::Error> {
+        let bound = &session.attachment;
+        bound
+            .watch
+            .during(H::Store::changed, async || {
+                let record = store::by_id(bound.store.tables(), id)
+                    .await
+                    .map_err(Into::into)?;
+                Ok(record
+                    .and_then(|row| row.pending())
+                    .map(|pending| pending.base_revision))
+            })
+            .await
+    }
+    async fn deferred(&self, session: &Self::Session, id: &str) -> Result<bool, Self::Error> {
+        let bound = &session.attachment;
+        bound
+            .watch
+            .during(H::Store::changed, async || {
+                let flags = bound.store.marked(&[id.into()]).await?;
+                match flags.as_slice() {
+                    [marked] => Ok(*marked),
+                    _ => Err(<H as Host>::invalid(
+                        "Deferred file lookup returned the wrong number of entries",
+                    )),
+                }
+            })
+            .await
+    }
+    async fn quota(&self) -> Result<(), Self::Error> {
+        self.quota_exceeded().await
+    }
+    fn stale(&self) -> Self::Error {
+        self.stale_revision()
+    }
+}

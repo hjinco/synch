@@ -1,0 +1,155 @@
+import type {
+  CachedSyncBlobRow,
+  DeferredSyncFile,
+  LocalSyncEntryRow,
+  PendingMutationBlockedReason,
+  PendingMutationRow,
+  PullWriteIntent,
+  RemoteSyncEntryRow,
+  SyncConnection,
+  SyncEntryRow,
+  SyncEntryStateRow,
+  SyncProgressCounts,
+  SyncReconcileEntryUpdate,
+} from "./records";
+import type { BlobRecord, EntryRecord } from "./entry-record";
+
+export interface SyncConnectionStore {
+  readLocalVaultId(): Promise<string>;
+  readSyncConnection(): Promise<SyncConnection | null>;
+  writeSyncConnection(connection: SyncConnection): Promise<void>;
+}
+
+export interface SyncEntryStore {
+  getEntryById(entryId: string): Promise<SyncEntryRow | null>;
+  getEntryByPath(path: string): Promise<SyncEntryRow | null>;
+  countSyncProgress(): Promise<SyncProgressCounts>;
+  upsertEntry(entry: SyncEntryRow, localPath?: string): Promise<void>;
+}
+
+export interface SyncCursorStore {
+  getCursor(): Promise<number>;
+  setCursor(cursor: number): Promise<void>;
+}
+
+export interface SyncMutationStore {
+  getDirtyEntryMutation(entryId: string): Promise<PendingMutationRow | null>;
+  /** Exclude owned entries before applying the limit, preserving queue order. */
+  listDirtyEntries(limit?: number, excludedEntryIds?: ReadonlySet<string>): Promise<PendingMutationRow[]>;
+  listBlockedDirtyEntriesByReason(
+    reason: PendingMutationBlockedReason,
+  ): Promise<PendingMutationRow[]>;
+}
+
+/** How a store finds records. Each lookup yields zero or more records. */
+export type EntryLookup =
+  | { id: string }
+  /** The record whose visible local path, `localPathKey`, is this one. */
+  | { localPath: string }
+  /** The record whose visible remote path, `remotePathKey`, is this one. */
+  | { remotePath: string }
+  | { mutationId: string }
+  /** Status "pending", ordered by `pendingCreatedAt` and entry ID. Skip `exclude`, then apply `limit`. */
+  | { pending: { limit: number | null; exclude: string[] } }
+  /** Status "blocked" with this `pendingBlockedReason`. */
+  | { blocked: PendingMutationBlockedReason }
+  | "all";
+
+export interface EntryReads {
+  /** The operation's name, such as "commitPush", for diagnostics. Stores ignore it. */
+  op: string;
+  entries: EntryLookup[];
+  /** Blobs whose hash the transaction checks. */
+  blobs: string[];
+}
+
+/** Delete `remove`, then put `put` and `blobs`. A record may be in both when it releases a unique path. */
+export interface EntryWrites {
+  remove: string[];
+  put: EntryRecord[];
+  blobs: BlobRecord[];
+  /** Change in sync progress counts, for stores that cache them. */
+  progress: SyncProgressCounts;
+}
+
+export type EntryOp =
+  | { reconcile: SyncReconcileEntryUpdate[] }
+  | { commitPush: { expected: SyncEntryStateRow | null; next: SyncEntryStateRow; blob: boolean }[] }
+  | { ensure: string }
+  | { applyRemote: RemoteSyncEntryRow }
+  | { clearRemote: string }
+  | { applyLocal: LocalSyncEntryRow }
+  | { clearLocal: string }
+  | { upsert: { entry: SyncEntryRow; localPath: string | null } }
+  | { delete: string }
+  | { markDirty: { mutation: PendingMutationRow; requireBaseBlob: boolean } }
+  | { unblock: PendingMutationBlockedReason }
+  | { clearMutation: string }
+  | { markClean: string }
+  | { defer: DeferredSyncFile[] };
+
+export type EntryQueryInput =
+  | { remote: string } | { remoteAt: string } | "remotes"
+  | { local: string } | { localAt: string } | "locals"
+  | { entry: string } | { entryAt: string } | "entries"
+  | { state: string } | { states: string[] }
+  | { dirty: string } | { pending: { limit: number | null; exclude: string[] } }
+  | { blocked: PendingMutationBlockedReason }
+  | "reconcileStates" | "progress";
+
+export type EntryScanFields = "reconcile" | "local" | "remote" | "remotePaths";
+
+/** Rust decides every record. */
+export interface SyncEntryTables {
+  readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]>;
+  /** Deliver projected pages in primary key order from one snapshot with a fixed total.
+   * Call visit synchronously for each page, including one empty page for an empty snapshot. */
+  scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void): Promise<void>;
+  /**
+   * Atomically read the records and blob hashes, call `decide` synchronously and apply its writes.
+   * Rows follow the order of `reads`. A missing blob is `null`. Throwing from `decide` aborts.
+   * Returns false without writing when `decide` returns null.
+   */
+  transactEntries(
+    reads: EntryReads,
+    decide: (entries: EntryRecord[][], blobHashes: (string | null)[]) => EntryWrites | null,
+  ): Promise<boolean>;
+}
+
+export interface SyncBlobStore {
+  getBlob(blobId: string): Promise<CachedSyncBlobRow | null>;
+  putBlob(blob: CachedSyncBlobRow): Promise<void>;
+}
+
+export interface SyncStoreLifecycle {
+  close(): Promise<void>;
+}
+
+export interface DeferredSyncFileStore {
+  get(entryId: string): Promise<DeferredSyncFile | undefined>;
+  getMany(entryIds: string[]): Promise<(DeferredSyncFile | undefined)[]>;
+  list(): Promise<DeferredSyncFile[]>;
+  /** Atomically record the deferral and release any vacated remote path claim. */
+  put(files: DeferredSyncFile[]): Promise<void>;
+  remove(entryIds: string[]): Promise<void>;
+}
+
+export interface TextMergeJournal {
+  get(entryId: string): Promise<PullWriteIntent | undefined>;
+  listEntryIds(): Promise<string[]>;
+  put(intent: PullWriteIntent): Promise<void>;
+  remove(entryId: string): Promise<void>;
+}
+
+export interface SyncStore
+  extends SyncConnectionStore,
+    SyncEntryStore,
+    SyncCursorStore,
+    SyncMutationStore,
+    SyncEntryTables,
+    SyncBlobStore,
+    SyncStoreLifecycle {
+  readonly textMerges: TextMergeJournal;
+  /** Present on hosts offering device-specific file selection. */
+  readonly deferredFiles?: DeferredSyncFileStore;
+}

@@ -102,20 +102,10 @@ Synch lokale Änderungen hochlädt und Remote-Änderungen herunterlädt.
 
 ### Selbst gehostetes Synch
 
-Die Cloudflare-Deployment-Anleitung stellt Synch auf Ihrem eigenen
-Cloudflare-Konto bereit. Für ein Deployment ohne Cloudflare verwenden Sie die
-Docker/systemd-Anleitung.
-
-Sie können Synch in folgenden Umgebungen betreiben:
-
-- Cloudflare
-- Docker
-- Ihrer eigenen Hardware mit systemd
-
-Siehe die Deployment-Anleitungen:
+Sie können Synch in Ihrem Cloudflare-Konto bereitstellen oder mit Docker Compose auf Ihrem eigenen Server betreiben.
 
 - [Cloudflare-Deployment](https://synch.run/de/self-hosting)
-- [Docker/systemd-Deployment](https://synch.run/de/self-hosting-docker)
+- [Docker-Deployment](https://synch.run/de/self-hosting-docker)
 
 Nach dem Deployment legen Sie in den Plugin-Einstellungen die benutzerdefinierte
 API-Basis-URL fest.

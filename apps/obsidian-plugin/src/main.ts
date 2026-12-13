@@ -1,4 +1,5 @@
-import { Notice, Platform, Plugin, setIcon, TFile, type TAbstractFile } from "obsidian";
+import { initializeSyncRuntime } from "@synch/sync-runtime";
+import { Notice, Platform, Plugin, PluginSettingTab, type SettingDefinitionItem, setIcon, TFile, type TAbstractFile } from "obsidian";
 
 import { t } from "./i18n";
 import { registerSynchAccountCommands, registerSynchCommands } from "./ui/commands";
@@ -20,6 +21,15 @@ import { SynchSettingTab } from "./ui/settings/settings-tab";
 
 const QUIT_IN_FLIGHT_SYNC_GRACE_MS = 3_000;
 
+// The normal settings and diagnostic formatters both depend on WebAssembly.
+class StartupFailureTab extends PluginSettingTab {
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    return [
+      { name: t("sync.label"), desc: t("sync.runtimeUnavailable") },
+    ];
+  }
+}
+
 export default class SynchPlugin extends Plugin {
   private controller: SynchPluginController | null = null;
   private startupSyncNotice: Notice | null = null;
@@ -31,6 +41,14 @@ export default class SynchPlugin extends Plugin {
   private settingsTab: SynchSettingTab | null = null;
 
   async onload(): Promise<void> {
+    try {
+      initializeSyncRuntime();
+    } catch {
+      this.addSettingTab(new StartupFailureTab(this.app, this));
+      new Notice(t("sync.runtimeUnavailable"), 10_000);
+      return;
+    }
+
     const controller = new SynchPluginController({
       plugin: this,
       refreshUi: () => {

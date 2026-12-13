@@ -1,0 +1,60 @@
+{
+  "password": "migration fixture 🔐",
+  "binding": {
+    "vaultId": "볼트",
+    "userId": "alice"
+  },
+  "context": {
+    "vaultId": "볼트",
+    "userId": "alice",
+    "requestId": "request-1",
+    "accessVersion": 1
+  },
+  "key": "NA8Y5AuuEitFSuAC0s7QuXQTj02JXpaalB3qHpxkA/0=",
+  "v1": {
+    "version": 1,
+    "keyVersion": 1,
+    "kdf": {
+      "name": "argon2id",
+      "memoryKiB": 32,
+      "iterations": 2,
+      "parallelism": 2,
+      "salt": "WdcqYfslAP8ABIJSDq0bOw=="
+    },
+    "wrap": {
+      "algorithm": "aes-256-gcm",
+      "nonce": "k3PJqVOXIiV+2WEv",
+      "ciphertext": "HzXoFwbE3gm1vm2DhU+7b+VyhCGa2kw5erIbpQ2iY3uR7Cp2EGi5C8cg3LezWU++"
+    }
+  },
+  "v2": {
+    "version": 2,
+    "keyVersion": 1,
+    "binding": {
+      "vaultId": "볼트",
+      "userId": "alice"
+    },
+    "kdf": {
+      "name": "argon2id",
+      "memoryKiB": 32,
+      "iterations": 2,
+      "parallelism": 2,
+      "salt": "jAyB7LM1qNYDfj/OPfDmCA=="
+    },
+    "wrap": {
+      "algorithm": "aes-256-gcm",
+      "nonce": "F8/p7/NvXGIqW2zW",
+      "ciphertext": "She2jFyGVwmyrWG0Ka2bz7GyoC7sMsTSkocRIdovHyw1eaHwnWBgkEBanIGCnXdj"
+    }
+  },
+  "receiver": {
+    "publicKey": "L+ZyIEEpLKwO1eagXllhFNY+DKok6dibgtm1LklrOexyxkhEcbcNWOGVulqmP8U9AKp9uCnCb3WAkQa17FoF8CmImoyvwsAnJegPnpq1AQcjL8cAeodqbcCJmRKuqCAZBnSr2vAml9q19FanyEtUDoVMkDFwBkklNQyCaeZk9WYlCxlDeuAtr1Oh/egoIMp4GzSc8DVQ8tLJVSN/9taMGcSkDWqGltXP3fCEWEG+SaYC9Xm7lWigb+mr1YEu4BYuyplOPQoGK8uvKAcfpnpUh7mq76CxmRHF6TbKdswWYNtYKTNaKrpKWDnNNnCZy+yClFSVFZUqOqNcHcqoUMipqqGrB4JdUug4J/Ix9zGVm6Cp2ZMgVWSsfYQdjJrClcox9exnCccmg2ArAdOcBHVNgMvJsCk8tLO5ehUUNFuKlCkcivN12jQjuuGoKBOePAk+AWs5NeJ1QZqs4pEFAqbL5TG6EWqJ6pS2QIRhyck5kdGF6LMat4xGgiVBGpvD81sqt0kqlSldhQBAyiWtmuYrRHy6DkpE9kujQkG8pnlRPbERfPNAS1ICPGZlxDQ7xJN35yZPmvtX7rS+AtQP3ItGRsrEH7q9A7OtffAyEOgkegM9CkDGMnBA1mkOdMWUZ3CSvMx515soRBHJPqgrcIhVoTFJDkNACotzJ+SZSOqcnhky2rsm0niZRUJ3MRJebHN3EuJxPnWfYaxE4sBF4Csq/8eFNGLAEPZrtSNJH1RzrlrIS8AxEZUW5YqM83HDZ1xfMqCN1jaDUjYXJvY6wvu4qpV5e3QrVdspkEMAzjeJqBSwF8Kd1wXFb/UDy7VP72qAoaAGxOawDTMlFDMintGDJ0IU1PymFWiI1lhPXleZzOExNmWp5KUG2OLP77ozGwaXfWYseiYbj9VOx6ceChNo6OyVHROJ/Kan56I/UcsmsxquMWxRAlwRyCZbKVSP+ts6p8sw74i9TmfISOh9gyHK7WjDAZbOrGhMkqbAA5JQusSdcwtHEYK+kWWWU2e/5Vy3YQRxCBR1laS+4sVwWGAE4wAdLMBvMhqtZ8mk+1tZaNSLPnc8leBNdnmAeocyt3Qp0kyL1RseKFmazyi2IlAJCjie+VVaijVIU8MC2JBe70xS2IJ6DJvJbIo1eMkzTnWDZhMr5YOoElJt29UlKNiijeIXmNIDPLsT3cMZq7cqVaQ6bfe3oCc85JMQlzqQ4FLPyaSNW6lGcPUe6JCIFgiDtCSl5iZta2y7AA0GPbYxHJcJ+KAw73VWBOMYowsd4rqfG1EE4WFzglUwoYOezHsBwucOzFzPIEYuUXu7MFaNjPNN6aWaJ1twzCZK/7E1dSNsiVuU44qcxRKUQmU2NKyBVEZ1c+aS+9OVoVsmxVSXKfA80UCDkUqnLQF3TOB9oCw/cSRaXDJyhnrDYTplzwKfwstNX+K1a9UeI+kay/oNHYGsj7QMDFtlpny5FONsqwMk2EjA1UpOZAWHpdTP1OzFSAimcoOutpq35QRiZ/ILlFYEA8oJzIY3XxxZSnEc+1jB088Q6JgVoQm/AucqW7fLIU5krUVWnK5StkeCmKUV4kErI9hxiap31EHR1V/ur4kfbmVwZZPy6Q5rczGn7AIiMw==",
+    "privateKey": "+y0esrVJmmxEdltbC6onDbzaPnPSFtkNUIQX8G5MwQc="
+  },
+  "transfer": {
+    "version": 2,
+    "algorithm": "x-wing-aes-256-gcm",
+    "ciphertext": "YbD/STR4WVUfc/1WCKvg+KQHCMUK4ZlISCvaiioDUcVW4wakbJclFUtLcfPAg75/NCDVs7jpxhnJIndUqGXXQB1o/77pZ2ZMk2eZUJ8iHp37uTAWbKx6a/s8dUN4Lr5Sr3yYpPqOMk8rfrVsrF/jAaovgQnFadyV2qomOFv7XSTDi4XfHfsYYbO2hnCcCoDGHPm/Fwe4SoE0PwoMlwLBd0izkTMG8MRt39g9h/2k89dpUHUtbpRTRSpsSJphRvCViTv/BjNsODL6cNWPUaJiOTZvVc7JZrzwLY985RgjVmWo4RBcmB9AuxmGLIcJdo8nYL/bwPE50fgj8T95joaSaqDeJ/83cfZG8VwTNX0i5NTSJ/WH6BMDVPqE0MN7o71nQuIHDjtOg8NTvOlas8W7WAUStQcdWNHmG9ePHqhI98TTut4rVItgbLraguhhIbhSzCdeFU2ZXyJ4trQ0eqJzGfCd5tFNfJXv6pPA+LTqSufRlMmeYxh8aVO8zxBa/coLzUWx+MClGXrsCUbZMAB6z3aiPGhzuPLhO/uLgOGRDldnbvSgrBnBHrwYky0fagO4rnqWymAhaEDPg3qmgkxnPa/YhnM/xR+VkXiBnmyg+kAkcPVwggKA+BiSk/JPtsn7gYBRRMRkDj+3w1AiZ3H100ylOpjAon2J2zhDpY2LknRMWEngYjV4A30q2teuX28q1/Rm8J+tLJKNulD3CH8Ew5/CkS+lpVC5UjxwgRxcU2hfQ/hh+A9/JBtggkGp9+65NiKKVmjup6iOF5i79Q1I16Jnr8xc2NDEVi8BvuwMWA9AWOabrIwTt/XqORf2zhJjeVG5iHLOuKmXd0xgejSX6j2uc2yGz2XDFovwXkKGsmt3MasE3pcC8FZlsCXKd9xKs5r5SkC4BWZdf1rC0K3g8W1Th1P+LIJIc+6+N7qtAdcCsFeBOU07RKc0ZCuXMWVQwB8mvBa6pQ3R+c0juGsAVszNz3DEblxgKmOTZJeJ0yrOWLI7rNn/xooXRrZuHlbH9jBvQc8sk9Xr3YJH0p90H7e6sXivFB0VKgYN09rjQMHYCu5YD4BdiCEZwCAIzNsWKP2+EJeSVHJIZmVy6HKYsemCD+rVS1ZsREkN8WvTuTXBIGv3k6A2mkkKxXKcTx3bMQND3RbefwL5MjN1bQc3wM63TLO8bG/R8ylTbyWlPMLFiQdbdmiSAF69Fk/ub8BTs2DzSrq1GJQXrGYjJznhee42Yvmo4h5Cu+AdpuSgEOo+ULtyShqZ6rNR4TZhu3LTHjkOTh70ioNIm8WnIFk06Jy9IedBDBslqIgpGq38BczlFIg9ky/HPEiXUUj7fHcAHNRxbfP57QejJMcldvT0fKKltsPeGKworICCuuAxUwsCUoQOseV3Ju0uhDvau3uz2jqAPgGTArudojmiZ661sqFARRgHT6Mo1vPyQVCzLZIPiLJb87kSZqx6wTFiryGXN/P5ZpFwLsutEelvkgysTdzfgpu4FYagaAPxqTmuvCJMMnlCQsqW0oM/UF8qaaHlrPrjw1RXXaLpC1uaIezz7nOKDvs7EnzTrn6auw=="
+  },
+  "code": "bf8e-0a70-1ab5-4f63-6d92-6490-54f6-89c9"
+}

@@ -1,5 +1,6 @@
 import { App, Plugin, PluginSettingTab, type SettingDefinitionItem } from "obsidian";
 
+import { ServerVersionRow } from "./server-version";
 import type { SynchUiEvent } from "../ui-events";
 import type { SynchSettingsController } from "./controller";
 import {
@@ -19,6 +20,7 @@ export class SynchSettingTab extends PluginSettingTab {
   private syncRowControls: SyncRowSettingControls | null = null;
   private storageRowControls: StorageRowSettingControls | null = null;
   private syncDiagnosticsControls: SyncDiagnosticsSettingControls | null = null;
+  private serverVersion = new ServerVersionRow();
   private showSelfHostedServerUrl: boolean | null = null;
 
   constructor(
@@ -89,12 +91,14 @@ export class SynchSettingTab extends PluginSettingTab {
     this.syncRowControls = null;
     this.storageRowControls = null;
     this.syncDiagnosticsControls = null;
+    this.serverVersion = new ServerVersionRow();
     super.hide();
   }
 
   private createDefinitionsHost(): SynchSettingDefinitionsHost {
     return {
       app: this.app,
+      serverVersion: this.serverVersion,
       controller: this.controller,
       showSelfHostedServerUrl: this.showSelfHostedServerUrl,
       setShowSelfHostedServerUrl: (value) => {

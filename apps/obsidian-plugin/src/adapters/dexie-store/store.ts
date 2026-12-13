@@ -1,41 +1,17 @@
-import type {
-  AcceptedPushMutationRow,
-  CachedSyncBlobRow,
-  DeferredSyncFileStore,
-  LocalSyncEntryRow,
-  MarkEntryDirtyOptions,
-  PendingMutationBlockedReason,
-  PendingMutationRow,
-  RemoteSyncEntryRow,
-  SyncConnection,
-  SyncEntryRow,
-  SyncEntryStateRow,
-  SyncProgressCounts,
-  SyncReconcileEntryState,
-  SyncReconcileEntryUpdate,
-  SyncStore,
-  TextMergeJournal,
-} from "@synch/sync-client/store";
 import {
-  applyAcceptedPushToEntry,
-  clearPendingMutation,
-  copyRemoteToBase,
-  createEmptyEntryRecord,
-  hasPendingMutationRecord,
-  isPresent,
-  normalizeEntryRecord,
-  normalizePendingMutation,
-  planAcceptedPushApply,
-  sortEntryRows,
+  EntryStore,
+  countEntryProgress,
   toBlobRecord,
   toCachedBlobRow,
-  toCombinedEntryRow,
-  toDirtyEntryRecord,
-  toEntryStateRow,
-  toLocalEntryRow,
-  toPendingMutationRow,
-  toRemoteEntryRow,
-} from "@synch/sync-client/store/entry-record";
+  type CachedSyncBlobRow,
+  type DeferredSyncFileStore,
+  type EntryLookup,
+  type EntryReads,
+  type SyncConnection,
+  type SyncProgressCounts,
+  type SyncStore,
+  type TextMergeJournal,
+} from "@synch/sync-runtime/store";
 import {
   METADATA_ID,
   MIN_PENDING_CREATED_AT,
@@ -43,16 +19,17 @@ import {
   syncStoreDbName,
 } from "./database";
 import { toSyncConnection } from "./mappers";
-import type { BlobRecord, EntryRecord, MetadataRecord } from "./records";
+import type { EntryRecord, MetadataRecord } from "./records";
 
-const ACCEPTED_PUSH_BATCH_MAX_RETRIES = 3;
 // Rebuild snapshots written before metadata updates became atomic, once on upgrade.
 const PROGRESS_SNAPSHOT_VERSION = 1;
 
-export class DexieSyncStore implements SyncStore {
+/** IndexedDB tables and indexes. Rust decides every entry record. */
+export class DexieSyncStore extends EntryStore implements SyncStore {
   private readonly db: SyncDexieDatabase;
 
   constructor(private readonly localVaultId: string) {
+    super();
     this.db = new SyncDexieDatabase(syncStoreDbName(localVaultId));
   }
 
@@ -68,16 +45,11 @@ export class DexieSyncStore implements SyncStore {
     getMany: (ids) => this.db.deferredFiles.bulkGet(ids),
     list: () => this.db.deferredFiles.toArray(),
     put: async (files) => {
-      await this.db.transaction("rw", this.db.entries, this.db.deferredFiles, async () => {
-        const entries = await this.db.entries.bulkGet(files.map(file => file.entryId));
-        const moved = entries.flatMap((entry, index) => {
-          const file = files[index];
-          if (!entry?.remotePathKey || entry.remotePathKey === file.path ||
-              entry.remoteRevision >= file.revision) return [];
-          return [normalizeEntryRecord({ ...entry, remotePath: null })];
-        });
-        if (moved.length) await this.db.entries.bulkPut(moved);
-        await this.db.deferredFiles.bulkPut(files);
+      const { entries, blobs, metadata, deferredFiles } = this.db;
+      // The entry transaction below joins this one.
+      await this.db.transaction("rw", entries, blobs, metadata, deferredFiles, async () => {
+        await this.deferEntries(files);
+        await deferredFiles.bulkPut(files);
       });
     },
     remove: (ids) => this.db.deferredFiles.bulkDelete(ids),
@@ -115,197 +87,65 @@ export class DexieSyncStore implements SyncStore {
     });
   }
 
-  async ensureEntry(entryId: string): Promise<void> {
-    await this.updateEntry(entryId, (existing) => existing ?? createEmptyEntryRecord(entryId));
+  async readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]> {
+    const found: EntryRecord[][] = [];
+    for (const lookup of lookups) found.push(await this.lookup(lookup));
+    return found;
   }
 
-  async getRemoteStateById(entryId: string): Promise<RemoteSyncEntryRow | null> {
-    const row = await this.db.entries.get(entryId);
-    return row?.remoteKnown ? toRemoteEntryRow(row) : null;
-  }
-
-  async getRemoteStateByPath(path: string): Promise<RemoteSyncEntryRow | null> {
-    const row = await this.db.entries.where("remotePathKey").equals(path).first();
-    return row?.remoteKnown ? toRemoteEntryRow(row) : null;
-  }
-
-  async listRemoteStates(): Promise<RemoteSyncEntryRow[]> {
-    return sortEntryRows(
-      (await this.db.entries.toArray())
-        .filter((row) => row.remoteKnown)
-        .map(toRemoteEntryRow),
-    );
-  }
-
-  async applyRemoteState(entry: RemoteSyncEntryRow): Promise<void> {
-    await this.updateEntry(entry.entryId, (existing) => {
-      const updated: EntryRecord = {
-        ...(existing ?? createEmptyEntryRecord(entry.entryId)),
-        remoteKnown: true,
-        remotePath: entry.path,
-        remoteRevision: entry.revision,
-        remoteBlobId: entry.blobId,
-        remoteHash: entry.hash,
-        remoteDeleted: entry.deleted,
-        remoteUpdatedAt: entry.updatedAt,
-      };
-
-      if (!existing?.dirty) {
-        copyRemoteToBase(updated);
+  protected override async forEachEntryPage(visit: (page: EntryRecord[], total: number) => void): Promise<void> {
+    const { entries } = this.db;
+    await this.db.transaction("r", entries, async () => {
+      const total = await entries.count();
+      if (total === 0) return visit([], 0);
+      let after: string | undefined;
+      let seen = 0;
+      while (seen < total) {
+        const query = after === undefined ? entries.toCollection() : entries.where(":id").above(after);
+        const page: EntryRecord[] = await query.limit(EntryStore.pageSize).toArray();
+        const last = page[page.length - 1]?.entryId;
+        if (typeof last !== "string" || (after !== undefined && last <= after)) {
+          throw new Error("Incomplete sync entry snapshot.");
+        }
+        // Let Dexie issue the next request before the transaction can auto-commit.
+        visit(page, total);
+        after = last;
+        seen += page.length;
       }
-
-      return updated;
     });
   }
 
-  async clearRemoteState(entryId: string): Promise<void> {
-    await this.updateEntry(entryId, (existing) => {
-      if (!existing || (!existing.localKnown && !existing.dirty)) return null;
-      return {
-        ...existing,
-        remoteKnown: false,
-        remotePath: null,
-        remoteRevision: 0,
-        remoteBlobId: null,
-        remoteHash: null,
-        remoteDeleted: true,
-        remoteUpdatedAt: 0,
-      };
+  private async recountProgress(): Promise<SyncProgressCounts> {
+    const counts = { completedEntries: 0, totalEntries: 0 };
+    await this.forEachEntryPage(page => {
+      const delta = countEntryProgress(page);
+      counts.completedEntries += delta.completedEntries;
+      counts.totalEntries += delta.totalEntries;
     });
+    return counts;
   }
 
-  async getLocalStateById(entryId: string): Promise<LocalSyncEntryRow | null> {
-    const row = await this.db.entries.get(entryId);
-    return row?.localKnown ? toLocalEntryRow(row) : null;
-  }
-
-  async getLocalStateByPath(path: string): Promise<LocalSyncEntryRow | null> {
-    const row = await this.db.entries.where("localPathKey").equals(path).first();
-    return row?.localKnown ? toLocalEntryRow(row) : null;
-  }
-
-  async listLocalStates(): Promise<LocalSyncEntryRow[]> {
-    return sortEntryRows(
-      (await this.db.entries.toArray())
-        .filter((row) => row.localKnown)
-        .map(toLocalEntryRow),
-    );
-  }
-
-  async applyLocalState(entry: LocalSyncEntryRow): Promise<void> {
-    await this.updateEntry(entry.entryId, (existing) => ({
-      ...(existing ?? createEmptyEntryRecord(entry.entryId)),
-      localKnown: true,
-      localPath: entry.path,
-      localBlobId: entry.blobId,
-      localHash: entry.hash,
-      localDeleted: entry.deleted,
-      localUpdatedAt: entry.updatedAt,
-      localMtime: entry.localMtime,
-      localSize: entry.localSize,
-    }));
-  }
-
-  async clearLocalState(entryId: string): Promise<void> {
-    await this.updateEntry(entryId, (existing) => {
-      if (!existing || (!existing.remoteKnown && !existing.dirty)) return null;
-      return {
-        ...existing,
-        localKnown: false,
-        localPath: null,
-        localBlobId: null,
-        localHash: null,
-        localDeleted: true,
-        localUpdatedAt: 0,
-        localMtime: null,
-        localSize: null,
-      };
+  async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
+    return await this.db.transaction("rw", this.db.entries, this.db.blobs, this.db.metadata, async () => {
+      const entries = await this.readEntries(reads.entries);
+      const blobs = reads.blobs.length ? await this.db.blobs.bulkGet(reads.blobs) : [];
+      const writes = decide(entries, blobs.map((blob) => blob?.hash ?? null));
+      if (!writes) return false;
+      if (writes.remove.length) await this.db.entries.bulkDelete(writes.remove);
+      if (writes.put.length) await this.db.entries.bulkPut(writes.put);
+      if (writes.blobs.length) await this.db.blobs.bulkPut(writes.blobs);
+      await this.applyProgressDelta(writes.progress);
+      return true;
     });
-  }
-
-  async getEntryById(entryId: string): Promise<SyncEntryRow | null> {
-    const row = await this.db.entries.get(entryId);
-    return row ? toCombinedEntryRow(row) : null;
-  }
-
-  async getEntryByPath(path: string): Promise<SyncEntryRow | null> {
-    const local = await this.db.entries.where("localPathKey").equals(path).first();
-    if (local?.localKnown) {
-      return toCombinedEntryRow(local);
-    }
-
-    const remote = await this.db.entries.where("remotePathKey").equals(path).first();
-    if (!remote?.remoteKnown) {
-      return null;
-    }
-
-    if (remote.localKnown && remote.localPath !== path) {
-      return null;
-    }
-    return toCombinedEntryRow(remote);
-  }
-
-  async getEntryStateById(entryId: string): Promise<SyncEntryStateRow | null> {
-    const row = await this.db.entries.get(entryId);
-    return row ? toEntryStateRow(row) : null;
-  }
-
-  async listEntries(): Promise<SyncEntryRow[]> {
-    return sortEntryRows(
-      (await this.db.entries.toArray())
-        .map(toCombinedEntryRow)
-        .filter((entry): entry is SyncEntryRow => !!entry),
-    );
   }
 
   async countSyncProgress(): Promise<SyncProgressCounts> {
-    const metadata = await this.readMetadata();
-    if (hasProgressSnapshot(metadata)) {
-      return toProgressCounts(metadata);
-    }
+    const progress = cachedProgress(await this.readMetadata());
+    if (progress) return progress;
 
     return await this.db.transaction("rw", this.db.entries, this.db.metadata,
       () => this.ensureProgressSnapshot(),
     );
-  }
-
-  async getOrCreateEntryId(path: string): Promise<string> {
-    const existing = await this.getEntryByPath(path);
-    if (existing) {
-      return existing.entryId;
-    }
-
-    return crypto.randomUUID();
-  }
-
-  async upsertEntry(entry: SyncEntryRow, localPath = entry.path): Promise<void> {
-    await this.updateEntry(entry.entryId, () => ({
-      ...createEmptyEntryRecord(entry.entryId),
-      remoteKnown: true,
-      remotePath: entry.path,
-      remoteRevision: entry.revision,
-      remoteBlobId: entry.blobId,
-      remoteHash: entry.hash,
-      remoteDeleted: entry.deleted,
-      remoteUpdatedAt: entry.updatedAt,
-      basePath: entry.path,
-      baseRevision: entry.revision,
-      baseBlobId: entry.blobId,
-      baseHash: entry.hash,
-      baseDeleted: entry.deleted,
-      localKnown: true,
-      localPath,
-      localBlobId: entry.blobId,
-      localHash: entry.hash,
-      localDeleted: entry.deleted,
-      localUpdatedAt: entry.updatedAt,
-      localMtime: entry.localMtime,
-      localSize: entry.localSize,
-    }));
-  }
-
-  async deleteEntry(entryId: string): Promise<void> {
-    await this.updateEntry(entryId, () => null);
   }
 
   async getCursor(): Promise<number> {
@@ -324,191 +164,6 @@ export class DexieSyncStore implements SyncStore {
     });
   }
 
-  async markEntryDirty(
-    mutation: PendingMutationRow,
-    options: MarkEntryDirtyOptions = {},
-  ): Promise<void> {
-    const normalized = normalizePendingMutation(mutation);
-    const update = () => this.updateEntry(normalized.entryId, (existing) =>
-      toDirtyEntryRecord(existing ?? createEmptyEntryRecord(normalized.entryId), normalized),
-    );
-    if (options.requireBaseBlob) {
-      await this.db.transaction("rw", this.db.entries, this.db.metadata, this.db.blobs, async () => {
-        await this.assertRequiredBaseBlob(normalized);
-        await update();
-      });
-    } else {
-      await update();
-    }
-  }
-
-  async replaceDirtyEntry(
-    mutation: PendingMutationRow,
-    options: MarkEntryDirtyOptions = {},
-  ): Promise<void> {
-    await this.markEntryDirty(mutation, options);
-  }
-
-  async getDirtyEntryMutation(entryId: string): Promise<PendingMutationRow | null> {
-    const row = await this.db.entries.get(entryId);
-    return row ? toPendingMutationRow(row) : null;
-  }
-
-  async listDirtyEntries(limit?: number, excludedEntryIds?: ReadonlySet<string>): Promise<PendingMutationRow[]> {
-    let collection = this.db.entries
-      .where("[pendingStatus+pendingCreatedAt+entryId]")
-      .between(
-        ["pending", MIN_PENDING_CREATED_AT, ""],
-        ["pending", [], []],
-      );
-    if (excludedEntryIds?.size) {
-      collection = collection.filter((row) => !excludedEntryIds.has(row.entryId));
-    }
-    if (limit !== undefined) {
-      collection = collection.limit(limit);
-    }
-
-    const rows = await collection.toArray();
-    return rows.map((row) => toPendingMutationRow(row)).filter(isPresent);
-  }
-
-  async updateDirtyEntry(mutation: PendingMutationRow): Promise<void> {
-    await this.markEntryDirty(mutation);
-  }
-
-  async listBlockedDirtyEntriesByReason(
-    reason: PendingMutationBlockedReason,
-  ): Promise<PendingMutationRow[]> {
-    const blocked = await this.db.entries
-      .where("pendingStatus")
-      .equals("blocked")
-      .filter((entry) => entry.pendingBlockedReason === reason)
-      .toArray();
-    return blocked.map((row) => toPendingMutationRow(row)).filter(isPresent);
-  }
-
-  async unblockDirtyEntriesByReason(reason: PendingMutationBlockedReason): Promise<void> {
-    await this.db.entries
-      .where("pendingStatus")
-      .equals("blocked")
-      .filter((entry) => entry.pendingBlockedReason === reason)
-      .modify({
-        pendingStatus: "pending",
-        pendingBlockedReason: null,
-        pendingBlockedEncryptedSizeBytes: null,
-        pendingBlockedMaxFileSizeBytes: null,
-      });
-  }
-
-  async clearDirtyEntryByMutationId(mutationId: string): Promise<void> {
-    await this.db.transaction("rw", this.db.entries, this.db.metadata, async () => {
-      const entry = await this.db.entries.where("pendingMutationId").equals(mutationId).first();
-      if (entry) await this.writeEntryChange(entry, clearPendingMutation(entry));
-    });
-  }
-
-  async markEntryClean(entryId: string): Promise<void> {
-    await this.updateEntry(entryId, (existing) => existing && clearPendingMutation(existing));
-  }
-
-  async listReconcileEntryStates(): Promise<SyncReconcileEntryState[]> {
-    return (await this.db.entries.toArray()).map((row) => ({
-      entryId: row.entryId,
-      remote: row.remoteKnown ? toRemoteEntryRow(row) : null,
-      local: row.localKnown ? toLocalEntryRow(row) : null,
-      dirty: toPendingMutationRow(row),
-    }));
-  }
-
-  async applyReconcileEntryUpdates(
-    updates: SyncReconcileEntryUpdate[],
-  ): Promise<void> {
-    if (updates.length === 0) {
-      return;
-    }
-
-    await this.db.transaction(
-      "rw",
-      this.db.entries,
-      this.db.blobs,
-      this.db.metadata,
-      async () => {
-        const existingRows = await this.db.entries.bulkGet(
-          updates.map((update) => update.entryId),
-        );
-        const rowsToPut: EntryRecord[] = [];
-        const rowsBeforePut: Array<EntryRecord | null> = [];
-        const entriesToDelete: EntryRecord[] = [];
-
-        for (let index = 0; index < updates.length; index += 1) {
-          const update = updates[index];
-          const existingRow = existingRows[index] ?? null;
-          if (update.deleteEntry) {
-            if (existingRow) {
-              entriesToDelete.push(existingRow);
-            }
-            continue;
-          }
-
-          let row = existingRow ?? createEmptyEntryRecord(update.entryId);
-          if (update.dirty !== undefined) {
-            if (update.dirty === null) {
-              row = clearPendingMutation(row);
-            } else {
-              const mutation = normalizePendingMutation(update.dirty);
-              if (update.requireBaseBlob) {
-                await this.assertRequiredBaseBlob(mutation);
-              }
-              row = toDirtyEntryRecord(row, mutation);
-            }
-          } else if (update.clearDirty) {
-            row = clearPendingMutation(row);
-          }
-
-          if (update.local) {
-            row = {
-              ...row,
-              localKnown: true,
-              localPath: update.local.path,
-              localBlobId: update.local.blobId,
-              localHash: update.local.hash,
-              localDeleted: update.local.deleted,
-              localUpdatedAt: update.local.updatedAt,
-              localMtime: update.local.localMtime,
-              localSize: update.local.localSize,
-            };
-          }
-
-          rowsToPut.push(normalizeEntryRecord(row));
-          rowsBeforePut.push(existingRow);
-        }
-
-        const progressDelta = sumProgressDeltas([
-          ...rowsToPut.map((row, index) =>
-            getProgressDelta(rowsBeforePut[index] ?? null, row),
-          ),
-          ...entriesToDelete.map((row) => getProgressDelta(row, null)),
-        ]);
-
-        // Release an old unique local path before another row claims it. Rows
-        // that still exist are put back below in this same transaction.
-        const claimedPaths = new Set(rowsToPut.flatMap((row, i) =>
-          row.localPathKey && row.localPathKey !== rowsBeforePut[i]?.localPathKey ? [row.localPathKey] : []));
-        const releaseIds = entriesToDelete.map((row) => row.entryId);
-        for (const row of rowsBeforePut) {
-          if (row?.localPathKey && claimedPaths.has(row.localPathKey)) releaseIds.push(row.entryId);
-        }
-        if (releaseIds.length > 0) {
-          await this.db.entries.bulkDelete(releaseIds);
-        }
-        if (rowsToPut.length > 0) {
-          await this.db.entries.bulkPut(rowsToPut);
-        }
-        await this.applyProgressDelta(progressDelta);
-      },
-    );
-  }
-
   async getBlob(blobId: string): Promise<CachedSyncBlobRow | null> {
     const row = await this.db.blobs.get(blobId);
     return row ? toCachedBlobRow(row) : null;
@@ -518,111 +173,55 @@ export class DexieSyncStore implements SyncStore {
     await this.db.blobs.put(toBlobRecord(blob));
   }
 
-  async applyAcceptedPushBatch(
-    accepted: AcceptedPushMutationRow[],
-    options: { remoteVaultKey: Uint8Array },
-  ): Promise<void> {
-    if (accepted.length === 0) {
-      return;
-    }
-
-    for (let attempt = 0; attempt < ACCEPTED_PUSH_BATCH_MAX_RETRIES; attempt += 1) {
-      const initialRows = await this.db.entries.bulkGet(
-        accepted.map((item) => item.mutation.entryId),
-      );
-      const plans = await Promise.all(
-        accepted.map((item, index) =>
-          planAcceptedPushApply(
-            initialRows[index] ?? createEmptyEntryRecord(item.mutation.entryId),
-            item,
-            options.remoteVaultKey,
-          ),
-        ),
-      );
-
-      try {
-        await this.db.transaction(
-          "rw",
-          this.db.entries,
-          this.db.blobs,
-          this.db.metadata,
-          async () => {
-            const existingRows = await this.db.entries.bulkGet(
-              accepted.map((item) => item.mutation.entryId),
-            );
-            const rowsToPut: EntryRecord[] = [];
-            const blobsToPut: BlobRecord[] = [];
-
-            for (let index = 0; index < accepted.length; index += 1) {
-              const item = accepted[index];
-              const row =
-                existingRows[index] ?? createEmptyEntryRecord(item.mutation.entryId);
-              const applied = applyAcceptedPushToEntry(row, item, plans[index]);
-              if (applied === "retry") {
-                throw new AcceptedPushBatchRetryError();
-              }
-              rowsToPut.push(applied);
-
-              if (item.remoteCacheBlob) {
-                blobsToPut.push(toBlobRecord(item.remoteCacheBlob));
-              }
-            }
-
-            const progressDelta = sumProgressDeltas(
-              rowsToPut.map((row, index) =>
-                getProgressDelta(existingRows[index] ?? null, row),
-              ),
-            );
-            await this.db.entries.bulkPut(rowsToPut.map(normalizeEntryRecord));
-            if (blobsToPut.length > 0) {
-              await this.db.blobs.bulkPut(blobsToPut);
-            }
-            await this.applyProgressDelta(progressDelta);
-          },
-        );
-        return;
-      } catch (error) {
-        if (error instanceof AcceptedPushBatchRetryError) {
-          continue;
-        }
-        throw error;
-      }
-    }
-
-    throw new Error("Accepted push batch changed while applying; retry limit exceeded.");
-  }
-
   async close(): Promise<void> {
     this.db.close();
   }
 
-  private async updateEntry(
-    entryId: string,
-    update: (existing: EntryRecord | null) => EntryRecord | null,
-  ): Promise<void> {
-    await this.db.transaction("rw", this.db.entries, this.db.metadata, async () => {
-      const existing = (await this.db.entries.get(entryId)) ?? null;
-      await this.writeEntryChange(existing, update(existing));
-    });
-  }
-
-  private async writeEntryChange(before: EntryRecord | null, after: EntryRecord | null): Promise<void> {
-    if (before === after) return;
-    if (after) {
-      await this.db.entries.put(normalizeEntryRecord(after));
-    } else if (before) {
-      await this.db.entries.delete(before.entryId);
+  private async lookup(lookup: EntryLookup): Promise<EntryRecord[]> {
+    const { entries } = this.db;
+    const one = (row: EntryRecord | undefined) => row ? [row] : [];
+    if (lookup === "all") return await entries.toArray();
+    if ("id" in lookup) return one(await entries.get(lookup.id));
+    if ("localPath" in lookup) return one(await entries.where("localPathKey").equals(lookup.localPath).first());
+    if ("remotePath" in lookup) return one(await entries.where("remotePathKey").equals(lookup.remotePath).first());
+    if ("mutationId" in lookup) {
+      return one(await entries.where("pendingMutationId").equals(lookup.mutationId).first());
     }
-    await this.applyProgressDelta(getProgressDelta(before, after));
+    if ("blocked" in lookup) {
+      return await entries.where("pendingStatus").equals("blocked")
+        .filter((row) => row.pendingBlockedReason === lookup.blocked).toArray();
+    }
+    const { limit, exclude } = lookup.pending;
+    let collection = entries
+      .where("[pendingStatus+pendingCreatedAt+entryId]")
+      .between(["pending", MIN_PENDING_CREATED_AT, ""], ["pending", [], []]);
+    if (exclude.length) {
+      const excluded = new Set(exclude);
+      collection = collection.filter((row) => !excluded.has(row.entryId));
+    }
+    if (limit !== null) collection = collection.limit(limit);
+    return await collection.toArray();
   }
 
-  private async ensureProgressSnapshot(): Promise<SyncProgressCounts> {
+  private async ensureProgressSnapshot(delta?: SyncProgressCounts): Promise<SyncProgressCounts> {
     const metadata = await this.readMetadata();
-    if (hasProgressSnapshot(metadata)) {
-      return toProgressCounts(metadata);
-    }
+    const cached = cachedProgress(metadata, delta);
+    if (cached && !delta) return cached;
 
-    const progress = calculateProgressSnapshot(await this.db.entries.toArray());
+    // Writes are already visible in this transaction. A recount includes the delta.
+    const progress = cached ?? await this.recountProgress();
+    await this.saveMetadata(metadata, progress);
+    return progress;
+  }
+
+  private async applyProgressDelta(delta: SyncProgressCounts): Promise<void> {
+    if (delta.completedEntries || delta.totalEntries) await this.ensureProgressSnapshot(delta);
+  }
+
+  private async saveMetadata(
+    metadata: Pick<MetadataRecord, "remoteVaultId" | "lastPulledCursor"> | null,
+    progress: SyncProgressCounts,
+  ): Promise<void> {
     await this.db.metadata.put({
       id: METADATA_ID,
       remoteVaultId: metadata?.remoteVaultId ?? null,
@@ -631,52 +230,6 @@ export class DexieSyncStore implements SyncStore {
       progressCompletedEntries: progress.completedEntries,
       progressTotalEntries: progress.totalEntries,
     });
-    return progress;
-  }
-
-  private async applyProgressDelta(delta: SyncProgressCounts): Promise<void> {
-    if (delta.completedEntries === 0 && delta.totalEntries === 0) {
-      return;
-    }
-
-    const metadata = await this.readMetadata();
-    if (!hasProgressSnapshot(metadata)) {
-      const progress = calculateProgressSnapshot(await this.db.entries.toArray());
-      await this.db.metadata.put({
-        id: METADATA_ID,
-        remoteVaultId: metadata?.remoteVaultId ?? null,
-        lastPulledCursor: metadata?.lastPulledCursor ?? 0,
-        progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION,
-        progressCompletedEntries: progress.completedEntries,
-        progressTotalEntries: progress.totalEntries,
-      });
-      return;
-    }
-
-    const current = toProgressCounts(metadata);
-    await this.db.metadata.put({
-      id: METADATA_ID,
-      remoteVaultId: metadata?.remoteVaultId ?? null,
-      lastPulledCursor: metadata?.lastPulledCursor ?? 0,
-      progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION,
-      progressCompletedEntries: current.completedEntries + delta.completedEntries,
-      progressTotalEntries: current.totalEntries + delta.totalEntries,
-    });
-  }
-
-  private async assertRequiredBaseBlob(
-    mutation: Required<PendingMutationRow>,
-  ): Promise<void> {
-    if (!mutation.baseBlobId || !mutation.baseHash) {
-      return;
-    }
-
-    const blob = await this.db.blobs.get(mutation.baseBlobId);
-    if (!blob || blob.hash !== mutation.baseHash) {
-      throw new Error(
-        `Dirty entry ${mutation.entryId} requires cached base blob ${mutation.baseBlobId}.`,
-      );
-    }
   }
 
   private async readMetadata(): Promise<MetadataRecord | null> {
@@ -687,99 +240,22 @@ export class DexieSyncStore implements SyncStore {
     metadata: Pick<MetadataRecord, "remoteVaultId" | "lastPulledCursor">,
   ): Promise<void> {
     await this.db.transaction("rw", this.db.entries, this.db.metadata, async () => {
-      const existing = await this.readMetadata();
-      const progress = hasProgressSnapshot(existing)
-        ? toProgressCounts(existing)
-        : await this.ensureProgressSnapshot();
-      await this.db.metadata.put({
-        id: METADATA_ID,
-        remoteVaultId: metadata.remoteVaultId,
-        lastPulledCursor: metadata.lastPulledCursor,
-        progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION,
-        progressCompletedEntries: progress.completedEntries,
-        progressTotalEntries: progress.totalEntries,
-      });
+      const progress = cachedProgress(await this.readMetadata()) ?? await this.recountProgress();
+      await this.saveMetadata(metadata, progress);
     });
   }
 }
 
-class AcceptedPushBatchRetryError extends Error {
-  constructor() {
-    super("Accepted push batch changed while applying.");
-    this.name = "AcceptedPushBatchRetryError";
-  }
+function validProgress(completed: number | undefined, total: number | undefined): SyncProgressCounts | null {
+  if (completed === undefined || total === undefined ||
+      !Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
+      completed < 0 || completed > total) return null;
+  return { completedEntries: completed, totalEntries: total };
 }
 
-function hasProgressSnapshot(
-  metadata: MetadataRecord | null | undefined,
-): metadata is MetadataRecord &
-  Required<Pick<MetadataRecord, "progressCompletedEntries" | "progressTotalEntries">> {
-  return (
-    metadata?.progressSnapshotVersion === PROGRESS_SNAPSHOT_VERSION &&
-    typeof metadata?.progressCompletedEntries === "number" &&
-    Number.isFinite(metadata.progressCompletedEntries) &&
-    typeof metadata.progressTotalEntries === "number" &&
-    Number.isFinite(metadata.progressTotalEntries)
-  );
-}
-
-function toProgressCounts(
-  metadata: MetadataRecord &
-    Required<Pick<MetadataRecord, "progressCompletedEntries" | "progressTotalEntries">>,
-): SyncProgressCounts {
-  return {
-    completedEntries: metadata.progressCompletedEntries,
-    totalEntries: metadata.progressTotalEntries,
-  };
-}
-
-function calculateProgressSnapshot(entries: EntryRecord[]): SyncProgressCounts {
-  return sumProgressDeltas(entries.map((entry) => getProgressDelta(null, entry)));
-}
-
-function getProgressDelta(
-  before: EntryRecord | null,
-  after: EntryRecord | null,
-): SyncProgressCounts {
-  const previous = classifyProgressEntry(before);
-  const next = classifyProgressEntry(after);
-  return {
-    completedEntries: Number(next.completed) - Number(previous.completed),
-    totalEntries: Number(next.counted) - Number(previous.counted),
-  };
-}
-
-function sumProgressDeltas(deltas: SyncProgressCounts[]): SyncProgressCounts {
-  let completedEntries = 0;
-  let totalEntries = 0;
-  for (const delta of deltas) {
-    completedEntries += delta.completedEntries;
-    totalEntries += delta.totalEntries;
-  }
-
-  return { completedEntries, totalEntries };
-}
-
-function classifyProgressEntry(entry: EntryRecord | null): {
-  counted: boolean;
-  completed: boolean;
-} {
-  if (!entry) {
-    return { counted: false, completed: false };
-  }
-
-  const hasPendingMutation = hasPendingMutationRecord(entry);
-  const deleted = entry.localKnown
-    ? entry.localDeleted
-    : entry.remoteKnown
-      ? entry.remoteDeleted
-      : true;
-  if (!hasPendingMutation && deleted) {
-    return { counted: false, completed: false };
-  }
-
-  return {
-    counted: true,
-    completed: entry.remoteKnown && entry.remoteRevision > 0 && !hasPendingMutation,
-  };
+function cachedProgress(metadata: MetadataRecord | null, delta?: SyncProgressCounts): SyncProgressCounts | null {
+  if (metadata?.progressSnapshotVersion !== PROGRESS_SNAPSHOT_VERSION) return null;
+  const current = validProgress(metadata.progressCompletedEntries, metadata.progressTotalEntries);
+  if (!current || !delta) return current;
+  return validProgress(current.completedEntries + delta.completedEntries, current.totalEntries + delta.totalEntries);
 }

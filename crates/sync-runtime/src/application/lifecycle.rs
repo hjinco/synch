@@ -1,0 +1,68 @@
+use super::*;
+use crate::scheduler::Timer;
+use std::rc::Rc;
+
+impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
+    pub fn has_in_flight_sync(&self) -> bool {
+        self.periodic_busy()
+            || self.session.rescans.busy()
+            || self.session.rules.updates.busy()
+            || self.core.scheduler.local.busy()
+            || self.core.scheduler.sync_busy()
+            || self.core.scheduler.timers.armed(Timer::Push)
+    }
+
+    pub fn stop_auto_sync(&self, h: &impl ApplicationHost<S>, all: bool) -> Result<(), S::Error> {
+        // A failed subscription callback must not prevent cancellation.
+        let cleared = self.clear_subscriptions(h);
+        cleared.and(self.stop(h, all))
+    }
+
+    pub async fn stop_watching(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
+        let stopped = self.stop_auto_sync(h, true);
+        self.wait_rescans().await;
+        stopped
+    }
+
+    async fn wait_application(&self) -> Result<(), S::Error> {
+        let periodic = self.wait_periodic().await;
+        self.wait_rescans().await;
+        self.session.rules.updates.reserve().wait().await;
+        periodic
+    }
+
+    pub async fn drain(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
+        let (flushed, waited) = futures_util::future::join(
+            self.core.scheduler.flush_and_wait(h),
+            self.wait_application(),
+        )
+        .await;
+        flushed.and(waited)
+    }
+
+    /// Invalidate queued work before waiting. Keep the store attached until all
+    /// admitted operations settle, then release both resources even on failure.
+    pub async fn dispose<H: ApplicationHost<S>, D: crate::transfer::Host>(
+        self: Rc<Self>,
+        h: H,
+        transfers: crate::transfer::Driver<D>,
+        drain: bool,
+        close: impl AsyncFnOnce(T) -> Result<(), S::Error>,
+        release: impl AsyncFnOnce() -> Result<(), S::Error>,
+    ) -> Result<(), S::Error> {
+        let stopped = self.stop_auto_sync(&h, true);
+        let flushed = if drain { self.drain(&h).await } else { Ok(()) };
+        let runtime = self.clone();
+        let shutdown = self
+            .shutdown(h, transfers, async move || {
+                let waited = runtime.wait_application().await;
+                let closed = match runtime.detach_store() {
+                    Some(store) => close(store).await,
+                    None => Ok(()),
+                };
+                waited.and(closed).and(release().await)
+            })
+            .await;
+        stopped.and(flushed).and(shutdown)
+    }
+}

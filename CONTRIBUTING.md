@@ -42,9 +42,61 @@ drafts are welcome when sharing an approach or getting early feedback.
 
 Thanks for helping make Synch better.
 
+## Lint
+
+On a fresh checkout, run `pnpm build:wasm` and `pnpm -C apps/api cf-typegen`
+to generate the types used by the linter. Then run `pnpm lint` for type-aware
+Oxlint checks across the workspace.
+Warnings and errors both fail the command. Generated bundles and the generated
+route tree are excluded. Test assertions often inspect mock methods without
+calling them, so test files skip the unbound method rule.
+
+Run `pnpm lint:obsidian` to apply the full recommended preset from
+`eslint-plugin-obsidianmd` to the plugin and its shared runtime. Run
+`pnpm lint:all` for both checks. CI runs Oxlint on every pull request
+and ESLint on changes that affect the plugin.
+
+## Type checking
+
+Run `pnpm typecheck` to check every package with the native TypeScript 7 compiler.
+The API and sync test kit still use the TypeScript 5 compiler API to inspect
+source files. The Obsidian ESLint parser also requires TypeScript 5. In packages
+where that version provides the local `tsc`, the check scripts invoke the
+workspace compiler directly.
+
+## API lockfile
+
+Change API dependencies from the repository root with `pnpm --filter @synch/api add`
+or by editing `apps/api/package.json`. Running an install inside `apps/api` uses
+the standalone template's build permissions and lockfile.
+
+After changing API dependencies, run `pnpm install` at the workspace root,
+then `pnpm sync:api-lockfile`. The standalone lockfile in `apps/api` keeps
+the versions selected by the workspace for the API, including its build and
+test tools. When upgrading pnpm, update `packageManager` in both manifests.
+The sync command copies the pinned package manager and its platform binaries
+from the root lockfile without installing packages.
+Run `pnpm check:api-lockfile` to verify the result without changing it.
+
+## Build the sync runtime
+
+Install rustup. The repository pins Rust and the Wasm target in
+`rust-toolchain.toml`. From the workspace root, run:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+pnpm install --frozen-lockfile
+pnpm build:wasm
+```
+
+The plugin build and dev commands regenerate Wasm automatically. Build the native CLI with `pnpm build:cli` and run its tests with `cargo test --locked -p synch-cli -p sync-native`.
+Before running tests, type checks or benchmarks directly, run `pnpm build:wasm`
+after cloning, switching revisions or changing Rust. Restart a running dev
+server after Rust changes. API-only development does not require Rust.
+
 ## Prepare the Obsidian release source
 
-Use Node 24, the pnpm version in `package.json`, Git and tar.
+Install the Rust tools above. Use Node 24, the pnpm version in `package.json`, Git and tar.
 Run these commands from the monorepo root after committing the changes you
 want to review. Both commands read the source at `HEAD`. Local edits, ignored
 files and the plugin's local `.env` stay out of the export.
@@ -71,7 +123,7 @@ used for that release. The export records this value and the source commit in
 
 ### Build an exported copy
 
-From the exported root, run the following commands.
+Install rustup and wasm-bindgen-cli as described above. From the exported root, run the following commands.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -115,10 +167,8 @@ confirm the production review uses the tagged source.
 
 ### Rehearse a release
 
-Obsidian Plugin CI rehearses releases when release scripts, workflows, version
-metadata, build settings, or dependency manifests and lockfiles change. Routine
-source, test, and documentation edits skip the rehearsal. To include it for a
-selected branch, run **Obsidian Plugin CI** manually in GitHub Actions.
+**Release Obsidian plugin** rehearses the selected commit alongside Sync E2E.
+Both checks must pass before the release job updates version metadata or pushes tags.
 
 Run `bash .github/scripts/test-obsidian-release.sh` to rehearse against a local
 Git remote. The rehearsal uses the committed source at `HEAD`.

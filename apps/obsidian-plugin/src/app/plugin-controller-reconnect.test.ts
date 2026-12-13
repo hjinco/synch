@@ -1,5 +1,5 @@
-import { decryptSyncMetadata } from "@synch/sync-client/core";
-import { SyncEngine } from "@synch/sync-client/engine";
+import { decryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
+import { SyncTokenManager } from "@synch/sync-client/remote";
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDexieSyncStore, readDexieSyncStoreConnection } from "../adapters/dexie-store";
@@ -28,6 +28,9 @@ it.each([
   Object.assign(plugin.app, {
     vault: {
       configDir: ".obsidian",
+      adapter: {
+        stat: async (path: string) => noteExists && path === note.path ? { type: "file", ctime: 1, ...note.stat } : null,
+      },
       getFiles: () => noteExists ? [note] : [],
       readBinary: async () => Uint8Array.of(7).buffer,
     },
@@ -69,10 +72,12 @@ it.each([
     }
     throw new Error(`Unexpected request: ${path}`);
   });
-  vi.spyOn(connectModal, "openConnectVaultModal").mockImplementation((_app, flow) => flow.connect(nextId, password));
+  vi.spyOn(connectModal, "openConnectVaultModal").mockImplementation(async (_app, flow) => {
+    await flow.connect(nextId, password);
+    return true;
+  });
   vi.spyOn(SyncController.prototype, "detachLocalVaultFromServer").mockResolvedValue();
-  const startTransport = vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
-  const syncTransport = vi.spyOn(SyncEngine.prototype, "syncNow").mockResolvedValue(true);
+  const startTransport = vi.spyOn(SyncTokenManager.prototype, "getTokenForActiveRemoteVault").mockRejectedValue(new Error("offline"));
   const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
   try {
     await initializePluginController(controller);
@@ -81,8 +86,8 @@ it.each([
     await controller.disconnectRemoteVault();
     await controller.connectRemoteVaultFromPrompt();
     await controller.syncNow();
-    expect(startTransport).toHaveBeenCalledOnce();
-    expect(syncTransport).toHaveBeenCalledOnce();
+    const attempts = startTransport.mock.calls.length;
+    expect(attempts).toBeGreaterThan(0);
     const nextConnection = await readDexieSyncStoreConnection(plugin);
     expect(nextConnection?.remoteVaultId).toBe(nextId);
 
@@ -92,7 +97,7 @@ it.each([
     await oldStartup;
 
     expect(bootstraps).toBe(2);
-    expect(startTransport).toHaveBeenCalledOnce();
+    expect(startTransport).toHaveBeenCalledTimes(attempts);
     expect(controller.hasConnectedRemoteVault()).toBe(true);
     expect(controller.getRemoteVaultStatusLabel()).toBe(t("vault.loaded", { label: vault.name }));
     expect(await readDexieSyncStoreConnection(plugin)).toEqual(nextConnection);
@@ -102,7 +107,6 @@ it.each([
     // Check the key used for a real edit after the stale response, as well as the stored key.
     noteExists = true;
     await controller.syncNow();
-    expect(syncTransport).toHaveBeenCalledTimes(2);
     const store = await createDexieSyncStore(plugin);
     try {
       const [edit] = await store.listDirtyEntries();

@@ -1,0 +1,109 @@
+use super::host::{Files, Host, Intent, Stored};
+use crate::coordinator::{Coordinator, Guard, Resources, Store, retry};
+
+/// Acquire before loading the first ciphertext. Retries reload under the same
+/// budget, and dropping a suspended replay releases it.
+struct Reservation<'a, H: Host>(Files<'a, H>);
+
+impl<H: Host> Drop for Reservation<'_, H> {
+    fn drop(&mut self) {
+        self.0.host.release(&self.0.reservation);
+    }
+}
+
+struct LockedJournal<'a, H: Host> {
+    files: &'a Files<'a, H>,
+    stored: Stored<H::Bytes>,
+    _guard: Guard,
+}
+
+enum Discovery<'a, H: Host> {
+    Gone,
+    Excluded,
+    Ready(LockedJournal<'a, H>),
+}
+
+impl<H: Host> Reservation<'_, H> {
+    async fn discover<'a>(
+        &'a self,
+        id: &str,
+        coordinator: &Coordinator,
+        owners: &impl Store<Error = H::Error>,
+    ) -> Result<Discovery<'a, H>, H::Error> {
+        let host = self.0.host;
+        let watch = coordinator.watch();
+        let Some(stored) = host.journal(id).await? else {
+            return Ok(Discovery::Gone);
+        };
+        if stored.intent.entry_id() != id {
+            return Err(H::invalid("Journal entry does not match its storage key."));
+        }
+        let (path, local_path) = match &stored.intent {
+            Intent::Download(intent) => (&intent.path, intent.local_path.as_ref()),
+            Intent::Merge(intent) => (&intent.path, None),
+        };
+        if host.excluded(path).await? {
+            return Ok(Discovery::Excluded);
+        }
+        let resources = Resources {
+            entries: vec![id.to_owned()],
+            paths: std::iter::once(path).chain(local_path).cloned().collect(),
+        };
+        let guard = watch.request(resources).resolve(owners).await?;
+        Ok(Discovery::Ready(LockedJournal {
+            files: &self.0,
+            stored,
+            _guard: guard,
+        }))
+    }
+}
+
+impl<H: Host> LockedJournal<'_, H> {
+    async fn replay(self) -> Result<bool, H::Error> {
+        let stage = match &self.stored.intent {
+            Intent::Download(intent) => Some(intent.journal_id.clone()),
+            Intent::Merge(_) => None,
+        };
+        let id = self.stored.intent.entry_id().to_owned();
+        if !self.files.replay(self.stored).await? {
+            return Ok(false);
+        }
+        let host = self.files.host;
+        if let Some(stage) = stage {
+            host.for_write()?.discard_staged(&stage).await?;
+        }
+        host.for_write()?.remove_journal(&id).await?;
+        Ok(true)
+    }
+}
+
+/// Retry only discovery. Once replay starts, an error can follow a partial
+/// write. Keep its durable intent for a subsequent pass. An excluded intent
+/// also stays on disk and prevents caching the pass as complete.
+pub async fn recover<H: Host>(
+    coordinator: &Coordinator,
+    owners: &impl Store<Error = H::Error>,
+    host: &H,
+) -> Result<bool, H::Error> {
+    host.for_write()?.restore_files().await?;
+    let mut complete = true;
+    for id in host.journal_ids().await? {
+        let reservation = Reservation(Files {
+            host,
+            reservation: host.reserve_exclusive().await?,
+        });
+        let discovery = retry(
+            async || reservation.discover(&id, coordinator, owners).await,
+            |error| owners.changed(error),
+        )
+        .await?;
+        match discovery {
+            Discovery::Gone => {}
+            Discovery::Excluded => complete = false,
+            // Keep the download/merge executor off every scan and sync future's
+            // stack. Allocate it only when this vault has an intent to replay.
+            Discovery::Ready(journal) => complete &= Box::pin(journal.replay()).await?,
+        }
+    }
+    Ok(complete)
+}

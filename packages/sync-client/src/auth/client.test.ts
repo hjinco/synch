@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { HttpClient, HttpRequestInput, HttpResponseLike } from "../http/request";
+import type { HttpClient, HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { AuthClient } from "./client";
 
 describe("AuthClient", () => {

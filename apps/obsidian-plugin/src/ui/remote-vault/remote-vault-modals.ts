@@ -16,13 +16,6 @@ export async function openCreateRemoteVaultModal(
   return await modal.openAndWait();
 }
 
-export async function openConfirmConnectNonEmptyLocalVaultModal(
-  app: App,
-): Promise<boolean> {
-  const modal = new ConfirmConnectNonEmptyLocalVaultModal(app);
-  return await modal.openAndWait();
-}
-
 class CreateRemoteVaultModal extends Modal {
   private resolver: ((value: CreateRemoteVaultInput | null) => void) | null = null;
   private result: CreateRemoteVaultInput | null = null;
@@ -233,52 +226,6 @@ class ConfirmCreateRemoteVaultBackupModal extends Modal {
       })
       .addButton((button) => {
         button.setButtonText(t("vault.backupConfirm")).setCta().onClick(() => {
-          this.confirmed = true;
-          this.close();
-        });
-      });
-  }
-
-  onClose(): void {
-    this.contentEl.empty();
-    this.resolver?.(this.confirmed);
-    this.resolver = null;
-  }
-}
-
-class ConfirmConnectNonEmptyLocalVaultModal extends Modal {
-  private resolver: ((value: boolean) => void) | null = null;
-  private confirmed = false;
-
-  async openAndWait(): Promise<boolean> {
-    return await new Promise<boolean>((resolve) => {
-      this.resolver = resolve;
-      this.open();
-    });
-  }
-
-  onOpen(): void {
-    const { contentEl } = this;
-    contentEl.empty();
-
-    new Setting(contentEl).setName(t("vault.connect")).setHeading();
-    contentEl.createEl("p", {
-      cls: "synch-modal-hint",
-      text: t("vault.connectNonEmpty"),
-    });
-    contentEl.createEl("p", {
-      cls: "synch-modal-hint",
-      text: t("vault.connectExistingConflict"),
-    });
-
-    new Setting(contentEl)
-      .addButton((button) => {
-        button.setButtonText(t("cancel")).onClick(() => {
-          this.close();
-        });
-      })
-      .addButton((button) => {
-        button.setButtonText(t("connectAnyway")).setCta().onClick(() => {
           this.confirmed = true;
           this.close();
         });

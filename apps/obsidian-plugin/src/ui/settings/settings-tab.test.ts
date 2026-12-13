@@ -14,6 +14,7 @@ import {
   getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
+  setRequestUrlMock,
 } from "../../test-stubs/obsidian";
 import type { AppWithSettings } from "../contracts";
 
@@ -213,6 +214,40 @@ describe("SynchSettingTab", () => {
     expect(getTextComponents()).toEqual([]);
     expect(buttonTexts()).not.toContain(t("save"));
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
+  });
+
+  it("loads the self-hosted version once per open tab and reloads it on reopen", async () => {
+    const health = { ok: true, service: "synch-api" };
+    const request = vi.fn()
+      .mockResolvedValueOnce({ status: 200, json: { ...health, version: "2026.12.13.1" } })
+      .mockResolvedValueOnce({ status: 200, json: health })
+      .mockRejectedValueOnce(new Error("offline"));
+    setRequestUrlMock(request);
+    const tab = createConnectedSettingsTab({ getApiBaseUrl: () => "https://custom.test/api/" });
+    tab.getSettingDefinitions();
+    expect(request).not.toHaveBeenCalled();
+    tab.open();
+    expect(getSettingNames()).toContain(t("server.version"));
+    await vi.waitFor(() => expect(getSettingDescriptions()).toContain("2026.12.13.1"));
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: "https://custom.test/api/health" }));
+    tab.refresh();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(findButton(t("refresh"))).toBeFalsy();
+    tab.hide();
+    tab.open();
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(getSettingDescriptions()).toContain(t("server.versionUnknown")));
+    tab.hide();
+    tab.open();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("skips server version requests on official cloud", () => {
+    const request = vi.fn();
+    setRequestUrlMock(request);
+    openConnectedSettingsTab();
+    expect(getSettingNames()).not.toContain(t("server.version"));
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("hides the self-hosted server URL after sign-in", () => {

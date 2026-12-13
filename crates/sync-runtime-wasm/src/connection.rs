@@ -1,0 +1,263 @@
+mod isolated;
+use crate::scheduler::Run;
+use crate::{local::decode, operations::SyncRuntime};
+pub(crate) type Lifetimes = connection::Lifetimes<Socket, AbortController>;
+use js_sys::Promise;
+use sync_runtime::scheduler::connection::{self, Change};
+use sync_runtime::scheduler::errors::{self, Kind, Stopped};
+
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::future_to_promise;
+
+#[wasm_bindgen]
+extern "C" {
+    #[derive(Clone)]
+    #[wasm_bindgen(typescript_type = "import('../host/index').RuntimeHost")]
+    pub type Io;
+    #[wasm_bindgen(method, catch, js_name=getSyncToken)]
+    async fn token(this: &crate::app::App) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method,catch,js_name=open)]
+    async fn open_session(
+        this: &Io,
+        token: JsValue,
+        cursor: f64,
+    ) -> Result<crate::realtime::Io, JsValue>;
+    #[wasm_bindgen(method,catch,js_name=unavailableClose)]
+    fn unavailable_close(
+        this: &Io,
+        code: u16,
+        reason: &str,
+        vault: &JsValue,
+    ) -> Result<JsValue, JsValue>;
+    pub(crate) type AbortController;
+    #[wasm_bindgen(constructor)]
+    fn new() -> AbortController;
+    #[wasm_bindgen(method)]
+    fn abort(this: &AbortController);
+    #[wasm_bindgen(method, getter)]
+    fn signal(this: &AbortController) -> Signal;
+    pub type Signal;
+    #[wasm_bindgen(method)]
+    fn rejection(this: &Io, code: &str, message: &str) -> JsValue;
+    #[wasm_bindgen(method, catch, js_name = errorFacts)]
+    fn error_facts(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
+}
+
+pub(crate) use crate::realtime::RealtimeSession as Socket;
+
+pub(crate) type Events = connection::Listener<Run>;
+
+impl connection::ListenerHost for Run {
+    type Vault = JsValue;
+    fn listener_state(&self) -> connection::ListenerState<'_, Socket> {
+        self.engine.listener_state()
+    }
+    fn unavailable_close(
+        &self,
+        code: u16,
+        reason: &str,
+        vault: &JsValue,
+    ) -> Result<Option<JsValue>, JsValue> {
+        let error = self.io.unavailable_close(code, reason, vault)?;
+        Ok((!error.is_null() && !error.is_undefined()).then_some(error))
+    }
+    fn request_pull(&self) {
+        drop(Run::request_pull(self));
+    }
+    fn update_storage(&self, status: &sync_runtime::realtime::Storage) -> Result<(), JsValue> {
+        self.io.storage(&crate::local::encode(status)?)
+    }
+    fn apply_policy(&self) {
+        let run = self.clone();
+        drop(start(async move {
+            run.engine.apply_policy(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        }));
+    }
+    fn presence(&self, value: &serde_json::Value) -> Result<(), JsValue> {
+        self.app
+            .send(self.app.presence(), &crate::local::encode(value)?)
+    }
+    fn cleared(&self, id: &str) -> Result<(), JsValue> {
+        self.app.send(self.app.cleared(), &id.into())
+    }
+}
+
+impl Io {
+    async fn open(
+        &self,
+        token: JsValue,
+        cursor: f64,
+        signal: &Signal,
+        events: Events,
+    ) -> Result<Socket, JsValue> {
+        let io = self.open_session(token, cursor).await?;
+        Socket::open(io, events, signal, cursor).await
+    }
+}
+
+impl errors::FailureHost<JsValue> for Run {
+    fn classify(&self, error: &JsValue) -> Result<Option<Kind>, JsValue> {
+        Ok(decode::<errors::ErrorFacts>(self.io.error_facts(error)?)?.classify())
+    }
+    fn stop_active(&self) -> Result<bool, JsValue> {
+        self.engine.stop_if_active(self)
+    }
+    fn surface(&self, error: &JsValue) -> Result<(), JsValue> {
+        self.app.error(error, "auto_sync")
+    }
+    fn stopped(&self, stop: Stopped<'_, JsValue>) -> Result<(), JsValue> {
+        let reason = js_sys::Object::new();
+        let (name, error) = match stop {
+            Stopped::Error(stop, error) => (stop.name(), Some(error)),
+            Stopped::Quota => ("storage_quota_exceeded", None),
+        };
+        js_sys::Reflect::set(&reason, &"type".into(), &name.into())?;
+        if let Some(error) = error {
+            js_sys::Reflect::set(&reason, &"error".into(), error)?;
+        }
+        self.app.send(self.app.terminal_stop(), &reason)
+    }
+    fn unavailable(&self, error: &JsValue) -> Result<(), JsValue> {
+        self.app.send(self.app.unavailable(), error)
+    }
+}
+
+pub(crate) struct Credentials {
+    handshake: sync_runtime::application::Handshake<crate::operations::Store, Signal>,
+    token: JsValue,
+}
+
+impl connection::Host for Run {
+    type Error = JsValue;
+    type Socket = Socket;
+    type Credentials = Credentials;
+    fn invalid(message: &'static str) -> JsValue {
+        js_sys::Error::new(message).into()
+    }
+    async fn credentials(&self) -> Result<Credentials, JsValue> {
+        Ok(Credentials {
+            handshake: self.engine.handshake(|| self.live.connections.signal())?,
+            token: self.app.token().await?,
+        })
+    }
+    async fn cursor(&self, auth: &Credentials) -> Result<u64, JsValue> {
+        auth.handshake.cursor().await
+    }
+    async fn open(&self, auth: Credentials, cursor: u64) -> Result<Socket, JsValue> {
+        self.io
+            .open(
+                auth.token.clone(),
+                cursor as f64,
+                &auth.handshake.signal,
+                auth.handshake.listener(
+                    self.clone(),
+                    js_sys::Reflect::get(&auth.token, &"vaultId".into())?,
+                ),
+            )
+            .await
+    }
+    fn abort(&self) {
+        self.live.connections.cancel_auto()
+    }
+    fn mismatch(&self, message: &str) -> JsValue {
+        self.io
+            .rejection(sync_runtime::realtime::CURSOR_AHEAD, message)
+    }
+    fn state(&self, name: &str) -> Result<(), JsValue> {
+        self.publish(
+            sync_runtime::scheduler::status::Notice::ConnectionStateChanged { state: name },
+        )
+    }
+    fn storage(&self, socket: Option<&Socket>) -> Result<(), JsValue> {
+        self.io.storage(
+            &socket
+                .map(Socket::status)
+                .transpose()?
+                .unwrap_or(JsValue::NULL),
+        )
+    }
+    fn availability(&self, enabled: bool) -> Result<(), JsValue> {
+        self.app.send(self.app.availability(), &enabled.into())
+    }
+    fn reset_presence(&self) -> Result<(), JsValue> {
+        self.app.signal(self.app.reset_presence())
+    }
+    fn notify_blocked(&self) -> Result<(), JsValue> {
+        self.app.notify_blocked()
+    }
+    async fn unblock(
+        &self,
+        socket: &Socket,
+        changes: &sync_runtime::push::blocked::Changes,
+    ) -> Result<(), JsValue> {
+        self.engine
+            .unblock(&self.app, changes, |store| {
+                (self.io.owners(store), socket.file_limit())
+            })
+            .await
+    }
+    async fn newly_included(&self) -> Result<bool, JsValue> {
+        self.engine.newly_included(self).await
+    }
+    fn scheduled(&self) -> Result<(), JsValue> {
+        self.engine.scheduled(self)
+    }
+    fn ready(&self) -> Result<(), JsValue> {
+        self.on_connected();
+        Ok(())
+    }
+}
+
+// Reserve the socket and publish the attempt before returning to JS. In
+// particular, stop/start in the same turn must invalidate the first token.
+pub(crate) fn start(work: impl Future<Output = Result<JsValue, JsValue>> + 'static) -> Promise {
+    use std::task::{Context, Poll, Waker};
+    let mut work = Box::pin(work);
+    match work.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(Ok(value)) => Promise::resolve(&value),
+        Poll::Ready(Err(error)) => Promise::reject(&error),
+        Poll::Pending => future_to_promise(work),
+    }
+}
+
+#[wasm_bindgen]
+impl SyncRuntime {
+    #[wasm_bindgen(js_name=setStorageStatusWatching)]
+    pub fn watch_storage(&self, enabled: bool) -> Result<(), JsValue> {
+        self.engine
+            .subscription(&self.run()?, Change::Storage(enabled))
+    }
+    #[wasm_bindgen(js_name=setPresenceWatching)]
+    pub fn watch_presence(&self, enabled: bool) -> Result<(), JsValue> {
+        self.engine
+            .subscription(&self.run()?, Change::Watching(enabled))
+    }
+    #[wasm_bindgen(js_name=setPresenceWatchEntryIds)]
+    pub fn presence_entries(&self, ids: Vec<String>) -> Result<(), JsValue> {
+        self.engine.subscription(&self.run()?, Change::Entries(ids))
+    }
+    #[wasm_bindgen(js_name=updatePresence)]
+    pub fn publish_presence(
+        &self,
+        id: String,
+        #[wasm_bindgen(
+            unchecked_param_type = "import('../transport/realtime/contracts').PresenceSelection"
+        )]
+        selection: JsValue,
+    ) -> Result<(), JsValue> {
+        self.engine
+            .subscription(&self.run()?, Change::Publish(id, selection))
+    }
+    #[wasm_bindgen(js_name=clearPresence)]
+    pub fn clear_presence(&self) -> Result<(), JsValue> {
+        self.engine.subscription(&self.run()?, Change::Clear)
+    }
+}
+
+#[wasm_bindgen(js_name = isServerPause)]
+pub fn is_server_pause(code: Option<String>, api_message: Option<String>) -> bool {
+    errors::server_pause(code.as_deref(), api_message.as_deref())
+}

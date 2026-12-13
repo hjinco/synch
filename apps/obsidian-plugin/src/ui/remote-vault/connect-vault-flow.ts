@@ -21,7 +21,6 @@ export interface ConnectableVault {
 export interface ConnectVaultFlowDeps extends VaultAccessContext {
   listLegacyVaults(): Promise<RemoteVaultRecord[]>;
   hasExistingFiles(): Promise<boolean>;
-  confirmPersonalVault(): Promise<boolean>;
   bootstrap(input: BootstrapRemoteVaultInput, beforeActivate: () => Promise<void>): Promise<unknown>;
 }
 
@@ -43,8 +42,7 @@ export class ConnectVaultFlow {
       this.assertCurrentAccount();
       const vaults = await this.deps.listLegacyVaults();
       this.assertCurrentAccount();
-      // Preserve the original password-and-merge-confirmation flow. Old servers
-      // do not provide sharing provenance, so no enrollment controls are shown.
+      // Older servers lack sharing information, so hide enrollment controls.
       return vaults.map(vault => ({
         vault: { id: vault.id, name: vault.name, personal: true, shared: false,
           canManage: false, status: "active", members: [] },
@@ -96,35 +94,32 @@ export class ConnectVaultFlow {
     this.assertCurrentAccount();
   }
 
-  async connect(vaultId: string, password: string, confirmPassword?: string): Promise<boolean> {
+  async connect(vaultId: string, password: string, confirmPassword?: string): Promise<void> {
     let item = await this.requireAvailable(vaultId);
-    if (item.vault.personal && !await this.deps.confirmPersonalVault()) return false;
-    this.assertCurrentAccount();
-    if (confirmPassword !== undefined &&
-      (item.vault.status === "pending_key" || await this.localRequest(vaultId))) {
-      await this.deps.manager.receive(vaultId, password, confirmPassword);
-      // Completing enrollment does not change the local connection. Re-read the
-      // grant and local files before attaching, including after a slow approval.
-      item = await this.requireAvailable(vaultId);
+    if (confirmPassword !== undefined) {
+      if (item.vault.status === "pending_key" || await this.localRequest(vaultId)) {
+        this.assertCurrentAccount();
+        await this.deps.manager.receive(vaultId, password, confirmPassword);
+        item = await this.requireAvailable(vaultId);
+      } else {
+        await this.assertAvailable(item);
+      }
     }
     if (item.vault.status !== "active") throw new Error(t("sharing.waiting"));
-    const blocked = await this.blockingReason(item);
-    if (blocked) throw new Error(blocked);
     this.assertCurrentAccount();
-    await this.deps.bootstrap({ vaultId, password }, async () => {
-      const reason = await this.blockingReason(item);
-      if (reason) throw new Error(reason);
-      this.assertCurrentAccount();
-    });
-    return true;
+    await this.deps.bootstrap({ vaultId, password }, () => this.assertAvailable(item));
   }
 
   private async requireAvailable(vaultId: string): Promise<ConnectableVault> {
     const item = (await this.list()).find((entry) => entry.vault.id === vaultId);
     if (!item) throw new Error(t("vault.remoteAccessUnavailable"));
+    await this.assertAvailable(item);
+    return item;
+  }
+
+  private async assertAvailable(item: ConnectableVault): Promise<void> {
     const blocked = await this.blockingReason(item);
     if (blocked) throw new Error(blocked);
     this.assertCurrentAccount();
-    return item;
   }
 }

@@ -1,0 +1,30 @@
+[package]
+name = "vault-crypto"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+x-wing = { version = "0.1.1", features = ["zeroize"] }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
+zeroize = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+js-sys = "=0.3.107"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+futures-executor = "0.3"

@@ -1,8 +1,9 @@
 import { TFile, type Plugin } from "obsidian";
 import { vi } from "vitest";
 
-import { encryptSyncBlob, hashBytes } from "@synch/sync-client/core";
-import type { SyncStore } from "@synch/sync-client/store";
+import { encryptSyncBlob } from "@synch/sync-runtime/testing/crypto";
+import { hashBytes } from "@synch/sync-runtime/content";
+import type { SyncStore } from "@synch/sync-runtime/store";
 
 /** A synced note whose TFile follows renames, as it does in Obsidian. */
 export async function seedStartupNote(plugin: Plugin, store: SyncStore, vaultKey: Uint8Array) {
@@ -21,6 +22,9 @@ export async function seedStartupNote(plugin: Plugin, store: SyncStore, vaultKey
     readBinary: (current: TFile) => vault.adapter.readBinary(current.path),
   });
 
+  const stat = vault.adapter.stat.bind(vault.adapter);
+  vi.spyOn(vault.adapter, "stat").mockImplementation(async path =>
+    path === file.path ? { type: "file", ...file.stat } : stat(path));
   await vault.adapter.write(file.path, "seed");
   const bytes = new Uint8Array(await vault.readBinary(file));
   const entry = {

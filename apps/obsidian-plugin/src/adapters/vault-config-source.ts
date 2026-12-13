@@ -1,10 +1,8 @@
+import { shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import type { Plugin } from "obsidian";
 
-import {
-  shouldSyncVaultConfigPath,
-  type VaultConfigSyncRules,
-} from "@synch/sync-client/core";
-import type { SyncVaultFile } from "@synch/sync-client/vault";
+import type { SyncVaultFile } from "@synch/sync-runtime/vault";
+import { scanAdapterFolder } from "./vault-files";
 
 export class ObsidianVaultConfigSource {
   constructor(
@@ -26,44 +24,12 @@ export class ObsidianVaultConfigSource {
       return [];
     }
 
-    const configDir = this.configDir();
-    const stat = await this.plugin.app.vault.adapter.stat(configDir);
-    if (!stat || stat.type !== "folder") {
-      return [];
-    }
-
     const files: SyncVaultFile[] = [];
-    await this.collectFiles(configDir, files);
+    await scanAdapterFolder(this.plugin.app.vault.adapter, this.configDir(), {
+      includeFile: path => this.isSyncablePath(path),
+      onFile: file => files.push(file),
+    });
     return files;
-  }
-
-  private async collectFiles(
-    folder: string,
-    files: SyncVaultFile[],
-  ): Promise<void> {
-    const listed = await this.plugin.app.vault.adapter.list(folder);
-    for (const childFolder of listed.folders) {
-      await this.collectFiles(childFolder, files);
-    }
-
-    for (const filePath of listed.files) {
-      if (!this.isSyncablePath(filePath)) {
-        continue;
-      }
-
-      const stat = await this.plugin.app.vault.adapter.stat(filePath);
-      if (!stat || stat.type !== "file") {
-        continue;
-      }
-
-      files.push({
-        path: filePath,
-        mtime: stat.mtime,
-        size: stat.size,
-        readBytes: async () =>
-          new Uint8Array(await this.plugin.app.vault.adapter.readBinary(filePath)),
-      });
-    }
   }
 
   private configDir(): string {

@@ -1,0 +1,16 @@
+export { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "./defaults";
+export {
+  normalizeSyncFileRules,
+  normalizeVaultConfigSyncRules,
+  getConflictOriginalPath,
+  isForbiddenVaultPath,
+  isImagePath,
+  isPathUnderFolders,
+  normalizeSyncConflictPolicy,
+  normalizeVaultPath,
+  pathHasHiddenSegment,
+  isReservedSyncPath,
+  shouldSyncPath,
+  shouldSyncVaultConfigPath,
+  vaultPathAliasKey,
+} from "../wasm/bindings.js";

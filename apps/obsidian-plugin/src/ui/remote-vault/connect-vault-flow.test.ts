@@ -27,7 +27,6 @@ function setup() {
     manager: manager as unknown as SharingManager,
     isCurrentAccount: vi.fn(() => true),
     hasExistingFiles: vi.fn(async () => false),
-    confirmPersonalVault: vi.fn(async () => true),
     bootstrap: vi.fn(async (_input: unknown, beforeActivate: () => Promise<void>) => { await beforeActivate(); }),
   };
   return { flow: new ConnectVaultFlow(deps), deps, manager, organization, vault: organization.vaults[0]! };
@@ -36,18 +35,17 @@ function setup() {
 beforeEach(resetObsidianMocks);
 
 describe("vault connection safety", () => {
-  it.each([true, false])("preserves merge confirmation on older servers (%s)", async (confirmed) => {
+  it("connects existing files on older servers", async () => {
     const { flow, manager, deps } = setup();
     manager.client.organizations.mockRejectedValue(new OrganizationApiUnavailableError());
     deps.hasExistingFiles.mockResolvedValue(true);
-    deps.confirmPersonalVault.mockResolvedValue(confirmed);
     expect(await flow.list()).toEqual([expect.objectContaining({
       sharingEnabled: false,
       vault: expect.objectContaining({ id: "legacy", personal: true, status: "active" }),
     })]);
-    await expect(flow.connect("legacy", "my password")).resolves.toBe(confirmed);
-    expect(deps.confirmPersonalVault).toHaveBeenCalledOnce();
-    expect(deps.bootstrap).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    await flow.connect("legacy", "my password");
+    expect(deps.hasExistingFiles).not.toHaveBeenCalled();
+    expect(deps.bootstrap).toHaveBeenCalledOnce();
     expect(manager.begin).not.toHaveBeenCalled();
   });
 
@@ -76,24 +74,21 @@ describe("vault connection safety", () => {
     deps.hasExistingFiles.mockResolvedValue(true);
     await expect(flow.connect("vault", "password")).rejects.toThrow(t("vault.invitedNeedsEmpty"));
     expect(deps.bootstrap).not.toHaveBeenCalled();
-    expect(deps.confirmPersonalVault).not.toHaveBeenCalled();
   });
 
   it("allows an invited member to connect an empty vault with their own password", async () => {
     const { flow, deps } = setup();
-    await expect(flow.connect("vault", "my password")).resolves.toBe(true);
+    await flow.connect("vault", "my password");
     expect(deps.bootstrap).toHaveBeenCalledWith({ vaultId: "vault", password: "my password" }, expect.any(Function));
-    expect(deps.confirmPersonalVault).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("honors personal-vault confirmation (%s)", async (confirmed) => {
+  it("connects a personal vault with existing files", async () => {
     const { flow, deps, vault } = setup();
     vault.personal = true;
     deps.hasExistingFiles.mockResolvedValue(true);
-    deps.confirmPersonalVault.mockResolvedValue(confirmed);
-    await expect(flow.connect("vault", "password")).resolves.toBe(confirmed);
-    expect(deps.confirmPersonalVault).toHaveBeenCalledOnce();
-    expect(deps.bootstrap).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    await flow.connect("vault", "password");
+    expect(deps.hasExistingFiles).not.toHaveBeenCalled();
+    expect(deps.bootstrap).toHaveBeenCalledOnce();
   });
 
   it("rechecks files after approval completes, before bootstrap", async () => {
@@ -111,7 +106,7 @@ describe("vault connection safety", () => {
   it("finishes enrollment and connects with the newly saved password", async () => {
     const { flow, manager, deps, vault } = setup();
     vault.status = "pending_key";
-    await expect(flow.connect("vault", "my password", "my password")).resolves.toBe(true);
+    await flow.connect("vault", "my password", "my password");
     expect(manager.receive).toHaveBeenCalledWith("vault", "my password", "my password");
     expect(deps.bootstrap).toHaveBeenCalledWith({ vaultId: "vault", password: "my password" }, expect.any(Function));
   });
@@ -121,7 +116,7 @@ describe("vault connection safety", () => {
     vault.status = "pending_key";
     deps.bootstrap.mockRejectedValueOnce(new Error("offline"));
     await expect(flow.connect("vault", "password", "password")).rejects.toThrow("offline");
-    await expect(flow.connect("vault", "password", "password")).resolves.toBe(true);
+    await flow.connect("vault", "password", "password");
     expect(manager.receive).toHaveBeenCalledOnce();
   });
 
@@ -160,12 +155,11 @@ describe("vault connection safety", () => {
     expect(deps.bootstrap).not.toHaveBeenCalled();
   });
 
-  it("rejects account changes while loading or confirming", async () => {
-    const { flow, deps, vault } = setup();
-    vault.personal = true;
-    deps.confirmPersonalVault.mockImplementation(async () => {
+  it("rejects account changes while loading vaults", async () => {
+    const { flow, deps, manager, organization } = setup();
+    manager.client.organizations.mockImplementation(async () => {
       deps.isCurrentAccount.mockReturnValue(false);
-      return true;
+      return [organization];
     });
     await expect(flow.connect("vault", "password")).rejects.toThrow(t("sharing.accountChanged"));
     expect(deps.bootstrap).not.toHaveBeenCalled();

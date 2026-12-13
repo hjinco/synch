@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { RemoteVaultClient } from "./client";
 import { RemoteVaultManager } from "./manager";
-import type { HttpResponseLike } from "../http/request";
+import type { HttpResponseLike } from "@synch/sync-transport/http";
 
 function managerFor(response: HttpResponseLike) {
   const request = vi.fn(async () => response);

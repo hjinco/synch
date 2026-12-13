@@ -1,0 +1,11 @@
+{
+  "password": "Synch 테스트 🔑",
+  "metadata": {
+    "name": "argon2id",
+    "memoryKiB": 32,
+    "iterations": 2,
+    "parallelism": 1,
+    "salt": "MDEyMzQ1Njc4OWFiY2RlZg=="
+  },
+  "keyBase64": "/LRuGl62eBNRex3cO39UdR39Z+7/FriLqxePmq0bYQk="
+}

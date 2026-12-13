@@ -99,19 +99,10 @@ Obsidian을 열어 두세요.
 
 ### 자체 호스팅 Synch
 
-Cloudflare 배포 가이드는 Synch를 사용자의 Cloudflare 계정에 배포합니다. Cloudflare를
-사용하지 않는 배포에는 Docker/systemd 가이드를 사용하세요.
-
-다음 환경에서 Synch를 실행할 수 있습니다.
-
-- Cloudflare
-- Docker
-- systemd를 사용하는 자체 하드웨어
-
-배포 가이드를 참고하세요.
+개인 Cloudflare 계정에 Synch를 배포하거나 자체 서버에서 Docker Compose로 실행할 수 있습니다.
 
 - [Cloudflare 배포](https://synch.run/ko/self-hosting)
-- [Docker/systemd 배포](https://synch.run/ko/self-hosting-docker)
+- [Docker 배포](https://synch.run/ko/self-hosting-docker)
 
 배포한 뒤 플러그인 설정에서 사용자 지정 API 기본 URL을 지정합니다.
 

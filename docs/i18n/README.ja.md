@@ -99,19 +99,10 @@ flowchart LR
 
 ### Synch のセルフホスティング
 
-Cloudflare デプロイガイドでは、Synch を自分の Cloudflare アカウントにデプロイします。
-Cloudflare を使わない場合は、Docker/systemd ガイドを使用してください。
-
-Synch は次の環境で実行できます。
-
-- Cloudflare
-- Docker
-- systemd を使う自分のハードウェア
-
-デプロイガイドを参照してください。
+自分の Cloudflare アカウントに Synch をデプロイするか、自分のサーバーで Docker Compose を使って実行できます。
 
 - [Cloudflare デプロイ](https://synch.run/ja/self-hosting)
-- [Docker/systemd デプロイ](https://synch.run/ja/self-hosting-docker)
+- [Docker デプロイ](https://synch.run/ja/self-hosting-docker)
 
 デプロイ後、プラグイン設定でカスタム API ベース URL を設定します。
 

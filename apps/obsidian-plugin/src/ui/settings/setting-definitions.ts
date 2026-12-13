@@ -1,8 +1,4 @@
-import {
-  normalizeSyncConflictPolicy,
-  type SyncFileRules,
-  type VaultConfigSyncRules,
-} from "@synch/sync-client/core";
+import { normalizeSyncConflictPolicy, type SyncFileRules, type VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import type {
   App,
   SettingDefinition,
@@ -11,6 +7,7 @@ import type {
 
 import { getServerDeployment } from "../../config";
 import { t } from "../../i18n";
+import type { ServerVersionRow } from "./server-version";
 import type { SynchSettingsController } from "./controller";
 import {
   getPluginUpdateRowContent,
@@ -54,6 +51,7 @@ export type SynchSettingControlKey =
 
 export interface SynchSettingDefinitionsHost {
   app: App;
+  serverVersion: ServerVersionRow;
   controller: SynchSettingsController;
   showSelfHostedServerUrl: boolean | null;
   setShowSelfHostedServerUrl(value: boolean): void;
@@ -118,6 +116,11 @@ export function buildSynchSettingDefinitions(
     ...pluginUpdateDefinitions(host),
   ];
 
+  const serverVersion: SettingDefinition<SynchSettingControlKey> = {
+    name: t("server.version"),
+    render: (setting) => host.serverVersion.render(setting, controller.getApiBaseUrl()),
+  };
+
   if (!hasAuthenticatedSession) {
     const apiBaseUrlOptions: ApiBaseUrlSettingOptions = {
       canChangeApiBaseUrl: !isDeviceLoginInProgress && !hasConnectedRemoteVault,
@@ -164,6 +167,7 @@ export function buildSynchSettingDefinitions(
         },
       });
     }
+    if (!isOfficialCloud) serverItems.push(serverVersion);
     definitions.push({
       type: "group",
       heading: t("server.heading"),
@@ -210,6 +214,8 @@ export function buildSynchSettingDefinitions(
       },
     });
   }
+
+  if (!isOfficialCloud) definitions.push(serverVersion);
 
   // Onboarding follows the current connection state, including after disconnect.
   if (!hasConnectedRemoteVault) {

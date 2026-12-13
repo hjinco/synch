@@ -2,17 +2,13 @@ import { App } from "obsidian";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
-  buttonTexts,
   findButton,
   getCreatedElementTexts,
   getTextComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
-import {
-  openConfirmConnectNonEmptyLocalVaultModal,
-  openCreateRemoteVaultModal,
-} from "./remote-vault-modals";
+import { openCreateRemoteVaultModal } from "./remote-vault-modals";
 
 beforeEach(resetObsidianMocks);
 
@@ -69,26 +65,5 @@ describe("create vault modal", () => {
       password: "correct horse battery staple",
       confirmPassword: "correct horse battery staple",
     });
-  });
-});
-
-describe("connect non-empty local vault confirmation modal", () => {
-  it("explains the conflict risk without detailed sync behavior", () => {
-    void openConfirmConnectNonEmptyLocalVaultModal(new App());
-
-    expect(getCreatedElementTexts()).toContain(t("vault.connectExistingConflict"));
-    expect(buttonTexts()).toEqual([t("cancel"), t("connectAnyway")]);
-  });
-
-  it("resolves false when canceled and true when confirmed", async () => {
-    const canceled = openConfirmConnectNonEmptyLocalVaultModal(new App());
-    await findButton("Cancel")?.click();
-    await expect(canceled).resolves.toBe(false);
-
-    resetObsidianMocks();
-
-    const confirmed = openConfirmConnectNonEmptyLocalVaultModal(new App());
-    await findButton("Connect anyway")?.click();
-    await expect(confirmed).resolves.toBe(true);
   });
 });

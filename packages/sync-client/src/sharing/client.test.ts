@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiRequestError, type HttpResponseLike } from "../http/request";
+import { ApiRequestError, type HttpResponseLike } from "@synch/sync-transport/http";
 import { OrganizationApiUnavailableError, SharingClient } from "./client";
 
 function setup(responses: HttpResponseLike[]) {

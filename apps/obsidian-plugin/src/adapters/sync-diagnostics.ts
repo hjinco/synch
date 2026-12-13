@@ -4,7 +4,7 @@ import {
   InMemorySyncDiagnostics,
   MAX_SYNC_DIAGNOSTIC_ENTRIES,
   type SyncDiagnosticRecord,
-} from "@synch/sync-client/diagnostics";
+} from "@synch/sync-runtime/diagnostics";
 import { getOrCreateSecretScopeId } from "./secret-scope";
 
 // The vault's App survives plugin reloads, including re-evaluation of this module.

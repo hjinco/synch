@@ -1,0 +1,63 @@
+{
+  "apiBaseUrl": "https://example.test/api/",
+  "vaultId": "vault-1",
+  "token": "test-token",
+  "url": "wss://example.test/api/v1/vaults/vault-1/socket",
+  "protocols": [
+    "synch.v1",
+    "synch.auth.test-token"
+  ],
+  "hello": {
+    "type": "hello",
+    "lastKnownCursor": 5,
+    "requestId": "sync-request-1"
+  },
+  "helloAck": {
+    "type": "hello_ack",
+    "requestId": "sync-request-1",
+    "cursor": 6,
+    "policy": {
+      "storageLimitBytes": 100000000,
+      "maxFileSizeBytes": 3000000
+    },
+    "storageStatus": {
+      "storageUsedBytes": 24300000,
+      "storageLimitBytes": 100000000
+    },
+    "presenceSupported": true
+  },
+  "commit": {
+    "type": "commit_mutations",
+    "mutations": [
+      {
+        "mutationId": "mutation-1",
+        "entryId": "entry-1",
+        "op": "upsert",
+        "baseRevision": 0,
+        "blobId": "blob-1",
+        "encryptedMetadata": "metadata"
+      }
+    ],
+    "requestId": "sync-request-2"
+  },
+  "push": {
+    "type": "cursor_advanced",
+    "cursor": 7
+  },
+  "commitReply": {
+    "type": "commit_mutations_committed",
+    "requestId": "sync-request-2",
+    "cursor": 8,
+    "results": [
+      {
+        "status": "accepted",
+        "mutationId": "mutation-1",
+        "cursor": 8,
+        "entryId": "entry-1",
+        "revision": 1
+      }
+    ]
+  },
+  "heartbeat": "{\"type\":\"heartbeat\",\"requestId\":\"heartbeat\"}",
+  "heartbeatAck": "{\"type\":\"heartbeat_ack\",\"requestId\":\"heartbeat\"}"
+}

@@ -1,0 +1,114 @@
+//! Pull content on JavaScript primitives. Bytes stay in `Uint8Array`s.
+
+use crate::operations::Store;
+
+use crate::platform::*;
+use js_sys::Error;
+use sync_runtime::{
+    crypto::Cipher,
+    pull::payload::{Cached, Host, PreparedSlot},
+};
+use wasm_bindgen::{JsCast, prelude::*};
+
+use crate::crypto::{self, JsBytes, SyncCipher};
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(
+        extends = VaultFiles,
+        extends = Primitives,
+        extends = Files,
+        extends = crate::blob::BlobFetch
+    )]
+    #[derive(Clone)]
+    pub type ContentHost;
+    #[wasm_bindgen(method, js_name = snapshotChanged)]
+    fn snapshot_changed(this: &ContentHost, path: &str) -> JsValue;
+
+}
+
+pub struct Download {
+    store: Store,
+    transfers:
+        sync_runtime::application::BlobTransfers<crate::scheduler::Run, crate::transfer::Browser>,
+    budget: crate::memory::ByteBudget,
+}
+pub type JsHost = Platform<ContentHost, Download>;
+
+impl Host for JsHost {
+    type Crypto = crypto::CryptoHost;
+
+    fn invalid(message: &str) -> JsValue {
+        Error::new(message).into()
+    }
+    fn snapshot_changed(&self, path: &str) -> JsValue {
+        self.js.snapshot_changed(path)
+    }
+    fn cipher(&self) -> &Cipher<crypto::CryptoHost> {
+        self.cipher.inner()
+    }
+    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
+        self.context.budget.request(bytes).await
+    }
+    fn transfer(&self, path: &str, size: Option<f64>) -> Result<Transfer, JsValue> {
+        Ok(Primitives::download_log(self.js.as_ref()).transfer(path, size))
+    }
+    fn observe(&self, transfer: &Transfer, plaintext_bytes: f64) {
+        transfer.observe(plaintext_bytes)
+    }
+    async fn download(&self, blob_id: &str, transfer: &Transfer) -> Result<JsBytes, JsValue> {
+        let js = crate::blob::BlobFetch::blobs(self.js.as_ref());
+        self.context
+            .transfers
+            .download(blob_id, transfer.clone(), async move |vault, id, check| {
+                let check = Closure::wrap(check);
+                bytes(wait(js.download(&vault, &id, Some(check.as_ref().unchecked_ref()))).await?)
+            })
+            .await
+    }
+    async fn cached(&self, blob_id: &str) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
+        self.context.store.cached_blob(blob_id).await
+    }
+    async fn cache(&self, blob: Cached<'_, JsBytes>) -> Result<(), JsValue> {
+        self.context
+            .store
+            .cache_blob(
+                blob.blob_id,
+                blob.hash,
+                blob.entry_id,
+                blob.bytes,
+                self.now(),
+            )
+            .await
+    }
+    fn atomic_writes(&self) -> bool {
+        Primitives::atomic_writes(self.js.as_ref())
+    }
+    fn uuid(&self) -> Result<String, JsValue> {
+        Primitives::uuid(self.js.as_ref())
+    }
+    fn now(&self) -> f64 {
+        Primitives::now(self.js.as_ref())
+    }
+}
+
+pub(super) type Content = PreparedSlot<JsHost>;
+
+pub(super) fn open(
+    host: ContentHost,
+    cipher: SyncCipher,
+    store: Store,
+    vault: String,
+    policy: crate::rules::Policy,
+) -> JsHost {
+    let live = policy.host.live.clone();
+    JsHost {
+        context: Download {
+            store,
+            budget: live.budget.clone(),
+            transfers: live.blob_transfers(vault, policy),
+        },
+        js: host,
+        cipher,
+    }
+}

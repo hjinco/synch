@@ -1,6 +1,8 @@
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
+import { SyncStateChangedError } from "@synch/sync-runtime/vault";
+import { TFile } from "obsidian";
 import { describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-client/core";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
@@ -37,6 +39,18 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect(await file?.readBytes()).toEqual(new TextEncoder().encode("photo"));
   });
 
+  it("resolves Unicode aliases and refuses ambiguous sibling spellings", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    const requested = "cafe\u0301";
+    vi.spyOn(storage, "exists").mockImplementation(async (_path, sensitive) => !sensitive);
+    const list = vi.spyOn(storage, "list").mockResolvedValue({ folders: ["Café"], files: [] });
+    expect(await adapter.resolvePath(requested)).toBe("Café");
+
+    list.mockResolvedValue({ folders: ["Café", "CAFÉ"], files: [] });
+    await expect(adapter.resolvePath(requested)).rejects.toThrow("Cannot resolve vault file spelling");
+  });
+
   it("resolves existing folders before a download creates a new path", async () => {
     const { plugin, adapter } = createAdapter();
     await adapter.mkdir("Private");
@@ -61,8 +75,8 @@ describe("ObsidianSyncVaultAdapter", () => {
     vi.spyOn(plugin.app.vault.adapter, "stat")
       .mockResolvedValueOnce({ type: "file", size: 7, mtime: 10, ctime: 1 })
       .mockResolvedValueOnce({ type: "file", size: 7, mtime: 11, ctime: 1 });
-    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 10 });
-    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 11 });
+    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 10, ctime: 1 });
+    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 11, ctime: 1 });
   });
 
   it("compares the current note inside the host update and preserves newer content", async () => {
@@ -177,5 +191,46 @@ describe("ObsidianSyncVaultAdapter", () => {
     await expect(files[0]?.readBytes()).resolves.toEqual(
       new TextEncoder().encode("hidden"),
     );
+  });
+
+  it("rejects a moved indexed file even when its hidden path has a replacement", async () => {
+    const plugin = createTestPlugin();
+    const vault = plugin.app.vault;
+    const indexed = Object.assign(new TFile(), {
+      path: ".assets/note.md", stat: { size: 3, mtime: 1, ctime: 1 },
+    });
+    vi.spyOn(vault, "getFiles").mockReturnValue([indexed]);
+    vault.readBinary = file => vault.adapter.readBinary(file.path);
+    const adapter = new ObsidianSyncVaultAdapter(plugin, () => ({
+      ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".assets"],
+    }));
+    await adapter.mkdir(".assets");
+    await adapter.writeText(indexed.path, "one");
+
+    const files = await adapter.listFiles();
+    expect(files.map(file => file.path)).toEqual([".assets/note.md"]);
+    await adapter.rename(indexed.path, "moved.md");
+    indexed.path = "moved.md";
+    await adapter.writeText(indexed.path, "new");
+    await adapter.writeText(".assets/note.md", "two");
+    const read = vi.spyOn(vault, "readBinary");
+    await expect(files[0].readBytes()).rejects.toBeInstanceOf(SyncStateChangedError);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("invalidates a scan when a file moves during a read (success: %s)", async success => {
+    const { plugin, adapter } = createAdapter();
+    const indexed = Object.assign(new TFile(), {
+      path: "note.md", stat: { size: 3, mtime: 1, ctime: 1 },
+    });
+    vi.spyOn(plugin.app.vault, "getFiles").mockReturnValue([indexed]);
+    plugin.app.vault.readBinary = async () => {
+      await Promise.resolve();
+      indexed.path = "moved.md";
+      if (!success) throw new Error("File moved");
+      return new ArrayBuffer(3);
+    };
+    const [listed] = await adapter.listFiles();
+    await expect(listed.readBytes()).rejects.toBeInstanceOf(SyncStateChangedError);
   });
 });

@@ -1,0 +1,413 @@
+//! One native application data directory per OS user. Registration is explicit:
+//! merely inspecting an unconnected directory never creates a replica.
+use crate::{Error, Result, store::Store};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+use uuid::Uuid;
+
+pub struct AppData(PathBuf);
+
+#[derive(Clone)]
+pub struct Replica {
+    pub(crate) root: PathBuf,
+    directory_id: String,
+    id: Uuid,
+    dir: PathBuf,
+}
+
+impl Replica {
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+    pub fn state_dir(&self) -> &Path {
+        &self.dir
+    }
+    pub fn open(&self, server: &str, remote: &str) -> Result<Store> {
+        Store::open(self, server, remote, false)
+    }
+    pub fn inspect(&self) -> Result<Store> {
+        Store::inspect(self)
+    }
+    pub(crate) fn check_root(&self) -> Result<()> {
+        if directory_id(&self.root, false)?.as_ref() != Some(&self.directory_id) {
+            return Err(Error::Local(
+                "Vault directory was replaced. Reconnect the directory.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn directory_id(path: &Path, register: bool) -> Result<Option<String>> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_dir() {
+        return Err(Error::Local("Expected a vault directory".into()));
+    }
+    #[cfg(unix)]
+    let (volume, file) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(windows)]
+    let (volume, file) = {
+        let handle = winapi_util::Handle::from_path_any(path)?;
+        let info = winapi_util::file::information(&handle)?;
+        (info.volume_serial_number(), info.file_index())
+    };
+    // A filesystem can recycle an inode after a folder is deleted.
+    let birth = match meta.created() {
+        Ok(t) => t.duration_since(UNIX_EPOCH).ok(),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => None,
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(time) = birth.filter(|time| !time.is_zero() && file != 0) {
+        return Ok(Some(format!("{volume}:{file}:{}", time.as_nanos())));
+    }
+    let Some(marker) = directory_marker(path, register)? else {
+        return Ok(None);
+    };
+    if file == 0 {
+        // A copied marker alone cannot distinguish two directories on this volume.
+        use sha2::{Digest, Sha256};
+        return Ok(Some(format!(
+            "{volume}:path:{:x}:{marker}",
+            Sha256::digest(path_key(path))
+        )));
+    }
+    Ok(Some(format!("{volume}:{file}:{marker}")))
+}
+
+// On filesystems without birth times an inode alone could attach a new folder
+// to an old deletion baseline. Only those filesystems need a local nonce.
+fn directory_marker(root: &Path, register: bool) -> Result<Option<Uuid>> {
+    use std::io::{Read, Write};
+    let dir = root.join(".synch");
+    match dir.symlink_metadata() {
+        Ok(m) if m.is_dir() => (),
+        Ok(_) => return Err(Error::Local("Invalid vault staging directory".into())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && register => private_dir(&dir)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let path = dir.join("directory-id");
+    check_file(&path)?;
+    if register && !path.try_exists()? {
+        let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+        staged.write_all(Uuid::new_v4().as_bytes())?;
+        staged.as_file().sync_all()?;
+        match staged.persist_noclobber(&path) {
+            Ok(_) => (),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.error.into()),
+        }
+        crate::vault::sync_dir(&dir)?;
+        crate::vault::sync_dir(root)?;
+    }
+    let file = match fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(17).read_to_end(&mut bytes)?;
+    Ok(Some(Uuid::from_slice(&bytes).map_err(|_| {
+        Error::Local("Invalid vault directory ID".into())
+    })?))
+}
+
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)?;
+    if !path.symlink_metadata()?.is_dir() {
+        return Err(Error::Local(format!(
+            "Invalid Synch directory: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_file(path: &Path) -> Result<()> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_file() => Ok(()),
+        Ok(_) => Err(Error::Local(format!(
+            "Invalid Synch file: {}",
+            path.display()
+        ))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+impl AppData {
+    pub fn locate() -> Result<Self> {
+        let path = match env::var_os("SYNCH_DATA_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => dirs::data_local_dir()
+                .ok_or_else(|| Error::Local("Cannot locate the user data directory".into()))?
+                .join(if cfg!(target_os = "linux") {
+                    "synch"
+                } else {
+                    "Synch"
+                }),
+        };
+        Self::at(&path)
+    }
+    pub fn at(path: &Path) -> Result<Self> {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(Error::Local(
+                "Expected an absolute Synch data directory without '..'".into(),
+            ));
+        }
+        // Resolve existing symlinks even when first-run directories don't exist yet.
+        let mut ancestor = path;
+        while !ancestor.try_exists()? {
+            ancestor = ancestor
+                .parent()
+                .ok_or_else(|| Error::Local("Missing data root".into()))?;
+        }
+        Ok(Self(ancestor.canonicalize()?.join(
+            path.strip_prefix(ancestor).expect("ancestor of path"),
+        )))
+    }
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn vault_root(&self, path: &Path) -> Result<PathBuf> {
+        let root = path.canonicalize()?;
+        if root.starts_with(&self.0) || self.0.starts_with(&root) {
+            return Err(Error::Local(
+                "Vault and Synch data directories must be separate".into(),
+            ));
+        }
+        Ok(root)
+    }
+
+    fn registry_path(&self) -> Result<PathBuf> {
+        for name in [
+            "vaults.sqlite",
+            "vaults.sqlite-journal",
+            "vaults.sqlite-shm",
+            "vaults.sqlite-wal",
+        ] {
+            check_file(&self.0.join(name))?;
+        }
+        Ok(self.0.join("vaults.sqlite"))
+    }
+    fn replica(&self, root: PathBuf, directory_id: String, id: String) -> Result<Replica> {
+        let id = id
+            .parse::<Uuid>()
+            .map_err(|_| Error::Local("Invalid registered replica ID".into()))?;
+        Ok(Replica {
+            root,
+            directory_id,
+            id,
+            dir: self.0.join("vaults").join(id.to_string()),
+        })
+    }
+    pub fn lookup(&self, path: &Path) -> Result<Option<Replica>> {
+        let root = self.vault_root(path)?;
+        let Some(dir_id) = directory_id(&root, false)? else {
+            return Ok(None);
+        };
+        let path = self.registry_path()?;
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        check_version(&db, 1)?;
+        let id = registered_id(&db, &dir_id)?;
+        id.map(|id| self.replica(root, dir_id, id)).transpose()
+    }
+    /// Initialize a store before publishing its registration. Contending clients
+    /// serialize the short registration transaction and reuse the committed ID.
+    pub fn connect(&self, path: &Path, server: &str, remote: &str) -> Result<(Replica, Store)> {
+        let root = self.vault_root(path)?;
+        let dir_id = directory_id(&root, true)?
+            .ok_or_else(|| Error::Local("Directory ID disappeared during registration".into()))?;
+        private_dir(&self.0)?;
+        let mut db = Connection::open(self.registry_path()?)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if schema_version(&tx)? == 0 {
+            tx.execute_batch(
+                "CREATE TABLE replicas(
+                path BLOB NOT NULL, directory_id TEXT PRIMARY KEY NOT NULL, id TEXT NOT NULL UNIQUE);
+                PRAGMA user_version=1;",
+            )?;
+        }
+        check_version(&tx, 1)?;
+        let path = path_key(&root);
+        let existing = registered_id(&tx, &dir_id)?;
+        let created = existing.is_none();
+        let id = existing.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let replica = self.replica(root, dir_id, id)?;
+        if created {
+            tx.execute(
+                "INSERT INTO replicas(path,directory_id,id) VALUES(?,?,?)",
+                params![path, replica.directory_id, replica.id.to_string()],
+            )?;
+            private_dir(&self.0.join("vaults"))?;
+            private_dir(replica.state_dir())?;
+        } else {
+            tx.execute(
+                "UPDATE replicas SET path=? WHERE directory_id=?",
+                params![path, replica.directory_id],
+            )?;
+        }
+        let store = Store::open(&replica, server, remote, created)?;
+        if created {
+            crate::vault::sync_dir(replica.state_dir())?;
+            crate::vault::sync_dir(&self.0.join("vaults"))?;
+            crate::vault::sync_dir(&self.0)?;
+        }
+        tx.commit()?;
+        Ok((replica, store))
+    }
+}
+
+// Persist OS-defined path bytes. Rust's internal OsStr encoding is unspecified.
+#[cfg(unix)]
+fn path_key(path: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().to_vec()
+}
+#[cfg(windows)]
+fn path_key(path: &Path) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str()
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+fn registered_id(db: &Connection, directory_id: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT id FROM replicas WHERE directory_id=?",
+            [directory_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+fn schema_version(db: &Connection) -> Result<u32> {
+    Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?)
+}
+pub(crate) fn check_version(db: &Connection, expected: u32) -> Result<()> {
+    let version = schema_version(db)?;
+    if version != expected {
+        return Err(Error::Local(format!(
+            "Unsupported Synch database version {version}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sync_runtime::store::SessionStore;
+
+    #[test]
+    fn native_clients_share_the_cursor_and_lock_but_each_copy_has_its_own_replica() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("data");
+        let cli = AppData::at(&home).unwrap();
+        let desktop = AppData::at(&home).unwrap();
+        let notes = temp.path().join("notes");
+        let copy = temp.path().join("copy");
+        fs::create_dir(&notes).unwrap();
+        fs::create_dir(&copy).unwrap();
+        assert!(desktop.lookup(&notes).unwrap().is_none());
+        assert!(!home.exists());
+        let (first, writer) = cli.connect(&notes, "https://server", "remote").unwrap();
+        futures_executor::block_on(writer.checkpoint(12)).unwrap();
+        let second = desktop.lookup(&notes).unwrap().unwrap();
+        assert_eq!(first.id(), second.id());
+        assert_eq!(second.inspect().unwrap().identity().unwrap().2, 12);
+        assert!(second.open("https://server", "remote").is_err());
+        drop(writer);
+        assert!(second.open("https://different", "remote").is_err());
+        assert!(second.open("https://server", "other-vault").is_err());
+        assert_eq!(
+            second
+                .open("https://server", "remote")
+                .unwrap()
+                .identity()
+                .unwrap()
+                .2,
+            12
+        );
+        let (other, store) = desktop.connect(&copy, "https://server", "remote").unwrap();
+        assert_ne!(first.id(), other.id());
+        assert_eq!(store.identity().unwrap().2, 0);
+        assert!(cli.lookup(temp.path()).is_err());
+        assert!(desktop.lookup(other.state_dir()).is_err());
+    }
+
+    #[test]
+    fn a_replacement_directory_cannot_replay_the_previous_cursor() {
+        let temp = tempfile::tempdir().unwrap();
+        let notes = temp.path().join("notes");
+        let data = AppData::at(&temp.path().join("data")).unwrap();
+        fs::create_dir(&notes).unwrap();
+        let (first, store) = data.connect(&notes, "server", "remote").unwrap();
+        drop(store);
+        let moved = temp.path().join("original");
+        fs::rename(&notes, &moved).unwrap();
+        // A path-only filesystem needs a new registration after a move.
+        if !first.directory_id.contains(":path:") {
+            let moved_replica = data.lookup(&moved).unwrap().unwrap();
+            assert_eq!(moved_replica.id(), first.id());
+        }
+        fs::create_dir(&notes).unwrap();
+        assert!(first.open("server", "remote").is_err());
+        assert!(data.lookup(&notes).unwrap().is_none());
+        let (replacement, _) = data.connect(&notes, "server", "remote").unwrap();
+        assert_ne!(first.id(), replacement.id());
+    }
+
+    #[test]
+    fn missing_stores_and_unsupported_schemas_are_never_silently_reinitialized() {
+        let temp = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let data = AppData::at(temp.path()).unwrap();
+        let (replica, store) = data.connect(vault.path(), "server", "remote").unwrap();
+        drop(store);
+        let path = replica.state_dir().join("sync.sqlite");
+        assert_eq!(
+            schema_version(&Connection::open(&path).unwrap()).unwrap(),
+            1
+        );
+        for unsupported in [0, 2] {
+            Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "user_version", unsupported)
+                .unwrap();
+            assert!(replica.inspect().is_err());
+            assert!(replica.open("server", "remote").is_err());
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(data.connect(vault.path(), "server", "remote").is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn filesystems_without_a_birth_time_use_an_atomic_directory_nonce() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(directory_marker(temp.path(), false).unwrap(), None);
+        let id = directory_marker(temp.path(), true).unwrap().unwrap();
+        assert_eq!(directory_marker(temp.path(), true).unwrap(), Some(id));
+        assert_eq!(directory_marker(temp.path(), false).unwrap(), Some(id));
+    }
+}

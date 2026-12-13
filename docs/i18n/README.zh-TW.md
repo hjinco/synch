@@ -95,19 +95,10 @@ flowchart LR
 
 ### 自託管 Synch
 
-Cloudflare 部署指南會將 Synch 部署到你自己的 Cloudflare 帳戶。如果不使用 Cloudflare，
-請使用 Docker/systemd 指南。
-
-你可以在以下環境執行 Synch：
-
-- Cloudflare
-- Docker
-- 使用 systemd 的自有硬體
-
-請參閱部署指南：
+你可以將 Synch 部署到自己的 Cloudflare 帳戶，或在自己的伺服器上使用 Docker Compose 執行 Synch。
 
 - [Cloudflare 部署](https://synch.run/zh-tw/self-hosting)
-- [Docker/systemd 部署](https://synch.run/zh-tw/self-hosting-docker)
+- [Docker 部署](https://synch.run/zh-tw/self-hosting-docker)
 
 部署完成後，在外掛設定中設定自訂 API 基礎 URL。
 
