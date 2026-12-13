@@ -3,89 +3,19 @@
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde::Deserialize;
 
 use super::{
     Invalid, Lookup, Reads, Writes,
     record::{Mutation, Progress, Record},
-    rows::{EntryRow, RemoteRow, StateInput, StateRow, same_snapshot},
+    rows::{EntryRow, RemoteRow},
 };
 use crate::mutation::Row;
 
+mod commit_push;
 mod reconcile;
+pub use commit_push::PushWrite;
 pub use reconcile::Reconcile;
-
-#[derive(Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct PushWrite {
-    /// The snapshot the write was prepared from, or `null` for a new entry.
-    #[serde(deserialize_with = "Expected::from_host")]
-    expected: Expected,
-    pub next: StateInput,
-    /// The host holds the bytes. The plan only selects which ones to write.
-    pub blob: bool,
-}
-
-/// Host callers provide an exact JSON snapshot (including field presence). Rust
-/// callers retain the typed projection of the same fields through the write.
-#[derive(Debug)]
-enum Expected {
-    Observed(Option<Box<StateRow>>),
-    Host(Value),
-}
-
-impl Expected {
-    fn from_host<'de, D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        Value::deserialize(de).map(Self::Host)
-    }
-
-    fn matches(&self, record: Option<&Record>) -> bool {
-        match self {
-            Self::Host(value) => same_snapshot(record, value),
-            Self::Observed(state) => record.map(Record::state).as_ref() == state.as_deref(),
-        }
-    }
-
-    fn held_path(&self) -> Option<&str> {
-        match self {
-            Self::Observed(state) => state
-                .as_ref()?
-                .remote
-                .as_ref()
-                .filter(|r| !r.deleted)?
-                .path
-                .as_deref(),
-            Self::Host(value) => {
-                let remote = &value["remote"];
-                (remote["deleted"] == false)
-                    .then(|| remote["path"].as_str())
-                    .flatten()
-            }
-        }
-    }
-}
-
-impl PushWrite {
-    pub(crate) fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
-        Self {
-            expected: Expected::Observed(expected.map(Box::new)),
-            next,
-            blob,
-        }
-    }
-
-    // The expected snapshot is checked inside the transaction. An unchanged
-    // live path already belongs to this entry and needs no additional lookup.
-    fn claimed_path(&self) -> Option<&str> {
-        let remote = self.next.remote.as_ref()?;
-        let path = remote
-            .path
-            .as_deref()
-            .filter(|p| !remote.deleted && !p.is_empty())?;
-        (self.expected.held_path() != Some(path)).then_some(path)
-    }
-}
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -185,6 +115,15 @@ impl Draft {
         self.set(id, Some(record));
     }
 
+    fn update_existing(&mut self, change: impl Fn(&mut Record)) {
+        for id in self.order.clone() {
+            if let Some(mut record) = self.get(&id).cloned() {
+                change(&mut record);
+                self.set(&id, Some(record));
+            }
+        }
+    }
+
     fn apply_remote(&mut self, row: &RemoteRow) {
         self.update(&row.entry_id, |record| {
             record.set_remote(row);
@@ -194,30 +133,20 @@ impl Draft {
         });
     }
 
-    // A rename or restore can be acknowledged before the former owner's
-    // pending move or delete. Release only its remote index claim. Its base,
-    // revision and queued mutation are still needed for targeted recovery.
-    fn release_displaced_paths(&mut self, writes: &[PushWrite]) {
-        for (id, previous) in &self.before {
-            let Some(record) = previous else { continue };
-            let Some(path) = record.remote_path_key.as_deref() else {
-                continue;
-            };
-            if !record.dirty
-                || !record.local_known
-                || record.local_path_key.as_deref() == Some(path)
-            {
-                continue;
-            }
-            // A batch can swap paths. Never replace an accepted row with its old snapshot.
-            if writes.iter().any(|w| w.next.entry_id == *id)
-                || !writes.iter().any(|w| w.claimed_path() == Some(path))
-            {
-                continue;
-            }
-            let mut displaced = record.clone();
-            displaced.remote_path = None;
-            self.after.insert(id.clone(), Some(displaced.normalized()));
+    fn record_skipped(&mut self, row: &RemoteRow) {
+        // Check ownership in the same transaction as the write. Only this
+        // entry is locked for rollback, so leave the other entry intact.
+        if let Some(path) = skipped_path(row)
+            && self.before.values().flatten().any(|other| {
+                other.entry_id != row.entry_id && other.remote_path_key.as_deref() == Some(path)
+            })
+        {
+            self.apply_remote(&RemoteRow {
+                path: None,
+                ..row.clone()
+            });
+        } else {
+            self.apply_remote(row);
         }
     }
 
@@ -278,6 +207,26 @@ impl Draft {
     }
 }
 
+impl Reads {
+    // Keep the first occurrence. Hosts return one row group per lookup in this order.
+    fn for_entries(op: &'static str, lookups: impl IntoIterator<Item = Lookup>) -> Self {
+        let mut reads = Self {
+            op,
+            ..Self::default()
+        };
+        for lookup in lookups {
+            if !reads.entries.contains(&lookup) {
+                reads.entries.push(lookup);
+            }
+        }
+        reads
+    }
+}
+
+fn skipped_path(row: &RemoteRow) -> Option<&str> {
+    row.path.as_deref().filter(|_| !row.deleted)
+}
+
 pub struct Plan(Op);
 
 impl Plan {
@@ -286,74 +235,42 @@ impl Plan {
     }
 
     pub fn reads(&self) -> Reads {
-        let mut reads = Reads {
-            op: self.name(),
-            ..Reads::default()
-        };
-        let mut entry = |lookup: Lookup| {
-            if !reads.entries.contains(&lookup) {
-                reads.entries.push(lookup);
-            }
-        };
         let id = |id: &str| Lookup::Id(id.to_owned());
-        match &self.0 {
-            Op::Reconcile(updates) => updates.iter().for_each(|u| entry(id(&u.entry_id))),
-            Op::Restore(rows) => rows.iter().for_each(|(key, _)| entry(id(key))),
-            Op::CommitPush(writes) => {
-                for write in writes {
-                    entry(id(&write.next.entry_id));
-                    if let Some(path) = write.claimed_path() {
-                        entry(Lookup::RemotePath(path.to_owned()));
-                    }
-                }
+        let single = |op, key: &str| Reads::for_entries(op, [id(key)]);
+        let mut reads = match &self.0 {
+            Op::Reconcile(updates) => {
+                Reads::for_entries("reconcile", updates.iter().map(|u| id(&u.entry_id)))
             }
-            Op::Defer(files) => files.iter().for_each(|f| entry(id(&f.entry_id))),
-            Op::Ensure(entry_id)
-            | Op::ClearRemote(entry_id)
-            | Op::ClearLocal(entry_id)
-            | Op::Delete(entry_id)
-            | Op::MarkClean(entry_id) => entry(id(entry_id)),
-            Op::ApplyRemote(row) => entry(id(&row.entry_id)),
+            Op::Restore(rows) => Reads::for_entries("restore", rows.iter().map(|(key, _)| id(key))),
+            Op::CommitPush(writes) => commit_push::reads(writes),
+            Op::Defer(files) => Reads::for_entries("defer", files.iter().map(|f| id(&f.entry_id))),
+            Op::Ensure(key) => single("ensure", key),
+            Op::ClearRemote(key) => single("clearRemote", key),
+            Op::ClearLocal(key) => single("clearLocal", key),
+            Op::Delete(key) => single("delete", key),
+            Op::MarkClean(key) => single("markClean", key),
+            Op::ApplyRemote(row) => single("applyRemote", &row.entry_id),
             Op::RecordSkipped(row) => {
-                entry(id(&row.entry_id));
-                if !row.deleted
-                    && let Some(path) = &row.path
-                {
-                    entry(Lookup::RemotePath(path.clone()));
+                let mut reads = single("applyRemote", &row.entry_id);
+                if let Some(path) = skipped_path(row) {
+                    reads.entries.push(Lookup::RemotePath(path.to_owned()));
                 }
+                reads
             }
-            Op::ApplyLocal(row) => entry(id(&row.entry_id)),
-            Op::Upsert { entry: row, .. } => entry(id(&row.entry_id)),
-            Op::MarkDirty { mutation, .. } => entry(id(&mutation.entry_id)),
-            Op::Unblock(reason) => entry(Lookup::Blocked(reason.clone())),
-            Op::ClearMutation(mutation_id) => entry(Lookup::MutationId(mutation_id.clone())),
-        }
+            Op::ApplyLocal(row) => single("applyLocal", &row.entry_id),
+            Op::Upsert { entry, .. } => single("upsert", &entry.entry_id),
+            Op::MarkDirty { mutation, .. } => single("markDirty", &mutation.entry_id),
+            Op::Unblock(reason) => Reads::for_entries("unblock", [Lookup::Blocked(reason.clone())]),
+            Op::ClearMutation(key) => {
+                Reads::for_entries("clearMutation", [Lookup::MutationId(key.clone())])
+            }
+        };
         for (base, _) in self.required_bases() {
             if !reads.blobs.iter().any(|known| known == base) {
                 reads.blobs.push(base.to_owned());
             }
         }
         reads
-    }
-
-    fn name(&self) -> &'static str {
-        match &self.0 {
-            Op::Reconcile(_) => "reconcile",
-            Op::CommitPush(_) => "commitPush",
-            Op::Restore(_) => "restore",
-            Op::Ensure(_) => "ensure",
-            Op::ApplyRemote(_) | Op::RecordSkipped(_) => "applyRemote",
-            Op::ClearRemote(_) => "clearRemote",
-            Op::ApplyLocal(_) => "applyLocal",
-            Op::ClearLocal(_) => "clearLocal",
-            Op::Upsert { .. } => "upsert",
-            Op::Delete(_) => "delete",
-            Op::MarkDirty { .. } => "markDirty",
-            Op::Unblock(_) => "unblock",
-            Op::ClearMutation(_) => "clearMutation",
-            Op::MarkClean(_) => "markClean",
-            Op::Defer(_) => "defer",
-        }
     }
 
     /// Only an edit with both a base ID and a hash can require a cached blob.
@@ -407,25 +324,7 @@ impl Plan {
                     update.apply(&mut draft);
                 }
             }
-            Op::CommitPush(writes) => {
-                for (index, write) in writes.iter().enumerate() {
-                    let current = draft.get(&write.next.entry_id);
-                    if !write.expected.matches(current) {
-                        return Ok(None);
-                    }
-                    let mut record = Record::from_state(&write.next);
-                    // A push acknowledges sync state. Other host fields can
-                    // change independently after the snapshot was read.
-                    if let Some(current) = current {
-                        record.extra.clone_from(&current.extra);
-                    }
-                    draft.set(&write.next.entry_id, Some(record));
-                    if write.blob {
-                        blobs.push(index);
-                    }
-                }
-                draft.release_displaced_paths(writes);
-            }
+            Op::CommitPush(writes) => return Ok(commit_push::decide(writes, draft)),
             Op::Restore(rows) => {
                 for (id, record) in rows {
                     draft.set(id, record.clone());
@@ -437,23 +336,7 @@ impl Plan {
                 }
             }
             Op::ApplyRemote(row) => draft.apply_remote(row),
-            Op::RecordSkipped(row) => {
-                // Check ownership in the same transaction as the write. Only this
-                // entry is locked for rollback, so leave the other entry intact.
-                if !row.deleted
-                    && row.path.is_some()
-                    && draft.before.values().flatten().any(|other| {
-                        other.entry_id != row.entry_id && other.remote_path_key == row.path
-                    })
-                {
-                    draft.apply_remote(&RemoteRow {
-                        path: None,
-                        ..row.clone()
-                    });
-                } else {
-                    draft.apply_remote(row);
-                }
-            }
+            Op::RecordSkipped(row) => draft.record_skipped(row),
             Op::ClearRemote(id) => {
                 if let Some(mut record) = draft.get(id).cloned() {
                     let keep = record.local_known || record.dirty;
@@ -477,51 +360,15 @@ impl Plan {
                 if *with_blob {
                     blobs.push(0);
                 }
-                let mut record = Record::empty(entry.entry_id.clone());
-                let remote = RemoteRow {
-                    entry_id: entry.entry_id.clone(),
-                    path: entry.path.clone(),
-                    revision: entry.revision,
-                    blob_id: entry.blob_id.clone(),
-                    hash: entry.hash.clone(),
-                    deleted: entry.deleted,
-                    updated_at: entry.updated_at,
-                };
-                record.set_remote(&remote);
-                record.copy_remote_to_base();
-                record.set_local(&Row {
-                    entry_id: entry.entry_id.clone(),
-                    path: local_path.clone().or_else(|| entry.path.clone()),
-                    revision: None,
-                    deleted: entry.deleted,
-                    blob_id: entry.blob_id.clone(),
-                    hash: entry.hash.clone(),
-                    updated_at: entry.updated_at,
-                    local_mtime: entry.local_mtime,
-                    local_size: entry.local_size,
-                });
+                let record = Record::from_entry(entry, local_path.as_deref());
                 draft.set(&entry.entry_id, Some(record));
             }
             Op::Delete(id) => draft.set(id, None),
             Op::MarkDirty { mutation, .. } => {
                 draft.update(&mutation.entry_id, |record| record.set_pending(mutation))
             }
-            Op::Unblock(_) => {
-                for id in draft.order.clone() {
-                    if let Some(mut record) = draft.get(&id).cloned() {
-                        record.unblock();
-                        draft.set(&id, Some(record));
-                    }
-                }
-            }
-            Op::ClearMutation(_) | Op::MarkClean(_) => {
-                for id in draft.order.clone() {
-                    if let Some(mut record) = draft.get(&id).cloned() {
-                        record.clear_pending();
-                        draft.set(&id, Some(record));
-                    }
-                }
-            }
+            Op::Unblock(_) => draft.update_existing(Record::unblock),
+            Op::ClearMutation(_) | Op::MarkClean(_) => draft.update_existing(Record::clear_pending),
             Op::Defer(files) => {
                 for file in files {
                     let Some(record) = draft.get(&file.entry_id) else {

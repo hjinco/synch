@@ -727,3 +727,69 @@ fn typed_reads_match_wire_queries_for_renames_and_pending_edits() {
         .collect();
     assert_eq!(json!(entries), json!(expected));
 }
+
+#[test]
+fn skipped_remote_changes_check_only_live_paths_and_keep_other_owners() {
+    let store = Memory::default();
+    apply(
+        &store,
+        json!({"applyRemote": remote("owner", "taken.md", 1)}),
+    )
+    .unwrap();
+    let owner = store.get("owner").unwrap();
+    let mut row: RemoteRow = serde_json::from_value(remote("skipped", "taken.md", 2)).unwrap();
+    let skipped = Plan::new(Op::RecordSkipped(row.clone()));
+    assert_eq!(skipped.reads().op, "applyRemote");
+    assert_eq!(
+        skipped.reads().entries,
+        [
+            Lookup::Id("skipped".into()),
+            Lookup::RemotePath("taken.md".into()),
+        ]
+    );
+    assert!(block_on(store.transact(skipped)).unwrap());
+    assert_eq!(store.get("owner"), Some(owner));
+    let saved = store.get("skipped").unwrap();
+    assert_eq!(saved.remote_revision, 2);
+    assert_eq!(saved.remote_path, None);
+
+    row.deleted = true;
+    let deleted = Plan::new(Op::RecordSkipped(row));
+    assert_eq!(deleted.reads().entries, [Lookup::Id("skipped".into())]);
+}
+
+#[test]
+fn stale_push_tail_preserves_displaced_owners_until_the_whole_batch_matches() {
+    let store = Memory::default();
+    apply(
+        &store,
+        json!({"applyRemote":remote("owner", "former.md", 1)}),
+    )
+    .unwrap();
+    apply(&store, json!({"applyLocal":local("owner", "moved.md")})).unwrap();
+    apply(&store, json!({"markDirty":{"mutation":mutation("owner")}})).unwrap();
+    let owner = store.get("owner").unwrap();
+    let mut batch = vec![];
+    for (id, path) in [("new", "former.md"), ("last", "last.md")] {
+        apply(&store, json!({"applyLocal":local(id,path)})).unwrap();
+        let expected = ask(&store, json!({"state":id}));
+        let mut next = expected.clone();
+        next["remote"] = remote(id, path, 1);
+        batch.push(json!({"expected": expected, "next": next, "blob": false}));
+    }
+    let before = store.entries.borrow().clone();
+    let mut stale = batch.clone();
+    stale[1]["expected"] = Value::Null;
+    assert!(!apply(&store, json!({"commitPush":stale})).unwrap());
+    assert_eq!(*store.entries.borrow(), before);
+
+    assert!(apply(&store, json!({"commitPush":batch})).unwrap());
+    let mut displaced = owner;
+    displaced.remote_path = None;
+    displaced.remote_path_key = None;
+    assert_eq!(store.get("owner"), Some(displaced));
+    assert_eq!(
+        store.get("new").unwrap().remote_path.as_deref(),
+        Some("former.md")
+    );
+}

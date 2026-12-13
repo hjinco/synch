@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::rows::{BaseRow, RemoteRow, StateInput};
+use super::rows::{BaseRow, EntryRow, RemoteRow, StateInput};
 use crate::{
     Operation,
     mutation::{BlockedReason, Row},
@@ -371,6 +371,34 @@ impl Record {
         self.base_blob_id = self.remote_blob_id.clone();
         self.base_hash = self.remote_hash.clone();
         self.base_deleted = self.remote_deleted;
+    }
+
+    /// Install both sides of an upsert, keeping any local spelling of the path.
+    pub(super) fn from_entry(entry: &EntryRow, local_path: Option<&str>) -> Self {
+        let mut record = Self::empty(entry.entry_id.clone());
+        let remote = RemoteRow {
+            entry_id: entry.entry_id.clone(),
+            path: entry.path.clone(),
+            revision: entry.revision,
+            blob_id: entry.blob_id.clone(),
+            hash: entry.hash.clone(),
+            deleted: entry.deleted,
+            updated_at: entry.updated_at,
+        };
+        record.set_remote(&remote);
+        record.copy_remote_to_base();
+        record.set_local(&Row {
+            entry_id: entry.entry_id.clone(),
+            path: local_path.map(str::to_owned).or_else(|| entry.path.clone()),
+            revision: None,
+            deleted: entry.deleted,
+            blob_id: entry.blob_id.clone(),
+            hash: entry.hash.clone(),
+            updated_at: entry.updated_at,
+            local_mtime: entry.local_mtime,
+            local_size: entry.local_size,
+        });
+        record
     }
 
     /// The record that a state snapshot describes. The base stays as given.
