@@ -1,21 +1,25 @@
 pub(crate) mod queue;
 mod state;
-pub use state::{SESSION_STORE_CHANGED, Scheduler, StoreWatch};
+pub(crate) use state::Scheduler;
+pub use state::{SESSION_STORE_CHANGED, StoreWatch};
 pub mod connection;
 mod drain;
 pub mod errors;
-pub mod lifecycle;
+pub(crate) mod lifecycle;
 mod runner;
 pub mod status;
 mod timers;
 pub use crate::push::service::{PushResult, Stale, StopReason};
-pub use drain::{Driver, Runtime, drain};
+use drain::drain;
+pub use drain::{Driver, Runtime};
 pub use runner::Control;
 use serde::Serialize;
-pub use timers::{CancelTimer, Clock, Tick, Timer, Timers};
+pub(crate) use timers::Timer;
+use timers::Timers;
+pub use timers::{CancelTimer, Clock, Tick};
 
 #[derive(Debug, PartialEq)]
-pub enum Settled {
+pub(crate) enum Settled {
     Continue,
     Idle,
     Done,
@@ -41,13 +45,13 @@ enum Execution {
     RetryWait,
 }
 
-pub enum Event {
+pub(crate) enum Event {
     Connect,
     Connected,
     Reconnect,
 }
 
-pub enum Work {
+pub(crate) enum Work {
     Pull,
     Push,
     Both,
@@ -66,15 +70,17 @@ impl Batch {
     }
 }
 
-pub struct Status {
+pub(crate) struct Status {
     pub generation: u64,
     pub active: bool,
     pub live_and_idle: bool,
+    #[cfg(test)]
     pub pending_pull: bool,
+    #[cfg(test)]
     pub pending_push: bool,
 }
 
-pub enum Completed {
+pub(crate) enum Completed {
     Pull,
     Push {
         has_more: bool,
@@ -84,7 +90,7 @@ pub enum Completed {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Action {
+pub(crate) enum Action {
     Pull,
     Push { priority_entry_ids: Vec<String> },
     Stop { reason: StopReason },
@@ -117,7 +123,7 @@ impl Backoff {
 
 /// One per runtime. Notifications arriving during I/O stay pending for the next batch.
 #[derive(Default)]
-pub struct Schedule {
+pub(crate) struct Schedule {
     connection: Connection,
     execution: Execution,
     generation: u64,
@@ -148,7 +154,9 @@ impl Schedule {
             generation: self.generation,
             active: self.active(),
             live_and_idle: self.connection == Connection::Live && self.execution == Execution::Idle,
+            #[cfg(test)]
             pending_pull: self.pending.pull,
+            #[cfg(test)]
             pending_push: self.pending.push,
         }
     }
@@ -278,3 +286,6 @@ impl Schedule {
         self.reconnect = Backoff::default();
     }
 }
+
+#[cfg(test)]
+mod tests;

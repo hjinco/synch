@@ -213,3 +213,6 @@ pub async fn poll<E>(
     let changes = result?;
     Ok(changes.files_queued_for_upsert > 0 || changes.files_queued_for_delete > 0)
 }
+
+#[cfg(test)]
+mod tests;

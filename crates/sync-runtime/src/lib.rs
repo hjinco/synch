@@ -1,5 +1,9 @@
+//! Native and Wasm hosts drive synchronization through [`SyncRuntime`] and
+//! implement the platform traits in the domain modules. Queue admission,
+//! checkpoint advancement and recovery decisions stay inside the runtime.
+
 pub mod application;
-pub mod checkpoint;
+mod checkpoint;
 pub mod conflict;
 pub mod coordinator;
 pub mod diagnostics;
@@ -24,7 +28,7 @@ pub use application::{Replica, SessionHost, SyncRuntime};
 pub use store::SessionStore;
 pub use sync_content::{Operation, blob, crypto, transfer};
 pub use sync_platform::reply;
-pub use text_merge::merge_text3;
+use text_merge::merge_text3;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,7 +84,7 @@ fn js_integer_and_size_boundaries() {
 
 /// Deserializes a `u64` that JavaScript can hold exactly, such as a cursor
 /// the host stores as a number.
-pub fn safe_integer<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u64, D::Error> {
+pub(crate) fn safe_integer<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u64, D::Error> {
     let n = <u64 as serde::Deserialize>::deserialize(value)?;
     if n > MAX_SAFE_INTEGER {
         return Err(serde::de::Error::custom(

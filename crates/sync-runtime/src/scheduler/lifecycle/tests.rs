@@ -1,11 +1,11 @@
+use crate::{
+    scheduler::Scheduler,
+    scheduler::{Schedule, lifecycle::*},
+};
 use futures_util::FutureExt;
 use std::{
     cell::{Cell, RefCell},
     future::pending,
-};
-use sync_runtime::{
-    scheduler::Scheduler,
-    scheduler::{Schedule, lifecycle::*},
 };
 
 #[test]

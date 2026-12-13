@@ -2,7 +2,7 @@
 //! them so callers can still retrieve the detached store after shutdown.
 use crate::{
     memory::{ByteBudget, RetryCache},
-    operations::{FileHost, FileOperation, SessionResources},
+    operations::{Attachment, FileHost, FileOperation, SessionResources},
     scheduler::connection::{Abort, Lifetimes, Socket},
     transfer,
 };
@@ -51,12 +51,24 @@ where
         self.resources.invalidate_replay(operation)
     }
 
-    pub async fn replay<H: FileHost<Error = S::Error> + 'static>(
+    /// Local recovery must use the store and path locks admitted together.
+    pub async fn replay_local<H: FileHost<Error = S::Error> + 'static, J: JournalSource<H>>(
         &self,
-        operation: &FileOperation<H>,
-        work: impl AsyncFnOnce(FileOperation<H>) -> Result<bool, S::Error> + 'static,
-    ) -> Result<(), S::Error> {
-        self.resources.replay(operation, work, &self.executor).await
+        host: &H,
+        attachment: &Attachment<J::Store>,
+        source: J,
+    ) -> Result<(), S::Error>
+    where
+        J::Store: crate::SessionStore<Error = S::Error>,
+    {
+        let policy = attachment.file_operation(host, "local work")?;
+        self.replay_writes(
+            &policy,
+            source,
+            attachment.store.clone(),
+            attachment.state.clone(),
+        )
+        .await
     }
 
     pub async fn replay_writes<H: FileHost<Error = S::Error> + 'static, J: JournalSource<H>>(
@@ -66,13 +78,18 @@ where
         store: J::Store,
         state: crate::coordinator::Coordinator,
     ) -> Result<(), S::Error> {
-        self.replay(operation, async move |policy| {
-            let owners = J::owners(&policy.host, &store);
-            let check = |phase: &str| policy.check(phase);
-            let journal = source.open(&store, &policy, &check)?;
-            crate::recovery::recover(&state, &owners, &journal).await
-        })
-        .await
+        self.resources
+            .replay(
+                operation,
+                async move |policy| {
+                    let owners = J::owners(&policy.host, &store);
+                    let check = |phase: &str| policy.check(phase);
+                    let journal = source.open(&store, &policy, &check)?;
+                    crate::recovery::recover(&state, &owners, &journal).await
+                },
+                &self.executor,
+            )
+            .await
     }
 
     pub fn retry_cache(&self) -> Result<Rc<RetryCache<B, S::Error>>, S::Error> {

@@ -101,3 +101,26 @@ fn invalidation_while_opening_the_journal_stops_before_restoring_files() {
     assert_eq!(device.executor.run(replay), Err("rules changed".into()));
     assert_eq!(device.disk().trace.restore_attempts.get(), 0);
 }
+
+#[test]
+fn local_replay_rejects_a_reopened_store_before_opening_the_journal() {
+    let (mut device, _) = pair();
+    let host = Host(device.engine.clone());
+    let old = device.engine.attached().unwrap();
+    let store = device.engine.detach_store().unwrap();
+    device.engine.set_store(store, Default::default());
+    let stale = device.session.replay_local(
+        &host,
+        &old,
+        Journal(|| panic!("opened a journal for a stale attachment")),
+    );
+    assert_eq!(device.executor.run(stale), Err("store changed".into()));
+    let current = device.engine.attached().unwrap();
+    let opened = Rc::new(Cell::new(false));
+    let observed = opened.clone();
+    let replay = device
+        .session
+        .replay_local(&host, &current, Journal(move || observed.set(true)));
+    device.executor.run(replay).unwrap();
+    assert!(opened.get());
+}

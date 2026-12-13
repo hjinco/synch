@@ -74,7 +74,7 @@ struct Attempt<E> {
     error: RefCell<Option<E>>,
 }
 
-pub struct Connections<S: Socket> {
+pub(crate) struct Connections<S: Socket> {
     epoch: Cell<u64>,
     session: RefCell<Option<BoundSocket<S>>>,
     attempt: RefCell<Option<Rc<Attempt<S::Error>>>>,

@@ -92,13 +92,13 @@ impl<C, E: Clone + 'static> SessionResources<C, E> {
 /// Detaching even the same store invalidates this handle's authority to write.
 #[derive(Clone)]
 pub struct Attachment<T> {
-    pub store: T,
-    pub state: crate::coordinator::Coordinator,
-    pub watch: crate::scheduler::StoreWatch,
+    pub(crate) store: T,
+    pub(crate) state: crate::coordinator::Coordinator,
+    pub(crate) watch: crate::scheduler::StoreWatch,
 }
 
 impl<T> Attachment<T> {
-    pub fn file_operation<H: FileHost>(
+    pub(crate) fn file_operation<H: FileHost>(
         &self,
         host: &H,
         phase: &str,
@@ -111,7 +111,7 @@ impl<T> Attachment<T> {
 
     /// Bind an admission made before a queued socket handshake. Reading host settings
     /// can synchronously replace the store or invalidate the selection.
-    pub fn files_at<H: FileHost>(
+    pub(crate) fn files_at<H: FileHost>(
         &self,
         host: &H,
         version: super::FileVersion,
@@ -218,7 +218,7 @@ impl<H: FileHost> FileOperation<H> {
         self.check("push")
     }
 
-    pub async fn checked<T>(
+    pub(crate) async fn checked<T>(
         &self,
         operation: &str,
         work: impl AsyncFnOnce() -> Result<T, H::Error>,
@@ -229,7 +229,7 @@ impl<H: FileHost> FileOperation<H> {
         Ok(value)
     }
 
-    pub async fn prepare_push<V>(
+    pub(crate) async fn prepare_push<V>(
         &self,
         authorize: impl AsyncFnOnce() -> Result<V, H::Error>,
         cursor: impl AsyncFnOnce() -> Result<u64, H::Error>,

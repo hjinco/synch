@@ -15,7 +15,7 @@ pub enum Policy {
 
 impl Policy {
     /// Consult the live policy only after verification and clean merge attempts fail.
-    pub fn preserve_copy(&self, upsert: bool) -> bool {
+    pub(crate) fn preserve_copy(&self, upsert: bool) -> bool {
         upsert && matches!(self, Self::ConflictCopy)
     }
 }
@@ -48,7 +48,7 @@ pub(crate) struct MergeSource {
 }
 
 #[derive(Deserialize)]
-pub struct PendingConflict {
+pub(crate) struct PendingConflict {
     pub(crate) pending: Pending,
     pub(crate) incoming: Incoming,
     pub(crate) source: Option<MergeSource>,
@@ -56,7 +56,7 @@ pub struct PendingConflict {
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Attempt {
+pub(crate) enum Attempt {
     AcceptDelete,
     VerifyFile,
     Merge,
@@ -64,7 +64,7 @@ pub enum Attempt {
 
 /// Try in order. A metadata match alone cannot prove the current disk bytes.
 /// Another entry at the same path must never inherit this entry's merge base.
-pub fn pending_attempts(input: PendingConflict) -> Vec<Attempt> {
+pub(crate) fn pending_attempts(input: PendingConflict) -> Vec<Attempt> {
     let PendingConflict {
         pending,
         incoming,
@@ -102,7 +102,7 @@ pub fn pending_attempts(input: PendingConflict) -> Vec<Attempt> {
 }
 
 /// Invalid UTF-8 falls back to the conflict policy. Preserve BOMs as content.
-pub fn merge_bytes(base: &[u8], local: &[u8], remote: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn merge_bytes(base: &[u8], local: &[u8], remote: &[u8]) -> Option<Vec<u8>> {
     crate::merge_text3(
         std::str::from_utf8(base).ok()?,
         std::str::from_utf8(local).ok()?,

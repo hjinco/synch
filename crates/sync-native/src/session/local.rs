@@ -189,14 +189,8 @@ impl LocalHost for Run {
         &self,
         attachment: &sync_runtime::operations::Attachment<Self::FileStore>,
     ) -> Result<()> {
-        let policy = attachment.file_operation(self, "local work")?;
         self.live
-            .replay_writes(
-                &policy,
-                RecoverySource,
-                attachment.store.clone(),
-                attachment.state.clone(),
-            )
+            .replay_local(self, attachment, RecoverySource)
             .await
     }
     fn invalid(s: &'static str) -> Error {

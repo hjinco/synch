@@ -10,7 +10,7 @@ use crate::MAX_SAFE_INTEGER;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Request {
+pub(crate) struct Request {
     pub(super) mutation_id: String,
     pub(super) entry_id: String,
     #[serde(flatten)]
@@ -27,7 +27,7 @@ pub struct ServerRejection {
 }
 
 #[derive(Default)]
-pub struct Receipt {
+pub(super) struct Receipt {
     effects: Effects,
     repairs: VecDeque<Repair>,
     accepted: Vec<Accepted>,
@@ -50,7 +50,7 @@ pub(super) struct RepairEffect {
 
 #[derive(Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
-pub enum Action {
+pub(crate) enum Action {
     Stale,
     Replace,
     Copy,
@@ -117,7 +117,7 @@ impl Receipt {
 
 /// Validate the entire reply before the host releases any staged blob or
 /// changes local state. Return indices in request order, even on replay.
-pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt, String> {
+pub(super) fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt, String> {
     let decisions = wire::validate(&batch, results)?;
     let mut receipt = Receipt::default();
     for (item, decision) in batch.into_iter().zip(decisions) {
@@ -177,7 +177,7 @@ pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt
 
 /// A rename may reuse the deleted path. Only a different tracked owner makes
 /// it safe to send a deletion while a file is present there.
-pub fn verify_delete(
+pub(super) fn verify_delete(
     current: bool,
     present: bool,
     different_owner: bool,

@@ -314,7 +314,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         Ok(started)
     }
 
-    pub async fn resume(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
+    pub(crate) async fn resume(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
         self.links.resume(&self.core.scheduler, host).await?;
         self.core.scheduler.refresh_polling(host);
         Ok(())

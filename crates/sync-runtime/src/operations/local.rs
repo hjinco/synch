@@ -25,7 +25,7 @@ impl Operations {
     }
 
     /// Reserve immediately so later submissions cannot extend this wait.
-    pub fn local_barrier(&self) -> Option<impl Future<Output = ()> + use<>> {
+    pub(crate) fn local_barrier(&self) -> Option<impl Future<Output = ()> + use<>> {
         self.scheduler
             .local
             .busy()

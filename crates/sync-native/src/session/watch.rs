@@ -122,13 +122,14 @@ impl EventHost for Run {
         _: Option<()>,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Outcome> {
-        let io = LocalIo {
-            run: self.clone(),
-            source: path.clone(),
-            store: attachment.store.clone(),
-        };
+        let source = path.clone();
         attachment
             .observe(self.engine.event_gate(), path, change, check, |store| {
+                let io = LocalIo {
+                    run: self.clone(),
+                    source,
+                    store: store.clone(),
+                };
                 Ok((store, io, true))
             })
             .await

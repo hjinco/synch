@@ -116,13 +116,11 @@ impl LocalHost for Run {
         &self,
         attachment: &sync_runtime::operations::Attachment<Self::FileStore>,
     ) -> Result<(), JsValue> {
-        let policy = attachment.file_operation(self, "local work")?;
         self.live
-            .replay_writes(
-                &policy,
+            .replay_local(
+                self,
+                attachment,
                 crate::recovery::RecoveryHost::from(self.vault.clone()),
-                attachment.store.clone(),
-                attachment.state.clone(),
             )
             .await
     }

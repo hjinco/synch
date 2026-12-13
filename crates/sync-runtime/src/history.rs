@@ -67,7 +67,7 @@ pub struct History<E> {
     invalid: fn(&str) -> E,
 }
 impl<E> History<E> {
-    pub fn new(store: crate::scheduler::StoreWatch, invalid: fn(&str) -> E) -> Self {
+    pub(crate) fn new(store: crate::scheduler::StoreWatch, invalid: fn(&str) -> E) -> Self {
         Self { store, invalid }
     }
     fn changed(&self) -> E {

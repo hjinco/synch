@@ -7,7 +7,7 @@ use std::{
 /// One set of queues per runtime. Replacing a store invalidates outstanding
 /// work but must not let new work bypass a previous socket or file write.
 #[derive(Default)]
-pub struct Scheduler {
+pub(crate) struct Scheduler {
     pub timers: Timers,
     pub schedule: Rc<RefCell<Schedule>>,
     pub local: queue::SerialQueue,
@@ -48,7 +48,7 @@ impl StoreWatch {
 
     /// Never publish a successful result to a replacement store. Preserve
     /// transport failures, including the original JavaScript exception.
-    pub async fn during<T, E>(
+    pub(crate) async fn during<T, E>(
         &self,
         changed: impl Fn() -> E,
         work: impl AsyncFnOnce() -> Result<T, E>,
@@ -59,7 +59,7 @@ impl StoreWatch {
         Ok(value)
     }
 
-    pub fn check<E>(&self, changed: impl FnOnce() -> E) -> Result<(), E> {
+    pub(crate) fn check<E>(&self, changed: impl FnOnce() -> E) -> Result<(), E> {
         if self.current() {
             Ok(())
         } else {

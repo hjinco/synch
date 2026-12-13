@@ -1,8 +1,9 @@
+use crate::{checkpoint, merge_text3};
 use serde::Deserialize;
 use serde_json::Value;
-use sync_runtime::{checkpoint, merge_text3};
 
-const VECTORS: &str = include_str!("../../../packages/sync-runtime/tests/fixtures/decisions.json");
+const VECTORS: &str =
+    include_str!("../../../../packages/sync-runtime/tests/fixtures/decisions.json");
 
 #[derive(Deserialize)]
 struct Cursor {
@@ -62,7 +63,7 @@ fn shared_checkpoint_vectors() {
 fn every_short_ack_trace_advances_only_over_a_contiguous_prefix() {
     // All length-six sequences over an old ACK, the initial cursor and four
     // future ACKs. Check every prefix, including duplicates and unfilled gaps.
-    for base in [1, sync_runtime::MAX_SAFE_INTEGER - 4, u64::MAX - 4] {
+    for base in [1, crate::MAX_SAFE_INTEGER - 4, u64::MAX - 4] {
         for trace in 0..6u32.pow(6) {
             let mut digits = trace;
             let mut seen = [false; 4];

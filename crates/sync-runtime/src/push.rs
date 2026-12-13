@@ -13,7 +13,7 @@ pub(crate) mod progress;
 mod queue;
 mod run;
 pub(crate) mod service;
-pub mod uploads;
+pub(crate) mod uploads;
 pub mod workspace;
 use queue::Candidate;
 use run::Prepared;

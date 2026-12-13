@@ -1,4 +1,4 @@
-use sync_runtime::scheduler::{Action, Completed, Event, Schedule, Settled, Work};
+use crate::scheduler::{Action, Completed, Event, Schedule, Settled, Work};
 
 #[test]
 fn interrupted_batch_prioritizes_recovery_without_losing_new_notifications() {
@@ -120,7 +120,7 @@ fn notifications_between_drain_and_idle_are_not_lost() {
 
 #[test]
 fn quota_stops_the_batch_before_a_follow_up_pull() {
-    use sync_runtime::scheduler::StopReason;
+    use crate::scheduler::StopReason;
     let mut s = Schedule::default();
     s.start().unwrap();
     let run = s.status().generation;
@@ -143,13 +143,13 @@ fn quota_stops_the_batch_before_a_follow_up_pull() {
 
 mod driver {
     use super::*;
-    use futures_util::FutureExt;
-    use std::cell::{Cell, RefCell};
-    use sync_runtime::scheduler::errors::{FailureHost, Kind, Stopped};
-    use sync_runtime::scheduler::{
+    use crate::scheduler::errors::{FailureHost, Kind, Stopped};
+    use crate::scheduler::{
         CancelTimer, Clock, Control, Driver, PushResult, Retry, Runtime, Scheduler, Stale,
         StopReason, Tick, Timer, drain, lifecycle::Changes,
     };
+    use futures_util::FutureExt;
+    use std::cell::{Cell, RefCell};
     type Result<T> = std::result::Result<T, &'static str>;
 
     #[derive(Default)]

@@ -17,8 +17,8 @@ use std::{
 
 #[derive(Default)]
 pub struct Operations {
-    pub scheduler: crate::scheduler::Scheduler,
-    pub event_gate: crate::local::events::EventGate,
+    pub(crate) scheduler: crate::scheduler::Scheduler,
+    pub(crate) event_gate: crate::local::events::EventGate,
 
     selection: Rc<pull::SelectionCache<(u64, u32)>>,
     version: Cell<u32>,
@@ -133,7 +133,7 @@ pub trait Runtime {
 }
 
 impl Operations {
-    pub fn check_store<R: Runtime>(
+    pub(crate) fn check_store<R: Runtime>(
         &self,
         host: &R,
         epoch: u64,
@@ -262,7 +262,7 @@ impl Operations {
         Ok(())
     }
 
-    pub async fn reapply<R: Runtime>(
+    pub(crate) async fn reapply<R: Runtime>(
         &self,
         host: &R,
         request_pull: impl FnOnce() -> Result<(), R::Error>,

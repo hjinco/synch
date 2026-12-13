@@ -123,7 +123,7 @@ impl Drop for Active<'_> {
 }
 
 impl<S: Socket, T: Clone> SyncRuntime<S, T> {
-    pub async fn refresh_progress(
+    pub(crate) async fn refresh_progress(
         &self,
         host: &impl Host<T, Error = S::Error>,
     ) -> Result<(), S::Error> {
@@ -141,7 +141,7 @@ impl<S: Socket, T: Clone> SyncRuntime<S, T> {
         Ok(())
     }
 
-    pub fn report_progress(
+    pub(crate) fn report_progress(
         &self,
         host: &impl Host<T, Error = S::Error>,
         id: u64,

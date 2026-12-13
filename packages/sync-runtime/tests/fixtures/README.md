@@ -69,5 +69,5 @@ matches the complete request text for its automatic response.
 Preserve Unicode, byte order marks, and line endings in merge cases.
 Run `cargo test --workspace --locked` for the [pull window vectors](../../../../crates/sync-runtime/src/pull/tests.rs),
 [push queue vectors](../../../../crates/sync-runtime/src/push/queue/tests.rs),
-and [other native decisions](../../../../crates/sync-runtime/tests/decisions.rs).
+and [other native decisions](../../../../crates/sync-runtime/src/test_support/decisions.rs).
 The runtime tests exercise the bundled Wasm bindings through the host.

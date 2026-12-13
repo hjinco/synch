@@ -1,5 +1,5 @@
+use super::{AfterWrite, DownloadAction, MergeAction, Recovery, Snapshot, Write};
 use serde_json::{Value, json};
-use sync_runtime::recovery::{AfterWrite, DownloadAction, MergeAction, Recovery, Snapshot, Write};
 
 fn snapshot(intent: Value) -> Value {
     json!({

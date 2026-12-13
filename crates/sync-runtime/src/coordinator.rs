@@ -12,7 +12,7 @@ use std::{
 pub type Check<'a, E> = &'a dyn Fn(&str) -> Result<(), E>;
 
 #[derive(Default, Clone)]
-pub struct Resources {
+pub(crate) struct Resources {
     pub entries: Vec<String>,
     pub paths: Vec<String>,
 }
@@ -87,13 +87,13 @@ impl Coordinator {
 }
 
 #[derive(Clone)]
-pub struct Watch {
+pub(crate) struct Watch {
     coordinator: Coordinator,
     changed: Rc<RefCell<HashSet<Key>>>,
 }
 
 impl Watch {
-    pub fn request(&self, resources: Resources) -> Request {
+    pub(crate) fn request(&self, resources: Resources) -> Request {
         self.coordinator.request(resources, Some(self))
     }
 
@@ -115,7 +115,7 @@ impl Watch {
         self.changed.borrow().is_disjoint(&resources.keys())
     }
 
-    pub async fn acquire(&self, resources: &Resources) -> Option<Guard> {
+    pub(crate) async fn acquire(&self, resources: &Resources) -> Option<Guard> {
         self.coordinator.acquire(resources, &[self]).await
     }
 }
@@ -123,7 +123,7 @@ impl Watch {
 // Dropping a waiting future must unlink its ticket too, without allowing
 // later writers to bypass an earlier writer on another key.
 #[must_use]
-pub struct Guard {
+pub(crate) struct Guard {
     coordinator: Coordinator,
     keys: HashSet<Key>,
     ticket: Waiter,
@@ -161,7 +161,7 @@ impl Drop for Guard {
 }
 
 impl Coordinator {
-    pub fn watch(&self) -> Watch {
+    pub(crate) fn watch(&self) -> Watch {
         let mut state = self.0.borrow_mut();
         let changed = Rc::new(RefCell::new(state.active.clone()));
         state.watches.retain(|w| w.strong_count() != 0);
@@ -223,7 +223,7 @@ impl Coordinator {
         }
     }
 
-    pub async fn acquire(&self, resources: &Resources, watches: &[&Watch]) -> Option<Guard> {
+    pub(crate) async fn acquire(&self, resources: &Resources, watches: &[&Watch]) -> Option<Guard> {
         let mut guard = self.enqueue(resources.keys()).await;
         if watches.iter().any(|w| {
             !Rc::ptr_eq(&self.0, &w.coordinator.0) || !w.changed.borrow().is_disjoint(&guard.keys)
@@ -240,7 +240,7 @@ impl Coordinator {
     }
 
     // Register synchronously, before the executor schedules the first lookup.
-    pub fn request(&self, resources: Resources, prepared: Option<&Watch>) -> Request {
+    pub(crate) fn request(&self, resources: Resources, prepared: Option<&Watch>) -> Request {
         let keys = Rc::new(resources.keys());
         let mut state = self.0.borrow_mut();
         state.pending.retain(|p| p.strong_count() != 0);
@@ -255,7 +255,7 @@ impl Coordinator {
 }
 
 #[must_use]
-pub struct Request {
+pub(crate) struct Request {
     coordinator: Coordinator,
     resources: Resources,
     prepared: Option<Watch>,
@@ -325,7 +325,7 @@ async fn discover<S: Store>(store: &S, requested: &Resources) -> Result<Resource
 
 pub(crate) const RETRIES: usize = 2;
 
-pub async fn retry<T, E>(
+pub(crate) async fn retry<T, E>(
     mut work: impl AsyncFnMut() -> Result<T, E>,
     changed: impl Fn(&E) -> bool,
 ) -> Result<T, E> {

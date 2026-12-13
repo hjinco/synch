@@ -1,3 +1,4 @@
+mod decisions;
 use super::*;
 use crate::test_support::run_immediate;
 use crate::{
@@ -6,6 +7,43 @@ use crate::{
 };
 use serde_json::json;
 use std::cell::Cell;
+
+/// Decode the metadata fixtures into the same decisions used by journal replay.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    #[serde(flatten)]
+    entries: EntryState,
+    intent: Intent,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Intent {
+    Download(DownloadMetadata),
+    Merge(MergeMetadata),
+}
+
+enum Recovery {
+    Done,
+    Download(Download),
+    Merge(Merge),
+}
+
+impl Snapshot {
+    fn start(self) -> Recovery {
+        match self.intent {
+            Intent::Download(intent) => self
+                .entries
+                .download(intent)
+                .map_or(Recovery::Done, Recovery::Download),
+            Intent::Merge(intent) => self
+                .entries
+                .merge(intent)
+                .map_or(Recovery::Done, Recovery::Merge),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Journal {

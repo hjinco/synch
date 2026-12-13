@@ -1,49 +1,32 @@
 mod gate;
 use crate::Operation;
-pub use gate::ReplayGate;
+pub(crate) use gate::ReplayGate;
 use serde::{Deserialize, Serialize};
-
-/// Only metadata crosses the boundary. The host verifies journal ciphertext
-/// and compares file bytes under the original memory reservation and locks.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Snapshot {
-    #[serde(flatten)]
-    entries: EntryState,
-    intent: Intent,
-}
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EntryState {
-    pub remote_revision: Option<u64>,
-    pub remote_blob_id: Option<String>,
-    pub local: Option<Local>,
-    pub pending: Option<Pending>,
+    remote_revision: Option<u64>,
+    remote_blob_id: Option<String>,
+    local: Option<Local>,
+    pending: Option<Pending>,
 }
 
 #[derive(Deserialize)]
-pub struct Local {
-    pub path: Option<String>,
-    pub hash: Option<String>,
-    pub deleted: bool,
+struct Local {
+    path: Option<String>,
+    hash: Option<String>,
+    deleted: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Pending {
-    pub mutation_id: String,
-    pub op: Operation,
-    pub base_revision: u64,
-    pub base_blob_id: Option<String>,
-    pub hash: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum Intent {
-    Download(DownloadMetadata),
-    Merge(MergeMetadata),
+struct Pending {
+    mutation_id: String,
+    op: Operation,
+    base_revision: u64,
+    base_blob_id: Option<String>,
+    hash: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,27 +52,6 @@ struct MergeMetadata {
     installed: bool,
     keep_source: bool,
     staged: bool,
-}
-
-pub enum Recovery {
-    Done,
-    Download(Download),
-    Merge(Merge),
-}
-
-impl Snapshot {
-    pub fn start(self) -> Recovery {
-        match self.intent {
-            Intent::Download(intent) => self
-                .entries
-                .download(intent)
-                .map_or(Recovery::Done, Recovery::Download),
-            Intent::Merge(intent) => self
-                .entries
-                .merge(intent)
-                .map_or(Recovery::Done, Recovery::Merge),
-        }
-    }
 }
 
 impl EntryState {
@@ -187,8 +149,8 @@ impl EntryState {
     }
 }
 
-pub struct Download {
-    pub path: String,
+struct Download {
+    path: String,
     renamed: bool,
     source_hash: Option<String>,
     target_hash: String,
@@ -198,7 +160,7 @@ pub struct Download {
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case")]
-pub enum Write {
+enum Write {
     None,
     VerifyPartial,
     Replace,
@@ -207,7 +169,7 @@ pub enum Write {
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum AfterWrite {
+enum AfterWrite {
     Done,
     Rebase,
     Commit,
@@ -219,7 +181,7 @@ pub enum AfterWrite {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum DownloadAction {
+enum DownloadAction {
     Done,
     ReadOwner,
     Install {
@@ -230,7 +192,7 @@ pub enum DownloadAction {
 }
 
 impl Download {
-    pub fn plan(
+    fn plan(
         &self,
         disk: Option<&str>,
         displaced: bool,
@@ -301,8 +263,8 @@ enum MergeStaging {
     KeepSource,
 }
 
-pub struct Merge {
-    pub path: String,
+struct Merge {
+    path: String,
     renamed: bool,
     phase: MergePhase,
     staging: MergeStaging,
@@ -312,7 +274,7 @@ pub struct Merge {
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case")]
-pub enum MergeAction {
+enum MergeAction {
     Done,
     Preserve,
     Commit,
@@ -322,7 +284,7 @@ pub enum MergeAction {
 }
 
 impl Merge {
-    pub fn plan(&self, disk: Option<&str>) -> MergeAction {
+    fn plan(&self, disk: Option<&str>) -> MergeAction {
         // If only cleanup failed, preserve the already queued follow-up mutation.
         if let MergePhase::Rebased {
             pending_hash,
@@ -361,9 +323,10 @@ impl Merge {
 }
 
 mod copy;
-pub use copy::*;
+pub use copy::PathKind;
+use copy::{CopyIo, save_copy};
 mod write;
-pub use write::*;
+use write::*;
 mod journal;
 pub(crate) use journal::recover;
 mod replay;

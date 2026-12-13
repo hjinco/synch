@@ -28,7 +28,7 @@ pub trait Host: ContentHost {
 }
 
 /// What one upload needs to know about its mutation.
-pub struct Request<'a> {
+pub(super) struct Request<'a> {
     pub path: &'a str,
     pub blob_id: &'a str,
     pub hash: &'a str,
@@ -39,7 +39,7 @@ pub struct Request<'a> {
 }
 
 /// One file's upload. It holds the reservation until released.
-pub struct Upload<H: Host> {
+pub(super) struct Upload<H: Host> {
     host: H,
     path: String,
     blob_id: String,
