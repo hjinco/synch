@@ -1,6 +1,6 @@
 //! Execute the ordered effects while suppressing watcher events for this batch.
 //! Track the first possible mutation even when a later precondition fails.
-use super::Apply;
+use super::{Apply, JournalPlan};
 use crate::pull::{Application, AppliedFiles, Check, Conflict, DiskExpectation, Row, Write, alias};
 use crate::store::{EntryRow, Invalid, Op, RemoteRow, Tables, query, read, run};
 use std::collections::HashMap;
@@ -151,16 +151,14 @@ impl WriteProgress {
                     text,
                     path,
                 } => {
-                    let installed = io
-                        .journal(
-                            entry_id,
-                            expected.as_deref(),
-                            pending.as_deref(),
-                            paths.get(entry_id.as_str()).map(String::as_str),
-                            *text,
-                            check,
-                        )
-                        .await;
+                    let plan = JournalPlan {
+                        entry_id,
+                        expected_hash: expected.as_deref(),
+                        pending_mutation_id: pending.as_deref(),
+                        local_path: paths.get(entry_id.as_str()).map(String::as_str),
+                        text: *text,
+                    };
+                    let installed = io.journal(plan, check).await;
                     self.conditional(io, path, installed)?;
                 }
                 Write::Replace {

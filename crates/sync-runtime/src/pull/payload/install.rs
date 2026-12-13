@@ -1,34 +1,20 @@
 //! Install content selected during preparation. Drop slot and merge borrows
 //! before awaiting host I/O so callbacks can re-enter the runtime.
-use super::{Host, Loaded, Payload, Prepared, PreparedSlot};
+use super::{Host, Loaded, Payload, Prepared, PreparedSlot, RecoveryFor};
 use crate::{
-    pull::{DiskExpectation, ExpectedFile},
+    pull::{DiskExpectation, ExpectedFile, JournalPlan},
     recovery::host as recovery,
     vault,
 };
 use std::rc::Rc;
 
 impl<H: Host> Payload<H> {
-    pub(crate) async fn journal<R>(
+    pub(crate) async fn journal(
         &self,
-        host: &R,
-        id: &str,
-        expected: Option<&str>,
-        pending: Option<&str>,
-        local_path: Option<&str>,
-        text: bool,
-    ) -> Result<bool, H::Error>
-    where
-        R: recovery::BlobIo
-            + recovery::JournalIo<H::Error, H::Bytes>
-            + recovery::FileIo<
-                Error = H::Error,
-                Bytes = H::Bytes,
-                Transfer = H::Transfer,
-                Reservation = H::Reservation,
-            >,
-    {
-        let blob = self.blob(id)?;
+        host: &impl RecoveryFor<H>,
+        plan: JournalPlan<'_>,
+    ) -> Result<bool, H::Error> {
+        let blob = self.blob(plan.entry_id)?;
         let merge = blob.merge.borrow().clone();
         let merge_source = match merge.as_deref() {
             Some(Prepared::RemoteText { source }) => Some(source),
@@ -45,10 +31,10 @@ impl<H: Host> Payload<H> {
                 ciphertext: blob.ciphertext.as_ref(),
             },
             recovery::InstallPlan {
-                expected,
-                pending,
-                local_path,
-                text,
+                expected: plan.expected_hash,
+                pending: plan.pending_mutation_id,
+                local_path: plan.local_path,
+                text: plan.text,
                 merge_source,
             },
             &self.reservation,
@@ -58,11 +44,11 @@ impl<H: Host> Payload<H> {
 }
 
 impl<H: Host> Loaded<H> {
-    pub async fn replace<R>(&self, host: &R, local: bool) -> Result<bool, H::Error>
-    where
-        R: recovery::JournalIo<H::Error, H::Bytes>
-            + recovery::FileIo<Error = H::Error, Bytes = H::Bytes, Transfer = H::Transfer>,
-    {
+    pub(in crate::pull) async fn replace(
+        &self,
+        host: &impl RecoveryFor<H>,
+        local: bool,
+    ) -> Result<bool, H::Error> {
         let merge = self.merge.borrow().clone();
         let (source, bytes, intent) = match (merge.as_deref(), local) {
             (
@@ -79,10 +65,11 @@ impl<H: Host> Loaded<H> {
         recovery::replace_text(host, &self.path, source, bytes, &self.transfer, intent).await
     }
 
-    pub async fn preserve<R>(&self, host: &R, reservation: H::Reservation) -> Result<bool, H::Error>
-    where
-        R: recovery::Host<Error = H::Error, Bytes = H::Bytes, Reservation = H::Reservation>,
-    {
+    pub(in crate::pull) async fn preserve(
+        &self,
+        host: &impl RecoveryFor<H>,
+        reservation: H::Reservation,
+    ) -> Result<bool, H::Error> {
         let merge = self.merge.borrow().clone();
         let Some(Prepared::KeepSource { bytes, intent }) = merge.as_deref() else {
             return Err(H::invalid("Missing preserved merge"));
@@ -90,7 +77,7 @@ impl<H: Host> Loaded<H> {
         recovery::preserve_merge(host, reservation, intent, bytes.clone()).await
     }
 
-    pub async fn commit_merge<R: recovery::EntryWrites<H::Error>>(
+    pub(in crate::pull) async fn commit_merge<R: recovery::EntryWrites<H::Error>>(
         &self,
         host: &R,
     ) -> Result<(), H::Error> {

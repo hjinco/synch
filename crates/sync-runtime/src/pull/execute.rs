@@ -7,14 +7,22 @@ use super::{
     application::Observation, payload,
 };
 use crate::store::{Invalid, Lookup, Op, Record, Tables, run};
-use crate::vault::VaultContent;
 use std::rc::Rc;
-use sync_content::ports::{Hash, Stages};
 
 #[derive(serde::Deserialize)]
 pub struct ExpectedFile {
     pub path: String,
     pub hash: Option<String>,
+}
+
+/// Inputs for a journaled download after earlier moves in the batch have
+/// resolved the physical spelling of the destination.
+pub struct JournalPlan<'a> {
+    pub entry_id: &'a str,
+    pub expected_hash: Option<&'a str>,
+    pub pending_mutation_id: Option<&'a str>,
+    pub local_path: Option<&'a str>,
+    pub text: bool,
 }
 
 #[allow(async_fn_in_trait)]
@@ -23,12 +31,7 @@ pub trait Apply {
     type Error: From<<Self::Tables as Tables>::Error>;
 
     type Content: payload::Host<Error = Self::Error>;
-    type Recovery<'a>: crate::recovery::host::Host<
-            Error = Self::Error,
-            Bytes = <Self::Content as Hash>::Bytes,
-            Reservation = <Self::Content as VaultContent>::Reservation,
-            Transfer = <Self::Content as Stages<Self::Error>>::Transfer,
-        >
+    type Recovery<'a>: payload::RecoveryFor<Self::Content>
     where
         Self: 'a;
 
@@ -53,22 +56,11 @@ pub trait Apply {
 
     async fn journal(
         &self,
-        id: &str,
-        expected: Option<&str>,
-        pending: Option<&str>,
-        local_path: Option<&str>,
-        text: bool,
+        plan: JournalPlan<'_>,
         check: Check<'_, Self::Error>,
     ) -> Result<bool, Self::Error> {
-        self.payload(id)?
-            .journal(
-                &self.recovery_host(check)?,
-                id,
-                expected,
-                pending,
-                local_path,
-                text,
-            )
+        self.payload(plan.entry_id)?
+            .journal(&self.recovery_host(check)?, plan)
             .await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool, Self::Error>;

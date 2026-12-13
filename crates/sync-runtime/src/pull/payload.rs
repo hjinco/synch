@@ -60,6 +60,27 @@ pub trait Host: crate::vault::VaultContent + sync_content::ports::Stages<Self::E
     fn now(&self) -> f64;
 }
 
+/// Pull and recovery must agree on the buffers, reservation and transfer
+/// used for the same file. Hosts need no conversion when a journal is required.
+pub trait RecoveryFor<H: Host>:
+    recovery::Host<
+        Error = H::Error,
+        Bytes = H::Bytes,
+        Reservation = H::Reservation,
+        Transfer = H::Transfer,
+    >
+{
+}
+impl<H: Host, R> RecoveryFor<H> for R where
+    R: recovery::Host<
+            Error = H::Error,
+            Bytes = H::Bytes,
+            Reservation = H::Reservation,
+            Transfer = H::Transfer,
+        >
+{
+}
+
 pub use crate::blob::download_working_bytes as working_bytes;
 
 /// A merge ready to install.
@@ -88,7 +109,7 @@ pub struct Loaded<H: Host> {
 }
 
 pub struct Payload<H: Host> {
-    pub reservation: H::Reservation,
+    pub(super) reservation: H::Reservation,
     blobs: RefCell<HashMap<String, Rc<Loaded<H>>>>,
     copies: RefCell<HashMap<String, H::Bytes>>,
 }

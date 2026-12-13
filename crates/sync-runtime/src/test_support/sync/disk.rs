@@ -280,33 +280,19 @@ impl Apply for Disk {
     fn recovery_host<'a>(&'a self, check: Check<'a, String>) -> Result<Self::Recovery<'a>> {
         Ok(self.journal_host(check))
     }
-    async fn journal(
-        &self,
-        id: &str,
-        expected: Option<&str>,
-        pending: Option<&str>,
-        local_path: Option<&str>,
-        text: bool,
-        check: Check<'_, String>,
-    ) -> Result<bool> {
+    async fn journal(&self, plan: JournalPlan<'_>, check: Check<'_, String>) -> Result<bool> {
+        let id = plan.entry_id;
         if self.identity.is_some() {
             assert!(self.gate.contains(&self.loaded(id).path));
             let installed = self
                 .payload(id)?
-                .journal(
-                    &self.recovery_host(check)?,
-                    id,
-                    expected,
-                    pending,
-                    local_path,
-                    text,
-                )
+                .journal(&self.recovery_host(check)?, plan)
                 .await?;
             self.installed.wait().await;
             return Ok(installed);
         }
         let path = self.prepared.borrow()[id].read(id, |path, _| path.to_owned());
-        if self.hash(&path).await?.as_deref() != expected {
+        if self.hash(&path).await?.as_deref() != plan.expected_hash {
             return Ok(false);
         }
         self.install(id, &DiskExpectation::Replica).await

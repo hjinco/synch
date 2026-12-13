@@ -25,7 +25,7 @@ pub use application::{
     Remote, Write,
 };
 pub use content::Content;
-pub use execute::{Apply, ExpectedFile, execute};
+pub use execute::{Apply, ExpectedFile, JournalPlan, execute};
 use model::{Adoption, Batch, Entry, Move, Plan, unique};
 pub use model::{
     After, Base, Locks, Marker, Metadata, Options, Page, Pending, Progress, Request, Rollback, Row,
