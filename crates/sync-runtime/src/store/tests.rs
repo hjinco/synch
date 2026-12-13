@@ -106,6 +106,9 @@ fn typed_reconciliation_matches_the_persisted_update_format() {
         blocked: None,
     });
     check(&change);
+    change.clear_dirty = true;
+    check(&change);
+    change.clear_dirty = false;
     change.dirty.as_mut().unwrap().blocked = Some(Blocked {
         status: Status::Blocked,
         blocked_reason: BlockedReason::IncompatiblePath,
@@ -140,6 +143,58 @@ fn distinguishes_an_absent_mutation_from_null() {
     )
     .unwrap();
     assert!(!store.get("a").unwrap().dirty);
+}
+
+#[test]
+fn reconciliation_uses_the_same_precedence_for_base_reads_and_writes() {
+    // Restoring an excluded baseline can clear an edit and then queue a new
+    // one in the same update. Only the replacement needs its base checked.
+    let next = mutation("a");
+    for (fields, expected) in [
+        (json!({}), Some("old")),
+        (json!({"clearDirty": true}), None),
+        (json!({"dirty": null}), None),
+        (json!({"dirty": null, "clearDirty": true}), None),
+        (json!({"dirty": next}), Some("m-a")),
+        (json!({"dirty": next, "clearDirty": true}), Some("m-a")),
+    ] {
+        for delete in [false, true] {
+            let store = Memory::default();
+            let mut old = mutation("a");
+            old["mutationId"] = json!("old");
+            apply(&store, json!({"markDirty": {"mutation": old}})).unwrap();
+            let mut update = json!({
+                "entryId": "a", "deleteEntry": delete, "requireBaseBlob": true,
+                "local": local("a", "new.md")
+            });
+            update
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let batch = json!({"reconcile": [update]});
+            let plan = Plan::new(serde_json::from_value(batch.clone()).unwrap());
+            if !delete && expected == Some("m-a") {
+                assert_eq!(plan.reads().blobs, ["base"]);
+                let before = store.get("a");
+                assert!(apply(&store, batch.clone()).is_err());
+                assert_eq!(store.get("a"), before);
+                store
+                    .blobs
+                    .borrow_mut()
+                    .insert("base".into(), Some("base-hash".into()));
+            } else {
+                assert!(plan.reads().blobs.is_empty(), "{batch}");
+            }
+            apply(&store, batch.clone()).unwrap();
+            if delete {
+                assert!(store.get("a").is_none(), "{batch}");
+            } else {
+                let row = store.get("a").unwrap();
+                assert_eq!(row.local_path_key.as_deref(), Some("new.md"));
+                assert_eq!(row.pending_mutation_id.as_deref(), expected, "{batch}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -197,6 +252,28 @@ fn rejects_the_whole_batch_without_its_required_base() {
     let dirty = json!({"markDirty": {"mutation": mutation("c"), "requireBaseBlob": true}});
     store.blobs.get_mut().clear();
     assert!(apply(&store, dirty).is_err());
+}
+
+#[test]
+fn a_shared_base_is_read_once_but_checked_against_every_edit() {
+    let store = Memory::default();
+    store
+        .blobs
+        .borrow_mut()
+        .insert("base".into(), Some("base-hash".into()));
+    let mut other = mutation("b");
+    other["baseHash"] = json!("different");
+    let batch = json!({"reconcile": [
+        {"entryId": "a", "dirty": mutation("a"), "requireBaseBlob": true},
+        {"entryId": "b", "dirty": other, "requireBaseBlob": true},
+    ]});
+    let plan = Plan::new(serde_json::from_value(batch).unwrap());
+    assert_eq!(plan.reads().blobs, ["base"]);
+    assert_eq!(
+        block_on(store.transact(plan)),
+        Err("Dirty entry b requires cached base blob base.".into())
+    );
+    assert!(store.entries.borrow().is_empty());
 }
 
 #[test]

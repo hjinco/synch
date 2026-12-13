@@ -1,10 +1,7 @@
 use super::*;
 use crate::coordinator::{Resources, Watch};
 use crate::{
-    local::{
-        self,
-        events::{Events, reconcile_op},
-    },
+    local::{self, events::Events},
     mutation::{self, Edit, Row, Update, Writer},
     store::{Op, read},
 };
@@ -186,10 +183,10 @@ impl Changes {
             // Displaced path owners must be restored in a single transaction.
             let mut batches = vec![];
             if !self.baselines.is_empty() {
-                batches.push(reconcile_op(&self.baselines));
+                batches.push(Op::reconcile(&self.baselines));
             }
             for chunk in remaining.chunks(BATCH) {
-                batches.push(reconcile_op(chunk));
+                batches.push(Op::reconcile(chunk));
             }
             let updates = self.baselines.iter().chain(&remaining);
             let ids: HashSet<_> = updates.clone().map(|u| &u.entry_id).collect();

@@ -13,50 +13,8 @@ use super::{
 };
 use crate::mutation::Row;
 
-/// Distinguishes an absent field from an explicit `null`.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<T>>, D::Error> {
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
-/// One reconciliation change. An absent `dirty` keeps the pending mutation.
-/// `null` clears it.
-#[derive(Default, Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(serde::Serialize))]
-pub struct Reconcile {
-    pub entry_id: String,
-    #[serde(default)]
-    pub local: Option<Row>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub dirty: Option<Option<Mutation>>,
-    #[serde(default)]
-    pub clear_dirty: bool,
-    #[serde(default)]
-    pub delete_entry: bool,
-    #[serde(default)]
-    pub require_base_blob: bool,
-}
-
-/// Scans, watcher events, uploads and recovery share this mapping.
-/// A missing dirty edit preserves the pending mutation unless clear_dirty is set.
-impl From<&crate::mutation::Update> for Reconcile {
-    fn from(update: &crate::mutation::Update) -> Self {
-        Self {
-            entry_id: update.entry_id.clone(),
-            local: update.local.clone(),
-            dirty: update.dirty.as_ref().map(|d| Some(Mutation::from(d))),
-            clear_dirty: update.clear_dirty,
-            delete_entry: update.delete_entry,
-            require_base_blob: update.require_base_blob.unwrap_or_default(),
-        }
-    }
-}
+mod reconcile;
+pub use reconcile::Reconcile;
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -370,7 +328,7 @@ impl Plan {
             Op::Unblock(reason) => entry(Lookup::Blocked(reason.clone())),
             Op::ClearMutation(mutation_id) => entry(Lookup::MutationId(mutation_id.clone())),
         }
-        for base in self.required().into_iter().filter_map(Mutation::base_blob) {
+        for (base, _) in self.required_bases() {
             if !reads.blobs.iter().any(|known| known == base) {
                 reads.blobs.push(base.to_owned());
             }
@@ -398,34 +356,28 @@ impl Plan {
         }
     }
 
-    /// Mutations whose cached base must exist with the expected hash.
-    fn required(&self) -> Vec<&Mutation> {
-        let mutations: Vec<&Mutation> = match &self.0 {
-            Op::Reconcile(updates) => updates
-                .iter()
-                .filter(|u| u.require_base_blob && !u.delete_entry)
-                .filter_map(|u| u.dirty.as_ref().and_then(Option::as_ref))
-                .collect(),
+    /// Only an edit with both a base ID and a hash can require a cached blob.
+    fn required_bases(&self) -> impl Iterator<Item = (&str, &Mutation)> {
+        let (updates, single): (&[Reconcile], _) = match &self.0 {
+            Op::Reconcile(updates) => (updates, None),
             Op::MarkDirty {
                 mutation,
                 require_base_blob: true,
-            } => vec![mutation],
-            _ => vec![],
+            } => (&[], Some(mutation)),
+            _ => (&[], None),
         };
-        mutations
-            .into_iter()
-            .filter(|m| m.base_blob().is_some())
-            .collect()
+        updates
+            .iter()
+            .filter_map(Reconcile::required_base)
+            .chain(single)
+            .filter_map(|m| Some((m.base_blob()?, m)))
     }
 
     fn check_bases(&self, reads: &Reads, hashes: Vec<Option<String>>) -> Result<(), Invalid> {
         let hashes: HashMap<&str, Option<String>> =
             reads.blobs.iter().map(String::as_str).zip(hashes).collect();
-        for mutation in self.required() {
-            let Some(id) = mutation.base_blob() else {
-                continue;
-            };
-            if hashes.get(id).cloned().flatten() != mutation.base_hash {
+        for (id, mutation) in self.required_bases() {
+            if hashes.get(id).and_then(Option::as_deref) != mutation.base_hash.as_deref() {
                 return Err(Invalid(format!(
                     "Dirty entry {} requires cached base blob {id}.",
                     mutation.entry_id
@@ -452,21 +404,7 @@ impl Plan {
         match &self.0 {
             Op::Reconcile(updates) => {
                 for update in updates {
-                    if update.delete_entry {
-                        draft.set(&update.entry_id, None);
-                        continue;
-                    }
-                    draft.update(&update.entry_id, |record| {
-                        match &update.dirty {
-                            Some(Some(mutation)) => record.set_pending(mutation),
-                            Some(None) => record.clear_pending(),
-                            None if update.clear_dirty => record.clear_pending(),
-                            None => {}
-                        }
-                        if let Some(local) = &update.local {
-                            record.set_local(local);
-                        }
-                    });
+                    update.apply(&mut draft);
                 }
             }
             Op::CommitPush(writes) => {

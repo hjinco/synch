@@ -3,7 +3,7 @@
 use super::{acceptance::Write, ports::AcceptanceStore, workspace::*};
 use crate::{
     mutation::{Row, Update},
-    store::{self, Lookup, Mutation, Op, PushWrite, Reconcile, StateInput, StateRow, Tables},
+    store::{self, Lookup, Mutation, Op, PushWrite, StateInput, StateRow, Tables},
 };
 
 #[allow(async_fn_in_trait)]
@@ -97,8 +97,7 @@ impl<B: Backend> Entries for B {
         self.run(Op::ClearLocal(id.into())).await.map(drop)
     }
     async fn apply(&self, update: Update) -> Result<(), B::Error> {
-        let update = Reconcile::from(&update);
-        self.run(Op::Reconcile(vec![update])).await.map(drop)
+        self.run(Op::reconcile([&update])).await.map(drop)
     }
     async fn replace(
         &self,
@@ -108,14 +107,9 @@ impl<B: Backend> Entries for B {
         local: Option<Row>,
     ) -> Result<(), B::Error> {
         identity.apply(&mut original);
-        self.run(Op::Reconcile(vec![Reconcile {
-            entry_id: id.into(),
-            local,
-            dirty: Some(Some(original)),
-            ..Default::default()
-        }]))
-        .await
-        .map(drop)
+        self.run(Op::replace_pending(id, local, original))
+            .await
+            .map(drop)
     }
 }
 

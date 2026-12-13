@@ -2,8 +2,8 @@ pub mod dispatch;
 mod gate;
 use super::*;
 use crate::Operation;
-use crate::mutation::{Edit, Update};
-use crate::store::{EntryRow, Op, Reconcile, read};
+use crate::mutation::Edit;
+use crate::store::{EntryRow, Op, read};
 pub use gate::EventGate;
 use mutation::Pending;
 
@@ -23,10 +23,6 @@ pub trait Events: Paths {
 async fn visible<E: Events>(io: &E, path: &str) -> Result<Option<String>, E::Error> {
     let entry: Option<EntryRow> = io.query(read::EntryAt(path.into())).await?;
     Ok(entry.map(|row| row.entry_id))
-}
-
-pub(crate) fn reconcile_op<'a>(updates: impl IntoIterator<Item = &'a Update>) -> Op {
-    Op::Reconcile(updates.into_iter().map(Reconcile::from).collect())
 }
 
 enum Recording {
@@ -121,7 +117,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
             let update = mutation::prepare(io, &id, path, base.as_ref(), Edit::Delete, None)
                 .await?
                 .into();
-            return Ok(Recording::Queue(reconcile_op([&update])));
+            return Ok(Recording::Queue(Op::reconcile([&update])));
         }
         Event::Write {
             hash,
@@ -188,7 +184,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     )
     .await?
     .into();
-    Ok(Recording::Queue(reconcile_op([&update])))
+    Ok(Recording::Queue(Op::reconcile([&update])))
 }
 
 mod change;

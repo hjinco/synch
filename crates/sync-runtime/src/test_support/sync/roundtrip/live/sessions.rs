@@ -685,10 +685,10 @@ async fn queue_restore(device: &Device, owner: &str, path: &str) {
     )
     .await
     .unwrap();
-    let row = crate::store::Reconcile::from(&mutation::Update::from(edit));
+    let update = mutation::Update::from(edit);
     device
         .disk()
-        .commit(Op::Reconcile(vec![row]))
+        .commit(Op::reconcile([&update]))
         .await
         .unwrap();
 }
