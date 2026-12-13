@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAuthFeature } from "../../../composition/auth";
 import { createLibsqlDb } from "../../../../deploy/runtimes/node/app-db";
 import { createFakeIdp } from "../../../../../test/helpers/fake-idp";
-import { OIDC_RETRY_COOLDOWN_MS } from "./auth";
+import { OIDC_INIT_WAIT_MS, OIDC_RETRY_COOLDOWN_MS } from "./auth";
 import { parseOidcProviderConfig } from "./config";
 
 const baseURL = "http://localhost:8787";
@@ -14,7 +14,11 @@ beforeEach(async () => {
 	client = createClient({ url: ":memory:" });
 	await migrate(drizzle(client), { migrationsFolder: "./drizzle" });
 });
-afterEach(() => { client.close(); vi.unstubAllGlobals(); });
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	client.close();
+});
 
 async function fixture() {
 	const idp = await createFakeIdp("https://idp.example/tenant");
@@ -33,17 +37,22 @@ async function fixture() {
 }
 
 it("keeps local authentication independent of stalled discovery and accepts a late recovery without duplicate fetches", async () => {
-	let finish!: (response: Response) => void;
-	const pending = new Promise<Response>((resolve) => { finish = resolve; });
-	const fetchMock = vi.fn(() => pending);
+	const started = Promise.withResolvers<void>();
+	const discovery = Promise.withResolvers<Response>();
+	const fetchMock = vi.fn(() => {
+		started.resolve();
+		return discovery.promise;
+	});
 	vi.stubGlobal("fetch", fetchMock);
 	const { idp, auth, request } = await fixture();
 	expect(auth.providers).toMatchObject({ oidc: { providerId: "oidc" } });
 	expect(fetchMock).not.toHaveBeenCalled();
 
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	let oidcFinished = false;
 	const oidc = request("sign-in/social", { provider: "oidc" }).then(response => { oidcFinished = true; return response; });
-	await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+	await started.promise;
+	expect(fetchMock).toHaveBeenCalledTimes(1);
 	const credentials = { email: "owner@example.com", password: "existing-password-123" };
 	expect((await request("sign-up/email", { ...credentials, name: "Owner" })).status).toBe(200);
 	const login = await request("sign-in/email", credentials);
@@ -55,6 +64,7 @@ it("keeps local authentication independent of stalled discovery and accepts a la
 	expect((await request("sign-out", {}, cookie)).status).toBe(200);
 	expect(oidcFinished).toBe(false);
 
+	await vi.advanceTimersByTimeAsync(OIDC_INIT_WAIT_MS);
 	const unavailable = await oidc;
 	expect(unavailable.status).toBe(503);
 	expect(await unavailable.json()).toMatchObject({ code: "OIDC_UNAVAILABLE" });
@@ -62,12 +72,13 @@ it("keeps local authentication independent of stalled discovery and accepts a la
 		expect((await request("sign-in/social", { provider: "oidc" })).status).toBe(503);
 	}
 	expect(fetchMock).toHaveBeenCalledTimes(1);
-	finish(Response.json(idp.discoveryDocument()));
+	discovery.resolve(Response.json(idp.discoveryDocument()));
 	await vi.waitFor(async () => expect((await request("sign-in/social", { provider: "oidc" })).status).toBe(200));
 	expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it("retries a settled discovery failure after the cooldown without rebuilding on every request", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
 	const fetchMock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("connection refused"));
 	vi.stubGlobal("fetch", fetchMock);
 	const { idp, request } = await fixture();
@@ -76,7 +87,11 @@ it("retries a settled discovery failure after the cooldown without rebuilding on
 	}
 	expect(fetchMock).toHaveBeenCalledTimes(1);
 	fetchMock.mockResolvedValue(Response.json(idp.discoveryDocument()));
-	await new Promise(resolve => setTimeout(resolve, OIDC_RETRY_COOLDOWN_MS + 50));
+	const retryAt = Date.now() + OIDC_RETRY_COOLDOWN_MS;
+	vi.setSystemTime(retryAt - 1);
+	expect((await request("sign-in/social", { provider: "oidc" })).status).toBe(503);
+	expect(fetchMock).toHaveBeenCalledTimes(1);
+	vi.setSystemTime(retryAt);
 	expect((await request("sign-in/social", { provider: "oidc" })).status).toBe(200);
 	expect(fetchMock).toHaveBeenCalledTimes(2);
 });

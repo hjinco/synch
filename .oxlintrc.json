@@ -93,7 +93,7 @@
     {
       "files": [
         "apps/obsidian-plugin/src/main.test.ts",
-        "apps/api/test/self-host/e2e.test.ts",
+        "apps/api/test/self-host/*.test.ts",
         "**/{acceptance,*.acceptance}.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
       ],
       "rules": { "test-design/no-prototype-spy-in-acceptance-tests": "error" }

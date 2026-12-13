@@ -1,5 +1,4 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createServer as createNetServer } from "node:net";
 
 import type { FakeIdp } from "../helpers/fake-idp";
 
@@ -7,30 +6,6 @@ export type FakeIdpServer = {
 	baseUrl: string;
 	close(): Promise<void>;
 };
-
-/**
- * Reserves a free TCP port synchronously, same technique as
- * `test/self-host/e2e.test.ts`'s own `reserveFreePort` - `port: 0` only tells
- * you the port after listening starts, but the fake IdP's issuer/discovery
- * URL has to be baked into the app-under-test's OIDC_DISCOVERY_URL config
- * before that app boots, i.e. before either server is actually listening.
- */
-async function reserveFreePort(): Promise<number> {
-	return new Promise((resolve, reject) => {
-		const probe = createNetServer();
-		probe.once("error", reject);
-		probe.listen(0, "127.0.0.1", () => {
-			const address = probe.address();
-			probe.close(() => {
-				if (!address || typeof address === "string") {
-					reject(new Error("failed to reserve a free port"));
-					return;
-				}
-				resolve(address.port);
-			});
-		});
-	});
-}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
 	res.writeHead(status, { "content-type": "application/json" });
@@ -102,11 +77,8 @@ async function handleRequest(
  * `installFakeIdpFetch`, for the self-hosted e2e test that drives a full OIDC
  * round trip without patching `fetch`.
  *
- * `idp.issuer` must already carry the port this server will bind to (reserve
- * one with the module-local `reserveFreePort` pattern, pass
- * `http://127.0.0.1:<port>` into `createFakeIdp`, *then* call this function -
- * mirroring why `test/self-host/e2e.test.ts` reserves the app's own port up
- * front, before booting the runtime that needs to know its own public URL).
+ * Reserve a port with `reserveFreePort` and pass the full URL to
+ * `createFakeIdp` so the issuer matches the server's listening address.
  */
 export async function startFakeIdpServer(idp: FakeIdp): Promise<FakeIdpServer> {
 	const issuerUrl = new URL(idp.issuer);
@@ -131,5 +103,3 @@ export async function startFakeIdpServer(idp: FakeIdp): Promise<FakeIdpServer> {
 		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
 	};
 }
-
-export { reserveFreePort };
