@@ -101,7 +101,7 @@ pub(crate) struct Loaded<H: Host> {
     previous: Option<recovery::Blob>,
     pub path: String,
     transfer: H::Transfer,
-    pub bytes: H::Bytes,
+    pub(crate) content: crate::blob::VerifiedContent<H::Bytes>,
     ciphertext: Option<H::Bytes>,
     // Snapshot the prepared merge before awaiting host I/O without copying file buffers.
     merge: RefCell<Option<Rc<Prepared<H::Bytes>>>>,

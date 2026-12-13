@@ -5,7 +5,9 @@ use crate::rules::{self, LocalTime, PathClass};
 use sync_platform::Bytes;
 
 mod content;
+mod install;
 pub use content::{VaultContent, merge_working_bytes};
+pub(crate) use install::ContentInstaller;
 
 pub enum Expected<'a, B, T> {
     Bytes(&'a B),
@@ -104,7 +106,7 @@ pub async fn create<W: Writer>(
     .await
 }
 
-pub(crate) async fn create_download<W: Writer>(
+async fn create_download<W: Writer>(
     io: &W,
     path: &str,
     bytes: &W::Bytes,

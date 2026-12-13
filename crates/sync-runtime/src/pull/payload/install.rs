@@ -26,7 +26,7 @@ impl<H: Host> Payload<H> {
                 revision: &blob.revision,
                 path: &blob.path,
                 previous: blob.previous.as_ref(),
-                bytes: &blob.bytes,
+                content: &blob.content,
                 transfer: &blob.transfer,
                 ciphertext: blob.ciphertext.as_ref(),
             },
@@ -59,7 +59,7 @@ impl<H: Host> Loaded<H> {
                 }),
                 true,
             ) => (source, bytes, Some(intent.as_ref())),
-            (Some(Prepared::RemoteText { source }), false) => (source, &self.bytes, None),
+            (Some(Prepared::RemoteText { source }), false) => (source, self.content.bytes(), None),
             _ => return Err(H::invalid("Missing conditional pull write")),
         };
         recovery::replace_text(host, &self.path, source, bytes, &self.transfer, intent).await
@@ -127,38 +127,21 @@ impl<H: Host> PreparedSlot<H> {
         let payload = self.payload()?;
         let blob = payload.blob(id)?;
         let host = &self.content.host;
+        let installer = vault::ContentInstaller {
+            writer,
+            path: &blob.path,
+            content: &blob.content,
+        };
         let apply = async {
-            let path = &blob.path;
             match expected {
-                Absent => {
-                    return vault::create_download(writer, path, &blob.bytes, &host.uuid()?).await;
-                }
+                Absent => installer.create(&host.uuid()?).await,
                 Present(hash) => {
-                    if !host.exists(path).await? {
-                        return Ok(false);
-                    }
-                    let size = host.size(path).await?;
-                    let (current, bytes) =
-                        host.verified_read(path, size, &payload.reservation).await?;
-                    if current != *hash {
-                        return Ok(false);
-                    }
-                    if crate::rules::auto_merge(path)
-                        && vault::can_replace_text(host, path, &bytes, &blob.bytes)?
-                    {
-                        return vault::replace(
-                            writer,
-                            path,
-                            vault::Expected::Bytes(&bytes),
-                            &blob.bytes,
-                        )
-                        .await;
-                    }
+                    installer
+                        .replace_if_unchanged(host, &payload.reservation, hash)
+                        .await
                 }
-                Replica => (),
+                Replica => installer.write_replica().await,
             }
-            vault::write(writer, path, &blob.bytes).await?;
-            Ok(true)
         };
         host.run_stage(&blob.transfer, "write", apply, |written| *written)
             .await

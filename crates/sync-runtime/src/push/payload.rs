@@ -14,7 +14,7 @@ use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
 pub use crate::transfer::Uploaded;
 
 #[allow(async_fn_in_trait)]
-pub trait Host: ContentHost {
+pub trait Host: ContentHost + sync_content::ports::Read {
     type Reservation: Reservation<Error = Self::Error>;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
 
@@ -123,8 +123,10 @@ impl<H: Host> Transfer for Upload<H> {
             Mode::VerifyOnly
         };
         let request = upload::Request {
-            path: &self.path,
-            hash: &self.hash,
+            source: upload::ContentSource {
+                read: || self.host.read(&self.path),
+                expected_hash: &self.hash,
+            },
             limit: self.limit,
             mode,
         };

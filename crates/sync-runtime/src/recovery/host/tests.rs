@@ -413,6 +413,17 @@ fn install_at(host: &Fake, path: &str, replace: bool) -> Result<bool, Error> {
 async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<bool, Error> {
     let bytes = REMOTE.as_bytes().to_vec();
     let ciphertext = host.cipher.encrypt_blob(&bytes, "remote").await.unwrap();
+    let remote_hash = sha256(&bytes);
+    let (_, content) = blob::decrypt(
+        &host.cipher,
+        &ciphertext,
+        "remote",
+        Some(&remote_hash),
+        Fake::invalid,
+    )
+    .await?
+    .verify(|bytes| host.hash(bytes), || Fake::invalid("hash mismatch"))
+    .await?;
     let expected = sha256(BASE.as_bytes());
     install_download(
         host,
@@ -423,12 +434,12 @@ async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<bool, E
                 updated_at: 5.,
                 blob: Blob {
                     blob_id: "remote".into(),
-                    hash: sha256(&bytes),
+                    hash: remote_hash,
                 },
             },
             path,
             previous: None,
-            bytes: &bytes,
+            content: &content,
             transfer: &(),
             ciphertext: Some(&ciphertext),
         },

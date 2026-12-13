@@ -5,7 +5,7 @@ use futures_util::FutureExt;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use sync_content::ports;
-use sync_content::ports::Hash as _;
+use sync_content::ports::{Hash as _, Read as _};
 use sync_content::{
     Context, Metadata, Operation,
     blob::{Fetch, LogicalBytes, StoredBytes, WholeV2Sizes, decrypt, download},
@@ -103,10 +103,12 @@ fn verification_uses_the_worker_buffer_and_preserves_hash_errors() {
         || "mismatch",
     ))
     .unwrap();
-    assert_eq!(bytes.as_ptr(), ptr);
+    assert_eq!(bytes.bytes().as_ptr(), ptr);
+    let returned = bytes.into_bytes();
+    assert_eq!(returned.as_ptr(), ptr);
 
     let failed = run(open().verify(async |_| Err("worker closed"), || "mismatch"));
-    assert_eq!(failed.unwrap_err(), "worker closed");
+    assert_eq!(failed.err(), Some("worker closed"));
 }
 
 #[test]
@@ -178,8 +180,10 @@ impl<'a> Source<'a> {
     }
     fn prepare(&self, hash: &str, limit: u64, mode: Mode<'_>) -> Result<Prepared<Vec<u8>>, String> {
         let request = upload::Request {
-            path: PATH,
-            hash,
+            source: upload::ContentSource {
+                read: || self.read(PATH),
+                expected_hash: hash,
+            },
             limit,
             mode,
         };
@@ -224,6 +228,9 @@ impl ports::Hash for Source<'_> {
 impl ports::Stages<String> for Source<'_> {
     type Transfer = ();
     async fn begin(&self, _: &(), stage: &str) -> Result<(), String> {
+        if stage == "read" {
+            self.check("read admission")?;
+        }
         if stage == "encrypt" {
             self.check("admission")?;
         }
@@ -363,8 +370,10 @@ fn upload_charges_the_callers_grant_until_explicit_release() {
     let source = Source::new(b"growing");
     let hash = digest(source.body);
     let request = || upload::Request {
-        path: PATH,
-        hash: &hash,
+        source: upload::ContentSource {
+            read: || source.read(PATH),
+            expected_hash: &hash,
+        },
         limit: 0,
         mode: Mode::Encrypt { blob_id: ID },
     };
@@ -389,4 +398,66 @@ fn upload_charges_the_callers_grant_until_explicit_release() {
         Err("Content reservation was released.".into())
     );
     source.assert_stages(&[("read", false)]);
+}
+
+#[test]
+fn denied_read_does_not_invoke_the_source() {
+    let mut host = Source::new(b"");
+    host.fail = Some("read admission");
+    let invoked = Cell::new(false);
+    let request = upload::Request {
+        source: upload::ContentSource {
+            read: || {
+                invoked.set(true);
+                std::future::ready(Ok(Vec::new()))
+            },
+            expected_hash: "unused",
+        },
+        limit: 0,
+        mode: Mode::VerifyOnly,
+    };
+    assert_eq!(
+        run(upload::prepare(&host, request, &host, &())),
+        Err("read admission".to_owned())
+    );
+    assert!(!invoked.get());
+    host.assert_stages(&[]);
+}
+
+#[test]
+fn upload_reads_only_the_selected_source_and_rechecks_it_before_reuse() {
+    let mut host = Source::new(b"other file");
+    host.fail = Some("read");
+    let mut reader = Source::new(b"selected");
+    reader.fail = Some("hash");
+    let hash = digest(reader.body);
+    let verify = |reader: &Source<'_>| {
+        let request = upload::Request {
+            source: upload::ContentSource {
+                read: || reader.read(PATH),
+                expected_hash: &hash,
+            },
+            limit: 0,
+            mode: Mode::VerifyOnly,
+        };
+        run(upload::prepare(&host, request, &host, &()))
+    };
+    assert_eq!(verify(&reader), Ok(Prepared::Verified));
+    reader.body = b"changed";
+    assert_eq!(
+        verify(&reader),
+        Ok(Prepared::Changed {
+            hash: digest(reader.body),
+            sizes: WholeV2Sizes::for_upload(LogicalBytes(reader.body.len() as f64)),
+        })
+    );
+    reader.fail = Some("read");
+    assert_eq!(verify(&reader), Err("read".to_owned()));
+    host.assert_stages(&[
+        ("read", true),
+        ("verify", true),
+        ("read", true),
+        ("verify", false),
+        ("read", false),
+    ]);
 }

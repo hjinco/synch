@@ -19,7 +19,7 @@ impl Prepared {
             Self::Plain(path, bytes) => f(path, bytes),
             Self::Encrypted(_) => {
                 let blob = self.slot().blob(id).unwrap();
-                f(&blob.path, &blob.bytes)
+                f(&blob.path, blob.content.bytes())
             }
         }
     }

@@ -1,0 +1,112 @@
+use super::*;
+use crate::{
+    blob,
+    crypto::Cipher,
+    memory::{ByteBudget, ContentReservation},
+    test_support::{TestCrypto, run_immediate as run, writer::MemoryWriter},
+};
+use sha2::{Digest, Sha256};
+use sync_content::ports;
+use zeroize::Zeroizing;
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn verified(body: &[u8]) -> VerifiedContent<Vec<u8>> {
+    let cipher = Cipher::new(TestCrypto::default(), Zeroizing::new(vec![7; 32]));
+    let encrypted = run(cipher.encrypt_blob(&body.to_vec(), "id")).unwrap();
+    let expected = digest(body);
+    let opened = run(blob::decrypt(
+        &cipher,
+        &encrypted,
+        "id",
+        Some(&expected),
+        str::to_owned,
+    ))
+    .unwrap();
+    let (_, verified) =
+        run(opened.verify(async |bytes| Ok((digest(&bytes), bytes)), || "mismatch")).unwrap();
+    verified
+}
+
+#[test]
+fn create_needs_no_local_reader_and_preserves_a_competing_file() {
+    let writer = MemoryWriter::default();
+    writer.conditional.set(true);
+    let content = verified(b"download");
+    let create = |path| {
+        run(ContentInstaller {
+            writer: &writer,
+            path,
+            content: &content,
+        }
+        .create("operation"))
+    };
+    assert_eq!(create("new.bin"), Ok(true));
+    writer.race.set(true);
+    assert_eq!(create("occupied.bin"), Ok(false));
+    assert_eq!(writer.files.borrow()["new.bin"], b"download");
+    assert_eq!(writer.files.borrow()["occupied.bin"], b"editor");
+    assert!(create(".git/config").is_err());
+}
+
+struct Local<'a>(&'a MemoryWriter);
+impl ports::Hash for Local<'_> {
+    type Bytes = Vec<u8>;
+    type Error = String;
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
+        Ok((digest(&bytes), bytes))
+    }
+}
+impl ports::Read for Local<'_> {
+    async fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.0.read(path).await
+    }
+}
+impl VaultContent for Local<'_> {
+    type Reservation = ContentReservation<Vec<u8>, String>;
+    async fn exists(&self, path: &str) -> Result<bool, String> {
+        self.0.exists(path).await
+    }
+    async fn size(&self, path: &str) -> Result<f64, String> {
+        Ok(self.0.files.borrow()[path].len() as f64)
+    }
+    fn comparable(&self, _: &Vec<u8>, _: &str) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[test]
+fn replacement_rechecks_the_local_hash_and_respects_a_declined_write() {
+    let writer = MemoryWriter::default();
+    let local = Local(&writer);
+    let content = verified(b"remote");
+    let budget = ByteBudget::new(None, str::to_owned).unwrap();
+    let grant = run(budget.request(512.)).unwrap();
+    let replace = |path, expected: &[u8]| {
+        run(ContentInstaller {
+            writer: &writer,
+            path,
+            content: &content,
+        }
+        .replace_if_unchanged(&local, &grant, &digest(expected)))
+    };
+    assert_eq!(replace("a.md", b"original"), Ok(false));
+    run(writer.binary("a.md", &b"editor".to_vec())).unwrap();
+    assert_eq!(replace("a.md", b"original"), Ok(false));
+    writer.conditional.set(true);
+    assert_eq!(replace("a.md", b"editor"), Ok(false));
+    assert_eq!(writer.files.borrow()["a.md"], b"editor");
+    writer.conditional.set(false);
+    assert_eq!(replace("a.md", b"editor"), Ok(true));
+    assert_eq!(writer.files.borrow()["a.md"], b"remote");
+    assert_eq!(writer.text_writes.get(), 1);
+
+    run(writer.binary("a.bin", &b"old".to_vec())).unwrap();
+    assert_eq!(replace("a.bin", b"changed"), Ok(false));
+    assert_eq!(writer.files.borrow()["a.bin"], b"old");
+    assert_eq!(replace("a.bin", b"old"), Ok(true));
+    assert_eq!(writer.files.borrow()["a.bin"], b"remote");
+    assert_eq!(writer.text_writes.get(), 1);
+}

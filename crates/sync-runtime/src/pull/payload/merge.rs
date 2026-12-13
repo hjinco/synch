@@ -29,7 +29,7 @@ impl<H: Host> Payloads<H> {
         let blob = payload.blob(id)?;
         let path = blob.path.as_str();
         let remote_hash = blob.revision.blob.hash.as_str();
-        let remote = &blob.bytes;
+        let remote = blob.content.bytes();
         let (Some(base_blob), Some(base_hash)) = (&base.blob_id, &base.hash) else {
             return Err(H::invalid("Incomplete pull merge plan"));
         };

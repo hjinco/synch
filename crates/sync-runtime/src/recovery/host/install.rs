@@ -13,7 +13,7 @@ pub(crate) struct Download<'a, B, T> {
     pub revision: &'a DownloadRevision,
     pub path: &'a str,
     pub previous: Option<&'a Blob>,
-    pub bytes: &'a B,
+    pub content: &'a blob::VerifiedContent<B>,
     pub transfer: &'a T,
     pub ciphertext: Option<&'a B>,
 }
@@ -118,9 +118,10 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
             target: write.ciphertext.cloned(),
         })
         .await?;
+    let bytes = write.content.bytes();
     let compare = match (plan.merge_source, text.as_ref()) {
         (Some(source), _) => Some(source),
-        (None, Some(text)) if crate::vault::can_replace_text(host, path, text, write.bytes)? => {
+        (None, Some(text)) if crate::vault::can_replace_text(host, path, text, bytes)? => {
             Some(text)
         }
         _ => None,
@@ -129,7 +130,7 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
         host,
         files,
         path,
-        bytes: write.bytes,
+        bytes,
         journal: &journal_id,
         entry_id: &revision.entry_id,
     };

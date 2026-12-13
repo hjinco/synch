@@ -24,6 +24,20 @@ pub struct Verified<B> {
     pub ciphertext: Option<B>,
 }
 
+/// Installation requires a verified payload. Its only constructor is the
+/// successful digest check on an authenticated envelope.
+pub struct VerifiedContent<B>(B);
+
+impl<B> VerifiedContent<B> {
+    pub fn bytes(&self) -> &B {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> B {
+        self.0
+    }
+}
+
 /// Decryption authenticates the envelope and its ID. Keep the plaintext
 /// private until the digest also matches the expected revision. These two
 /// steps run in separate transfer stages during pull.
@@ -56,12 +70,12 @@ impl<B> Unverified<'_, B> {
         self,
         hash: impl AsyncFnOnce(B) -> Result<(String, B), E>,
         mismatch: impl FnOnce() -> E,
-    ) -> Result<(String, B), E> {
+    ) -> Result<(String, VerifiedContent<B>), E> {
         let (actual, bytes) = hash(self.plaintext).await?;
         if Some(actual.as_str()) != self.expected {
             return Err(mismatch());
         }
-        Ok((actual, bytes))
+        Ok((actual, VerifiedContent(bytes)))
     }
 }
 
@@ -77,11 +91,11 @@ pub async fn download<F: Fetch>(
     let content = decrypt(fetch.cipher(), &encrypted, blob_id, expected, F::invalid).await?;
     // Drop the envelope before hashing unless the caller keeps it.
     let ciphertext = keep_ciphertext.then_some(encrypted);
-    let (hash, bytes) = content
+    let (hash, verified) = content
         .verify(|bytes| fetch.hash(bytes), || F::invalid(mismatch))
         .await?;
     Ok(Verified {
-        bytes,
+        bytes: verified.into_bytes(),
         hash,
         ciphertext,
     })

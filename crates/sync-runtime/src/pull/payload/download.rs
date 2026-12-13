@@ -2,7 +2,7 @@
 //! Only authenticated content can enter the slot or the merge cache.
 use super::{Cached, Host, Loaded, Payload, Payloads, stage};
 use crate::{
-    blob::{self, StoredBytes, Verified, WholeV2Sizes},
+    blob::{self, StoredBytes, WholeV2Sizes},
     pull::{Check, Content, Download},
     recovery::host as recovery,
 };
@@ -24,36 +24,9 @@ impl<H: Host> Payloads<H> {
         if plan.content == Content::Adopt {
             return self.adopt(&payload, plan, identity, check).await;
         }
-        let (transfer, verified) = self
+        let loaded = self
             .download(&payload.reservation, plan, identity, check)
             .await?;
-        let Verified {
-            hash,
-            bytes,
-            ciphertext,
-        } = verified;
-        let loaded = Loaded {
-            revision: recovery::DownloadRevision {
-                entry_id: state.entry_id.clone(),
-                revision: state.revision,
-                updated_at: state.updated_at,
-                blob: recovery::Blob {
-                    blob_id: identity.blob_id().into(),
-                    hash,
-                },
-            },
-            previous: plan.existing.and_then(|row| {
-                Some(recovery::Blob {
-                    blob_id: row.blob_id.clone()?,
-                    hash: row.hash.clone()?,
-                })
-            }),
-            path: plan.final_path.into(),
-            transfer,
-            bytes,
-            ciphertext,
-            merge: RefCell::default(),
-        };
         payload
             .blobs
             .borrow_mut()
@@ -67,7 +40,7 @@ impl<H: Host> Payloads<H> {
         plan: &Download<'_>,
         identity: ContentIdentity<'_>,
         check: Check<'_, H::Error>,
-    ) -> Result<(H::Transfer, Verified<H::Bytes>), H::Error> {
+    ) -> Result<Loaded<H>, H::Error> {
         let state = plan.state;
         let host = &self.host;
         let blob_id = identity.blob_id();
@@ -96,7 +69,7 @@ impl<H: Host> Payloads<H> {
             )
             .await
         };
-        let content = host
+        let unverified = host
             .run_stage(&transfer, stage::DECRYPT, decrypt, |_| true)
             .await?;
         let mismatch = || {
@@ -105,11 +78,11 @@ impl<H: Host> Payloads<H> {
                 state.entry_id, state.revision
             ))
         };
-        let (hash, bytes) = host
+        let (hash, content) = host
             .run_stage(
                 &transfer,
                 stage::VERIFY,
-                content.verify(|bytes| host.hash(bytes), mismatch),
+                unverified.verify(|bytes| host.hash(bytes), mismatch),
                 |_| true,
             )
             .await?;
@@ -124,14 +97,28 @@ impl<H: Host> Payloads<H> {
             .await?;
         }
         let ciphertext = (!plan.cache_base && !host.atomic_writes()).then_some(encrypted);
-        Ok((
-            transfer,
-            Verified {
-                bytes,
-                hash,
-                ciphertext,
+        Ok(Loaded {
+            revision: recovery::DownloadRevision {
+                entry_id: state.entry_id.clone(),
+                revision: state.revision,
+                updated_at: state.updated_at,
+                blob: recovery::Blob {
+                    blob_id: identity.blob_id().into(),
+                    hash,
+                },
             },
-        ))
+            previous: plan.existing.and_then(|row| {
+                Some(recovery::Blob {
+                    blob_id: row.blob_id.clone()?,
+                    hash: row.hash.clone()?,
+                })
+            }),
+            path: plan.final_path.into(),
+            transfer,
+            content,
+            ciphertext,
+            merge: RefCell::default(),
+        })
     }
 
     /// The local file already holds the remote content. Verify it and cache

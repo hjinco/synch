@@ -42,10 +42,10 @@ async fn verified<H: BlobIo>(
     error: &str,
 ) -> Result<H::Bytes, H::Error> {
     let content = blob::decrypt(host.cipher(), ciphertext, blob_id, Some(hash), H::invalid).await?;
-    let (_, bytes) = content
+    let (_, verified) = content
         .verify(|bytes| host.hash(bytes), || H::invalid(error))
         .await?;
-    Ok(bytes)
+    Ok(verified.into_bytes())
 }
 
 /// Staged ciphertext from a journal, authenticated and verified.
