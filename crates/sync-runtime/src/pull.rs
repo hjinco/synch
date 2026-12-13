@@ -8,6 +8,7 @@ mod manifest;
 mod model;
 pub mod payload;
 mod pending;
+mod placement;
 mod planning;
 mod ports;
 mod preparation;
@@ -30,13 +31,14 @@ pub use model::{
     After, Base, Locks, Marker, Metadata, Options, Page, Pending, Progress, Request, Rollback, Row,
     State, StoredEntry,
 };
+use placement::Placement;
 pub use ports::*;
 pub use run::{ResultSummary, Totals};
 pub use selection::{SelectionCache, SelectionCheck, has_newly_included_files};
 pub use service::PullService;
 
 use groups::group_applications;
-use manifest::{Inspection, Item, Manifest, Target};
+use manifest::{Inspection, Item, Manifest};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

@@ -1,4 +1,8 @@
-use super::{Candidate, Destination, PullAction, PullInput, plan_pull};
+use super::{
+    Candidate, Destination, PullAction, PullInput,
+    placement::{Owner, PathClaim},
+    plan_pull,
+};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -14,14 +18,6 @@ pub struct Item {
     pub(super) managed_live: bool,
     pub(super) applied: bool,
     pub(super) context_only: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Target {
-    pub(super) index: usize,
-    pub(super) owner_id: Option<String>,
-    pub(super) moved: bool,
 }
 
 enum Selection {
@@ -45,7 +41,6 @@ pub enum Inspection {
 
 pub struct Manifest {
     items: Vec<(Item, Selection)>,
-    plans: Vec<PullAction>,
 }
 
 impl Manifest {
@@ -90,7 +85,6 @@ impl Manifest {
             .collect();
         Self {
             items: items.into_iter().zip(selections).collect(),
-            plans: Vec::new(),
         }
     }
 
@@ -137,42 +131,47 @@ impl Manifest {
         })
     }
 
-    pub fn plan(&mut self, targets: Vec<Target>, final_window: bool) -> Result<(), &'static str> {
-        let mut entries = Vec::with_capacity(targets.len());
-        for target in targets {
-            let Some((item, Selection::Active { rollback })) = self.items.get(target.index) else {
+    // Keep every decision paired with the exact local ownership observation
+    // that produced it, including when the manifest skipped other entries.
+    pub fn plan(
+        &self,
+        claims: Vec<PathClaim>,
+        final_window: bool,
+    ) -> Result<impl Iterator<Item = (PathClaim, PullAction)> + use<>, &'static str> {
+        let mut entries = Vec::with_capacity(claims.len());
+        for claim in &claims {
+            let Some((item, Selection::Active { rollback })) = self.items.get(claim.index) else {
                 return Err("Expected an inspected manifest target");
+            };
+            let (owner_id, moved) = match &claim.owner {
+                Owner::Tracked { row, moved } => (Some(row.entry_id.clone()), *moved),
+                Owner::Vacant | Owner::Draft(_) => (None, false),
             };
             entries.push(Candidate {
                 entry_id: item.entry_id.clone(),
                 updated_seq: item.updated_seq,
-                owner_id: target
-                    .owner_id
-                    .filter(|id| !rollback && !item.deleted && id != &item.entry_id),
+                owner_id,
                 rollback: *rollback,
                 deleted: item.deleted,
-                moved: target.moved,
+                moved,
                 prefer_latest: item.managed_live,
             });
         }
-        self.plans = plan_pull(&PullInput {
+        let actions = plan_pull(&PullInput {
             entries,
             final_window,
         });
-        Ok(())
+        Ok(claims.into_iter().zip(actions))
     }
+}
 
+impl PullAction {
     // An earlier conflict copy can claim a destination after the initial plan.
-    pub fn destination(
-        &self,
-        position: usize,
-        reserved: bool,
-    ) -> Result<Destination, &'static str> {
-        let action = self.plans.get(position).ok_or("Invalid pull target")?;
-        Ok(match action.decision {
-            Destination::Defer | Destination::Rollback | Destination::Delete => action.decision,
-            _ if reserved => action.if_reserved,
-            _ => action.decision,
-        })
+    pub fn destination(&self, reserved: bool) -> Destination {
+        match self.decision {
+            Destination::Defer | Destination::Rollback | Destination::Delete => self.decision,
+            _ if reserved => self.if_reserved,
+            _ => self.decision,
+        }
     }
 }

@@ -12,7 +12,7 @@ fn download(id: &str, path: &str) -> Plan {
 fn a_move_changes_install_preconditions_without_changing_the_locked_snapshot() {
     let moved = Plan {
         existing: Some(owner("a", "old.md")),
-        movement: Some(Move::Rename),
+        placement: Placement::Move(Move::Rename),
         ..download("a", "new.md")
     };
     let batch = Batch {

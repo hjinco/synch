@@ -3,8 +3,8 @@
 //! the batch will change what a later write should expect.
 use crate::Operation;
 use crate::pull::{
-    Application, Batch, Conflict, Content, DiskExpectation, Entry, Merge, Move, Plan, Remote, Row,
-    Write, pending::PendingWrites,
+    Application, Batch, Conflict, Content, DiskExpectation, Entry, Merge, Move, Placement, Plan,
+    Remote, Row, Write, pending::PendingWrites,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -16,10 +16,7 @@ impl Application {
         journal: bool,
     ) -> Self {
         let plans = &batch.plans;
-        let files = plans
-            .iter()
-            .map(|p| p.item.event(p.path.as_deref()))
-            .collect();
+        let files = plans.iter().map(|p| p.item.event(p.path())).collect();
         let mut projected = ProjectedDisk::new(&disk);
 
         // Preserve local edits before retiring owners or moving their files.
@@ -68,7 +65,7 @@ fn retire_owners(
             incoming: Some(entry.remote(entry.state.deleted.then(|| entry.metadata.path.clone()))),
         })
     }
-    for row in plans.iter().filter_map(|p| p.displaced.as_ref()) {
+    for row in plans.iter().filter_map(|p| p.placement.displaced()) {
         if retired.insert(row.entry_id.clone()) {
             writes.push(Write::Supersede {
                 entry_id: row.entry_id.clone(),
@@ -80,7 +77,7 @@ fn retire_owners(
 
 fn release_paths(writes: &mut Vec<Write>, plans: &[Plan]) {
     let mut adopted = HashSet::new();
-    for a in plans.iter().filter_map(|p| p.adopted.as_ref()) {
+    for a in plans.iter().filter_map(|p| p.placement.adopted()) {
         if adopted.insert(&a.entry.entry_id) {
             writes.push(Write::Adopt {
                 entry_id: a.entry.entry_id.clone(),
@@ -91,7 +88,7 @@ fn release_paths(writes: &mut Vec<Write>, plans: &[Plan]) {
     for plan in plans {
         if let Some(row) = &plan.existing
             && row.path.is_some()
-            && row.path != plan.path
+            && row.path.as_deref() != plan.path()
         {
             writes.push(Write::Release {
                 row: Row {
@@ -142,9 +139,9 @@ impl<'a> ProjectedDisk<'a> {
     }
 
     fn movement(&mut self, plan: &Plan) -> Option<Write> {
-        let movement = plan.movement?;
+        let movement = plan.placement.movement()?;
         let from = plan.existing.as_ref()?.path.as_deref()?;
-        let to = plan.path.as_deref()?;
+        let to = plan.path()?;
         let hash = self.hashes.get_mut(from).and_then(Option::take);
         if let Some(target) = self.hashes.get_mut(to) {
             *target = hash;
@@ -163,7 +160,7 @@ impl Plan {
         if self.content != Content::Download {
             return None;
         }
-        let path = self.path.clone().expect("download destination");
+        let path = self.path().expect("download destination").to_owned();
         let entry_id = self.item.id().to_owned();
         Some(match self.resolution.merge {
             Some(Merge::KeepSource) => return None,
@@ -209,8 +206,8 @@ impl Plan {
 
     fn installed_row(&self) -> Row {
         let adopted = self
-            .adopted
-            .as_ref()
+            .placement
+            .adopted()
             .filter(|_| self.content == Content::Adopt)
             .map(|a| &a.entry);
         let old = self
@@ -220,7 +217,7 @@ impl Plan {
         let remote = self.item.remote(if self.item.state.deleted {
             Some(self.item.metadata.path.clone())
         } else {
-            self.path.clone()
+            self.path().map(str::to_owned)
         });
         Row {
             local_mtime: adopted
@@ -234,12 +231,15 @@ impl Plan {
     }
 
     fn collision(&self) -> Option<Conflict> {
-        self.collision.then(|| Conflict {
+        let Placement::Conflict { path } = &self.placement else {
+            return None;
+        };
+        Some(Conflict {
             entry_id: self.item.id().into(),
             op: Operation::Upsert,
             reason: "remote_path_collision",
             original_path: self.item.metadata.path.clone(),
-            conflict_path: self.path.clone(),
+            conflict_path: Some(path.clone()),
         })
     }
 }

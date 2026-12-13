@@ -521,3 +521,25 @@ fn invalidated_pull_resumes_from_the_last_durable_write() {
         }
     }
 }
+
+#[test]
+fn competing_remote_claims_adopt_a_local_draft_only_once() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        let c = Device::new("c", &a.remote);
+        let path = "shared.md";
+        c.edit(path, "unpublished").await;
+        a.publish(path, "first").await;
+        b.publish(path, "second").await;
+        let first = a.entry_id(path).await;
+        c.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(c.entry_id(path).await, first);
+        assert_eq!(c.disk().text(path).as_deref(), Some("first"));
+        assert_eq!(c.copies(), ["second", "unpublished"]);
+        assert!(c.vault.mutations().await.unwrap().is_empty());
+        c.scan().await.unwrap();
+        c.sync().await.unwrap();
+        assert_eq!(c.copies(), ["second", "unpublished"]);
+        assert_eq!(c.cursor(), 2);
+    });
+}

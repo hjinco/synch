@@ -128,8 +128,7 @@ fn adopts_a_new_local_owner_even_when_its_contents_differ() {
         alias: false,
     };
     let plan = local.plan().unwrap();
-    assert!(!plan.collision);
-    let adoption = plan.adopted.unwrap();
+    let adoption = plan.placement.adopted().unwrap();
     assert_eq!(adoption.entry.entry_id, "local");
     assert!(!adoption.hash_matches);
 }
@@ -146,11 +145,17 @@ fn moves_clean_files_but_preserves_edits_and_recognizes_aliases() {
         dirty: false,
         alias: false,
     };
-    assert_eq!(local.plan().unwrap().movement, Some(Move::Rename));
+    assert_eq!(
+        local.plan().unwrap().placement.movement(),
+        Some(Move::Rename)
+    );
     local.dirty = true;
-    assert_eq!(local.plan().unwrap().movement, None);
+    assert_eq!(local.plan().unwrap().placement.movement(), None);
     local.alias = true;
-    assert_eq!(local.plan().unwrap().movement, Some(Move::Alias));
+    assert_eq!(
+        local.plan().unwrap().placement.movement(),
+        Some(Move::Alias)
+    );
     local.row.revision = Some(3);
     assert_eq!(local.plan().unwrap_err(), "rollback");
 }

@@ -83,12 +83,12 @@ impl<I: Preparation> PullService<'_, I> {
 
     async fn primary_mutation(&self, plan: &Plan) -> Result<Option<Pending>, I::Error> {
         let dirty = plan.stored.as_ref().and_then(|s| s.dirty.as_ref());
-        if dirty.is_some() || plan.adopted.is_some() {
+        if dirty.is_some() || plan.placement.adopted().is_some() {
             return Ok(dirty.cloned());
         }
         // Only search the destination and the current local path. A tombstone's
         // historical path may already belong to another entry.
-        let destination = plan.path.as_deref();
+        let destination = plan.path();
         let current = plan.existing.as_ref().and_then(|row| row.path.as_deref());
         if destination.is_none() && current.is_none() {
             return Ok(None);
@@ -105,7 +105,7 @@ impl<I: Preparation> PullService<'_, I> {
 
     async fn pending_for(&self, plan: &Plan) -> Result<Vec<Pending>, I::Error> {
         let primary = self.primary_mutation(plan).await?;
-        let displaced = if let Some(owner) = &plan.displaced
+        let displaced = if let Some(owner) = plan.placement.displaced()
             && primary
                 .as_ref()
                 .is_none_or(|m| m.entry_id != owner.entry_id)
@@ -115,8 +115,8 @@ impl<I: Preparation> PullService<'_, I> {
             None
         };
         let adoption = plan
-            .adopted
-            .as_ref()
+            .placement
+            .adopted()
             .filter(|a| !a.hash_matches)
             .map(|a| a.pending.clone());
         Ok([primary, displaced, adoption]
@@ -225,7 +225,7 @@ impl<I: Preparation> PullService<'_, I> {
                 entry_id: p.item.id().into(),
                 deleted: p.item.state.deleted,
                 path: p.item.metadata.path.clone(),
-                final_path: p.path.clone(),
+                final_path: p.path().map(str::to_owned),
                 hash: p.item.metadata.hash.clone(),
             },
             source: source.map(|s| conflict::MergeSource {

@@ -164,14 +164,9 @@ pub(super) struct Resolution {
 pub(super) struct Plan {
     pub item: Entry,
     pub existing: Option<Row>,
-    pub adopted: Option<Adoption>,
-    pub displaced: Option<Row>,
-    pub movement: Option<Move>,
-    pub collision: bool,
-    pub path: Option<String>,
+    pub placement: super::Placement,
     pub stored: Option<StoredEntry>,
     pub content: super::Content,
-    pub cache_base: bool,
     pub resolution: Resolution,
 }
 #[derive(Default)]

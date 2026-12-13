@@ -30,32 +30,36 @@ impl<I: Preparation> PullService<'_, I> {
     ) -> Result<Vec<String>, I::Error> {
         let io = self.io;
         // Only a potential rename needs to look up both ends of a move.
-        let hashes = LazyCell::new(|| disk.iter().map(|(p, h)| (p, h)).collect::<HashMap<_, _>>());
+        let hashes = LazyCell::new(|| {
+            disk.iter()
+                .map(|(p, h)| (p.as_str(), h))
+                .collect::<HashMap<_, _>>()
+        });
         let mut known = HashSet::new();
         let mut adopted = HashSet::new();
         let mut renamed = HashSet::new();
         for p in plans {
-            for row in [
-                p.existing.as_ref(),
-                p.adopted.as_ref().map(|a| &a.entry),
-                p.displaced.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
+            for row in [p.existing.as_ref(), p.placement.previous_owner()]
+                .into_iter()
+                .flatten()
             {
                 if let Some(path) = &row.path {
                     known.insert(path);
                 }
             }
-            if p.adopted.as_ref().is_some_and(|a| a.hash_matches)
-                && let Some(path) = &p.path
+            if p.placement.adopted().is_some_and(|a| a.hash_matches)
+                && let Some(path) = p.path()
             {
                 adopted.insert(path);
             }
-            let Some(old) = p.existing.as_ref().filter(|r| !r.deleted && !p.collision) else {
+            let Some(old) = p
+                .existing
+                .as_ref()
+                .filter(|r| !r.deleted && !matches!(p.placement, Placement::Conflict { .. }))
+            else {
                 continue;
             };
-            let (Some(from), Some(to)) = (&old.path, &p.path) else {
+            let (Some(from), Some(to)) = (old.path.as_deref(), p.path()) else {
                 continue;
             };
             if from == to {
@@ -75,14 +79,14 @@ impl<I: Preparation> PullService<'_, I> {
                 renamed.insert(from);
                 renamed.insert(to);
             } else if target == &p.item.metadata.hash
-                || (source == Some(target) && p.movement == Some(Move::Alias))
+                || (source == Some(target) && p.placement.movement() == Some(Move::Alias))
             {
                 renamed.insert(to);
             }
         }
         let mut changed = vec![];
         for (path, hash) in disk {
-            if renamed.contains(path)
+            if renamed.contains(path.as_str())
                 || (hash.is_none() && !known.contains(path))
                 || io.managed(path)?
             {
@@ -94,7 +98,7 @@ impl<I: Preparation> PullService<'_, I> {
             }
             if let Some(local) = local
                 && hash.is_some()
-                && !adopted.contains(path)
+                && !adopted.contains(path.as_str())
                 && io
                     .dirty(&local.entry_id)
                     .await?
