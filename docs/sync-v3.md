@@ -3,8 +3,7 @@
 **Proposal · 2026-12-12** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
 The active sync path still writes v2. Section 8 describes the shared server
 GC and request handling. The v3 protocol, schema and transfer protections
-are planned for a follow-up PR. This proposal supersedes the
-layout and rollout choices in [the earlier storage proposal](sync-content-layout.md).
+are planned for a follow-up PR.
 
 After activation, **every new or edited file uses v3**. File size determines
 the layout before encryption. Both layouts use the same publication, history,
@@ -904,8 +903,7 @@ untested. The Plus vault quota remains 5 GB. A 1 TB vault requires a
 larger quota or self-hosting. Budget separately for history, metadata,
 reservations and installation space.
 
-See [memory safety](sync-memory-safety.md), [cursor checkpointing](sync-cursor-checkpointing.md)
-and [compatibility fixtures](../packages/sync-runtime/tests/fixtures/README.md).
+See [compatibility fixtures](../packages/sync-runtime/tests/fixtures/README.md).
 
 ## Appendix. Vault database migration
 
