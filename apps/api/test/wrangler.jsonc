@@ -1,0 +1,28 @@
+// Local bindings for the managed Worker. Vitest supplies test credentials
+// and migrations without loading either deployment's required secrets.
+{
+	"$schema": "../node_modules/wrangler/config-schema.json",
+	"name": "synch-api-test",
+	"main": "../src/deploy/targets/cloudflare-managed/worker.ts",
+	"compatibility_date": "2026-04-14",
+	"compatibility_flags": ["nodejs_compat"],
+	"rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["SyncCoordinator"] }],
+	"durable_objects": {
+		"bindings": [{ "name": "SYNC_COORDINATOR", "class_name": "SyncCoordinator" }]
+	},
+	"r2_buckets": [{ "binding": "SYNC_BLOBS", "bucket_name": "test-blobs" }],
+	"d1_databases": [{ "binding": "DB", "database_name": "test-db", "database_id": "00000000-0000-0000-0000-000000000001" }],
+	"queues": {
+		"producers": [
+			{ "binding": "POLICY_REFRESH_QUEUE", "queue": "test-policy-refresh" },
+			{ "binding": "RETENTION_NOTIFICATION_QUEUE", "queue": "test-retention-notification" }
+		],
+		"consumers": [
+			{ "queue": "test-policy-refresh", "max_batch_size": 1, "max_batch_timeout": 0, "max_retries": 5 },
+			{ "queue": "test-retention-notification", "max_batch_size": 1, "max_batch_timeout": 0, "max_retries": 3 }
+		]
+	},
+	"send_email": [{ "name": "EMAIL" }],
+	"vars": { "SYNC_TOKEN_TTL_SECONDS": 120 }
+}
