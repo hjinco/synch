@@ -272,6 +272,23 @@ fn adoption_can_skip_a_write_only_if_cleanup_will_leave_the_file_in_place() {
     assert_eq!(g[0].plans[0].content, Content::Adopt);
 }
 #[test]
+fn incomplete_live_content_is_rejected_and_legacy_deletes_have_no_identity() {
+    let mut entry = plan("note", "note.md").item;
+    let blob = entry.state.blob_id.take();
+    assert!(entry.revision_content().is_err());
+    entry.state.blob_id = blob;
+    entry.state.deleted = true;
+    assert!(entry.revision_content().is_err());
+    entry.metadata.hash = None;
+    assert_eq!(
+        entry.revision_content(),
+        Ok(model::RevisionContent::Deleted)
+    );
+    entry.state.deleted = false;
+    assert!(entry.revision_content().is_err());
+}
+
+#[test]
 fn reuse_requires_matching_clean_local_and_remote_versions() {
     let mut p = plan("note", "note.md");
     let version = owner("note", "note.md");

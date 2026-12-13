@@ -537,8 +537,7 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
         let limit = size - 1;
         let request = payload::Request {
             path: file.path(),
-            blob_id: file.blob_id().unwrap(),
-            hash: file.hash().unwrap(),
+            identity: file.request().mutation.identity().unwrap(),
             metadata: "sealed",
             plaintext_bytes: Some(5.),
             limit,

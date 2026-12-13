@@ -7,7 +7,7 @@ use crate::{
     recovery::host as recovery,
 };
 use std::{cell::RefCell, rc::Rc};
-use sync_content::memory::Reservation;
+use sync_content::{ContentIdentity, memory::Reservation};
 use sync_platform::Bytes;
 
 impl<H: Host> Payloads<H> {
@@ -18,16 +18,14 @@ impl<H: Host> Payloads<H> {
         check: Check<'_, H::Error>,
     ) -> Result<(), H::Error> {
         let payload = self.slot(slot)?;
-        if plan.content == Content::Adopt {
-            return self.adopt(&payload, plan, check).await;
-        }
         let state = plan.state;
-        let blob_id = state
-            .blob_id
-            .as_deref()
-            .ok_or_else(|| H::invalid("Missing pull blob"))?;
+        let identity = ContentIdentity::whole_v2(state.blob_id.as_deref(), Some(plan.hash))
+            .map_err(|_| H::invalid("Missing pull content identity"))?;
+        if plan.content == Content::Adopt {
+            return self.adopt(&payload, plan, identity, check).await;
+        }
         let (transfer, verified) = self
-            .download(&payload.reservation, plan, blob_id, check)
+            .download(&payload.reservation, plan, identity, check)
             .await?;
         let Verified {
             hash,
@@ -40,7 +38,7 @@ impl<H: Host> Payloads<H> {
                 revision: state.revision,
                 updated_at: state.updated_at,
                 blob: recovery::Blob {
-                    blob_id: blob_id.into(),
+                    blob_id: identity.blob_id().into(),
                     hash,
                 },
             },
@@ -67,11 +65,12 @@ impl<H: Host> Payloads<H> {
         &self,
         reservation: &H::Reservation,
         plan: &Download<'_>,
-        blob_id: &str,
+        identity: ContentIdentity<'_>,
         check: Check<'_, H::Error>,
     ) -> Result<(H::Transfer, Verified<H::Bytes>), H::Error> {
         let state = plan.state;
         let host = &self.host;
+        let blob_id = identity.blob_id();
         let transfer = host.transfer(plan.final_path, state.blob_size.map(plaintext_hint))?;
         check("pull")?;
         let encrypted = host.download(blob_id, &transfer).await?;
@@ -90,7 +89,7 @@ impl<H: Host> Payloads<H> {
                 host.cipher(),
                 &encrypted,
                 blob_id,
-                Some(plan.hash),
+                Some(identity.hash()),
                 H::invalid,
             )
             .await
@@ -139,6 +138,7 @@ impl<H: Host> Payloads<H> {
         &self,
         payload: &Payload<H>,
         plan: &Download<'_>,
+        identity: ContentIdentity<'_>,
         check: Check<'_, H::Error>,
     ) -> Result<(), H::Error> {
         let path = plan.final_path;
@@ -149,7 +149,7 @@ impl<H: Host> Payloads<H> {
         if !plan.cache_base {
             let size = host.size(path).await?;
             if crate::local::read::hash_file(host, path, size, &payload.reservation).await?
-                != plan.hash
+                != identity.hash()
             {
                 return Err(host.snapshot_changed(path));
             }
@@ -157,14 +157,10 @@ impl<H: Host> Payloads<H> {
         }
         let bytes = self.read(payload, path).await?;
         let (hash, bytes) = host.hash(bytes).await?;
-        if hash != plan.hash {
+        if hash != identity.hash() {
             return Err(host.snapshot_changed(path));
         }
-        let blob_id = plan
-            .state
-            .blob_id
-            .as_deref()
-            .ok_or_else(|| H::invalid("Missing pull blob"))?;
+        let blob_id = identity.blob_id();
         let encrypted = host
             .cipher()
             .encrypt_blob(&bytes, blob_id)

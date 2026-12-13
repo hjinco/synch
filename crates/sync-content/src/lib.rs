@@ -8,9 +8,11 @@
 //! [`crypto::Cipher::decrypt_metadata`] and pass its digest to [`blob::download`].
 pub mod blob;
 pub mod crypto;
+mod identity;
 pub mod memory;
 pub mod ports;
 pub mod transfer;
 pub mod upload;
 
 pub use crypto::{Context, Metadata, Operation};
+pub use identity::{ContentIdentity, ContentRef, MissingContent};

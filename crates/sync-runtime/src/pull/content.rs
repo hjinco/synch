@@ -1,4 +1,4 @@
-use super::{Download, Plan, PullService, ReadStore};
+use super::{Download, Plan, PullService, ReadStore, model::RevisionContent};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -68,15 +68,15 @@ impl Plan {
             return Content::Download;
         };
         let state = &self.item.state;
+        let Ok(RevisionContent::Present(identity)) = self.item.revision_content() else {
+            return Content::Download;
+        };
         if path == self.item.metadata.path
             && stored.dirty.is_none()
             && remote.revision == Some(state.revision)
-            && [remote, local].iter().all(|v| {
-                !v.deleted
-                    && v.path.as_deref() == Some(path)
-                    && v.blob_id == state.blob_id
-                    && v.hash == self.item.metadata.hash
-            })
+            && [remote, local]
+                .iter()
+                .all(|v| v.path.as_deref() == Some(path) && v.identity() == Some(identity))
         {
             Content::Reuse
         } else {

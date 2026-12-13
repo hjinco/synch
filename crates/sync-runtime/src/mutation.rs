@@ -1,5 +1,6 @@
 use crate::Operation;
 use serde::{Deserialize, Serialize};
+use sync_content::{ContentIdentity, ContentRef};
 pub use sync_content::{Context, Metadata};
 
 #[derive(Deserialize, Clone, Copy, Debug)]
@@ -164,23 +165,27 @@ impl From<Prepared> for Update {
     }
 }
 
-/// Choose the content ID before sealing revision metadata. A local edit
-/// supersedes the remote base, even when its bytes have since changed back.
-fn upsert_blob_id<W: Writer>(
-    io: &W,
-    previous: Option<&Row>,
-    base: Option<&Row>,
-    hash: &str,
-) -> Result<String, W::Error> {
-    let reusable = previous
-        .or(base)
-        .filter(|row| !row.deleted && row.hash.as_deref() == Some(hash))
-        .and_then(|row| row.blob_id.as_ref())
-        .filter(|id| !id.is_empty());
-    match reusable {
-        Some(id) => Ok(id.clone()),
-        None => io.uuid(),
+impl Row {
+    pub(crate) fn identity(&self) -> Option<ContentIdentity<'_>> {
+        if self.deleted {
+            return None;
+        }
+        ContentIdentity::whole_v2(self.blob_id.as_deref(), self.hash.as_deref()).ok()
     }
+}
+
+/// A local edit supersedes the remote base, even if the bytes changed back.
+/// Keeping its ID does not imply the server already has the content.
+fn reusable_reference<'a>(
+    previous: Option<&'a Row>,
+    base: Option<&'a Row>,
+    hash: &str,
+) -> Option<ContentRef<&'a str>> {
+    previous
+        .or(base)
+        .and_then(Row::identity)
+        .filter(|content| content.hash() == hash)
+        .map(ContentIdentity::reference)
 }
 
 /// The physical spelling can differ from the authenticated remote path.
@@ -203,7 +208,10 @@ pub async fn prepare<W: Writer>(
             Operation::Upsert,
             Some(local_path.to_owned()),
             Some(hash),
-            Some(upsert_blob_id(io, previous, base, hash)?),
+            Some(match reusable_reference(previous, base, hash) {
+                Some(ContentRef::WholeV2(id)) => id.to_owned(),
+                None => io.uuid()?,
+            }),
             stat,
         ),
     };
@@ -246,4 +254,48 @@ pub async fn prepare<W: Writer>(
         dirty,
         require_base_blob,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_latest_live_identity_can_be_kept_on_edit() {
+        let base = crate::local_fixture::row("base", "a.md", Some(1));
+        let local = Row {
+            blob_id: Some("pending".into()),
+            hash: Some("edited".into()),
+            ..base.clone()
+        };
+        assert_eq!(
+            reusable_reference(None, Some(&base), "same"),
+            Some(ContentRef::WholeV2("blob-base"))
+        );
+        assert_eq!(
+            reusable_reference(Some(&local), Some(&base), "edited"),
+            Some(ContentRef::WholeV2("pending"))
+        );
+        assert_eq!(reusable_reference(Some(&local), Some(&base), "same"), None);
+        for stale in [
+            Row {
+                deleted: true,
+                ..base.clone()
+            },
+            Row {
+                blob_id: None,
+                ..base.clone()
+            },
+            Row {
+                blob_id: Some(String::new()),
+                ..base.clone()
+            },
+            Row {
+                hash: None,
+                ..base.clone()
+            },
+        ] {
+            assert_eq!(reusable_reference(Some(&stale), Some(&base), "same"), None);
+        }
+    }
 }

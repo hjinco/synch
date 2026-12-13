@@ -160,8 +160,7 @@ impl Upload for Vault<'_> {
                 host,
                 payload::Request {
                     path: plan.path,
-                    blob_id: plan.blob_id,
-                    hash: plan.hash,
+                    identity: plan.identity,
                     metadata: "metadata",
                     plaintext_bytes: Some(host.file.len() as f64),
                     limit: 0,
@@ -174,7 +173,7 @@ impl Upload for Vault<'_> {
                 .stage(
                     &upload,
                     "vault",
-                    plan.blob_id,
+                    plan.identity.blob_id(),
                     plan.reuse_base,
                     plan.retain_ciphertext,
                 )

@@ -285,8 +285,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
         let transfer = self.host.transfer(plan.path, plaintext_bytes)?;
         let request = payload::Request {
             path: plan.path,
-            blob_id: plan.blob_id,
-            hash: plan.hash,
+            identity: plan.identity,
             metadata: &file.encrypted_metadata,
             plaintext_bytes,
             limit: self.workspace().limit,
@@ -297,7 +296,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
         let staged = self.session.uploads.stage_checked(
             upload.as_ref(),
             &self.session.vault,
-            plan.blob_id,
+            plan.identity.blob_id(),
             plan.reuse_base,
             plan.retain_ciphertext,
             || self.policy.admit_upload(plan.path),

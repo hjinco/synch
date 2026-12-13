@@ -31,8 +31,7 @@ fn upload_checks_portability_and_selects_merge_bases_before_io() {
         inspect(&input("folder/note.MD", mutation())).unwrap(),
         Action::Upload(UploadPlan {
             path: "folder/note.MD",
-            blob_id: "b",
-            hash: "h",
+            identity: sync_content::ContentIdentity::whole_v2(Some("b"), Some("h")).unwrap(),
             reuse_base: true,
             retain_ciphertext: true,
         })
@@ -43,8 +42,7 @@ fn upload_checks_portability_and_selects_merge_bases_before_io() {
         inspect(&input("image.png", changed)).unwrap(),
         Action::Upload(UploadPlan {
             path: "image.png",
-            blob_id: "new",
-            hash: "h",
+            identity: sync_content::ContentIdentity::whole_v2(Some("new"), Some("h")).unwrap(),
             reuse_base: false,
             retain_ciphertext: false,
         })
@@ -59,6 +57,22 @@ fn upload_checks_portability_and_selects_merge_bases_before_io() {
         let mut invalid = mutation();
         invalid[field] = value;
         assert!(inspect(&input("image.png", invalid)).is_err());
+    }
+}
+
+#[test]
+fn skipping_upload_requires_the_entire_committed_identity() {
+    for (field, value) in [
+        ("op", json!("delete")),
+        ("baseRevision", json!(0)),
+        ("baseBlobId", json!("other")),
+        ("baseHash", json!("other")),
+        ("baseBlobId", Value::Null),
+        ("baseHash", Value::Null),
+    ] {
+        let mut m = mutation();
+        m[field] = value;
+        assert!(!from_value::<Mutation>(m).unwrap().references_base());
     }
 }
 

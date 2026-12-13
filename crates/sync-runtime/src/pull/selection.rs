@@ -147,7 +147,7 @@ impl Selection {
                 progress.insert(item.key());
             } else if excluded {
                 progress.insert(item.key());
-                item.validate().map_err(|e| I::invalid(&e))?;
+                item.revision_content().map_err(|e| I::invalid(&e))?;
                 if applied != Some(item.state.revision) {
                     skipped.push(Marker {
                         entry_id: item.id().into(),

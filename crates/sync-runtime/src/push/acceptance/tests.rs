@@ -237,8 +237,7 @@ fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() 
             inspect(&rename).unwrap(),
             Action::Upload(UploadPlan {
                 path,
-                blob_id: "b",
-                hash: "h",
+                identity: sync_content::ContentIdentity::whole_v2(Some("b"), Some("h")).unwrap(),
                 reuse_base: true,
                 retain_ciphertext,
             })

@@ -5,8 +5,7 @@ use crate::test_support::run_immediate as run;
 fn upload<'a>(host: &'a Fake, hash: &str, known: Option<f64>, limit: u64) -> Upload<&'a Fake> {
     let request = Request {
         path: "a.bin",
-        blob_id: "blob",
-        hash,
+        identity: sync_content::ContentIdentity::whole_v2(Some("blob"), Some(hash)).unwrap(),
         metadata: "sealed metadata",
         plaintext_bytes: known,
         limit,

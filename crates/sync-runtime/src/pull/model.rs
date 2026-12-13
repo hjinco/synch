@@ -1,5 +1,6 @@
 use crate::Operation;
 use serde::{Deserialize, Serialize};
+use sync_content::{ContentIdentity, MissingContent};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +42,12 @@ pub(super) struct Entry {
     pub metadata: Metadata,
     pub context_only: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum RevisionContent<'a> {
+    Deleted,
+    Present(ContentIdentity<'a>),
+}
+
 impl Entry {
     pub fn id(&self) -> &str {
         &self.state.entry_id
@@ -48,29 +55,33 @@ impl Entry {
     pub fn key(&self) -> String {
         format!("{}:{}", self.id(), self.state.revision)
     }
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn revision_content(&self) -> Result<RevisionContent<'_>, String> {
         let s = &self.state;
-        let reason = if s.deleted {
-            if self.metadata.hash.is_none() {
-                return Ok(());
+        // Preserve v2 metadata authentication even if a legacy tombstone
+        // included a blob ID. A deletion never supplies reusable content.
+        if s.deleted {
+            if self.metadata.hash.is_some() {
+                return Err(format!(
+                    "Deleted entry state {}@{} has a hash.",
+                    self.id(),
+                    s.revision
+                ));
             }
-            return Err(format!(
-                "Deleted entry state {}@{} has a hash.",
-                self.id(),
-                s.revision
-            ));
-        } else if s.blob_id.as_deref().is_none_or(str::is_empty) {
-            "blob"
-        } else if self.metadata.hash.as_deref().is_none_or(str::is_empty) {
-            "hash"
-        } else {
-            return Ok(());
-        };
-        Err(format!(
-            "Entry state {}@{} is missing a {reason}.",
-            self.id(),
-            s.revision
-        ))
+            return Ok(RevisionContent::Deleted);
+        }
+        ContentIdentity::whole_v2(s.blob_id.as_deref(), self.metadata.hash.as_deref())
+            .map(RevisionContent::Present)
+            .map_err(|missing| {
+                let field = match missing {
+                    MissingContent::BlobId => "blob",
+                    MissingContent::Hash => "hash",
+                };
+                format!(
+                    "Entry state {}@{} is missing a {field}.",
+                    self.id(),
+                    s.revision
+                )
+            })
     }
 }
 #[derive(Clone, Deserialize, Serialize, Debug)]

@@ -30,8 +30,7 @@ pub trait Host: ContentHost {
 /// What one upload needs to know about its mutation.
 pub(super) struct Request<'a> {
     pub path: &'a str,
-    pub blob_id: &'a str,
-    pub hash: &'a str,
+    pub identity: sync_content::ContentIdentity<'a>,
     pub metadata: &'a str,
     /// The plaintext size, when the host knows it before reading.
     pub plaintext_bytes: Option<f64>,
@@ -62,8 +61,8 @@ impl<H: Host> Upload<H> {
         Ok(Self {
             host,
             path: request.path.into(),
-            blob_id: request.blob_id.into(),
-            hash: request.hash.into(),
+            blob_id: request.identity.blob_id().into(),
+            hash: request.identity.hash().into(),
             metadata: request.metadata.into(),
             limit: request.limit,
             reservation,

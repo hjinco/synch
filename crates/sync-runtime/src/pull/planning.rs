@@ -42,7 +42,7 @@ impl<I: Planning> PullService<'_, I> {
     ) -> Result<(Vec<Batch>, Vec<Entry>), I::Error> {
         let io = self.io;
         for e in items {
-            e.validate().map_err(|e| I::invalid(&e))?
+            e.revision_content().map_err(|e| I::invalid(&e))?;
         }
         let mut inputs = vec![];
         for e in items {
