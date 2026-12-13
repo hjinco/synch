@@ -145,6 +145,82 @@ fn failure_after_install_restores_store_state_and_releases_suppression() {
 }
 
 #[test]
+fn a_rejected_install_can_replan_but_a_torn_write_requires_recovery() {
+    for torn in [false, true] {
+        let disk = Disk::default();
+        let path = "a.md";
+        disk.prepare(
+            &Download {
+                state: &state("a", 1),
+                final_path: path,
+                hash: &hash(b"remote"),
+                existing: None,
+                cache_base: true,
+                content: Content::Download,
+            },
+            b"remote".to_vec(),
+        );
+        if torn {
+            disk.truncate_write.set(Some(3));
+        } else {
+            disk.put(path, "concurrent edit");
+        }
+        let app = Application::from_writes(
+            Default::default(),
+            vec![],
+            vec![],
+            vec![Write::Install {
+                entry_id: "a".into(),
+                path: path.into(),
+                expected: DiskExpectation::Absent,
+            }],
+            vec![],
+        );
+        let result = execute(&disk, &app, &|_| Ok(())).now_or_never().unwrap();
+        if torn {
+            assert!(matches!(result, Err(ApplyFailure::Interrupted(_))));
+            assert_eq!(disk.text(path).as_deref(), Some("rem"));
+        } else {
+            assert!(matches!(result, Err(ApplyFailure::BeforeWrite(_))));
+            assert_eq!(disk.text(path).as_deref(), Some("concurrent edit"));
+        }
+        assert!(disk.gate.is_empty());
+    }
+}
+
+#[test]
+fn rejected_remove_can_only_replan_before_the_first_mutation() {
+    for started in [false, true] {
+        let disk = Disk::default();
+        disk.seed("a", "a.md", 1, Some("original"));
+        let before = disk.state("a");
+        disk.put("b.md", "concurrent edit");
+        let mut writes = Vec::new();
+        if started {
+            writes.push(Write::Supersede {
+                entry_id: "a".into(),
+                incoming: None,
+            });
+        }
+        writes.push(Write::Remove {
+            path: "b.md".into(),
+            expected: DiskExpectation::Absent,
+        });
+        let app = Application::from_writes(Default::default(), vec![], vec![], writes, vec![]);
+        let result = execute(&disk, &app, &|_| Ok(())).now_or_never().unwrap();
+        if started {
+            assert!(matches!(result, Err(ApplyFailure::Interrupted(_))));
+        } else {
+            assert!(matches!(result, Err(ApplyFailure::BeforeWrite(_))));
+        }
+        assert_eq!(disk.state("a"), before);
+        assert_eq!(disk.text("b.md").as_deref(), Some("concurrent edit"));
+        assert!(disk.removals.borrow().is_empty());
+        assert!(disk.gate.is_empty());
+    }
+}
+
+#[test]
 fn missing_pulled_revision_rolls_back_an_earlier_write() {
     let disk = Disk::default();
     disk.seed("a", "old.md", 1, Some("original"));

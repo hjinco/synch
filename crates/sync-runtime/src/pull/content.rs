@@ -1,4 +1,4 @@
-use super::Plan;
+use super::{Download, Plan};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -11,6 +11,25 @@ pub enum Content {
 }
 
 impl Plan {
+    pub(super) fn download(&self) -> Result<Download<'_>, &'static str> {
+        Ok(Download {
+            state: &self.item.state,
+            final_path: self
+                .path
+                .as_deref()
+                .ok_or("Missing path for pull content")?,
+            hash: self
+                .item
+                .metadata
+                .hash
+                .as_deref()
+                .ok_or("Missing pull hash")?,
+            existing: self.existing.as_ref(),
+            cache_base: self.cache_base,
+            content: self.content,
+        })
+    }
+
     pub(super) fn content(&self, read_only: bool, remove: bool) -> Content {
         let Some(path) = self.path.as_deref() else {
             return Content::None;

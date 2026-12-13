@@ -2,6 +2,8 @@ use super::groups::OtherEntry;
 use super::*;
 use serde_json::{Value, from_value, json};
 
+mod writes;
+
 fn item(id: &str, seq: u64) -> Value {
     json!({
         "entryId": id, "updatedSeq": seq, "revision": 2, "path": "config.json",
@@ -140,6 +142,7 @@ fn plan(id: &str, path: &str) -> Plan {
         stored: None,
         content: Content::None,
         cache_base: false,
+        resolution: Default::default(),
     }
 }
 fn other(id: &str, path: &str, existing: &str) -> OtherEntry {

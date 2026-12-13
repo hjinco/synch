@@ -229,6 +229,7 @@ impl<I: Planning> PullService<'_, I> {
                 stored: None,
                 content: Content::None,
                 cache_base: false,
+                resolution: Default::default(),
             })
         }
         if !self.options.read_only {

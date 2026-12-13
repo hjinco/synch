@@ -16,16 +16,20 @@ pub struct State {
     pub encrypted_metadata: String,
 }
 impl State {
+    pub(super) fn operation(&self) -> Operation {
+        if self.deleted {
+            Operation::Delete
+        } else {
+            Operation::Upsert
+        }
+    }
+
     /// The context its metadata was sealed for.
     pub fn context(&self) -> crate::mutation::Context<'_> {
         crate::mutation::Context {
             entry_id: &self.entry_id,
             revision: self.revision,
-            op: if self.deleted {
-                crate::Operation::Delete
-            } else {
-                crate::Operation::Upsert
-            },
+            op: self.operation(),
             blob_id: self.blob_id.as_deref(),
         }
     }
@@ -150,6 +154,12 @@ pub(super) enum Move {
     Rename,
     Alias,
 }
+/// A pending mutation and its merge decision belong to the same incoming entry.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Resolution {
+    pub pending: Option<String>,
+    pub merge: Option<super::Merge>,
+}
 #[derive(Clone, Debug)]
 pub(super) struct Plan {
     pub item: Entry,
@@ -162,6 +172,7 @@ pub(super) struct Plan {
     pub stored: Option<StoredEntry>,
     pub content: super::Content,
     pub cache_base: bool,
+    pub resolution: Resolution,
 }
 #[derive(Default)]
 pub(super) struct Batch {

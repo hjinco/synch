@@ -142,7 +142,7 @@ impl<I: Workspace> PullService<'_, I> {
         let files = batch
             .plans
             .iter()
-            .map(|p| p.event(true))
+            .map(|p| p.item.event(None))
             .collect::<Vec<_>>();
         let count = (batch.plans.len() + batch.superseded.len()) as u64;
         let ids = batch
