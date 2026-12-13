@@ -101,9 +101,9 @@ impl Observer for LocalIo<String> {
     async fn read_file(&self, _: &()) -> Result<FileRead> {
         let vault = self.vault.clone();
         let path = self.source.clone();
-        blocking(move || {
+        blocking_read(move |check| {
             let stat = vault.file_stat(&path)?.ok_or(Error::StaleLocal)?;
-            let hash = vault.hash(&path, stat)?;
+            let (hash, _) = vault.digest(&path, Some(stat), check)?;
             Ok(FileRead::Ready(events::Content {
                 hash,
                 stat: Some(stat),

@@ -181,7 +181,7 @@ impl<'a> Source<'a> {
     fn prepare(&self, hash: &str, limit: u64, mode: Mode<'_>) -> Result<Prepared<Vec<u8>>, String> {
         let request = upload::Request {
             source: upload::ContentSource {
-                read: || self.read(PATH),
+                read: async || self.read(PATH).await.map(upload::SourceData::Bytes),
                 expected_hash: hash,
             },
             limit,
@@ -342,6 +342,59 @@ fn reuse_still_reads_and_hashes_the_source_without_sealing_it() {
 }
 
 #[test]
+fn streamed_verification_has_the_same_change_and_size_checks_without_a_whole_buffer() {
+    let mut host = Source::new(b"unused");
+    host.fail = Some("hash");
+    let hash = digest(b"abc");
+    let verify = |expected: &str, len, limit, mode| {
+        let request = upload::Request {
+            source: upload::ContentSource {
+                read: async || {
+                    Ok(upload::SourceData::Digest {
+                        hash: hash.clone(),
+                        len,
+                    })
+                },
+                expected_hash: expected,
+            },
+            limit,
+            mode,
+        };
+        run(upload::prepare(&host, request, &host, &()))
+    };
+    let sizes = WholeV2Sizes::for_upload(LogicalBytes(3.));
+    assert_eq!(
+        verify(&hash, 3, sizes.stored().0, Mode::VerifyOnly),
+        Ok(Prepared::Verified)
+    );
+    assert_eq!(host.observed.get(), Some(3.));
+    assert_eq!(host.charged.get(), 0.);
+    assert_eq!(
+        verify(&hash, 3, 1, Mode::VerifyOnly),
+        Ok(Prepared::TooLarge {
+            stored_bytes: sizes.stored()
+        })
+    );
+    assert_eq!(
+        verify("old", 3, 1, Mode::VerifyOnly),
+        Ok(Prepared::Changed {
+            hash: hash.clone(),
+            sizes
+        })
+    );
+    assert!(
+        verify(
+            &hash,
+            sync_platform::MAX_SAFE_INTEGER + 1,
+            0,
+            Mode::VerifyOnly
+        )
+        .is_err()
+    );
+    assert!(verify(&hash, 3, 0, Mode::Encrypt { blob_id: ID }).is_err());
+}
+
+#[test]
 fn host_failures_stop_the_pipeline_and_close_only_admitted_stages() {
     for (step, stages) in [
         ("read", &[("read", false)][..]),
@@ -371,7 +424,7 @@ fn upload_charges_the_callers_grant_until_explicit_release() {
     let hash = digest(source.body);
     let request = || upload::Request {
         source: upload::ContentSource {
-            read: || source.read(PATH),
+            read: async || source.read(PATH).await.map(upload::SourceData::Bytes),
             expected_hash: &hash,
         },
         limit: 0,
@@ -409,7 +462,7 @@ fn denied_read_does_not_invoke_the_source() {
         source: upload::ContentSource {
             read: || {
                 invoked.set(true);
-                std::future::ready(Ok(Vec::new()))
+                std::future::ready(Ok(upload::SourceData::Bytes(Vec::new())))
             },
             expected_hash: "unused",
         },
@@ -434,7 +487,7 @@ fn upload_reads_only_the_selected_source_and_rechecks_it_before_reuse() {
     let verify = |reader: &Source<'_>| {
         let request = upload::Request {
             source: upload::ContentSource {
-                read: || reader.read(PATH),
+                read: async || reader.read(PATH).await.map(upload::SourceData::Bytes),
                 expected_hash: &hash,
             },
             limit: 0,

@@ -45,7 +45,9 @@ impl<C> VaultContent for Io<C> {
         reservation.retain(0.)?;
         let vault = self.run.vault.clone();
         let path = path.to_owned();
-        blocking(move || vault.hash_current(&path)).await
+        blocking_read(move |check| vault.digest(&path, None, check))
+            .await
+            .map(|(hash, _)| hash)
     }
     async fn exists(&self, path: &str) -> Result<bool> {
         sync_runtime::vault::Writer::exists(&self.run.vault, path).await
@@ -125,6 +127,15 @@ impl push::Host for Upload {
     type Reservation = Lease;
     async fn reserve(&self, n: f64) -> Result<Lease> {
         self.context.cache.budget().request(n).await
+    }
+    async fn read_for_verification(
+        &self,
+        path: &str,
+    ) -> Result<sync_content::upload::SourceData<Vec<u8>>> {
+        let vault = self.run.vault.clone();
+        let path = path.to_owned();
+        let (hash, len) = blocking_read(move |check| vault.digest(&path, None, check)).await?;
+        Ok(sync_content::upload::SourceData::Digest { hash, len })
     }
     async fn upload(
         &self,

@@ -1,5 +1,5 @@
-//! A v2 source is read as a whole on each attempt, even when the server
-//! already has the blob. The reader owns file identity checks during I/O.
+//! Every attempt rechecks the live source. Hosts may compute the digest
+//! while reading when the upload already has its ciphertext.
 use super::Host;
 use crate::{
     blob::{LogicalBytes, WholeV2Sizes},
@@ -8,14 +8,29 @@ use crate::{
 use sync_platform::Bytes;
 
 pub struct ContentSource<'a, R> {
-    /// Invoked once after read admission. Only the host needs to implement hashing.
+    /// Invoked once after read admission. The reader checks file identity during I/O.
     pub read: R,
     pub expected_hash: &'a str,
 }
 
+pub enum SourceData<B> {
+    Bytes(B),
+    /// Digest and byte count of the same stable read, never a cached stat.
+    Digest {
+        hash: String,
+        len: u64,
+    },
+}
+
 pub(super) enum Snapshot<B> {
-    Verified { bytes: B, sizes: WholeV2Sizes },
-    Changed { hash: String, sizes: WholeV2Sizes },
+    Verified {
+        bytes: Option<B>,
+        sizes: WholeV2Sizes,
+    },
+    Changed {
+        hash: String,
+        sizes: WholeV2Sizes,
+    },
 }
 
 impl<R> ContentSource<'_, R> {
@@ -26,26 +41,46 @@ impl<R> ContentSource<'_, R> {
         transfer: &H::Transfer,
     ) -> Result<Snapshot<H::Bytes>, H::Error>
     where
-        R: AsyncFnOnce() -> Result<H::Bytes, H::Error>,
+        R: AsyncFnOnce() -> Result<SourceData<H::Bytes>, H::Error>,
     {
-        let (bytes, sizes) = host
+        let (data, sizes) = host
             .run_stage(
                 transfer,
                 "read",
                 async {
-                    let bytes = (self.read)().await?;
-                    let sizes = WholeV2Sizes::for_upload(LogicalBytes(bytes.len() as f64));
+                    let data = (self.read)().await?;
+                    let len = match &data {
+                        SourceData::Bytes(bytes) => bytes.len() as u64,
+                        SourceData::Digest { len, .. } => *len,
+                    };
+                    if len > sync_platform::MAX_SAFE_INTEGER {
+                        return Err(H::invalid("Invalid source length"));
+                    }
+                    let sizes = WholeV2Sizes::for_upload(LogicalBytes(len as f64));
                     host.observe(transfer, sizes.logical().0);
-                    reservation.retain(sizes.upload_working_bytes().0)?;
-                    Ok((bytes, sizes))
+                    let charge = match data {
+                        SourceData::Bytes(_) => sizes.upload_working_bytes().0,
+                        SourceData::Digest { .. } => 0.,
+                    };
+                    reservation.retain(charge)?;
+                    Ok((data, sizes))
                 },
                 |_| true,
             )
             .await?;
         // Hash workers can take ownership of the original buffer. Only
         // the returned buffer is available for encryption.
+        let verify = async {
+            match data {
+                SourceData::Bytes(bytes) => {
+                    let (hash, bytes) = host.hash(bytes).await?;
+                    Ok((hash, Some(bytes)))
+                }
+                SourceData::Digest { hash, .. } => Ok((hash, None)),
+            }
+        };
         let (hash, bytes) = host
-            .run_stage(transfer, "verify", host.hash(bytes), |(hash, _)| {
+            .run_stage(transfer, "verify", verify, |(hash, _)| {
                 hash == self.expected_hash
             })
             .await?;

@@ -160,7 +160,9 @@ impl Scan for Listing {
         let vault = self.io.vault.clone();
         let path = f.path.clone();
         let stat = f.stat;
-        blocking(move || vault.hash(&path, stat)).await
+        blocking_read(move |check| vault.digest(&path, Some(stat), check))
+            .await
+            .map(|(hash, _)| hash)
     }
 }
 impl operations::Runtime for Run {

@@ -1,5 +1,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Deserialize, Serialize)]
 struct Intent {

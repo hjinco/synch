@@ -92,7 +92,7 @@ fn a_retry_reuses_retained_ciphertext_but_still_verifies_the_file() {
     assert!(up.cached("vault"));
     assert_eq!(run(up.verify(false)), Ok(UploadResult::Ready(())));
     assert_eq!(up.ciphertext().as_deref(), Some(&b"old ciphertext"[..]));
-    assert!(host.log.borrow().contains(&"read".to_owned()));
+    assert!(host.log.borrow().contains(&"digest".to_owned()));
     assert!(!host.log.borrow().iter().any(|e| e.contains("encrypt")));
 
     up.finish("vault", false);
@@ -103,6 +103,42 @@ fn a_retry_reuses_retained_ciphertext_but_still_verifies_the_file() {
         host.log.borrow().last().map(String::as_str),
         Some("release")
     );
+}
+
+#[test]
+fn cached_uploads_verify_the_live_digest_and_reject_same_size_edits() {
+    let mut host = fake(b"note");
+    let uploads = crate::push::uploads::Uploads::default();
+    let stage = |host: &Fake| {
+        let up = upload(host, &sha(b"note"), None, 0);
+        let result = run(uploads.stage(&up, "vault", "blob", false, true));
+        up.release();
+        result
+    };
+    assert_eq!(
+        stage(&host),
+        Ok(UploadResult::Ready(PublicationProof::Uploaded))
+    );
+    assert_eq!(
+        stage(&host),
+        Ok(UploadResult::Ready(PublicationProof::Uploaded))
+    );
+    host.file.copy_from_slice(b"edit");
+    assert_eq!(
+        stage(&host),
+        Ok(UploadResult::Changed {
+            hash: sha(b"edit"),
+            sizes: WholeV2Sizes::for_upload(LogicalBytes(4.0))
+        })
+    );
+    assert_eq!(host.attempts.get(), 1);
+    let log = host.log.borrow();
+    let reads: Vec<_> = log
+        .iter()
+        .map(String::as_str)
+        .filter(|event| matches!(*event, "read" | "digest"))
+        .collect();
+    assert_eq!(reads, ["read", "digest", "digest"]);
 }
 
 #[test]

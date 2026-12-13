@@ -1,11 +1,11 @@
 mod conditional;
+mod source;
 use crate::Error;
 use chrono::{Datelike, Local, Timelike};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::UNIX_EPOCH,
@@ -40,31 +40,6 @@ fn missing(e: &io::Error) -> bool {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
     )
 }
-fn snapshot_error(error: io::Error) -> Error {
-    if missing(&error) {
-        Error::StaleLocal
-    } else {
-        error.into()
-    }
-}
-fn open_regular(path: PathBuf) -> Result<fs::File> {
-    if !path.symlink_metadata().map_err(snapshot_error)?.is_file() {
-        return Err(Error::StaleLocal);
-    }
-    let mut options = fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // A FIFO or link can replace the regular file between stat and open.
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let file = options.open(path).map_err(snapshot_error)?;
-    if !file.metadata()?.is_file() {
-        return Err(Error::StaleLocal);
-    }
-    Ok(file)
-}
 fn stat(m: &fs::Metadata) -> Result<Stat> {
     let t = m.modified()?;
     let ms = match t.duration_since(UNIX_EPOCH) {
@@ -75,22 +50,6 @@ fn stat(m: &fs::Metadata) -> Result<Stat> {
         mtime: ms,
         size: m.len() as f64,
     })
-}
-// Re-resolve the path at each check. An editor can replace the directory
-// entry while the open file still has the expected size and timestamp.
-fn check_identity(open: &same_file::Handle, path: PathBuf) -> Result<()> {
-    #[cfg(unix)]
-    let same = {
-        use std::os::unix::fs::MetadataExt;
-        let current = path.symlink_metadata().map_err(snapshot_error)?;
-        open.dev() == current.dev() && open.ino() == current.ino()
-    };
-    #[cfg(not(unix))]
-    let same = *open == same_file::Handle::from_file(open_regular(path)?)?;
-    if !same {
-        return Err(Error::StaleLocal);
-    }
-    Ok(())
 }
 pub fn local_time() -> LocalTime {
     let t = Local::now();
@@ -260,62 +219,6 @@ impl Vault {
         files.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(files)
     }
-    fn check_listed_file(
-        &self,
-        path: &str,
-        file: &same_file::Handle,
-        expected: Stat,
-    ) -> Result<()> {
-        let now = stat(&file.as_file().metadata()?)?;
-        if now.mtime != expected.mtime || now.size != expected.size {
-            return Err(Error::StaleLocal);
-        }
-        check_identity(file, self.path(path)?)
-    }
-    // Stream hashes so scanning an attachment does not allocate its body.
-    pub fn hash(&self, path: &str, expected: Stat) -> Result<String> {
-        let mut file = same_file::Handle::from_file(open_regular(self.path(path)?)?)?;
-        self.check_listed_file(path, &file, expected)?;
-        let mut digest = Sha256::new();
-        io::copy(file.as_file_mut(), &mut digest)?;
-        self.check_listed_file(path, &file, expected)?;
-        Ok(format!("{:x}", digest.finalize()))
-    }
-    pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>> {
-        self.read_stable(path, |reader| {
-            let mut bytes = Vec::new();
-            reader.read_to_end(&mut bytes)?;
-            Ok(bytes)
-        })
-    }
-    pub(crate) fn hash_current(&self, path: &str) -> Result<String> {
-        self.read_stable(path, |reader| {
-            let mut digest = Sha256::new();
-            io::copy(reader, &mut digest)?;
-            Ok(format!("{:x}", digest.finalize()))
-        })
-    }
-    fn read_stable<T>(
-        &self,
-        path: &str,
-        read: impl FnOnce(&mut io::Take<&mut fs::File>) -> io::Result<T>,
-    ) -> Result<T> {
-        let mut file = open_regular(self.target(path)?)?;
-        let before = file.metadata()?;
-        // Leave exactly the growth probe unread when the snapshot still matches.
-        let mut reader = (&mut file).take(before.len().saturating_add(1));
-        let result = read(&mut reader)?;
-        let remaining = reader.limit();
-        let after = file.metadata()?;
-        if remaining != 1
-            || after.len() != before.len()
-            || after.modified()? != before.modified()?
-        {
-            return Err(Error::StaleLocal);
-        }
-        check_identity(&same_file::Handle::from_file(file)?, self.target(path)?)?;
-        Ok(result)
-    }
     fn stage(&self, path: &str, bytes: &[u8], create: bool) -> Result<bool> {
         let target = self.target(path)?;
         let mut tmp = Builder::new()
@@ -449,106 +352,6 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
-
-    #[test]
-    fn hashing_checks_the_listing_before_accepting_a_digest() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::new(dir.path(), dir.path()).unwrap();
-        let path = "file.bin";
-        fs::write(dir.path().join(path), b"data").unwrap();
-        let listed = vault.file_stat(path).unwrap().unwrap();
-        assert_eq!(
-            vault.hash(path, listed).unwrap(),
-            format!("{:x}", Sha256::digest(b"data"))
-        );
-
-        fs::write(dir.path().join(path), b"longer").unwrap();
-        assert!(matches!(vault.hash(path, listed), Err(Error::StaleLocal)));
-    }
-
-    #[test]
-    fn current_hash_matches_buffered_reads_and_respects_protected_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::new(dir.path(), dir.path()).unwrap();
-        for len in [0, 1, 1_048_577] {
-            fs::write(dir.path().join("data.bin"), vec![0x5a; len]).unwrap();
-            let bytes = vault.read_bytes("data.bin").unwrap();
-            assert_eq!(
-                vault.hash_current("data.bin").unwrap(),
-                format!("{:x}", Sha256::digest(bytes))
-            );
-        }
-        fs::create_dir(dir.path().join(".git")).unwrap();
-        fs::write(dir.path().join(".git/config"), b"private").unwrap();
-        assert!(vault.hash_current(".git/config").is_err());
-    }
-
-    #[test]
-    fn digest_checks_report_disappeared_and_non_file_paths_as_stale() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::new(dir.path(), dir.path()).unwrap();
-        fs::create_dir(dir.path().join("folder")).unwrap();
-        for path in ["missing", "folder"] {
-            assert!(matches!(vault.hash_current(path), Err(Error::StaleLocal)));
-        }
-        fs::write(dir.path().join("removed"), b"old").unwrap();
-        let result = vault.read_stable("removed", |reader| {
-            let n = io::copy(reader, &mut Sha256::new())?;
-            fs::remove_file(dir.path().join("removed"))?;
-            Ok(n)
-        });
-        assert!(matches!(result, Err(Error::StaleLocal)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn digest_rejects_a_fifo_in_place_of_a_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::new(dir.path(), dir.path()).unwrap();
-        let status = std::process::Command::new("mkfifo")
-            .arg(dir.path().join("pipe"))
-            .status()
-            .unwrap();
-        assert!(status.success());
-        assert!(matches!(vault.hash_current("pipe"), Err(Error::StaleLocal)));
-    }
-
-    #[test]
-    fn stable_read_rejects_replacement_and_growth_during_hashing() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::new(dir.path(), dir.path()).unwrap();
-        let path = "data.bin";
-        for replace in [false, true] {
-            fs::write(dir.path().join(path), b"old").unwrap();
-            let result = vault.read_stable(path, |reader| {
-                if replace {
-                    vault.stage(path, b"new", false).unwrap();
-                } else {
-                    fs::write(dir.path().join(path), b"longer")?;
-                }
-                io::copy(reader, &mut Sha256::new())
-            });
-            assert!(matches!(result, Err(Error::StaleLocal)));
-        }
-    }
-
-    #[test]
-    fn scan_rejects_a_replaced_file_even_when_the_open_file_is_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::new(dir.path(), dir.path()).unwrap();
-        let path = "note.md";
-        fs::write(dir.path().join(path), b"old").unwrap();
-        let listed = vault.file_stat(path).unwrap().unwrap();
-        let open = same_file::Handle::from_path(dir.path().join(path)).unwrap();
-        vault.check_listed_file(path, &open, listed).unwrap();
-
-        vault.stage(path, b"new", false).unwrap();
-        assert!(matches!(
-            vault.check_listed_file(path, &open, listed),
-            Err(Error::StaleLocal)
-        ));
-        assert_eq!(vault.read_bytes(path).unwrap(), b"new");
-    }
 
     #[test]
     fn create_preserves_a_file_saved_while_the_download_was_staged() {

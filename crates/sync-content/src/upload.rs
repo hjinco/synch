@@ -7,8 +7,8 @@ use crate::{
     blob::{StoredBytes, WholeV2Sizes},
     crypto::Cipher,
 };
-pub use source::ContentSource;
 use source::Snapshot;
+pub use source::{ContentSource, SourceData};
 use sync_platform::Crypto;
 
 pub trait Host: Hash + Stages<Self::Error> {
@@ -48,7 +48,7 @@ pub async fn prepare<H: Host, R>(
     transfer: &H::Transfer,
 ) -> Result<Prepared<H::Bytes>, H::Error>
 where
-    R: AsyncFnOnce() -> Result<H::Bytes, H::Error>,
+    R: AsyncFnOnce() -> Result<SourceData<H::Bytes>, H::Error>,
 {
     let (bytes, sizes) = match request
         .source
@@ -66,6 +66,7 @@ where
     let Mode::Encrypt { blob_id } = request.mode else {
         return Ok(Prepared::Verified);
     };
+    let bytes = bytes.ok_or_else(|| H::invalid("Encryption requires source bytes"))?;
     let sealed = host
         .run_stage(
             transfer,

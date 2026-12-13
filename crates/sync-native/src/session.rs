@@ -38,6 +38,47 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .await
         .map_err(|e| Error::Local(e.to_string()))?
 }
+
+/// Dropping an async task does not stop a blocking worker. Keep the only
+/// strong reference in the caller and check it between successive reads.
+async fn blocking_read<T: Send + 'static>(
+    work: impl FnOnce(&dyn Fn() -> Result<()>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let reader = std::sync::Arc::new(());
+    let active = std::sync::Arc::downgrade(&reader);
+    blocking(move || {
+        work(&|| {
+            if active.strong_count() == 0 {
+                return Err(Error::closed());
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn dropping_a_read_stops_its_worker_at_the_next_check() {
+    use tokio::sync::oneshot;
+    let (started, ready) = oneshot::channel();
+    let (resume, paused) = oneshot::channel();
+    let (observed, result) = oneshot::channel();
+    let mut read = Box::pin(blocking_read(move |check| {
+        check()?;
+        started.send(()).unwrap();
+        paused.blocking_recv().unwrap();
+        observed.send(check().is_err()).unwrap();
+        Ok(())
+    }));
+    tokio::select! {
+        done = &mut read => panic!("reader exited before cancellation: {done:?}"),
+        r = ready => r.unwrap(),
+    }
+    drop(read);
+    resume.send(()).unwrap();
+    assert!(result.await.unwrap());
+}
 #[derive(Default)]
 pub struct Cancellation(tokio::sync::watch::Sender<bool>);
 impl connection::Abort for Cancellation {

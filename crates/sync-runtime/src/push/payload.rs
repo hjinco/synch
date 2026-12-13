@@ -18,6 +18,14 @@ pub trait Host: ContentHost + sync_content::ports::Read {
     type Reservation: Reservation<Error = Self::Error>;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
 
+    /// Hosts with stable sequential reads may return the digest directly.
+    async fn read_for_verification(
+        &self,
+        path: &str,
+    ) -> Result<upload::SourceData<Self::Bytes>, Self::Error> {
+        self.read(path).await.map(upload::SourceData::Bytes)
+    }
+
     /// Uploads the ciphertext of the file at `path`.
     async fn upload(
         &self,
@@ -124,7 +132,16 @@ impl<H: Host> Transfer for Upload<H> {
         };
         let request = upload::Request {
             source: upload::ContentSource {
-                read: || self.host.read(&self.path),
+                read: async || {
+                    if encrypt {
+                        self.host
+                            .read(&self.path)
+                            .await
+                            .map(upload::SourceData::Bytes)
+                    } else {
+                        self.host.read_for_verification(&self.path).await
+                    }
+                },
                 expected_hash: &self.hash,
             },
             limit: self.limit,
