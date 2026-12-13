@@ -57,7 +57,7 @@ impl<'a> Staging<'a> {
         if self.remaining != 0 || snapshot.len() != self.expected {
             return Err(Error::Local("Incomplete staged write".into()));
         }
-        self.vault.sync_install(file)?;
+        self.vault.sync_install(file, Some(&snapshot))?;
         Ok(Ready {
             staging: self,
             snapshot,
@@ -123,7 +123,8 @@ impl Ready<'_> {
             Publish::Create(_) => tmp.persist_noclobber(&dest),
             Publish::Overwrite => tmp.persist(&dest),
         };
-        if let Err(error) = result {
+        // Close a published file before ordering the directory entry.
+        if let Err(error) = result.map(drop) {
             // Failed publication returns ownership. Use the same guarded
             // cleanup as cancellation, even for a normal create collision.
             stage.tmp = Some(error.file);
@@ -137,7 +138,7 @@ impl Ready<'_> {
         #[cfg(unix)]
         stage
             .vault
-            .sync_install(&fs::File::open(dest.parent().unwrap())?)?;
+            .sync_install(&fs::File::open(dest.parent().unwrap())?, None)?;
         Ok(true)
     }
 }

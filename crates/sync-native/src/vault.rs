@@ -222,11 +222,15 @@ impl Vault {
     // Order ordinary file installation ahead of later SQLite commits. On macOS
     // a barrier orders writes without draining the entire device for each note.
     // Credentials and conditional merge journals keep their full flushes.
-    fn sync_install(&self, file: &fs::File) -> io::Result<()> {
+    fn sync_install(&self, file: &fs::File, _snapshot: Option<&fs::Metadata>) -> io::Result<()> {
         #[cfg(target_os = "macos")]
         {
             use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
-            if file.metadata()?.dev() != self.store_device {
+            let device = match _snapshot {
+                Some(metadata) => metadata.dev(),
+                None => file.metadata()?.dev(),
+            };
+            if device != self.store_device {
                 // The SQLite cursor commits on another volume and cannot order this write.
                 return file.sync_all();
             }
