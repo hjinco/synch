@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::rows::{BaseRow, RemoteRow, StateInput};
-use crate::{Operation, mutation::Row};
+use crate::{
+    Operation,
+    mutation::{BlockedReason, Row},
+};
 
 pub use crate::mutation::Status;
 
@@ -104,7 +107,7 @@ impl From<&crate::mutation::Dirty> for Mutation {
             entry_id: pending.entry_id.clone(),
             op: pending.op,
             status: blocked.map(|b| b.status),
-            blocked_reason: blocked.map(|b| b.blocked_reason.into()),
+            blocked_reason: blocked.map(|b| b.blocked_reason.as_str().into()),
             blocked_encrypted_size_bytes: blocked.map(|b| b.blocked_encrypted_size_bytes),
             blocked_max_file_size_bytes: blocked.map(|b| b.blocked_max_file_size_bytes),
             base_revision: pending.base_revision,
@@ -277,7 +280,7 @@ impl Record {
             mutation
                 .blocked_reason
                 .clone()
-                .unwrap_or_else(|| "file_too_large".into())
+                .unwrap_or_else(|| BlockedReason::LEGACY.as_str().into())
         });
         self.pending_blocked_encrypted_size_bytes =
             mutation.blocked_encrypted_size_bytes.filter(|_| blocked);

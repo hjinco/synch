@@ -65,11 +65,43 @@ pub enum Status {
     Blocked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedReason {
+    FileTooLarge,
+    IncompatiblePath,
+}
+
+impl BlockedReason {
+    /// Lookup order also determines the order of local warnings.
+    pub const ALL: [Self; 2] = [Self::FileTooLarge, Self::IncompatiblePath];
+
+    /// Older blocked mutations predate path checks and carry no reason.
+    pub(crate) const LEGACY: Self = Self::FileTooLarge;
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FileTooLarge => "file_too_large",
+            Self::IncompatiblePath => "incompatible_path",
+        }
+    }
+
+    pub(crate) fn from_stored(value: Option<&str>) -> Result<Self, String> {
+        let Some(value) = value else {
+            return Ok(Self::LEGACY);
+        };
+        Self::ALL
+            .into_iter()
+            .find(|r| r.as_str() == value)
+            .ok_or_else(|| format!("Unknown block reason: {value}"))
+    }
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Blocked {
     pub status: Status,
-    pub blocked_reason: &'static str,
+    pub blocked_reason: BlockedReason,
     pub blocked_encrypted_size_bytes: u64,
     pub blocked_max_file_size_bytes: u64,
 }

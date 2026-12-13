@@ -8,6 +8,7 @@ mod record;
 mod rows;
 pub(crate) use rows::sort_by_update;
 
+use crate::mutation::BlockedReason;
 use serde::{Deserialize, Serialize};
 
 pub use ops::{Deferred, Op, Plan, PushWrite, Reconcile};
@@ -234,14 +235,18 @@ pub async fn has_pending<S: Tables>(store: &S) -> Result<bool, S::Error> {
     Ok(rows[0].iter().any(|row| row.pending().is_some()))
 }
 
+fn blocked_lookups() -> impl Iterator<Item = Lookup> {
+    BlockedReason::ALL
+        .into_iter()
+        .map(|reason| Lookup::Blocked(reason.as_str().into()))
+}
+
 /// Check all mutation queues in one host read before opening a read-only replica.
 /// Only existence matters. Avoid serializing pending metadata into query results.
 pub(crate) async fn has_local_changes<S: Tables>(store: &S) -> Result<bool, S::Error> {
-    let lookups = [
-        first_pending(),
-        Lookup::Blocked("file_too_large".into()),
-        Lookup::Blocked("incompatible_path".into()),
-    ];
+    let lookups: Vec<_> = std::iter::once(first_pending())
+        .chain(blocked_lookups())
+        .collect();
     let rows = read_checked(store, &lookups).await?;
     Ok(rows.iter().any(|matches| !matches.is_empty()))
 }

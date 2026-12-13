@@ -593,7 +593,7 @@ fn typed_reads_match_wire_queries_for_renames_and_pending_edits() {
     apply(&store, json!({"markDirty":{"mutation":blocked}})).unwrap();
     check(
         &store,
-        read::blocked("file_too_large"),
+        read::blocked(BlockedReason::FileTooLarge),
         json!({"blocked":"file_too_large"}),
     );
     // The scanner consumes a narrower projection than the stored snapshot.

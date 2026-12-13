@@ -2,6 +2,7 @@
 use super::{
     Candidate,
     acceptance::{self, Acknowledgement, ApplyError},
+    blocked::UploadBlock,
     commit,
     payload::{self, ContentHost as _, Host as _, Upload as Content},
     ports::{MetadataContext, MetadataCrypto},
@@ -264,10 +265,10 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
         let stored = payload::sizes(stat.size).stored_bytes;
         self.workspace().oversized(input, stat, stored).await
     }
-    async fn block(&self, file: &Item<H>, bytes: Option<u64>) -> Result<(), H::Error> {
+    async fn block(&self, file: &Item<H>, block: UploadBlock) -> Result<(), H::Error> {
         if self
             .workspace()
-            .block(file.input()?.request(), bytes)
+            .block(file.input()?.request(), block)
             .await?
         {
             self.changes.record();
@@ -305,7 +306,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
             .workspace()
             .stage(input, staged, || self.release(file))
             .await?;
-        if matches!(outcome, Staged::Blocked) {
+        if matches!(outcome, Staged::Blocked(_)) {
             self.changes.record();
         }
         Ok(outcome)

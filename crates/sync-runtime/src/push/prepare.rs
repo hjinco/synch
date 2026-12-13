@@ -1,3 +1,4 @@
+use super::blocked::UploadBlock;
 use crate::{Operation, rules};
 use serde::Deserialize;
 
@@ -43,7 +44,7 @@ impl Input {
 #[derive(Debug, PartialEq)]
 pub(super) enum Action<'a> {
     Delete,
-    Block,
+    Block(UploadBlock),
     Upload(UploadPlan<'a>),
 }
 
@@ -66,7 +67,7 @@ pub(super) fn inspect(input: &Input) -> Result<Action<'_>, String> {
         return Ok(Action::Delete);
     }
     if !rules::portable(&input.path) {
-        return Ok(Action::Block);
+        return Ok(Action::Block(UploadBlock::IncompatiblePath));
     }
     let id = &input.request.mutation_id;
     let Some(blob_id) = input.blob_id().filter(|s| !s.is_empty()) else {

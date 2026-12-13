@@ -1,29 +1,33 @@
 use super::ports::{MetadataContext, MetadataReader};
+pub use crate::mutation::BlockedReason as Reason;
 use crate::{
     Operation,
     coordinator::{self, Coordinator, Resources},
     rules,
     store::{self, Invalid, Mutation, Op, Tables, read},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use sync_content::upload::fits;
 
-#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason {
-    FileTooLarge,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UploadBlock {
+    FileTooLarge { stored_bytes: u64 },
     IncompatiblePath,
 }
 
-const FILE_TOO_LARGE: &str = "file_too_large";
-const INCOMPATIBLE_PATH: &str = "incompatible_path";
-
-impl Reason {
-    pub(super) fn as_str(self) -> &'static str {
+impl UploadBlock {
+    pub(super) fn reason(self) -> Reason {
         match self {
-            Self::FileTooLarge => FILE_TOO_LARGE,
-            Self::IncompatiblePath => INCOMPATIBLE_PATH,
+            Self::FileTooLarge { .. } => Reason::FileTooLarge,
+            Self::IncompatiblePath => Reason::IncompatiblePath,
+        }
+    }
+
+    pub(super) fn stored_bytes(self) -> Option<u64> {
+        match self {
+            Self::FileTooLarge { stored_bytes } => Some(stored_bytes),
+            Self::IncompatiblePath => None,
         }
     }
 }
@@ -88,18 +92,9 @@ where
     S::Error: From<C::Error>,
 {
     let mut warnings = Warnings::default();
-    let (sizes, paths) = futures_util::future::join(
-        store::query(store, read::blocked(FILE_TOO_LARGE)),
-        store::query(store, read::blocked(INCOMPATIBLE_PATH)),
-    )
-    .await;
-    for row in sizes?.into_iter().chain(paths?) {
+    for row in store::query(store, read::all_blocked()).await? {
         let row = Mutation::from(row);
-        let reason = match row.blocked_reason.as_deref() {
-            None | Some(FILE_TOO_LARGE) => Reason::FileTooLarge,
-            Some(INCOMPATIBLE_PATH) => Reason::IncompatiblePath,
-            Some(reason) => return Err(Invalid(format!("Unknown block reason: {reason}")).into()),
-        };
+        let reason = Reason::from_stored(row.blocked_reason.as_deref()).map_err(Invalid)?;
         if let Some(context) = context(&row).map_err(|message| Invalid(message.into()))? {
             let path = crypto.path(&row.encrypted_metadata, &context).await?;
             warnings.local(row, path, reason);
@@ -164,7 +159,7 @@ where
     S::Error: Into<E>,
     O::Error: Into<E>,
 {
-    let rows = store::query(store, read::blocked(FILE_TOO_LARGE))
+    let rows = store::query(store, read::blocked(Reason::FileTooLarge))
         .await
         .map_err(Into::into)?;
 
@@ -195,7 +190,7 @@ where
             || current.mutation_id != expected.mutation_id
             || current.base_revision != expected.base_revision
             || current.status != Some(store::Status::Blocked)
-            || current.blocked_reason.as_deref() != Some(FILE_TOO_LARGE)
+            || current.blocked_reason.as_deref() != Some(Reason::FileTooLarge.as_str())
             || current.blocked_encrypted_size_bytes != expected.blocked_encrypted_size_bytes
         {
             continue;

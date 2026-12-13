@@ -17,7 +17,7 @@ fn upload_checks_portability_and_selects_merge_bases_before_io() {
     };
     assert_eq!(
         inspect(&input("note:bad.md", mutation())).unwrap(),
-        Action::Block
+        Action::Block(blocked::UploadBlock::IncompatiblePath)
     );
     let mut delete = mutation();
     delete["op"] = json!("delete");

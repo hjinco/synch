@@ -4,6 +4,7 @@ pub use super::driver::Deferral;
 pub use super::run::{PushResult, Stale, StopReason};
 use super::{
     Candidate, Prepared,
+    blocked::{Reason, UploadBlock},
     commit::{Action, Reply, Request, ServerRejection},
     driver::{Driver, Step},
     prepare,
@@ -26,16 +27,19 @@ pub enum Staged {
     Ready,
     Retry,
     Quota,
-    Blocked,
-    TooLarge { stored_bytes: u64 },
+    /// The replacement mutation was already saved with its block reason.
+    Blocked(Reason),
+    /// The original mutation still needs to be marked under its entry lock.
+    TooLarge {
+        stored_bytes: u64,
+    },
 }
 
 enum Outcome {
     Ready(Box<Request>),
     Retry,
     Deferred,
-    IncompatiblePath,
-    FileTooLarge,
+    Blocked(Reason),
     Quota,
 }
 
@@ -46,7 +50,7 @@ impl Outcome {
             Self::Retry => Prepared::Retry,
             Self::Deferred => Prepared::Deferred,
             Self::Quota => Prepared::Quota,
-            Self::IncompatiblePath | Self::FileTooLarge => Prepared::Blocked,
+            Self::Blocked(_) => Prepared::Blocked,
         }
     }
 }
@@ -66,7 +70,7 @@ pub trait Upload {
     fn mutation_id(&self, file: &Self::File) -> String;
     async fn open(&self, file: &Self::File) -> Result<Open, Self::Error>;
     async fn size(&self, file: &Self::File) -> Result<Option<u64>, Self::Error>;
-    async fn block(&self, file: &Self::File, bytes: Option<u64>) -> Result<(), Self::Error>;
+    async fn block(&self, file: &Self::File, block: UploadBlock) -> Result<(), Self::Error>;
     async fn stage(
         &self,
         file: &Self::File,

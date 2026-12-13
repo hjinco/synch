@@ -1,7 +1,7 @@
 //! Store mutations share the coordinator with pull and local events. Never
 //! retain an entry lock while reserving upload memory or waiting on the server.
 use super::{
-    blocked::Reason,
+    blocked::{Reason, UploadBlock},
     commit::{Action, Request, ServerRejection},
     prepare::Input,
     service::{Deferral, Open, Staged},
@@ -19,7 +19,7 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub(super) struct Status {
     status: crate::store::Status,
-    blocked_reason: Option<Reason>,
+    blocked_reason: Reason,
     blocked_encrypted_size_bytes: Option<u64>,
     blocked_max_file_size_bytes: Option<u64>,
 }
@@ -35,7 +35,7 @@ pub(super) struct Replacement {
 impl Status {
     pub(super) fn apply(self, row: &mut crate::store::Mutation) {
         row.status = Some(self.status);
-        row.blocked_reason = self.blocked_reason.map(|reason| reason.as_str().into());
+        row.blocked_reason = Some(self.blocked_reason.as_str().into());
         row.blocked_encrypted_size_bytes = self.blocked_encrypted_size_bytes;
         row.blocked_max_file_size_bytes = self.blocked_max_file_size_bytes;
     }
@@ -217,7 +217,7 @@ impl<
         Ok((cached.is_some() && cached == input.request.mutation.hash.as_deref()).then_some(bytes))
     }
 
-    pub async fn block(&self, request: &Request, bytes: Option<u64>) -> Result<bool, S::Error> {
+    pub async fn block(&self, request: &Request, block: UploadBlock) -> Result<bool, S::Error> {
         let _guard = self
             .state
             .request(resources(&request.entry_id, None), None)
@@ -225,16 +225,13 @@ impl<
             .await?;
         if let Some(row) = self.store.current(request).await? {
             self.policy.check_push()?;
+            let bytes = block.stored_bytes();
             self.store
                 .status(
                     row,
                     Status {
                         status: crate::store::Status::Blocked,
-                        blocked_reason: Some(if bytes.is_some() {
-                            Reason::FileTooLarge
-                        } else {
-                            Reason::IncompatiblePath
-                        }),
+                        blocked_reason: block.reason(),
                         blocked_encrypted_size_bytes: bytes,
                         blocked_max_file_size_bytes: bytes
                             .and((self.limit != 0).then_some(self.limit)),
@@ -322,22 +319,21 @@ impl<
         )
         .await?;
         update.local.local_size = Some(sizes.plaintext_bytes);
-        let blocked = !sync_content::upload::fits(self.limit, Some(sizes.stored_bytes));
-        if blocked {
+        let outcome = if sync_content::upload::fits(self.limit, Some(sizes.stored_bytes)) {
+            Staged::Retry
+        } else {
+            let reason = Reason::FileTooLarge;
             update.dirty.blocked = Some(mutation::Blocked {
                 status: mutation::Status::Blocked,
-                blocked_reason: "file_too_large",
+                blocked_reason: reason,
                 blocked_encrypted_size_bytes: sizes.stored_bytes,
                 blocked_max_file_size_bytes: self.limit,
             });
-        }
+            Staged::Blocked(reason)
+        };
         self.policy.check_push()?;
         self.store.apply(update.into()).await?;
-        Ok(if blocked {
-            Staged::Blocked
-        } else {
-            Staged::Retry
-        })
+        Ok(outcome)
     }
 
     async fn delete_owner(

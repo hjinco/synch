@@ -1,5 +1,6 @@
 use super::{
-    Action, Commit, Deferral, Driver, Open, Outcome, Progress, Staged, Submission, Upload, prepare,
+    Action, Commit, Deferral, Driver, Open, Outcome, Progress, Staged, Submission, Upload,
+    UploadBlock, prepare,
 };
 use std::cell::RefCell;
 
@@ -21,29 +22,25 @@ pub(super) async fn prepare<I: Upload>(
     if input.request.entry_id != id {
         return Err(I::invalid("Push entry changed during preparation"));
     }
-    match prepare::inspect(&input).map_err(|e| I::invalid(&e))? {
-        prepare::Action::Delete => Ok(Outcome::Ready(input.request)),
-        prepare::Action::Block => {
-            io.block(file, None).await?;
-            Ok(Outcome::IncompatiblePath)
-        }
+    let block = match prepare::inspect(&input).map_err(|e| I::invalid(&e))? {
+        prepare::Action::Delete => return Ok(Outcome::Ready(input.request)),
+        prepare::Action::Block(block) => block,
         prepare::Action::Upload(plan) => {
-            if let Some(bytes) = io.size(file).await? {
-                io.block(file, Some(bytes)).await?;
-                return Ok(Outcome::FileTooLarge);
+            let staged = match io.size(file).await? {
+                Some(stored_bytes) => Staged::TooLarge { stored_bytes },
+                None => io.stage(file, plan).await?,
+            };
+            match staged {
+                Staged::Ready => return Ok(Outcome::Ready(input.request)),
+                Staged::Retry => return Ok(Outcome::Retry),
+                Staged::Quota => return Ok(Outcome::Quota),
+                Staged::Blocked(reason) => return Ok(Outcome::Blocked(reason)),
+                Staged::TooLarge { stored_bytes } => UploadBlock::FileTooLarge { stored_bytes },
             }
-            Ok(match io.stage(file, plan).await? {
-                Staged::Ready => Outcome::Ready(input.request),
-                Staged::Retry => Outcome::Retry,
-                Staged::Quota => Outcome::Quota,
-                Staged::Blocked => Outcome::FileTooLarge,
-                Staged::TooLarge { stored_bytes } => {
-                    io.block(file, Some(stored_bytes)).await?;
-                    Outcome::FileTooLarge
-                }
-            })
         }
-    }
+    };
+    io.block(file, block).await?;
+    Ok(Outcome::Blocked(block.reason()))
 }
 
 pub(super) type Batch<F> = Vec<(F, Outcome)>;
@@ -69,8 +66,7 @@ pub(super) async fn commit<I: Commit>(
             }
             Outcome::Retry => "requeued",
             Outcome::Quota => "storage_quota_exceeded",
-            Outcome::IncompatiblePath => "incompatible_path",
-            Outcome::FileTooLarge => "file_too_large",
+            Outcome::Blocked(reason) => reason.as_str(),
         };
         io.failed(file, reason)?;
     }

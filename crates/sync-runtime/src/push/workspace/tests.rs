@@ -196,13 +196,21 @@ impl Files for Vault {
 fn blocks_only_a_current_mutation_and_keeps_unlimited_server_rejections() {
     let v = Vault::pending();
     let file = input(Operation::Upsert);
-    assert!(run(v.work(0).block(file.request(), Some(99))).unwrap());
+    let too_large = UploadBlock::FileTooLarge { stored_bytes: 99 };
+    assert!(run(v.work(0).block(file.request(), too_large)).unwrap());
     assert_eq!(
         v.writes.borrow()[0],
         json!({"status":"blocked","blockedReason":"file_too_large","blockedEncryptedSizeBytes":99,"blockedMaxFileSizeBytes":null})
     );
+    let path = Vault::pending();
+    let incompatible = UploadBlock::IncompatiblePath;
+    assert!(run(path.work(1).block(file.request(), incompatible)).unwrap());
+    assert_eq!(
+        path.writes.borrow()[0],
+        json!({"status":"blocked","blockedReason":"incompatible_path","blockedEncryptedSizeBytes":null,"blockedMaxFileSizeBytes":null})
+    );
     let stale = Vault::default();
-    assert!(!run(stale.work(1).block(file.request(), None)).unwrap());
+    assert!(!run(stale.work(1).block(file.request(), incompatible)).unwrap());
     assert!(stale.writes.borrow().is_empty());
 }
 
@@ -308,7 +316,10 @@ fn replacement_uses_current_remote_or_queued_base_and_preserves_local_spelling()
                 }))
             .unwrap();
         assert!(released.get());
-        assert_eq!(matches!(result, Staged::Blocked), limit == 41);
+        assert_eq!(
+            matches!(result, Staged::Blocked(Reason::FileTooLarge)),
+            limit == 41
+        );
         let updates = v.log.updates.borrow();
         let u = &updates[0];
         assert_eq!(u["local"]["path"], "a.md");
@@ -464,8 +475,9 @@ fn invalidated_work_cannot_block_replace_or_discard_an_edit() {
         ..Vault::pending()
     };
     let file = input(Operation::Upsert);
+    let too_large = UploadBlock::FileTooLarge { stored_bytes: 42 };
     assert_eq!(
-        run(v.work(0).block(&file.request, Some(42))),
+        run(v.work(0).block(&file.request, too_large)),
         Err("changed")
     );
     for action in [Action::Replace, Action::Copy] {
@@ -544,7 +556,7 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
         };
         assert!(matches!(
             run(v.work(limit).stage(&file, stage, || upload.release())),
-            Ok(Staged::Blocked)
+            Ok(Staged::Blocked(Reason::FileTooLarge))
         ));
         assert_eq!(host.attempts.get(), 0);
         let updates = v.log.updates.borrow();

@@ -148,8 +148,8 @@ impl Upload for Vault<'_> {
     async fn size(&self, _: &usize) -> Result<Option<u64>, String> {
         Ok(None)
     }
-    async fn block(&self, id: &usize, bytes: Option<u64>) -> Result<(), String> {
-        assert_eq!(bytes, None);
+    async fn block(&self, id: &usize, block: UploadBlock) -> Result<(), String> {
+        assert_eq!(block, UploadBlock::IncompatiblePath);
         self.pending.borrow_mut().remove(id);
         Ok(())
     }
@@ -648,6 +648,7 @@ fn restored_deletes_reconcile_after_release_and_blocked_files_never_send() {
     let done = v.finish();
     assert!(done.has_more);
     assert_eq!(*v.persisted.borrow(), [2]);
+    assert!(v.errors.borrow().contains(&(1, "incompatible_path".into())));
 }
 
 #[test]
