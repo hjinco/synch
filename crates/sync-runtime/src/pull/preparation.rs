@@ -1,25 +1,23 @@
 use super::{pending::PendingWrites, *};
-use crate::Operation;
+use crate::{
+    Operation,
+    blob::{WholeV2Sizes, WorkingBytes},
+};
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 
 impl<I: Preparation> PullService<'_, I> {
-    pub(super) async fn estimate(&self, batch: &Batch) -> Result<f64, I::Error> {
-        let mut sizes = vec![];
+    pub(super) async fn estimate(&self, batch: &Batch) -> Result<WorkingBytes, I::Error> {
+        let mut downloads = WorkingBytes::default();
         for p in &batch.plans {
-            if let Some(size) = p.item.state.blob_size {
-                if !crate::is_safe_size(size) {
-                    return Err(I::invalid(&format!(
-                        "Entry state {} has an invalid blob size.",
-                        p.item.id()
-                    )));
-                }
-                if p.content == Content::Download {
-                    sizes.push(size as u64)
-                }
+            let stored = p.item.state.stored_bytes().map_err(|e| I::invalid(&e))?;
+            if let Some(size) = stored
+                && p.content == Content::Download
+            {
+                downloads += WholeV2Sizes::download_working_bytes(size);
             }
         }
-        self.io.estimate(&sizes, &batch.snapshot).await
+        self.io.estimate(downloads, &batch.snapshot).await
     }
     // An editor can beat the watcher. Recognize interrupted moves and aliases
     // before recording changes, or a retry could invent a second local owner.

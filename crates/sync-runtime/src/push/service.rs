@@ -11,6 +11,7 @@ use super::{
     progress::Progress,
     uploads::ReadyContent,
 };
+use crate::blob::StoredBytes;
 use futures_util::{
     FutureExt, StreamExt,
     future::{Either, LocalBoxFuture, select},
@@ -32,7 +33,7 @@ pub enum Staged {
     Blocked(Reason),
     /// The original mutation still needs to be marked under its entry lock.
     TooLarge {
-        stored_bytes: u64,
+        stored_bytes: StoredBytes,
     },
 }
 
@@ -70,7 +71,7 @@ pub trait Upload {
     async fn authenticate(&self, file: &Self::File) -> Result<(), Self::Error>;
     fn mutation_id(&self, file: &Self::File) -> String;
     async fn open(&self, file: &Self::File) -> Result<Open, Self::Error>;
-    async fn size(&self, file: &Self::File) -> Result<Option<u64>, Self::Error>;
+    async fn size(&self, file: &Self::File) -> Result<Option<StoredBytes>, Self::Error>;
     async fn block(&self, file: &Self::File, block: UploadBlock) -> Result<(), Self::Error>;
     async fn stage(
         &self,

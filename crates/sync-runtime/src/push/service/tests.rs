@@ -146,7 +146,7 @@ impl Upload for Vault<'_> {
         }
         Ok(Open::Inspect(from_value(self.header(*id)).unwrap()))
     }
-    async fn size(&self, _: &usize) -> Result<Option<u64>, String> {
+    async fn size(&self, _: &usize) -> Result<Option<StoredBytes>, String> {
         Ok(None)
     }
     async fn block(&self, id: &usize, block: UploadBlock) -> Result<(), String> {
@@ -163,7 +163,7 @@ impl Upload for Vault<'_> {
                     path: plan.path,
                     identity: plan.identity,
                     metadata: "metadata",
-                    plaintext_bytes: Some(host.file.len() as f64),
+                    plaintext_bytes: Some(crate::blob::LogicalBytes(host.file.len() as f64)),
                     limit: 0,
                 },
                 (),

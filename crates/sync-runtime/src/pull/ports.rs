@@ -1,5 +1,6 @@
 #![allow(async_fn_in_trait)]
 use super::*;
+use crate::blob::WorkingBytes;
 use crate::{coordinator::Coordinator, store::read};
 
 pub use crate::coordinator::Check;
@@ -110,7 +111,11 @@ pub trait Planning: ReadStore {
 }
 
 pub trait PayloadIo: PathFilter {
-    async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, Self::Error>;
+    async fn estimate(
+        &self,
+        downloads: WorkingBytes,
+        paths: &[String],
+    ) -> Result<WorkingBytes, Self::Error>;
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, Self::Error>;
     async fn content(
         &self,
@@ -127,7 +132,7 @@ pub trait PayloadIo: PathFilter {
         pending: &Pending,
         base: &Base,
     ) -> Result<Option<Merge>, Self::Error>;
-    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), Self::Error>;
+    async fn reserve(&self, slot: usize, bytes: WorkingBytes) -> Result<(), Self::Error>;
     fn release(&self, slot: usize);
 }
 

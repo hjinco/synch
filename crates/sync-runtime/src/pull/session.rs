@@ -2,6 +2,7 @@ use super::{
     payload::{Host, Payloads},
     *,
 };
+use crate::blob::WorkingBytes;
 use std::{cell::OnceCell, rc::Rc};
 
 /// Authorization precedes content access. A metadata-only pull need not open
@@ -48,8 +49,12 @@ pub(crate) trait ContentSource: PathFilter {
 }
 
 impl<S: ContentSource> PayloadIo for S {
-    async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, Self::Error> {
-        self.payloads()?.estimate(sizes, paths).await
+    async fn estimate(
+        &self,
+        downloads: WorkingBytes,
+        paths: &[String],
+    ) -> Result<WorkingBytes, Self::Error> {
+        self.payloads()?.estimate(downloads, paths).await
     }
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, Self::Error> {
         self.payloads()?.hash(slot, path).await
@@ -79,7 +84,7 @@ impl<S: ContentSource> PayloadIo for S {
     ) -> Result<Option<Merge>, Self::Error> {
         self.payloads()?.merge(slot, id, pending, base).await
     }
-    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), Self::Error> {
+    async fn reserve(&self, slot: usize, bytes: WorkingBytes) -> Result<(), Self::Error> {
         self.payloads()?.reserve(slot, bytes).await
     }
     fn release(&self, slot: usize) {

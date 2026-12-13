@@ -3,7 +3,7 @@
 use crate::memory::Reservation;
 use crate::ports::{Read, Stages};
 use crate::{
-    blob::{Sizes, sizes},
+    blob::{LogicalBytes, StoredBytes, WholeV2Sizes},
     crypto::Cipher,
 };
 use sync_platform::{Bytes, Crypto};
@@ -33,8 +33,8 @@ pub enum Mode<'a> {
 pub enum Prepared<B> {
     Sealed(B),
     Verified,
-    Changed { hash: String, sizes: Sizes },
-    TooLarge { stored_bytes: u64 },
+    Changed { hash: String, sizes: WholeV2Sizes },
+    TooLarge { stored_bytes: StoredBytes },
 }
 
 /// Check the hash before the size limit, so callers can replan a changed
@@ -51,9 +51,9 @@ pub async fn prepare<H: Host>(
             "read",
             async {
                 let bytes = host.read(request.path).await?;
-                let sizes = sizes(bytes.len() as f64);
-                host.observe(transfer, sizes.plaintext_bytes);
-                reservation.retain(sizes.upload_working_bytes())?;
+                let sizes = WholeV2Sizes::for_upload(LogicalBytes(bytes.len() as f64));
+                host.observe(transfer, sizes.logical().0);
+                reservation.retain(sizes.upload_working_bytes().0)?;
                 Ok((bytes, sizes))
             },
             |_| true,
@@ -67,9 +67,9 @@ pub async fn prepare<H: Host>(
     if hash != request.hash {
         return Ok(Prepared::Changed { hash, sizes });
     }
-    if !fits(request.limit, Some(sizes.stored_bytes)) {
+    if !fits(request.limit, Some(sizes.stored())) {
         return Ok(Prepared::TooLarge {
-            stored_bytes: sizes.stored_bytes,
+            stored_bytes: sizes.stored(),
         });
     }
     let Mode::Encrypt { blob_id } = request.mode else {
@@ -92,6 +92,6 @@ pub async fn prepare<H: Host>(
 }
 
 /// Zero means unlimited. A finite limit requires a known encrypted size.
-pub fn fits(limit: u64, encrypted_bytes: Option<u64>) -> bool {
-    limit == 0 || encrypted_bytes.is_some_and(|size| size <= limit)
+pub fn fits(limit: u64, encrypted_bytes: Option<StoredBytes>) -> bool {
+    limit == 0 || encrypted_bytes.is_some_and(|size| size.0 <= limit)
 }

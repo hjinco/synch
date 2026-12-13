@@ -1,10 +1,11 @@
+use sync_content::blob::WorkingBytes;
 use sync_content::{memory::Reservation, ports::Read};
 use sync_platform::Bytes;
 
 /// Whole-buffer reads reserve room for local copies and text merging.
 /// Use the same estimate for admission, the actual read and any growth.
-pub fn merge_working_bytes(size: f64) -> f64 {
-    size * 8.0
+pub fn merge_working_bytes(size: f64) -> WorkingBytes {
+    WorkingBytes(size * 8.0)
 }
 
 #[allow(async_fn_in_trait)]
@@ -26,7 +27,7 @@ pub trait VaultContent: Read {
     ) -> Result<(), Self::Error> {
         let extra = bytes.len() as f64 - size;
         if extra > 0.0 {
-            reservation.retain(merge_working_bytes(extra))?;
+            reservation.retain(merge_working_bytes(extra).0)?;
         }
         Ok(())
     }
@@ -37,7 +38,7 @@ pub trait VaultContent: Read {
         size: f64,
         reservation: &Self::Reservation,
     ) -> Result<Self::Bytes, Self::Error> {
-        reservation.retain(merge_working_bytes(size))?;
+        reservation.retain(merge_working_bytes(size).0)?;
         let bytes = self.read(path).await?;
         self.charge_growth(reservation, size, &bytes)?;
         Ok(bytes)
@@ -49,7 +50,7 @@ pub trait VaultContent: Read {
         size: f64,
         reservation: &Self::Reservation,
     ) -> Result<(String, Self::Bytes), Self::Error> {
-        reservation.retain(merge_working_bytes(size))?;
+        reservation.retain(merge_working_bytes(size).0)?;
         let (hash, bytes) = self.read_and_hash(path).await?;
         self.charge_growth(reservation, size, &bytes)?;
         Ok((hash, bytes))

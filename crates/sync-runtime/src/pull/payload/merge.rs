@@ -42,7 +42,7 @@ impl<H: Host> Payloads<H> {
         }
         payload
             .reservation
-            .retain(merge_working_bytes(cached.len() as f64))?;
+            .retain(merge_working_bytes(cached.len() as f64).0)?;
         let base_bytes = host
             .cipher()
             .decrypt_blob(&cached, base_blob)

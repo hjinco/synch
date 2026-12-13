@@ -1,8 +1,8 @@
 //! Fill a reserved slot from a verified download or a matching local file.
 //! Only authenticated content can enter the slot or the merge cache.
-use super::{Cached, Host, Loaded, Payload, Payloads, stage, working_bytes};
+use super::{Cached, Host, Loaded, Payload, Payloads, stage};
 use crate::{
-    blob::{self, Verified, plaintext_hint},
+    blob::{self, StoredBytes, Verified, WholeV2Sizes},
     pull::{Check, Content, Download},
     recovery::host as recovery,
 };
@@ -71,19 +71,21 @@ impl<H: Host> Payloads<H> {
         let state = plan.state;
         let host = &self.host;
         let blob_id = identity.blob_id();
-        let transfer = host.transfer(plan.final_path, state.blob_size.map(plaintext_hint))?;
+        let expected = state.stored_bytes().map_err(|e| H::invalid(&e))?;
+        let hint = expected.map(|stored| WholeV2Sizes::plaintext_hint(stored).0);
+        let transfer = host.transfer(plan.final_path, hint)?;
         check("pull")?;
         let encrypted = host.download(blob_id, &transfer).await?;
         check("pull")?;
-        let stored = encrypted.len() as f64;
-        if state.blob_size.is_some_and(|size| size != stored) {
+        let stored = StoredBytes(encrypted.len() as u64);
+        if expected.is_some_and(|size| size != stored) {
             return Err(H::invalid(&format!(
                 "Entry state {} blob size does not match metadata.",
                 state.entry_id
             )));
         }
-        host.observe(&transfer, plaintext_hint(stored));
-        reservation.retain(working_bytes(stored))?;
+        host.observe(&transfer, WholeV2Sizes::plaintext_hint(stored).0);
+        reservation.retain(WholeV2Sizes::download_working_bytes(stored).0)?;
         let decrypt = async {
             blob::decrypt(
                 host.cipher(),

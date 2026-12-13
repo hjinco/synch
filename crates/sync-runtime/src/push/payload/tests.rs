@@ -7,7 +7,7 @@ fn upload<'a>(host: &'a Fake, hash: &str, known: Option<f64>, limit: u64) -> Upl
         path: "a.bin",
         identity: sync_content::ContentIdentity::whole_v2(Some("blob"), Some(hash)).unwrap(),
         metadata: "sealed metadata",
-        plaintext_bytes: known,
+        plaintext_bytes: known.map(LogicalBytes),
         limit,
     };
     run(Upload::reserve(host, request, ())).unwrap()
@@ -54,7 +54,7 @@ fn a_changed_file_reports_its_new_hash_without_encrypting() {
         run(up.verify(true)),
         Ok(UploadResult::Changed {
             hash: sha(b"edited"),
-            sizes: sizes(6.0)
+            sizes: WholeV2Sizes::for_upload(LogicalBytes(6.0))
         })
     );
     assert!(up.ciphertext().is_none());
@@ -71,7 +71,7 @@ fn files_over_the_server_limit_are_reported_after_verification() {
     assert_eq!(
         run(up.verify(true)),
         Ok(UploadResult::TooLarge {
-            stored_bytes: encrypted_blob_size(10) as u64
+            stored_bytes: StoredBytes(encrypted_blob_size(10) as u64)
         })
     );
 }
@@ -121,7 +121,7 @@ fn rejected_uploads_map_to_quota_and_size_results() {
     assert_eq!(
         run(up.upload()),
         Ok(UploadResult::TooLarge {
-            stored_bytes: encrypted_blob_size(5) as u64
+            stored_bytes: StoredBytes(encrypted_blob_size(5) as u64)
         })
     );
 }
@@ -172,7 +172,7 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
         run(uploads.stage(&up, "vault", "blob", true, true)),
         Ok(UploadResult::Changed {
             hash: sha(b"edit"),
-            sizes: sizes(4.)
+            sizes: WholeV2Sizes::for_upload(LogicalBytes(4.))
         })
     );
     assert_eq!(host.attempts.get(), 0);
@@ -198,7 +198,9 @@ fn staged_retries_check_the_current_encrypted_size_limit() {
     );
     assert_eq!(
         stage(size - 1),
-        Ok(UploadResult::TooLarge { stored_bytes: size })
+        Ok(UploadResult::TooLarge {
+            stored_bytes: StoredBytes(size)
+        })
     );
     assert_eq!(
         stage(size),

@@ -8,11 +8,11 @@ use crate::{
 };
 use serde::Serialize;
 use std::collections::HashMap;
-use sync_content::upload::fits;
+use sync_content::{blob::StoredBytes, upload::fits};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadBlock {
-    FileTooLarge { stored_bytes: u64 },
+    FileTooLarge { stored_bytes: StoredBytes },
     IncompatiblePath,
 }
 
@@ -26,7 +26,7 @@ impl UploadBlock {
 
     pub(super) fn stored_bytes(self) -> Option<u64> {
         match self {
-            Self::FileTooLarge { stored_bytes } => Some(stored_bytes),
+            Self::FileTooLarge { stored_bytes } => Some(stored_bytes.0),
             Self::IncompatiblePath => None,
         }
     }
@@ -164,7 +164,10 @@ where
         .map_err(Into::into)?;
 
     for expected in rows.into_iter().map(Mutation::from) {
-        if !fits(limit, expected.blocked_encrypted_size_bytes) {
+        if !fits(
+            limit,
+            expected.blocked_encrypted_size_bytes.map(StoredBytes),
+        ) {
             continue;
         }
         let id = expected.entry_id;

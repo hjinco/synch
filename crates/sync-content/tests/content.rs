@@ -8,7 +8,7 @@ use sync_content::ports;
 use sync_content::ports::Hash as _;
 use sync_content::{
     Context, Metadata, Operation,
-    blob::{Fetch, decrypt, download, sizes},
+    blob::{Fetch, LogicalBytes, StoredBytes, WholeV2Sizes, decrypt, download},
     crypto::Cipher,
     upload::{self, Mode, Prepared},
 };
@@ -256,7 +256,7 @@ fn empty_and_binary_files_round_trip_between_independent_hosts_at_the_exact_limi
     for body in [b"".as_slice(), &[0, 255, 1, 128], "동기화\n".as_bytes()] {
         let source = Source::new(body);
         let hash = digest(body);
-        let expected = sizes(body.len() as f64);
+        let expected = WholeV2Sizes::for_upload(LogicalBytes(body.len() as f64));
         let context = Context::pending("entry", Operation::Upsert, Some(ID), 7).unwrap();
         let meta = Metadata {
             path: PATH.into(),
@@ -264,14 +264,14 @@ fn empty_and_binary_files_round_trip_between_independent_hosts_at_the_exact_limi
         };
         let envelope = run(source.cipher.encrypt_metadata(&meta, &context)).unwrap();
         let Prepared::Sealed(blob) = source
-            .prepare(&hash, expected.stored_bytes, Mode::Encrypt { blob_id: ID })
+            .prepare(&hash, expected.stored().0, Mode::Encrypt { blob_id: ID })
             .unwrap()
         else {
             panic!("a matching file must produce ciphertext")
         };
-        assert_eq!(blob.len() as u64, expected.stored_bytes);
+        assert_eq!(StoredBytes(blob.len() as u64), expected.stored());
         assert_eq!(source.observed.get(), Some(body.len() as f64));
-        assert_eq!(source.charged.get(), expected.upload_working_bytes());
+        assert_eq!(source.charged.get(), expected.upload_working_bytes().0);
         source.assert_stages(&[("read", true), ("verify", true), ("encrypt", true)]);
         let reader = Remote {
             cipher: cipher(),
@@ -298,7 +298,7 @@ fn empty_and_binary_files_round_trip_between_independent_hosts_at_the_exact_limi
 fn both_modes_report_edits_before_size_and_never_encrypt_an_oversized_file() {
     let body = b"changed";
     let hash = digest(body);
-    let actual = sizes(body.len() as f64);
+    let actual = WholeV2Sizes::for_upload(LogicalBytes(body.len() as f64));
     for mode in [Mode::VerifyOnly, Mode::Encrypt { blob_id: ID }] {
         let source = Source::new(body);
         assert_eq!(
@@ -313,9 +313,9 @@ fn both_modes_report_edits_before_size_and_never_encrypt_an_oversized_file() {
     for mode in [Mode::VerifyOnly, Mode::Encrypt { blob_id: ID }] {
         let source = Source::new(body);
         assert_eq!(
-            source.prepare(&hash, actual.stored_bytes - 1, mode),
+            source.prepare(&hash, actual.stored().0 - 1, mode),
             Ok(Prepared::TooLarge {
-                stored_bytes: actual.stored_bytes
+                stored_bytes: actual.stored()
             })
         );
         source.assert_stages(&[("read", true), ("verify", true)]);
@@ -368,7 +368,9 @@ fn upload_charges_the_callers_grant_until_explicit_release() {
         limit: 0,
         mode: Mode::Encrypt { blob_id: ID },
     };
-    let limit = sizes(source.body.len() as f64).upload_working_bytes();
+    let limit = WholeV2Sizes::for_upload(LogicalBytes(source.body.len() as f64))
+        .upload_working_bytes()
+        .0;
     let budget = ByteBudget::<Vec<u8>, String>::new(Some(limit), str::to_owned).unwrap();
     let grant = run(budget.request(1.)).unwrap();
     let peer = grant.clone();

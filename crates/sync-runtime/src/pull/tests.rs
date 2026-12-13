@@ -323,3 +323,23 @@ fn reuse_requires_matching_clean_local_and_remote_versions() {
     p.placement = Placement::Remove;
     assert_eq!(p.content_for(false), Content::None);
 }
+
+#[test]
+fn unknown_and_unsafe_stored_lengths_cannot_become_zero_byte_files() {
+    use crate::blob::StoredBytes;
+    let mut state = plan("note", "note.md").item.state;
+    state.blob_size = None;
+    assert_eq!(state.stored_bytes(), Ok(None));
+    state.blob_size = Some(4_294_967_313.);
+    assert_eq!(state.stored_bytes(), Ok(Some(StoredBytes(4_294_967_313))));
+    for invalid in [
+        -1.,
+        1.25,
+        f64::NAN,
+        f64::INFINITY,
+        (crate::MAX_SAFE_INTEGER + 1) as f64,
+    ] {
+        state.blob_size = Some(invalid);
+        assert!(state.stored_bytes().is_err());
+    }
+}

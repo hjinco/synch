@@ -114,10 +114,7 @@ mod tests {
             if self.changed.get() {
                 return Ok(UploadResult::Changed {
                     hash: "new".into(),
-                    sizes: crate::push::workspace::Sizes {
-                        plaintext_bytes: 1.,
-                        stored_bytes: 42,
-                    },
+                    sizes: crate::blob::WholeV2Sizes::for_upload(crate::blob::LogicalBytes(1.)),
                 });
             }
             if encrypt {

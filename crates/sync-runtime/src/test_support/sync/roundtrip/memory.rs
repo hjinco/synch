@@ -30,7 +30,8 @@ async fn populated(count: usize, limit: f64) -> Device {
 
 #[test]
 fn known_download_holds_the_budget_until_apply_finishes() {
-    let working = payload::working_bytes(crate::crypto::encrypted_blob_size(64) as f64);
+    let stored = crate::blob::StoredBytes(crate::crypto::encrypted_blob_size(64) as u64);
+    let working = crate::blob::WholeV2Sizes::download_working_bytes(stored).0;
     for limit in [working, 1.] {
         run_ready(async {
             let b = populated(3, limit).await;

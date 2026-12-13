@@ -10,7 +10,7 @@ use super::{
     uploads::{PublicationProof, ReadyContent, Transfer},
     workspace::UploadResult,
 };
-pub use crate::blob::sizes;
+use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
 pub use crate::transfer::Uploaded;
 
 #[allow(async_fn_in_trait)]
@@ -36,7 +36,7 @@ pub(super) struct Request<'a> {
     pub identity: sync_content::ContentIdentity<'a>,
     pub metadata: &'a str,
     /// The plaintext size, when the host knows it before reading.
-    pub plaintext_bytes: Option<f64>,
+    pub plaintext_bytes: Option<LogicalBytes>,
     pub limit: u64,
 }
 
@@ -59,8 +59,9 @@ impl<H: Host> Upload<H> {
         request: Request<'_>,
         transfer: H::Transfer,
     ) -> Result<Self, H::Error> {
-        let estimate = sizes(request.plaintext_bytes.unwrap_or_default()).upload_working_bytes();
-        let reservation = host.reserve(estimate).await?;
+        let estimate = WholeV2Sizes::for_upload(request.plaintext_bytes.unwrap_or_default())
+            .upload_working_bytes();
+        let reservation = host.reserve(estimate.0).await?;
         Ok(Self {
             host,
             path: request.path.into(),
@@ -152,7 +153,7 @@ impl<H: Host> Transfer for Upload<H> {
                 Uploaded::Ready => UploadResult::Ready(()),
                 Uploaded::Quota => UploadResult::Quota,
                 Uploaded::TooLarge => UploadResult::TooLarge {
-                    stored_bytes: bytes.len() as u64,
+                    stored_bytes: StoredBytes(bytes.len() as u64),
                 },
             },
         )

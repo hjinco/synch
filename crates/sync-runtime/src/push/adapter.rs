@@ -11,6 +11,7 @@ use super::{
     storage::{Backend, BatchStore},
     workspace::*,
 };
+use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
 use crate::{
     FileStatus::{self, *},
     Operation, SessionStore,
@@ -150,7 +151,7 @@ struct File<U: payload::Host> {
     encrypted_metadata: String,
     input: OnceCell<prepare::Input>,
     /// The plaintext size known before reading, from a stat or the entry.
-    plaintext_bytes: RefCell<Option<f64>>,
+    plaintext_bytes: RefCell<Option<LogicalBytes>>,
     upload: RefCell<Option<Rc<Content<U>>>>,
 }
 impl<U: payload::Host> File<U> {
@@ -242,7 +243,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
             .open(file.input()?, self.host.check_hidden())
             .await
     }
-    async fn size(&self, file: &Item<H>) -> Result<Option<u64>, H::Error> {
+    async fn size(&self, file: &Item<H>) -> Result<Option<StoredBytes>, H::Error> {
         let input = file.input()?;
         let path = input.path();
         let stat: Option<Stat> = self.host.stat(path).await?;
@@ -258,11 +259,11 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
                     .and_then(|row| row.local_size),
             },
         };
-        *file.plaintext_bytes.borrow_mut() = plaintext;
+        *file.plaintext_bytes.borrow_mut() = plaintext.map(LogicalBytes);
         let Some(stat) = stat else {
             return Ok(None);
         };
-        let stored = payload::sizes(stat.size).stored_bytes;
+        let stored = WholeV2Sizes::for_upload(LogicalBytes(stat.size)).stored();
         self.workspace().oversized(input, stat, stored).await
     }
     async fn block(&self, file: &Item<H>, block: UploadBlock) -> Result<(), H::Error> {
@@ -282,7 +283,9 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
     ) -> Result<Staged, H::Error> {
         let input = file.input()?;
         let plaintext_bytes = *file.plaintext_bytes.borrow();
-        let transfer = self.host.transfer(plan.path, plaintext_bytes)?;
+        let transfer = self
+            .host
+            .transfer(plan.path, plaintext_bytes.map(|size| size.0))?;
         let request = payload::Request {
             path: plan.path,
             identity: plan.identity,

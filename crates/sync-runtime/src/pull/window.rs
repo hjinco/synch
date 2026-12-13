@@ -130,7 +130,7 @@ impl<I: Workspace> PullService<'_, I> {
         &self,
         slot: usize,
         batch: Batch,
-        estimate: f64,
+        estimate: crate::blob::WorkingBytes,
         stop: &Cell<bool>,
     ) -> Result<Option<Ready<'_, I>>, I::Error> {
         let io = self.io;

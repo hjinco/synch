@@ -1,38 +1,56 @@
-//! Byte counts for a single v2 envelope. Keep the file limit, transfer
-//! progress and memory reservation independent of the host buffer width.
+//! File lengths, encrypted object lengths and transient memory have separate
+//! consumers. Keep host numbers at the edges and v2 envelope math here.
 use crate::crypto::encrypted_blob_size;
-use serde::Deserialize;
 
-#[derive(Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Sizes {
-    pub stored_bytes: u64,
-    pub plaintext_bytes: f64,
-}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LogicalBytes(pub f64);
 
-/// File metadata may describe more than 4 GiB even on 32-bit Wasm.
-pub fn sizes(plaintext_bytes: f64) -> Sizes {
-    Sizes {
-        plaintext_bytes,
-        stored_bytes: plaintext_bytes as u64 + encrypted_blob_size(0) as u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredBytes(pub u64);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WorkingBytes(pub f64);
+
+impl std::ops::AddAssign for WorkingBytes {
+    fn add_assign(&mut self, rhs: Self) {
+        self.0 += rhs.0;
     }
 }
 
-impl Sizes {
+/// Store only the logical length so a v2 estimate cannot pair it with an
+/// unrelated ciphertext size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WholeV2Sizes(LogicalBytes);
+
+impl WholeV2Sizes {
+    pub fn for_upload(plaintext: LogicalBytes) -> Self {
+        Self(plaintext)
+    }
+
+    pub fn logical(&self) -> LogicalBytes {
+        self.0
+    }
+
+    /// File metadata can describe more than 4 GiB even on 32-bit Wasm.
+    pub fn stored(&self) -> StoredBytes {
+        let overhead = encrypted_blob_size(0) as u64;
+        StoredBytes((self.logical().0 as u64).saturating_add(overhead))
+    }
+
     /// Allow for plaintext, ciphertext, the envelope and an HTTP body copy.
-    pub fn upload_working_bytes(&self) -> f64 {
-        self.plaintext_bytes + 3.0 * self.stored_bytes as f64
+    pub fn upload_working_bytes(&self) -> WorkingBytes {
+        WorkingBytes(self.logical().0 + 3.0 * self.stored().0 as f64)
     }
-}
 
-/// Progress only. A short header still fails authentication in the decoder.
-pub fn plaintext_hint(stored: f64) -> f64 {
-    (stored - encrypted_blob_size(0) as f64).max(0.0)
-}
+    /// A progress hint only. A short header still fails authentication.
+    pub fn plaintext_hint(stored: StoredBytes) -> LogicalBytes {
+        LogicalBytes(stored.0.saturating_sub(encrypted_blob_size(0) as u64) as f64)
+    }
 
-/// Reserve for the envelope, plaintext and a copy.
-pub fn download_working_bytes(stored: f64) -> f64 {
-    3.0 * stored
+    /// Reserve for the envelope, plaintext and a copy.
+    pub fn download_working_bytes(stored: StoredBytes) -> WorkingBytes {
+        WorkingBytes(3.0 * stored.0 as f64)
+    }
 }
 
 #[cfg(test)]
@@ -40,18 +58,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn whole_file_estimates_agree_in_both_directions() {
-        for plaintext in [0, 1, 64, (1u64 << 32) + 17] {
-            let size = sizes(plaintext as f64);
-            assert_eq!(size.stored_bytes, plaintext + 33);
-            let stored = size.stored_bytes as f64;
-            assert_eq!(plaintext_hint(stored), size.plaintext_bytes);
-            assert_eq!(download_working_bytes(stored), 3.0 * stored);
+    fn v2_estimates_agree_for_empty_small_and_large_envelopes() {
+        for plaintext in [0, 1, 2 << 20, (2 << 20) + 1, (1u64 << 32) + 17, 1 << 40] {
+            let logical = LogicalBytes(plaintext as f64);
+            let size = WholeV2Sizes::for_upload(logical);
+            let stored = StoredBytes(plaintext + 33);
+            assert_eq!(size.stored(), stored);
+            assert_eq!(WholeV2Sizes::plaintext_hint(stored), logical);
+            assert_eq!(
+                WholeV2Sizes::download_working_bytes(stored),
+                WorkingBytes(3.0 * stored.0 as f64)
+            );
             assert_eq!(
                 size.upload_working_bytes(),
-                size.plaintext_bytes + 3.0 * stored
+                WorkingBytes(logical.0 + 3.0 * stored.0 as f64)
             );
         }
-        assert_eq!(plaintext_hint(32.0), 0.0);
+        assert_eq!(
+            WholeV2Sizes::plaintext_hint(StoredBytes(32)),
+            LogicalBytes(0.0)
+        );
     }
 }

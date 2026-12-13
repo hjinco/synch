@@ -7,7 +7,7 @@ use super::{
     service::{Deferral, Open, Staged},
     uploads::{PublicationProof, ReadyContent},
 };
-pub use crate::blob::Sizes;
+use crate::blob::{StoredBytes, WholeV2Sizes};
 use crate::{
     Operation,
     coordinator::{self, Coordinator, Resources, Watch},
@@ -135,8 +135,8 @@ pub(super) struct Workspace<'a, S: Entries, O, V, W, P> {
 pub enum UploadResult<T = ()> {
     Ready(T),
     Quota,
-    TooLarge { stored_bytes: u64 },
-    Changed { hash: String, sizes: Sizes },
+    TooLarge { stored_bytes: StoredBytes },
+    Changed { hash: String, sizes: WholeV2Sizes },
 }
 
 pub(super) struct Dispatch {
@@ -206,8 +206,8 @@ impl<
         &self,
         input: &Input,
         stat: Stat,
-        bytes: u64,
-    ) -> Result<Option<u64>, S::Error> {
+        bytes: StoredBytes,
+    ) -> Result<Option<StoredBytes>, S::Error> {
         if sync_content::upload::fits(self.limit, Some(bytes)) {
             return Ok(None);
         }
@@ -275,7 +275,7 @@ impl<
         watch: &Watch,
         input: &Input,
         hash: String,
-        sizes: Sizes,
+        sizes: WholeV2Sizes,
     ) -> Result<Staged, S::Error> {
         let id = &input.request.entry_id;
         let path = &input.path;
@@ -320,15 +320,15 @@ impl<
             None,
         )
         .await?;
-        update.local.local_size = Some(sizes.plaintext_bytes);
-        let outcome = if sync_content::upload::fits(self.limit, Some(sizes.stored_bytes)) {
+        update.local.local_size = Some(sizes.logical().0);
+        let outcome = if sync_content::upload::fits(self.limit, Some(sizes.stored())) {
             Staged::Retry
         } else {
             let reason = Reason::FileTooLarge;
             update.dirty.blocked = Some(mutation::Blocked {
                 status: mutation::Status::Blocked,
                 blocked_reason: reason,
-                blocked_encrypted_size_bytes: sizes.stored_bytes,
+                blocked_encrypted_size_bytes: sizes.stored().0,
                 blocked_max_file_size_bytes: self.limit,
             });
             Staged::Blocked(reason)

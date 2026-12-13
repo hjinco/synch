@@ -1,6 +1,7 @@
 //! Pull ports for the in-memory vault. Scripted and paired devices share
 //! the same policy checks, observations and failure injection points.
 use super::*;
+use crate::blob::WorkingBytes;
 
 impl PathFilter for Vault {
     type Error = String;
@@ -229,10 +230,10 @@ impl Planning for Vault {
 }
 
 impl PayloadIo for Vault {
-    async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64> {
+    async fn estimate(&self, downloads: WorkingBytes, paths: &[String]) -> Result<WorkingBytes> {
         match &self.encrypted {
-            Some(payloads) => payloads.estimate(sizes, paths).await,
-            None => Ok(1.),
+            Some(payloads) => payloads.estimate(downloads, paths).await,
+            None => Ok(WorkingBytes(1.)),
         }
     }
     async fn hash(&self, _: usize, path: &str) -> Result<Option<String>> {
@@ -285,7 +286,7 @@ impl PayloadIo for Vault {
             None => Ok(None),
         }
     }
-    async fn reserve(&self, slot: usize, bytes: f64) -> Result<()> {
+    async fn reserve(&self, slot: usize, bytes: WorkingBytes) -> Result<()> {
         if let Some(payloads) = &self.encrypted {
             payloads.reserve(slot, bytes).await?;
         }

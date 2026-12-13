@@ -2,7 +2,7 @@
 //! Only remote callers need a fetcher. File bytes stay in host buffers.
 
 mod size;
-pub use size::{Sizes, download_working_bytes, plaintext_hint, sizes};
+pub use size::{LogicalBytes, StoredBytes, WholeV2Sizes, WorkingBytes};
 
 use sync_platform::Crypto;
 

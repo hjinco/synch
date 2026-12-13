@@ -1,6 +1,6 @@
 use crate::Operation;
 use serde::{Deserialize, Serialize};
-use sync_content::{ContentIdentity, MissingContent};
+use sync_content::{ContentIdentity, MissingContent, blob::StoredBytes};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +17,20 @@ pub struct State {
     pub encrypted_metadata: String,
 }
 impl State {
+    pub(super) fn stored_bytes(&self) -> Result<Option<StoredBytes>, String> {
+        self.blob_size
+            .map(|size| {
+                if !crate::is_safe_size(size) {
+                    return Err(format!(
+                        "Entry state {} has an invalid blob size.",
+                        self.entry_id
+                    ));
+                }
+                Ok(StoredBytes(size as u64))
+            })
+            .transpose()
+    }
+
     pub(super) fn operation(&self) -> Operation {
         if self.deleted {
             Operation::Delete

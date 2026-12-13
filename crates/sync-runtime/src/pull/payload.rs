@@ -5,6 +5,7 @@ mod download;
 mod install;
 mod merge;
 
+use crate::blob::WorkingBytes;
 use crate::{
     crypto,
     recovery::host::{self as recovery, MergeIntent},
@@ -81,8 +82,6 @@ impl<H: Host, R> RecoveryFor<H> for R where
 {
 }
 
-pub(crate) use crate::blob::download_working_bytes as working_bytes;
-
 /// A merge ready to install.
 enum Prepared<B> {
     /// Replace the unchanged local text with the merge and upload it.
@@ -146,8 +145,8 @@ impl<H: Host> Payloads<H> {
             .ok_or_else(|| H::invalid("Missing pull reservation"))
     }
 
-    pub async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), H::Error> {
-        let reservation = self.host.reserve(bytes).await?;
+    pub async fn reserve(&self, slot: usize, bytes: WorkingBytes) -> Result<(), H::Error> {
+        let reservation = self.host.reserve(bytes.0).await?;
         let payload = Payload {
             reservation,
             blobs: RefCell::default(),
@@ -164,8 +163,12 @@ impl<H: Host> Payloads<H> {
     }
 
     /// Downloads and the local files that conflict copies or merges may read.
-    pub async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, H::Error> {
-        let mut bytes: f64 = sizes.iter().map(|size| working_bytes(*size as f64)).sum();
+    pub async fn estimate(
+        &self,
+        downloads: WorkingBytes,
+        paths: &[String],
+    ) -> Result<WorkingBytes, H::Error> {
+        let mut bytes = downloads;
         for path in paths {
             if self.host.exists(path).await? {
                 bytes += merge_working_bytes(self.host.size(path).await?);

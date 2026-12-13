@@ -67,9 +67,9 @@ impl<H: Host> DownloadReplay<'_, H> {
                 "Cannot recover download: cached content is missing.",
             ));
         };
-        files
-            .reservation
-            .retain(blob::download_working_bytes(cached.len() as f64))?;
+        files.reservation.retain(
+            blob::WholeV2Sizes::download_working_bytes(blob::StoredBytes(cached.len() as u64)).0,
+        )?;
         verified(
             files.host,
             &cached,

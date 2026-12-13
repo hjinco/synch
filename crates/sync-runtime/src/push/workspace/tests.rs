@@ -1,4 +1,5 @@
 use super::*;
+use crate::blob::LogicalBytes;
 use crate::local_fixture::{Log, Logged, Result, row};
 use crate::test_support::run_immediate as run;
 use serde_json::{Value, json};
@@ -193,7 +194,9 @@ impl Files for Vault {
 fn blocks_only_a_current_mutation_and_keeps_unlimited_server_rejections() {
     let v = Vault::pending();
     let file = input(Operation::Upsert);
-    let too_large = UploadBlock::FileTooLarge { stored_bytes: 99 };
+    let too_large = UploadBlock::FileTooLarge {
+        stored_bytes: StoredBytes(99),
+    };
     assert!(run(v.work(0).block(file.request(), too_large)).unwrap());
     assert_eq!(
         v.writes.borrow()[0],
@@ -218,9 +221,10 @@ fn oversized_shortcut_requires_matching_live_hash_path_and_stat() {
         mtime: 10.25,
         size: 5.,
     };
+    let stored = WholeV2Sizes::for_upload(LogicalBytes(stat.size)).stored();
     let live = row("a", "A.md", None);
     for (local, expected) in [
-        (Some(live.clone()), Some(51)),
+        (Some(live.clone()), Some(stored)),
         (None, None),
         (
             Some(Row {
@@ -262,8 +266,14 @@ fn oversized_shortcut_requires_matching_live_hash_path_and_stat() {
             local,
             ..Vault::default()
         };
-        assert_eq!(run(v.work(50).oversized(&file, stat, 51)), Ok(expected));
-        assert_eq!(run(v.work(51).oversized(&file, stat, 51)), Ok(None));
+        assert_eq!(
+            run(v.work(stored.0 - 1).oversized(&file, stat, stored)),
+            Ok(expected)
+        );
+        assert_eq!(
+            run(v.work(stored.0).oversized(&file, stat, stored)),
+            Ok(None)
+        );
     }
 }
 
@@ -287,10 +297,7 @@ fn remote_exclusion_clears_only_the_matching_local_edit() {
 fn changed() -> UploadResult<PublicationProof> {
     UploadResult::Changed {
         hash: "edit".into(),
-        sizes: Sizes {
-            stored_bytes: 42,
-            plaintext_bytes: 23.,
-        },
+        sizes: WholeV2Sizes::for_upload(LogicalBytes(9.)),
     }
 }
 #[test]
@@ -320,7 +327,7 @@ fn replacement_uses_current_remote_or_queued_base_and_preserves_local_spelling()
         let updates = v.log.updates.borrow();
         let u = &updates[0];
         assert_eq!(u["local"]["path"], "a.md");
-        assert_eq!(u["local"]["localSize"], 23.0);
+        assert_eq!(u["local"]["localSize"], 9.0);
         assert_eq!(u["dirty"]["baseRevision"], revision);
         assert_eq!(u["dirty"]["baseBlobId"], "blob-a");
         assert_eq!(u["dirty"]["baseHash"], "same");
@@ -475,7 +482,9 @@ fn invalidated_work_cannot_block_replace_or_discard_an_edit() {
         ..Vault::pending()
     };
     let file = input(Operation::Upsert);
-    let too_large = UploadBlock::FileTooLarge { stored_bytes: 42 };
+    let too_large = UploadBlock::FileTooLarge {
+        stored_bytes: StoredBytes(42),
+    };
     assert_eq!(
         run(v.work(0).block(&file.request, too_large)),
         Err("changed")
@@ -536,13 +545,15 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
         let v = Vault::pending();
         let file = input(Operation::Upsert);
         let host = fake(body);
-        let size = payload::sizes(body.len() as f64).stored_bytes;
+        let size = WholeV2Sizes::for_upload(LogicalBytes(body.len() as f64))
+            .stored()
+            .0;
         let limit = size - 1;
         let request = payload::Request {
             path: file.path(),
             identity: file.request().mutation.identity().unwrap(),
             metadata: "sealed",
-            plaintext_bytes: Some(5.),
+            plaintext_bytes: Some(LogicalBytes(5.)),
             limit,
         };
         let upload = run(payload::Upload::reserve(&host, request, ())).unwrap();
