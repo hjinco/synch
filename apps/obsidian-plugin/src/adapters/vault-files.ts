@@ -25,8 +25,8 @@ export async function readAdapterBytes(adapter: DataAdapter, path: string): Prom
   return new Uint8Array(await adapter.readBinary(path));
 }
 
-// Unindexed files have only a stored path. Indexed files keep their live TFile
-// instead, so a queued read follows the same file across renames.
+// Unindexed files have only a stored path. Indexed scans also check the live
+// TFile against the listed path to detect renames.
 export function adapterFile(adapter: DataAdapter, path: string, stat: Stat): SyncVaultFile {
   return { path, mtime: stat.mtime, size: stat.size, readBytes: () => readAdapterBytes(adapter, path) };
 }

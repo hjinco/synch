@@ -5,6 +5,7 @@ import { toArrayBuffer } from "@synch/vault-crypto";
 
 import {
   createScanYield,
+  SyncStateChangedError,
   type SyncVaultAdapter,
   type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
@@ -32,12 +33,15 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     const byPath = new Map<string, SyncVaultFile>();
     // Snapshot names and stats before yielding. A live TFile can be renamed
     // while the next group is waiting to be filtered.
-    const files = this.plugin.app.vault.getFiles().map(file => ({
-      path: file.path,
-      mtime: file.stat.mtime,
-      size: file.stat.size,
-      readBytes: () => this.readFile(file),
-    }));
+    const files = this.plugin.app.vault.getFiles().map(file => {
+      const { path, stat } = file;
+      return {
+        path,
+        mtime: stat.mtime,
+        size: stat.size,
+        readBytes: () => this.readListedFile(file, path),
+      };
+    });
     const yieldIfNeeded = createScanYield();
     for (const [i, file] of files.entries()) {
       if (i > 0 && i % 500 === 0) await yieldIfNeeded();
@@ -55,6 +59,19 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     }
 
     return [...byPath.values()];
+  }
+
+  private async readListedFile(file: TFile, path: string): Promise<Uint8Array> {
+    if (file.path !== path) throw new SyncStateChangedError();
+    let bytes: Uint8Array;
+    try {
+      bytes = await this.readFile(file);
+    } catch (error) {
+      if (file.path !== path) throw new SyncStateChangedError();
+      throw error;
+    }
+    if (file.path !== path) throw new SyncStateChangedError();
+    return bytes;
   }
 
   async readFile(file: TFile): Promise<Uint8Array> {

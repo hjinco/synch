@@ -1,4 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
+import { SyncStateChangedError } from "@synch/sync-runtime/vault";
 import { TFile } from "obsidian";
 import { describe, expect, it, vi } from "vitest";
 
@@ -192,7 +193,7 @@ describe("ObsidianSyncVaultAdapter", () => {
     );
   });
 
-  it("keeps the indexed file handle when a hidden folder also lists its path", async () => {
+  it("rejects a moved indexed file even when its hidden path has a replacement", async () => {
     const plugin = createTestPlugin();
     const vault = plugin.app.vault;
     const indexed = Object.assign(new TFile(), {
@@ -212,6 +213,24 @@ describe("ObsidianSyncVaultAdapter", () => {
     indexed.path = "moved.md";
     await adapter.writeText(indexed.path, "new");
     await adapter.writeText(".assets/note.md", "two");
-    await expect(files[0].readBytes()).resolves.toEqual(new TextEncoder().encode("new"));
+    const read = vi.spyOn(vault, "readBinary");
+    await expect(files[0].readBytes()).rejects.toBeInstanceOf(SyncStateChangedError);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("invalidates a scan when a file moves during a read (success: %s)", async success => {
+    const { plugin, adapter } = createAdapter();
+    const indexed = Object.assign(new TFile(), {
+      path: "note.md", stat: { size: 3, mtime: 1, ctime: 1 },
+    });
+    vi.spyOn(plugin.app.vault, "getFiles").mockReturnValue([indexed]);
+    plugin.app.vault.readBinary = async () => {
+      await Promise.resolve();
+      indexed.path = "moved.md";
+      if (!success) throw new Error("File moved");
+      return new ArrayBuffer(3);
+    };
+    const [listed] = await adapter.listFiles();
+    await expect(listed.readBytes()).rejects.toBeInstanceOf(SyncStateChangedError);
   });
 });
