@@ -22,7 +22,7 @@ void test("UTC date, numeric suffixes, plugin tags and retries across midnight",
 	assert.equal(releaseVersion(`${refs}\n${revision}\trefs/tags/api-2026.12.13.11`, revision, tomorrow).version, "2026.12.13.11");
 });
 
-function fixture(t) {
+function fixture(t, { rejectBranch = false } = {}) {
 	const cwd = mkdtempSync(path.join(tmpdir(), "synch-calver-"));
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
 	const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -32,21 +32,32 @@ function fixture(t) {
 	const revision = git("rev-parse", "HEAD");
 	const tags = new Map();
 	const writes = [];
+	const registry = { latestRevision: revision };
 	const run = (name, args, options) => {
-		if (name === "git") return spawnSync(name, args, { ...options, cwd });
+		if (name === "git") {
+			if (args.at(-1)?.endsWith(":refs/heads/api-latest")) {
+				assert.ok(tags.has(`${image}:latest`));
+				if (rejectBranch) {
+					rejectBranch = false;
+					return { status: 1, stderr: "branch push rejected" };
+				}
+			}
+			return spawnSync(name, args, { ...options, cwd });
+		}
 		assert.equal(name, "docker");
 		if (args[2] === "inspect") {
 			const value = tags.get(args[3]);
 			if (value instanceof Error) return { status: 1, stderr: value.message };
 			if (!value) return { status: 1, stderr: `ERROR: ${args[3]}: not found` };
-			return { status: 0, stdout: JSON.stringify({ digest: value, annotations: { "org.opencontainers.image.revision": revision } }) };
+			const sha = args[3] === `${image}:latest` ? registry.latestRevision : revision;
+			return { status: 0, stdout: JSON.stringify({ digest: value, annotations: { "org.opencontainers.image.revision": sha } }) };
 		}
 		assert.deepEqual(args, ["buildx", "imagetools", "create", "--tag", args[4], `${image}@${digest}`]);
 		writes.push(args[4]);
 		tags.set(args[4], digest);
 		return { status: 0, stdout: "" };
 	};
-	return { git, revision, tags, writes, release: apiRelease({ image, revision, run }) };
+	return { git, revision, tags, writes, registry, release: apiRelease({ image, revision, run }) };
 }
 
 void test("publishes matching lightweight Git and Docker tags, reusing the index on retry", (t) => {
@@ -57,6 +68,7 @@ void test("publishes matching lightweight Git and Docker tags, reusing the index
 	tags.set(`${image}:sha-${revision}`, digest);
 	assert.equal(release.publish(version, digest), "promoted");
 	assert.equal(git("rev-parse", `refs/tags/api-${version}`), revision);
+	assert.equal(git("rev-parse", "refs/heads/api-latest"), revision);
 	assert.deepEqual(writes, [`${image}:${version}`, `${image}:latest`]);
 	assert.deepEqual(release.prepare(tomorrow), { version, digest });
 	release.publish(version, digest);
@@ -97,4 +109,21 @@ void test("a failed digest read cannot trigger a rebuild or overwrite a release"
 	assert.throws(() => release.publish(version, digest), /failed open/);
 	assert.equal(git("tag", "--list"), "");
 	assert.deepEqual(writes, []);
+});
+
+void test("retries the Cloudflare branch push after Docker promotion", (t) => {
+	const { git, revision, release } = fixture(t, { rejectBranch: true });
+	assert.throws(() => release.publish("2026.12.13", digest), /branch push rejected/);
+	assert.equal(git("branch", "--list", "api-latest"), "");
+	assert.equal(release.publish("2026.12.13", digest), "promoted");
+	assert.equal(git("rev-parse", "refs/heads/api-latest"), revision);
+});
+
+void test("an older retry cannot publish a stale Cloudflare branch", (t) => {
+	const { git, tags, registry, release } = fixture(t);
+	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "--allow-empty", "-m", "newer");
+	registry.latestRevision = git("rev-parse", "HEAD");
+	tags.set(`${image}:latest`, digest);
+	assert.equal(release.publish("2026.12.13", digest), "kept-newer");
+	assert.equal(git("branch", "--list", "api-latest"), "");
 });

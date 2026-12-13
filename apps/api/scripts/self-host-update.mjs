@@ -91,6 +91,20 @@ function filesDiffer(a, b) {
 	return !readFileSync(a).equals(readFileSync(b));
 }
 
+function workflowDiffers(upstreamDir, repoDir, relPath) {
+	const source = path.join(upstreamDir, relPath);
+	const target = path.join(repoDir, relPath);
+	if (relPath !== ".github/workflows/self-host-update.yml" || !existsSync(target)) {
+		return filesDiffer(source, target);
+	}
+	// Existing installations intentionally keep tracking main. Report all other drift.
+	const upstream = readFileSync(source, "utf8");
+	const local = readFileSync(target, "utf8");
+	const archive = "https://github.com/hjinco/synch/archive/refs/heads/";
+	return local !== upstream &&
+		local !== upstream.replace(`${archive}api-latest.tar.gz`, `${archive}main.tar.gz`);
+}
+
 function copyFile(srcAbs, dstAbs) {
 	mkdirSync(path.dirname(dstAbs), { recursive: true });
 	writeFileSync(dstAbs, readFileSync(srcAbs));
@@ -149,8 +163,8 @@ function main() {
 		writes = planWranglerUpdate(upstreamDir, repoDir);
 	} catch (error) {
 		const message = `Wrangler update stopped before changing any files. ${error.message} ` +
-			"Compare wrangler.jsonc with https://github.com/hjinco/synch/blob/main/apps/api/wrangler.jsonc " +
-			"and see the conflict instructions in https://github.com/hjinco/synch/blob/main/apps/api/README.md#self-hosted-cloudflare-updates";
+			"Please open an issue at https://github.com/hjinco/synch/issues/new with the error message. " +
+			"Remove sensitive information and do not attach your configuration files.";
 		console.error(message);
 		if (process.env.GITHUB_STEP_SUMMARY) {
 			appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Synch self-host update failed\n\n${message}\n`);
@@ -191,7 +205,7 @@ function main() {
 		const upstreamWorkflowDir = path.join(upstreamDir, dir);
 		if (!existsSync(upstreamWorkflowDir)) continue;
 		for (const relPath of listFiles(upstreamDir, dir)) {
-			if (filesDiffer(path.join(upstreamDir, relPath), path.join(repoDir, relPath))) {
+			if (workflowDiffers(upstreamDir, repoDir, relPath)) {
 				warn(
 					`\`${relPath}\` changed upstream but cannot be updated automatically ` +
 						"(GitHub Actions cannot push workflow file changes). Reinitialize it from " +

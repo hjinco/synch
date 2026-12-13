@@ -124,6 +124,20 @@ describe("self-host-update sync script", () => {
 		expect(read(repoDir, "public/vault-crypto.js")).toBe("current bundle");
 	});
 
+	it("preserves main updaters silently but still reports other workflow changes", () => {
+		const workflow = ".github/workflows/self-host-update.yml";
+		const latest = read(apiDir, workflow);
+		expect(latest).toContain("refs/heads/api-latest.tar.gz");
+		const legacy = latest.replace("refs/heads/api-latest.tar.gz", "refs/heads/main.tar.gz");
+		write(upstreamDir, workflow, latest);
+		write(repoDir, workflow, legacy);
+		expect(runSync()).not.toContain("WARNING:");
+		expect(read(repoDir, workflow)).toBe(legacy);
+
+		write(upstreamDir, workflow, `${latest}# upstream change\n`);
+		expect(runSync()).toContain("WARNING:");
+	});
+
 	it("warns when upstream workflow files drift from the clone", () => {
 		write(upstreamDir, ".github/workflows/self-host-update.yml", "v2");
 		write(repoDir, ".github/workflows/self-host-update.yml", "v1");
@@ -389,9 +403,12 @@ describe("Wrangler configuration updates", () => {
 		write(upstreamDir, "new.ts", "new");
 		const summary = path.join(workDir, "summary");
 		const output = runSync(1, summary);
-		expect(output).toContain("vars.setting");
-		expect(read(workDir, "summary")).toContain("vars.setting");
-		expect(output + read(workDir, "summary")).not.toContain("private-value");
+		for (const message of [output, read(workDir, "summary")]) {
+			expect(message).toContain("vars.setting");
+			expect(message).toContain("https://github.com/hjinco/synch/issues/new");
+			expect(message).not.toContain("blob/main/");
+			expect(message).not.toContain("private-value");
+		}
 		expect(read(repoDir, state)).toBe(baseline);
 		expect(read(repoDir, config)).toBe(local);
 		expect(read(repoDir, "removed.ts")).toBe("keep");

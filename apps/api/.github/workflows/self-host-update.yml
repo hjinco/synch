@@ -21,7 +21,7 @@ jobs:
         run: |
           curl --fail --silent --show-error --location \
             --output /tmp/upstream.tar.gz \
-            https://github.com/hjinco/synch/archive/refs/heads/main.tar.gz
+            https://github.com/hjinco/synch/archive/refs/heads/api-latest.tar.gz
           mkdir -p /tmp/upstream
           tar -xzf /tmp/upstream.tar.gz -C /tmp/upstream --strip-components=1
 

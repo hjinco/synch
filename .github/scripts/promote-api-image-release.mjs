@@ -57,7 +57,12 @@ export function apiRelease({ image, revision, run = spawnSync }) {
 			if (!current) {
 				execute("docker", ["buildx", "imagetools", "create", "--tag", `${image}:${version}`, `${image}@${digest}`]);
 			}
-			return promoteApiImage({ image, digest, revision, run });
+			const status = promoteApiImage({ image, digest, revision, run });
+			if (status === "promoted") {
+				// A normal push creates the channel on first release and rejects rollbacks.
+				execute("git", ["push", "origin", `${revision}:refs/heads/api-latest`]);
+			}
+			return status;
 		},
 	};
 }

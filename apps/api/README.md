@@ -26,8 +26,11 @@ their own `secrets.required` lists, so configure any new secrets manually.
 
 ### Resolve a conflict
 
-Compare the flagged setting in `wrangler.jsonc` with the
-[upstream template](https://github.com/hjinco/synch/blob/main/apps/api/wrangler.jsonc).
+If the update stops with a Wrangler conflict, [open an issue](https://github.com/hjinco/synch/issues/new)
+with the error message. Remove sensitive information and do not attach your configuration files.
+
+If you resolve the conflict yourself, compare the flagged setting in `wrangler.jsonc`
+with the template from the same revision the updater downloaded.
 Keep your deployment identifiers. Replacing the entire file can point your
 Worker at the wrong database or bucket.
 
