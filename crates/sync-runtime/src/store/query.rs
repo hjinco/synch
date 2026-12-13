@@ -157,12 +157,9 @@ fn json(value: impl Serialize) -> Value {
 }
 
 fn integral(value: Value) -> Value {
-    const SAFE: f64 = 9_007_199_254_740_991.0;
     match value {
         Value::Number(number) => match number.as_f64() {
-            Some(n)
-                if !number.is_i64() && !number.is_u64() && n.fract() == 0.0 && n.abs() <= SAFE =>
-            {
+            Some(n) if !number.is_i64() && !number.is_u64() && crate::is_safe_integer(n) => {
                 (n as i64).into()
             }
             _ => Value::Number(number),

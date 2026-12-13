@@ -3,6 +3,7 @@ use super::{MAX_SAFE_INTEGER, Request, ServerRejection};
 use crate::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// The complete server-visible projection of a queued mutation. The path and
 /// content hash travel inside the authenticated metadata envelope.
@@ -38,8 +39,8 @@ pub struct BatchReply {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
-    pub(super) mutation_id: String,
-    pub(super) entry_id: String,
+    mutation_id: String,
+    entry_id: String,
     #[serde(flatten)]
     outcome: Outcome,
 }
@@ -102,10 +103,12 @@ impl Reply {
             _ => None,
         }
     }
+}
 
+impl Outcome {
     /// Call only after matching both identities to the submitted request.
-    pub(super) fn for_base(self, base: u64) -> Result<Decision, &'static str> {
-        match self.outcome {
+    fn for_base(self, base: u64) -> Result<Decision, &'static str> {
+        match self {
             Outcome::Accepted { revision, cursor } => {
                 // The encrypted metadata authenticates exactly the next revision.
                 let revision = revision
@@ -138,4 +141,32 @@ impl Reply {
             Outcome::Invalid => Err("Invalid push commit result."),
         }
     }
+}
+
+/// Match by mutation ID, then check the entry and base revision against the
+/// original submission. Only a complete batch yields decisions, in request order.
+pub(super) fn validate(batch: &[Request], results: Vec<Reply>) -> Result<Vec<Decision>, String> {
+    let mut by_id = HashMap::with_capacity(results.len());
+    for result in results {
+        if by_id
+            .insert(result.mutation_id, (result.entry_id, result.outcome))
+            .is_some()
+        {
+            return Err("Duplicate push commit result.".into());
+        }
+    }
+    let mut decisions = Vec::with_capacity(batch.len());
+    for item in batch {
+        let (entry_id, outcome) = by_id
+            .remove(&item.mutation_id)
+            .ok_or_else(|| format!("Commit batch did not include {}.", item.mutation_id))?;
+        if entry_id != item.entry_id {
+            return Err("Push commit result belongs to another entry.".into());
+        }
+        decisions.push(outcome.for_base(item.mutation.base_revision)?);
+    }
+    if !by_id.is_empty() {
+        return Err("Unexpected push commit result.".into());
+    }
+    Ok(decisions)
 }

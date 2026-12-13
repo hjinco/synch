@@ -456,7 +456,7 @@ impl<
             let mutation_id = self.writer.uuid()?;
             let blob_id = self.writer.uuid()?;
             let context = Context::pending(id, mutation.op, Some(&blob_id), mutation.base_revision)
-                .filter(|ctx| ctx.revision <= super::ports::MAX_SAFE_REVISION)
+                .filter(|ctx| ctx.revision <= crate::MAX_SAFE_INTEGER)
                 .ok_or_else(|| W::invalid("Invalid push revision"))?;
             let encrypted_metadata = self
                 .writer

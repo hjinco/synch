@@ -41,7 +41,7 @@ pub struct Storage {
 }
 
 fn integer(v: &Value) -> Option<u64> {
-    v.as_u64().filter(|n| *n <= 9_007_199_254_740_991)
+    v.as_u64().filter(|n| *n <= crate::MAX_SAFE_INTEGER)
 }
 fn bytes(v: &Value) -> Result<u64, Fault> {
     integer(v).ok_or_else(|| Fault::invalid("sync websocket returned invalid storage status"))

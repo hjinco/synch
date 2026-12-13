@@ -4,9 +4,9 @@ use crate::{
     push::run::{Accepted, PushRun, Rejected},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
-use super::ports::MAX_SAFE_REVISION as MAX_SAFE_INTEGER;
+use crate::MAX_SAFE_INTEGER;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,25 +118,14 @@ impl Receipt {
 /// Validate the entire reply before the host releases any staged blob or
 /// changes local state. Return indices in request order, even on replay.
 pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt, String> {
-    let mut by_id = HashMap::new();
-    for result in results {
-        if by_id.insert(result.mutation_id.clone(), result).is_some() {
-            return Err("Duplicate push commit result.".into());
-        }
-    }
+    let decisions = wire::validate(&batch, results)?;
     let mut receipt = Receipt::default();
-    for item in batch {
-        let result = by_id
-            .remove(&item.mutation_id)
-            .ok_or_else(|| format!("Commit batch did not include {}.", item.mutation_id))?;
-        if result.entry_id != item.entry_id {
-            return Err("Push commit result belongs to another entry.".into());
-        }
+    for (item, decision) in batch.into_iter().zip(decisions) {
         let deleted = item.mutation.op == Operation::Delete;
         let base_revision = item.mutation.base_revision;
         let blob_id = item.mutation.blob_id.clone();
         let position = receipt.effects.revisions.len();
-        match result.for_base(base_revision)? {
+        match decision {
             wire::Decision::Accepted { revision, cursor } => {
                 receipt.effects.revisions.push(Some(revision));
                 receipt.accepted.push(Accepted {
@@ -182,9 +171,6 @@ pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt
                 });
             }
         }
-    }
-    if !by_id.is_empty() {
-        return Err("Unexpected push commit result.".into());
     }
     Ok(receipt)
 }

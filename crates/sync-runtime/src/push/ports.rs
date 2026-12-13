@@ -33,7 +33,6 @@ pub(super) trait MetadataCrypto {
     ) -> impl Future<Output = Result<String, Self::Error>>;
 }
 
-pub(super) const MAX_SAFE_REVISION: u64 = (1 << 53) - 1;
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataContext {
@@ -59,7 +58,7 @@ impl MetadataContext {
         blob_id: Option<&str>,
         revision: u64,
     ) -> Result<Self, &'static str> {
-        if revision >= MAX_SAFE_REVISION {
+        if revision >= crate::MAX_SAFE_INTEGER {
             return Err("Unsafe push metadata revision");
         }
         Ok(Self {

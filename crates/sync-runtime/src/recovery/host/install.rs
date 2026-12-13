@@ -1,0 +1,192 @@
+use super::*;
+
+/// Verified remote content to use as the new revision or merge base.
+pub(crate) struct DownloadRevision {
+    pub entry_id: String,
+    pub revision: u64,
+    pub updated_at: f64,
+    pub blob: Blob,
+}
+
+/// A pulled file to install through a journal.
+pub(crate) struct Download<'a, B, T> {
+    pub revision: &'a DownloadRevision,
+    pub path: &'a str,
+    pub previous: Option<&'a Blob>,
+    pub bytes: &'a B,
+    pub transfer: &'a T,
+    pub ciphertext: Option<&'a B>,
+}
+
+pub(crate) struct InstallPlan<'a, B> {
+    pub expected: Option<&'a str>,
+    pub pending: Option<&'a str>,
+    /// Rust decided the replaced file is auto-merge text.
+    pub text: bool,
+    /// The local text a clean merge matched.
+    pub merge_source: Option<&'a B>,
+    pub local_path: Option<&'a str>,
+}
+
+struct Target<'a, H: FileIo + JournalIo<H::Error, H::Bytes>> {
+    host: &'a H,
+    files: Files<'a, H>,
+    path: &'a str,
+    bytes: &'a H::Bytes,
+    journal: &'a str,
+    entry_id: &'a str,
+}
+
+impl<H: FileIo + JournalIo<H::Error, H::Bytes>> Destination for Target<'_, H> {
+    type Error = H::Error;
+    type Bytes = H::Bytes;
+    async fn replace(&self, expected: &H::Bytes) -> Result<bool, H::Error> {
+        replace(self.host, self.path, expected, self.bytes).await
+    }
+    async fn create(&self) -> Result<bool, H::Error> {
+        self.host
+            .for_write()?
+            .write_if_absent(self.path, self.bytes, self.journal)
+            .await
+    }
+    async fn unchanged(&self, expected: Option<&str>) -> Result<bool, H::Error> {
+        match self.files.read_hash(self.path).await {
+            Ok(hash) => Ok(hash.as_deref() == expected),
+            Err(error) if self.host.is_changed(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+    async fn write(&self) -> Result<(), H::Error> {
+        self.host.for_write()?.write(self.path, self.bytes).await
+    }
+    async fn cancel(&self) -> Result<(), H::Error> {
+        self.host.for_write()?.remove_journal(self.entry_id).await
+    }
+}
+
+/// Journals a pulled file, then writes it. A crash at any point leaves a
+/// journal that recovery can finish or undo.
+pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> + BlobIo>(
+    host: &H,
+    write: Download<'_, H::Bytes, H::Transfer>,
+    plan: InstallPlan<'_, H::Bytes>,
+    reservation: &H::Reservation,
+) -> Result<bool, H::Error> {
+    let files = Files {
+        host,
+        reservation: reservation.clone(),
+    };
+    let path = write.path;
+    let revision = write.revision;
+    let (source, source_ciphertext, text) = match plan.expected {
+        Some(hash) => {
+            let Some(source) =
+                capture_source(&files, write.previous, path, hash, plan.text).await?
+            else {
+                return Ok(false);
+            };
+            (Some(source.blob), source.ciphertext, source.text)
+        }
+        None => (None, None, None),
+    };
+    if let Some(ciphertext) = write.ciphertext {
+        reservation.retain(ciphertext.len() as f64 * 2.0)?;
+    }
+    let journal_id = host.uuid()?;
+    let intent = DownloadIntent {
+        kind: DownloadKind::Download,
+        entry_id: revision.entry_id.clone(),
+        path: path.into(),
+        local_path: plan
+            .local_path
+            .filter(|local| *local != path)
+            .map(Into::into),
+        revision: revision.revision,
+        remote_updated_at: revision.updated_at,
+        journal_id: journal_id.clone(),
+        created_at: host.now(),
+        source,
+        target: revision.blob.clone(),
+        pending_mutation_id: plan.pending.map(Into::into),
+        displaced: None,
+        extra: Map::new(),
+    };
+    host.for_write()?
+        .put_journal(&Stored {
+            intent: Intent::Download(intent),
+            source: source_ciphertext,
+            target: write.ciphertext.cloned(),
+        })
+        .await?;
+    let compare = match (plan.merge_source, text.as_ref()) {
+        (Some(source), _) => Some(source),
+        (None, Some(text)) if crate::vault::can_replace_text(host, path, text, write.bytes)? => {
+            Some(text)
+        }
+        _ => None,
+    };
+    let target = Target {
+        host,
+        files,
+        path,
+        bytes: write.bytes,
+        journal: &journal_id,
+        entry_id: &revision.entry_id,
+    };
+    let apply = async {
+        let precondition = match (compare, plan.expected, host.creates_atomically()) {
+            (Some(bytes), _, _) => Install::Replace(bytes),
+            (None, None, true) => Install::Create,
+            (None, expected, _) => Install::Verify(expected),
+        };
+        install(&target, precondition).await
+    };
+    host.run_stage(write.transfer, "write", apply, |written| *written)
+        .await
+}
+
+pub(super) struct CapturedSource<B> {
+    blob: Blob,
+    ciphertext: Option<B>,
+    text: Option<B>,
+}
+
+/// Only a conditional text replacement keeps the original plaintext alive.
+pub(super) async fn capture_source<H: FileIo + BlobIo>(
+    files: &Files<'_, H>,
+    previous: Option<&Blob>,
+    path: &str,
+    expected: &str,
+    text: bool,
+) -> Result<Option<CapturedSource<H::Bytes>>, H::Error> {
+    let host = files.host;
+    let Some((hash, bytes)) = files.read_file(path).await? else {
+        return Ok(None);
+    };
+    if hash != expected {
+        return Ok(None);
+    }
+    if let Some(previous) = previous
+        && previous.hash == hash
+        && let Some((Some(cached), _)) = host.cached(&previous.blob_id).await?
+        && cached == hash
+    {
+        return Ok(Some(CapturedSource {
+            blob: previous.clone(),
+            ciphertext: None,
+            text: text.then_some(bytes),
+        }));
+    }
+    let blob_id = host.uuid()?;
+    files.reservation.retain(bytes.len() as f64 * 4.0)?;
+    let sealed = host
+        .cipher()
+        .encrypt_blob(&bytes, &blob_id)
+        .await
+        .map_err(|error| error.into_host(H::invalid))?;
+    Ok(Some(CapturedSource {
+        blob: Blob { blob_id, hash },
+        ciphertext: Some(sealed),
+        text: text.then_some(bytes),
+    }))
+}

@@ -14,7 +14,7 @@ impl<I: Preparation> PullService<'_, I> {
         let mut sizes = vec![];
         for p in &batch.plans {
             if let Some(size) = p.item.state.blob_size {
-                if !(0.0..=9_007_199_254_740_991.0).contains(&size) || size.fract() != 0.0 {
+                if !crate::is_safe_size(size) {
                     return Err(I::invalid(&format!(
                         "Entry state {} has an invalid blob size.",
                         p.item.id()

@@ -32,9 +32,15 @@ fn conflicting_revisions_abort_before_applying_the_window() {
         encrypted_metadata: "renamed.md".into(),
         ..state("a", 2)
     };
-    for pages in [
-        vec![page(2, false, vec![first.clone(), second.clone()])],
-        vec![page(2, true, vec![first]), page(2, false, vec![second])],
+    for (pages, decoded) in [
+        (
+            vec![page(2, false, vec![first.clone(), second.clone()])],
+            vec![],
+        ),
+        (
+            vec![page(2, true, vec![first]), page(2, false, vec![second])],
+            vec!["a"],
+        ),
     ] {
         let v = Vault::record_plans(pages);
         let service = PullService::new(
@@ -47,6 +53,7 @@ fn conflicting_revisions_abort_before_applying_the_window() {
         );
         let error = service.pull_once().now_or_never().unwrap().err().unwrap();
         assert!(error.contains("conflicting revisions"), "{error}");
+        assert_eq!(*v.decoded.borrow(), decoded);
         assert!(v.downloads.borrow().is_empty());
         assert!(v.recorded_plans.borrow().is_empty());
         assert!(v.checkpoints.borrow().is_empty());
@@ -96,6 +103,7 @@ fn recovery_rejects_conflicting_revisions_for_a_requested_entry() {
             .unwrap_err()
             .contains("conflicting revisions")
     );
+    assert!(v.decoded.borrow().is_empty());
     assert!(v.recorded_plans.borrow().is_empty());
     assert!(v.downloads.borrow().is_empty());
 }

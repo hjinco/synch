@@ -192,7 +192,7 @@ pub enum Subscription {
 pub fn presence_ids(ids: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     ids.iter()
-        .map(|s| s.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')))
+        .map(|s| crate::trim_js(s))
         .filter(|s| !s.is_empty() && seen.insert(*s))
         .take(100)
         .map(str::to_owned)

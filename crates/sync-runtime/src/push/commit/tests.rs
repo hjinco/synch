@@ -67,6 +67,33 @@ fn rejects_ambiguous_or_unsafe_batches_before_returning_any_effect() {
 }
 
 #[test]
+fn reordered_replies_match_the_original_entry_and_base_revision() {
+    let mut first = request("a");
+    first["entryId"] = json!("file-1");
+    first["baseRevision"] = json!(0);
+    let mut reply = accepted("a", 10);
+    reply["entryId"] = json!("file-1");
+    reply["revision"] = json!(1);
+
+    let batch = from_value::<Vec<Request>>(json!([first, request("b")])).unwrap();
+    let replies = from_value(json!([accepted("b", 11), reply])).unwrap();
+    let decisions = wire::validate(&batch, replies).unwrap();
+    assert!(matches!(
+        decisions.as_slice(),
+        [
+            wire::Decision::Accepted {
+                revision: 1,
+                cursor: 10
+            },
+            wire::Decision::Accepted {
+                revision: 4,
+                cursor: 11
+            }
+        ]
+    ));
+}
+
+#[test]
 fn reordered_mixed_reply_forgets_consumed_blobs_and_counts_only_completed_repairs() {
     let mut r=receipt(&["a","b","c"],vec![
         json!({"mutationId":"c","entryId":"c","status":"rejected","code":"stale_revision","expectedBaseRevision":2,"receivedBaseRevision":3}),

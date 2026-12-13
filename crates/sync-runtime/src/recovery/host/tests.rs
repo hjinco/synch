@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use zeroize::Zeroizing;
 
-use super::*;
+use super::{install::capture_source, replay::MergeReplay, *};
 use crate::{
     coordinator::{self, Coordinator},
     store::{Plan, Tables, fixture::Memory},

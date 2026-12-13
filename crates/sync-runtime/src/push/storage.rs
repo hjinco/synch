@@ -168,7 +168,7 @@ impl<S: Backend> AcceptanceStore for BatchStore<'_, S> {
             .flatten()
             .filter_map(|state| state.local.as_ref()?.local_size)
         {
-            if size.fract() != 0.0 || !(0.0..=crate::MAX_SAFE_INTEGER as f64).contains(&size) {
+            if !crate::is_safe_size(size) {
                 return Err(S::invalid("Invalid push entry data: invalid localSize"));
             }
         }

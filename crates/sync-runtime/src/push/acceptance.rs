@@ -1,6 +1,6 @@
 //! Apply one verified batch. The store retains the original snapshots and blob
 //! bodies. Rust owns the next state, authentication contexts and retry order.
-use super::ports::{AcceptanceStore, MAX_SAFE_REVISION, MetadataContext, MetadataCrypto};
+use super::ports::{AcceptanceStore, MetadataContext, MetadataCrypto};
 use crate::{
     Operation,
     coordinator::{self, Coordinator, Resources},
@@ -100,7 +100,7 @@ where
     let mut seen = HashSet::new();
     let mut ids = Vec::with_capacity(accepted.len());
     for item in accepted {
-        if item.accepted_revision > MAX_SAFE_REVISION || !seen.insert(&item.entry_id) {
+        if item.accepted_revision > crate::MAX_SAFE_INTEGER || !seen.insert(&item.entry_id) {
             return Err(ApplyError::Invalid("Invalid accepted push batch"));
         }
         ids.push(item.entry_id.as_str());

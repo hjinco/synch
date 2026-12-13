@@ -49,6 +49,35 @@ fn trim_js(value: &str) -> &str {
 
 pub use sync_platform::MAX_SAFE_INTEGER;
 
+fn is_safe_integer(value: f64) -> bool {
+    value.abs() <= MAX_SAFE_INTEGER as f64 && value.fract() == 0.0
+}
+
+fn is_safe_size(value: f64) -> bool {
+    value >= 0.0 && is_safe_integer(value)
+}
+
+#[test]
+fn js_integer_and_size_boundaries() {
+    let max = MAX_SAFE_INTEGER as f64;
+    for value in [0.0, -0.0, 1.0, max] {
+        assert!(is_safe_size(value));
+    }
+    assert!(is_safe_integer(-max));
+    assert!(!is_safe_size(-1.0));
+    for value in [
+        0.5,
+        max + 1.0,
+        -max - 1.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ] {
+        assert!(!is_safe_integer(value));
+        assert!(!is_safe_size(value));
+    }
+}
+
 /// Deserializes a `u64` that JavaScript can hold exactly, such as a cursor
 /// the host stores as a number.
 pub fn safe_integer<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u64, D::Error> {
