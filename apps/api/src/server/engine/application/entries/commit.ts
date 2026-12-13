@@ -5,14 +5,15 @@ import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import { enqueueCommitMaintenance, wakeCommittedMaintenance } from "../maintenance/jobs";
 import {
 	decideNewEntryMutation,
-	resolveMutationRevision,
+	rejectStaleMutation,
+	resolveMutationReplay,
 	type EntryMutationDecision,
 } from "../../domain/replication/entry-policy";
+import type { MutationOrigin } from "../../domain/replication/history-policy";
 import { persistMutation } from "./persist-mutation";
 import type { CommitMutationBatchResult, Mutation, CommitResult } from "../../domain/replication/types";
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
-type CommitOptions = { forcedHistoryBefore?: "before_restore" | null };
 
 type Dependencies = CommitReferenceDependencies & {
 	requireSessionAccess: (session: EntrySession) => void;
@@ -37,7 +38,7 @@ export function createCommit({
 	return async function commit(
 		author: EntrySession,
 		input: { mutations: Mutation[] },
-		options: CommitOptions = {},
+		origin: MutationOrigin = "edit",
 	): Promise<CommitResult> {
 		const result = await withCommitReferences(references, author.vaultId, input.mutations, (checkReference) => {
 			const now = readTime();
@@ -58,7 +59,8 @@ export function createCommit({
 					seen.add(mutation.mutationId);
 					const current = duplicate ? null : stores.entries.readEntry(mutation.entryId);
 					const decision: EntryMutationDecision =
-						resolveMutationRevision(mutation, current, duplicate) ??
+						resolveMutationReplay(mutation, current, duplicate) ??
+						rejectStaleMutation(mutation, current) ??
 						decideNewEntryMutation({
 							mutation,
 							current,
@@ -67,7 +69,7 @@ export function createCommit({
 							author,
 							now,
 							versionExpiresAt,
-							forcedHistoryBefore: options.forcedHistoryBefore ?? null,
+							origin,
 						});
 					if (decision.status === "rejected") {
 						results.push(decision);

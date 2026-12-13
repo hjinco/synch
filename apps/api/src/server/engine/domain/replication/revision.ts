@@ -10,6 +10,18 @@ export type CurrentEntry = {
 	lastMutationId: string | null;
 };
 
+export function revisionConflict(current: Pick<CurrentEntry, "revision"> | null, received: number) {
+	const expected = current?.revision ?? 0;
+	if (expected === received) return null;
+	return {
+		status: "rejected",
+		code: "stale_revision",
+		expectedBaseRevision: expected,
+		receivedBaseRevision: received,
+		message: `expected base revision ${expected} but received ${received}`,
+	} as const;
+}
+
 export type EntryVersionCapture = {
 	entryId: string;
 	sourceRevision: number;

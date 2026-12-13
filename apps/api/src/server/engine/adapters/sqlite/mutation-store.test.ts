@@ -256,7 +256,7 @@ describe("sqlite backend: mutation commits", () => {
 		expect(cursorStore.currentCursor()).toBe(1);
 	});
 
-	it("captures before_restore history when commit options request it", async () => {
+	it("captures before_restore history for a restore commit", async () => {
 		const { commitEntries, historyStore } = await createSqliteCoordinator();
 		const session = testSession();
 
@@ -286,7 +286,7 @@ describe("sqlite backend: mutation commits", () => {
 					},
 				],
 			},
-			{ forcedHistoryBefore: "before_restore" },
+			"restore",
 		);
 
 		const versions = historyStore.listEntryVersions(testId("entry-1"), null, 0, 10);

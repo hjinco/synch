@@ -1,8 +1,6 @@
-import type { CurrentEntry, EntryVersionCapture, CommittedEntry } from "./revision";
+import { captureEntryHistory, type MutationOrigin } from "./history-policy";
+import { revisionConflict, type CurrentEntry, type EntryVersionCapture, type CommittedEntry } from "./revision";
 import type { CommitMutationAcceptedBatchResult, CommitMutationRejectedBatchResult, EntryAuthor, Mutation } from "./types";
-
-export const AUTO_ENTRY_VERSION_BUCKET_MS = 5 * 60 * 1000;
-
 
 export type EntryMutationDecision =
 	| CommitMutationRejectedBatchResult
@@ -25,15 +23,15 @@ type MutationFacts = {
 	author: EntryAuthor;
 	now: number;
 	versionExpiresAt: number;
-	forcedHistoryBefore: "before_restore" | null;
+	origin: MutationOrigin;
 };
 
-export function resolveMutationRevision(
+export function resolveMutationReplay(
 	mutation: Mutation,
 	current: CurrentEntry | null,
 	duplicate: boolean,
 ): Exclude<EntryMutationDecision, { status: "apply" }> | null {
-	const { entryId, baseRevision, mutationId } = mutation;
+	const { entryId, mutationId } = mutation;
 	const rejected = { status: "rejected", entryId, mutationId } as const;
 	if (duplicate) {
 		return { ...rejected, code: "duplicate_mutation_id", message: `duplicate mutation id ${mutationId} in batch` };
@@ -44,14 +42,15 @@ export function resolveMutationRevision(
 			result: { status: "accepted", entryId, mutationId, revision: current.revision, cursor: current.updatedSeq },
 		};
 	}
-	const previousRevision = current?.revision ?? 0;
-	if (previousRevision !== baseRevision) {
-		return {
-			...rejected, code: "stale_revision", expectedBaseRevision: previousRevision, receivedBaseRevision: baseRevision,
-			message: `expected base revision ${previousRevision} but received ${baseRevision}`,
-		};
-	}
 	return null;
+}
+
+export function rejectStaleMutation(
+	mutation: Mutation,
+	current: CurrentEntry | null,
+): CommitMutationRejectedBatchResult | null {
+	const conflict = revisionConflict(current, mutation.baseRevision);
+	return conflict && { ...conflict, entryId: mutation.entryId, mutationId: mutation.mutationId };
 }
 
 export function decideNewEntryMutation(input: MutationFacts): Exclude<EntryMutationDecision, { status: "replayed" }> {
@@ -81,43 +80,10 @@ export function decideNewEntryMutation(input: MutationFacts): Exclude<EntryMutat
 	return {
 		status: "apply",
 		entry,
-		history: captureHistory(input, entry),
+		history: captureEntryHistory(current, entry, input.origin, input.versionExpiresAt),
 		result: { status: "accepted", entryId, mutationId, revision: entry.revision, cursor: entry.updatedSeq },
 		releasedBlobId: current && current.blobId !== blobId ? current.blobId : null,
 	};
-}
-
-function captureHistory(input: MutationFacts, entry: CommittedEntry): EntryVersionCapture | null {
-	if (!input.current) return null;
-	const reason = entry.deleted ? "before_delete" : input.forcedHistoryBefore ?? "auto";
-	const image = reason === "auto" ? entry : input.current;
-	return {
-		entryId: entry.entryId,
-		sourceRevision: image.revision,
-		opType: image.deleted ? "delete" : "upsert",
-		blobId: image.blobId,
-		encryptedMetadata: image.encryptedMetadata,
-		reason,
-		bucketStartMs: reason === "auto"
-			? Math.floor(input.now / AUTO_ENTRY_VERSION_BUCKET_MS) * AUTO_ENTRY_VERSION_BUCKET_MS
-			: null,
-		createdAt: input.now,
-		expiresAt: input.versionExpiresAt,
-		createdByUserId: input.author.userId,
-		createdByLocalVaultId: input.author.localVaultId,
-	};
-}
-
-export function isRestorePayloadCompatible(input: {
-	targetOp: "upsert" | "delete";
-	targetBlobId: string | null;
-	restoreOp: "upsert" | "delete";
-	restoreBlobId: string | null;
-}): boolean {
-	return (
-		input.targetOp === input.restoreOp &&
-		input.targetBlobId === input.restoreBlobId
-	);
 }
 
 export type DeletedEntryPurgeDecision =

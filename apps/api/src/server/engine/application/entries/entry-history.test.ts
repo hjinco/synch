@@ -49,13 +49,20 @@ it("checks a shared object once and reports missing objects separately from miss
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(30);
 });
 
-it("leaves history and the cursor intact when a restore's object is missing", async () => {
-	const { entries, history, restore, objects, list } = await historyFixture();
+it("allocates IDs only for prepared restores and leaves history intact when an object is missing", async () => {
+	const runtime = createTestRuntime();
+	using newId = vi.spyOn(runtime, "newId");
+	const { entries, history, restore, objects, list } = await historyFixture(runtime);
 	const before = await history();
+	newId.mockClear();
 	objects.delete(`${author.vaultId}/${restore.blobId}`);
-	await expect(entries.restore(author, { restores: [restore] })).resolves.toMatchObject({
-		cursor: 3, broadcastCursor: null, results: [{ status: "rejected", code: "blob_not_found" }],
+	await expect(entries.restore(author, { restores: [{ ...restore, baseRevision: 2 }, restore] })).resolves.toMatchObject({
+		cursor: 3, broadcastCursor: null, results: [
+			{ status: "rejected", code: "stale_revision" },
+			{ status: "rejected", code: "blob_not_found" },
+		],
 	});
+	expect(newId).toHaveBeenCalledTimes(1);
 	expect(await history()).toEqual(before);
 	expect((await list()).entries[0]?.revision).toBe(3);
 });

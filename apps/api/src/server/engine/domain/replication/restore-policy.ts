@@ -1,9 +1,9 @@
 import type { RestoreSource } from "./projections";
 import type { Mutation, RestoreInput, RestoreEntryVersionBatchResult } from "./types";
-import { isRestorePayloadCompatible } from "./entry-policy";
+import { revisionConflict } from "./revision";
 
 type RejectedRestore = Extract<RestoreEntryVersionBatchResult, { status: "rejected" }>;
-type PreparedRestore =
+export type PreparedRestore =
 	| RejectedRestore
 	| {
 			status: "ready";
@@ -26,25 +26,9 @@ export function decideRestore(
 		return rejectedRestore(restore, "not_found", "requested version was not found");
 	}
 
-	if (current.revision !== baseRevision) {
-		return {
-			status: "rejected",
-			entryId,
-			versionId,
-			code: "stale_revision",
-			message: `expected base revision ${current.revision} but received ${baseRevision}`,
-			expectedBaseRevision: current.revision,
-			receivedBaseRevision: baseRevision,
-		};
-	}
-	if (
-		!isRestorePayloadCompatible({
-			targetOp: target.op,
-			targetBlobId: target.blobId,
-			restoreOp: op,
-			restoreBlobId: blobId,
-		})
-	) {
+	const conflict = revisionConflict(current, baseRevision);
+	if (conflict) return { ...conflict, entryId, versionId };
+	if (target.op !== op || target.blobId !== blobId) {
 		return rejectedRestore(
 			restore,
 			"version_mismatch",
