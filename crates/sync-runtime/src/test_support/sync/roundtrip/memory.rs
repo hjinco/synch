@@ -103,7 +103,7 @@ fn wrong_ciphertext_size_releases_waiters_before_any_write() {
                 .unwrap_err()
                 .contains("blob size does not match")
         );
-        assert!(b.disk().writes.borrow().is_empty());
+        assert!(b.disk().trace.writes.borrow().is_empty());
         assert_eq!(b.cursor(), 0);
         assert_released(&b);
     })
@@ -113,7 +113,7 @@ fn wrong_ciphertext_size_releases_waiters_before_any_write() {
 fn failed_write_releases_the_window_and_retry_skips_committed_files() {
     run_ready(async {
         let b = populated(3, 1.).await;
-        b.disk().fail_write.set(Some("01.md"));
+        b.disk().fail.write.set(Some("01.md"));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -188,7 +188,7 @@ fn recovery_waits_for_exclusive_memory_before_loading_the_journal_once() {
         a.edit("picture.bin", &body).await;
         assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
         let b = Device::with_budget("receiver", &a.remote, Some(1024.));
-        b.disk().truncate_write.set(Some(3));
+        b.disk().fail.truncate_write.set(Some(3));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
@@ -199,12 +199,12 @@ fn recovery_waits_for_exclusive_memory_before_loading_the_journal_once() {
         let mut recovery = Box::pin(device.recover());
         assert!(recovery.as_mut().now_or_never().is_none());
         assert_eq!(b.disk().budget().pending(), 1);
-        assert_eq!(b.disk().journal_reads.get(), 0);
+        assert_eq!(b.disk().trace.journal_reads.get(), 0);
         held.release();
         recovery.await.unwrap();
-        assert_eq!(b.disk().journal_reads.get(), 1);
+        assert_eq!(b.disk().trace.journal_reads.get(), 1);
         assert_eq!(b.disk().text("picture.bin").as_deref(), Some(body.as_str()));
-        let conflicts = b.disk().conflicts.borrow();
+        let conflicts = b.disk().trace.conflicts.borrow();
         assert_eq!(conflicts.len(), 1);
         assert_eq!(
             b.disk()

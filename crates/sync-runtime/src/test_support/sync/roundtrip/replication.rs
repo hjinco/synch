@@ -53,14 +53,14 @@ fn stale_push_recovers_both_edits_without_skipping_the_regular_pull() {
         .unwrap();
         assert_eq!(b.vault.cursor.get(), 1);
         assert_eq!(b.disk().text(PATH).as_deref(), Some("first edit"));
-        let copy = b.disk().conflicts.borrow()[0]
+        let copy = b.disk().trace.conflicts.borrow()[0]
             .conflict_path
             .clone()
             .unwrap();
         assert_eq!(b.disk().text(&copy).as_deref(), Some("second edit"));
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.vault.cursor.get(), 2);
-        assert_eq!(b.disk().conflicts.borrow().len(), 1);
+        assert_eq!(b.disk().trace.conflicts.borrow().len(), 1);
         b.scan().await.unwrap();
         assert!(b.vault.mutations().await.unwrap().is_empty());
         // Conflict copies stay local until the user gives them a regular name.
@@ -126,7 +126,7 @@ fn failed_write_keeps_the_cursor_for_the_next_pull() {
         let (a, b) = pair();
         a.edit(PATH, "retry the download").await;
         a.push().await.unwrap();
-        b.disk().fail_write.set(Some(PATH));
+        b.disk().fail.write.set(Some(PATH));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -160,7 +160,7 @@ fn identical_unpushed_text_adopts_remote_identity_and_caches_an_encrypted_base()
 
         assert_eq!(b.vault.cursor.get(), 1);
         assert!(b.vault.trace.downloads.borrow().is_empty());
-        assert!(b.disk().conflicts.borrow().is_empty());
+        assert!(b.disk().trace.conflicts.borrow().is_empty());
         assert_eq!(b.disk().writer.files.borrow().len(), 1);
         assert_eq!(b.disk().text(path).as_deref(), Some(body));
         assert!(b.disk().state(&draft).is_null());
@@ -208,7 +208,7 @@ fn same_path_keeps_both_remote_files_even_after_an_interrupted_write() {
             let first = a.vault.owner(path).await.unwrap().unwrap().entry_id;
             let second = b.vault.owner(path).await.unwrap().unwrap().entry_id;
             if interrupt {
-                c.disk().fail_write.set(Some(copy));
+                c.disk().fail.write.set(Some(copy));
                 assert_eq!(
                     c.pull(PullMode::Scheduled).await.unwrap_err(),
                     "write failed"
@@ -246,7 +246,7 @@ fn same_path_keeps_both_remote_files_even_after_an_interrupted_write() {
                     .as_deref(),
                 Some(copy)
             );
-            let conflicts = c.disk().conflicts.borrow();
+            let conflicts = c.disk().trace.conflicts.borrow();
             assert_eq!(conflicts.len(), 1);
             assert_eq!(conflicts[0].entry_id, second);
             assert_eq!(conflicts[0].reason, "remote_path_collision");
@@ -268,7 +268,7 @@ fn replay_preserves_an_edit_made_after_an_interrupted_download() {
         assert!(b.disk().journals.borrow().is_empty());
         a.edit(PATH, "remote").await;
         a.push().await.unwrap();
-        b.disk().fail_write.set(Some(PATH));
+        b.disk().fail.write.set(Some(PATH));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -295,7 +295,7 @@ fn paged_pull_restarts_at_the_last_committed_window_after_a_write_failure() {
             a.edit(path, path).await;
             a.push().await.unwrap();
         }
-        b.disk().fail_write.set(Some(paths[1]));
+        b.disk().fail.write.set(Some(paths[1]));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -332,14 +332,14 @@ fn interrupted_journal_replay_keeps_the_partial_file_and_resumes_once() {
     crate::test_support::run_ready(async {
         let (a, mut b) = pair();
         a.publish(PATH, "remote body").await;
-        b.disk().truncate_write.set(Some(3));
+        b.disk().fail.truncate_write.set(Some(3));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
         );
         assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
         b.crash_and_reopen();
-        b.disk().fail_write.set(Some(PATH));
+        b.disk().fail.write.set(Some(PATH));
         assert_eq!(b.recover().await.unwrap_err(), "write failed");
         assert_eq!(b.cursor(), 0);
         assert_eq!(b.disk().journals.borrow().len(), 1);
@@ -381,8 +381,8 @@ fn replayed_deletion_preserves_a_directory_at_the_old_file_path() {
                 b.disk().text("folder/note.md").as_deref(),
                 Some("local note")
             );
-            assert!(b.disk().removals.borrow().is_empty());
-            assert!(b.disk().conflicts.borrow().is_empty());
+            assert!(b.disk().trace.removals.borrow().is_empty());
+            assert!(b.disk().trace.conflicts.borrow().is_empty());
             assert!(b.disk().journals.borrow().is_empty());
         }
     });
@@ -426,13 +426,13 @@ fn invalidation_during_journal_read_leaves_the_partial_download_for_the_next_run
         crate::test_support::run_ready(async {
             let (a, mut b) = pair();
             a.publish(PATH, "remote body").await;
-            b.disk().truncate_write.set(Some(3));
+            b.disk().fail.truncate_write.set(Some(3));
             assert_eq!(
                 b.pull(PullMode::Scheduled).await.unwrap_err(),
                 "interrupted write"
             );
             let id = a.entry_id(PATH).await;
-            b.disk().journal_read.close();
+            b.disk().gates.journal_read.close();
             let device = &b;
             let mut replay = Box::pin(async {
                 if scheduled {
@@ -443,7 +443,7 @@ fn invalidation_during_journal_read_leaves_the_partial_download_for_the_next_run
             });
             assert!(replay.as_mut().now_or_never().is_none());
             let error = invalidate(&b, reattach);
-            b.disk().journal_read.open();
+            b.disk().gates.journal_read.open();
             assert_eq!(replay.await.unwrap_err(), error);
             assert_eq!(b.cursor(), 0);
             assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
@@ -483,9 +483,9 @@ fn invalidated_pull_resumes_from_the_last_durable_write() {
                     Targeted => &b.vault.gates.targeted,
                     Download => &b.vault.gates.download,
                     Apply => &b.vault.gates.write,
-                    Journal => &b.disk().journal_saved,
-                    Installed => &b.disk().installed,
-                    Cleaned => &b.disk().cleaned,
+                    Journal => &b.disk().gates.journal_saved,
+                    Installed => &b.disk().gates.installed,
+                    Cleaned => &b.disk().gates.cleaned,
                 };
                 let mode = if stage == Targeted {
                     PullMode::Recover(vec![id.clone()])
@@ -572,7 +572,7 @@ fn remote_creation_at_a_renamed_path_does_not_cancel_unrelated_pending_delete() 
         let remaining = b.vault.mutations().await.unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].mutation_id, delete.mutation_id);
-        assert!(b.disk().conflicts.borrow().is_empty());
+        assert!(b.disk().trace.conflicts.borrow().is_empty());
 
         assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
         a.pull(PullMode::Scheduled).await.unwrap();

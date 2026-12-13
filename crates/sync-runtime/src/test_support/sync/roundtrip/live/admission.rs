@@ -224,7 +224,7 @@ fn disposal_during_required_scan_prevents_restore() {
         let (a, _) = pair();
         a.select(selection::DeviceRules::WithoutPdf);
         a.disk().put("note.md", "new");
-        a.disk().scan_read.close();
+        a.disk().gates.scan_read.close();
         let mut restore = Box::pin(operations::history_mutation(&a, async |_| -> Result<()> {
             panic!("restore started after disposal")
         }));
@@ -234,7 +234,7 @@ fn disposal_during_required_scan_prevents_restore() {
             .core
             .scheduler
             .shutdown(|| async { Ok::<_, String>(()) }, async || Ok(()));
-        a.disk().scan_read.open();
+        a.disk().gates.scan_read.open();
         assert!(restore.await.unwrap_err().contains("disposed"));
         shutdown.await.unwrap();
         assert!(
@@ -455,14 +455,14 @@ fn queued_scan_retries_interrupted_recovery_before_listing_files() {
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.disk().put("note.md", "pending");
-        a.disk().interrupt_restore.set(true);
+        a.disk().fail.interrupt_restore.set(true);
         let first = queue_scan(&a).unwrap();
         let mut next = Box::pin(queue_scan(&a).unwrap());
         assert!(next.as_mut().now_or_never().is_none());
         assert_eq!(first.await.err().as_deref(), Some("interrupted"));
         assert!(a.vault.mutations().await.unwrap().is_empty());
         next.await.unwrap();
-        assert_eq!(a.disk().restore_attempts.get(), 2);
+        assert_eq!(a.disk().trace.restore_attempts.get(), 2);
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
     });
 }
@@ -482,7 +482,7 @@ fn reattachment_during_scan_or_authorization_stops_both_directions_before_networ
                 let gate = if scanning {
                     a.disk().put("scan.md", "scan");
                     a.select(selection::DeviceRules::WithoutPdf);
-                    &a.disk().scan_read
+                    &a.disk().gates.scan_read
                 } else {
                     &a.vault.gates.authorizing
                 };
@@ -522,7 +522,7 @@ fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.disk().put("note.md", "pending");
-        a.disk().scan_read.close();
+        a.disk().gates.scan_read.close();
         let mut scan = Box::pin(queue_scan(&a).unwrap());
         assert!(scan.as_mut().now_or_never().is_none());
         let released = Cell::new(false);
@@ -539,7 +539,7 @@ fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
             queue_scan(&a).err().as_deref(),
             Some("Sync runtime is disposed.")
         );
-        a.disk().scan_read.open();
+        a.disk().gates.scan_read.open();
         assert_eq!(scan.await.unwrap().files_queued_for_upsert, 1);
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
         shutdown.await.unwrap();

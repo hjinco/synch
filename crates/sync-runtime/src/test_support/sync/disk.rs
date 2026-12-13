@@ -3,7 +3,7 @@ use super::*;
 use crate::recovery::host;
 use crate::store::fixture::{Memory, apply, ask};
 use sha2::{Digest, Sha256};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -13,81 +13,81 @@ pub(super) type Files = Rc<RefCell<HashMap<String, Vec<u8>>>>;
 
 pub(super) type Cache = Rc<RefCell<HashMap<String, (String, Vec<u8>)>>>;
 
-type Slot = payload::Payload<encrypted::Host<encrypted::Downloads>>;
-type Loaded = payload::Loaded<encrypted::Host<encrypted::Downloads>>;
-enum Prepared {
-    Plain(String, Vec<u8>),
-    // The pull slot owns the buffers and releases them with its reservation.
-    Encrypted(Weak<Slot>),
-}
-impl Prepared {
-    fn slot(&self) -> Rc<Slot> {
-        let Self::Encrypted(blob) = self else {
-            panic!("expected encrypted download")
-        };
-        blob.upgrade().expect("active pull slot")
-    }
-    fn read<T>(&self, id: &str, f: impl FnOnce(&str, &[u8]) -> T) -> T {
-        match self {
-            Self::Plain(path, bytes) => f(path, bytes),
-            Self::Encrypted(_) => {
-                let blob = self.slot().blob(id).unwrap();
-                f(&blob.path, &blob.bytes)
-            }
-        }
-    }
-}
+mod staging;
+use staging::{Slot, Staging};
+
 #[derive(Default)]
-pub(crate) struct Disk {
-    budget: std::cell::OnceCell<encrypted::Budget>,
-    pub tables: Rc<Memory>,
-    pub(super) identity: Option<roundtrip::Identity>,
-    pub schedule: Option<Rc<RefCell<crate::scheduler::Schedule>>>,
-    pub next: Rc<Cell<usize>>,
-    pub interrupt_commit: Cell<bool>,
-    pub fail_rebase: Cell<bool>,
+pub(crate) struct DiskGates {
     pub installed: Gate,
     pub cleaned: Gate,
     pub journal_saved: Gate,
-    pub journal_reads: Cell<usize>,
-    pub interrupt_restore: Cell<bool>,
-    pub restore_attempts: Cell<usize>,
     pub journal_read: Gate,
-    pub atomic_create: Cell<bool>,
     pub copy_started: Gate,
-    pub interrupt_copy: Cell<bool>,
-    pub staged_copy: RefCell<Option<String>>,
-    pub cannot_compare: Rc<Cell<bool>>,
-    pub fail_reconcile: Cell<bool>,
     pub scan_read: Gate,
     pub event_read: Gate,
     pub event_encrypt: Gate,
     pub event_commit: Gate,
     pub acceptance_read: Gate,
+}
+
+#[derive(Default)]
+pub(crate) struct DiskFailures {
+    pub interrupt_commit: Cell<bool>,
+    pub rebase: Cell<bool>,
+    pub interrupt_restore: Cell<bool>,
+    pub interrupt_copy: Cell<bool>,
+    pub reconcile: Cell<bool>,
+    pub truncate_write: Cell<Option<usize>>,
+    pub write: Cell<Option<&'static str>>,
+    pub complete: Cell<Option<&'static str>>,
+    pub notify: Cell<bool>,
+    pub cleanup: Cell<Option<&'static str>>,
+}
+
+#[derive(Default)]
+pub(crate) struct DiskTrace {
+    pub journal_reads: Cell<usize>,
+    pub restore_attempts: Cell<usize>,
     pub writes: RefCell<Vec<(String, Vec<u8>)>>,
     pub removals: RefCell<Vec<String>>,
-    pub writer: crate::test_support::writer::MemoryWriter,
     pub push_copies: RefCell<Vec<(String, Option<String>)>>,
+    pub conflicts: RefCell<Vec<Conflict>>,
+    pub invalidated: Cell<bool>,
+    pub moves: RefCell<Vec<(String, String)>>,
+}
+
+#[derive(Default)]
+pub(crate) struct ConcurrentEdits {
     pub competing_copy: RefCell<Option<Vec<u8>>>,
     pub save_on_conflict: RefCell<Option<String>>,
     pub save_on_start: RefCell<Option<String>>,
-    pub truncate_write: Cell<Option<usize>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Disk {
+    pub gates: DiskGates,
+    pub fail: DiskFailures,
+    pub trace: DiskTrace,
+    pub edits: ConcurrentEdits,
+
+    budget: std::cell::OnceCell<encrypted::Budget>,
+    pub tables: Rc<Memory>,
+    pub(super) identity: Option<roundtrip::Identity>,
+    pub schedule: Option<Rc<RefCell<crate::scheduler::Schedule>>>,
+    pub next: Rc<Cell<usize>>,
+    pub atomic_create: Cell<bool>,
+    // A staged conflict file survives restart. In-memory pull staging does not.
+    pub staged_copy: RefCell<Option<String>>,
+    pub cannot_compare: Rc<Cell<bool>>,
+    pub writer: crate::test_support::writer::MemoryWriter,
     pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
     pub spellings: Rc<roundtrip::aliases::Spellings>,
     pub blobs: HashMap<String, Vec<u8>>,
     pub cached: Cache,
     pub journals: RefCell<std::collections::BTreeMap<String, host::Stored<Vec<u8>>>>,
-    prepared: RefCell<HashMap<String, Prepared>>,
-    copies: RefCell<HashMap<String, Vec<u8>>>,
-    pub conflicts: RefCell<Vec<Conflict>>,
+    pub(super) staging: Staging,
     pub gate: crate::local::events::EventGate,
-    pub fail_write: Cell<Option<&'static str>>,
-    pub fail_complete: Cell<Option<&'static str>>,
-    pub fail_notify: Cell<bool>,
-    pub fail_cleanup: Cell<Option<&'static str>>,
-    pub invalidated: Cell<bool>,
-    pub moves: RefCell<Vec<(String, String)>>,
 }
 
 impl Disk {
@@ -143,17 +143,6 @@ impl Disk {
         )
         .unwrap();
     }
-    pub fn prepare(&self, r: &Download<'_>, bytes: Vec<u8>) {
-        self.prepared.borrow_mut().insert(
-            r.state.entry_id.clone(),
-            Prepared::Plain(r.final_path.into(), bytes),
-        );
-    }
-    pub(super) fn encrypted(&self, id: &str, blob: &Rc<Slot>) {
-        self.prepared
-            .borrow_mut()
-            .insert(id.into(), Prepared::Encrypted(Rc::downgrade(blob)));
-    }
     pub(super) fn budget(&self) -> &encrypted::Budget {
         self.budget
             .get_or_init(|| encrypted::Budget::new(None, str::to_owned).unwrap())
@@ -165,32 +154,27 @@ impl Disk {
                 .is_ok()
         );
     }
-    fn slot(&self, id: &str) -> Rc<Slot> {
-        self.prepared.borrow()[id].slot()
-    }
-    fn loaded(&self, id: &str) -> Rc<Loaded> {
-        self.slot(id).blob(id).unwrap()
-    }
     pub fn copy(&self, from: &str, to: &str) -> String {
         let bytes = self.writer.files.borrow()[from].clone();
-        let hash = hash(&bytes);
-        self.copies.borrow_mut().insert(to.into(), bytes);
-        hash
+        self.staging.stage_copy(to, bytes)
     }
     pub(super) fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
         let path = self.indexed_path(&path).unwrap_or(path);
-        if let Some(len) = self.truncate_write.take() {
+        if let Some(len) = self.fail.truncate_write.take() {
             self.writer
                 .files
                 .borrow_mut()
                 .insert(path, bytes[..len].to_vec());
             return Err("interrupted write".into());
         }
-        if self.fail_write.get() == Some(path.as_str()) {
-            self.fail_write.set(None);
+        if self.fail.write.get() == Some(path.as_str()) {
+            self.fail.write.set(None);
             return Err("write failed".into());
         }
-        self.writes.borrow_mut().push((path.clone(), bytes.clone()));
+        self.trace
+            .writes
+            .borrow_mut()
+            .push((path.clone(), bytes.clone()));
         self.writer.files.borrow_mut().insert(path, bytes);
         Ok(())
     }
@@ -211,7 +195,7 @@ impl Apply for Disk {
             .map(|name| hash(&self.writer.files.borrow()[&name])))
     }
     async fn remove(&self, path: &str) -> Result<bool> {
-        self.removals.borrow_mut().push(path.into());
+        self.trace.removals.borrow_mut().push(path.into());
         let removed = self.writer.files.borrow_mut().remove(path).is_some();
         if removed {
             self.tables.faults.hit(Point::FileRemoved).await?;
@@ -226,7 +210,7 @@ impl Apply for Disk {
             let body = files.remove(from).expect("move source");
             files.insert(to.into(), body);
         }
-        self.moves.borrow_mut().push((from.into(), to.into()));
+        self.trace.moves.borrow_mut().push((from.into(), to.into()));
         self.tables.faults.hit(Point::FileMoved).await
     }
     fn writable(&self, _: &str) -> Result<()> {
@@ -266,7 +250,7 @@ impl Apply for Disk {
             }
             _ => (),
         }
-        self.prepared.borrow()[id].read(id, |path, bytes| {
+        self.staging.read(id, |path, bytes| {
             assert!(self.gate.contains(path), "unsuppressed download to {path}");
             self.write(path.into(), bytes.to_vec())
         })?;
@@ -275,7 +259,7 @@ impl Apply for Disk {
     type Content = encrypted::Host<encrypted::Downloads>;
     type Recovery<'a> = encrypted::Host<journal::JournalContext<'a>>;
     fn payload(&self, id: &str) -> Result<Rc<Slot>> {
-        Ok(self.slot(id))
+        Ok(self.staging.slot(id))
     }
     fn recovery_host<'a>(&'a self, check: Check<'a, String>) -> Result<Self::Recovery<'a>> {
         Ok(self.journal_host(check))
@@ -283,15 +267,15 @@ impl Apply for Disk {
     async fn journal(&self, plan: JournalPlan<'_>, check: Check<'_, String>) -> Result<bool> {
         let id = plan.entry_id;
         if self.identity.is_some() {
-            assert!(self.gate.contains(&self.loaded(id).path));
+            assert!(self.gate.contains(&self.staging.loaded(id).path));
             let installed = self
                 .payload(id)?
                 .journal(&self.recovery_host(check)?, plan)
                 .await?;
-            self.installed.wait().await;
+            self.gates.installed.wait().await;
             return Ok(installed);
         }
-        let path = self.prepared.borrow()[id].read(id, |path, _| path.to_owned());
+        let path = self.staging.read(id, |path, _| path.to_owned());
         if self.hash(&path).await?.as_deref() != plan.expected_hash {
             return Ok(false);
         }
@@ -300,8 +284,8 @@ impl Apply for Disk {
     async fn conflict_copy(&self, path: &str) -> Result<bool> {
         // Local conflict copies must reach the watcher so they can be uploaded.
         assert!(!self.gate.contains(path));
-        let bytes = self.copies.borrow_mut().remove(path).unwrap();
-        if let Some(other) = self.competing_copy.take() {
+        let bytes = self.staging.take_copy(path);
+        if let Some(other) = self.edits.competing_copy.take() {
             self.write(path.into(), other)?;
         }
         if self.writer.files.borrow().contains_key(path) {
@@ -311,12 +295,10 @@ impl Apply for Disk {
         Ok(true)
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile> {
-        Ok(
-            self.prepared.borrow()[id].read(id, |path, bytes| ExpectedFile {
-                path: path.into(),
-                hash: Some(hash(bytes)),
-            }),
-        )
+        Ok(self.staging.read(id, |path, bytes| ExpectedFile {
+            path: path.into(),
+            hash: Some(hash(bytes)),
+        }))
     }
     fn event_gate(&self) -> &crate::local::events::EventGate {
         &self.gate
@@ -325,16 +307,16 @@ impl Apply for Disk {
         use crate::FileStatus::*;
         match status {
             FileSyncStarted => {
-                if let Some(body) = self.save_on_start.take() {
+                if let Some(body) = self.edits.save_on_start.take() {
                     self.put(&file.path, &body);
                 }
             }
             FileSyncCompleted { .. } => {
-                if let Some(error) = self.fail_complete.take() {
+                if let Some(error) = self.fail.complete.take() {
                     return Err(error.into());
                 }
             }
-            FileSyncFailed { .. } if self.fail_notify.get() => {
+            FileSyncFailed { .. } if self.fail.notify.get() => {
                 return Err("notification failed".into());
             }
             _ => {}
@@ -342,10 +324,10 @@ impl Apply for Disk {
         Ok(())
     }
     fn conflict(&self, e: &Conflict) -> Result<()> {
-        if let Some(body) = self.save_on_conflict.take() {
+        if let Some(body) = self.edits.save_on_conflict.take() {
             self.put(&e.original_path, &body);
         }
-        self.conflicts.borrow_mut().push(e.clone());
+        self.trace.conflicts.borrow_mut().push(e.clone());
         Ok(())
     }
     fn changed(&self, paths: Vec<String>) -> String {
@@ -356,14 +338,14 @@ impl Apply for Disk {
         format!("{error}: {notification}")
     }
     fn invalidate(&self) {
-        self.invalidated.set(true)
+        self.trace.invalidated.set(true)
     }
     async fn cleanup(&self, id: &str) -> Result<()> {
-        if let Some(error) = self.fail_cleanup.take() {
+        if let Some(error) = self.fail.cleanup.take() {
             Err(error.into())
         } else {
             self.remove_journal(id).await?;
-            self.cleaned.wait().await;
+            self.gates.cleaned.wait().await;
             Ok(())
         }
     }

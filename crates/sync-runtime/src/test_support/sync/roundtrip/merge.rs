@@ -44,7 +44,7 @@ fn clean_merge_rebases_and_publishes_exact_utf8_bytes_under_a_one_byte_budget() 
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.vault.policy.policy_reads.get(), reads);
         assert_eq!(b.disk().text(NOTE).as_deref(), Some(merged));
-        assert!(b.disk().conflicts.borrow().is_empty());
+        assert!(b.disk().trace.conflicts.borrow().is_empty());
         let state = b.disk().state(&id);
         let dirty = &state["dirty"];
         assert_eq!(state["remote"]["revision"], 2);
@@ -78,7 +78,7 @@ fn failed_merge_write_preserves_the_original_edit() {
     async {
         let (_, b, id) = divergent(BASE, LOCAL, REMOTE).await;
         let before = b.disk().state(&id);
-        b.disk().fail_write.set(Some(NOTE));
+        b.disk().fail.write.set(Some(NOTE));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -112,7 +112,7 @@ fn failed_rebase_restores_the_full_mutation_then_replays_the_installed_merge() {
                 .unwrap();
             }
             let before = b.disk().state(&id);
-            b.disk().fail_rebase.set(true);
+            b.disk().fail.rebase.set(true);
             assert_eq!(
                 b.pull(PullMode::Scheduled).await.unwrap_err(),
                 "rebase failed"
@@ -129,7 +129,7 @@ fn failed_rebase_restores_the_full_mutation_then_replays_the_installed_merge() {
                 disk::hash(MERGED.as_bytes())
             );
             assert!(b.disk().journals.borrow().is_empty());
-            assert!(b.disk().conflicts.borrow().is_empty());
+            assert!(b.disk().trace.conflicts.borrow().is_empty());
         }
         .now_or_never()
         .unwrap()
@@ -142,7 +142,7 @@ fn interrupted_remote_text_preserves_partial_bytes_and_clears_the_included_edit(
         let remote = "A\nb\nC\nd\ne\n";
         let partial = &remote[..remote.len() - 2];
         let (_, b, id) = divergent("a\nb\nc\nd\ne\n", "A\nb\nc\nd\ne\n", remote).await;
-        b.disk().truncate_write.set(Some(partial.len()));
+        b.disk().fail.truncate_write.set(Some(partial.len()));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
@@ -160,7 +160,7 @@ fn interrupted_remote_text_preserves_partial_bytes_and_clears_the_included_edit(
         assert_eq!(state["remote"]["hash"], disk::hash(remote.as_bytes()));
         assert!(state["dirty"].is_null());
         assert_eq!(b.disk().writer.files.borrow().len(), 2);
-        let copy = b.disk().conflicts.borrow()[0]
+        let copy = b.disk().trace.conflicts.borrow()[0]
             .conflict_path
             .clone()
             .unwrap();
@@ -183,6 +183,7 @@ fn a_save_after_planning_survives_revalidation_and_reaches_the_other_device() {
         for local in [remote, "ONE\ntwo\nthree\nfour\nfive\n"] {
             let (a, b, id) = divergent(base, local, remote).await;
             b.disk()
+                .edits
                 .save_on_start
                 .replace(Some(local.replace("five", "FIVE")));
             a.remote
@@ -192,14 +193,14 @@ fn a_save_after_planning_survives_revalidation_and_reaches_the_other_device() {
             a.remote.reply.close();
             let mut sync = Box::pin(b.sync());
             assert!(sync.as_mut().now_or_never().is_none());
-            assert!(b.disk().save_on_start.borrow().is_none());
+            assert!(b.disk().edits.save_on_start.borrow().is_none());
             let pending = b.disk().state(&id)["dirty"].clone();
             assert_eq!(pending["baseRevision"], 2);
             assert_eq!(pending["baseHash"], disk::hash(remote.as_bytes()));
             assert_eq!(pending["hash"], disk::hash(merged.as_bytes()));
             a.remote.reply.open();
             sync.await.unwrap();
-            assert!(b.disk().conflicts.borrow().is_empty());
+            assert!(b.disk().trace.conflicts.borrow().is_empty());
             assert_eq!(b.disk().text(NOTE).as_deref(), Some(merged.as_str()));
             assert!(b.disk().state(&id)["dirty"].is_null());
             assert!(a.remote.expected_bases.borrow()[&id].is_empty());
@@ -269,14 +270,14 @@ async fn recover_stale(remote: &str, merge: bool) {
         assert_eq!(b.vault.cursor.get(), 4);
         assert_eq!(b.disk().text(NOTE).as_deref(), Some(MERGED));
         assert_eq!(b.disk().state(&id)["remote"]["revision"], 3);
-        assert!(b.disk().conflicts.borrow().is_empty());
+        assert!(b.disk().trace.conflicts.borrow().is_empty());
         a.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(a.disk().text(NOTE).as_deref(), Some(MERGED));
     } else {
         assert_eq!(b.vault.cursor.get(), 2);
         assert_eq!(b.disk().text(NOTE).as_deref(), Some(remote));
         let copy = {
-            let conflicts = b.disk().conflicts.borrow();
+            let conflicts = b.disk().trace.conflicts.borrow();
             assert_eq!(conflicts.len(), 1);
             conflicts[0].conflict_path.clone().unwrap()
         };
@@ -321,19 +322,19 @@ fn interrupted_merge_reopens_the_store_and_uploads_exactly_once() {
     ] {
         async {
             let (a, mut b, id) = divergent(BASE, LOCAL, REMOTE).await;
-            b.disk().writes.borrow_mut().clear();
+            b.disk().trace.writes.borrow_mut().clear();
             match stop {
-                BeforeWrite => b.disk().fail_write.set(Some(NOTE)),
-                DuringCommit => b.disk().interrupt_commit.set(true),
-                AfterCommit => b.disk().fail_cleanup.set(Some("cleanup failed")),
-                _ => b.disk().fail_rebase.set(true),
+                BeforeWrite => b.disk().fail.write.set(Some(NOTE)),
+                DuringCommit => b.disk().fail.interrupt_commit.set(true),
+                AfterCommit => b.disk().fail.cleanup.set(Some("cleanup failed")),
+                _ => b.disk().fail.rebase.set(true),
             }
             b.pull(PullMode::Scheduled)
                 .await
                 .expect_err("interrupted merge");
             assert_eq!(b.disk().tables.offline.get(), stop == DuringCommit);
             b.disk().tables.offline.set(false);
-            b.disk().interrupt_commit.set(false);
+            b.disk().fail.interrupt_commit.set(false);
             let mutation = {
                 let journals = b.disk().journals.borrow();
                 let Intent::Merge(intent) = &journals[&id].intent else {
@@ -366,7 +367,7 @@ fn interrupted_merge_reopens_the_store_and_uploads_exactly_once() {
             assert_eq!(state["dirty"]["hash"], disk::hash(expected.as_bytes()));
             if !matches!(stop, BeforeWrite | LaterEdit) {
                 assert_eq!(state["dirty"]["mutationId"], mutation);
-                assert_eq!(b.disk().writes.borrow().len(), 1);
+                assert_eq!(b.disk().trace.writes.borrow().len(), 1);
             }
             a.remote
                 .expected_bases
@@ -396,7 +397,7 @@ fn changes_after_a_failed_merge_commit_survive_replay_and_the_next_page() {
     for after in [After::Edit, After::Rename, After::Delete, After::Folder] {
         async {
             let (a, mut b, id) = divergent(BASE, LOCAL, REMOTE).await;
-            b.disk().fail_rebase.set(true);
+            b.disk().fail.rebase.set(true);
             assert_eq!(
                 b.pull(PullMode::Scheduled).await.unwrap_err(),
                 "rebase failed"
@@ -434,7 +435,7 @@ fn changes_after_a_failed_merge_commit_survive_replay_and_the_next_page() {
             assert_eq!(b.cursor(), 3);
             assert_eq!(b.disk().text("other.md").as_deref(), Some("other"));
             assert!(b.disk().journals.borrow().is_empty());
-            assert!(b.disk().conflicts.borrow().is_empty());
+            assert!(b.disk().trace.conflicts.borrow().is_empty());
             let state = b.disk().state(&id);
             assert_eq!(state["dirty"]["baseRevision"], 2, "{after:?}");
             if after != After::Edit {
@@ -478,7 +479,7 @@ fn a_file_replacing_the_parent_moves_the_recovered_merge_to_the_surviving_direct
         b.edit(path, LOCAL).await;
         a.edit(path, REMOTE).await;
         a.push().await.unwrap();
-        b.disk().fail_write.set(Some(path));
+        b.disk().fail.write.set(Some(path));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -515,7 +516,7 @@ fn replay_repairs_the_renamed_partial_download_before_uploading_it() {
         let id = b.entry_id(NOTE).await;
         a.edit(NOTE, REMOTE).await;
         a.push().await.unwrap();
-        b.disk().truncate_write.set(Some(REMOTE.len() - 2));
+        b.disk().fail.truncate_write.set(Some(REMOTE.len() - 2));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
@@ -556,14 +557,14 @@ fn replay_repairs_the_renamed_partial_download_before_uploading_it() {
 
 async fn change_source_during_copy(b: &Device, bytes: &[u8]) -> Result<()> {
     let disk = b.disk();
-    disk.copy_started.close();
+    disk.gates.copy_started.close();
     let mut pull = Box::pin(b.pull(PullMode::Scheduled));
     assert!(pull.as_mut().now_or_never().is_none());
     disk.writer
         .files
         .borrow_mut()
         .insert(NOTE.into(), bytes.to_vec());
-    disk.copy_started.open();
+    disk.gates.copy_started.open();
     pull.await
 }
 
@@ -615,7 +616,7 @@ fn replay_preserves_an_incomplete_utf8_character_on_a_text_only_host() {
     async {
         let (_, mut b, id) = divergent(BASE, LOCAL, "원격 제목\n\noriginal line\n").await;
         let merged = "원격 제목\n\nlocal line\n".as_bytes();
-        b.disk().truncate_write.set(Some(1));
+        b.disk().fail.truncate_write.set(Some(1));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
@@ -633,19 +634,19 @@ fn replay_preserves_an_incomplete_utf8_character_on_a_text_only_host() {
 fn editing_during_torn_merge_recovery_queues_the_bytes_on_disk() {
     crate::test_support::run_ready(async {
         let (a, mut b, id) = divergent(BASE, LOCAL, "원격 제목\n\noriginal line\n").await;
-        b.disk().truncate_write.set(Some(1));
+        b.disk().fail.truncate_write.set(Some(1));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
         );
         b.restart();
         b.disk().cannot_compare.set(true);
-        b.disk().copy_started.close();
+        b.disk().gates.copy_started.close();
         let mut replay = Box::pin(b.recover());
         assert!(replay.as_mut().now_or_never().is_none());
         let edit = "saved during recovery";
         b.disk().put(NOTE, edit);
-        b.disk().copy_started.open();
+        b.disk().gates.copy_started.open();
         replay.await.unwrap();
 
         assert_eq!(b.disk().text(NOTE).as_deref(), Some(edit));
@@ -670,10 +671,11 @@ fn replay_keeps_a_competing_copy_and_changed_source_after_reconcile_fails() {
         b.vault.policy.prefer_remote.set(true);
         b.disk().cannot_compare.set(true);
         b.disk()
+            .edits
             .competing_copy
             .replace(Some(b"other note".to_vec()));
         b.disk().atomic_create.set(true);
-        b.disk().fail_reconcile.set(true);
+        b.disk().fail.reconcile.set(true);
         assert_eq!(
             change_source_during_copy(&b, &[255]).await.unwrap_err(),
             "interrupted reconcile"
@@ -693,7 +695,7 @@ fn rename_preserves_identity_on_either_side_of_merge_recovery() {
     for recover_first in [false, true] {
         async {
             let (a, mut b, id) = divergent(BASE, LOCAL, REMOTE).await;
-            b.disk().fail_rebase.set(true);
+            b.disk().fail.rebase.set(true);
             assert_eq!(
                 b.pull(PullMode::Scheduled).await.unwrap_err(),
                 "rebase failed"
@@ -750,13 +752,13 @@ fn replay_after_saving_a_copy_discards_its_stage_and_publishes_once() {
             let (a, mut b, id) = divergent(BASE, LOCAL, remote).await;
             // Lose power during the first UTF-8 character, then again after
             // the recovery copy reaches disk but before its stage is removed.
-            b.disk().truncate_write.set(Some(2));
+            b.disk().fail.truncate_write.set(Some(2));
             assert_eq!(
                 b.pull(PullMode::Scheduled).await.unwrap_err(),
                 "interrupted write"
             );
             b.restart();
-            b.disk().interrupt_copy.set(true);
+            b.disk().fail.interrupt_copy.set(true);
             assert_eq!(
                 b.pull(PullMode::Scheduled).await.unwrap_err(),
                 "interrupted after saving copy"

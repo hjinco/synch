@@ -30,7 +30,7 @@ impl Writer for Watch<'_> {
         hash: Option<&str>,
         context: mutation::Context<'_>,
     ) -> Result<String> {
-        self.disk.event_encrypt.wait().await;
+        self.disk.gates.event_encrypt.wait().await;
         self.disk.encrypt(path, hash, context).await
     }
 }
@@ -50,7 +50,7 @@ impl Events for Watch<'_> {
         self.disk.query(q).await
     }
     async fn commit(&self, op: Op) -> Result<()> {
-        self.disk.event_commit.wait().await;
+        self.disk.gates.event_commit.wait().await;
         self.disk.commit(op).await
     }
 }
@@ -60,7 +60,7 @@ impl Observer for Watch<'_> {
         Ok(())
     }
     async fn read_file(&self, _: &()) -> Result<events::FileRead> {
-        self.disk.event_read.wait().await;
+        self.disk.gates.event_read.wait().await;
         Ok(events::FileRead::Ready(events::Content {
             hash: disk::hash(&self.disk.writer.files.borrow()[self.path]),
             stat: self.disk.stat_for(self.path),
@@ -178,7 +178,7 @@ fn delete_waits_for_rename_to_assign_the_destination_owner() {
         let id = b.entry_id("note.md").await;
         b.disk().writer.files.borrow_mut().remove("note.md");
         b.disk().put("renamed.md", "base");
-        b.disk().event_commit.close();
+        b.disk().gates.event_commit.close();
         // Bypass the serial event queue to test the coordinator's path locks directly.
         let mut rename = Box::pin(b.observe_change(
             "renamed.md",
@@ -192,7 +192,7 @@ fn delete_waits_for_rename_to_assign_the_destination_owner() {
         b.disk().writer.files.borrow_mut().remove("renamed.md");
         let mut delete = Box::pin(b.observe_change("renamed.md", Change::Delete));
         assert!(delete.as_mut().now_or_never().is_none());
-        b.disk().event_commit.open();
+        b.disk().gates.event_commit.open();
         rename.await.unwrap();
         delete.await.unwrap();
         let state = b.disk().state(&id);
@@ -213,13 +213,13 @@ fn flush_waits_for_the_watcher_transaction() {
     async {
         let (a, _) = pair();
         a.disk().put("note.md", "new");
-        a.disk().event_commit.close();
+        a.disk().gates.event_commit.close();
         let mut edit = Box::pin(a.queue_event("note.md", Change::Create));
         assert!(edit.as_mut().now_or_never().is_none());
         assert!(a.engine.core.scheduler.local.busy());
         let mut flush = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
         assert!(flush.as_mut().now_or_never().is_none());
-        a.disk().event_commit.open();
+        a.disk().gates.event_commit.open();
         assert_eq!(edit.await.unwrap(), "queued");
         flush.await.unwrap();
         assert!(!a.engine.core.scheduler.local.busy());
@@ -236,7 +236,7 @@ fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
         async {
             let (a, b) = pair();
             a.disk().put("note.md", "old");
-            a.disk().scan_read.close();
+            a.disk().gates.scan_read.close();
             let mut scan = Box::pin(queue_scan(&a).unwrap());
             assert!(scan.as_mut().now_or_never().is_none());
             a.touch();
@@ -248,7 +248,7 @@ fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
                 let store = a.engine.detach_store().unwrap();
                 a.engine.set_store(store, Default::default());
             }
-            a.disk().scan_read.open();
+            a.disk().gates.scan_read.open();
             if reattach {
                 assert!(scan.await.is_err());
                 assert!(edit.await.unwrap_err().contains("store changed"));
@@ -326,7 +326,7 @@ fn remote_write_ignores_its_echo_but_the_next_edit_reaches_the_other_device() {
         let (a, b) = pair();
         let path = "note.md";
         a.publish(path, "remote").await;
-        b.disk().installed.close();
+        b.disk().gates.installed.close();
         let mut pull = Box::pin(b.pull(PullMode::Scheduled));
         assert!(pull.as_mut().now_or_never().is_none());
         assert_eq!(b.disk().text(path).as_deref(), Some("remote"));
@@ -337,7 +337,7 @@ fn remote_write_ignores_its_echo_but_the_next_edit_reaches_the_other_device() {
         ));
         let mut echo = Box::pin(b.queue_event(path, Change::Modify));
         assert!(echo.as_mut().now_or_never().is_none());
-        b.disk().installed.open();
+        b.disk().gates.installed.open();
         let (pulled, observed) = futures_util::future::join(pull, echo).await;
         pulled.unwrap();
         assert_eq!(observed.unwrap(), "ignored");
@@ -395,9 +395,9 @@ fn stale_watcher_writes_leave_the_previous_base_for_the_next_scan() {
                     }
                 };
                 let gate = if matches!(stage, Stage::Read) {
-                    &a.disk().event_read
+                    &a.disk().gates.event_read
                 } else {
-                    &a.disk().event_encrypt
+                    &a.disk().gates.event_encrypt
                 };
                 gate.close();
                 let mut edit = Box::pin(a.queue_event(path, change));

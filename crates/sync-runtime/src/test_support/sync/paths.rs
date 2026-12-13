@@ -26,7 +26,7 @@ fn only_the_latest_config_owner_is_downloaded_and_a_loser_tombstone_keeps_the_wi
     assert_eq!(v.pull().unwrap().cursor, 4);
     assert!(v.disk.text(CONFIG).is_none());
     assert_eq!(v.disk.state("b")["remote"]["deleted"], true);
-    assert!(v.disk.conflicts.borrow().is_empty());
+    assert!(v.disk.trace.conflicts.borrow().is_empty());
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn live_config_wins_over_another_entries_tombstone_in_the_same_window() {
     assert_eq!(v.disk.text(CONFIG).as_deref(), Some("live"));
     assert_eq!(v.disk.state("b")["remote"]["deleted"], true);
     assert_eq!(v.disk.state("a")["local"]["path"], CONFIG);
-    assert!(v.disk.conflicts.borrow().is_empty());
+    assert!(v.disk.trace.conflicts.borrow().is_empty());
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn pending_content_uses_live_bytes_and_respects_the_conflict_policy() {
         assert_eq!(row["remote"]["blobId"], "a");
         assert_eq!(row["remote"]["hash"], disk::hash(b"remote"));
         if path == SHARED && live != "remote" {
-            let events = v.disk.conflicts.borrow();
+            let events = v.disk.trace.conflicts.borrow();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].entry_id, "a");
             assert_eq!(events[0].reason, "local_pending_mutation");
@@ -141,7 +141,7 @@ fn pending_content_uses_live_bytes_and_respects_the_conflict_policy() {
                 (!prefer).then_some(COPY)
             );
         } else {
-            assert!(v.disk.conflicts.borrow().is_empty());
+            assert!(v.disk.trace.conflicts.borrow().is_empty());
         }
         if live == "remote" {
             assert!(
@@ -166,7 +166,7 @@ fn binary_conflicts_preserve_exact_bytes_under_the_selected_policy() {
         v.disk.seed("a", path, 2, Some("\0\x01\x02\x03"));
         v.disk.edit("a", path, local, 2);
         assert_eq!(v.pull().unwrap().cursor, 3);
-        let events = v.disk.conflicts.borrow();
+        let events = v.disk.trace.conflicts.borrow();
         assert_eq!(events.len(), 1);
         let event = &events[0];
         assert_eq!(event.entry_id, "a");
@@ -198,7 +198,7 @@ fn adoption_transfers_identity_and_preserves_distinct_local_bytes() {
         assert_eq!(row["remote"]["hash"], disk::hash(b"same"));
         assert!(row["dirty"].is_null());
         assert_eq!(
-            v.disk.conflicts.borrow().len(),
+            v.disk.trace.conflicts.borrow().len(),
             usize::from(local != "same")
         );
         assert!(v.disk.state("draft").is_null());
@@ -259,7 +259,7 @@ fn duplicate_remote_paths_keep_the_adopted_file_and_a_separate_remote_copy() {
     assert_eq!(v.disk.text(SHARED).as_deref(), Some("same"));
     assert_eq!(v.disk.text(COPY).as_deref(), Some("same"));
     assert_eq!(v.disk.state("b")["local"]["path"], COPY);
-    let conflicts = v.disk.conflicts.borrow();
+    let conflicts = v.disk.trace.conflicts.borrow();
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].reason, "remote_path_collision");
 }
@@ -313,7 +313,7 @@ fn an_old_tombstone_preserves_unsynced_work_and_unrelated_files() {
     assert_eq!(v.disk.text("orphan.md").as_deref(), Some("untracked"));
     assert_eq!(v.disk.text("catchup.md").as_deref(), Some("catchup"));
     assert_eq!(v.disk.state("b")["remote"]["revision"], 1);
-    assert_eq!(v.disk.conflicts.borrow().len(), 1);
+    assert_eq!(v.disk.trace.conflicts.borrow().len(), 1);
     assert_eq!(v.disk.state("a")["remote"]["revision"], 2);
     assert_eq!(v.disk.state("a")["remote"]["path"], SHARED);
     let row = v.disk.state("a");
@@ -340,7 +340,7 @@ fn deleting_the_previous_config_owner_preserves_the_new_owners_pending_edit() {
     assert_eq!(v.disk.state("b"), before);
     assert_eq!(v.disk.text(CONFIG).as_deref(), Some("edited"));
     assert_eq!(v.disk.state("a")["remote"]["deleted"], true);
-    assert!(v.disk.conflicts.borrow().is_empty());
+    assert!(v.disk.trace.conflicts.borrow().is_empty());
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn a_path_swap_installs_both_owners_in_one_group() {
         assert_eq!(row["remote"]["blobId"], format!("new-{id}"));
         assert!(row["dirty"].is_null());
     }
-    assert!(v.disk.conflicts.borrow().is_empty());
+    assert!(v.disk.trace.conflicts.borrow().is_empty());
     assert!(v.disk.gate.is_empty());
 }
 
@@ -427,7 +427,10 @@ fn rename_moves_the_file_and_a_later_tombstone_removes_the_new_path() {
     );
     v.disk.seed("a", "old.md", 1, Some("same"));
     v.pull().unwrap();
-    assert_eq!(*v.disk.moves.borrow(), [("old.md".into(), "new.md".into())]);
+    assert_eq!(
+        *v.disk.trace.moves.borrow(),
+        [("old.md".into(), "new.md".into())]
+    );
     assert_eq!(v.disk.text("new.md").as_deref(), Some("same"));
     assert_eq!(v.disk.state("a")["local"]["path"], "new.md");
     assert_eq!(v.pull().unwrap().cursor, 3);
@@ -526,7 +529,7 @@ fn rolled_back_owner_keeps_its_path_and_pending_edit_in_either_order() {
             assert_eq!(*v.trace.rollbacks.borrow(), [json!(["a", SHARED, 5, 3])]);
             assert_eq!(v.disk.text(COPY).as_deref(), Some("incoming"));
             assert_eq!(v.disk.state("b")["local"]["path"], COPY);
-            assert_eq!(v.disk.conflicts.borrow().len(), 1);
+            assert_eq!(v.disk.trace.conflicts.borrow().len(), 1);
         }
     }
 }
@@ -546,7 +549,7 @@ fn diverted_remote_keeps_the_pending_owner_under_both_policies() {
         assert_eq!(v.disk.state("a"), before);
         assert_eq!(v.disk.text(SHARED).as_deref(), Some("local"));
         assert_eq!(v.disk.text(COPY).as_deref(), Some("remote"));
-        let events = v.disk.conflicts.borrow();
+        let events = v.disk.trace.conflicts.borrow();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].entry_id, "b");
         assert_eq!(events[0].reason, "remote_path_collision");
@@ -575,7 +578,7 @@ fn local_and_remote_copies_reserve_distinct_names_in_both_write_modes() {
         assert_eq!(v.disk.text(&local).as_deref(), Some("local"));
         assert!(v.disk.state("draft").is_null());
         assert!(v.mutations().now_or_never().unwrap().unwrap().is_empty());
-        let events = v.disk.conflicts.borrow();
+        let events = v.disk.trace.conflicts.borrow();
         assert_eq!(events.len(), 2);
         for (id, reason, path) in [
             ("draft", "local_pending_mutation", local.as_str()),
@@ -689,7 +692,7 @@ fn rename_into_selection_leaves_the_excluded_source_untouched() {
     assert_eq!(v.pull().unwrap().cursor, 2);
     assert_eq!(v.disk.text(source).as_deref(), Some("private"));
     assert_eq!(v.disk.text(SHARED).as_deref(), Some("remote"));
-    assert!(v.disk.moves.borrow().is_empty());
+    assert!(v.disk.trace.moves.borrow().is_empty());
 }
 
 #[test]
@@ -750,7 +753,7 @@ fn rename_with_changed_content_moves_the_file_and_replaces_its_metadata() {
             .flat_map(|app| &app.writes)
             .any(|write| matches!(write, Write::Remove { .. }))
     );
-    assert_eq!(*v.disk.moves.borrow(), [(old.into(), new.into())]);
+    assert_eq!(*v.disk.trace.moves.borrow(), [(old.into(), new.into())]);
     assert_eq!(v.disk.text(old), None);
     assert_eq!(v.disk.text(new).as_deref(), Some("renamed content"));
     assert_eq!(
@@ -819,7 +822,7 @@ fn remote_copy_names_are_ignored_and_replanning_reuses_the_first_free_name() {
         assert_eq!(v.disk.text(SHARED).as_deref(), Some("first"));
         assert_eq!(v.disk.text(COPY).as_deref(), Some("second"));
         assert_eq!(v.disk.writer.files.borrow().len(), 2);
-        let events = v.disk.conflicts.borrow();
+        let events = v.disk.trace.conflicts.borrow();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].entry_id, "b");
         assert_eq!(events[0].reason, "remote_path_collision");
@@ -846,7 +849,7 @@ fn unobserved_edits_survive_a_full_window_at_both_concurrency_limits() {
         }
         assert_eq!(v.pull().unwrap().cursor, count);
         assert!(v.mutations().now_or_never().unwrap().unwrap().is_empty());
-        assert_eq!(v.disk.conflicts.borrow().len(), count as usize);
+        assert_eq!(v.disk.trace.conflicts.borrow().len(), count as usize);
         for i in 1..=count {
             assert_eq!(
                 v.disk.text(&format!("{i}.txt")).unwrap(),
@@ -879,7 +882,7 @@ fn unobserved_edit_survives_remote_rename_or_delete() {
             v.disk.text("moved.md").as_deref(),
             (!delete).then_some("remote")
         );
-        let conflicts = v.disk.conflicts.borrow();
+        let conflicts = v.disk.trace.conflicts.borrow();
         assert_eq!(conflicts.len(), 1);
         assert_eq!(
             v.disk
@@ -896,7 +899,7 @@ fn competing_creation_preserves_both_copies_and_reports_only_the_final_name() {
     v.disk.blobs.insert("a".into(), vec![2]);
     v.disk.seed("a", "image.png", 2, Some("\0"));
     v.disk.edit("a", "image.png", "\x01", 2);
-    v.disk.competing_copy.replace(Some(vec![3]));
+    v.disk.edits.competing_copy.replace(Some(vec![3]));
     assert_eq!(v.pull().unwrap().cursor, 3);
     let first = "image.sync-conflict-20260102-030405.png";
     let second = "image.sync-conflict-20260102-030405-2.png";
@@ -904,7 +907,7 @@ fn competing_creation_preserves_both_copies_and_reports_only_the_final_name() {
     assert_eq!(files[first], [3]);
     assert_eq!(files[second], [1]);
     assert_eq!(files["image.png"], [2]);
-    let conflicts = v.disk.conflicts.borrow();
+    let conflicts = v.disk.trace.conflicts.borrow();
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].conflict_path.as_deref(), Some(second));
 }

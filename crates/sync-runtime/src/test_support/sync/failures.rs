@@ -18,18 +18,18 @@ fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
             apply(&v.disk.tables, json!({"markDirty":{"mutation":dirty}})).unwrap();
         }
         let before = v.disk.state("a");
-        v.disk.fail_write.set(Some("note.md"));
-        v.disk.fail_notify.set(notify);
+        v.disk.fail.write.set(Some("note.md"));
+        v.disk.fail.notify.set(notify);
         let err = v.pull().err().unwrap();
         assert!(err.contains("write failed"));
         assert_eq!(err.contains("notification failed"), notify);
         assert_eq!(v.disk.state("a"), before);
         assert_eq!(v.disk.text("note.md").as_deref(), Some("local"));
         assert!(v.disk.gate.is_empty());
-        assert!(v.disk.invalidated.get());
+        assert!(v.disk.trace.invalidated.get());
         assert_eq!(v.cursor.get(), 0);
 
-        v.disk.fail_notify.set(false);
+        v.disk.fail.notify.set(false);
         assert_eq!(v.pull().unwrap().cursor, 2);
         assert_eq!(v.disk.text("note.md").as_deref(), Some("remote"));
         let after = v.disk.state("a");
@@ -47,14 +47,14 @@ fn failed_cleanup_keeps_committed_content_and_does_not_checkpoint() {
             vec![page(1, false, vec![state("a", 1)])],
             &[("a", "remote")],
         );
-        v.disk.fail_cleanup.set(Some(error));
+        v.disk.fail.cleanup.set(Some(error));
         v.options = Options {
             atomic_writes: false,
             ..options()
         };
         assert_eq!(v.pull().err().unwrap(), error);
         assert_eq!(v.cursor.get(), 0);
-        assert!(v.disk.invalidated.get());
+        assert!(v.disk.trace.invalidated.get());
         assert_eq!(v.disk.text("a.md").as_deref(), Some("remote"));
         assert_eq!(v.disk.state("a")["remote"]["revision"], 1);
         v.source
@@ -80,7 +80,7 @@ fn a_later_failure_preserves_the_completed_group_and_its_conflict_copy() {
         if download {
             v.fail.content = Some("b".into());
         } else {
-            v.disk.fail_write.set(Some("b.md"));
+            v.disk.fail.write.set(Some("b.md"));
         }
         v.options.concurrency = 1;
         let result = v.pull();
@@ -102,7 +102,7 @@ fn a_later_failure_preserves_the_completed_group_and_its_conflict_copy() {
         v.fail.content = None;
         assert_eq!(v.pull().unwrap().cursor, 3);
         assert_eq!(v.disk.text("b.md").as_deref(), Some("second"));
-        assert_eq!(v.disk.conflicts.borrow().len(), 1);
+        assert_eq!(v.disk.trace.conflicts.borrow().len(), 1);
         assert_eq!(*v.trace.downloads.borrow(), ["a", "b", "b"]);
     }
 }
@@ -121,7 +121,7 @@ fn a_failed_download_cannot_change_a_pending_edit_or_its_base() {
     assert_eq!(v.cursor.get(), 0);
     assert_eq!(v.disk.state("a"), before);
     assert_eq!(v.disk.text("a.md").as_deref(), Some("local"));
-    assert!(v.disk.conflicts.borrow().is_empty());
+    assert!(v.disk.trace.conflicts.borrow().is_empty());
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn failure_after_install_restores_store_state_and_releases_suppression() {
         v.disk.seed("a", "note.md", 1, Some("base"));
         v.disk.edit("a", "note.md", "local", 1);
         let before = v.disk.state("a");
-        v.disk.fail_complete.set(Some(error));
+        v.disk.fail.complete.set(Some(error));
         assert_eq!(v.pull().err().unwrap(), error);
         assert_eq!(v.disk.text("note.md").as_deref(), Some("remote"));
         assert_eq!(v.disk.state("a"), before);
@@ -150,7 +150,7 @@ fn a_rejected_install_can_replan_but_a_torn_write_requires_recovery() {
     for torn in [false, true] {
         let disk = Disk::default();
         let path = "a.md";
-        disk.prepare(
+        disk.staging.prepare(
             &Download {
                 state: &state("a", 1),
                 final_path: path,
@@ -162,7 +162,7 @@ fn a_rejected_install_can_replan_but_a_torn_write_requires_recovery() {
             b"remote".to_vec(),
         );
         if torn {
-            disk.truncate_write.set(Some(3));
+            disk.fail.truncate_write.set(Some(3));
         } else {
             disk.put(path, "concurrent edit");
         }
@@ -216,7 +216,7 @@ fn rejected_remove_can_only_replan_before_the_first_mutation() {
         }
         assert_eq!(disk.state("a"), before);
         assert_eq!(disk.text("b.md").as_deref(), Some("concurrent edit"));
-        assert!(disk.removals.borrow().is_empty());
+        assert!(disk.trace.removals.borrow().is_empty());
         assert!(disk.gate.is_empty());
     }
 }
@@ -268,7 +268,7 @@ fn a_save_from_the_start_notification_survives_an_atomic_pull_or_delete() {
         };
         let v = Vault::write_files(vec![page(2, false, vec![incoming])], &[("a", "remote")]);
         v.disk.seed("a", path, 1, Some("base"));
-        v.disk.save_on_start.replace(Some("last edit".into()));
+        v.disk.edits.save_on_start.replace(Some("last edit".into()));
         assert_eq!(v.pull().unwrap().cursor, 2);
         assert_eq!(v.disk.text(path).as_deref(), (!remove).then_some("remote"));
         assert_eq!(
@@ -299,7 +299,10 @@ fn an_edit_after_the_conflict_copy_survives_atomic_install_and_removal() {
         v.disk.seed("a", path, 1, Some("base"));
         v.disk.edit("a", path, "first edit", 1);
         let before = v.disk.state("a");
-        v.disk.save_on_conflict.replace(Some("second edit".into()));
+        v.disk
+            .edits
+            .save_on_conflict
+            .replace(Some("second edit".into()));
         assert_eq!(v.pull().err().as_deref(), Some("stale"));
         assert_eq!(v.cursor.get(), 0);
         assert_eq!(v.disk.state("a"), before);

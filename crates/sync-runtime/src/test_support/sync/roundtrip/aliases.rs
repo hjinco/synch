@@ -88,10 +88,10 @@ fn scan_and_delayed_watcher_use_the_stored_folder_spelling() {
             }
             // An excluded storage spelling must be filtered before opening the file.
             if excluded {
-                a.disk().scan_read.close();
+                a.disk().gates.scan_read.close();
             }
             a.edit(NOTE, "private").await;
-            a.disk().scan_read.open();
+            a.disk().gates.scan_read.open();
             assert_eq!(
                 a.vault.mutations().await.unwrap().len(),
                 usize::from(!excluded)
@@ -382,7 +382,7 @@ fn interrupted_download_recovers_the_directory_spelling_with_and_without_sibling
             .await;
             a.push().await.unwrap();
             // The full write landed, but its acknowledgement was lost.
-            b.disk().truncate_write.set(Some("remote".len()));
+            b.disk().fail.truncate_write.set(Some("remote".len()));
             assert_eq!(
                 b.pull(PullMode::Scheduled).await.unwrap_err(),
                 "interrupted write"
@@ -430,7 +430,7 @@ fn case_only_remote_rename_keeps_the_entry_without_a_conflict_or_upload() {
         assert_eq!(b.disk().state(&id)["remote"]["revision"], 2);
         assert_eq!(b.disk().text("Note.md").as_deref(), Some("base"));
         assert_eq!(b.disk().writer.files.borrow().len(), 1);
-        assert!(b.disk().conflicts.borrow().is_empty());
+        assert!(b.disk().trace.conflicts.borrow().is_empty());
         assert_eq!(b.push().await.unwrap().mutations_pushed, 0);
     });
 }

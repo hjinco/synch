@@ -94,7 +94,7 @@ impl push::storage::Backend for Disk {
         self.tables()
     }
     async fn states(&self, ids: &[&str]) -> Result<Vec<Option<store::StateRow>>> {
-        self.acceptance_read.wait().await;
+        self.gates.acceptance_read.wait().await;
         store::states(self.tables(), ids).await
     }
 }
@@ -136,7 +136,8 @@ impl workspace::Files for Disk {
         .await
     }
     fn conflict(&self, id: &str, _: crate::Operation, _: &str, copy: Option<&str>) -> Result<()> {
-        self.push_copies
+        self.trace
+            .push_copies
             .borrow_mut()
             .push((id.into(), copy.map(str::to_owned)));
         Ok(())

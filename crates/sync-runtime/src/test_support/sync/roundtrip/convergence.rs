@@ -93,7 +93,7 @@ fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
         a.live.lose_reply.set(true);
         assert_eq!(a.push().await.err().unwrap(), live::REPLY_LOST);
         a.restart();
-        b.disk().fail_write.set(Some(PATH));
+        b.disk().fail.write.set(Some(PATH));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -111,7 +111,7 @@ fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
         assert_eq!(b.copies(), ["second"]);
         assert_eq!(c.copies(), ["third"]);
         for (d, path) in [(&b, "second.bin"), (&c, "third.bin")] {
-            let copy = d.disk().conflicts.borrow()[0]
+            let copy = d.disk().trace.conflicts.borrow()[0]
                 .conflict_path
                 .clone()
                 .unwrap();

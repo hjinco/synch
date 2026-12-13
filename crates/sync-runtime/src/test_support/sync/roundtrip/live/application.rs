@@ -584,7 +584,7 @@ fn one_shot_pull_commits_each_page_and_resumes_after_a_failed_write() {
         a.remote.page_limit.set(Some(1));
         a.publish("first.md", "one").await;
         a.publish("second.md", "two").await;
-        b.disk().fail_write.set(Some("second.md"));
+        b.disk().fail.write.set(Some("second.md"));
         let first = b.engine.sync_once(&b, |_| Ok(())).await;
         assert!(!first.is_ok_and(|result| result.complete));
         assert_eq!(b.cursor(), 1);

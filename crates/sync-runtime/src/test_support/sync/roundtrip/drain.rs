@@ -38,7 +38,7 @@ fn reordered_batch_replies_preserve_a_new_edit_and_reuse_the_renamed_blob() {
         assert_eq!(a.remote.uploads.get(), 5);
         assert_eq!(a.cursor(), 6);
         assert!(a.vault.mutations().await.unwrap().is_empty());
-        assert!(a.disk().push_copies.borrow().is_empty());
+        assert!(a.disk().trace.push_copies.borrow().is_empty());
         for (id, path, body, reused) in [
             (&edit, "edit.md", "newer", false),
             (&rename, "moved.md", "moved body", true),
@@ -267,7 +267,7 @@ fn reattachment_discards_late_acknowledgements_and_retries_the_same_mutation() {
             let id = a.entry_id("note.md").await;
             let before = a.disk().state(&id);
             let gate = if during_snapshot {
-                &a.disk().acceptance_read
+                &a.disk().gates.acceptance_read
             } else {
                 a.commit_reply()
             };

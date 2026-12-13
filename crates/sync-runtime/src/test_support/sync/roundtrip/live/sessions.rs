@@ -212,7 +212,7 @@ fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
             let session = || a.replica_session(&socket);
             a.download().close();
             if fail {
-                a.disk().fail_write.set(Some(PATH));
+                a.disk().fail.write.set(Some(PATH));
             }
             let mut pull = Box::pin(a.engine.pull_only(session()).unwrap());
             assert!(pull.as_mut().now_or_never().is_none());
@@ -744,7 +744,7 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
             let deletion = b.disk().state(&old)["dirty"].clone();
             let pending_owner = b.disk().state(&owner)["dirty"].clone();
             let cursor = b.cursor();
-            let writes = b.disk().writes.borrow().len();
+            let writes = b.disk().trace.writes.borrow().len();
             b.vault.gates.targeted.open();
             push.await.unwrap();
             assert_eq!(
@@ -760,7 +760,7 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
                 [&old, &owner, &old].map(String::as_str)
             );
             assert!(b.vault.mutations().await.unwrap().is_empty());
-            assert_eq!(b.disk().writes.borrow().len(), writes);
+            assert_eq!(b.disk().trace.writes.borrow().len(), writes);
             assert_eq!(b.disk().text(path).as_deref(), Some("owner"));
             assert_eq!(b.entry_id(path).await, owner);
             assert_eq!(

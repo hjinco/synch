@@ -60,12 +60,12 @@ impl host::WriteGuard<String> for encrypted::Host<JournalContext<'_>> {
 
 impl host::EntryWrites<String> for encrypted::Host<JournalContext<'_>> {
     async fn run(&self, op: store::Op) -> Result<()> {
-        if matches!(op, store::Op::Reconcile(_)) && self.context.disk.fail_reconcile.replace(false)
+        if matches!(op, store::Op::Reconcile(_)) && self.context.disk.fail.reconcile.replace(false)
         {
             return Err("interrupted reconcile".into());
         }
         // Simulate termination between store writes, including the attempted rollback.
-        if self.context.disk.interrupt_commit.get() && matches!(op, store::Op::ApplyLocal(_)) {
+        if self.context.disk.fail.interrupt_commit.get() && matches!(op, store::Op::ApplyLocal(_)) {
             self.context.disk.tables.offline.set(true);
             return Err("commit interrupted".into());
         }
@@ -75,7 +75,7 @@ impl host::EntryWrites<String> for encrypted::Host<JournalContext<'_>> {
                 require_base_blob: true,
                 ..
             }
-        ) && self.context.disk.fail_rebase.replace(false)
+        ) && self.context.disk.fail.rebase.replace(false)
         {
             return Err("rebase failed".into());
         }
@@ -97,10 +97,11 @@ impl host::JournalIo<String, Vec<u8>> for encrypted::Host<JournalContext<'_>> {
     async fn journal(&self, id: &str) -> Result<Option<host::Stored<Vec<u8>>>> {
         self.context
             .disk
+            .trace
             .journal_reads
-            .set(self.context.disk.journal_reads.get() + 1);
+            .set(self.context.disk.trace.journal_reads.get() + 1);
         let journal = self.context.disk.journals.borrow().get(id).map(copy);
-        self.context.disk.journal_read.wait().await;
+        self.context.disk.gates.journal_read.wait().await;
         Ok(journal)
     }
     async fn put_journal(&self, j: &host::Stored<Vec<u8>>) -> Result<()> {
@@ -115,7 +116,7 @@ impl host::JournalIo<String, Vec<u8>> for encrypted::Host<JournalContext<'_>> {
             .faults
             .hit(Point::JournalSaved)
             .await?;
-        self.context.disk.journal_saved.wait().await;
+        self.context.disk.gates.journal_saved.wait().await;
         Ok(())
     }
     async fn remove_journal(&self, id: &str) -> Result<()> {
@@ -145,15 +146,15 @@ impl host::FileIo for encrypted::Host<JournalContext<'_>> {
         Ok(path.is_empty() || self.files.borrow().keys().any(|p| p.starts_with(&prefix)))
     }
     async fn write_if_absent(&self, path: &str, bytes: &Vec<u8>, operation: &str) -> Result<bool> {
-        self.context.disk.copy_started.wait().await;
-        if let Some(other) = self.context.disk.competing_copy.take() {
+        self.context.disk.gates.copy_started.wait().await;
+        if let Some(other) = self.context.disk.edits.competing_copy.take() {
             self.files.borrow_mut().insert(path.into(), other);
         }
         if self.exists(path).await? {
             return Ok(false);
         }
         self.context.disk.write_journaled(path, bytes).await?;
-        if self.context.disk.interrupt_copy.replace(false) {
+        if self.context.disk.fail.interrupt_copy.replace(false) {
             self.context
                 .disk
                 .staged_copy
@@ -197,8 +198,10 @@ impl host::FileIo for encrypted::Host<JournalContext<'_>> {
     }
     async fn restore_files(&self) -> Result<()> {
         let disk = self.context.disk;
-        disk.restore_attempts.set(disk.restore_attempts.get() + 1);
-        if disk.interrupt_restore.take() {
+        disk.trace
+            .restore_attempts
+            .set(disk.trace.restore_attempts.get() + 1);
+        if disk.fail.interrupt_restore.take() {
             return Err("interrupted".into());
         }
         Ok(())

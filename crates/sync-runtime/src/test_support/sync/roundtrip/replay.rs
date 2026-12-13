@@ -68,7 +68,7 @@ fn replay_opens_only_for_admitted_work_and_retries_after_failure() {
             state.clone(),
         )
     };
-    device.disk().interrupt_restore.set(true);
+    device.disk().fail.interrupt_restore.set(true);
     assert!(replay().now_or_never().is_none());
     assert_eq!(opens.get(), 0);
     assert_eq!(device.executor.run(replay()), Err("interrupted".into()));

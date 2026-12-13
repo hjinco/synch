@@ -123,7 +123,7 @@ fn recovery_can_itself_crash_and_preserves_a_later_offline_edit() {
     crate::test_support::run_ready(async {
         let (a, mut b) = pair();
         a.publish(PATH, "remote").await;
-        b.disk().truncate_write.set(Some(3));
+        b.disk().fail.truncate_write.set(Some(3));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
@@ -221,7 +221,7 @@ fn corrupted_reopened_ciphertext_cannot_replace_a_partial_file_or_advance_the_cu
         let (a, mut b) = pair();
         a.publish(PATH, "remote").await;
         let id = a.entry_id(PATH).await;
-        b.disk().truncate_write.set(Some(3));
+        b.disk().fail.truncate_write.set(Some(3));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
@@ -330,4 +330,26 @@ fn reopening_after_a_remote_move_or_delete_does_not_resurrect_the_old_path() {
             assert_eq!(a.remote.cursor.get(), 2, "{point:?}");
         });
     }
+}
+
+#[test]
+fn reopening_keeps_durable_files_but_resets_simulated_faults_edits_and_logs() {
+    let (mut device, _) = pair();
+    let disk = device.disk();
+    disk.write("note.md".into(), b"saved".to_vec()).unwrap();
+    disk.staged_copy.replace(Some("copy".into()));
+    disk.fail.write.set(Some("note.md"));
+    disk.edits.save_on_start.replace(Some("unsaved".into()));
+    disk.gates.journal_read.close();
+    assert_eq!(disk.trace.writes.borrow().len(), 1);
+
+    device.crash_and_reopen();
+    let disk = device.disk();
+    assert_eq!(disk.text("note.md").as_deref(), Some("saved"));
+    assert_eq!(disk.staged_copy.borrow().as_deref(), Some("copy"));
+    assert!(disk.trace.writes.borrow().is_empty());
+    assert!(disk.edits.save_on_start.borrow().is_none());
+    assert!(disk.gates.journal_read.wait().now_or_never().is_some());
+    disk.write("note.md".into(), b"new".to_vec()).unwrap();
+    assert_eq!(disk.text("note.md").as_deref(), Some("new"));
 }

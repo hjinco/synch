@@ -107,7 +107,7 @@ impl<'a> reconcile::Scan for Scanner<'a> {
     fn budget(&self) {}
     async fn hash(&self, _: &(), file: &reconcile::Listed) -> Result<String> {
         let hash = disk::hash(&self.disk.writer.files.borrow()[&file.path]);
-        self.disk.scan_read.wait().await;
+        self.disk.gates.scan_read.wait().await;
         Ok(hash)
     }
 }

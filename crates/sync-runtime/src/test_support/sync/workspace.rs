@@ -261,11 +261,11 @@ impl PayloadIo for Vault {
         if self.mode == ApplyMode::WriteFiles {
             if let Some(payloads) = &self.encrypted {
                 payloads.content(slot, r, check).await?;
-                self.disk.encrypted(id, &payloads.slot(slot)?);
+                self.disk.staging.encrypted(id, &payloads.slot(slot)?);
             } else {
                 let bytes = self.disk.blobs[r.state.blob_id.as_ref().unwrap()].clone();
                 assert_eq!(disk::hash(&bytes), r.hash);
-                self.disk.prepare(r, bytes);
+                self.disk.staging.prepare(r, bytes);
             }
         }
         Ok(())

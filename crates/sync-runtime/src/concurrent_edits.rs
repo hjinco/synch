@@ -22,12 +22,12 @@ fn check_merge(run: impl AsyncFnOnce(&Device)) {
         a.edit(NOTE, REMOTE).await;
         a.push().await.unwrap();
         let disk = b.disk();
-        disk.writes.borrow_mut().clear();
+        disk.trace.writes.borrow_mut().clear();
         run(&b).await;
 
         assert_eq!(disk.text(NOTE).as_deref(), Some(MERGED));
         assert!(disk.journals.borrow().is_empty());
-        assert!(disk.conflicts.borrow().is_empty());
+        assert!(disk.trace.conflicts.borrow().is_empty());
         assert_eq!(b.cursor(), 2);
         let state = disk.state(&id);
         assert_eq!(state["remote"]["revision"], 2);
@@ -46,7 +46,7 @@ fn unobserved_edit_writes_only_the_merge() {
         b.disk().put(NOTE, LOCAL);
         b.pull(Scheduled).await.unwrap();
         assert_eq!(
-            *b.disk().writes.borrow(),
+            *b.disk().trace.writes.borrow(),
             [(NOTE.into(), MERGED.as_bytes().to_vec())]
         );
     })
@@ -74,7 +74,7 @@ fn edits_during_download_survive_with_or_without_a_watcher_notification() {
 #[test]
 fn edit_before_journal_capture() {
     check_merge(async |b| {
-        b.disk().save_on_start.replace(Some(LOCAL.into()));
+        b.disk().edits.save_on_start.replace(Some(LOCAL.into()));
         b.pull(Scheduled).await.unwrap();
     })
 }
@@ -82,7 +82,7 @@ fn edit_before_journal_capture() {
 #[test]
 fn edit_after_download_journal_save() {
     check_merge(async |b| {
-        let saved = &b.disk().journal_saved;
+        let saved = &b.disk().gates.journal_saved;
         saved.close();
         let mut pull = Box::pin(b.pull(Scheduled));
         assert!(pull.as_mut().now_or_never().is_none());
@@ -96,7 +96,7 @@ fn edit_after_download_journal_save() {
 fn watcher_edit_after_merge_journal_save() {
     check_merge(async |b| {
         b.edit(NOTE, "Title\n\nearlier edit\n").await;
-        let saved = &b.disk().journal_saved;
+        let saved = &b.disk().gates.journal_saved;
         saved.close();
         let mut pull = Box::pin(b.pull(Scheduled));
         assert!(pull.as_mut().now_or_never().is_none());
@@ -119,11 +119,11 @@ fn stale_scan_cannot_replace_merge() {
     check_merge(async |b| {
         b.edit(NOTE, LOCAL).await;
         b.touch();
-        b.disk().scan_read.close();
+        b.disk().gates.scan_read.close();
         let mut scan = Box::pin(b.scan());
         assert!(scan.as_mut().now_or_never().is_none());
         b.pull(Scheduled).await.unwrap();
-        b.disk().scan_read.open();
+        b.disk().gates.scan_read.open();
         scan.await.unwrap();
     })
 }
@@ -134,7 +134,7 @@ fn pull_waits_for_the_watcher_commit_before_rebasing_the_edit() {
         let id = b.entry_id(NOTE).await;
         b.touch();
         b.disk().put(NOTE, LOCAL);
-        let commit = &b.disk().event_commit;
+        let commit = &b.disk().gates.event_commit;
         commit.close();
         let mut edit = Box::pin(b.notify(NOTE, Change::Modify));
         assert!(edit.as_mut().now_or_never().is_none());

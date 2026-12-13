@@ -317,7 +317,7 @@ fn a_failed_write_can_replay_the_same_page_from_the_previous_cursor() {
         .script()
         .borrow_mut()
         .push_back(Ok(page(5, false, entries)));
-    d.vault.disk.fail_write.set(Some("notes/a.md"));
+    d.vault.disk.fail.write.set(Some("notes/a.md"));
     assert!(d.run().unwrap_err().contains("write failed"));
     assert_eq!(d.vault.cursor.get(), 4);
     assert!(d.vault.disk.state("note").is_null());

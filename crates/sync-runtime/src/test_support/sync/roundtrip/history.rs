@@ -381,7 +381,7 @@ fn restored_note_reaches_both_a_restarted_replica_and_one_that_missed_deletion()
         .await
         .unwrap();
         assert_eq!(result.restored, 1);
-        b.disk().fail_write.set(Some(NOTE));
+        b.disk().fail.write.set(Some(NOTE));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
