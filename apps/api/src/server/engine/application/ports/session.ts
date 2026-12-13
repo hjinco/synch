@@ -1,13 +1,14 @@
 import type { StorageStatusSnapshot, VaultPolicySnapshot } from "../../domain/vault-health/state";
-import type { EntryAuthor } from "../../domain/replication/types";
+import type { SocketAuthorization } from "../../domain/access/socket-policy";
 
-export type EntrySession = EntryAuthor & Pick<SocketSession, "accessVersion">;
+export type EntrySession = SocketAuthorization & {
+	/** Only WebSocket requests can use a renewed deadline after waiting. */
+	connectionId?: string;
+	/** Unix milliseconds, persisted across Durable Object hibernation. */
+	authExpiresAt: number;
+};
 
-export type SocketSession = {
-	accessVersion?: number;
-	userId: string;
-	localVaultId: string;
-	vaultId: string;
+export type SocketSession = EntrySession & {
 	displayName: string;
 	wantsStorageStatus: boolean;
 	wantsPresence: boolean;
@@ -16,7 +17,12 @@ export type SocketSession = {
 };
 
 export interface VaultConnections {
-	listSocketSessions(): { connectionId: string; session: SocketSession }[];
+	readSocketSession(connectionId: string): SocketSession | null;
+	listSocketSessions(): {
+		connectionId: string;
+		session: SocketSession;
+		close(code: number, reason: string): void;
+	}[];
 	closeSocket(connectionId: string, code: number, reason: string): void;
 	closeAllSockets(code: number, reason: string): void;
 	broadcastStorageStatus(update: { storageStatus: StorageStatusSnapshot }): void;

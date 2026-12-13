@@ -198,6 +198,7 @@ export class PersistentMaintenanceScheduler implements MaintenanceScheduler, Mai
 
 function isMaintenanceJobKey(value: string): value is MaintenanceJobKey {
 	return (
+		value === "socket_expiry" ||
 		value === "blob_gc" ||
 		value === "health_summary_flush"
 	);

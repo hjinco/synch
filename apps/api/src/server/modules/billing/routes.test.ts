@@ -12,7 +12,7 @@ import { registerBillingRoutes } from "./routes";
 const authMocks = { readSession: vi.fn<SessionReader["readSession"]>() };
 const signedIn = {
 	user: { id: "user-1", email: "user@example.com", name: "User" },
-	session: { activeOrganizationId: null },
+	session: { id: "session", expiresAt: Date.now() + 60000, activeOrganizationId: null },
 };
 
 const trustedOrigin = "https://app.example";

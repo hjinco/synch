@@ -6,6 +6,7 @@ pub const CURSOR_AHEAD: &str = "cursor_ahead_of_server";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Hello,
+    Reauthenticate,
     States,
     Versions,
     Deleted,
@@ -45,6 +46,13 @@ impl Request {
         };
         match self {
             Hello => spec("hello", Wrap("lastKnownCursor"), "hello_ack", "hello", &[]),
+            Reauthenticate => spec(
+                "reauthenticate",
+                Wrap("token"),
+                "reauthenticated",
+                "reauthenticate",
+                &[],
+            ),
             States => spec(
                 "list_entry_states",
                 Fields(&["sinceCursor", "targetCursor", "after", "limit", "entryIds"]),

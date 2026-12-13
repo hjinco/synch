@@ -7,6 +7,8 @@ import { ACTIVE_WITHOUT_RECENT_COMMIT_MS } from "../../domain/vault-health/healt
 import type { HealthStateStore, VaultHealthSnapshot } from "../ports/health-store";
 import { createTestDurableObjectState, type TestJob } from "../../../../../test/helpers/maintenance-state";
 
+const noSockets = { listSocketSessions: () => [] };
+
 describe("maintenance health flush drain", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
@@ -36,7 +38,7 @@ describe("maintenance health flush drain", () => {
 			scheduler,
 		);
 
-		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, now);
+		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, noSockets, now);
 
 		// Overdue job makes defer a no-op; the returned nextDueAt must reschedule.
 		expect(job).toMatchObject({
@@ -70,7 +72,7 @@ describe("maintenance health flush drain", () => {
 			scheduler,
 		);
 
-		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, now);
+		await runMaintenance(scheduler, { runScheduledGc: async () => () => null }, healthService, noSockets, now);
 
 		expect(job.dueAt).toBe(0);
 		expect(ctx.storage.deleteAlarm).toHaveBeenCalled();

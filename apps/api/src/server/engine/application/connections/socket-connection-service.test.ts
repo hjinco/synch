@@ -17,6 +17,8 @@ describe("SocketConnectionService", () => {
 
 		await expect(service.prepareSocketSession("token", "vault-1")).resolves.toEqual({
 			userId: "user-1",
+			sid: "session",
+			authExpiresAt: 901_000,
 			localVaultId: "local-vault-1",
 			vaultId: "vault-1",
 			displayName: "User",
@@ -29,6 +31,20 @@ describe("SocketConnectionService", () => {
 		expect(syncTokenVerifier.verifySyncToken).toHaveBeenCalledWith("token", "vault-1");
 		expect(vaultInitializer.ensureVaultState).toHaveBeenCalledWith("vault-1");
 		expect(healthSummaryScheduler.scheduleSummaryFlush).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		{ sub: "other" }, { sid: "other" }, { vaultId: "other" },
+		{ localVaultId: "other" }, { accessVersion: 2 },
+	])("rejects a renewal that changes the socket identity or access version %o", async (change) => {
+		const verifier = createSyncTokenVerifier();
+		const service = new SocketConnectionService(
+			() => 1_000, verifier, { ensureVaultState: vi.fn() }, { scheduleSummaryFlush: vi.fn() },
+		);
+		const session = await service.prepareSocketSession("token", "vault-1");
+		const claims = await verifier.verifySyncToken("token", "vault-1");
+		vi.mocked(verifier.verifySyncToken).mockResolvedValue({ ...claims, ...change });
+		await expect(service.prepareRenewal(session, "new")).rejects.toThrow("invalid_token");
 	});
 
 	it("does not initialize when token verification fails", async () => {
@@ -67,6 +83,8 @@ function createSyncTokenVerifier(): SyncTokenVerifier {
 	return {
 		verifySyncToken: vi.fn(async (_token: string | null | undefined, vaultId = "vault-1") => ({
 			sub: "user-1",
+			sid: "session",
+			socketExp: 901,
 			vaultId,
 			localVaultId: "local-vault-1",
 			displayName: "User",

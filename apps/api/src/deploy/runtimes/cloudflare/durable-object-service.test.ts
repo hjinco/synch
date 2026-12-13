@@ -7,6 +7,23 @@ const OPEN = 1;
 const CLOSED = 3;
 
 describe("CoordinatorSocketService", () => {
+	it("lists and closes live sockets with one platform enumeration", () => {
+		const first = testSocket(testSession());
+		const second = testSocket(testSession());
+		const closed = testSocket(testSession(), { readyState: CLOSED });
+		const state = testDurableObjectState([first, closed, second]);
+		const service = new CoordinatorSocketService(state);
+
+		const sessions = service.listSocketSessions();
+		expect(sessions).toHaveLength(2);
+		for (const socket of sessions) socket.close(1012, "refresh sync credentials");
+
+		expect(state.getWebSockets).toHaveBeenCalledTimes(1);
+		expect(first.close).toHaveBeenCalledOnce();
+		expect(second.close).toHaveBeenCalledOnce();
+		expect(closed.close).not.toHaveBeenCalled();
+	});
+
 	it("preserves the access version after a socket attachment is restored", () => {
 		const session = testSession({ accessVersion: 3 });
 		let attachment: unknown;
@@ -131,7 +148,7 @@ describe("CoordinatorSocketService", () => {
 		expect(ignored.send).not.toHaveBeenCalled();
 	});
 
-	it("defaults displayName when reading an older socket attachment", () => {
+	it("closes a legacy attachment without session binding on wake", () => {
 		const socket = {
 			readyState: OPEN,
 			send: vi.fn(),
@@ -145,16 +162,9 @@ describe("CoordinatorSocketService", () => {
 		} as unknown as WebSocket;
 		const service = new CoordinatorSocketService(testDurableObjectState([socket]));
 
-		expect(service.readSocketSession("conn-1")).toEqual({
-			userId: "user-1",
-			localVaultId: "local-vault-1",
-			vaultId: "vault-1",
-			displayName: "",
-			wantsStorageStatus: false,
-			wantsPresence: false,
-			presenceEntryId: null,
-			presenceWatchEntryIds: [],
-		});
+		expect(service.readSocketSession("conn-1")).toBeNull();
+		service.closeExpiredSockets();
+		expect(socket.close).toHaveBeenCalledWith(1012, "refresh sync credentials");
 	});
 });
 
@@ -164,6 +174,8 @@ function testSession(overrides: Partial<SocketSession> = {}): SocketSession {
 		localVaultId: "local-vault-1",
 		vaultId: "vault-1",
 		displayName: "User",
+		sid: "sid-1",
+		authExpiresAt: Number.MAX_SAFE_INTEGER,
 		wantsStorageStatus: false,
 		wantsPresence: false,
 		presenceEntryId: null,

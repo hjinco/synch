@@ -34,6 +34,47 @@ async function createControlService(socket: SocketGateway) {
 }
 
 describe("coordinator websocket control messages", () => {
+	it("requests a reconnect instead of processing a frame after the authorization deadline", async () => {
+		const sockets = socketServiceMock(testSocketSession({ authExpiresAt: Date.now() - 1 }));
+		const service = await createControlService(sockets);
+		await service.handleSocketMessage(JSON.stringify({ type: "hello", requestId: "late", lastKnownCursor: 0 }));
+		expect(sockets.closeSocket).toHaveBeenCalledWith("test", 1012, "refresh sync credentials");
+		expect(sockets.sendSocketMessage).not.toHaveBeenCalled();
+	});
+
+	it("keeps subscription changes made during verification and updates only the deadline", async () => {
+		const session = testSocketSession({ ...author, authExpiresAt: Date.now() + 30_000 });
+		const sockets = socketServiceMock(session);
+		const service = await createControlService(sockets);
+		const pending = service.handleSocketMessage(JSON.stringify({
+			type: "reauthenticate", requestId: "renew", token: "new",
+		}));
+		const latest = { ...session, wantsStorageStatus: true, wantsPresence: true, presenceWatchEntryIds: ["entry"] };
+		vi.mocked(sockets.readSocketSession).mockReturnValue(latest);
+		await pending;
+		expect(sockets.attachSocketSession).toHaveBeenCalledWith("test", {
+			...latest, authExpiresAt: Math.floor(author.authExpiresAt / 1000) * 1000,
+		});
+		expect(sockets.sendSocketMessage).toHaveBeenCalledWith("test", {
+			type: "reauthenticated", requestId: "renew", reauthenticateAfterMs: expect.any(Number),
+		});
+		expect(sockets.closeSocket).not.toHaveBeenCalled();
+	});
+
+	it("never revives a session that expired while verifying the new token", async () => {
+		vi.useFakeTimers();
+		const session = testSocketSession({ ...author, authExpiresAt: Date.now() + 1_000 });
+		const sockets = socketServiceMock(session);
+		const service = await createControlService(sockets);
+		const pending = service.handleSocketMessage(JSON.stringify({
+			type: "reauthenticate", requestId: "renew", token: "new",
+		}));
+		vi.advanceTimersByTime(1_000);
+		await pending;
+		expect(sockets.attachSocketSession).not.toHaveBeenCalled();
+		expect(sockets.closeSocket).toHaveBeenCalledWith("test", 1012, "refresh sync credentials");
+	});
+
 	it("loads subscription limits only when initializing a new vault", async () => {
 		const limits = { ...DEFAULT_TEST_LIMITS, storageLimitBytes: 50_000_000 };
 		const initialLimits = { readInitialVaultLimits: vi.fn(async () => limits) };
@@ -87,7 +128,7 @@ describe("coordinator websocket control messages", () => {
 			}),
 		);
 
-		expect(commitMutations).toHaveBeenCalledWith(session, {
+		expect(commitMutations).toHaveBeenCalledWith({ ...session, connectionId: "test" }, {
 			type: "commit_mutations",
 			requestId: "request-commit",
 			mutations: [
@@ -227,7 +268,7 @@ describe("coordinator websocket control messages", () => {
 			}),
 		);
 
-		expect(restoreEntryVersion).toHaveBeenCalledWith(session, {
+		expect(restoreEntryVersion).toHaveBeenCalledWith({ ...session, connectionId: "test" }, {
 			type: "restore_entry_version",
 			requestId: "request-restore",
 			entryId: testId("entry-1"),
@@ -270,6 +311,7 @@ describe("coordinator websocket control messages", () => {
 			requestId: "request-hello",
 			cursor: 0,
 			presenceSupported: true,
+			reauthenticateAfterMs: expect.any(Number),
 			policy: {
 				storageLimitBytes: DEFAULT_TEST_LIMITS.storageLimitBytes,
 				maxFileSizeBytes: 10_000_000,

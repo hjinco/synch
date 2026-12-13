@@ -28,6 +28,8 @@ export function registerSyncAccessRoutes(
 			return c.json(
 				await deps.syncTokenIssuer.issueSyncToken({
 					userId: c.var.user.id,
+					sessionId: c.var.authSession.id,
+					sessionExpiresAt: c.var.authSession.expiresAt,
 					vaultId: body.vaultId,
 					localVaultId: body.localVaultId,
 					...(body.resumeSync === true ? { resumeSync: true } : {}),

@@ -18,9 +18,9 @@ export class CoordinatorSyncAccessService {
 	constructor(
 		private readonly now: () => number,
 		private readonly store: SyncAccessStore,
-		private readonly sockets: Pick<VaultConnections, "listSocketSessions" | "closeSocket">,
+		private readonly sockets: Pick<VaultConnections, "listSocketSessions">,
 		private readonly readSnapshot: (vaultId: string) => Promise<SyncAccessSnapshot>,
-		private readonly tokenLifetimeMs: number,
+		private readonly authorizationLifetimeMs: number,
 		private readonly isSyncPaused: () => boolean,
 	) {}
 
@@ -61,7 +61,7 @@ export class CoordinatorSyncAccessService {
 		const refresh = this.refreshTail.catch(() => {}).then(async () => {
 			const snapshot = await this.readSnapshot(vaultId);
 			const now = this.now();
-			const changes = reconcileSharing(this.load(now), snapshot, now + this.tokenLifetimeMs);
+			const changes = reconcileSharing(this.load(now), snapshot, now + this.authorizationLifetimeMs);
 			try {
 				for (const record of changes.writes) this.store.writeRevocation(record);
 				if (changes.remove) this.store.deleteRevocation(changes.remove);
@@ -97,9 +97,9 @@ export class CoordinatorSyncAccessService {
 
 	private closeDeniedSockets(now: number): void {
 		const records = this.load(now);
-		for (const { connectionId, session } of this.sockets.listSocketSessions()) {
+		for (const { close, session } of this.sockets.listSocketSessions()) {
 			if (sharingDenial(records, session.userId, session.accessVersion ?? 1, now)) {
-				this.sockets.closeSocket(connectionId, 1012, "vault access changed; reconnect");
+				close(1012, "vault access changed; reconnect");
 			}
 		}
 	}

@@ -5,6 +5,7 @@ import type { BlobGc } from "../blobs/gc";
 import type { HealthService } from "./health-service";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import { DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS } from "../../domain/vault-health/health-policy";
+import type { VaultConnections } from "../ports/session";
 import type { MaintenanceRunner } from "../ports/maintenance";
 
 // Only a newly requested GC deadline needs the quiet window. A running job
@@ -17,9 +18,23 @@ export function runMaintenance(
 	scheduler: Pick<MaintenanceRunner, "drain">,
 	gc: Pick<BlobGc, "runScheduledGc">,
 	health: Pick<HealthService, "flushSummary">,
+	sockets: Pick<VaultConnections, "listSocketSessions">,
 	now: number,
 ): Promise<void> {
 	return scheduler.drain({
+		// Compute the next deadline synchronously with the durable job update.
+		// An idle Cloudflare socket can otherwise answer heartbeats indefinitely.
+		socket_expiry: async (now) => () => {
+			let next: number | null = null;
+			for (const { close, session } of sockets.listSocketSessions()) {
+				if (session.authExpiresAt > now) {
+					next = Math.min(next ?? Infinity, session.authExpiresAt);
+				} else {
+					close(1012, "refresh sync credentials");
+				}
+			}
+			return next;
+		},
 		blob_gc: gc.runScheduledGc,
 		health_summary_flush: (now) => health.flushSummary({ now, throwOnError: true }),
 	}, now);

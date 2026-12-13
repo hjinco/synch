@@ -53,6 +53,7 @@ pub enum Event<T> {
     Error(Fault),
     SessionError(Vec<T>, Fault),
     Notify(Notification),
+    Renewal(T, Option<u32>),
     Heartbeat(T, Result<(), String>),
     Reply(T, Result<Request, Fault>),
 }
@@ -82,6 +83,7 @@ pub struct Session<T> {
     next_request: u64,
     pending: HashMap<String, Pending<T>>,
     reported: Option<String>,
+    renewal_ms: Option<u32>,
     pub cursor: u64,
     pub presence: bool,
     pub policy: Policy,
@@ -94,6 +96,7 @@ impl<T> Default for Session<T> {
             next_request: 0,
             pending: HashMap::new(),
             reported: None,
+            renewal_ms: None,
             cursor: 0,
             presence: false,
             policy: Policy::default(),
@@ -186,10 +189,15 @@ impl<T> Session<T> {
         };
         Ok(())
     }
+    fn renewal_delay(body: &Value) -> Option<u32> {
+        let delay = integer(&body["reauthenticateAfterMs"])?;
+        Some(delay.clamp(5_000, 14 * 60_000) as u32)
+    }
     fn hello(&mut self, body: &Value) -> Result<(), Fault> {
         let cursor = integer(&body["cursor"])
             .ok_or_else(|| Fault::invalid("sync websocket returned invalid cursor"))?;
         self.storage(body, true)?;
+        self.renewal_ms = Self::renewal_delay(body);
         self.cursor = cursor;
         self.presence = body["presenceSupported"] == true;
         Ok(())
@@ -241,11 +249,23 @@ impl<T> Session<T> {
             _ => (),
         }
         let Some(p) = id.and_then(|id| self.pending.remove(id)) else {
+            // A delayed renewal acknowledgement can arrive after its retry timer.
+            if matches!(kind, "reauthenticated" | "reauthentication_failed") {
+                return Ignore;
+            }
             return Error(Fault::Invalid(format!(
                 "sync websocket returned a response for unknown request {}",
                 id.unwrap_or("undefined")
             )));
         };
+        if p.request == Request::Reauthenticate {
+            let delay = if kind == "reauthenticated" {
+                Self::renewal_delay(&body())
+            } else {
+                None
+            };
+            return Renewal(p.token, delay);
+        }
         if p.request == Request::Heartbeat {
             return Heartbeat(p.token, Request::Heartbeat.check(kind));
         }

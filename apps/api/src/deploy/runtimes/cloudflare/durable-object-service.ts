@@ -14,7 +14,7 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 		super();
 	}
 
-	async openSocket(request: Request, socketSession: SocketSession): Promise<Response> {
+	async openSocket(request: Request, socketSession: SocketSession, onOpen: () => Promise<void>): Promise<Response> {
 		const selectedProtocol = selectSyncWebSocketProtocol(request);
 		const socketPair = new WebSocketPair();
 		const client = socketPair[0];
@@ -23,6 +23,12 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 		const connectionId = this.connectionIdFor(server);
 		this.attachSocketSession(connectionId, socketSession);
 		this.closeSupersededSockets(server, socketSession);
+		try {
+			await onOpen();
+		} catch (error) {
+			this.closeNativeSocket(server, 1012, "could not schedule session maintenance");
+			throw error;
+		}
 		return new Response(null, {
 			status: 101,
 			headers: selectedProtocol ? { "Sec-WebSocket-Protocol": selectedProtocol } : undefined,
@@ -68,7 +74,7 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 	}
 
 	protected sessionForBroadcast(socket: WebSocket): SocketSession | null {
-		return this.readSocketSession(this.connectionIdFor(socket));
+		return this.readOpenSession(socket, this.connectionIdFor(socket));
 	}
 
 	closeSocket(connectionId: string, code: number, reason: string): void {
@@ -99,15 +105,23 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 
 	readSocketSession(connectionId: string): SocketSession | null {
 		const socket = this.findSocket(connectionId);
-		if (!socket || socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) return null;
+		return socket ? this.readOpenSession(socket, connectionId) : null;
+	}
+
+	private readOpenSession(socket: WebSocket, connectionId: string): SocketSession | null {
+		if (socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) return null;
 		return this.readSocketSessionFromSocket(socket, connectionId);
 	}
 
-	listSocketSessions(): { connectionId: string; session: SocketSession }[] {
+	listSocketSessions() {
 		return this.ctx.getWebSockets().flatMap((socket) => {
 			const connectionId = this.connectionIdFor(socket);
-			const session = this.readSocketSession(connectionId);
-			return session ? [{ connectionId, session }] : [];
+			const session = this.readOpenSession(socket, connectionId);
+			return session ? [{
+				connectionId,
+				session,
+				close: (code: number, reason: string) => this.closeNativeSocket(socket, code, reason),
+			}] : [];
 		});
 	}
 
@@ -120,6 +134,8 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 		const maybeSession = attachment as Partial<SocketAttachment>;
 		if (
 			(maybeSession.connectionId !== undefined && maybeSession.connectionId !== connectionId) ||
+			typeof maybeSession.sid !== "string" || !maybeSession.sid ||
+			typeof maybeSession.authExpiresAt !== "number" || !Number.isSafeInteger(maybeSession.authExpiresAt) ||
 			typeof maybeSession.userId !== "string" ||
 			typeof maybeSession.localVaultId !== "string" ||
 			typeof maybeSession.vaultId !== "string"
@@ -130,6 +146,8 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 		) return null;
 		return {
 			userId: maybeSession.userId,
+			sid: maybeSession.sid,
+			authExpiresAt: maybeSession.authExpiresAt,
 			localVaultId: maybeSession.localVaultId,
 			vaultId: maybeSession.vaultId,
 			...(maybeSession.accessVersion === undefined ? {} : { accessVersion: maybeSession.accessVersion }),
@@ -158,6 +176,7 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 
 	protected trySend(socket: WebSocket, encoded: string): boolean {
 		if (socket.readyState !== WebSocket.OPEN) return false;
+		if (!this.checkSocketAuth(socket)) return false;
 		try {
 			socket.send(encoded);
 			return true;
@@ -165,6 +184,18 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 			if (isClosedWebSocketSendError(error)) return false;
 			throw error;
 		}
+	}
+
+	// A hibernating socket may predate session-bound credentials.
+	closeExpiredSockets(): void {
+		for (const socket of this.ctx.getWebSockets()) this.checkSocketAuth(socket);
+	}
+
+	private checkSocketAuth(socket: WebSocket): boolean {
+		const session = this.readSocketSessionFromSocket(socket, this.connectionIdFor(socket));
+		if (session && session.authExpiresAt > Date.now()) return true;
+		this.closeNativeSocket(socket, 1012, "refresh sync credentials");
+		return false;
 	}
 
 	private closeNativeSocket(socket: WebSocket, code: number, reason: string): void {

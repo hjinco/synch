@@ -20,7 +20,7 @@ export type CoordinatorHttpServices = Pick<CoordinatorApi,
 >;
 
 export type CoordinatorSocketHandshake = {
-	openSocket(request: Request, session: SocketSession): Promise<Response>;
+	openSocket(request: Request, session: SocketSession, onOpen: () => Promise<void>): Promise<Response>;
 };
 
 const policyLimitsSchema = z.object({
@@ -168,9 +168,7 @@ export function createCoordinatorApp(deps: {
 				vaultId,
 			);
 			deps.services.assertSessionAccess(session);
-			const response = await deps.socketHandshake.openSocket(request, session);
-			await deps.services.completeSocketOpen();
-			return response;
+			return deps.socketHandshake.openSocket(request, session, () => deps.services.completeSocketOpen(session));
 		},
 	);
 	app.notFound((c) =>

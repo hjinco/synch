@@ -3,13 +3,15 @@ import { VerifySyncTokenService } from "./service";
 import type { SyncTokenClaims } from "./token";
 
 const claims: SyncTokenClaims = {
+	sid: "sid-1",
+	socketExp: 901,
 	sub: "user",
 	vaultId: "vault",
 	localVaultId: "device",
 	displayName: "User",
 	scope: "vault:sync",
 	iat: 1,
-	exp: 9999999999,
+	exp: 121,
 	accessVersion: 3,
 };
 it.each(["signature", "scope", "vault"])(

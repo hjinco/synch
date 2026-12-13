@@ -56,7 +56,7 @@ it("retains an authenticated upload when cancellation arrives after token expiry
 		createVerifier: () => ({
 			verifySyncToken: async () => {
 				if (expired) throw new Error("expired token");
-				return { ...author, sub: author.userId, displayName: "user", exp: 200 };
+				return { ...author, sub: author.userId, displayName: "user", socketExp: 900, exp: 200 };
 			},
 		}),
 	});
@@ -83,7 +83,7 @@ it("revalidates the upload token after waiting for quota cleanup", async () => {
 		createVerifier: () => ({
 			verifySyncToken: async () => {
 				if (expired) throw new Error("expired token");
-				return { ...author, sub: author.userId, displayName: "user", exp: 200 };
+				return { ...author, sub: author.userId, displayName: "user", socketExp: 900, exp: 200 };
 			},
 		}),
 	});

@@ -12,6 +12,80 @@ import {
 } from "../../../support/remote/socket";
 
 describe("SyncRealtimeClient connection health", () => {
+  it("renews in place while a request and presence subscription are active", async () => {
+    vi.useFakeTimers();
+    const token = { vaultId: "vault-1", localVaultId: "local", expiresAt: 100, token: "fresh" };
+    const getSyncToken = vi.fn(async () => token).mockResolvedValueOnce({ ...token, token: "initial" });
+    const onPresenceCleared = vi.fn();
+    const { socket, session, states, errors } = await openRealtimeSession({
+      getSyncToken, reauthenticateAfterMs: 840_000, callbacks: { onPresenceCleared },
+    });
+    const initialStates = [...states];
+    await vi.advanceTimersByTimeAsync(839_999);
+    expect(socket.sent).toHaveLength(1);
+    const pending = session.detachLocalVaultFromServer();
+    await waitForSentMessage(socket, 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getSyncToken).toHaveBeenLastCalledWith({ forceRefresh: true });
+    const renewal = socket.sentMessageAt(2);
+    expect(renewal).toEqual({ type: "reauthenticate", requestId: expect.any(String), token: "fresh" });
+    socket.emitMessage({ type: "reauthenticated", requestId: renewal.requestId, reauthenticateAfterMs: 810_000 });
+    socket.emitMessage({ type: "presence_cleared", presenceId: "peer" });
+    expect(onPresenceCleared).toHaveBeenCalledOnce();
+    socket.emitMessage({ type: "local_vault_detached", requestId: socket.sentMessageAt(1).requestId });
+    await expect(pending).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(810_000);
+    expect(socket.sentMessageAt(3).type).toBe("reauthenticate");
+    expect(socket.closed).toBe(false);
+    expect(states).toEqual(initialStates);
+    expect(errors).toEqual([]);
+    session.stopAutoSync();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("retries renewal without sending another replica's credentials or a late token after close", async () => {
+    vi.useFakeTimers();
+    const token = { vaultId: "vault-1", localVaultId: "local", expiresAt: 100, token: "fresh" };
+    let release!: (value: typeof token) => void;
+    const getSyncToken = vi.fn(async () => token)
+      .mockResolvedValueOnce(token)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ...token, localVaultId: "other" })
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const { socket, session, errors } = await openRealtimeSession({ getSyncToken, reauthenticateAfterMs: 5000 });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(getSyncToken).toHaveBeenCalledTimes(4);
+    expect(socket.closed).toBe(false);
+    session.stopAutoSync();
+    release(token);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(socket.sent).toHaveLength(1);
+    expect(errors).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ignores a stalled token request that resolves after the retry succeeded", async () => {
+    vi.useFakeTimers();
+    const token = { vaultId: "vault-1", localVaultId: "local", expiresAt: 100, token: "fresh" };
+    let release!: (value: typeof token) => void;
+    const getSyncToken = vi.fn(async () => token)
+      .mockResolvedValueOnce(token)
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const { socket, session } = await openRealtimeSession({
+      getSyncToken, reauthenticateAfterMs: 5000, clientOptions: { requestTimeoutMs: 100 },
+    });
+    await vi.advanceTimersByTimeAsync(10_100);
+    const renewal = socket.sentMessageAt(1);
+    expect(renewal).toMatchObject({ type: "reauthenticate", token: "fresh" });
+    socket.emitMessage({ type: "reauthenticated", requestId: renewal.requestId, reauthenticateAfterMs: 840_000 });
+    release({ ...token, token: "stale" });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(socket.sent).toHaveLength(2);
+    expect(socket.closed).toBe(false);
+    session.stopAutoSync();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("uses the negotiated URL, protocols and stored cursor and aborts a pending hello", async () => {
     const socket = new MockWebSocket();
     const create = vi.fn(() => socket);

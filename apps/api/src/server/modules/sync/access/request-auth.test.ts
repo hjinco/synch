@@ -12,6 +12,8 @@ describe("sync token request authentication", () => {
 		const codec = new JoseSyncTokenCodec(SECRET);
 		const verifier = createRequestTokenVerifier(new VerifySyncTokenService(codec));
 		const bearer = await codec.signSyncToken({
+			sid: "sid-1",
+			socketExp: Math.floor(Date.now() / 1000) + 900,
 			sub: "user-1",
 			vaultId: testId("vault-1"),
 			localVaultId: testId("local-vault-1"),
@@ -21,6 +23,8 @@ describe("sync token request authentication", () => {
 			exp: Math.floor(Date.now() / 1000) + 60,
 		});
 		const protocol = await codec.signSyncToken({
+			sid: "sid-1",
+			socketExp: Math.floor(Date.now() / 1000) + 900,
 			sub: "user-1",
 			vaultId: testId("vault-2"),
 			localVaultId: testId("local-vault-1"),

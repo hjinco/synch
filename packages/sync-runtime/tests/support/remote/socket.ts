@@ -10,6 +10,8 @@ import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "..
 export async function openRealtimeSession(
   input: {
     socket?: MockWebSocket;
+    reauthenticateAfterMs?: number;
+    getSyncToken?: ReturnType<typeof testPlatform>["getSyncToken"];
     callbacks?: Partial<SyncRealtimeCallbacks>;
     closeBeforeHello?: { phase: "connecting" | "open"; code: number; reason: string };
     clientOptions?: Partial<SyncRealtimeClientOptions>;
@@ -21,6 +23,7 @@ export async function openRealtimeSession(
   const errors: unknown[] = [];
   const states: string[] = [];
   const app = testPlatform({
+    ...(input.getSyncToken && { getSyncToken: input.getSyncToken }),
     onSyncError(error) { errors.push(error); input.callbacks?.onError?.(error as Error); },
     onPresenceUpdated: input.callbacks?.onPresenceUpdated,
     onPresenceCleared: input.callbacks?.onPresenceCleared,
@@ -49,6 +52,7 @@ export async function openRealtimeSession(
       type: "hello_ack",
       requestId: hello.requestId,
       cursor: 0,
+      reauthenticateAfterMs: input.reauthenticateAfterMs,
       policy: { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 },
       presenceSupported: true,
       storageStatus: {

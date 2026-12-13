@@ -8,6 +8,8 @@ use crate::reply::Reply;
 use serde_json::Value;
 use std::{cell::RefCell, rc::Rc};
 
+const RENEWAL_RETRY_MS: u32 = 5_000;
+
 pub trait Host {
     type Error: Clone;
     type Errors;
@@ -16,6 +18,7 @@ pub trait Host {
     fn connection(errors: &Self::Errors, message: &str) -> Self::Error;
     fn fault(errors: &Self::Errors, fault: Fault) -> Self::Error;
     fn start(&self) -> Result<(), Self::Error>;
+    fn schedule_renewal(&self, delay_ms: u32) -> Result<(), Self::Error>;
     fn detach(&self);
     fn disconnect(&self);
     fn deadline(
@@ -114,7 +117,12 @@ impl<H: Host> Channel<H> {
             }
             self.request(Request::Hello, cursor).await?;
             let host = self.socket.borrow().clone()?;
-            host.start()
+            host.start()?;
+            let delay = self.state.borrow().renewal_ms;
+            if let Some(delay) = delay {
+                self.live()?.schedule_renewal(delay)?;
+            }
+            Ok(())
         }
         .await;
         if result.is_err() {
@@ -170,16 +178,25 @@ impl<H: Host> Channel<H> {
     }
 
     pub async fn request(&self, request: Request, input: H::Body) -> Result<H::Body, H::Error> {
-        if request == Request::Heartbeat {
+        if matches!(request, Request::Heartbeat | Request::Reauthenticate) {
             return Err(H::fault(
                 &self.errors,
-                Fault::invalid("Use heartbeat for connection probes"),
+                Fault::invalid("Reserved socket control request"),
             ));
         }
         let reply = Rc::new(Reply::default());
         self.send(request, &input, Some(reply.clone()))?;
         drop(input);
         reply.wait().await
+    }
+    pub fn renew(&self, token: Option<H::Body>) -> Result<(), H::Error> {
+        let Ok(host) = self.socket.borrow().clone() else {
+            return Ok(());
+        };
+        match token {
+            Some(token) => self.send(Request::Reauthenticate, &token, None),
+            None => host.schedule_renewal(RENEWAL_RETRY_MS),
+        }
     }
     pub fn heartbeat(&self, empty: &H::Body) -> Result<(), H::Error> {
         if self.socket.borrow().is_err() {
@@ -221,12 +238,21 @@ impl<H: Host> Channel<H> {
             p.cancel = cancel;
         }
         if let Err(error) = host.send(request, &ticket.id, input) {
+            if request == Request::Reauthenticate {
+                return self.timeout(&ticket.id, ticket.serial);
+            }
             self.failed(error, heartbeat)?;
         }
         Ok(())
     }
     pub fn timeout(&self, id: &str, serial: u64) -> Result<(), H::Error> {
         let request = self.state.borrow().expired(id, serial);
+        if request == Some(Request::Reauthenticate) {
+            let pending = self.state.borrow_mut().pending.remove(id).unwrap();
+            let cancelled = pending.token.cancel.map(H::cancel).transpose();
+            self.live()?.schedule_renewal(RENEWAL_RETRY_MS)?;
+            return cancelled.map(drop);
+        }
         if let Some(request) = request {
             self.failed(
                 self.connection("sync websocket request timed out"),
@@ -274,6 +300,11 @@ impl<H: Host> Channel<H> {
                 host.error(&error).and(cancelled)
             }
             Event::Notify(event) => host.notify(event),
+            Event::Renewal(p, delay) => {
+                let cancelled = p.cancel.map(H::cancel).transpose();
+                host.schedule_renewal(delay.unwrap_or(RENEWAL_RETRY_MS))?;
+                cancelled.map(drop)
+            }
             Event::Heartbeat(p, result) => {
                 let cancelled = p.cancel.map(H::cancel).transpose();
                 if let Err(message) = result {

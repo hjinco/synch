@@ -30,11 +30,10 @@ impl Run {
         mut signal: Signal,
         events: Listener<Run>,
     ) -> Result<Socket> {
-        let url = self.access.socket_url()?;
         tokio::select! {
             biased;
             _=signal.wait_for(|aborted|*aborted)=>Err(Error::closed()),
-            result=Socket::open(&url,token,cursor,events,self.tasks.clone())=>result,
+            result=Socket::open(self.access.clone(),token,cursor,events,self.tasks.clone())=>result,
         }
     }
 }

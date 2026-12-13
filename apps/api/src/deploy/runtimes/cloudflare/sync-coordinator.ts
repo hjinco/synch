@@ -9,8 +9,8 @@ import { createCoordinatorRuntime, type CoordinatorPolicyFactory } from "./coord
 
 const ALARM_FAILURE_RETRY_MS = 30 * 1000;
 
-// Normal closure, going away, close without a status, or replacement by a newer session.
-const EXPECTED_CLOSE_CODES = new Set([1000, 1001, 1005, 4409]);
+// Normal closure, going away, close without a status, credential refresh or replacement by a newer session.
+const EXPECTED_CLOSE_CODES = new Set([1000, 1001, 1005, 1012, 4409]);
 
 type SocketTermination =
 	| { event: "webSocketClose"; code: number; wasClean: boolean }

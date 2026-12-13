@@ -617,6 +617,29 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		await expect(missing.json()).resolves.toMatchObject({ error: "not_found" });
 	});
 
+	it("renews the existing Node socket and continues handling requests", async () => {
+		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
+		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
+		cleanup.push(() => runtime.dispose());
+		cleanup.push(() => closeServer(server, wss));
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
+		const device = testId("renewal-device");
+		const initial = await api.issueSyncToken(sessionCookie, vaultId, device);
+		const first = await connectSocket(baseUrl, vaultId, initial.token);
+		cleanup.push(() => first.terminate());
+		const hello = await sendHello(first, "opening");
+		expect(hello.reauthenticateAfterMs).toBeGreaterThan(0);
+		const fresh = await api.issueSyncToken(sessionCookie, vaultId, device);
+		const renewed = nextMessage(first);
+		first.send(JSON.stringify({ type: "reauthenticate", requestId: "renew", token: fresh.token }));
+		expect(await renewed).toMatchObject({
+			type: "reauthenticated", requestId: "renew", reauthenticateAfterMs: expect.any(Number),
+		});
+		const ack = nextMessage(first);
+		first.send(JSON.stringify({ type: "heartbeat", requestId: "still-connected" }));
+		expect(await ack).toMatchObject({ type: "heartbeat_ack" });
+	});
+
 	it("rejects a WebSocket reconnect to a paused vault with 503", async () => {
 		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
 		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));

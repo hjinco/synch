@@ -9,6 +9,8 @@ export type AuthenticatedUser = {
 export type AuthenticatedSession = {
 	user: AuthenticatedUser;
 	session: {
+		id: string;
+		expiresAt: number;
 		activeOrganizationId: string | null;
 	};
 };
@@ -64,9 +66,13 @@ function isBearerSession(headers: Headers): boolean {
 function toAuthenticatedSession(
 	data: Awaited<ReturnType<BetterAuth["api"]["getSession"]>>,
 ): AuthenticatedSession | null {
-	if (!data?.user) {
+	if (!data?.user || !data.session?.id) {
 		return null;
 	}
+
+	// The bearer adapter returns ISO dates, while the cookie adapter returns Date objects.
+	const expiresAt = new Date(data.session.expiresAt).getTime();
+	if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
 
 	return {
 		user: {
@@ -75,7 +81,9 @@ function toAuthenticatedSession(
 			name: typeof data.user.name === "string" ? data.user.name : "",
 		},
 		session: {
-			activeOrganizationId: data.session?.activeOrganizationId ?? null,
+			id: data.session.id,
+			expiresAt,
+			activeOrganizationId: data.session.activeOrganizationId ?? null,
 		},
 	};
 }

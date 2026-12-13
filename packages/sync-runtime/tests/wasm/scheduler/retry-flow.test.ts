@@ -5,9 +5,25 @@ import {
   SyncRealtimeConnectionError,
   SyncRealtimeError,
 } from "../../../src/transport/realtime/contracts";
-import { it } from "./helpers";
+import { createToken, it } from "./helpers";
 
 describe("SyncRuntime retry flow", () => {
+  it("requests credentials again when the server expires the socket", async ({ sync }) => {
+    useTestTimers();
+    const getSyncToken = vi.fn(async () => createToken());
+    const onTerminalStop = vi.fn();
+    const loop = await sync.create({ getSyncToken, onTerminalStop });
+    await loop.startAutoSync();
+    getSyncToken.mockClear();
+
+    sync.callbacks[0]!.onClose({ code: 1012, reason: "refresh sync credentials" });
+    await vi.advanceTimersToNextTimerAsync();
+
+    expect(getSyncToken).toHaveBeenCalled();
+    expect(sync.callbacks).toHaveLength(2);
+    expect(onTerminalStop).not.toHaveBeenCalled();
+  });
+
   it("fires the JS reconnect timer once after a connection error and close", async ({ sync }) => {
     useTestTimers();
 

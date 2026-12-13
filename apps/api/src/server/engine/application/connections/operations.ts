@@ -5,10 +5,12 @@ import type { HealthStateStore } from "../ports/health-store";
 import type { LocalVaultConnectionStore } from "../ports/local-vault-connection-store";
 import type { CoordinatorStateStore } from "../ports/coordinator-state-store";
 import { publicLimits } from "../../domain/vault-health/state";
+import type { MaintenanceScheduler } from "../ports/maintenance";
 import type { SocketSession } from "../ports/session";
 
 type Dependencies = {
 	now: () => number;
+	scheduler: MaintenanceScheduler;
 	state: Pick<CoordinatorStateStore, "currentCursor" | "readVaultLimits">;
 	connections: LocalVaultConnectionStore;
 	verifier: SyncTokenVerifier;
@@ -42,8 +44,14 @@ export function createConnections(deps: Dependencies) {
 	return {
 		requireAccess: deps.requireAccess,
 		prepare: sessions.prepareSocketSession.bind(sessions),
+		prepareRenewal: sessions.prepareRenewal.bind(sessions),
+		reauthenticateAfterMs: (session: SocketSession) =>
+			Math.max(5_000, session.authExpiresAt - deps.now() - 60_000),
 		assertSessionAccess: sessions.assertSessionAccess.bind(sessions),
-		opened: sessions.completeSocketOpen.bind(sessions),
+		async opened(this: void, session: SocketSession) {
+			await deps.scheduler.defer("socket_expiry", session.authExpiresAt, deps.now());
+			await sessions.completeSocketOpen();
+		},
 		hello,
 		async detach(this: void, session: SocketSession) {
 			deps.connections.deleteLocalVaultConnection(session.userId, session.localVaultId);

@@ -14,6 +14,7 @@ export interface SocketListeners {
   failedConnection(): void;
   close(): void;
   heartbeat(): void;
+  renew(token?: string): void;
   timeout(id: string, serial: bigint): void;
 }
 
@@ -22,6 +23,7 @@ export interface SocketIO {
   connect(session: SocketListeners, signal: AbortSignal): Promise<void | SyncSocketEvents["close"]>;
   send(frame: object): void;
   start(): void;
+  scheduleRenewal(delayMs: number): void;
   deadline(id: string, serial: bigint, heartbeat: boolean): (() => void) | undefined;
   detach(): void;
   disconnect(): void;
@@ -32,11 +34,17 @@ const errors = {
   server: rejection,
 };
 
-export function socketTransport(create: () => SyncSocket, vaultId: string, options: SyncRealtimeClientOptions): SocketIO {
+export function socketTransport(
+  create: () => SyncSocket,
+  vaultId: string,
+  options: SyncRealtimeClientOptions,
+  renewToken: () => Promise<string | undefined>,
+): SocketIO {
   let socket: SyncSocket | undefined;
   let session: SocketListeners;
   let signal: AbortSignal;
   const cancel = () => session.close();
+  let cancelRenewal: (() => void) | undefined;
   let interval: ReturnType<typeof setInterval> | undefined;
   const message = (event: SyncSocketEvents["message"]) => session.receive(event.data);
   const error = () => session.failedConnection();
@@ -71,6 +79,25 @@ export function socketTransport(create: () => SyncSocket, vaultId: string, optio
         interval = hostTimers().setInterval(() => session.heartbeat(), options.heartbeatIntervalMs);
       }
     },
+    scheduleRenewal(delayMs) {
+      cancelRenewal?.();
+      const clock = hostTimers();
+      const finish = (token?: string) => {
+        if (cancelRenewal !== cancelAttempt) return;
+        cancelAttempt();
+        session.renew(token);
+      };
+      let timer = clock.setTimeout(() => {
+        // Leave time for a retry even when the token request stalls.
+        if (options.requestTimeoutMs > 0) timer = clock.setTimeout(finish, options.requestTimeoutMs);
+        void renewToken().then(finish, () => finish());
+      }, delayMs);
+      const cancelAttempt = () => {
+        clock.clearTimeout(timer);
+        cancelRenewal = undefined;
+      };
+      cancelRenewal = cancelAttempt;
+    },
     deadline(id, serial, heartbeat) {
       const delay = heartbeat ? options.heartbeatTimeoutMs : options.requestTimeoutMs;
       if (delay <= 0) return;
@@ -78,6 +105,7 @@ export function socketTransport(create: () => SyncSocket, vaultId: string, optio
       return () => hostTimers().clearTimeout(timer);
     },
     detach() {
+      cancelRenewal?.();
       signal.removeEventListener("abort", cancel);
       if (interval !== undefined) hostTimers().clearInterval(interval);
       if (!socket) return;

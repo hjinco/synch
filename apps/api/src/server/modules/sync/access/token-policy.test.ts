@@ -7,6 +7,8 @@ describe("parseSyncTokenClaimValues", () => {
 	it("defaults a missing displayName", () => {
 		expect(
 			parseSyncTokenClaimValues({
+				sid: "sid-1",
+				socketExp: 901,
 				sub: "user-1",
 				vaultId: testId("vault-1"),
 				localVaultId: testId("local-vault-1"),
@@ -15,6 +17,8 @@ describe("parseSyncTokenClaimValues", () => {
 				exp: 2,
 			}),
 		).toEqual({
+			sid: "sid-1",
+			socketExp: 901,
 			sub: "user-1",
 			vaultId: testId("vault-1"),
 			localVaultId: testId("local-vault-1"),
@@ -28,6 +32,8 @@ describe("parseSyncTokenClaimValues", () => {
 	it("trims displayName", () => {
 		expect(
 			parseSyncTokenClaimValues({
+				sid: "sid-1",
+				socketExp: 901,
 				sub: "ada",
 				vaultId: testId("vault-1"),
 				localVaultId: testId("phone"),

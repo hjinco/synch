@@ -34,6 +34,8 @@ describe("IssueSyncTokenService", () => {
 
 		await expect(
 			useCase.issueSyncToken({
+				sessionId: "sid-1",
+				sessionExpiresAt: Date.now() + 86_400_000,
 				userId: "user-1",
 				vaultId: "vault-1",
 				localVaultId: "local-vault-1",
@@ -47,6 +49,7 @@ describe("IssueSyncTokenService", () => {
 		});
 		expect(signer.signSyncToken).toHaveBeenCalledWith(
 			expect.objectContaining({
+				sid: "sid-1",
 				sub: "user-1",
 				vaultId: "vault-1",
 				localVaultId: "local-vault-1",
@@ -54,6 +57,30 @@ describe("IssueSyncTokenService", () => {
 				scope: "vault:sync",
 			}),
 		);
+	});
+
+	it("bounds both credentials by the login session and caps socket authorization at 15 minutes", async () => {
+		const signSyncToken = vi.fn(async (_claims: SyncTokenClaims) => "token");
+		const issuer = new IssueSyncTokenService({
+			vault: { getAccessibleVault: async () => accessibleVault() },
+			pause: { readSyncPause: async () => null },
+			signer: { signSyncToken },
+		});
+		const input = {
+			userId: "user", sessionId: "login", vaultId: "vault-1", localVaultId: "local", displayName: "",
+		};
+		const end = Date.now() + 30_000;
+		await issuer.issueSyncToken({ ...input, sessionExpiresAt: end });
+		expect(signSyncToken.mock.calls[0][0]).toMatchObject({
+			sid: "login", exp: Math.floor(end / 1000), socketExp: Math.floor(end / 1000),
+		});
+		await issuer.issueSyncToken({ ...input, sessionExpiresAt: Date.now() + 3_600_000 });
+		const { iat, exp, socketExp } = signSyncToken.mock.calls[1][0];
+		expect(exp - iat).toBe(120);
+		expect(socketExp - iat).toBe(900);
+		await expect(issuer.issueSyncToken({ ...input, sessionExpiresAt: Date.now() - 1 }))
+			.rejects.toMatchObject({ code: "expired_token" });
+		expect(signSyncToken).toHaveBeenCalledTimes(2);
 	});
 
 	it("rejects issuing a token for a vault the caller cannot access", async () => {
@@ -66,6 +93,8 @@ describe("IssueSyncTokenService", () => {
 
 		await expect(
 			useCase.issueSyncToken({
+				sessionId: "sid-1",
+				sessionExpiresAt: Date.now() + 86_400_000,
 				userId: "user-1",
 				vaultId: "vault-foreign",
 				localVaultId: "local-vault-1",
@@ -90,6 +119,8 @@ describe("IssueSyncTokenService", () => {
 
 		await expect(
 			useCase.issueSyncToken({
+				sessionId: "sid-1",
+				sessionExpiresAt: Date.now() + 86_400_000,
 				userId: "user-1",
 				vaultId: "vault-1",
 				localVaultId: "local-vault-1",
@@ -116,6 +147,8 @@ it("checks live access before allowing an explicit server resume", async () => {
 	});
 	await expect(
 		issuer.issueSyncToken({
+			sessionId: "sid-1",
+			sessionExpiresAt: Date.now() + 86_400_000,
 			userId: "user-1",
 			vaultId: "vault-1",
 			localVaultId: "device",
@@ -140,6 +173,8 @@ it("rechecks the pause after a requested resume before signing", async () => {
 	});
 	await expect(
 		issuer.issueSyncToken({
+			sessionId: "sid-1",
+			sessionExpiresAt: Date.now() + 86_400_000,
 			userId: "user-1",
 			vaultId: "vault-1",
 			localVaultId: "device",

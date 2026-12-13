@@ -20,6 +20,8 @@ extern "C" {
     fn parse(text: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn start(this: &Io) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name = scheduleRenewal)]
+    fn schedule_renewal(this: &Io, delay_ms: u32) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     fn deadline(
         this: &Io,
@@ -110,6 +112,9 @@ impl Host for Live {
     }
     fn start(&self) -> Result<(), JsValue> {
         self.io.start()
+    }
+    fn schedule_renewal(&self, delay_ms: u32) -> Result<(), JsValue> {
+        self.io.schedule_renewal(delay_ms)
     }
     fn detach(&self) {
         self.io.detach()
@@ -212,6 +217,9 @@ impl RealtimeSession {
             .disconnected(code, &reason));
         listen!("failedConnection", |s| s.0.failed_connection());
         listen!("close", |s| s.close());
+        listen!("renew", |s, token: JsValue| s
+            .0
+            .renew(token.is_string().then_some(token)));
         listen!("heartbeat", |s| s.0.heartbeat(&JsValue::UNDEFINED));
         listen!("timeout", |s, id: String, serial: u64| s
             .0

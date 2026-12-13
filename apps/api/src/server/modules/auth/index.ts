@@ -10,4 +10,4 @@ export { requiresSignUpAllowlist } from "./policies/sign-up-allowlist";
 export { registerAuthRoutes } from "./routes";
 export type { AuthHttpHandler } from "./routes";
 export { createBetterAuthSessionReader, displayNameFromAuthenticatedUser } from "./session";
-export type { AuthenticatedUser, SessionReader } from "./session";
+export type { AuthenticatedSession, AuthenticatedUser, SessionReader } from "./session";

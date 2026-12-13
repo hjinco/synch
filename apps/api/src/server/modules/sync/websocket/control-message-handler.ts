@@ -7,11 +7,12 @@ import type {
 } from "./responses";
 import type { CoordinatorApi } from "../coordinator-api";
 import type { SocketGateway } from "./socket-gateway";
-import { EntrySyncRequestError, VaultAccessError } from "../../../engine";
+import { EntrySyncRequestError, StaleSocketSessionError, VaultAccessError } from "../../../engine";
 import type { CoordinatorSocketMessageHandler } from "./socket-message-handler";
 import { SocketPresenceHandler } from "./socket-presence-handler";
 
 export type CoordinatorControlMessageServices = Pick<CoordinatorApi,
+	| "prepareRenewal" | "assertSessionAccess" | "reauthenticateAfterMs"
 	| "hello" | "storageStatus" | "requireAccess" | "detachLocalVault" | "commitMutations" | "listEntryStates" | "listEntryVersions"
 	| "listDeletedEntries" | "restoreEntryVersion" | "restoreEntryVersions" | "purgeDeletedEntries"
 >;
@@ -59,6 +60,10 @@ export class CoordinatorControlMessageHandler
 		try {
 			this.services.requireAccess(session);
 		} catch (error) {
+			if (error instanceof StaleSocketSessionError) {
+				this.socketService.closeSocket(connectionId, 1012, "refresh sync credentials");
+				return;
+			}
 			const failure = socketAccessFailure(error);
 			this.socketService.sendSocketMessage(connectionId, {
 				type: "session_error",
@@ -69,12 +74,43 @@ export class CoordinatorControlMessageHandler
 			return;
 		}
 
+		const entrySession = () => ({ ...session, connectionId });
 		switch (parsed.type) {
+			case "reauthenticate": {
+				try {
+					const prepared = await this.services.prepareRenewal(session, parsed.token);
+					// Verification can yield to revocation, expiry, another renewal or a watch update.
+					const current = this.socketService.readSocketSession(connectionId);
+					if (!current) return;
+					this.services.requireAccess(current);
+					this.services.assertSessionAccess(prepared);
+					const renewed = {
+						...current,
+						authExpiresAt: Math.max(current.authExpiresAt, prepared.authExpiresAt),
+					};
+					this.socketService.attachSocketSession(connectionId, renewed);
+					this.socketService.sendSocketMessage(connectionId, {
+						type: "reauthenticated",
+						requestId: parsed.requestId,
+						reauthenticateAfterMs: this.services.reauthenticateAfterMs(renewed),
+					});
+				} catch (error) {
+					if (error instanceof StaleSocketSessionError || error instanceof VaultAccessError) {
+						this.socketService.closeSocket(connectionId, 1012, "refresh sync credentials");
+						return;
+					}
+					this.socketService.sendSocketMessage(connectionId, {
+						type: "reauthentication_failed", requestId: parsed.requestId,
+					});
+				}
+				return;
+			}
 			case "hello":
 				try {
 					const snapshot = await this.services.hello(session, parsed.lastKnownCursor);
 					this.socketService.sendSocketMessage(connectionId, {
 						type: "hello_ack", requestId: parsed.requestId, presenceSupported: true, ...snapshot,
+						reauthenticateAfterMs: this.services.reauthenticateAfterMs(session),
 					});
 				} catch (error) {
 					this.socketService.sendSocketMessage(connectionId, {
@@ -87,7 +123,7 @@ export class CoordinatorControlMessageHandler
 			case "commit_mutations": {
 				let result: CommitMutationsResult;
 				try {
-					result = await this.services.commitMutations(session, parsed);
+					result = await this.services.commitMutations(entrySession(), parsed);
 				} catch (error) {
 					this.socketService.sendSocketMessage(connectionId, {
 						type: "commit_mutations_failed",
@@ -108,7 +144,7 @@ export class CoordinatorControlMessageHandler
 				try {
 					this.socketService.sendSocketMessage(
 						connectionId,
-						await this.services.listEntryStates(session, parsed),
+						await this.services.listEntryStates(entrySession(), parsed),
 					);
 				} catch (error) {
 					this.sendRequestError(connectionId, parsed.requestId, "entry_states_list_failed", "entry states list failed", error);
@@ -118,7 +154,7 @@ export class CoordinatorControlMessageHandler
 				try {
 					this.socketService.sendSocketMessage(
 						connectionId,
-						await this.services.listEntryVersions(session, parsed),
+						await this.services.listEntryVersions(entrySession(), parsed),
 					);
 				} catch (error) {
 					this.sendRequestError(connectionId, parsed.requestId, "entry_versions_list_failed", "entry history failed", error);
@@ -128,7 +164,7 @@ export class CoordinatorControlMessageHandler
 				try {
 					this.socketService.sendSocketMessage(
 						connectionId,
-						await this.services.listDeletedEntries(session, parsed),
+						await this.services.listDeletedEntries(entrySession(), parsed),
 					);
 				} catch (error) {
 					this.sendRequestError(connectionId, parsed.requestId, "deleted_entries_list_failed", "deleted entries list failed", error);
@@ -139,8 +175,8 @@ export class CoordinatorControlMessageHandler
 				let result: RestoreEntryVersionResult | RestoreEntryVersionsResult;
 				try {
 					result = parsed.type === "restore_entry_version"
-						? await this.services.restoreEntryVersion(session, parsed)
-						: await this.services.restoreEntryVersions(session, parsed);
+						? await this.services.restoreEntryVersion(entrySession(), parsed)
+						: await this.services.restoreEntryVersions(entrySession(), parsed);
 				} catch (error) {
 					this.sendRequestError(connectionId, parsed.requestId, "entry_restore_failed", "entry restore failed", error);
 					return;
@@ -154,7 +190,7 @@ export class CoordinatorControlMessageHandler
 			}
 			case "purge_deleted_entries":
 				try {
-					const result = await this.services.purgeDeletedEntries(session, parsed);
+					const result = await this.services.purgeDeletedEntries(entrySession(), parsed);
 					this.socketService.sendSocketMessage(connectionId, result.message);
 				} catch (error) {
 					this.sendRequestError(connectionId, parsed.requestId, "deleted_entries_purge_failed", "deleted entries purge failed", error);

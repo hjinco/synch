@@ -44,6 +44,7 @@ export function createCoordinatorRuntime(
 	);
 	const ready = ctx.blockConcurrencyWhile(async (): Promise<void> => {
 		await storage.migrate();
+		socketService.closeExpiredSockets();
 		// Pick up self-hosted policy changes for existing vaults. Local only and
 		// a no-op unless the limits changed, so it is safe on every wake.
 		await application.prepareStoredVault();

@@ -35,6 +35,7 @@ export type HelloAckMessage = {
 	policy: VaultPolicySnapshot;
 	storageStatus: StorageStatusSnapshot;
 	presenceSupported: true;
+	reauthenticateAfterMs: number;
 };
 
 export type CursorAdvancedMessage = {
@@ -124,6 +125,8 @@ type RequestFailedMessage<Type extends string> = {
 
 export type ServerControlMessage =
 	| HelloAckMessage
+	| Reply<"reauthenticated", { reauthenticateAfterMs: number }>
+	| { type: "reauthentication_failed"; requestId: string }
 	| CursorAdvancedMessage
 	| StorageStatusUpdatedMessage
 	| PolicyUpdatedMessage

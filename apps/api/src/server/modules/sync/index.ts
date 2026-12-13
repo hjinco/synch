@@ -9,7 +9,7 @@ export { registerSyncAccessRoutes } from "./access/routes";
 export { IssueSyncTokenService, VerifySyncTokenService } from "./access/service";
 export { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL } from "./access/token";
 export type { IssueSyncToken, SyncTokenClaims } from "./access/token";
-export { DEFAULT_SYNC_TOKEN_TTL_SECONDS } from "./access/token-policy";
+export { DEFAULT_SYNC_TOKEN_TTL_SECONDS, SOCKET_AUTH_SECONDS } from "./access/token-policy";
 export { createCoordinatorApi, type CoordinatorApi } from "./coordinator-api";
 export { CoordinatorClient } from "./coordinator-client";
 export type { CoordinatorStub } from "./coordinator-client";

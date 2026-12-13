@@ -52,9 +52,13 @@ export class NodeSocketGateway extends SocketBroadcaster<WsWebSocket> implements
 		return null;
 	}
 
-	listSocketSessions(): { connectionId: string; session: SocketSession }[] {
+	listSocketSessions() {
 		return [...this.sockets].filter(([socket]) => socket.readyState === socket.OPEN)
-			.map(([, record]) => ({ connectionId: record.id, session: record.session }));
+			.map(([socket, record]) => ({
+				connectionId: record.id,
+				session: record.session,
+				close: (code: number, reason: string) => this.closeNativeSocket(socket, code, reason),
+			}));
 	}
 
 	sendSocketMessage(connectionId: string, message: ServerControlMessage): boolean {
@@ -104,6 +108,11 @@ export class NodeSocketGateway extends SocketBroadcaster<WsWebSocket> implements
 
 	protected trySend(socket: WsWebSocket, encoded: string): boolean {
 		if (socket.readyState !== socket.OPEN) return false;
+		const session = this.sockets.get(socket)?.session;
+		if (!session || !(session.authExpiresAt > Date.now())) {
+			this.closeNativeSocket(socket, 1012, "refresh sync credentials");
+			return false;
+		}
 		try {
 			socket.send(encoded);
 			return true;

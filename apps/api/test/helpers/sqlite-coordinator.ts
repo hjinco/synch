@@ -109,6 +109,8 @@ export function testSession(
 		vaultId: testId("vault-1"),
 		localVaultId: testId("local-vault-1"),
 		displayName: "User",
+		sid: "sid-1",
+		authExpiresAt: Number.MAX_SAFE_INTEGER,
 		wantsStorageStatus: false,
 		wantsPresence: false,
 		presenceEntryId: null,

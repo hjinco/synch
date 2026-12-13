@@ -30,7 +30,10 @@ async function setup(isSyncPaused = () => false) {
 		session: testSession({ userId, accessVersion: 1 }),
 	}));
 	const sockets = createMockCoordinatorSocketService({
-		listSocketSessions: () => [...sessions],
+		listSocketSessions: () => sessions.map(record => ({
+			...record,
+			close: (code, reason) => sockets.closeSocket(record.connectionId, code, reason),
+		})),
 		closeSocket: vi.fn((id) => {
 			const index = sessions.findIndex((session) => session.connectionId === id);
 			if (index >= 0) sessions.splice(index, 1);
@@ -152,6 +155,8 @@ describe("coordinator-local sync access", () => {
 					service.require(member);
 					return {
 						sub: member.userId,
+						sid: "login",
+						socketExp: Math.floor(clock.now() / 1000) + 900,
 						vaultId: member.vaultId,
 						accessVersion: member.accessVersion,
 						localVaultId: testId("local-1"),

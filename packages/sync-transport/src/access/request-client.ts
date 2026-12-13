@@ -19,14 +19,17 @@ export interface AuthorizedRequests {
 
 export interface SyncAccess {
   getApiBaseUrl: () => string;
-  getSyncToken: () => Promise<SyncTokenResponse>;
+  getSyncToken: (options?: { forceRefresh?: boolean }) => Promise<SyncTokenResponse>;
   authorizedRequests: AuthorizedRequests;
 }
 
 export function createSyncAccess(deps: SyncRequestDeps): SyncAccess {
   return {
     getApiBaseUrl: () => deps.getApiBaseUrl(),
-    getSyncToken: () => deps.getSyncToken(),
+    getSyncToken: options => {
+      if (options?.forceRefresh) deps.invalidateSyncToken();
+      return deps.getSyncToken();
+    },
     authorizedRequests: new SyncAuthorizedRequestClient(deps),
   };
 }

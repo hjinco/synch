@@ -1,7 +1,7 @@
 import { testId } from "../../../test/helpers/uuid";
 import { createTestRuntime } from "../../../test/helpers/engine-runtime";
 import { afterEach, expect, it, vi } from "vitest";
-import { socketServiceMock } from "../../../test/helpers/coordinator";
+import { createMockCoordinatorSocketService, socketServiceMock, testSocketSession } from "../../../test/helpers/coordinator";
 import { closeAllTestSqliteCoordinators } from "../../../test/helpers/sqlite-coordinator";
 import { author, createTestEngine } from "../../../test/helpers/vault-engine";
 import { CoordinatorControlMessageHandler, createCoordinatorApi } from "../modules/sync";
@@ -30,6 +30,72 @@ it("rejects a commit revoked during object preflight and accepts the new access 
 	expect(sqlite.blobStore.readBlob(testId("blob"))?.state).toBe("staged");
 	await expect(engine.entries.commit({ ...author, accessVersion: 2 }, input)).resolves.toMatchObject({ cursor: 1 });
 });
+
+it("closes idle sockets at their own deadlines and checks expiry even before the alarm runs", async () => {
+	const clock = createTestRuntime(1_000);
+	const sessions = [2_000, 3_000].map(authExpiresAt => ({
+		connectionId: String(authExpiresAt), session: testSocketSession({ authExpiresAt }),
+	}));
+	const socket = socketServiceMock();
+	socket.listSocketSessions = () => sessions.map(record => ({
+		...record,
+		close: (code, reason) => socket.closeSocket(record.connectionId, code, reason),
+	}));
+	const { engine, alarm } = await createTestEngine({ runtime: clock, socketGateway: socket });
+	for (const { session } of sessions) await engine.connections.opened(session);
+	expect(alarm.getAlarm()).toBe(2_000);
+	clock.advanceTo(2_000);
+	expect(() => engine.connections.requireAccess(sessions[0].session)).toThrow("invalid_token");
+	expect(() => engine.connections.requireAccess(sessions[1].session)).not.toThrow();
+	await engine.maintenance.run();
+	expect(socket.closeSocket).toHaveBeenCalledExactlyOnceWith("2000", 1012, "refresh sync credentials");
+	sessions.shift();
+	expect(alarm.getAlarm()).toBe(3_000);
+	clock.advanceTo(3_000);
+	await engine.maintenance.run();
+	expect(socket.closeSocket).toHaveBeenLastCalledWith("3000", 1012, "refresh sync credentials");
+});
+
+it.each(["renewed", "expired", "disconnected", "replaced", "revoked"] as const)(
+	"rechecks the original connection after preflight when it was %s",
+	async (outcome) => {
+		const clock = createTestRuntime(1_000);
+		let current = testSocketSession({ ...author, authExpiresAt: 4_000 });
+		const sockets = createMockCoordinatorSocketService({
+			// Like a restored socket attachment, each read returns a separate snapshot.
+			readSocketSession: id => id === "sender" ? { ...current } : null,
+			attachSocketSession: (_, session) => { current = session; },
+		});
+		const { engine, upload, holdNextPreflight, sqlite } = await createTestEngine({
+			runtime: clock, socketGateway: sockets,
+			readAccess: async () => ({ suspended: false, grants: [{ userId: author.userId, accessVersion: 2 }] }),
+		});
+		const handler = new CoordinatorControlMessageHandler(sockets, createCoordinatorApi(engine));
+		await upload(testId("blob"), 3);
+		const preflight = holdNextPreflight();
+		const pending = handler.handle("sender", {
+			type: "commit_mutations", requestId: "write", mutations: [{
+				entryId: testId("note"), mutationId: testId("write"), op: "upsert", blobId: testId("blob"),
+				baseRevision: 0, encryptedMetadata: "encrypted",
+			}],
+		});
+		await preflight.started;
+		if (outcome !== "expired") {
+			await handler.handle("sender", { type: "reauthenticate", requestId: "renew", token: "fresh" });
+			expect(current.authExpiresAt).toBeGreaterThan(4_000);
+		}
+		if (outcome === "disconnected") sockets.readSocketSession = () => null;
+		if (outcome === "replaced") current = { ...current, sid: "different-login" };
+		if (outcome === "revoked") await engine.access.refreshSharing(author.vaultId);
+		clock.advanceTo(4_001);
+		preflight.release();
+		await pending;
+		expect(sqlite.cursorStore.currentCursor()).toBe(outcome === "renewed" ? 1 : 0);
+		expect(sockets.sendSocketMessage).toHaveBeenLastCalledWith("sender", expect.objectContaining({
+			requestId: "write", type: outcome === "renewed" ? "commit_mutations_committed" : "commit_mutations_failed",
+		}));
+	},
+);
 
 it("rechecks the vault pause before accepting a prepared socket", async () => {
 	const { engine } = await createTestEngine();

@@ -43,6 +43,8 @@ export function createCoordinatorApi({
 		runGc: blobs.runGc,
 		requireAccess: connections.requireAccess,
 		hello: connections.hello,
+		prepareRenewal: connections.prepareRenewal,
+		reauthenticateAfterMs: connections.reauthenticateAfterMs,
 		storageStatus: vault.storageStatus,
 		detachLocalVault: connections.detach,
 		prepareSocketSession: connections.prepare,

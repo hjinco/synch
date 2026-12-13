@@ -56,6 +56,7 @@ describe.each(["cloudflare", "node"] as const)("%s durable maintenance", (runtim
 		expect(await armed()).toBe(true);
 		const order: string[] = [];
 		await scheduler.drain({
+			socket_expiry: async () => null,
 			blob_gc: async () => { order.push("gc"); return null; },
 			health_summary_flush: async () => { order.push("health"); return null; },
 		}, 31_000);
@@ -72,6 +73,7 @@ describe.each(["cloudflare", "node"] as const)("%s durable maintenance", (runtim
 		await scheduler.defer("health_summary_flush", now);
 		const failure = new Error("storage unavailable");
 		const handlers = {
+			socket_expiry: async () => null,
 			blob_gc: async () => null,
 			health_summary_flush: vi.fn<() => Promise<number | null>>().mockRejectedValue(failure),
 		};
@@ -98,7 +100,7 @@ describe.each(["cloudflare", "node"] as const)("%s durable maintenance", (runtim
 		const { scheduler, armed } = createScheduler(runtime, handle);
 		await scheduler.defer("health_summary_flush", 1_000);
 		const handler = vi.fn(async () => 1_000);
-		await scheduler.drain({ blob_gc: async () => null, health_summary_flush: handler }, 1_000);
+		await scheduler.drain({ socket_expiry: async () => null, blob_gc: async () => null, health_summary_flush: handler }, 1_000);
 		expect(handler).toHaveBeenCalledTimes(16);
 		expect(await armed()).toBe(true);
 		expect(handle.exec("SELECT due_at FROM maintenance_jobs").one()).toEqual({ due_at: 1_000 });

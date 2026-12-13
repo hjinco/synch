@@ -20,6 +20,7 @@ import {
 	createCoordinatorApp,
 	createCoordinatorApi,
 	DEFAULT_SYNC_TOKEN_TTL_SECONDS,
+	SOCKET_AUTH_SECONDS,
 	VaultSyncStatusRepository,
 } from "../modules/sync";
 import { createVaultStore } from "../modules/vault";
@@ -35,6 +36,7 @@ export type CoordinatorApplicationDependencies = {
 		openSocket(
 			request: Request,
 			session: SocketSession,
+			onOpen: () => Promise<void>,
 		): Promise<Response>;
 	};
 	socketCounter: CoordinatorSocketCounter;
@@ -81,8 +83,9 @@ export function createCoordinatorApplication(
 				suspended: await sharingAccess.isSuspended(vaultId),
 			};
 		},
-		tokenLifetimeMs: Math.max(
-			DEFAULT_SYNC_TOKEN_TTL_SECONDS,
+		// Keep blocks through the longest outstanding socket, including queued operations.
+		authorizationLifetimeMs: Math.max(
+			SOCKET_AUTH_SECONDS,
 			config.syncTokenTtlSeconds ?? DEFAULT_SYNC_TOKEN_TTL_SECONDS,
 		) * 1000,
 		createVerifier: (requireAccess) => createSyncTokenFeature({

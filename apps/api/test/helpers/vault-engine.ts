@@ -7,7 +7,7 @@ import { createTestRuntime } from "./engine-runtime";
 import { createMockCoordinatorSocketService } from "./coordinator";
 import { createSqliteCoordinator, DEFAULT_TEST_LIMITS } from "./sqlite-coordinator";
 
-export const author = { userId: "user-1", vaultId: testId("vault-1"), localVaultId: testId("local-1") };
+export const author = { sid: "sid-1", authExpiresAt: Number.MAX_SAFE_INTEGER, userId: "user-1", vaultId: testId("vault-1"), localVaultId: testId("local-1") };
 
 type Options = Pick<VaultEngineDependencies, "runtime" | "socketGateway" | "blobGracePeriodMs" | "createVerifier" | "initialLimits" | "canApplyPolicy" | "readAccess">;
 
@@ -74,11 +74,11 @@ export async function createTestEngine(overrides: Partial<Options> = {}) {
 		canApplyPolicy: async () => true,
 		initialLimits: { readInitialVaultLimits: async () => DEFAULT_TEST_LIMITS },
 		readAccess: async () => ({ suspended: false, grants: [] }),
-		tokenLifetimeMs: 120_000,
+		authorizationLifetimeMs: 900_000,
 		createVerifier: (requireAccess) => ({
 			verifySyncToken: async () => {
 				requireAccess({ ...author, accessVersion: 1 });
-				return { ...author, sub: author.userId, displayName: "User", accessVersion: 1, exp: Math.floor((overrides.runtime?.now() ?? Date.now()) / 1000) + 120 };
+				return { ...author, socketExp: Math.floor(author.authExpiresAt / 1000), sub: author.userId, displayName: "User", accessVersion: 1, exp: Math.floor((overrides.runtime?.now() ?? Date.now()) / 1000) + 120 };
 			},
 		}),
 		...overrides,

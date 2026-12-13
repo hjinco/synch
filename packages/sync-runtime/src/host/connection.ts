@@ -16,8 +16,16 @@ export function socketIO(
 ) {
   return {
     async open(token: SyncTokenResponse, cursor: number) {
-      const source = await client.openSession(deps.getApiBaseUrl(), token, cursor);
-      return source.transport();
+      const base = deps.getApiBaseUrl();
+      const { vaultId, localVaultId } = token;
+      const source = await client.openSession(base, token, cursor);
+      return source.transport(async () => {
+        if (deps.getApiBaseUrl() !== base) return;
+        const fresh = await deps.getSyncToken({ forceRefresh: true });
+        if (deps.getApiBaseUrl() === base && fresh.vaultId === vaultId && fresh.localVaultId === localVaultId) {
+          return fresh.token;
+        }
+      });
     },
     unavailableClose: (code: number, reason: string, vault: string) =>
       remoteVaultUnavailableFromWebSocketClose({ code, reason }, vault),

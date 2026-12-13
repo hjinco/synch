@@ -112,8 +112,9 @@ export function createNodeCoordinatorRuntime(
 		socketMessageHandler: {
 			handle: (connectionId: string, message: ClientControlMessage) => {
 				const handle = () => application.socketMessageHandler.handle(connectionId, message);
-				// A waiting data request must never delay a heartbeat.
-				return message.type === "heartbeat" ? handle() : socketMessages.run(vaultId, handle);
+				// A waiting data request must never delay a heartbeat or credential renewal.
+				return message.type === "heartbeat" || message.type === "reauthenticate"
+					? handle() : socketMessages.run(vaultId, handle);
 			},
 			handleDisconnect: (connectionId: string) =>
 				socketMessages.run(vaultId, () => {
@@ -128,9 +129,9 @@ export function createNodeCoordinatorRuntime(
 				lifecycle.run(vaultId, () =>
 					application.services.prepareSocketSession(token, id),
 				),
-			completeSocketOpen: () =>
+			completeSocketOpen: (session: SocketSession) =>
 				lifecycle.run(vaultId, () =>
-					application.services.completeSocketOpen(),
+					application.services.completeSocketOpen(session),
 				),
 		},
 		socketGateway: socketService,

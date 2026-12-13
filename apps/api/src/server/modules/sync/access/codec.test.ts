@@ -11,6 +11,8 @@ const AUDIENCE = "synch-sync";
 function claims(overrides: Partial<Awaited<ReturnType<JoseSyncTokenCodec["verifySyncToken"]>>> = {}) {
 	const now = Math.floor(Date.now() / 1000);
 	return {
+		sid: "sid-1",
+		socketExp: now + 900,
 		sub: "user-1",
 		vaultId: testId("vault-1"),
 		localVaultId: testId("local-vault-1"),
@@ -43,6 +45,8 @@ describe("JoseSyncTokenCodec", () => {
 		const codec = new JoseSyncTokenCodec(SECRET);
 		const now = Math.floor(Date.now() / 1000);
 		const token = await rawJwt({
+			sid: "sid-1",
+			socketExp: now + 900,
 			sub: "user-1",
 			vaultId: testId("vault-1"),
 			localVaultId: testId("local-vault-1"),
@@ -54,6 +58,8 @@ describe("JoseSyncTokenCodec", () => {
 		});
 
 		await expect(codec.verifySyncToken(token)).resolves.toMatchObject({
+			sid: "sid-1",
+			socketExp: now + 900,
 			sub: "user-1",
 			vaultId: testId("vault-1"),
 			localVaultId: testId("local-vault-1"),
@@ -68,6 +74,15 @@ describe("JoseSyncTokenCodec", () => {
 		);
 		await expect(codec.verifySyncToken(token)).rejects.toMatchObject({ code: "expired_token" });
 	});
+
+	it.each([{ sid: undefined }, { sid: "" }, { socketExp: undefined }, { socketExp: 9999999999 }])(
+		"rejects a signed token without a bounded session binding (%o)",
+		async (override) => {
+			const codec = new JoseSyncTokenCodec(SECRET);
+			const token = await rawJwt({ ...claims(), ...override, iss: ISSUER, aud: AUDIENCE });
+			await expect(codec.verifySyncToken(token)).rejects.toMatchObject({ code: "invalid_token_claims" });
+		},
+	);
 
 	it("rejects a malformed token", async () => {
 		const codec = new JoseSyncTokenCodec(SECRET);
@@ -84,6 +99,8 @@ describe("JoseSyncTokenCodec", () => {
 		const codec = new JoseSyncTokenCodec(SECRET);
 		const now = Math.floor(Date.now() / 1000);
 		const token = await rawJwt({
+			sid: "sid-1",
+			socketExp: now + 900,
 			sub: "user-1",
 			scope: "vault:sync",
 			iat: now,

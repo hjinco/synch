@@ -75,6 +75,9 @@ impl Access {
         {
             return Ok(token.token.clone());
         }
+        self.refresh_token().await
+    }
+    pub async fn refresh_token(&self) -> Result<Zeroizing<String>> {
         let response = self
             .client
             .post(format!("{}/v1/sync/token", self.base))

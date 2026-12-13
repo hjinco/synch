@@ -5,6 +5,7 @@ use std::{cell::Cell, pin::pin, rc::Weak};
 #[derive(Default)]
 struct Trace {
     events: RefCell<Vec<&'static str>>,
+    renewal: Cell<Option<u32>>,
     immediate: Cell<bool>,
     expire_on_arm: Cell<bool>,
     fail_cancel: Cell<bool>,
@@ -48,6 +49,10 @@ impl Host for Socket {
     }
     fn start(&self) -> Result<(), String> {
         self.trace.record("start");
+        Ok(())
+    }
+    fn schedule_renewal(&self, delay_ms: u32) -> Result<(), String> {
+        self.trace.renewal.set(Some(delay_ms));
         Ok(())
     }
     fn detach(&self) {
@@ -116,9 +121,49 @@ fn synchronous_hello_sets_session_state_before_start() {
         channel.open(async { Ok(None) }, Value::Null).now_or_never(),
         Some(Ok(()))
     );
+    assert_eq!(trace.renewal.get(), None);
     assert_eq!(channel.cursor(), 6);
     assert_eq!(channel.storage().storage_used_bytes, 24_300_000);
     assert_eq!(*trace.events.borrow(), ["arm", "send", "cancel", "start"]);
+}
+
+#[test]
+fn renewal_timeout_and_late_ack_leave_unrelated_requests_alive() {
+    let (channel, trace) = setup();
+    let mut pending = pin!(channel.request(Request::States, Value::Null));
+    assert!(pending.as_mut().now_or_never().is_none());
+    channel.renew(Some(Value::String("fresh".into()))).unwrap();
+    channel.timeout("sync-request-2", 2).unwrap();
+    assert_eq!(trace.renewal.take(), Some(5_000));
+    channel
+        .receive(
+            "reauthenticated",
+            Some("sync-request-2"),
+            &Value::Null,
+            || unreachable!(),
+        )
+        .unwrap();
+    assert_eq!(trace.renewal.take(), None);
+    channel.renew(Some(Value::String("fresh".into()))).unwrap();
+    channel
+        .receive(
+            "reauthentication_failed",
+            Some("sync-request-3"),
+            &Value::Null,
+            || unreachable!(),
+        )
+        .unwrap();
+    assert_eq!(trace.renewal.take(), Some(5_000));
+    channel
+        .receive(
+            "entry_states_listed",
+            Some("sync-request-1"),
+            &Value::Null,
+            || unreachable!(),
+        )
+        .unwrap();
+    assert_eq!(pending.now_or_never(), Some(Ok(Value::Null)));
+    assert!(!trace.events.borrow().contains(&"error"));
 }
 
 #[test]

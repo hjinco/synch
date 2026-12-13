@@ -46,6 +46,8 @@ struct Io {
     channel: Weak<Channel<Io>>,
     events: Box<dyn Events>,
     tasks: LocalTasks<Error>,
+    access: Rc<crate::access::Access>,
+    renewal: RefCell<Option<AbortHandle>>,
     heartbeat: RefCell<Option<AbortHandle>>,
 }
 impl Io {
@@ -87,7 +89,34 @@ impl channel::Host for Io {
         self.heartbeat.replace(Some(handle));
         Ok(())
     }
+    fn schedule_renewal(&self, delay_ms: u32) -> Result<()> {
+        let weak = self.channel.clone();
+        let access = self.access.clone();
+        let handle = self.spawn(async move {
+            time::sleep(Duration::from_millis(delay_ms.into())).await;
+            let token = time::timeout(
+                Duration::from_millis(SOCKET.request_timeout_ms.into()),
+                access.refresh_token(),
+            )
+            .await;
+            if let Some(ch) = weak.upgrade() {
+                let _ = ch.renew(
+                    token
+                        .ok()
+                        .and_then(Result::ok)
+                        .map(|t| Value::String(t.to_string())),
+                );
+            }
+        });
+        if let Some(previous) = self.renewal.replace(Some(handle)) {
+            previous.abort();
+        }
+        Ok(())
+    }
     fn detach(&self) {
+        if let Some(handle) = self.renewal.take() {
+            handle.abort();
+        }
         if let Some(handle) = self.heartbeat.take() {
             handle.abort();
         }
@@ -164,13 +193,14 @@ impl channel::Host for Io {
 pub struct Socket(Rc<Channel<Io>>);
 impl Socket {
     pub async fn open(
-        url: &str,
+        access: Rc<crate::access::Access>,
         token: &str,
         cursor: u64,
         events: impl Events + 'static,
         tasks: LocalTasks<Error>,
     ) -> Result<Self> {
-        let mut request = url
+        let mut request = access
+            .socket_url()?
             .into_client_request()
             .map_err(|_| Error::Local("Invalid socket URL".into()))?;
         let protocols = format!("{}, {}{}", SOCKET.protocol, SOCKET.auth_prefix, token);
@@ -204,6 +234,8 @@ impl Socket {
                     channel: weak.clone(),
                     events: Box::new(events),
                     tasks: tasks.clone(),
+                    access,
+                    renewal: RefCell::default(),
                     heartbeat: RefCell::default(),
                 },
                 (),

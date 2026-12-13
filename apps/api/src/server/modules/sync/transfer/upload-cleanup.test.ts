@@ -47,7 +47,7 @@ it("retains a completed object after a failed retry until GC removes its object 
 		mayCollect: async () => true,
 	});
 	const verifier = { verifySyncToken: vi.fn(async () => ({
-		sub: "user", displayName: "User", vaultId: testId("vault-1"), localVaultId: testId("device"), scope: "vault:sync" as const, iat: 0, exp: 10_000,
+		sid: "sid-1", socketExp: 10_000, sub: "user", displayName: "User", vaultId: testId("vault-1"), localVaultId: testId("device"), scope: "vault:sync" as const, iat: 0, exp: 10_000,
 	})) };
 	const blobs = createBlobOperations({
 		activity,

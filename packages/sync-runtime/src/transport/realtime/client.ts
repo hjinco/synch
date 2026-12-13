@@ -4,7 +4,7 @@ import type { SyncRealtimeClientOptions, WebSocketFactory } from "./protocol";
 import { socketDefaults, socketUrl } from "../../wasm/bindings.js";
 
 export interface SocketSource {
-  transport(): SocketIO;
+  transport(renewToken: () => Promise<string | undefined>): SocketIO;
 }
 
 export class SyncRealtimeClient {
@@ -29,10 +29,10 @@ export class SyncRealtimeClient {
     _lastKnownCursor: number,
   ): Promise<SocketSource> {
     return {
-      transport: () => socketTransport(() => this.webSocketFactory.create(
+      transport: renewToken => socketTransport(() => this.webSocketFactory.create(
         socketUrl(apiBaseUrl, token.vaultId),
         [this.defaults.protocol, `${this.defaults.authPrefix}${token.token}`],
-      ), token.vaultId, this.options),
+      ), token.vaultId, this.options, renewToken),
     };
   }
 }

@@ -4,6 +4,8 @@ export type SyncTokenClaims = SyncTokenClaimValues;
 
 export type SyncTokenIssueInput = {
 	userId: string;
+	sessionId: string;
+	sessionExpiresAt: number;
 	vaultId: string;
 	localVaultId: string;
 	displayName: string;

@@ -32,6 +32,12 @@ const commitMutationPayloadSchema = z
 		}
 	});
 
+const reauthenticateMessageSchema = z.object({
+	type: z.literal("reauthenticate"),
+	requestId: nonEmptyString,
+	token: nonEmptyString,
+});
+
 const helloMessageSchema = z.object({
 	type: z.literal("hello"),
 	requestId: nonEmptyString,
@@ -166,6 +172,7 @@ const presenceClearMessageSchema = z.object({
 
 export const clientControlMessageSchema = z.discriminatedUnion("type", [
 	helloMessageSchema,
+	reauthenticateMessageSchema,
 	commitMutationsMessageSchema,
 	listEntryStatesMessageSchema,
 	listEntryVersionsMessageSchema,

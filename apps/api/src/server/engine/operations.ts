@@ -23,7 +23,7 @@ import type { BlobObjectKeyBuilder, BlobObjectRepository } from "./application/p
 import type { CoordinatorStorageLifecycle } from "./application/ports/storage-lifecycle";
 import type { MaintenanceRunner, MaintenanceScheduler } from "./application/ports/maintenance";
 import type { VaultStateLimits } from "./domain/vault-health/state";
-import type { EntrySession, SocketSession, VaultConnections } from "./application/ports/session";
+import type { EntrySession, VaultConnections } from "./application/ports/session";
 import type { CoordinatorUnitOfWork } from "./application/ports/unit-of-work";
 import type { HealthStateStore, VaultSyncStatusWriter } from "./application/ports/health-store";
 import type { SyncTokenVerifier } from "./application/ports/token-verifier";
@@ -47,7 +47,7 @@ type Dependencies = OperationConfig & {
 	healthStore: HealthStateStore;
 	statusWriter: VaultSyncStatusWriter | null;
 	syncTokenService: SyncTokenVerifier;
-	requireSessionAccess: (session: Pick<SocketSession, "userId" | "vaultId" | "accessVersion">) => void;
+	requireSessionAccess: (session: EntrySession) => void;
 	storageStatusBroadcastDelayMs?: number;
 };
 
@@ -185,11 +185,12 @@ export function createOperations(deps: Dependencies) {
 			verifier: syncTokenService,
 			lifecycle,
 			requireAccess: requireSessionAccess,
+			scheduler: deps.maintenanceScheduler,
 		}),
 		maintenance: {
 			run: async () => {
 				if (activity.isClosed || lifecycle.isPurged()) return;
-				maintenance ??= runMaintenance(deps.maintenanceScheduler, gc, healthService, runtime.now())
+				maintenance ??= runMaintenance(deps.maintenanceScheduler, gc, healthService, deps.socketGateway, runtime.now())
 					.finally(() => { maintenance = undefined; });
 				await maintenance;
 			},

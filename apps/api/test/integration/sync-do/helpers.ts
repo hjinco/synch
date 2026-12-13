@@ -27,6 +27,8 @@ export async function createSyncSession(localVaultId: string) {
 		localVaultId,
 		vaultId: primary.vaultId,
 		displayName: "Test user",
+		sid: "sid-1",
+		authExpiresAt: Number.MAX_SAFE_INTEGER,
 		wantsStorageStatus: false,
 		wantsPresence: false,
 		presenceEntryId: null,

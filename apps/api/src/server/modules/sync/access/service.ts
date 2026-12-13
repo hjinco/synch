@@ -10,7 +10,7 @@ import type {
 	SyncTokenIssueResponse,
 	VerifySyncToken,
 } from "./token";
-import { DEFAULT_SYNC_TOKEN_TTL_SECONDS } from "./token-policy";
+import { DEFAULT_SYNC_TOKEN_TTL_SECONDS, SOCKET_AUTH_SECONDS } from "./token-policy";
 
 // TODO: Remove this field after MIN_SUPPORTED_OBSIDIAN_PLUGIN_VERSION is
 // raised past plugin releases that still validate syncFormatVersion.
@@ -31,6 +31,11 @@ export class IssueSyncTokenService implements IssueSyncToken {
 	constructor(private readonly deps: IssueDependencies) {}
 
 	async issueSyncToken(input: SyncTokenIssueInput): Promise<SyncTokenIssueResponse> {
+		// Anchor both deadlines before any access reads or coordinator calls.
+		const now = Math.floor(Date.now() / 1000);
+		const sessionEnd = Math.floor(input.sessionExpiresAt / 1000);
+		const socketExp = Math.min(sessionEnd, now + SOCKET_AUTH_SECONDS);
+		const exp = Math.min(socketExp, now + (this.deps.ttlSeconds ?? DEFAULT_SYNC_TOKEN_TTL_SECONDS));
 		const vault = await this.deps.vault.getAccessibleVault(input.userId, input.vaultId);
 		if (!vault) {
 			throw new SyncAccessApplicationError("vault_access_denied");
@@ -47,16 +52,18 @@ export class IssueSyncTokenService implements IssueSyncToken {
 			throw new SyncAccessApplicationError("sync_paused");
 		}
 
-		const now = Math.floor(Date.now() / 1000);
+		if (exp <= Date.now() / 1000) throw new SyncAccessApplicationError("expired_token");
 		const claims = {
 			...(accessVersion === undefined ? {} : { accessVersion }),
 			sub: input.userId,
+			sid: input.sessionId,
+			socketExp,
 			vaultId: input.vaultId,
 			localVaultId: input.localVaultId,
 			displayName: input.displayName.trim(),
 			scope: "vault:sync" as const,
 			iat: now,
-			exp: now + (this.deps.ttlSeconds ?? DEFAULT_SYNC_TOKEN_TTL_SECONDS),
+			exp,
 		};
 		const token = await this.deps.signer.signSyncToken(claims);
 

@@ -1,3 +1,4 @@
+import { sameSocketAuthorization } from "../../domain/access/socket-policy";
 import { StaleSocketSessionError } from "../errors";
 import type { SyncTokenVerifier } from "../ports/token-verifier";
 import type { SocketSession } from "../ports/session";
@@ -28,6 +29,14 @@ export class SocketConnectionService {
 		this.preparedExpiry.delete(session);
 	}
 
+	async prepareRenewal(session: SocketSession, token: string): Promise<SocketSession> {
+		const claims = await this.syncTokenService.verifySyncToken(token, session.vaultId);
+		if (!sameSocketAuthorization(session, { ...claims, userId: claims.sub })) {
+			throw new StaleSocketSessionError();
+		}
+		return this.prepare({ ...session, authExpiresAt: claims.socketExp * 1000 }, claims.exp);
+	}
+
 	/**
 	 * Completes an accepted socket while it is registered with the gateway.
 	 * Both the Durable Object and Node upgrade paths must call this so the
@@ -55,6 +64,8 @@ export class SocketConnectionService {
 				? {}
 				: { accessVersion: claims.accessVersion }),
 			userId: claims.sub,
+			sid: claims.sid,
+			authExpiresAt: claims.socketExp * 1000,
 			localVaultId: claims.localVaultId,
 			vaultId: claims.vaultId,
 			displayName: claims.displayName,
@@ -63,7 +74,11 @@ export class SocketConnectionService {
 			presenceEntryId: null,
 			presenceWatchEntryIds: [],
 		};
-		this.preparedExpiry.set(session, claims.exp * 1000);
+		return this.prepare(session, claims.exp);
+	}
+
+	private prepare(session: SocketSession, exp: number): SocketSession {
+		this.preparedExpiry.set(session, Math.min(session.authExpiresAt, exp * 1000));
 		return session;
 	}
 }

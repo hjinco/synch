@@ -3,6 +3,8 @@ import { trimmedUuid } from "../../../platform/uuid";
 export type SyncTokenClaimValues = {
 	accessVersion?: number;
 	sub: string;
+	sid: string;
+	socketExp: number;
 	vaultId: string;
 	localVaultId: string;
 	displayName: string;
@@ -13,6 +15,8 @@ export type SyncTokenClaimValues = {
 
 /** Default lifetime for short-lived sync tokens; configurable via env. */
 export const DEFAULT_SYNC_TOKEN_TTL_SECONDS = 120;
+// Measured from issuance so reconnecting with the same token cannot extend it.
+export const SOCKET_AUTH_SECONDS = 15 * 60;
 
 /** JWT decoding and error translation remain in the Jose adapter. */
 export function parseSyncTokenClaimValues(value: unknown): SyncTokenClaimValues | null {
@@ -23,11 +27,18 @@ export function parseSyncTokenClaimValues(value: unknown): SyncTokenClaimValues 
 	const claims = value as Record<string, unknown>;
 	if (
 		typeof claims.sub !== "string" ||
+		typeof claims.sid !== "string" ||
+		!claims.sid.trim() ||
+		typeof claims.socketExp !== "number" ||
+		!Number.isSafeInteger(claims.socketExp) ||
 		claims.scope !== "vault:sync" ||
 		typeof claims.iat !== "number" ||
 		typeof claims.exp !== "number" ||
 		!Number.isInteger(claims.iat) ||
-		!Number.isInteger(claims.exp)
+		!Number.isInteger(claims.exp) ||
+		claims.socketExp <= claims.iat ||
+		claims.socketExp > claims.iat + SOCKET_AUTH_SECONDS ||
+		claims.exp > claims.socketExp
 	) {
 		return null;
 	}
@@ -43,6 +54,8 @@ export function parseSyncTokenClaimValues(value: unknown): SyncTokenClaimValues 
 	return {
 		...(claims.accessVersion === undefined ? {} : { accessVersion: claims.accessVersion }),
 		sub,
+		sid: claims.sid,
+		socketExp: claims.socketExp,
 		vaultId: vaultId.data,
 		localVaultId: localVaultId.data,
 		displayName: typeof claims.displayName === "string" ? claims.displayName.trim() : "",

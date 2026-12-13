@@ -60,7 +60,7 @@ function scriptedTransport(peer: SyncRealtimeSession): SocketIO {
   let session: SocketListeners;
   return {
     async connect(listener) { session = listener; },
-    start: noop, deadline: () => undefined, detach: () => peer.close(), disconnect: noop,
+    start: noop, scheduleRenewal: noop, deadline: () => undefined, detach: () => peer.close(), disconnect: noop,
     send(value) {
       const frame = value as Frame;
       const deliver = (type: string, body: object = {}) =>
