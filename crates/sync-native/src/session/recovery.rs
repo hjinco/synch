@@ -16,13 +16,17 @@ pub struct Guard<'a> {
 }
 pub type Recovery<'a> = Io<Guard<'a>>;
 pub struct RecoverySource;
-impl application::JournalSource<Store, Run> for RecoverySource {
-    type Owners = Store;
-    type Journal<'a> = Recovery<'a>;
-    fn owners(_: &Run, s: &Store) -> Store {
-        s.clone()
+impl application::JournalSource<Run> for RecoverySource {
+    type Store = Store;
+    fn owners(_: &Run, store: &Store) -> impl coordinator::Store<Error = Error> {
+        store.clone()
     }
-    fn open<'a>(self, _: Store, p: &'a Policy, check: Check<'a, Error>) -> Result<Recovery<'a>> {
+    fn open<'a>(
+        self,
+        _: &'a Store,
+        p: &'a Policy,
+        check: Check<'a, Error>,
+    ) -> Result<impl Host<Error = Error> + 'a> {
         Ok(Recovery::open(p, check))
     }
 }

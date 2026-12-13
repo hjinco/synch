@@ -10,18 +10,17 @@ use std::rc::Rc;
 use sync_platform::Bytes;
 
 /// Open the platform journal only when this task wins replay admission.
-pub trait JournalSource<T, H: FileHost>: 'static {
-    type Owners: crate::coordinator::Store<Error = H::Error>;
-    type Journal<'a>: crate::recovery::host::Host<Error = H::Error>
-    where
-        H: 'a;
-    fn owners(host: &H, store: &T) -> Self::Owners;
+pub trait JournalSource<H: FileHost>: 'static {
+    type Store: 'static;
+
+    fn owners(host: &H, store: &Self::Store) -> impl crate::coordinator::Store<Error = H::Error>;
+
     fn open<'a>(
         self,
-        store: T,
+        store: &'a Self::Store,
         policy: &'a FileOperation<H>,
-        check: crate::pull::Check<'a, H::Error>,
-    ) -> Result<Self::Journal<'a>, H::Error>;
+        check: crate::coordinator::Check<'a, H::Error>,
+    ) -> Result<impl crate::recovery::host::Host<Error = H::Error> + 'a, H::Error>;
 }
 
 pub struct LiveSession<S: Socket, A: Abort, D: transfer::Host, B> {
@@ -60,21 +59,17 @@ where
         self.resources.replay(operation, work, &self.executor).await
     }
 
-    pub async fn replay_writes<
-        T: 'static,
-        H: FileHost<Error = S::Error> + 'static,
-        J: JournalSource<T, H>,
-    >(
+    pub async fn replay_writes<H: FileHost<Error = S::Error> + 'static, J: JournalSource<H>>(
         &self,
         operation: &FileOperation<H>,
         source: J,
-        store: T,
+        store: J::Store,
         state: crate::coordinator::Coordinator,
     ) -> Result<(), S::Error> {
         self.replay(operation, async move |policy| {
             let owners = J::owners(&policy.host, &store);
             let check = |phase: &str| policy.check(phase);
-            let journal = source.open(store, &policy, &check)?;
+            let journal = source.open(&store, &policy, &check)?;
             crate::recovery::recover(&state, &owners, &journal).await
         })
         .await

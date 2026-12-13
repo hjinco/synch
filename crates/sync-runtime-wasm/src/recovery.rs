@@ -85,14 +85,14 @@ fn optional(value: JsValue) -> Result<Option<JsBytes>, JsValue> {
 pub struct RecoveryContext<'a> {
     policy: &'a crate::rules::Policy,
     check: sync_runtime::pull::Check<'a, JsValue>,
-    tables: Store,
+    tables: &'a Store,
 }
 pub type JsRecovery<'a> = Platform<RecoveryHost, RecoveryContext<'a>>;
 
 impl<'a> JsRecovery<'a> {
     pub(crate) fn new(
         js: RecoveryHost,
-        store: Store,
+        store: &'a Store,
         policy: &'a crate::rules::Policy,
         check: sync_runtime::pull::Check<'a, JsValue>,
     ) -> Result<Self, JsValue> {
@@ -271,18 +271,20 @@ impl Host for JsRecovery<'_> {
     }
 }
 
-impl sync_runtime::application::JournalSource<Store, crate::scheduler::Run> for RecoveryHost {
-    type Owners = crate::coordinator::Owners;
-    type Journal<'a> = JsRecovery<'a>;
-    fn owners(host: &crate::scheduler::Run, store: &Store) -> Self::Owners {
+impl sync_runtime::application::JournalSource<crate::scheduler::Run> for RecoveryHost {
+    type Store = Store;
+    fn owners(
+        host: &crate::scheduler::Run,
+        store: &Store,
+    ) -> impl sync_runtime::coordinator::Store<Error = JsValue> {
         host.io.owners(store)
     }
     fn open<'a>(
         self,
-        store: Store,
+        store: &'a Store,
         policy: &'a crate::rules::Policy,
         check: sync_runtime::pull::Check<'a, JsValue>,
-    ) -> Result<JsRecovery<'a>, JsValue> {
+    ) -> Result<impl Host<Error = JsValue> + 'a, JsValue> {
         JsRecovery::new(self, store, policy, check)
     }
 }

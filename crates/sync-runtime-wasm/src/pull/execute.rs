@@ -39,12 +39,7 @@ impl Apply for Io {
         &'a self,
         check: sync_runtime::pull::Check<'a, JsValue>,
     ) -> Result<JsRecovery<'a>, JsValue> {
-        JsRecovery::new(
-            self.host.clone().into(),
-            self.store.clone(),
-            &self.policy,
-            check,
-        )
+        JsRecovery::new(self.host.clone().into(), &self.store, &self.policy, check)
     }
 
     async fn hidden(&self, path: &str) -> Result<bool, JsValue> {

@@ -9,6 +9,7 @@ mod live;
 mod memory;
 mod merge;
 mod persistence;
+mod replay;
 mod replication;
 mod retry;
 mod scan;
