@@ -49,6 +49,12 @@ impl Log {
 pub trait Logged {
     fn log(&self) -> &Log;
 }
+impl Logged for Log {
+    fn log(&self) -> &Log {
+        self
+    }
+}
+
 impl<T: Logged> Writer for T {
     type Error = &'static str;
     fn invalid(_: &str) -> Self::Error {

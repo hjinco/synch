@@ -119,3 +119,48 @@ fn only_comparable_unequal_revisions_can_trigger_stale_or_conflict_handling() {
         );
     }
 }
+
+#[test]
+fn keeping_a_local_content_id_only_skips_upload_for_the_committed_base() {
+    use crate::{
+        local_fixture::{Log, row},
+        mutation::{self, Edit},
+        test_support::run_immediate,
+    };
+    let base = row("e", "old.md", Some(3));
+    let local = mutation::Row {
+        blob_id: Some("uncommitted".into()),
+        ..base.clone()
+    };
+    for (previous, expected_id, reuse) in
+        [(None, "blob-e", true), (Some(&local), "uncommitted", false)]
+    {
+        let io = Log::default();
+        let edit = Edit::Upsert {
+            local_path: "renamed.md",
+            hash: "same",
+            previous,
+            stat: None,
+        };
+        let prepared = run_immediate(mutation::prepare(
+            &io,
+            "e",
+            "renamed.md",
+            Some(&base),
+            edit,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(prepared.dirty.mutation_id, "id-1");
+        assert_eq!(prepared.local.blob_id.as_deref(), Some(expected_id));
+        let mut pending = serde_json::to_value(prepared.dirty).unwrap();
+        pending["path"] = json!("renamed.md");
+        pending["metadataHash"] = json!("same");
+        let input = from_value(pending).unwrap();
+        let Action::Upload(plan) = inspect(&input).unwrap() else {
+            panic!("expected an upload plan")
+        };
+        assert_eq!(plan.identity.blob_id(), expected_id);
+        assert_eq!(plan.reuse_base, reuse);
+    }
+}

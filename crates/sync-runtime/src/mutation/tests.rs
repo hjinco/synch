@@ -1,0 +1,156 @@
+use super::*;
+use crate::{
+    local_fixture::{Log, row},
+    test_support::run_immediate as run,
+};
+use content::{Content, reusable_reference};
+use serde_json::json;
+use sync_content::ContentRef;
+
+#[test]
+fn only_the_latest_live_identity_can_be_kept_on_edit() {
+    let base = row("base", "a.md", Some(1));
+    let local = Row {
+        blob_id: Some("pending".into()),
+        hash: Some("edited".into()),
+        ..base.clone()
+    };
+    assert_eq!(
+        reusable_reference(None, Some(&base), "same"),
+        Some(ContentRef::WholeV2("blob-base"))
+    );
+    assert_eq!(
+        reusable_reference(Some(&local), Some(&base), "edited"),
+        Some(ContentRef::WholeV2("pending"))
+    );
+    assert_eq!(reusable_reference(Some(&local), Some(&base), "same"), None);
+    for stale in [
+        Row {
+            deleted: true,
+            ..base.clone()
+        },
+        Row {
+            blob_id: None,
+            ..base.clone()
+        },
+        Row {
+            blob_id: Some(String::new()),
+            ..base.clone()
+        },
+        Row {
+            hash: None,
+            ..base.clone()
+        },
+    ] {
+        assert_eq!(reusable_reference(Some(&stale), Some(&base), "same"), None);
+    }
+}
+
+#[test]
+fn resolving_a_delete_or_rename_does_not_require_an_allocator() {
+    let base = row("e", "a.md", Some(7));
+    let unavailable = || Err("cannot allocate");
+    let edit = Edit::Upsert {
+        local_path: "renamed.md",
+        hash: "same",
+        previous: None,
+        stat: None,
+    };
+    assert!(matches!(
+        edit.resolve_content(Some(&base), unavailable),
+        Ok(Content::Upsert { hash: "same", reference: ContentRef::WholeV2(id) }) if id == "blob-e"
+    ));
+    assert!(matches!(
+        Edit::Delete.resolve_content(Some(&base), unavailable),
+        Ok(Content::Delete)
+    ));
+    assert!(matches!(
+        edit.resolve_content(None, unavailable),
+        Err("cannot allocate")
+    ));
+}
+
+#[test]
+fn new_bytes_are_bound_to_the_final_reference_and_remote_spelling_before_persistence() {
+    let io = Log::default();
+    let base = row("e", "NOTE.md", Some(7));
+    let edit = Edit::Upsert {
+        local_path: "note.md",
+        hash: "edited",
+        previous: None,
+        stat: Some(Stat {
+            mtime: 15.,
+            size: 6.,
+        }),
+    };
+    let prepared = run(prepare(&io, "e", "NOTE.md", Some(&base), edit, Some(true))).unwrap();
+    assert_eq!(
+        io.seals.borrow().as_slice(),
+        [json!(["NOTE.md", "edited", {
+            "entryId": "e", "revision": 8, "op": "upsert", "blobId": "id-1"
+        }])]
+    );
+    assert_eq!(
+        serde_json::to_value(Update::from(prepared)).unwrap(),
+        json!({
+            "entryId":"e", "requireBaseBlob":true,
+            "local": {
+                "entryId":"e", "path":"note.md", "deleted":false, "blobId":"id-1", "hash":"edited",
+                "updatedAt":100., "localMtime":15., "localSize":6.
+            },
+            "dirty": {
+                "entryId":"e", "op":"upsert", "baseRevision":7, "blobId":"id-1", "hash":"edited",
+                "encryptedMetadata":"sealed", "mutationId":"id-2", "baseBlobId":"blob-e",
+                "baseHash":"same", "createdAt":100.
+            }
+        })
+    );
+}
+
+#[test]
+fn deletes_seal_the_next_revision_without_carrying_forward_file_content() {
+    let io = Log::default();
+    let base = row("e", "gone.md", Some(2));
+    let prepared = run(prepare(
+        &io,
+        "e",
+        "gone.md",
+        Some(&base),
+        Edit::Delete,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        io.seals.borrow().as_slice(),
+        [json!(["gone.md", null, {
+            "entryId": "e", "revision": 3, "op": "delete", "blobId": null
+        }])]
+    );
+    assert_eq!(prepared.dirty.mutation_id, "id-1");
+    assert!(prepared.local.deleted);
+    assert_eq!(prepared.local.path, None);
+    assert_eq!(prepared.local.blob_id, None);
+    assert_eq!(prepared.local.hash, None);
+    assert_eq!(prepared.dirty.pending.blob_id, None);
+    assert_eq!(prepared.dirty.pending.hash, None);
+    assert_eq!(prepared.dirty.base_blob_id.as_deref(), Some("blob-e"));
+}
+
+#[test]
+fn resolution_never_yields_a_prepared_change_if_metadata_cannot_be_sealed() {
+    let io = Log::default();
+    let base = row("e", "a", Some(u64::MAX));
+    assert!(run(prepare(&io, "e", "a", Some(&base), Edit::Delete, None)).is_err());
+    io.fail.set(true);
+    let edit = Edit::Upsert {
+        local_path: "a",
+        hash: "new",
+        previous: None,
+        stat: None,
+    };
+    assert!(matches!(
+        run(prepare(&io, "e", "a", None, edit, None)),
+        Err("locked")
+    ));
+    assert!(io.seals.borrow().is_empty());
+}

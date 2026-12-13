@@ -1,6 +1,6 @@
 use crate::Operation;
 use serde::{Deserialize, Serialize};
-use sync_content::{ContentIdentity, ContentRef};
+use sync_content::ContentIdentity;
 pub use sync_content::{Context, Metadata};
 
 #[derive(Deserialize, Clone, Copy, Debug)]
@@ -174,19 +174,7 @@ impl Row {
     }
 }
 
-/// A local edit supersedes the remote base, even if the bytes changed back.
-/// Keeping its ID does not imply the server already has the content.
-fn reusable_reference<'a>(
-    previous: Option<&'a Row>,
-    base: Option<&'a Row>,
-    hash: &str,
-) -> Option<ContentRef<&'a str>> {
-    previous
-        .or(base)
-        .and_then(Row::identity)
-        .filter(|content| content.hash() == hash)
-        .map(ContentIdentity::reference)
-}
+mod content;
 
 /// The physical spelling can differ from the authenticated remote path.
 pub async fn prepare<W: Writer>(
@@ -197,49 +185,27 @@ pub async fn prepare<W: Writer>(
     edit: Edit<'_>,
     require_base_blob: Option<bool>,
 ) -> Result<Prepared, W::Error> {
-    let (op, local_path, hash, blob_id, stat) = match edit {
-        Edit::Delete => (Operation::Delete, None, None, None, None),
-        Edit::Upsert {
-            local_path,
-            hash,
-            previous,
-            stat,
-        } => (
-            Operation::Upsert,
-            Some(local_path.to_owned()),
-            Some(hash),
-            Some(match reusable_reference(previous, base, hash) {
-                Some(ContentRef::WholeV2(id)) => id.to_owned(),
-                None => io.uuid()?,
-            }),
-            stat,
-        ),
-    };
-    let revision = base.and_then(|r| r.revision).unwrap_or(0);
+    let content = edit.resolve_content(base, || io.uuid())?;
     let mutation_id = io.uuid()?;
-    let context = Context::pending(id, op, blob_id.as_deref(), revision)
-        .ok_or_else(|| W::invalid("Invalid base revision"))?;
-    let encrypted_metadata = io.encrypt(path, hash, context).await?;
+    let revision = base.and_then(|row| row.revision).unwrap_or(0);
+    let pending = content.seal(io, id, path, revision).await?;
     let now = io.now();
-    let hash = hash.map(str::to_owned);
+    let (local_path, stat) = match edit {
+        Edit::Delete => (None, None),
+        Edit::Upsert {
+            local_path, stat, ..
+        } => (Some(local_path.to_owned()), stat),
+    };
     let local = Row {
-        entry_id: id.into(),
+        entry_id: pending.entry_id.clone(),
         path: local_path,
         revision: None,
-        deleted: op == Operation::Delete,
-        blob_id: blob_id.clone(),
-        hash: hash.clone(),
+        deleted: pending.op == Operation::Delete,
+        blob_id: pending.blob_id.clone(),
+        hash: pending.hash.clone(),
         updated_at: now,
         local_mtime: stat.map(|s| s.mtime),
         local_size: stat.map(|s| s.size),
-    };
-    let pending = Pending {
-        entry_id: id.into(),
-        op,
-        base_revision: revision,
-        blob_id,
-        hash,
-        encrypted_metadata,
     };
     let dirty = Dirty {
         pending,
@@ -257,45 +223,4 @@ pub async fn prepare<W: Writer>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_latest_live_identity_can_be_kept_on_edit() {
-        let base = crate::local_fixture::row("base", "a.md", Some(1));
-        let local = Row {
-            blob_id: Some("pending".into()),
-            hash: Some("edited".into()),
-            ..base.clone()
-        };
-        assert_eq!(
-            reusable_reference(None, Some(&base), "same"),
-            Some(ContentRef::WholeV2("blob-base"))
-        );
-        assert_eq!(
-            reusable_reference(Some(&local), Some(&base), "edited"),
-            Some(ContentRef::WholeV2("pending"))
-        );
-        assert_eq!(reusable_reference(Some(&local), Some(&base), "same"), None);
-        for stale in [
-            Row {
-                deleted: true,
-                ..base.clone()
-            },
-            Row {
-                blob_id: None,
-                ..base.clone()
-            },
-            Row {
-                blob_id: Some(String::new()),
-                ..base.clone()
-            },
-            Row {
-                hash: None,
-                ..base.clone()
-            },
-        ] {
-            assert_eq!(reusable_reference(Some(&stale), Some(&base), "same"), None);
-        }
-    }
-}
+mod tests;
