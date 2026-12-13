@@ -22,6 +22,7 @@ export type LocalChangeResult = "queued" | "untracked-delete" | "ignored";
 
 type Listed = LocalFileStat & { path: string; handle: number };
 type ScanIO = LocalReader & {
+  yieldIfNeeded(): Promise<void>;
   files(config: boolean, offset: number, count: number): Promise<Listed[]>;
   lookup(path: string): Promise<Listed | null>;
 }
@@ -43,6 +44,25 @@ export interface ScanDeps extends SyncContentRuntimeDeps {
 
 export type ReconcileOnceResult = ScanResult;
 
+/** Give the renderer a task boundary during large scans. A resolved promise
+ * alone still runs in the same turn. Never yield inside a database transaction. */
+export function createScanYield() {
+  let last = performance.now();
+  return async () => {
+    if (typeof document === "undefined" || typeof MessageChannel === "undefined" || performance.now() - last < 12) return;
+    await new Promise<void>(resolve => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        port1.close();
+        port2.close();
+        resolve();
+      };
+      port2.postMessage(null);
+    });
+    last = performance.now();
+  };
+}
+
 export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFile[]>) {
   const { scanner } = deps;
   return {
@@ -57,6 +77,7 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
     async list(): Promise<ScanIO> {
       const listed = await scanner.listFiles();
       const config = await configFiles?.() ?? [];
+      const yieldIfNeeded = createScanYield();
       // Each lookup may return a different receiver for the same spelling.
       // Keep the exact handle Rust selects until hashing completes.
       const handles: Array<() => Promise<string>> = [];
@@ -72,7 +93,11 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
       const vaultFiles = listed.map(describe);
       const settings = config.map(describe);
       return {
-        files: async (config, offset, count) => (config ? settings : vaultFiles).slice(offset, offset + count),
+        yieldIfNeeded,
+        async files(config, offset, count) {
+          await yieldIfNeeded();
+          return (config ? settings : vaultFiles).slice(offset, offset + count);
+        },
         async lookup(path) {
           const file = await scanner.lookupFile?.(path);
           return file ? describe(file) : null;

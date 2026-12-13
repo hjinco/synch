@@ -60,6 +60,9 @@ pub trait Vault {
     fn owners(&self) -> &Self::Owners;
     fn rules(&self) -> Result<Rc<PathRules>, Error<Self>>;
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error<Self>>;
+    async fn remotes(&self) -> Result<Vec<Row>, Error<Self>> {
+        self.query(Query::Remotes).await
+    }
     async fn download(
         &self,
         row: &EntryRow,
@@ -91,7 +94,7 @@ pub(crate) async fn apply<V: Vault>(
     let ids = match canceled {
         Some(ids) => ids,
         None => vault
-            .query::<Vec<Row>>(Query::Remotes)
+            .remotes()
             .await?
             .into_iter()
             .filter(|row| {

@@ -101,6 +101,10 @@ pub trait Scan {
     type Error;
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
+    /// Browser hosts can return control to the UI between CPU-bound batches.
+    async fn yield_if_needed(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 
     async fn entries(&self) -> Result<Vec<Entry>, Self::Error> {
         self.local().query(Query::ReconcileStates).await
@@ -119,7 +123,7 @@ pub trait Scan {
     async fn hash(&self, budget: &Self::Budget, file: &Listed) -> Result<String, Self::Error>;
 }
 
-const BATCH: usize = 500;
+pub(super) const BATCH: usize = 500;
 #[derive(Default)]
 pub(super) struct Changes {
     pub updates: Vec<Update>,
@@ -285,9 +289,10 @@ pub(crate) async fn attempt<S: Scan>(
             }
         }
     }
-    files.exclude(rules, &mut exclusions).await?;
+    files.exclude(io, rules, &mut exclusions).await?;
     check()?;
     let entries = io.entries().await?;
+    check()?;
     let mut changes = Changes::default();
     let entries = selection::select(
         io,
@@ -300,6 +305,7 @@ pub(crate) async fn attempt<S: Scan>(
     )
     .await?;
     let owners = owners::index(io, rules, options, &mut files, &entries, &mut changes).await?;
+    check()?;
     let mut summary = Summary::default();
     let mut requested = vec![];
     for file in files.ordered() {

@@ -1,12 +1,11 @@
-//! The persisted entry record and every operation on it. Hosts store
-//! records as given and supply two primitives, [`Tables`] reads and
-//! [`Tables::transact`]. The layout matches the existing IndexedDB and
-//! SQLite rows.
+//! The persisted entry record and every operation on it. Hosts supply
+//! indexed reads, snapshot scans and transactions over IndexedDB or SQLite.
 
 mod ops;
 mod query;
 mod record;
 mod rows;
+pub(crate) use rows::sort_by_update;
 
 use serde::{Deserialize, Serialize};
 
@@ -121,6 +120,16 @@ impl Writes {
 #[derive(Debug, PartialEq)]
 pub struct Invalid(pub String);
 
+/// Columns needed for a read-only pass over the entry table.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanFields {
+    Reconcile,
+    Local,
+    Remote,
+    RemotePaths,
+}
+
 /// The store primitives. A transaction reads `plan.reads()`, calls
 /// `plan.decide` synchronously and applies the writes, because IndexedDB
 /// commits a transaction at the next await that is not one of its own
@@ -129,6 +138,19 @@ pub struct Invalid(pub String);
 pub trait Tables {
     type Error: From<Invalid>;
     async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>, Self::Error>;
+    /// Project each page before reading the next, preserving snapshot order.
+    async fn scan<T: 'static>(
+        &self,
+        _fields: ScanFields,
+        project: fn(&Record) -> Option<T>,
+    ) -> Result<Vec<T>, Self::Error> {
+        let rows = read_checked(self, &[Lookup::All]).await?;
+        Ok(rows
+            .into_iter()
+            .flatten()
+            .filter_map(|r| project(&r))
+            .collect())
+    }
     async fn transact(&self, plan: Plan) -> Result<bool, Self::Error>;
 }
 
@@ -165,14 +187,19 @@ pub(crate) async fn states<S: Tables>(
 pub(crate) async fn local_rows<S: Tables>(
     store: &S,
 ) -> Result<Vec<crate::mutation::Row>, S::Error> {
-    let records = read_checked(store, &[Lookup::All]).await?;
-    let mut locals: Vec<_> = records
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r.local())
-        .collect();
+    let mut locals = store.scan(ScanFields::Local, Record::local).await?;
     rows::sort_by_update(&mut locals, |r| (r.updated_at, &r.entry_id));
     Ok(locals)
+}
+
+pub async fn remote_rows<S: Tables>(store: &S) -> Result<Vec<crate::mutation::Row>, S::Error> {
+    let mut rows = store
+        .scan(ScanFields::Remote, |r| {
+            r.remote().map(crate::mutation::Row::from)
+        })
+        .await?;
+    rows::sort_by_update(&mut rows, |r| (r.updated_at, &r.entry_id));
+    Ok(rows)
 }
 
 pub async fn entry_id_for_path<S: Tables>(
@@ -216,7 +243,7 @@ pub(crate) async fn has_local_changes<S: Tables>(store: &S) -> Result<bool, S::E
     Ok(rows.iter().any(|matches| !matches.is_empty()))
 }
 
-pub(crate) async fn read_checked<S: Tables>(
+pub(crate) async fn read_checked<S: Tables + ?Sized>(
     store: &S,
     lookups: &[Lookup],
 ) -> Result<Vec<Vec<Record>>, S::Error> {

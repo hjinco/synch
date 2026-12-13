@@ -194,6 +194,11 @@ impl<P: PullPlatform> Lookup for PullWorkspace<P> {
     }
 }
 impl<P: PullPlatform> QueryStore for PullWorkspace<P> {
+    async fn remotes(&self) -> Result<Vec<Row>, P::Error> {
+        store::remote_rows(self.files.store.tables())
+            .await
+            .map_err(Into::into)
+    }
     async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>, P::Error> {
         store::local_at(self.files.store.tables(), path)
             .await

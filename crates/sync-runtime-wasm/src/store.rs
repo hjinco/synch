@@ -5,6 +5,7 @@
 use crate::local::{decode, encode};
 use js_sys::{Array, Promise};
 use serde::de::DeserializeOwned;
+use std::{cell::RefCell, rc::Rc};
 use sync_runtime::store::connection::{self, Connection};
 use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record};
 use wasm_bindgen::prelude::*;
@@ -30,6 +31,12 @@ extern "C" {
     pub type Tables;
     #[wasm_bindgen(method, catch, js_name = readEntries)]
     fn read_entries(this: &Tables, lookups: JsValue) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = scanEntries)]
+    async fn scan_entries(
+        this: &Tables,
+        fields: JsValue,
+        visit: &js_sys::Function,
+    ) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = transactEntries)]
     fn transact_entries(
         this: &Tables,
@@ -59,6 +66,12 @@ impl From<Invalid> for Failure {
     }
 }
 
+struct ScanOutput<T> {
+    total: usize,
+    seen: usize,
+    rows: Vec<T>,
+}
+
 impl store::Tables for Tables {
     type Error = Failure;
     async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>, Failure> {
@@ -66,6 +79,48 @@ impl store::Tables for Tables {
             .read_entries(encode(lookups).map_err(Failure)?)
             .map_err(Failure)?;
         decode(JsFuture::from(promise).await.map_err(Failure)?).map_err(Failure)
+    }
+    async fn scan<T: 'static>(
+        &self,
+        fields: store::ScanFields,
+        project: fn(&Record) -> Option<T>,
+    ) -> Result<Vec<T>, Failure> {
+        // The host drives one IndexedDB transaction. Decode synchronously and
+        // keep only the projected rows across pages, never the wire buffers.
+        let incomplete = || JsValue::from(js_sys::Error::new("Incomplete sync entry snapshot."));
+        let result = Rc::new(RefCell::new(None));
+        let output = result.clone();
+        let visit = Closure::<dyn FnMut(String, usize) -> Result<(), JsValue>>::new(
+            move |json: String, total: usize| {
+                let page: Vec<Record> = serde_json::from_str(&json)
+                    .map_err(|_| js_sys::Error::new("Invalid sync entry batch"))?;
+                let mut output = output.borrow_mut();
+                let scan = output.get_or_insert_with(|| ScanOutput {
+                    total,
+                    seen: 0,
+                    rows: Vec::new(),
+                });
+                // Count input records before projection can discard any of them.
+                if total != scan.total || page.len() > total - scan.seen {
+                    return Err(incomplete());
+                }
+                if scan.seen == 0 && matches!(fields, store::ScanFields::Reconcile) {
+                    scan.rows
+                        .try_reserve_exact(total)
+                        .map_err(|_| js_sys::Error::new("Cannot allocate sync index"))?;
+                }
+                scan.seen += page.len();
+                scan.rows.extend(page.iter().filter_map(project));
+                Ok(())
+            },
+        );
+        self.scan_entries(encode(&fields)?, visit.as_ref().unchecked_ref())
+            .await?;
+        let scan = result
+            .take()
+            .filter(|scan| scan.seen == scan.total)
+            .ok_or_else(incomplete)?;
+        Ok(scan.rows)
     }
     async fn transact(&self, plan: Plan) -> Result<bool, Failure> {
         self.transact_with(plan, |_| {

@@ -52,12 +52,6 @@ impl Blocked {
     }
 }
 
-#[derive(Deserialize)]
-pub struct Remote {
-    pub path: Option<String>,
-    pub deleted: bool,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Warning {
@@ -92,22 +86,6 @@ impl Warnings {
             max_file_size_bytes: row.blocked_max_file_size_bytes,
         });
     }
-    fn remote(&mut self, rows: Vec<Remote>) {
-        for row in rows {
-            if let Some(path) = row.path
-                && !row.deleted
-                && !path.is_empty()
-                && !rules::portable(&path)
-            {
-                self.insert(Warning {
-                    path,
-                    reason: Reason::IncompatiblePath,
-                    encrypted_size_bytes: None,
-                    max_file_size_bytes: None,
-                });
-            }
-        }
-    }
     fn finish(self) -> Vec<Warning> {
         self.rows
     }
@@ -140,7 +118,22 @@ where
             warnings.local(row, path);
         }
     }
-    warnings.remote(store::query(store, Query::Remotes).await?);
+    let mut paths = store
+        .scan(store::ScanFields::RemotePaths, |row| {
+            let path = row.remote_path.as_ref()?;
+            (row.remote_known && !row.remote_deleted && !path.is_empty() && !rules::portable(path))
+                .then(|| (row.remote_updated_at, row.entry_id.clone(), path.clone()))
+        })
+        .await?;
+    store::sort_by_update(&mut paths, |(at, id, _)| (*at, id));
+    for (_, _, path) in paths {
+        warnings.insert(Warning {
+            path,
+            reason: Reason::IncompatiblePath,
+            encrypted_size_bytes: None,
+            max_file_size_bytes: None,
+        });
+    }
     Ok(warnings.finish())
 }
 

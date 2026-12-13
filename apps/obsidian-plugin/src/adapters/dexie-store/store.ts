@@ -93,6 +93,38 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     return found;
   }
 
+  protected override async forEachEntryPage(visit: (page: EntryRecord[], total: number) => void): Promise<void> {
+    const { entries } = this.db;
+    await this.db.transaction("r", entries, async () => {
+      const total = await entries.count();
+      if (total === 0) return visit([], 0);
+      let after: string | undefined;
+      let seen = 0;
+      while (seen < total) {
+        const query = after === undefined ? entries.toCollection() : entries.where(":id").above(after);
+        const page: EntryRecord[] = await query.limit(EntryStore.pageSize).toArray();
+        const last = page[page.length - 1]?.entryId;
+        if (typeof last !== "string" || (after !== undefined && last <= after)) {
+          throw new Error("Incomplete sync entry snapshot.");
+        }
+        // Let Dexie issue the next request before the transaction can auto-commit.
+        visit(page, total);
+        after = last;
+        seen += page.length;
+      }
+    });
+  }
+
+  private async recountProgress(): Promise<SyncProgressCounts> {
+    const counts = { completedEntries: 0, totalEntries: 0 };
+    await this.forEachEntryPage(page => {
+      const delta = countEntryProgress(page);
+      counts.completedEntries += delta.completedEntries;
+      counts.totalEntries += delta.totalEntries;
+    });
+    return counts;
+  }
+
   async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
     return await this.db.transaction("rw", this.db.entries, this.db.blobs, this.db.metadata, async () => {
       const entries = await this.readEntries(reads.entries);
@@ -177,7 +209,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     if (cached && !delta) return cached;
 
     // Writes are already visible in this transaction. A recount includes the delta.
-    const progress = cached ?? countEntryProgress(await this.db.entries.toArray());
+    const progress = cached ?? await this.recountProgress();
     await this.saveMetadata(metadata, progress);
     return progress;
   }
@@ -208,7 +240,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     metadata: Pick<MetadataRecord, "remoteVaultId" | "lastPulledCursor">,
   ): Promise<void> {
     await this.db.transaction("rw", this.db.entries, this.db.metadata, async () => {
-      const progress = cachedProgress(await this.readMetadata()) ?? countEntryProgress(await this.db.entries.toArray());
+      const progress = cachedProgress(await this.readMetadata()) ?? await this.recountProgress();
       await this.saveMetadata(metadata, progress);
     });
   }

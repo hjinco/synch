@@ -22,6 +22,53 @@ import { CONFIG_DIR, createTestRuntime } from "./runtime-helpers";
 import { applyRemoteState } from "../support/entries";
 
 describe("SyncRuntime", () => {
+  it.for([
+    { problem: "no pages", totals: [] },
+    { problem: "a missing page", totals: [2] },
+    { problem: "an extra page", totals: [1, 1] },
+    { problem: "a changing total", totals: [3, 2] },
+  ])("rejects a scan with $problem before queuing deletions", async ({ totals }, { store }) => {
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      for (const entryId of ["a", "b"]) {
+        await store.upsertEntry(syncedEntry({ entryId, path: entryId + ".md", blobId: entryId, hash: entryId }));
+      }
+      const [rows] = await store.readEntries(["all"]);
+      const write = vi.spyOn(store, "transactEntries");
+      vi.spyOn(store, "scanEntries").mockImplementationOnce(async (_, visit) => {
+        totals.forEach((total, i) => visit(JSON.stringify([rows[i]]), total));
+      });
+      await expect(syncRuntime.reconcileOnce()).rejects.toThrow("Incomplete sync entry snapshot");
+      expect(write).not.toHaveBeenCalled();
+      expect(await store.listDirtyEntries()).toEqual([]);
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("discards the whole scan if device rules change between entry pages", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    vault.seedText("new.md", "local");
+    const { syncRuntime } = createTestRuntime(vault);
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      const write = vi.spyOn(store, "transactEntries");
+      vi.spyOn(store, "scanEntries").mockImplementationOnce(async (fields, visit) => {
+        expect(fields).toBe("reconcile");
+        visit(JSON.stringify([{ entryId: "a" }]), 2);
+        await Promise.resolve();
+        syncRuntime.invalidateDeviceFileRules();
+        visit(JSON.stringify([{ entryId: "b" }]), 2);
+      });
+      await expect(syncRuntime.reconcileOnce()).rejects.toThrow("Device file rules changed");
+      expect(write).not.toHaveBeenCalled();
+      await expect(syncRuntime.reconcileOnce()).resolves.toMatchObject({ filesQueuedForUpsert: 1 });
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
   it("discards late store reads across reattachment and preserves host errors", async ({ store }) => {
     const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
     const reattach = async () => {

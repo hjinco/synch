@@ -97,9 +97,14 @@ export type EntryQueryInput =
   | { blocked: PendingMutationBlockedReason }
   | "reconcileStates" | "progress";
 
-/** The two primitives a store implements. Rust decides every record. */
+export type EntryScanFields = "reconcile" | "local" | "remote" | "remotePaths";
+
+/** Rust decides every record. */
 export interface SyncEntryTables {
   readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]>;
+  /** Deliver projected pages in primary key order from one snapshot with a fixed total.
+   * Call visit synchronously for each page, including one empty page for an empty snapshot. */
+  scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void): Promise<void>;
   /**
    * Atomically read the records and blob hashes, call `decide` synchronously and apply its writes.
    * Rows follow the order of `reads`. A missing blob is `null`. Throwing from `decide` aborts.

@@ -23,10 +23,14 @@ impl Files {
     // live rules once per path, in the order of its first appearance.
     pub async fn exclude<E>(
         &mut self,
+        io: &impl Scan<Error = E>,
         rules: &impl ScanRules<E>,
         exclusions: &mut selection::Exclusions,
     ) -> Result<(), E> {
-        for slot in &mut self.order {
+        for (i, slot) in self.order.iter_mut().enumerate() {
+            if i % service::BATCH == 0 {
+                io.yield_if_needed().await?;
+            }
             if let Some(file) = slot
                 && exclusions.excluded(rules, &file.path).await?
             {
@@ -192,6 +196,9 @@ pub(super) async fn index<S: Scan>(
         aliases: None,
     };
     for (i, e) in entries.iter().enumerate() {
+        if i % service::BATCH == 0 {
+            io.yield_if_needed().await?;
+        }
         if let Some(path) = live(e.local.as_ref()) {
             scan.owners.local.insert(path.into(), i);
         }

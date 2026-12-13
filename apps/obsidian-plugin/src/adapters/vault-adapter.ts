@@ -3,9 +3,10 @@ import type { Plugin, TAbstractFile, TFile } from "obsidian";
 
 import { toArrayBuffer } from "@synch/vault-crypto";
 
-import type {
-  SyncVaultAdapter,
-  SyncVaultFile,
+import {
+  createScanYield,
+  type SyncVaultAdapter,
+  type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
 import { adapterFile, asSyncableFile, isSyncableVaultPath, readAdapterBytes, scanAdapterFolder } from "./vault-files";
 
@@ -29,14 +30,18 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async listFiles(): Promise<SyncVaultFile[]> {
     const byPath = new Map<string, SyncVaultFile>();
-    for (const file of this.plugin.app.vault.getFiles()) {
-      if (!this.isSyncablePath(file.path)) continue;
-      byPath.set(file.path, {
-        path: file.path,
-        mtime: file.stat.mtime,
-        size: file.stat.size,
-        readBytes: () => this.readFile(file),
-      });
+    // Snapshot names and stats before yielding. A live TFile can be renamed
+    // while the next group is waiting to be filtered.
+    const files = this.plugin.app.vault.getFiles().map(file => ({
+      path: file.path,
+      mtime: file.stat.mtime,
+      size: file.stat.size,
+      readBytes: () => this.readFile(file),
+    }));
+    const yieldIfNeeded = createScanYield();
+    for (const [i, file] of files.entries()) {
+      if (i > 0 && i % 500 === 0) await yieldIfNeeded();
+      if (this.isSyncablePath(file.path)) byPath.set(file.path, file);
     }
 
     for (const folder of this.getSyncFileRules().includedHiddenFolders) {

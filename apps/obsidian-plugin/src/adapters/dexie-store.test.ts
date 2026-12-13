@@ -4,11 +4,13 @@ import {
   createVaultAdapter,
   pushWithConcurrentEdit,
   remotePage,
+  testScan,
   testSyncStore,
 } from "@synch/sync-runtime/testing/integration";
+import { hashBytes, SyncContentRuntime } from "@synch/sync-runtime/content";
 import Dexie from "dexie/dist/dexie.mjs";
 import { getOrCreateLocalVaultId } from "./dexie-store/local-vault";
-import { decryptSyncMetadata, encryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
+import { decryptSyncMetadata, encryptSyncBlob, encryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
 import {
   createEmptyEntryRecord,
   type PendingMutationRow,
@@ -42,6 +44,86 @@ async function openTestStore() {
 }
 
 describe("DexieSyncStore", () => {
+  it("pages a single snapshot in key order and recounts progress across pages", async () => {
+    const plugin = createPlugin();
+    const db = new SyncDexieDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)));
+    onTestFinished(() => db.close());
+    const ids = Array.from({ length: 1001 }, (_, i) => String(i).padStart(4, "0"));
+    const rows = ids.map(entryId => ({
+      ...createEmptyEntryRecord(entryId), remoteKnown: true, remoteRevision: 1,
+      remoteDeleted: false, remotePath: entryId + ".md", legacy: "unused",
+    }));
+    await db.entries.bulkPut(rows.reverse());
+    const store = await createDexieSyncStore(plugin);
+    onTestFinished(() => store.close());
+    expect(await store.countSyncProgress()).toEqual({ completedEntries: 1001, totalEntries: 1001 });
+
+    const pages: number[] = [];
+    const seen: string[] = [];
+    let concurrent: Promise<unknown> | undefined;
+    await store.scanEntries("remotePaths", (json, total) => {
+      expect(total).toBe(ids.length);
+      const page = JSON.parse(json) as { entryId: string; remotePath: string }[];
+      expect(page[0]).not.toHaveProperty("legacy");
+      expect(page[0]).not.toHaveProperty("pendingEncryptedMetadata");
+      pages.push(page.length);
+      seen.push(...page.map(row => row.entryId));
+      if (pages.length === 1) {
+        concurrent = Dexie.ignoreTransaction(() => db.entries.update("1000", { remotePath: "new.md" }));
+      }
+      if (pages.length === 3) expect(page[0].remotePath).toBe("1000.md");
+    });
+    await concurrent;
+    expect(pages).toEqual([500, 500, 1]);
+    expect(seen).toEqual(ids);
+    expect((await db.entries.get("1000"))?.remotePath).toBe("new.md");
+  });
+
+  it("matches renames and deletions only after every entry page has been decoded", async () => {
+    const store = await openTestStore();
+    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
+    const contentRuntime = new SyncContentRuntime();
+    onTestFinished(async () => { db.close(); await contentRuntime.dispose(); });
+    const bytes = new TextEncoder().encode("moved");
+    const hash = await hashBytes(bytes);
+    const key = new Uint8Array(32);
+    await store.putBlob({
+      blobId: "0000", hash, cachedAt: 1, refEntryId: "0000",
+      encryptedBytes: await encryptSyncBlob(key, bytes, { blobId: "0000" }),
+    });
+    const rows = Array.from({ length: 502 }, (_, i) => {
+      const id = String(i).padStart(4, "0");
+      const path = id + ".md";
+      return {
+        ...createEmptyEntryRecord(id), remoteKnown: true, remoteRevision: 2,
+        remotePath: path, remotePathKey: path, remoteDeleted: false, remoteBlobId: id, remoteHash: hash,
+        localKnown: true, localPath: path, localPathKey: path, localDeleted: false,
+        localBlobId: id, localHash: hash, localSize: bytes.length, localMtime: 1.25,
+      };
+    });
+    await db.entries.bulkPut(rows);
+    await db.metadata.update(METADATA_ID, { progressSnapshotVersion: undefined });
+    expect(await store.countSyncProgress()).toEqual({ completedEntries: 502, totalEntries: 502 });
+    const files = rows.slice(1, 501).map(row => ({
+      path: row.localPath, size: bytes.length, mtime: 1.25, readBytes: vi.fn(async () => bytes),
+    }));
+    const scan = testScan({
+      contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => key,
+      scanner: { listFiles: async () => [...files, { path: "새 이름.md", mtime: 2, size: bytes.length, readBytes: async () => bytes }] },
+    });
+    // A malformed path on the last page must not turn a partial view into deletions.
+    await db.entries.update("0501", { localPath: "\ud800.md" });
+    await expect(scan.reconcileOnce()).rejects.toThrow("Invalid sync entry batch");
+    expect(await store.listDirtyEntries()).toEqual([]);
+    await db.entries.update("0501", { localPath: "0501.md" });
+    await expect(scan.reconcileOnce()).resolves.toEqual({
+      filesScanned: 501, filesQueuedForUpsert: 1, filesQueuedForDelete: 1,
+    });
+    expect(files.every(file => !file.readBytes.mock.calls.length)).toBe(true);
+    expect(await store.getEntryByPath("새 이름.md")).toMatchObject({ entryId: "0000" });
+    expect(await store.getDirtyEntryMutation("0501")).toMatchObject({ op: "delete", baseRevision: 2 });
+  });
+
   it("records skipped settings revisions without claiming the same unique remote path twice", async () => {
     const store = await openTestStore();
     await store.writeSyncConnection(connection(await store.readLocalVaultId()));

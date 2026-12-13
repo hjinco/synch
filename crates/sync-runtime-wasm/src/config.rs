@@ -47,6 +47,9 @@ impl Vault for Adapter {
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
         self.store.query(query).await
     }
+    async fn remotes(&self) -> Result<Vec<sync_runtime::mutation::Row>, JsValue> {
+        Ok(sync_runtime::store::remote_rows(self.tables()).await?)
+    }
     async fn download(&self, row: &EntryRow, blob: &str) -> Result<Verified<JsBytes>, JsValue> {
         let mismatch = format!(
             "Remote vault config {}@{} hash does not match metadata.",

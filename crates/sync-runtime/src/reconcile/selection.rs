@@ -42,16 +42,22 @@ pub(super) async fn select<S: Scan>(
     rules: &impl ScanRules<S::Error>,
     options: Options,
     files: &Files,
-    entries: Vec<Entry>,
+    mut entries: Vec<Entry>,
     changes: &mut Changes,
     exclusions: &mut Exclusions,
 ) -> Result<Vec<Entry>, S::Error> {
-    let mut safe = vec![];
+    // Compact in place. Both passes preserve input order and can await live
+    // rules, so keep the read and write positions separate across each await.
+    let mut kept = 0;
     let mut excluded = HashSet::new();
-    'entry: for mut e in entries {
+    'entry: for i in 0..entries.len() {
+        if i % service::BATCH == 0 {
+            io.yield_if_needed().await?;
+        }
+        let e = &mut entries[i];
         let local = e.local.as_ref().and_then(|r| r.path.as_deref());
         if e.local.as_ref().is_some_and(|r| r.deleted) && e.dirty.is_none() {
-            cancel(changes, &e)
+            cancel(changes, e)
         }
         let deletion = e.dirty.as_ref().is_some_and(|p| p.op == Operation::Delete);
         let mutation = match &e.dirty {
@@ -71,7 +77,7 @@ pub(super) async fn select<S: Scan>(
             .flatten()
             {
                 if !path.is_empty() && seen.insert(path) && io.hidden(path).await? {
-                    changes.clear(&e, true);
+                    changes.clear(e, true);
                     continue 'entry;
                 }
             }
@@ -89,16 +95,18 @@ pub(super) async fn select<S: Scan>(
         } else if let Some(path) = delete.filter(|s| !s.is_empty())
             && !rules.included(path)?
         {
-            changes.clear(&e, false);
-            cancel(changes, &e);
+            changes.clear(e, false);
+            cancel(changes, e);
             continue;
         }
         e.delete_path = delete.filter(|s| !s.is_empty()).map(str::to_owned);
-        safe.push(e);
+        entries.swap(i, kept);
+        kept += 1;
     }
+    entries.truncate(kept);
     if !excluded.is_empty() {
-        for restore in restore_baselines(&safe, &excluded) {
-            let e = &mut safe[restore.index];
+        for restore in restore_baselines(&entries, &excluded) {
+            let e = &mut entries[restore.index];
             let local = if restore.delete_entry {
                 None
             } else {
@@ -127,8 +135,12 @@ pub(super) async fn select<S: Scan>(
             });
         }
     }
-    let mut retained = vec![];
-    for e in safe {
+    kept = 0;
+    for i in 0..entries.len() {
+        if i % service::BATCH == 0 {
+            io.yield_if_needed().await?;
+        }
+        let e = &entries[i];
         if changes
             .positions
             .get(&e.entry_id)
@@ -146,11 +158,13 @@ pub(super) async fn select<S: Scan>(
                 || (!files.contains(path) && exclusions.excluded(rules, path).await?))
         {
             if e.dirty.is_some() || e.remote.as_ref().and_then(|r| r.revision).unwrap_or(0) == 0 {
-                changes.clear(&e, false)
+                changes.clear(e, false)
             }
         } else {
-            retained.push(e)
+            entries.swap(i, kept);
+            kept += 1;
         }
     }
-    Ok(retained)
+    entries.truncate(kept);
+    Ok(entries)
 }

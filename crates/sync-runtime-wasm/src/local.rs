@@ -44,6 +44,8 @@ extern "C" {
     #[derive(Clone)]
     pub type Host;
     pub type Listing;
+    #[wasm_bindgen(method, catch, js_name=yieldIfNeeded)]
+    async fn yield_if_needed(this: &Listing) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn files(
         this: &Listing,
@@ -163,6 +165,18 @@ type Scanner = Io<Listing>;
 impl Scan for Scanner {
     type Error = JsValue;
     type Local = Self;
+    async fn yield_if_needed(&self) -> Result<(), JsValue> {
+        self.source.yield_if_needed().await
+    }
+    async fn entries(&self) -> Result<Vec<sync_runtime::reconcile::Entry>, JsValue> {
+        use sync_runtime::store::{ScanFields, Tables};
+        Ok(self
+            .tables
+            .scan(ScanFields::Reconcile, |row| {
+                Some(row.reconcile_state().into())
+            })
+            .await?)
+    }
     fn local(&self) -> &Self {
         self
     }

@@ -11,6 +11,28 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
     const remote = { ...file, revision: 1, deleted: false, updatedAt: 1 };
     const local = { ...file, deleted: false, updatedAt: 2, localMtime: 2, localSize: 12 };
 
+    it("reports an empty snapshot explicitly", async () => {
+      const store = await open();
+      const visit = vi.fn();
+      await store.scanEntries("reconcile", visit);
+      expect(visit).toHaveBeenCalledExactlyOnceWith("[]", 0);
+    });
+
+    it("orders the entire snapshot by primary key before splitting it into pages", async () => {
+      const store = await open();
+      const ids = Array.from({ length: 501 }, (_, i) => String(i).padStart(3, "0"));
+      await applyReconcileEntryUpdates(store, ids.map(entryId => ({
+        entryId, local: { ...local, entryId, path: entryId + ".md" },
+      })).reverse());
+      const seen: string[] = [];
+      await store.scanEntries("reconcile", (json, total) => {
+        expect(total).toBe(ids.length);
+        const page = JSON.parse(json) as { entryId: string }[];
+        seen.push(...page.map(row => row.entryId));
+      });
+      expect(seen).toEqual(ids);
+    });
+
     it("keeps both sides of concurrent entry updates", async () => {
       const store = await open();
       await Promise.all([applyRemoteState(store, remote), applyLocalState(store, local)]);
