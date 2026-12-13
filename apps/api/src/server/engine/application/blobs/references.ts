@@ -1,6 +1,11 @@
 import type { BlobOperationLocks } from "./operation-locks";
 import type { CoordinatorStores } from "../ports/unit-of-work";
-import { decidePendingDelete, isBlobPinned } from "../../domain/blobs/gc-policy";
+import {
+	blobReadPolicy,
+	decideBlobReferenceChange,
+	isBlobPinned,
+	type BlobReferenceChange,
+} from "../../domain/blobs/gc-policy";
 import type { BlobAvailability } from "../../domain/replication/entry-policy";
 import type { CommitResult, Mutation } from "../../domain/replication/types";
 
@@ -53,11 +58,24 @@ export function withCommitReferences(
 export function blobAvailability(stores: Stores, id: string, now: number): BlobAvailability {
 	const blob = stores.blobs.readBlob(id);
 	if (!blob) return "missing_row";
-	if (blob.state === "deleting") return "missing_object";
-	if (blob.state === "pending_delete" && !isBlobPinned(stores.blobReferences.read(id, now))) {
-		return "missing_object";
+	switch (blobReadPolicy(blob.state)) {
+		case "allow": return "available";
+		case "deny": return "missing_object";
+		case "require_reference":
+			return isBlobPinned(stores.blobReferences.read(id, now)) ? "available" : "missing_object";
 	}
-	return "available";
+}
+
+function applyReferenceChange(
+	stores: Stores,
+	blobId: string,
+	change: BlobReferenceChange,
+	now: number,
+): number | null {
+	const decision = decideBlobReferenceChange(change, now);
+	if (decision.kind === "retain") return null;
+	stores.blobs.updateState(blobId, decision.state, decision.deleteAfter);
+	return decision.deleteAfter;
 }
 
 /** Called after the current entry has been written in the same transaction. */
@@ -67,16 +85,12 @@ export function replaceBlobReference(
 	nextBlobId: string | null,
 	now: number,
 ): number | null {
-	if (nextBlobId) {
-		stores.blobs.updateState(nextBlobId, "live", null);
-	}
-	// Replacing the current reference starts retirement even when history
-	// still pins the ciphertext. GC separately waits for that history to expire.
-	if (releasedBlobId && !stores.blobReferences.read(releasedBlobId, now).hasCurrentReference) {
-		stores.blobs.updateState(releasedBlobId, "pending_delete", now);
-		return now;
-	}
-	return null;
+	if (nextBlobId) applyReferenceChange(stores, nextBlobId, { kind: "attach" }, now);
+	if (!releasedBlobId) return null;
+	return applyReferenceChange(stores, releasedBlobId, {
+		kind: "release",
+		references: stores.blobReferences.read(releasedBlobId, now),
+	}, now);
 }
 
 export function enqueueBlobDeletion(
@@ -86,8 +100,9 @@ export function enqueueBlobDeletion(
 ) {
 	const blob = stores.blobs.readBlob(blobId);
 	if (!blob) return;
-	const decision = decidePendingDelete({ ...blob, ...stores.blobReferences.read(blobId, now) }, now);
-	if (decision.kind !== "mark_pending_delete") return;
-	stores.blobs.updateState(blobId, "pending_delete", decision.deleteAfter);
-	stores.maintenance.enqueueEarlier("blob_gc", now, now);
+	const deadline = applyReferenceChange(stores, blobId, {
+		kind: "request_deletion",
+		facts: { ...blob, ...stores.blobReferences.read(blobId, now) },
+	}, now);
+	if (deadline !== null) stores.maintenance.enqueueEarlier("blob_gc", now, now);
 }

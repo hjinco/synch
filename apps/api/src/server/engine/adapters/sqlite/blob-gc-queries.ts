@@ -7,7 +7,7 @@ import type {
 import { decodeId, type StoredId } from "../../../db/do/uuid";
 import { compareIds, idBatches } from "./id-batches";
 import { pageState } from "./blob-collectability";
-import { blobReferenceColumns } from "./blob-reference-facts";
+import { blobReferenceColumns, currentBlobReference, lastHistoryExpiry } from "./blob-reference-facts";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorBlobGcQueries implements BlobGcQueries {
@@ -69,8 +69,8 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 		for (const batch of idBatches(ids)) {
 			this.handle.db.update(blobs).set({
 				deleteAfter: sql`CASE
-					WHEN EXISTS (SELECT 1 FROM entries WHERE blob_id = blobs.blob_id) THEN NULL
-					ELSE (SELECT max(expires_at) FROM entry_versions WHERE blob_id = blobs.blob_id)
+					WHEN ${currentBlobReference()} THEN NULL
+					ELSE ${lastHistoryExpiry(now)}
 				END`,
 			}).where(and(
 				inArray(blobs.blobId, batch),

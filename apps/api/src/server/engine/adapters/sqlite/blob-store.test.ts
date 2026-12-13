@@ -6,7 +6,7 @@ import { SyncCoordinatorApplicationError } from "../../application/errors";
 import type { CoordinatorUnitOfWork } from "../../application/ports/unit-of-work";
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
 import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/blobs/accounting";
-import { enqueueBlobDeletion } from "../../application/blobs/references";
+import { blobAvailability, enqueueBlobDeletion } from "../../application/blobs/references";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
@@ -294,6 +294,21 @@ describe("sqlite backend: blob staging", () => {
 		expect(result.broadcastCursor).toBe(5);
 		expect(blobStore.readBlob(testId("shared"))).toMatchObject({ state: "live", deleteAfter: null });
 		expect(cursorStore.readStorageUsedBytes()).toBe(100);
+	});
+
+	it("keeps an unknown persisted state out of explicit deletion and GC", async () => {
+		const { unitOfWork, blobStore, handle } = await createSqliteCoordinator();
+		const id = testId("unknown");
+		await stage(unitOfWork, id, 100, 1_000, 2_000);
+		handle.exec("UPDATE blobs SET state = ? WHERE blob_id = ?", "unknown", encodeId(id));
+
+		unitOfWork.run(stores => {
+			enqueueBlobDeletion(stores, id, 3_000);
+			expect(blobStore.readBlob(id)).toMatchObject({ state: "unknown", deleteAfter: 2_000 });
+			expect(blobAvailability(stores, id, 3_000)).toBe("missing_object");
+			expect(claimForDeletion(stores, [id], 3_000, 3_000)).toEqual([]);
+			expect(stores.state.readStorageUsedBytes()).toBe(100);
+		});
 	});
 
 	it("marks an unreferenced live blob pending-delete through the GC store", async () => {

@@ -1,17 +1,14 @@
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import type { BlobGcQueries } from "../ports/blob-gc-queries";
-import { decideBlobCollection, isBlobPinned } from "../../domain/blobs/gc-policy";
+import { decideBlobCollection } from "../../domain/blobs/gc-policy";
 import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";
 
 export function eligibleClaims(gc: BlobGcQueries, ids: readonly string[], now: number, retryBefore?: number) {
 	const claims: string[] = [];
 	for (const candidate of gc.readCandidates(ids, now)) {
-		const { blobId, state, deleteAfter } = candidate;
-		if (state === "deleting") {
-			if (retryBefore === undefined || deleteAfter === null || deleteAfter > retryBefore) continue;
-			if (isBlobPinned(candidate)) continue;
-		} else if (decideBlobCollection(candidate, now).kind !== "collectible") continue;
-		claims.push(blobId);
+		if (decideBlobCollection(candidate, now, retryBefore).kind === "collectible") {
+			claims.push(candidate.blobId);
+		}
 	}
 	return claims;
 }

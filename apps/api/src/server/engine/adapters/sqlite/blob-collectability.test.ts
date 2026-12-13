@@ -16,6 +16,7 @@ describe("SQL and domain GC contract", () => {
 		const { unitOfWork } = await createSqliteCoordinator();
 		const now = 1000;
 		const expected: string[] = [];
+		const withRetries: string[] = [];
 		let count = 0;
 		unitOfWork.run((stores) => {
 			for (const state of [
@@ -77,12 +78,18 @@ describe("SQL and domain GC contract", () => {
 							const readable = state === "live" || state === "staged" ||
 								(state === "pending_delete" && (current || facts.hasRetainedHistory));
 							expect(read === "available").toBe(readable);
-							const collectible =
-								decideBlobCollection(facts, now).kind === "collectible";
+							const unpinned = !current && !facts.hasRetainedHistory;
+							const collectible = unpinned &&
+								(state === "staged" || state === "pending_delete") &&
+								deleteAfter !== null && deleteAfter <= now;
+							expect(decideBlobCollection(facts, now).kind === "collectible").toBe(collectible);
 							expect(eligibleClaims(stores.gc, [id], now).length > 0).toBe(
 								collectible,
 							);
 							if (collectible) expected.push(id);
+							if (collectible || (unpinned && state === "deleting" && deleteAfter !== null && deleteAfter <= now + 1)) {
+								withRetries.push(id);
+							}
 						}
 					}
 				}
@@ -90,6 +97,7 @@ describe("SQL and domain GC contract", () => {
 			stores.state.adjustStorageUsedBytes(count);
 		});
 		const ids = Array.from({ length: count }, (_, i) => testId(`blob-${i}`));
+		expect(eligibleClaims(unitOfWork.stores.gc, ids, now, now + 1).sort()).toEqual(withRetries.sort());
 		const claims = unitOfWork.run(stores => claimForDeletion(stores, ids, now));
 		expect(claims.sort()).toEqual(expected.sort());
 		const deleted = unitOfWork.run(stores => settleDeletion(stores, claims));

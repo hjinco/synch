@@ -1,9 +1,10 @@
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
 import type { EntryVersionCaptureReason } from "../../domain/replication/types";
 import type { EntryVersionRecord } from "../../domain/replication/revision";
-import { and, desc, eq, gt, isNotNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, lt, not, or, sql } from "drizzle-orm";
 
-import { encodeId } from "../../../db/do/uuid";
+import { pageState } from "./blob-collectability";
+import { currentBlobReference, lastHistoryExpiry } from "./blob-reference-facts";
 import * as doSchema from "../../../db/do";
 import type { EntryVersionPageCursor } from "../../domain/replication/types";
 import type {
@@ -113,21 +114,20 @@ export class CoordinatorEntryVersionStore {
 	purgeEntryVersions(entryId: string, now: number): void {
 		// A previous GC pass may have deferred a shared blob to the expiry of
 		// this entry. Recompute its deadline while the affected IDs are indexed.
-		const storedId = encodeId(entryId);
-		this.handle.exec(
-			`UPDATE blobs SET state = 'pending_delete', delete_after = coalesce((
-				SELECT max(expires_at) FROM entry_versions
-				WHERE blob_id = blobs.blob_id AND entry_id <> ? AND expires_at > ?
-			 ), ?)
-			 WHERE blob_id IN (SELECT blob_id FROM entry_versions WHERE entry_id = ? AND blob_id IS NOT NULL)
-			   AND +state IN ('live', 'pending_delete')
-			   AND NOT EXISTS (SELECT 1 FROM entries WHERE blob_id = blobs.blob_id)`,
-			storedId, now, now, storedId,
-		);
-		this.handle.db
-			.delete(doSchema.entryVersions)
-			.where(eq(doSchema.entryVersions.entryId, entryId))
-			.run();
+		const { db } = this.handle;
+		const { blobs, entryVersions } = doSchema;
+		const affected = db.select({ id: entryVersions.blobId })
+			.from(entryVersions)
+			.where(and(eq(entryVersions.entryId, entryId), isNotNull(entryVersions.blobId)));
+		db.update(blobs).set({
+			state: "pending_delete",
+			deleteAfter: sql`coalesce(${lastHistoryExpiry(now, entryId)}, ${now})`,
+		}).where(and(
+			inArray(blobs.blobId, affected),
+			inArray(pageState, ["live", "pending_delete"]),
+			not(currentBlobReference()),
+		)).run();
+		db.delete(entryVersions).where(eq(entryVersions.entryId, entryId)).run();
 	}
 	expireEntryVersions(now: number, limit = GC_BATCH_SIZE): void {
 		this.handle.exec(
