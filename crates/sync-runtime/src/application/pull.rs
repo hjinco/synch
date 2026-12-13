@@ -140,13 +140,7 @@ pub struct PullWorkspace<P: PullPlatform> {
 }
 impl<P: PullPlatform> PullWorkspace<P> {
     fn target(&self, slot: usize) -> Result<P::Target, P::Error> {
-        Ok(self.io.target(
-            &self.files,
-            payload::PreparedSlot {
-                content: self.payloads()?.clone(),
-                slot,
-            },
-        ))
+        Ok(self.io.target(&self.files, self.payloads()?.prepared(slot)))
     }
     pub fn open(
         io: P,
