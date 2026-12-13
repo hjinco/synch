@@ -75,8 +75,7 @@ describe("self-hosted Node runtime: password sign-up / allowlist gating", () => 
 		const baseUrl = `http://127.0.0.1:${port}`;
 
 		const env = { ...process.env };
-		delete env.AUTH_ALLOWED_EMAILS;
-		delete env.AUTH_EMAIL_PASSWORD;
+		for (const key of ["AUTH_ALLOWED_EMAILS", "AUTH_EMAIL_PASSWORD"]) delete env[key];
 
 		const child = spawn(TSX_BIN, ["src/deploy/targets/node-community/main.ts"], {
 			cwd: API_ROOT,

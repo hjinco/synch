@@ -1,42 +1,27 @@
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { URL } from "node:url";
 
+import { parse } from "jsonc-parser";
 import { describe, expect, it } from "vitest";
 
-const packageJsonPath = fileURLToPath(new URL("../../package.json", import.meta.url).href);
-const wranglerPath = fileURLToPath(new URL("../../wrangler.jsonc", import.meta.url).href);
+const packageJsonPath = new URL("../../package.json", import.meta.url);
 
 const oidcVariables = ["OIDC_DISCOVERY_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"] as const;
 
-/**
- * Extracts each `"secrets": { "required": [...] }` array body from the raw
- * wrangler.jsonc text. There are exactly two: the default self-hosted env
- * and the `managed` env.
- */
-function extractRequiredSecretsSpans(text: string): string[] {
-	const matches = [...text.matchAll(/"secrets":\s*\{\s*"required":\s*\[([\s\S]*?)\]/g)];
-	return matches.map((match) => match[1]);
+function requiredSecrets(file: string): string[] {
+	const text = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+	return parse(text, [], { allowTrailingComma: true }).secrets.required;
 }
 
-describe("wrangler.jsonc secrets.required", () => {
-	it("never lists the OIDC variables as required secrets in either wrangler environment", () => {
-		const text = readFileSync(wranglerPath, "utf8");
-		const spans = extractRequiredSecretsSpans(text);
-
-		expect(spans).toHaveLength(2);
-
-		for (const span of spans) {
-			for (const variable of oidcVariables) {
-				expect(span).not.toContain(variable);
-			}
-		}
+describe("Wrangler secrets.required", () => {
+	it.each(["wrangler.jsonc", "wrangler.managed.jsonc"])("keeps OIDC variables optional in %s", (file) => {
+		const required = requiredSecrets(file);
+		for (const variable of oidcVariables) expect(required).not.toContain(variable);
 	});
 
-	it("keeps AUTH_ALLOWED_EMAILS required in the default self-hosted environment", () => {
-		const text = readFileSync(wranglerPath, "utf8");
-		const [defaultSpan] = extractRequiredSecretsSpans(text);
-
-		expect(defaultSpan).toContain("AUTH_ALLOWED_EMAILS");
+	it("keeps AUTH_ALLOWED_EMAILS required only for self-hosting", () => {
+		expect(requiredSecrets("wrangler.jsonc")).toContain("AUTH_ALLOWED_EMAILS");
+		expect(requiredSecrets("wrangler.managed.jsonc")).not.toContain("AUTH_ALLOWED_EMAILS");
 	});
 
 	it("documents each new OIDC variable in package.json's cloudflare.bindings", () => {

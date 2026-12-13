@@ -179,6 +179,48 @@ describe("self-host-update sync script", () => {
 });
 
 describe("Wrangler configuration updates", () => {
+	it("removes the old managed template without deleting local named environments", () => {
+		const managed = { main: "managed.ts" };
+		const staging = { name: "my-staging" };
+		write(repoDir, state, JSON.stringify({ upstreamWrangler: { env: { managed } } }));
+		write(repoDir, config, JSON.stringify({ env: { managed, staging } }));
+		runSync();
+		expect(parse(read(repoDir, config))).toEqual({ env: { staging } });
+		expect(runSync()).toContain("Already up to date.");
+	});
+
+	it("detaches divergent legacy queues from Community updates and keeps the local values (#83)", () => {
+		const purge = { binding: "VAULT_PURGE_QUEUE", queue: "synch-vault-purge" };
+		const retention = { binding: "RETENTION_NOTIFICATION_QUEUE", queue: "synch-retention-notification" };
+		const legacy = (producers: typeof purge[]) => ({
+			env: { managed: { queues: { producers, consumers: producers.map(({ queue }) => ({ queue })) } } },
+		});
+		const local = legacy([purge]);
+		write(repoDir, config, JSON.stringify(local));
+		write(repoDir, state, JSON.stringify({ upstreamWrangler: legacy([purge, retention]) }));
+		write(upstreamDir, config, JSON.stringify({ main: "community.ts" }));
+		write(upstreamDir, "wrangler.managed.jsonc", JSON.stringify(legacy([retention]).env.managed));
+
+		expect(runSync()).toContain("Kept your local `env.managed`");
+		const updated = read(repoDir, config);
+		expect(parse(updated)).toEqual({ ...local, main: "community.ts" });
+		expect(JSON.parse(read(repoDir, state))).toEqual({ upstreamWrangler: { main: "community.ts" } });
+
+		write(upstreamDir, "wrangler.managed.jsonc", "{}");
+		runSync();
+		expect(read(repoDir, "wrangler.managed.jsonc")).toBe("{}");
+		expect(read(repoDir, config)).toBe(updated);
+		expect(runSync()).toContain("Already up to date.");
+	});
+
+	it("preserves a local managed environment when there is no saved template", () => {
+		const local = { env: { managed: { vars: { CUSTOM: true } } } };
+		write(repoDir, config, JSON.stringify(local));
+		runSync();
+		expect(parse(read(repoDir, config))).toEqual(local);
+		expect(runSync()).toContain("Already up to date.");
+	});
+
 	it("ships the current standalone JSONC parser for workflows without node_modules", () => {
 		const build = path.join(apiDir, "scripts/build-update-parser.mjs");
 		const result = spawnSync(process.execPath, [build, "--check"], { encoding: "utf8" });

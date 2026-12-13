@@ -18,11 +18,26 @@ pnpm -C apps/api typecheck
 
 For UI changes, also run `pnpm -C apps/api test:web`.
 
+## Cloudflare deployments
+
+The default `wrangler.jsonc` deploys the Community Worker. The managed build,
+development, deployment and D1 scripts select `wrangler.managed.jsonc` explicitly
+and keep the existing Worker name `synch-api-managed`. For manual Wrangler commands
+targeting that Worker, use `--config wrangler.managed.jsonc` in place of
+`--env managed`. Local development uses `.dev.vars` if present, otherwise
+Wrangler loads the default `.env` files. The managed scripts no longer
+automatically select `.dev.vars.managed` or `.env.managed`.
+
 ## Self-hosted Cloudflare updates
 
 In your deployment repository, select **Actions → Update Synch server → Run workflow**.
 Review the summary for changes to required secrets. Existing environments keep
 their own `secrets.required` lists, so configure any new secrets manually.
+
+Keep deployment settings in `wrangler.jsonc`. The updater copies
+`wrangler.managed.jsonc` from upstream on each update. It removes the old
+`env.managed` block only when it matches the saved template. If the block differs
+or no template exists, it stays local and the default Community deployment ignores it.
 
 ### Resolve a conflict
 
