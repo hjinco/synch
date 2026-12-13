@@ -7,7 +7,7 @@ use js_sys::{Array, Promise};
 use serde::de::DeserializeOwned;
 use std::{cell::RefCell, rc::Rc};
 use sync_runtime::store::connection::{self, Connection};
-use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record};
+use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record, read};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -206,7 +206,7 @@ impl Tables {
             .await
             .map_err(|Failure(error)| error)
     }
-    pub(crate) async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
+    pub(crate) async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, JsValue> {
         store::query(self, query)
             .await
             .map_err(|Failure(error)| error)

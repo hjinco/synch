@@ -451,7 +451,7 @@ impl crate::local::events::Events for &Disk {
     async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
         store::local_at(self.tables(), path).await
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
         store::query(self.tables(), q).await
     }
     async fn commit(&self, op: store::Op) -> Result<()> {

@@ -54,6 +54,10 @@ struct Fake {
 }
 
 impl Fake {
+    fn note_state(&self) -> Value {
+        crate::store::fixture::ask(&self.tables, json!({"state":"note"}))
+    }
+
     fn new(files: &[(&str, &str)]) -> Self {
         Self {
             cipher: crypto::Cipher::new(
@@ -388,7 +392,7 @@ impl Host for Fake {
             .await
             .map_err(Error::Store)
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error> {
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, Error> {
         crate::store::query(&self.tables, query)
             .await
             .map_err(Error::Store)
@@ -477,13 +481,13 @@ fn replay_of_a_torn_first_download_preserves_the_prefix_and_is_idempotent() {
         prefix
     );
     assert!(host.journals.borrow().is_empty());
-    let row: Value = run(host.query(Query::State("note".into()))).unwrap();
+    let row: Value = host.note_state();
     assert_eq!(row["remote"]["revision"], 3);
     assert_eq!(row["remote"]["hash"], sha256(REMOTE.as_bytes()));
     assert!(row["dirty"].is_null());
     let log = host.logged();
     assert!(recover());
-    let replayed: Value = run(host.query(Query::State("note".into()))).unwrap();
+    let replayed: Value = host.note_state();
     assert_eq!(replayed, row);
     assert_eq!(host.logged(), log);
 }
@@ -626,7 +630,7 @@ fn a_merge_is_marked_installed_before_its_upload_is_committed() {
         intent.staged.is_some(),
         "the staged merge stays recoverable"
     );
-    let state: Value = run(host.query(Query::State("note".into()))).unwrap();
+    let state: Value = host.note_state();
     assert_eq!(state["remote"]["revision"], 3);
     assert_eq!(state["dirty"]["mutationId"], "merge");
     assert_eq!(state["dirty"]["baseRevision"], 3);
@@ -688,7 +692,7 @@ fn obsolete_download_cleans_its_stage_and_journal_without_replaying_over_a_newer
     )
     .unwrap();
     let state = Coordinator::default();
-    let read_entry = || run(host.query::<Value>(Query::State("note".into()))).unwrap();
+    let read_entry = || host.note_state();
     let before = read_entry();
     assert_eq!(before["remote"]["revision"], 5);
     host.log.borrow_mut().clear();
@@ -924,7 +928,7 @@ fn recovery_finishes_a_torn_download_from_its_journal() {
         ]
     );
     assert!(host.journals.borrow().is_empty());
-    let state: Value = run(host.query(Query::State("note".into()))).unwrap();
+    let state: Value = host.note_state();
     assert_eq!(state["remote"]["revision"], 3);
     assert_eq!(state["local"]["path"], "note.md");
     assert!(state["dirty"].is_null());

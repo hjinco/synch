@@ -108,6 +108,33 @@ pub struct ReconcileState {
     pub dirty: Option<PendingRow>,
 }
 
+impl From<PendingRow> for crate::mutation::Pending {
+    fn from(p: PendingRow) -> Self {
+        Self {
+            entry_id: p.entry_id,
+            op: p.op,
+            base_revision: p.base_revision,
+            blob_id: p.blob_id,
+            hash: p.hash,
+            encrypted_metadata: p.encrypted_metadata,
+        }
+    }
+}
+impl From<RemoteRow> for EntryRow {
+    fn from(r: RemoteRow) -> Self {
+        Self {
+            entry_id: r.entry_id,
+            path: r.path,
+            revision: r.revision,
+            blob_id: r.blob_id,
+            hash: r.hash,
+            deleted: r.deleted,
+            updated_at: r.updated_at,
+            local_mtime: None,
+            local_size: None,
+        }
+    }
+}
 impl From<PendingRow> for Mutation {
     fn from(row: PendingRow) -> Self {
         let blocked = row.blocked;

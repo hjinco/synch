@@ -2,7 +2,7 @@
 //! Track the first possible mutation even when a later precondition fails.
 use super::Apply;
 use crate::pull::{Application, AppliedFiles, Check, Conflict, DiskExpectation, Row, Write, alias};
-use crate::store::{EntryRow, Invalid, Mutation, Op, Query, RemoteRow, Tables, query, run};
+use crate::store::{EntryRow, Invalid, Op, RemoteRow, Tables, query, read, run};
 use std::collections::HashMap;
 
 /// Only a guaranteed no-op before the first mutation can be retried in this window.
@@ -214,7 +214,7 @@ async fn record_skipped<A: Apply>(
     store: &A::Tables,
     row: &RemoteRow,
 ) -> Result<(), A::Error> {
-    if let Some(local) = query::<_, Option<Row>>(store, Query::Local(row.entry_id.clone())).await?
+    if let Some(local) = query(store, read::local(row.entry_id.clone())).await?
         && let Some(path) = local.path
         && !path.is_empty()
         && io.hidden(&path).await?
@@ -230,16 +230,14 @@ async fn supersede<S: Tables>(
     entry_id: &str,
     incoming: Option<&RemoteRow>,
 ) -> Result<(), S::Error> {
-    let dirty: Option<Mutation> = query(store, Query::Dirty(entry_id.into())).await?;
+    let dirty = query(store, read::dirty(entry_id.into())).await?;
     if let Some(row) = dirty {
         run(store, Op::ClearMutation(row.mutation_id)).await?;
     }
     run(store, Op::ClearLocal(entry_id.into())).await?;
     if let Some(row) = incoming {
         run(store, Op::RecordSkipped(row.clone())).await?;
-    } else if let Some(mut row) =
-        query::<_, Option<RemoteRow>>(store, Query::Remote(entry_id.into())).await?
-    {
+    } else if let Some(mut row) = query(store, read::remote(entry_id.into())).await? {
         // Tombstones retain their historical path.
         if !row.deleted {
             row.path = None;

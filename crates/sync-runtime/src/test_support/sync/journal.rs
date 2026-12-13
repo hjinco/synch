@@ -252,7 +252,7 @@ impl host::Host for encrypted::Host<JournalContext<'_>> {
     async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
         store::local_at(self.context.disk.tables(), path).await
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
         store::query(self.context.disk.tables(), q).await
     }
     fn queued(&self) -> Result<()> {

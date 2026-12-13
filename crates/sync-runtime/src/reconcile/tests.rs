@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     Operation,
     local_fixture::*,
-    store::{Op, Query},
+    store::{Op, read},
 };
 use futures_util::FutureExt;
 use std::{
@@ -36,6 +36,9 @@ impl Logged for Vault {
     }
 }
 impl Scan for Vault {
+    async fn entries(&self) -> Result<Vec<Entry>> {
+        Ok(self.entries.clone())
+    }
     type Error = &'static str;
     type Local = Self;
     fn local(&self) -> &Self {
@@ -129,9 +132,8 @@ impl crate::local::events::Events for Vault {
     async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
         panic!("unexpected local path lookup: {path}")
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T> {
-        assert!(matches!(query, Query::ReconcileStates));
-        Ok(serde_json::from_value(serde_json::to_value(&self.entries).unwrap()).unwrap())
+    async fn query<Q: read::Read>(&self, _query: Q) -> Result<Q::Output> {
+        unreachable!("scan uses fixture entries")
     }
     async fn commit(&self, op: Op) -> Result<()> {
         match op {

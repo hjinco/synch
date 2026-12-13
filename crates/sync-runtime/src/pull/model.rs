@@ -118,6 +118,19 @@ pub struct Pending {
     pub blob_id: Option<String>,
     pub encrypted_metadata: String,
 }
+impl From<crate::store::PendingRow> for Pending {
+    fn from(p: crate::store::PendingRow) -> Self {
+        Self {
+            created_at: Some(p.created_at),
+            entry_id: p.entry_id,
+            mutation_id: p.mutation_id,
+            op: p.op,
+            base_revision: p.base_revision,
+            blob_id: p.blob_id,
+            encrypted_metadata: p.encrypted_metadata,
+        }
+    }
+}
 impl Pending {
     pub fn context(&self) -> Option<crate::mutation::Context<'_>> {
         crate::mutation::Context::pending(
@@ -140,6 +153,19 @@ pub struct StoredEntry {
     pub local: Option<Row>,
     pub base: Base,
     pub dirty: Option<Pending>,
+}
+impl From<crate::store::StateRow> for StoredEntry {
+    fn from(s: crate::store::StateRow) -> Self {
+        Self {
+            remote: s.remote.map(Into::into),
+            local: s.local,
+            base: Base {
+                blob_id: s.base.blob_id,
+                hash: s.base.hash,
+            },
+            dirty: s.dirty.map(Into::into),
+        }
+    }
 }
 #[derive(Clone, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]

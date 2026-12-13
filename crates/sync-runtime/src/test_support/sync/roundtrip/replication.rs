@@ -166,8 +166,9 @@ fn identical_unpushed_text_adopts_remote_identity_and_caches_an_encrypted_base()
         assert!(b.disk().state(&draft).is_null());
         assert!(b.vault.mutations().await.unwrap().is_empty());
         let row: store::EntryRow =
-            store::query(b.disk().tables(), Query::Entry(entry.entry_id.clone()))
+            store::query(b.disk().tables(), read::entry(entry.entry_id.clone()))
                 .await
+                .unwrap()
                 .unwrap();
         assert_eq!(row.entry_id, entry.entry_id);
         assert_eq!(row.path.as_deref(), Some(path));

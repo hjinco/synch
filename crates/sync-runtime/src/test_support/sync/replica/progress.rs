@@ -13,7 +13,12 @@ impl Host<Rc<Vault>> for Reports {
     type Error = String;
     async fn counts(&self, vault: &Rc<Vault>) -> Result<store::Progress> {
         self.reads.set(self.reads.get() + 1);
-        let counts = store::query(vault.disk.tables(), Query::Progress).await?;
+        let counts = store::count(
+            store::read_checked(vault.disk.tables(), &[store::Lookup::All])
+                .await?
+                .iter()
+                .flatten(),
+        );
         self.gate.wait().await;
         if self.fail.get() {
             return Err("counts failed".into());

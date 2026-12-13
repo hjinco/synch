@@ -7,7 +7,7 @@ use sync_runtime::{
     mutation::Row,
     pull::Check,
     recovery::{PathKind, host::*},
-    store::{self, Op, Query},
+    store::{self, Op, read},
     vault,
 };
 pub struct Guard<'a> {
@@ -157,7 +157,7 @@ impl Host for Recovery<'_> {
     async fn local_at(&self, p: &str) -> Result<Option<Row>> {
         self.run.local_io().local_at(p).await
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
         self.run.local_io().query(q).await
     }
     fn queued(&self) -> Result<()> {

@@ -15,7 +15,7 @@ use sync_runtime::{
     mutation::Metadata,
     mutation::*,
     reconcile::{FileSource, Listed, Scan},
-    store::{Op, Query},
+    store::{Op, read::Read},
 };
 use wasm_bindgen::prelude::*;
 
@@ -153,7 +153,7 @@ impl<P> Events for Io<P> {
     async fn local_at(&self, path: &str) -> Result<Option<sync_runtime::mutation::Row>, JsValue> {
         self.tables.local_at(path).await
     }
-    async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
+    async fn query<Q: Read>(&self, query: Q) -> Result<Q::Output, JsValue> {
         self.tables.query(query).await
     }
     async fn commit(&self, op: Op) -> Result<(), JsValue> {

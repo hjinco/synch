@@ -59,7 +59,7 @@ fn assert_recovered(host: &Fake, partial: usize, body: &str) {
     assert_eq!(host.files.borrow()[COPY], MERGED.as_bytes()[..partial]);
     assert_eq!(host.text("note.md").as_deref(), Some(body));
     assert!(host.journals.borrow().is_empty());
-    let row: Value = run(host.query(Query::State("note".into()))).unwrap();
+    let row: Value = host.note_state();
     assert_eq!(row["remote"]["revision"], 3);
     assert_eq!(row["dirty"]["baseRevision"], 3);
     assert_eq!(row["dirty"]["hash"], sha256(body.as_bytes()));
@@ -110,11 +110,11 @@ fn edit_before_install_confirmation_keeps_the_merge_as_a_copy_across_cleanup_ret
         replay(&host),
         Err(Error::Store("cleanup interrupted".into()))
     );
-    let before: Value = run(host.query(Query::State("note".into()))).unwrap();
+    let before: Value = host.note_state();
     assert_eq!(before["dirty"]["hash"], sha256(latest.as_bytes()));
     assert_eq!(before["dirty"]["baseRevision"], 3);
     replay(&host).unwrap();
-    let after: Value = run(host.query(Query::State("note".into()))).unwrap();
+    let after: Value = host.note_state();
     assert_eq!(after, before);
     assert!(host.journals.borrow().is_empty());
     assert_eq!(host.files.borrow().len(), 2);

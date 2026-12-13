@@ -20,7 +20,7 @@ use crate::{
     mutation::Metadata,
     mutation::{Context, Row, Update, Writer},
     rules::{self, LocalTime},
-    store::{EntryRow, Mutation, Op, Query, Reconcile, RemoteRow},
+    store::{EntryRow, Mutation, Op, Reconcile, RemoteRow, read},
 };
 
 mod copy;

@@ -3,7 +3,6 @@
 
 use crate::platform::*;
 use js_sys::{Error, Promise};
-use serde::de::DeserializeOwned;
 use sync_runtime::vault;
 use sync_runtime::{
     crypto::Cipher,
@@ -14,7 +13,7 @@ use sync_runtime::{
         },
     },
     rules::LocalTime,
-    store::{Op, Query},
+    store::{Op, read},
 };
 use wasm_bindgen::prelude::*;
 
@@ -264,7 +263,7 @@ impl Host for JsRecovery<'_> {
     async fn local_at(&self, path: &str) -> Result<Option<sync_runtime::mutation::Row>, JsValue> {
         self.context.tables.local_at(path).await
     }
-    async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, JsValue> {
         self.context.tables.query(query).await
     }
     fn queued(&self) -> Result<(), JsValue> {

@@ -1,12 +1,11 @@
 use super::*;
-use serde::de::DeserializeOwned;
 use std::time::UNIX_EPOCH;
 use sync_runtime::{
     local::{Paths, events::Events},
     mutation::{self, Context, Pending, Row, Writer},
     operations::{FileSelection, LocalHost},
     reconcile::{FileSource, Listed, Scan},
-    store::{self, Op, Query},
+    store::{self, Op, read},
 };
 
 pub(super) fn now() -> f64 {
@@ -98,7 +97,7 @@ impl<S> Events for LocalIo<S> {
     async fn local_at(&self, path: &str) -> Result<Option<Row>> {
         store::local_at(&self.store, path).await
     }
-    async fn query<T: DeserializeOwned>(&self, q: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
         store::query(&self.store, q).await
     }
     async fn commit(&self, op: Op) -> Result<()> {

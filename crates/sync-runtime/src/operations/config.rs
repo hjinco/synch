@@ -3,7 +3,7 @@ use crate::{
     coordinator::{self, Coordinator, Resources, Store},
     mutation::Row,
     rules::{PathRules, portable},
-    store::{EntryRow, Op, Query, RemoteBlob, RemoteWrites},
+    store::{EntryRow, Op, RemoteBlob, RemoteWrites, read},
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -59,9 +59,9 @@ pub trait Vault {
     fn invalid(message: &'static str) -> Error<Self>;
     fn owners(&self) -> &Self::Owners;
     fn rules(&self) -> Result<Rc<PathRules>, Error<Self>>;
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error<Self>>;
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, Error<Self>>;
     async fn remotes(&self) -> Result<Vec<Row>, Error<Self>> {
-        self.query(Query::Remotes).await
+        self.query(read::Remotes).await
     }
     async fn download(
         &self,
@@ -129,8 +129,9 @@ async fn restore<V: Vault>(
 ) -> Result<bool, Error<V>> {
     let watch = state.watch();
     let Some(mut remote) = vault
-        .query::<Option<EntryRow>>(Query::Remote(id.into()))
+        .query(read::remote(id.into()))
         .await?
+        .map(EntryRow::from)
     else {
         return Ok(false);
     };
@@ -138,22 +139,19 @@ async fn restore<V: Vault>(
         return Ok(false);
     };
     if !allowed(vault.rules()?.as_ref(), path)
-        || vault
-            .query::<Option<serde::de::IgnoredAny>>(Query::Dirty(id.into()))
-            .await?
-            .is_some()
+        || vault.query(read::dirty(id.into())).await?.is_some()
     {
         return Ok(false);
     }
-    let local = vault.query::<Option<Row>>(Query::Local(id.into())).await?;
+    let local = vault.query(read::local(id.into())).await?;
     let missing = local.as_ref().is_some_and(|r| r.deleted);
     if automatic && (!missing || remote.deleted) {
         return Ok(false);
     }
     if local.is_some()
-        && let Some(current) = vault.query::<Option<Row>>(Query::Entry(id.into())).await?
+        && let Some(current) = vault.query(read::entry(id.into())).await?
         && missing == remote.deleted
-        && current.revision == Some(remote.revision)
+        && current.revision == remote.revision
         && current.blob_id == remote.blob_id
         && current.hash == remote.hash
     {

@@ -3,6 +3,7 @@
 
 mod ops;
 mod query;
+pub mod read;
 mod record;
 mod rows;
 pub(crate) use rows::sort_by_update;
@@ -167,7 +168,10 @@ pub async fn local_at<S: Tables>(
     Ok(query::local_row(&mut rows.into_iter()))
 }
 
-pub(crate) async fn by_id<S: Tables>(store: &S, id: &str) -> Result<Option<Record>, S::Error> {
+pub(crate) async fn by_id<S: Tables>(
+    store: &S,
+    id: impl Into<String>,
+) -> Result<Option<Record>, S::Error> {
     let rows = read_checked(store, &[Lookup::Id(id.into())]).await?;
     Ok(rows.into_iter().flatten().next())
 }
@@ -206,8 +210,7 @@ pub async fn entry_id_for_path<S: Tables>(
     store: &S,
     path: String,
 ) -> Result<Option<String>, S::Error> {
-    let rows = read_checked(store, &query::entry_lookups(&path)).await?;
-    Ok(query::entry_at(&path, &mut rows.into_iter()).map(|r| r.entry_id))
+    Ok(query(store, read::EntryAt(path)).await?.map(|r| r.entry_id))
 }
 
 pub async fn path_for_entry<S: Tables>(store: &S, id: String) -> Result<Option<String>, S::Error> {
@@ -254,14 +257,16 @@ pub(crate) async fn read_checked<S: Tables + ?Sized>(
     Ok(rows)
 }
 
-/// Answers `query` as its row type.
-pub async fn query<S: Tables, T: serde::de::DeserializeOwned>(
-    store: &S,
-    query: Query,
-) -> Result<T, S::Error> {
-    let rows = store.read(&query.lookups()).await?;
-    let value = query.answer(rows)?;
-    serde_json::from_value(value).map_err(|e| Invalid(format!("Invalid store row: {e}")).into())
+/// Each request fixes its output type. Convert rows to domain types after the read.
+///
+/// ```compile_fail,E0308
+/// use sync_runtime::store::{query, read, EntryRow, Tables};
+/// async fn wrong_row<S: Tables>(store: &S) -> Result<Option<EntryRow>, S::Error> {
+///     query(store, read::remote("note".into())).await
+/// }
+/// ```
+pub async fn query<S: Tables, Q: read::Read>(store: &S, query: Q) -> Result<Q::Output, S::Error> {
+    query.execute(store).await
 }
 
 #[cfg(test)]

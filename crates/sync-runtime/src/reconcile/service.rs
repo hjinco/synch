@@ -6,7 +6,7 @@ use crate::{
         events::{Events, reconcile_op},
     },
     mutation::{self, Edit, Row, Update, Writer},
-    store::{Op, Query},
+    store::{Op, read},
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
 
@@ -17,7 +17,7 @@ pub struct Listed {
     #[serde(flatten)]
     pub stat: Stat,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Serialize))]
 pub struct Entry {
@@ -33,24 +33,8 @@ impl From<crate::store::ReconcileState> for Entry {
         Self {
             entry_id: state.entry_id,
             local: state.local,
-            remote: state.remote.map(|r| Row {
-                entry_id: r.entry_id,
-                path: r.path,
-                revision: Some(r.revision),
-                deleted: r.deleted,
-                blob_id: r.blob_id,
-                hash: r.hash,
-                updated_at: r.updated_at,
-                ..Row::default()
-            }),
-            dirty: state.dirty.map(|p| mutation::Pending {
-                entry_id: p.entry_id,
-                op: p.op,
-                base_revision: p.base_revision,
-                blob_id: p.blob_id,
-                hash: p.hash,
-                encrypted_metadata: p.encrypted_metadata,
-            }),
+            remote: state.remote.map(Into::into),
+            dirty: state.dirty.map(Into::into),
             delete_path: None,
         }
     }
@@ -107,7 +91,13 @@ pub trait Scan {
     }
 
     async fn entries(&self) -> Result<Vec<Entry>, Self::Error> {
-        self.local().query(Query::ReconcileStates).await
+        Ok(self
+            .local()
+            .query(read::ReconcileStates)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
     fn stale(&self) -> Self::Error;
     async fn files(

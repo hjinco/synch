@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     operations::{ScanHost, history_mutation},
-    store::{self, Query, Tables},
+    store::{self, Tables, read},
 };
 
 /// Platform stores share the entry and dirty queries. The vault key stays
@@ -18,17 +18,23 @@ pub trait Stored: Errors {
 }
 impl<I: Stored> Local for I {
     async fn entry(&self, path: &str) -> Result<Option<Active>, Self::Error> {
-        store::query(self.tables(), Query::EntryAt(path.into()))
+        store::query(self.tables(), read::EntryAt(path.into()))
             .await
+            .map(|row| {
+                row.map(|r| Active {
+                    entry_id: r.entry_id,
+                    revision: r.revision,
+                    deleted: r.deleted,
+                })
+            })
             .map_err(Into::into)
     }
 }
 impl<I: Stored> Prepare for I {
     async fn dirty(&self, id: &str) -> Result<bool, Self::Error> {
-        let row: Option<serde::de::IgnoredAny> =
-            store::query(self.tables(), Query::Dirty(id.into()))
-                .await
-                .map_err(Into::into)?;
+        let row = store::query(self.tables(), read::dirty(id.into()))
+            .await
+            .map_err(Into::into)?;
         Ok(row.is_some())
     }
     async fn reseal(

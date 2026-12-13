@@ -370,6 +370,9 @@ fn lists_rows_in_update_order_and_pending_mutations_in_queue_order() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ids(ask(&store, json!("remotes"))), ["b", "c", "a"]);
+    let remotes: Vec<crate::mutation::Row> =
+        serde_json::from_value(ask(&store, json!("remotes"))).unwrap();
+    assert_eq!(block_on(query(&store, read::Remotes)).unwrap(), remotes);
     for (id, at) in [("a", 3), ("b", 1), ("c", 2)] {
         let mut m = mutation(id);
         m["createdAt"] = json!(at);
@@ -555,4 +558,51 @@ fn stored_and_host_push_evidence_make_the_same_conditional_write() {
             assert_eq!(writes.put[0].extra["legacy"], json!([7]));
         }
     }
+}
+
+#[test]
+fn typed_reads_match_wire_queries_for_renames_and_pending_edits() {
+    fn check<Q: read::Read>(store: &Memory, request: Q, wire: Value)
+    where
+        Q::Output: serde::de::DeserializeOwned + std::fmt::Debug + PartialEq,
+    {
+        let expected: Q::Output = serde_json::from_value(ask(store, wire)).unwrap();
+        assert_eq!(block_on(query(store, request)).unwrap(), expected);
+    }
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote":remote("a","old.md",1)})).unwrap();
+    apply(
+        &store,
+        json!({"reconcile":[{"entryId":"a","local":local("a","new.md"),"dirty":mutation("a")}]}),
+    )
+    .unwrap();
+    for id in ["a", "missing"] {
+        check(&store, read::entry(id.into()), json!({"entry":id}));
+        check(&store, read::remote(id.into()), json!({"remote":id}));
+        check(&store, read::local(id.into()), json!({"local":id}));
+        check(&store, read::dirty(id.into()), json!({"dirty":id}));
+        check(&store, read::state(id.into()), json!({"state":id}));
+    }
+    for path in ["old.md", "new.md"] {
+        check(&store, read::EntryAt(path.into()), json!({"entryAt":path}));
+    }
+    check(&store, read::pending(), json!({"pending":{"exclude":[]}}));
+    let mut blocked = mutation("b");
+    blocked["status"] = json!("blocked");
+    blocked["blockedReason"] = json!("file_too_large");
+    apply(&store, json!({"markDirty":{"mutation":blocked}})).unwrap();
+    check(
+        &store,
+        read::blocked("file_too_large"),
+        json!({"blocked":"file_too_large"}),
+    );
+    // The scanner consumes a narrower projection than the stored snapshot.
+    let expected: Vec<crate::reconcile::Entry> =
+        serde_json::from_value(ask(&store, json!("reconcileStates"))).unwrap();
+    let entries: Vec<_> = block_on(query(&store, read::ReconcileStates))
+        .unwrap()
+        .into_iter()
+        .map(crate::reconcile::Entry::from)
+        .collect();
+    assert_eq!(json!(entries), json!(expected));
 }

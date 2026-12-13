@@ -3,7 +3,7 @@ mod gate;
 use super::*;
 use crate::Operation;
 use crate::mutation::{Edit, Update};
-use crate::store::{EntryRow, Op, Query, Reconcile};
+use crate::store::{EntryRow, Op, Reconcile, read};
 pub use gate::EventGate;
 use mutation::Pending;
 
@@ -16,12 +16,12 @@ enum Source {
 #[allow(async_fn_in_trait)]
 pub trait Events: Paths {
     async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Self::Error>;
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, Self::Error>;
     async fn commit(&self, op: Op) -> Result<(), Self::Error>;
 }
 
 async fn visible<E: Events>(io: &E, path: &str) -> Result<Option<String>, E::Error> {
-    let entry: Option<EntryRow> = io.query(Query::EntryAt(path.into())).await?;
+    let entry: Option<EntryRow> = io.query(read::EntryAt(path.into())).await?;
     Ok(entry.map(|row| row.entry_id))
 }
 
@@ -48,15 +48,14 @@ pub(super) enum Event {
 }
 
 async fn deleted<E: Events>(io: &E, path: &str) -> Result<Option<Row>, E::Error> {
-    let pending: Vec<Pending> = io
-        .query(Query::Pending {
-            limit: None,
-            exclude: vec![],
-        })
-        .await?;
-    for pending in pending.into_iter().filter(|p| p.op == Operation::Delete) {
+    let pending = io.query(read::pending()).await?;
+    for pending in pending
+        .into_iter()
+        .map(Pending::from)
+        .filter(|p| p.op == Operation::Delete)
+    {
         if io.decrypt(&pending).await? == path {
-            return io.query(Query::Local(pending.entry_id)).await;
+            return io.query(read::local(pending.entry_id)).await;
         }
     }
     Ok(None)
@@ -115,7 +114,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
             let Some(id) = id else {
                 return Ok(Recording::Ignore);
             };
-            let base: Option<Row> = io.query(Query::Remote(id.clone())).await?;
+            let base: Option<Row> = io.query(read::remote(id.clone())).await?.map(Into::into);
             if !server_backed(base.as_ref()) {
                 return Ok(Recording::Local(Op::Delete(id)));
             }
@@ -138,7 +137,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     };
     let (id, base) = match owner_id {
         Some(id) => {
-            let base: Option<Row> = io.query(Query::Remote(id.clone())).await?;
+            let base: Option<Row> = io.query(read::remote(id.clone())).await?.map(Into::into);
             (id, base)
         }
         None => (io.uuid()?, None),
@@ -149,7 +148,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
         && row.hash.as_ref() == Some(&hash)
         && (!rename || row.path.as_deref() == Some(path))
         && io
-            .query::<Option<Pending>>(Query::Dirty(id.clone()))
+            .query(read::dirty(id.clone()))
             .await?
             .is_none_or(|p| p.op == Operation::Upsert && p.hash.as_ref() == Some(&hash))
     {
@@ -165,8 +164,9 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
         target = spelling(
             io,
             remote,
-            io.query::<Option<Pending>>(Query::Dirty(id.clone()))
+            io.query(read::dirty(id.clone()))
                 .await?
+                .map(Into::into)
                 .as_ref(),
         )
         .await?;

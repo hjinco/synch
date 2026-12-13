@@ -504,28 +504,23 @@ impl<H: Host> MergeIo for MergeReplay<'_, H> {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StateView {
-    remote: Option<RemoteView>,
-    local: Option<crate::recovery::Local>,
-    dirty: Option<crate::recovery::Pending>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RemoteView {
-    revision: u64,
-    blob_id: Option<String>,
-}
-
-impl From<StateView> for crate::recovery::EntryState {
-    fn from(state: StateView) -> Self {
+impl From<crate::store::StateRow> for crate::recovery::EntryState {
+    fn from(state: crate::store::StateRow) -> Self {
         Self {
             remote_revision: state.remote.as_ref().map(|r| r.revision),
             remote_blob_id: state.remote.and_then(|r| r.blob_id),
-            local: state.local,
-            pending: state.dirty,
+            local: state.local.map(|r| crate::recovery::Local {
+                path: r.path,
+                hash: r.hash,
+                deleted: r.deleted,
+            }),
+            pending: state.dirty.map(|p| crate::recovery::Pending {
+                mutation_id: p.mutation_id,
+                op: p.op,
+                base_revision: p.base_revision,
+                base_blob_id: p.base_blob_id,
+                hash: p.hash,
+            }),
         }
     }
 }
@@ -535,9 +530,9 @@ impl<H: Host> Files<'_, H> {
         &self,
         stored: Stored<H::Bytes>,
     ) -> Result<bool, H::Error> {
-        let state: Option<StateView> = self
+        let state = self
             .host
-            .query(Query::State(stored.intent.entry_id().into()))
+            .query(read::state(stored.intent.entry_id().into()))
             .await?;
         let entries: crate::recovery::EntryState = state.map(Into::into).unwrap_or_default();
         let host = self.host;

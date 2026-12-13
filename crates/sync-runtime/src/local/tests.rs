@@ -6,8 +6,9 @@ use crate::{
     mutation::Metadata,
     mutation::{Context, Pending, Writer},
     store::{
-        self, Op, Query,
+        self, Op,
         fixture::{Memory, apply, ask},
+        read,
     },
 };
 use futures_util::FutureExt;
@@ -84,7 +85,7 @@ impl Events for Store {
     async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
         Ok(store::local_at(&self.tables, path).await.unwrap())
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
         Ok(store::query(&self.tables, q).await.unwrap())
     }
     async fn commit(&self, op: Op) -> Result<()> {

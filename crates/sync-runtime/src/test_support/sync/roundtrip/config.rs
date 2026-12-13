@@ -40,7 +40,7 @@ impl operations::config::Vault for Device {
     fn rules(&self) -> Result<Rc<PathRules>> {
         Ok(self.current_rules()?.rules.clone())
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output> {
         store::query(self.disk().tables(), query).await
     }
     async fn download(&self, row: &EntryRow, id: &str) -> Result<blob::Verified<Vec<u8>>> {

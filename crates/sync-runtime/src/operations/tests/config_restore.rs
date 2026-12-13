@@ -3,8 +3,9 @@ use crate::{
     blob::Verified,
     coordinator::{Resources, Store},
     store::{
-        self, EntryRow, Query,
+        self, EntryRow,
         fixture::{Memory, apply, ask},
+        read,
     },
 };
 use serde_json::json;
@@ -51,7 +52,7 @@ impl config::Vault for Vault {
     fn rules(&self) -> Result<Rc<PathRules>> {
         Ok(Rc::new(rules(!self.disabled.get())))
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
         Ok(store::query(&self.tables, q).await.unwrap())
     }
     async fn download(&self, row: &EntryRow, blob: &str) -> Result<Verified<String>> {

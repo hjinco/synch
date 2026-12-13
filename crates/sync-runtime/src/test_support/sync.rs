@@ -11,7 +11,7 @@ mod paths;
 mod recovery;
 mod replica;
 mod roundtrip;
-use crate::store::{self, Query};
+use crate::store::{self, read};
 use disk::Disk;
 
 use crate::pull::*;
@@ -305,10 +305,7 @@ impl QueryStore for Vault {
     async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
         store::local_at(self.disk.tables(), path).await
     }
-    async fn query<T: serde::de::DeserializeOwned>(
-        &self,
-        query: Query,
-    ) -> std::result::Result<T, Self::Error> {
+    async fn query<Q: read::Read>(&self, query: Q) -> std::result::Result<Q::Output, Self::Error> {
         store::query(self.disk.tables(), query).await
     }
 }

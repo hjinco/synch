@@ -162,11 +162,10 @@ pub(crate) fn apply(store: &Memory, op: Value) -> Result<bool, String> {
 }
 
 pub(crate) fn ask(store: &Memory, query: Value) -> Value {
-    block_on(super::query::<_, Value>(
-        store,
-        serde_json::from_value(query).unwrap(),
-    ))
-    .unwrap()
+    let query: Query = serde_json::from_value(query).unwrap();
+    query
+        .answer(block_on(store.read(&query.lookups())).unwrap())
+        .unwrap()
 }
 
 pub(crate) fn local(id: &str, path: &str) -> Value {
