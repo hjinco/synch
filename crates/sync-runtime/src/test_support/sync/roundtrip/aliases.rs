@@ -127,9 +127,9 @@ fn missing_children_of_an_excluded_alias_are_protected_in_both_directions() {
         a.publish("archive/new/photo.md", "new").await;
         b.sync().await.unwrap();
         assert_eq!(b.disk().state(&id)["remote"]["deleted"], false);
-        assert_eq!(b.vault.downloads.borrow().len(), 1);
+        assert_eq!(b.vault.trace.downloads.borrow().len(), 1);
         let new_id = a.entry_id("archive/new/photo.md").await;
-        assert_eq!(b.vault.markers.borrow()[0].entry_id, new_id);
+        assert_eq!(b.vault.selection.markers.borrow()[0].entry_id, new_id);
         assert_eq!(b.disk().text("archive/new/photo.md"), None);
         assert_eq!(b.cursor(), 2);
         assert_eq!(a.remote.cursor.get(), 2);
@@ -154,7 +154,7 @@ fn an_excluded_remote_delete_replays_after_rule_or_directory_change_without_a_ne
             b.pull(PullMode::Scheduled).await.unwrap();
             assert_eq!(b.cursor(), 2);
             assert_eq!(b.disk().text(NOTE).as_deref(), Some("original"));
-            assert_eq!(b.vault.markers.borrow()[0].revision, 2);
+            assert_eq!(b.vault.selection.markers.borrow()[0].revision, 2);
             if change_rules {
                 b.select(DeviceRules::RegularFiles)
             } else {
@@ -162,7 +162,7 @@ fn an_excluded_remote_delete_replays_after_rule_or_directory_change_without_a_ne
             }
             b.pull(PullMode::Scheduled).await.unwrap();
             assert_eq!(b.cursor(), 2);
-            assert!(b.vault.markers.borrow().is_empty());
+            assert!(b.vault.selection.markers.borrow().is_empty());
             assert_eq!(b.disk().state(&id)["remote"]["revision"], 2);
             assert_eq!(b.disk().state(&id)["remote"]["deleted"], true);
             assert_eq!(b.disk().text(NOTE), None);
@@ -326,7 +326,7 @@ fn a_rule_change_while_resolving_the_folder_uses_the_latest_selection() {
         paths.resolving.open();
         pull.await.unwrap();
         assert_eq!(b.disk().text(NOTE).as_deref(), Some("included"));
-        assert!(b.vault.markers.borrow().is_empty());
+        assert!(b.vault.selection.markers.borrow().is_empty());
     }
     .now_or_never()
     .unwrap()
@@ -342,13 +342,13 @@ fn a_decomposed_folder_is_excluded_only_when_storage_confirms_the_alias() {
         b.select(DeviceRules::WithoutFolder("Café"));
         b.disk().spellings.map(FOLDER, "Café");
         b.pull(PullMode::Scheduled).await.unwrap();
-        assert!(b.vault.downloads.borrow().is_empty());
-        assert_eq!(b.vault.markers.borrow()[0].revision, 1);
+        assert!(b.vault.trace.downloads.borrow().is_empty());
+        assert_eq!(b.vault.selection.markers.borrow()[0].revision, 1);
 
         // A distinct directory with the same key is eligible under its original name.
         b.disk().spellings.alias.take();
         b.pull(PullMode::Scheduled).await.unwrap();
-        assert!(b.vault.markers.borrow().is_empty());
+        assert!(b.vault.selection.markers.borrow().is_empty());
         assert_eq!(b.disk().text(PATH).as_deref(), Some("remote"));
         assert_eq!(b.disk().text("Café/note.md"), None);
     }

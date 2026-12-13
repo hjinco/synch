@@ -34,15 +34,15 @@ fn known_download_holds_the_budget_until_apply_finishes() {
     for limit in [working, 1.] {
         run_ready(async {
             let b = populated(3, limit).await;
-            b.vault.write.close();
+            b.vault.gates.write.close();
             let mut pull = Box::pin(b.pull(PullMode::Scheduled));
             assert!(pull.as_mut().now_or_never().is_none());
-            assert_eq!(b.vault.downloads.borrow().len(), 1);
+            assert_eq!(b.vault.trace.downloads.borrow().len(), 1);
             assert!(b.disk().budget().pending() > 0);
             assert_eq!(b.cursor(), 0);
-            b.vault.write.open();
+            b.vault.gates.write.open();
             pull.await.unwrap();
-            assert_eq!(b.vault.downloads.borrow().len(), 3);
+            assert_eq!(b.vault.trace.downloads.borrow().len(), 3);
             assert_eq!(b.cursor(), 3);
             assert_released(&b);
         })
@@ -58,7 +58,7 @@ fn legacy_downloads_run_in_parallel_then_charge_actual_bytes() {
                 entry.blob_size = None;
             }
             b.download().close();
-            b.vault.write.close();
+            b.vault.gates.write.close();
             let mut pull = Box::pin(b.pull_with(
                 PullMode::Scheduled,
                 Options {
@@ -67,7 +67,7 @@ fn legacy_downloads_run_in_parallel_then_charge_actual_bytes() {
                 },
             ));
             assert!(pull.as_mut().now_or_never().is_none());
-            assert_eq!(b.vault.downloads.borrow().len(), concurrency);
+            assert_eq!(b.vault.trace.downloads.borrow().len(), concurrency);
             // Before sizes arrive the parallel reads reserve zero bytes.
             let budget = b.disk().budget();
             budget
@@ -78,12 +78,12 @@ fn legacy_downloads_run_in_parallel_then_charge_actual_bytes() {
                 .release();
             b.download().open();
             assert!(pull.as_mut().now_or_never().is_none());
-            assert_eq!(b.vault.downloads.borrow().len(), concurrency);
+            assert_eq!(b.vault.trace.downloads.borrow().len(), concurrency);
             // The same request now waits for the actual payloads to be applied.
             assert!(budget.request(1.).now_or_never().is_none());
-            b.vault.write.open();
+            b.vault.gates.write.open();
             pull.await.unwrap();
-            assert_eq!(b.vault.downloads.borrow().len(), concurrency + 1);
+            assert_eq!(b.vault.trace.downloads.borrow().len(), concurrency + 1);
             assert_eq!(b.disk().text("02.md"), Some("a".repeat(64)));
             assert_released(&b);
         })
@@ -125,6 +125,7 @@ fn failed_write_releases_the_window_and_retry_skips_committed_files() {
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(
             b.vault
+                .trace
                 .downloads
                 .borrow()
                 .iter()
@@ -221,14 +222,14 @@ fn active_pull_and_push_share_one_device_budget() {
     run_ready(async {
         let b = populated(1, 1.).await;
         b.edit("outgoing.md", "local").await;
-        b.vault.write.close();
+        b.vault.gates.write.close();
         let mut pull = Box::pin(b.pull(PullMode::Scheduled));
         assert!(pull.as_mut().now_or_never().is_none());
         let mut push = Box::pin(b.push());
         assert!(push.as_mut().now_or_never().is_none());
         assert_eq!(b.disk().budget().pending(), 1);
         assert_eq!(b.upload_reads.get(), 0);
-        b.vault.write.open();
+        b.vault.gates.write.open();
         let (pulled, pushed) = futures_util::future::join(pull, push).await;
         pulled.unwrap();
         assert_eq!(pushed.unwrap().mutations_pushed, 1);

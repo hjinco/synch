@@ -281,7 +281,7 @@ impl crate::application::TransferHost for Device {
         _: &Rc<replica::Server>,
         _: u64,
     ) -> (impl std::borrow::Borrow<Vault>, Options) {
-        store.selection.replace(Some(policy.selection()));
+        store.selection.check.replace(Some(policy.selection()));
         (
             store,
             Options {
@@ -295,7 +295,7 @@ impl crate::application::TransferHost for Device {
         (self.live.limit.get().unwrap_or(1_000_000), None)
     }
     async fn upload_vault(&self) -> Result<String> {
-        self.vault.authorizing.wait().await;
+        self.vault.gates.authorizing.wait().await;
         Ok(VAULT_ID.into())
     }
     fn open_upload<'a>(

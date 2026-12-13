@@ -44,7 +44,7 @@ impl Vault {
             let journal = self.disk.journal_host(check);
             crate::recovery::recover(state, &Owners(self), &journal).await?;
         }
-        self.recoveries.set(self.recoveries.get() + 1);
+        self.trace.recoveries.set(self.trace.recoveries.get() + 1);
         Ok(())
     }
 }

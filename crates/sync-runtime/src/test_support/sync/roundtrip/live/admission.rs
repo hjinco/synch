@@ -443,7 +443,7 @@ fn scheduled_batch_cannot_transfer_or_resolve_a_stale_revision_after_reattachmen
         assert!(Driver::push(&a, &old, 0, vec![]).await.is_err());
         assert_eq!(a.cursor(), 0);
         assert_eq!(a.remote.uploads.get(), 0);
-        assert!(a.vault.requests.borrow().is_empty());
+        assert!(a.vault.trace.requests.borrow().is_empty());
         let next = Driver::connect(&a).await.unwrap().unwrap();
         assert_eq!(Driver::base(&a, &next, &id).await.unwrap(), Some(0));
     });
@@ -484,7 +484,7 @@ fn reattachment_during_scan_or_authorization_stops_both_directions_before_networ
                     a.select(selection::DeviceRules::WithoutPdf);
                     &a.disk().scan_read
                 } else {
-                    &a.vault.authorizing
+                    &a.vault.gates.authorizing
                 };
                 let run = async || {
                     if push {
@@ -500,7 +500,7 @@ fn reattachment_during_scan_or_authorization_stops_both_directions_before_networ
                 reattach(&a);
                 gate.open();
                 assert_eq!(work.await.unwrap_err(), "store changed");
-                assert!(a.vault.requests.borrow().is_empty());
+                assert!(a.vault.trace.requests.borrow().is_empty());
                 assert_eq!(a.remote.uploads.get(), uploads);
                 assert_eq!(a.cursor(), 0);
 

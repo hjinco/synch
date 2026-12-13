@@ -260,7 +260,7 @@ impl Device {
     ) -> Self {
         let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(key.to_vec()));
         let engine = Rc::new(SyncRuntime::default());
-        let mut vault = Vault::write_files(vec![], &[]);
+        let mut vault = Vault::new(PageSource::Shared(remote.clone()), ApplyMode::WriteFiles);
         if let Some(bytes) = limit {
             vault.disk.limit(bytes);
         }
@@ -271,7 +271,6 @@ impl Device {
             name,
             cipher: cipher(),
         });
-        vault.remote = Some(remote.clone());
         vault.encrypted = Some(payload::Payloads::new(vault.disk.host(
             encrypted::Downloads {
                 cipher: cipher(),
@@ -333,7 +332,7 @@ impl Device {
         &self.remote.reply
     }
     pub(crate) fn download(&self) -> &Gate {
-        &self.vault.download
+        &self.vault.gates.download
     }
     pub(crate) fn cursor(&self) -> u64 {
         self.vault.cursor.get()
@@ -361,7 +360,7 @@ impl Device {
                     generation: None,
                 },
                 async || {
-                    self.vault.authorizing.wait().await;
+                    self.vault.gates.authorizing.wait().await;
                     Ok(VAULT_ID.into())
                 },
                 |_, _, _| {
@@ -375,7 +374,7 @@ impl Device {
             .await
     }
     fn refresh_selection(&self, store: &Vault) {
-        store.selection.replace(Some(
+        store.selection.check.replace(Some(
             operations::FileOperation::new(&self, true).selection(),
         ));
     }
@@ -385,7 +384,7 @@ impl Device {
     async fn pull_with(&self, mode: PullMode, options: Options) -> Result<()> {
         self.engine
             .pull::<_, Vault, _>(&self, self.engine.attachment()?, mode, |store, policy| {
-                store.selection.replace(Some(policy.selection()));
+                store.selection.check.replace(Some(policy.selection()));
                 (
                     store,
                     Options {

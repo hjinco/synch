@@ -91,19 +91,19 @@ fn excluding_a_download_in_flight_retries_without_installing_or_fetching_it_agai
         let (a, b) = pair();
         b.sync().await.unwrap();
         a.publish("paper.pdf", "remote").await;
-        b.vault.download.close();
+        b.vault.gates.download.close();
         let mut pull = Box::pin(b.engine.core.scheduler.request_pull(&b));
         assert!(pull.as_mut().now_or_never().is_none());
         b.select(selection::DeviceRules::WithoutPdf);
-        b.vault.download.open();
+        b.vault.gates.download.open();
         pull.await.unwrap();
         assert!(b.live.errors.borrow().is_empty());
         assert_eq!(b.cursor(), 0);
         assert_eq!(b.disk().text("paper.pdf"), None);
         b.retry_after(1000.).await;
         assert_eq!(b.cursor(), 1);
-        assert_eq!(b.vault.downloads.borrow().len(), 1);
-        assert_eq!(b.vault.markers.borrow()[0].revision, 1);
+        assert_eq!(b.vault.trace.downloads.borrow().len(), 1);
+        assert_eq!(b.vault.selection.markers.borrow()[0].revision, 1);
         assert_eq!(b.disk().text("paper.pdf"), None);
     }
     .now_or_never()

@@ -39,10 +39,10 @@ fn clean_merge_rebases_and_publishes_exact_utf8_bytes_under_a_one_byte_budget() 
             Device::with_budget("b", &remote_store, Some(1.)),
         );
         let (a, b, id) = divergent_on(devices, base, local, remote).await;
-        b.vault.prefer_remote.set(true);
-        let reads = b.vault.policy_reads.get();
+        b.vault.policy.prefer_remote.set(true);
+        let reads = b.vault.policy.policy_reads.get();
         b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.vault.policy_reads.get(), reads);
+        assert_eq!(b.vault.policy.policy_reads.get(), reads);
         assert_eq!(b.disk().text(NOTE).as_deref(), Some(merged));
         assert!(b.disk().conflicts.borrow().is_empty());
         let state = b.disk().state(&id);
@@ -226,11 +226,11 @@ async fn recover_stale(remote: &str, merge: bool) {
         .borrow_mut()
         .insert(id.clone(), bases);
     b.vault.cursor.set(2);
-    b.vault.requests.borrow_mut().clear();
-    b.vault.write.close();
+    b.vault.trace.requests.borrow_mut().clear();
+    b.vault.gates.write.close();
     let mut sync = Box::pin(b.sync());
     assert!(sync.as_mut().now_or_never().is_none());
-    let requests = b.vault.requests.borrow().clone();
+    let requests = b.vault.trace.requests.borrow().clone();
     let targeted: Vec<_> = requests
         .iter()
         .filter(|r| r["entryIds"].is_array())
@@ -241,7 +241,7 @@ async fn recover_stale(remote: &str, merge: bool) {
     assert_eq!(targeted, [&expected]);
     a.edit("other.md", "unseen").await;
     a.push().await.unwrap();
-    b.vault.write.open();
+    b.vault.gates.write.open();
     if merge {
         a.remote.reply.close();
         assert!(sync.as_mut().now_or_never().is_none());
@@ -424,7 +424,7 @@ fn changes_after_a_failed_merge_commit_survive_replay_and_the_next_page() {
                 After::Folder => b.disk().put("Folder/note.md/child.md", "child"),
             }
             b.restart();
-            b.vault.prefer_remote.set(true);
+            b.vault.policy.prefer_remote.set(true);
             // Replay without seeing the remote revision again, then fetch it with a later edit.
             b.recover().await.unwrap();
             assert!(b.disk().journals.borrow().is_empty());
@@ -592,7 +592,7 @@ fn merge_preserves_bytes_that_decode_to_the_same_text_under_both_policies() {
         async {
             let local = "Title\n\nlocal \u{fffd} line\n";
             let (_, b, id) = divergent(BASE, local, REMOTE).await;
-            b.vault.prefer_remote.set(prefer_remote);
+            b.vault.policy.prefer_remote.set(prefer_remote);
             b.disk().cannot_compare.set(true);
             let malformed = b"Title\n\nlocal \xff line\n";
             assert_eq!(String::from_utf8_lossy(malformed), local);
@@ -667,7 +667,7 @@ fn editing_during_torn_merge_recovery_queues_the_bytes_on_disk() {
 fn replay_keeps_a_competing_copy_and_changed_source_after_reconcile_fails() {
     async {
         let (_, mut b, id) = divergent(BASE, LOCAL, REMOTE).await;
-        b.vault.prefer_remote.set(true);
+        b.vault.policy.prefer_remote.set(true);
         b.disk().cannot_compare.set(true);
         b.disk()
             .competing_copy
@@ -848,7 +848,7 @@ fn restarting_after_a_binary_conflict_copy_preserves_each_version_once() {
                     .clone();
                 b.disk().put(&copy, "edited copy");
             }
-            b.vault.wall_clock.set(Some(crate::rules::LocalTime {
+            b.vault.policy.wall_clock.set(Some(crate::rules::LocalTime {
                 day: 3,
                 ..TEST_TIME
             }));
@@ -879,7 +879,7 @@ fn pending_binary_edit_is_copied_unless_remote_is_preferred() {
             let (a, b) = pair();
             a.publish(path, "base").await;
             b.pull(PullMode::Scheduled).await.unwrap();
-            b.vault.prefer_remote.set(prefer_remote);
+            b.vault.policy.prefer_remote.set(prefer_remote);
             for (device, bytes) in [(&b, local), (&a, remote)] {
                 device.touch();
                 device

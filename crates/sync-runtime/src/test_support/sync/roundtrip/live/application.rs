@@ -591,9 +591,9 @@ fn one_shot_pull_commits_each_page_and_resumes_after_a_failed_write() {
         assert_eq!(b.disk().text("first.md").as_deref(), Some("one"));
         assert!(b.disk().text("second.md").is_none());
         assert!(b.engine.links.session().is_none());
-        let restart = b.vault.requests.borrow().len();
+        let restart = b.vault.trace.requests.borrow().len();
         assert!(b.engine.sync_once(&b, |_| Ok(())).await.unwrap().complete);
-        assert_eq!(b.vault.requests.borrow()[restart]["sinceCursor"], 1);
+        assert_eq!(b.vault.trace.requests.borrow()[restart]["sinceCursor"], 1);
         assert_eq!(b.cursor(), 2);
         assert_eq!(b.disk().text("second.md").as_deref(), Some("two"));
         assert_eq!(b.entry_id("second.md").await, a.entry_id("second.md").await);
@@ -610,15 +610,15 @@ impl crate::application::CommandHost<Rc<replica::Server>> for Device {
     }
 
     async fn close_store(store: Rc<Vault>) -> Result<()> {
-        store.command_events.borrow_mut().push("close");
-        if store.fail_close.get() {
+        store.trace.command_events.borrow_mut().push("close");
+        if store.fail.close.get() {
             return Err("close failed".into());
         }
         Ok(())
     }
 
     fn release(&self) -> impl AsyncFnOnce() -> Result<()> + use<> {
-        let events = self.vault.command_events.clone();
+        let events = self.vault.trace.command_events.clone();
         async move || {
             events.borrow_mut().push("release");
             Ok(())
@@ -629,7 +629,7 @@ impl crate::application::CommandHost<Rc<replica::Server>> for Device {
 fn command(mut device: Device) -> Result<crate::application::SyncResult> {
     let mut executor = std::mem::take(&mut device.executor);
     let engine = device.engine.clone();
-    let events = device.vault.command_events.clone();
+    let events = device.vault.trace.command_events.clone();
     let transfers = device.session.transfers.clone();
     let result = executor.run(crate::application::sync_once(device, |_| Ok(())));
     assert_eq!(*events.borrow(), ["close", "release"]);
@@ -682,7 +682,7 @@ fn native_command_closes_after_scan_failure_and_surfaces_close_failure() {
     let (a, b) = pair();
     a.live.fail_scan.set(true);
     assert_eq!(command(a).err().as_deref(), Some("scan failed"));
-    b.vault.fail_close.set(true);
+    b.vault.fail.close.set(true);
     assert_eq!(command(b).err().as_deref(), Some("close failed"));
 }
 

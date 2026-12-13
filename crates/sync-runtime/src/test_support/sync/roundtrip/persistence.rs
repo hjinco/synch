@@ -47,12 +47,14 @@ impl Device {
         fresh.vault.cursor.set(self.cursor());
         fresh
             .vault
+            .selection
             .markers
-            .replace(reload(&*self.vault.markers.borrow()));
+            .replace(reload(&*self.vault.selection.markers.borrow()));
         fresh
             .vault
+            .policy
             .prefer_remote
-            .set(self.vault.prefer_remote.get());
+            .set(self.vault.policy.prefer_remote.get());
         fresh
     }
 
@@ -183,7 +185,7 @@ fn second_checkpoint_failure_resumes_from_the_first_committed_page() {
         b.crash_and_reopen();
         assert_eq!(b.cursor(), 1);
         b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.vault.requests.borrow()[0]["sinceCursor"], 1);
+        assert_eq!(b.vault.trace.requests.borrow()[0]["sinceCursor"], 1);
         convergence::converge(
             [&a, &b],
             &[("a.md".into(), "a".into()), ("b.md".into(), "b".into())].into(),
@@ -276,12 +278,12 @@ fn reopened_selection_keeps_deferred_files_until_the_user_includes_them() {
         b.crash_and_reopen();
         b.sync().await.unwrap();
         assert_eq!(b.cursor(), 1);
-        assert_eq!(b.vault.markers.borrow().len(), 1);
+        assert_eq!(b.vault.selection.markers.borrow().len(), 1);
         assert!(b.disk().text(path).is_none());
         b.select(DeviceRules::RegularFiles);
         b.crash_and_reopen();
         convergence::converge([&b, &a], &[(path.into(), "remote".into())].into()).await;
-        assert!(b.vault.markers.borrow().is_empty());
+        assert!(b.vault.selection.markers.borrow().is_empty());
     });
 }
 

@@ -25,7 +25,7 @@ fn encrypted_push_reaches_an_independent_vault_and_checkpoints_once() {
             assert!(state["dirty"].is_null());
         }
         b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.vault.downloads.borrow().len(), 1);
+        assert_eq!(b.vault.trace.downloads.borrow().len(), 1);
     }
     .now_or_never()
     .unwrap()
@@ -159,7 +159,7 @@ fn identical_unpushed_text_adopts_remote_identity_and_caches_an_encrypted_base()
         b.pull(PullMode::Scheduled).await.unwrap();
 
         assert_eq!(b.vault.cursor.get(), 1);
-        assert!(b.vault.downloads.borrow().is_empty());
+        assert!(b.vault.trace.downloads.borrow().is_empty());
         assert!(b.disk().conflicts.borrow().is_empty());
         assert_eq!(b.disk().writer.files.borrow().len(), 1);
         assert_eq!(b.disk().text(path).as_deref(), Some(body));
@@ -304,13 +304,14 @@ fn paged_pull_restarts_at_the_last_committed_window_after_a_write_failure() {
         assert_eq!(b.disk().text(paths[0]).as_deref(), Some(paths[0]));
         assert!(b.disk().text(paths[2]).is_none());
         let first = b.entry_id(paths[0]).await;
-        let restart = b.vault.requests.borrow().len();
+        let restart = b.vault.trace.requests.borrow().len();
         b.restart();
         b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.vault.requests.borrow()[restart]["sinceCursor"], 1);
+        assert_eq!(b.vault.trace.requests.borrow()[restart]["sinceCursor"], 1);
         assert_eq!(b.cursor(), 3);
         assert_eq!(
             b.vault
+                .trace
                 .downloads
                 .borrow()
                 .iter()
@@ -398,7 +399,7 @@ fn authenticated_replay_preserves_the_pending_edit() {
         b.pull(PullMode::Scheduled).await.unwrap();
         b.edit(PATH, "local").await;
         let before = b.disk().state(&id);
-        let downloads = b.vault.downloads.borrow().len();
+        let downloads = b.vault.trace.downloads.borrow().len();
         // Replay genuine metadata and ciphertext under their original revision.
         let current = a
             .remote
@@ -407,11 +408,11 @@ fn authenticated_replay_preserves_the_pending_edit() {
             .insert(id.clone(), old)
             .unwrap();
         b.pull(PullMode::Recover(vec![id.clone()])).await.unwrap();
-        assert_eq!(*b.vault.rollbacks.borrow(), [json!([id, PATH, 2, 1])]);
+        assert_eq!(*b.vault.trace.rollbacks.borrow(), [json!([id, PATH, 2, 1])]);
         assert_eq!(b.cursor(), 2);
         assert_eq!(b.disk().state(&id), before);
         assert_eq!(b.disk().text(PATH).as_deref(), Some("local"));
-        assert_eq!(b.vault.downloads.borrow().len(), downloads);
+        assert_eq!(b.vault.trace.downloads.borrow().len(), downloads);
         a.remote.entries.borrow_mut().insert(id, current);
         assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
         a.pull(PullMode::Scheduled).await.unwrap();
@@ -479,9 +480,9 @@ fn invalidated_pull_resumes_from_the_last_durable_write() {
                 a.publish(PATH, "remote body").await;
                 let id = a.entry_id(PATH).await;
                 let gate = match stage {
-                    Targeted => &b.vault.targeted,
-                    Download => &b.vault.download,
-                    Apply => &b.vault.write,
+                    Targeted => &b.vault.gates.targeted,
+                    Download => &b.vault.gates.download,
+                    Apply => &b.vault.gates.write,
                     Journal => &b.disk().journal_saved,
                     Installed => &b.disk().installed,
                     Cleaned => &b.disk().cleaned,
@@ -509,7 +510,7 @@ fn invalidated_pull_resumes_from_the_last_durable_write() {
                     "{stage:?}"
                 );
                 if stage == Targeted {
-                    assert!(b.vault.downloads.borrow().is_empty());
+                    assert!(b.vault.trace.downloads.borrow().is_empty());
                 }
                 b.restart();
                 b.pull(PullMode::Scheduled).await.unwrap();

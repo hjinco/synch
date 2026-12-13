@@ -6,7 +6,7 @@ fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
     for (blocked, notify) in [(false, false), (true, false), (true, true)] {
         let incoming = || page(2, false, vec![at("a", "note.md", 2, 2)]);
         let v = Vault::write_files(vec![incoming(), incoming()], &[("a", "remote")]);
-        v.prefer_remote.set(true);
+        v.policy.prefer_remote.set(true);
         v.disk.seed("a", "note.md", 1, Some("base"));
         v.disk.edit("a", "note.md", "local", 1);
         if blocked {
@@ -57,11 +57,12 @@ fn failed_cleanup_keeps_committed_content_and_does_not_checkpoint() {
         assert!(v.disk.invalidated.get());
         assert_eq!(v.disk.text("a.md").as_deref(), Some("remote"));
         assert_eq!(v.disk.state("a")["remote"]["revision"], 1);
-        v.pages
+        v.source
+            .script()
             .borrow_mut()
             .push_back(Ok(page(1, false, vec![state("a", 1)])));
         assert_eq!(v.pull().unwrap().cursor, 1);
-        assert_eq!(*v.downloads.borrow(), ["a"]);
+        assert_eq!(*v.trace.downloads.borrow(), ["a"]);
     }
 }
 
@@ -77,7 +78,7 @@ fn a_later_failure_preserves_the_completed_group_and_its_conflict_copy() {
         v.disk.edit("a", "a.md", "local", 1);
         v.disk.seed("b", "b.md", 1, Some("original"));
         if download {
-            v.fail_content = Some("b".into());
+            v.fail.content = Some("b".into());
         } else {
             v.disk.fail_write.set(Some("b.md"));
         }
@@ -98,11 +99,11 @@ fn a_later_failure_preserves_the_completed_group_and_its_conflict_copy() {
         assert_eq!(v.disk.state("b")["remote"]["revision"], 1);
         assert_eq!(v.disk.text("b.md").as_deref(), Some("original"));
         assert!(v.disk.gate.is_empty());
-        v.fail_content = None;
+        v.fail.content = None;
         assert_eq!(v.pull().unwrap().cursor, 3);
         assert_eq!(v.disk.text("b.md").as_deref(), Some("second"));
         assert_eq!(v.disk.conflicts.borrow().len(), 1);
-        assert_eq!(*v.downloads.borrow(), ["a", "b", "b"]);
+        assert_eq!(*v.trace.downloads.borrow(), ["a", "b", "b"]);
     }
 }
 
@@ -115,7 +116,7 @@ fn a_failed_download_cannot_change_a_pending_edit_or_its_base() {
     v.disk.seed("a", "a.md", 1, Some("base"));
     v.disk.edit("a", "a.md", "local", 1);
     let before = v.disk.state("a");
-    v.fail_content = Some("a".into());
+    v.fail.content = Some("a".into());
     assert_eq!(v.pull().err().unwrap(), "download");
     assert_eq!(v.cursor.get(), 0);
     assert_eq!(v.disk.state("a"), before);
@@ -131,7 +132,7 @@ fn failure_after_install_restores_store_state_and_releases_suppression() {
             vec![page(2, false, vec![at("a", "note.md", 2, 2)])],
             &[("a", "remote")],
         );
-        v.prefer_remote.set(true);
+        v.policy.prefer_remote.set(true);
         v.disk.seed("a", "note.md", 1, Some("base"));
         v.disk.edit("a", "note.md", "local", 1);
         let before = v.disk.state("a");

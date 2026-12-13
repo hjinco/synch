@@ -15,7 +15,7 @@ fn only_the_latest_config_owner_is_downloaded_and_a_loser_tombstone_keeps_the_wi
         &[("a", "old"), ("b", "winner")],
     );
     v.pull().unwrap();
-    assert_eq!(*v.downloads.borrow(), ["b"]);
+    assert_eq!(*v.trace.downloads.borrow(), ["b"]);
     assert!(v.disk.state("a")["remote"]["path"].is_null());
     assert_eq!(v.disk.state("a")["remote"]["revision"], 1);
     assert_eq!(v.disk.text(CONFIG).as_deref(), Some("winner"));
@@ -62,13 +62,13 @@ fn superseding_a_path_keeps_only_the_edits_required_by_policy() {
             )],
             &[("a", "superseded"), ("b", "winner")],
         );
-        v.prefer_remote.set(prefer);
+        v.policy.prefer_remote.set(prefer);
         v.disk.seed("a", path, 1, Some("base"));
         if edit {
             v.disk.edit("a", path, "offline", 1);
         }
         assert_eq!(v.pull().unwrap().cursor, 3);
-        assert_eq!(*v.downloads.borrow(), ["b"]);
+        assert_eq!(*v.trace.downloads.borrow(), ["b"]);
         assert!(v.disk.text(path).is_none());
         assert_eq!(v.disk.text(CONFIG).as_deref(), Some("winner"));
         assert_eq!(v.disk.writer.files.borrow().len(), 1 + copies);
@@ -115,7 +115,7 @@ fn pending_content_uses_live_bytes_and_respects_the_conflict_policy() {
             vec![page(3, false, vec![at("a", path, 3, 3)])],
             &[("a", "remote")],
         );
-        v.prefer_remote.set(prefer);
+        v.policy.prefer_remote.set(prefer);
         v.disk.seed("a", path, 2, Some("base"));
         v.disk.edit("a", path, queued, 2);
         v.disk.put(path, live);
@@ -145,7 +145,7 @@ fn pending_content_uses_live_bytes_and_respects_the_conflict_policy() {
         }
         if live == "remote" {
             assert!(
-                v.recorded_plans.borrow()[0]
+                v.trace.plans.borrow()[0]
                     .writes
                     .iter()
                     .any(|w| matches!(w, Write::Verify { .. }))
@@ -162,7 +162,7 @@ fn binary_conflicts_preserve_exact_bytes_under_the_selected_policy() {
     for prefer in [false, true] {
         let mut v = Vault::write_files(vec![page(3, false, vec![at("a", path, 3, 3)])], &[]);
         v.disk.blobs.insert("a".into(), remote.to_vec());
-        v.prefer_remote.set(prefer);
+        v.policy.prefer_remote.set(prefer);
         v.disk.seed("a", path, 2, Some("\0\x01\x02\x03"));
         v.disk.edit("a", path, local, 2);
         assert_eq!(v.pull().unwrap().cursor, 3);
@@ -209,7 +209,10 @@ fn adoption_transfers_identity_and_preserves_distinct_local_bytes() {
             v.disk.text(COPY).as_deref(),
             (local != "same").then_some(local)
         );
-        assert_eq!(v.downloads.borrow().len(), usize::from(local != "same"));
+        assert_eq!(
+            v.trace.downloads.borrow().len(),
+            usize::from(local != "same")
+        );
     }
 }
 
@@ -275,7 +278,7 @@ fn rejected_rename_does_not_free_its_local_path_for_the_next_entry() {
         if paged {
             v.options = options();
         }
-        v.denied.insert("bad:name.md".into());
+        v.selection.denied.insert("bad:name.md".into());
         v.disk.seed("a", "a.md", 1, Some("A"));
         v.disk.seed("b", "b.md", 1, Some("B"));
         assert_eq!(v.pull().unwrap().cursor, 3);
@@ -283,7 +286,7 @@ fn rejected_rename_does_not_free_its_local_path_for_the_next_entry() {
         assert!(v.disk.text("bad:name.md").is_none());
         assert_eq!(v.disk.state("a")["remote"]["path"], "bad:name.md");
         assert_eq!(v.disk.state("a")["local"]["path"], "a.md");
-        assert_eq!(*v.downloads.borrow(), ["b"]);
+        assert_eq!(*v.trace.downloads.borrow(), ["b"]);
         assert_eq!(
             v.disk.text("a.sync-conflict-20260102-030405.md").as_deref(),
             Some("B")
@@ -351,11 +354,11 @@ fn disabled_config_records_every_revision_without_touching_local_bytes() {
             .map(|(i, (id, _))| at(id, CONFIG, i as u64 + 1, 1))
             .collect();
         let mut v = Vault::write_files(vec![page(count as u64, false, entries)], &blobs);
-        v.denied.insert(CONFIG.into());
+        v.selection.denied.insert(CONFIG.into());
         v.disk.put(CONFIG, "local");
         assert_eq!(v.pull().unwrap().cursor, count as u64);
         assert_eq!(v.disk.text(CONFIG).as_deref(), Some("local"));
-        assert!(v.downloads.borrow().is_empty());
+        assert!(v.trace.downloads.borrow().is_empty());
         for (id, _) in &blobs[..count] {
             let row = v.disk.state(id);
             assert_eq!(row["remote"]["revision"], 1);
@@ -369,7 +372,7 @@ fn disabled_config_records_every_revision_without_touching_local_bytes() {
 fn tombstones_remove_tracked_files_even_when_live_writes_are_denied() {
     let path = "Notes/a:b.md";
     let mut v = Vault::write_files(vec![page(2, false, vec![deleted("a", path, 2, 2)])], &[]);
-    v.denied.insert(path.into());
+    v.selection.denied.insert(path.into());
     v.disk.seed("a", path, 1, Some("legacy"));
     assert_eq!(v.pull().unwrap().cursor, 2);
     assert!(v.disk.text(path).is_none());
@@ -398,8 +401,8 @@ fn a_path_swap_installs_both_owners_in_one_group() {
     v.disk.seed("a", "a.md", 1, Some("old a"));
     v.disk.seed("b", "b.md", 1, Some("old b"));
     assert_eq!(v.pull().unwrap().cursor, 3);
-    assert_eq!(v.recorded_plans.borrow().len(), 1);
-    assert_eq!(v.recorded_plans.borrow()[0].suppress, ["a.md", "b.md"]);
+    assert_eq!(v.trace.plans.borrow().len(), 1);
+    assert_eq!(v.trace.plans.borrow()[0].suppress, ["a.md", "b.md"]);
     for (id, path, body) in [("a", "b.md", "new a"), ("b", "a.md", "new b")] {
         assert_eq!(v.disk.text(path).as_deref(), Some(body));
         let row = v.disk.state(id);
@@ -441,7 +444,7 @@ fn tombstone_at_a_different_remote_path_removes_the_tracked_local_file() {
     v.disk.seed("a", "old.md", 1, Some("old"));
     assert_eq!(v.pull().unwrap().cursor, 3);
     assert!(v.disk.writer.files.borrow().is_empty());
-    assert!(v.downloads.borrow().is_empty());
+    assert!(v.trace.downloads.borrow().is_empty());
     let row = v.disk.state("a");
     assert_eq!(row["remote"]["deleted"], true);
     assert_eq!(row["remote"]["path"], "new.md");
@@ -459,7 +462,7 @@ fn replanning_during_download_preserves_new_edits_to_both_groups() {
         &[("a", "remote A"), ("b", "remote B")],
     );
     v.disk.seed("a", SHARED, 1, Some("base"));
-    v.download_entry.pause("a");
+    v.gates.download_entry.pause("a");
     let service = v.service();
     let mut run = std::pin::pin!(service.pull_once());
     assert!(run.as_mut().now_or_never().is_none());
@@ -467,10 +470,10 @@ fn replanning_during_download_preserves_new_edits_to_both_groups() {
     v.disk.edit("b", "b.md", "later B", 2);
     let before = v.disk.state("b");
     v.disk.edit("a", SHARED, "later A", 1);
-    v.download_entry.resume();
+    v.gates.download_entry.resume();
     assert_eq!(run.now_or_never().unwrap().unwrap().cursor, 3);
     v.drained();
-    assert_eq!(*v.downloads.borrow(), ["b", "a", "a"]);
+    assert_eq!(*v.trace.downloads.borrow(), ["b", "a", "a"]);
     assert_eq!(v.disk.state("b"), before);
     assert_eq!(v.disk.text("b.md").as_deref(), Some("later B"));
     assert_eq!(v.disk.text(SHARED).as_deref(), Some("remote A"));
@@ -487,7 +490,7 @@ fn an_already_acknowledged_revision_keeps_local_stats_without_another_write() {
     let result = v.pull().unwrap();
     assert_eq!(result.cursor, 8);
     assert_eq!(result.totals.files_written, 0);
-    assert!(v.downloads.borrow().is_empty());
+    assert!(v.trace.downloads.borrow().is_empty());
     let row = v.disk.state("a");
     assert_eq!(row["remote"]["revision"], 3);
     assert_eq!(row["local"]["path"], SHARED);
@@ -520,7 +523,7 @@ fn rolled_back_owner_keeps_its_path_and_pending_edit_in_either_order() {
             assert_eq!(v.disk.text(SHARED).as_deref(), Some("unpublished"));
             assert_eq!(result.unwrap().cursor, 7);
             assert_eq!(v.disk.state("a"), before);
-            assert_eq!(*v.rollbacks.borrow(), [json!(["a", SHARED, 5, 3])]);
+            assert_eq!(*v.trace.rollbacks.borrow(), [json!(["a", SHARED, 5, 3])]);
             assert_eq!(v.disk.text(COPY).as_deref(), Some("incoming"));
             assert_eq!(v.disk.state("b")["local"]["path"], COPY);
             assert_eq!(v.disk.conflicts.borrow().len(), 1);
@@ -535,7 +538,7 @@ fn diverted_remote_keeps_the_pending_owner_under_both_policies() {
             vec![page(2, false, vec![at("b", SHARED, 2, 1)])],
             &[("b", "remote")],
         );
-        v.prefer_remote.set(prefer_remote);
+        v.policy.prefer_remote.set(prefer_remote);
         v.disk.seed("a", SHARED, 1, Some("base"));
         v.disk.edit("a", SHARED, "local", 1);
         let before = v.disk.state("a");
@@ -613,7 +616,7 @@ fn initial_download_checks_managed_path_rules_once_per_file() {
     assert_eq!(v.pull().unwrap().cursor, 2);
     assert_eq!(v.disk.text("a.md").as_deref(), Some("first"));
     assert_eq!(v.disk.text("b.md").as_deref(), Some("second"));
-    assert_eq!(v.managed_reads.get(), 2);
+    assert_eq!(v.policy.managed_reads.get(), 2);
 }
 
 #[test]
@@ -622,13 +625,13 @@ fn first_download_preserves_a_file_created_while_waiting_for_bytes() {
         vec![page(1, false, vec![at("note", SHARED, 1, 1)])],
         &[("note", "remote")],
     );
-    v.download_entry.pause("note");
+    v.gates.download_entry.pause("note");
     let service = v.service();
     let mut run = std::pin::pin!(service.pull_once());
     assert!(run.as_mut().now_or_never().is_none());
-    assert_eq!(*v.downloads.borrow(), ["note"]);
+    assert_eq!(*v.trace.downloads.borrow(), ["note"]);
     v.disk.put(SHARED, "created");
-    v.download_entry.resume();
+    v.gates.download_entry.resume();
     assert_eq!(run.now_or_never().unwrap().unwrap().cursor, 1);
     v.drained();
     assert_eq!(v.disk.text(SHARED).as_deref(), Some("remote"));
@@ -651,11 +654,11 @@ fn including_a_deferred_file_checks_the_disk_again_after_selection() {
             ],
             &[("a", "remote")],
         );
-        v.excluded.insert(SHARED.into());
+        v.selection.excluded.insert(SHARED.into());
         v.pull().unwrap();
-        assert_eq!(v.markers.borrow().len(), 1);
-        assert!(v.downloads.borrow().is_empty());
-        v.excluded.clear();
+        assert_eq!(v.selection.markers.borrow().len(), 1);
+        assert!(v.trace.downloads.borrow().is_empty());
+        v.selection.excluded.clear();
         if let Some(body) = recorded {
             v.disk.edit("draft", SHARED, body, 0);
         }
@@ -665,7 +668,7 @@ fn including_a_deferred_file_checks_the_disk_again_after_selection() {
             v.disk.writer.files.borrow_mut().remove(SHARED);
         }
         assert_eq!(v.pull().unwrap().cursor, 1);
-        assert!(v.markers.borrow().is_empty());
+        assert!(v.selection.markers.borrow().is_empty());
         assert!(v.disk.state("draft").is_null());
         assert!(v.mutations().now_or_never().unwrap().unwrap().is_empty());
         assert_eq!(v.disk.text(SHARED).as_deref(), Some("remote"));
@@ -681,7 +684,7 @@ fn rename_into_selection_leaves_the_excluded_source_untouched() {
     );
     let source = "Archive/shared.md";
     v.disk.seed("a", source, 1, Some("original"));
-    v.excluded.insert(source.into());
+    v.selection.excluded.insert(source.into());
     v.disk.put(source, "private");
     assert_eq!(v.pull().unwrap().cursor, 2);
     assert_eq!(v.disk.text(source).as_deref(), Some("private"));
@@ -698,24 +701,24 @@ fn continuous_edits_exhaust_replanning_without_checkpointing_or_losing_the_last_
     v.disk.seed("a", SHARED, 2, Some("base"));
     let service = v.service();
     let mut run = std::pin::pin!(service.pull_once());
-    v.download_entry.pause("a");
+    v.gates.download_entry.pause("a");
     // Pause each attempt during download, then arm the next pause before applying it.
     for edit in ["one", "two", "three"] {
         assert!(run.as_mut().now_or_never().is_none());
         v.disk.put(SHARED, edit);
-        v.write.close();
-        v.download_entry.resume();
+        v.gates.write.close();
+        v.gates.download_entry.resume();
         assert!(run.as_mut().now_or_never().is_none());
-        v.download_entry.pause("a");
-        v.write.open();
+        v.gates.download_entry.pause("a");
+        v.gates.write.open();
     }
     assert_eq!(run.now_or_never().unwrap().err().unwrap(), "stale");
     v.drained();
-    assert_eq!(v.downloads.borrow().len(), 3);
-    assert!(v.checkpoints.borrow().is_empty());
+    assert_eq!(v.trace.downloads.borrow().len(), 3);
+    assert!(v.trace.checkpoints.borrow().is_empty());
     assert_eq!(v.disk.writer.files.borrow().len(), 1);
     assert_eq!(v.disk.text(SHARED).as_deref(), Some("three"));
-    assert_eq!(v.queued_edits.get(), 3);
+    assert_eq!(v.trace.queued_edits.get(), 3);
     let row = v.disk.state("a");
     assert_eq!(row["remote"]["revision"], 2);
     assert_eq!(row["dirty"]["hash"], disk::hash(b"three"));
@@ -740,7 +743,8 @@ fn rename_with_changed_content_moves_the_file_and_replaces_its_metadata() {
     assert_eq!(result.cursor, 2);
     assert_eq!(result.totals.files_deleted, 0);
     assert!(
-        !v.recorded_plans
+        !v.trace
+            .plans
             .borrow()
             .iter()
             .flat_map(|app| &app.writes)
@@ -803,15 +807,15 @@ fn remote_copy_names_are_ignored_and_replanning_reuses_the_first_free_name() {
             &[("d", "ignored"), ("a", "first"), ("b", "second")],
         );
         let rules = crate::test_support::rules(false);
-        v.excluded.extend(
+        v.selection.excluded.extend(
             [COPY, SHARED]
                 .into_iter()
                 .filter(|path| rules.select(path, false).excluded_by_device)
                 .map(str::to_owned),
         );
-        v.stale_download.set(retry);
+        v.fail.stale_download.set(retry);
         assert_eq!(v.pull().unwrap().cursor, 3);
-        assert!(!v.stale_download.get());
+        assert!(!v.fail.stale_download.get());
         assert_eq!(v.disk.text(SHARED).as_deref(), Some("first"));
         assert_eq!(v.disk.text(COPY).as_deref(), Some("second"));
         assert_eq!(v.disk.writer.files.borrow().len(), 2);
@@ -933,7 +937,7 @@ fn incompatible_remote_warning_clears_once_on_rename_or_delete() {
             ],
             &[("a", "remote")],
         );
-        v.denied.insert(path.into());
+        v.selection.denied.insert(path.into());
         let warnings = || {
             blocked::list(v.disk.tables.as_ref(), &NoLocalChanges)
                 .now_or_never()
@@ -947,15 +951,15 @@ fn incompatible_remote_warning_clears_once_on_rename_or_delete() {
             json!(warnings()),
             json!([{"path":path,"reason":"incompatible_path","encryptedSizeBytes":null,"maxFileSizeBytes":null}])
         );
-        assert_eq!(v.change_notices.get(), 1);
+        assert_eq!(v.trace.change_notices.get(), 1);
         v.pull().unwrap();
         assert!(warnings().is_empty());
         assert_eq!(
             v.disk.text("safe.md").as_deref(),
             (!delete).then_some("remote")
         );
-        assert_eq!(v.change_notices.get(), 2);
+        assert_eq!(v.trace.change_notices.get(), 2);
         v.pull().unwrap();
-        assert_eq!(v.change_notices.get(), 2);
+        assert_eq!(v.trace.change_notices.get(), 2);
     }
 }

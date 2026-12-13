@@ -204,7 +204,7 @@ fn encrypted(path: &str, change: impl FnOnce(&mut State, &mut Vec<u8>)) -> Devic
 #[test]
 fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
     let d = encrypted("notes/a.md", |_, _| {});
-    d.vault.write.close();
+    d.vault.gates.write.close();
     let mut work = Box::pin(d.pull().unwrap());
     assert!(work.as_mut().now_or_never().is_none());
     assert_eq!(d.vault.cursor.get(), 4);
@@ -219,7 +219,7 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
             .start()
             .is_err()
     );
-    d.vault.write.open();
+    d.vault.gates.write.open();
     assert_eq!(work.now_or_never(), Some(Ok(())));
     assert_eq!(*d.server.opened.borrow(), [4]);
     assert_eq!(d.server.closed.get(), 1);
@@ -227,8 +227,8 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
     let row = d.vault.disk.state("note");
     assert_eq!(row["remote"]["revision"], 1);
     assert!(row["dirty"].is_null());
-    assert_eq!(*d.vault.checkpoints.borrow(), [5]);
-    assert_eq!(d.vault.recoveries.get(), 0);
+    assert_eq!(*d.vault.trace.checkpoints.borrow(), [5]);
+    assert_eq!(d.vault.trace.recoveries.get(), 0);
     let host = &d.vault.encrypted.as_ref().unwrap().host;
     assert_eq!(
         host.cached.borrow()["note"].1,
@@ -307,9 +307,14 @@ fn authenticated_blob_with_the_wrong_hash_never_reaches_disk_or_cache() {
 #[test]
 fn a_failed_write_can_replay_the_same_page_from_the_previous_cursor() {
     let d = encrypted("notes/a.md", |_, _| {});
-    let entries = d.vault.pages.borrow()[0].as_ref().unwrap().entries.clone();
+    let entries = d.vault.source.script().borrow()[0]
+        .as_ref()
+        .unwrap()
+        .entries
+        .clone();
     d.vault
-        .pages
+        .source
+        .script()
         .borrow_mut()
         .push_back(Ok(page(5, false, entries)));
     d.vault.disk.fail_write.set(Some("notes/a.md"));
@@ -381,7 +386,7 @@ fn reservation_survives_stop_and_releases_on_drop_or_disposal() {
 #[test]
 fn dropping_a_suspended_write_closes_the_socket_and_releases_reservations() {
     let d = encrypted("notes/a.md", |_, _| {});
-    d.vault.write.close();
+    d.vault.gates.write.close();
     let mut work = Box::pin(d.pull().unwrap());
     assert!(work.as_mut().now_or_never().is_none());
     drop(work);
@@ -435,6 +440,6 @@ fn a_cursor_ahead_of_the_server_requires_rebuilding_the_replica() {
             .contains("Connect a fresh replica directory")
     );
     assert_eq!(d.server.closed.get(), 1);
-    assert!(d.vault.requests.borrow().is_empty());
+    assert!(d.vault.trace.requests.borrow().is_empty());
     assert_eq!(d.vault.cursor.get(), 4);
 }

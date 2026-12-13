@@ -20,7 +20,7 @@ impl blob::Fetch for Device {
         &self.disk().identity.as_ref().unwrap().cipher
     }
     async fn download(&self, id: &str) -> Result<Vec<u8>> {
-        self.vault.downloads.borrow_mut().push(id.into());
+        self.vault.trace.downloads.borrow_mut().push(id.into());
         self.download().wait().await;
         self.remote
             .blobs
@@ -220,12 +220,12 @@ fn failed_restore_retries_without_a_new_remote_revision_live_or_after_restart() 
                 b.start_connected().await.unwrap();
             }
             b.select(DeviceRules::WithConfig);
-            assert!(b.vault.markers.borrow().is_empty());
+            assert!(b.vault.selection.markers.borrow().is_empty());
             assert_eq!(b.cursor(), b.remote.cursor.get());
             let state = b.disk().state(&id);
             let blob = state["remote"]["blobId"].as_str().unwrap();
             let bytes = b.remote.blobs.borrow_mut().remove(blob).unwrap();
-            b.vault.downloads.borrow_mut().clear();
+            b.vault.trace.downloads.borrow_mut().clear();
             // The JS host schedules the requested pull on the next turn.
             let mut requested = None;
             let result = b
@@ -252,7 +252,7 @@ fn failed_restore_retries_without_a_new_remote_revision_live_or_after_restart() 
                 b.start_connected().await.unwrap();
             }
             b.engine.core.scheduler.flush_and_wait(&b).await.unwrap();
-            assert_eq!(b.vault.downloads.borrow().as_slice(), [blob, blob]);
+            assert_eq!(b.vault.trace.downloads.borrow().as_slice(), [blob, blob]);
             assert_eq!(b.cursor(), 1);
             assert_eq!(b.disk().text(APP).as_deref(), Some(REMOTE));
             assert!(b.vault.mutations().await.unwrap().is_empty());
