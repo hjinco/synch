@@ -17,7 +17,12 @@ impl ApplicationHost<Rc<replica::Server>> for Device {
         self.live.callback("can_sync");
         self.engine.store().is_some()
     }
+    fn syncing(&self) -> Result<()> {
+        self.live.callback("syncing");
+        Ok(())
+    }
     fn scan_io(&self) -> impl crate::operations::ScanHost<Error = String> + '_ {
+        self.live.callback("scan_io");
         self
     }
     fn report(&self, event: Event<'_>) -> Result<()> {
@@ -109,7 +114,12 @@ fn scan_status_callback_cannot_redirect_a_reserved_scan_to_a_reopened_store() {
 #[test]
 fn sync_report_callback_cannot_redirect_a_manual_scan_or_publish_its_stale_result() {
     crate::test_support::run_ready(async {
-        for (on, expected_scans) in [("sync_started", 0), ("sync_reconciled", 1)] {
+        for (on, expected_scans) in [
+            ("sync_started", 0),
+            ("syncing", 0),
+            ("scan_io", 0),
+            ("sync_reconciled", 1),
+        ] {
             let (a, b) = pair();
             a.disk().put("first.md", "first vault edit");
             b.disk().put("second.md", "second vault edit");
@@ -136,6 +146,41 @@ fn sync_report_callback_cannot_redirect_a_manual_scan_or_publish_its_stale_resul
             assert_eq!(a.live.opens.get(), 0);
         }
     });
+}
+
+#[test]
+fn watcher_and_poll_cannot_queue_work_for_a_store_replaced_while_opening_scan_io() {
+    for polling in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, b) = pair();
+            if polling {
+                a.live.polling.set(true);
+                a.start_connected().await.unwrap();
+                a.live.events.take();
+            }
+            a.disk().put("first.md", "first vault edit");
+            let engine = a.engine.clone();
+            let replacement = b.vault.clone();
+            a.live.callback.replace(Some(Callback {
+                on: "scan_io",
+                run: Box::new(move || {
+                    engine.detach_store();
+                    engine.set_store(replacement, Default::default());
+                }),
+            }));
+
+            if polling {
+                let tick = a.engine.core.scheduler.timers.tick(Timer::Poll);
+                a.engine.tick(&a, tick).await.unwrap();
+            } else {
+                a.engine.request_reconcile(&a).await.unwrap();
+            }
+            assert!(a.live.callback.borrow().is_none());
+            assert_eq!(scans(&a), 0);
+            assert!(b.vault.mutations().await.unwrap().is_empty());
+            assert!(a.live.errors.borrow().is_empty());
+        });
+    }
 }
 
 #[test]

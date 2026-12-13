@@ -219,7 +219,8 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 if !state.current(job.epoch) {
                     return Ok(());
                 }
-                let result = async { queue_scan(h.scan_io())?.await }.await;
+                let watch = self.core.scheduler.watch_store();
+                let result = Self::scan_files(h, &watch).await;
                 if !state.current(job.epoch) {
                     return Ok(());
                 }

@@ -2,7 +2,7 @@
 use crate::{
     SessionStore,
     operations::{ScanHost, ScanResult, queue_scan},
-    scheduler::connection::Socket,
+    scheduler::{StoreWatch, connection::Socket},
 };
 use std::cell::Cell;
 pub mod activity;
@@ -121,32 +121,38 @@ pub struct SyncResult {
 }
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
+    // Opening the host's scan I/O may itself replace the attachment. Do not
+    // reserve a local queue slot for the replacement on behalf of this scan.
+    async fn scan_files(
+        host: &impl ApplicationHost<S>,
+        watch: &StoreWatch,
+    ) -> Result<ScanResult, S::Error> {
+        let io = watch.call(T::changed, || Ok(host.scan_io()))?;
+        watch
+            .during(T::changed, async || queue_scan(io)?.await)
+            .await
+    }
+
     async fn scan_cycle(
         &self,
         host: &impl ApplicationHost<S>,
         source: Source,
     ) -> Result<ScanResult, S::Error> {
-        // Status callbacks can replace the attachment before the local FIFO is entered.
         let watch = self.core.scheduler.watch_store();
-        let check = || watch.check(T::changed);
-        host.report(Event::SyncStarted { source })?;
-        check()?;
+        watch.call(T::changed, || host.report(Event::SyncStarted { source }))?;
         if !matches!(source, Source::Startup) {
-            host.syncing()?;
-            check()?;
+            watch.call(T::changed, || host.syncing())?;
         }
-        let io = host.scan_io();
-        check()?;
-        let scan = queue_scan(io)?.await?;
-        check()?;
-        host.report(Event::SyncReconciled {
-            source,
-            scan: &scan,
+        let scan = Self::scan_files(host, &watch).await?;
+        watch.call(T::changed, || {
+            host.report(Event::SyncReconciled {
+                source,
+                scan: &scan,
+            })
         })?;
-        check()?;
         if let Some(wait) = self.core.local_barrier() {
             wait.await;
-            check()?;
+            watch.check(T::changed)?;
         }
         Ok(scan)
     }

@@ -97,8 +97,9 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
         }))
     }
     async fn pull(&self, session: &Self::Session) -> Result<(), Self::Error> {
-        session.attachment.watch.check(H::Store::changed)?;
-        self.scheduled_transfer(&session.socket, activity::Kind::Pull)?;
+        session.attachment.watch.call(H::Store::changed, || {
+            self.scheduled_transfer(&session.socket, activity::Kind::Pull)
+        })?;
         pull_attached(
             self,
             &session.socket,
@@ -122,9 +123,10 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
         run: u64,
         priority: Vec<String>,
     ) -> Result<PushResult, Self::Error> {
-        session.attachment.watch.check(H::Store::changed)?;
         let socket = &session.socket;
-        self.scheduled_transfer(socket, activity::Kind::Push)?;
+        session.attachment.watch.call(H::Store::changed, || {
+            self.scheduled_transfer(socket, activity::Kind::Push)
+        })?;
         let engine = self.runtime();
         engine
             .activity(self.progress(), activity::Kind::Push, async |id| {

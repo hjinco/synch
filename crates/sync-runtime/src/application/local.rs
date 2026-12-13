@@ -28,8 +28,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     ) -> Result<(), S::Error> {
         self.activity(progress, activity::Kind::Local, async |_| {
             let attachment = self.attachment()?;
-            let (owners, limit) = prepare(&attachment.store);
-            attachment.watch.check(T::changed)?;
+            let (owners, limit) = attachment
+                .watch
+                .call(T::changed, || Ok(prepare(&attachment.store)))?;
             blocked::unblock(
                 &attachment.state,
                 &owners,

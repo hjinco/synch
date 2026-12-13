@@ -130,14 +130,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         authorize: impl AsyncFnOnce() -> Result<String, S::Error>,
         open: impl FnOnce(T, FileOperation<R>, String) -> Result<H, S::Error>,
     ) -> Result<crate::push::service::PushResult, S::Error> {
-        let check = || attachment.watch.check(|| host.store_changed("push"));
-        check()?;
-        self.core
-            .ensure_scanned(host, async || queue_scan(host.clone())?.await.map(drop))
+        let changed = || host.store_changed("push");
+        let watch = &attachment.watch;
+        self.core.ensure_transfer_scan(host, watch, "push").await?;
+        watch
+            .during(changed, async || host.replay_files(&attachment).await)
             .await?;
-        check()?;
-        host.replay_files(&attachment).await?;
-        check()?;
         let policy = attachment.file_operation(host, "push")?;
         if !self.core.scanned() {
             return Err(host.changed());
@@ -146,8 +144,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let (vault, cursor) = policy
             .prepare_push(authorize, async || attachment.store.cursor().await)
             .await?;
-        let io = open(attachment.store.clone(), policy.clone(), vault.clone())?;
-        check()?;
+        let io = watch.call(changed, || {
+            open(attachment.store.clone(), policy.clone(), vault.clone())
+        })?;
         crate::push::adapter::drain(
             io,
             cursor,
@@ -462,7 +461,8 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             Timer::Poll => {
                 scheduler
                     .track_session(scheduler.poll_sources(host, async || {
-                        queue_scan(host.scan_io())?.await.map(Into::into)
+                        let watch = scheduler.watch_store();
+                        Self::scan_files(host, &watch).await.map(Into::into)
                     }))
                     .await
             }

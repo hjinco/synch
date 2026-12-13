@@ -234,11 +234,8 @@ impl<H: FileHost> FileOperation<H> {
         authorize: impl AsyncFnOnce() -> Result<V, H::Error>,
         cursor: impl AsyncFnOnce() -> Result<u64, H::Error>,
     ) -> Result<(V, u64), H::Error> {
-        self.check("push")?;
-        let vault = authorize().await?;
-        self.check("push")?;
-        let cursor = cursor().await?;
-        self.check("push")?;
+        let vault = self.checked("push", authorize).await?;
+        let cursor = self.checked("push", cursor).await?;
         Ok((vault, cursor))
     }
 }
