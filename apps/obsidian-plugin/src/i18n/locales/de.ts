@@ -189,6 +189,8 @@ export const de = {
     "server.saved": "Server-URL gespeichert.",
     "server.savedCloud": "Standardserver ausgewählt.",
     "server.saveFailed": ({ message }: { message: string }) => `Servereinstellungen konnten nicht gespeichert werden: ${message}`,
+    "server.version": "Serverversion",
+    "server.versionUnknown": "Unbekannt",
     "server.url": "URL des selbst gehosteten Servers",
     "server.urlDesc": "Geben Sie die URL des von Ihnen betriebenen Synch-Servers ein.",
     "status.storageAlmostFull": "Synch-Speicher ist fast voll.",

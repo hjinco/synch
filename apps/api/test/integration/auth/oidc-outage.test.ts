@@ -133,6 +133,6 @@ describe("OIDC init diagnostics during an IdP outage", () => {
 		// consumers await. A partial-config throw is different: it happens
 		// before /health is even registered, and so takes /health down too.
 		expect(response.status).toBe(200);
-		expect(await response.json()).toMatchObject({ ok: true });
+		expect(await response.json()).toMatchObject({ ok: true, service: "synch-api", version: expect.any(String) });
 	});
 });

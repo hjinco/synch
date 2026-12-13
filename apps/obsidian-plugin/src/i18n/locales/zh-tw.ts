@@ -178,6 +178,8 @@ export const zhTw = {
     "server.placeholder": "https://sync.example.com",
     "server.saved": "伺服器 URL 已儲存。",
     "server.savedCloud": "已選擇預設伺服器。",
+    "server.version": "伺服器版本",
+    "server.versionUnknown": "未知",
     "server.url": "自架伺服器 URL",
     "server.urlDesc": "輸入你自行託管的 Synch 伺服器 URL。",
     "status.storageAlmostFull": "Synch 儲存空間即將用盡。",

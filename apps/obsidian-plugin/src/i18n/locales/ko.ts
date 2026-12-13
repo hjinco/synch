@@ -173,6 +173,8 @@ export const ko = {
     "server.placeholder": "https://sync.example.com",
     "server.saved": "서버 URL이 저장되었습니다.",
     "server.savedCloud": "기본 서버를 사용합니다.",
+    "server.version": "서버 버전",
+    "server.versionUnknown": "확인할 수 없음",
     "server.url": "자체 호스팅 서버 URL",
     "server.urlDesc": "직접 호스팅한 Synch 서버의 URL을 입력하세요.",
     "status.storageAlmostFull": "Synch 저장 공간이 거의 가득 찼습니다.",

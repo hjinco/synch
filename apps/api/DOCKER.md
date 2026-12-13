@@ -32,11 +32,21 @@ Omit `SYNCH_IMAGE` to continue following `latest` on pull. A date identifies
 a release and does not indicate protocol or database compatibility. Switching
 to an older image does not undo database migrations.
 
+Check the running version with `synch status`, the Synch settings in Obsidian
+for a self-hosted server, or the public `GET /health` response. Node and
+Cloudflare builds embed the `version` field from `apps/api/metadata.json`. A custom build
+reports the version in its source tree, even if it includes local changes.
+
 ## Publishing
 
-**Deploy API** publishes the image for the selected `main` commit in
-`hjinco/synch` once the deployment, D1 migrations, and Docker upgrade check
-succeed. If you select `defer_migrations`, run the deployment again with that
+On `hjinco/synch`, **Deploy API** commits the updated `apps/api/metadata.json` to `main` before
+testing and deploying that exact revision. The workflow needs permission to
+push to `main`. A retry at the release commit reuses its version. If another
+change reaches `main` before the release commit, start a new deployment.
+
+A release commit can exist even if deployment fails. The workflow publishes
+the image and advances the Cloudflare self-host branch `api-latest` only
+after deployment, D1 migrations and the Docker upgrade check succeed. If you select `defer_migrations`, run the deployment again with that
 option cleared to apply migrations and publish.
 
 **API CI** still tests Docker upgrades on API changes. To try a commit before
@@ -48,7 +58,7 @@ The publishing job uses the repository's `GITHUB_TOKEN` with `contents: write`
 for Git tags and `packages: write` for GHCR. It publishes a shared index for
 `linux/amd64` and `linux/arm64` under three Docker tags:
 
-- `YYYY.MM.DD` uses the UTC date when publication starts. Additional commits
+- `YYYY.MM.DD` uses the UTC date when the release commit is prepared. Additional commits
   that day get `.1`, `.2`, and so on. Each version has a matching lightweight
   Git tag `api-YYYY.MM.DD[.N]` on the deployed commit. Obsidian plugin tags
   and GitHub Releases remain independent.

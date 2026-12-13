@@ -21,7 +21,7 @@ synch --vault ~/Notes sync
 | `sync` | Scan the directory, reconcile edits with the server and exit. |
 | `pull` | Download remote changes. Use a replica or backup staging directory because remote versions can overwrite local edits. |
 | `watch` | Synchronize until interrupted or stopped by a terminal sync error. |
-| `status` | Show the account, remote vault, cursor and pending changes. Available while another process watches the vault. |
+| `status` | Show the API server version, account, remote vault, cursor and pending changes. Older or unreachable servers show `unknown` for the version. Available while another process watches the vault. |
 
 ## Local storage
 

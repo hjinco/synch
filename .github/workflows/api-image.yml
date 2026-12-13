@@ -2,6 +2,10 @@ name: Publish API image
 
 on:
   workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -9,7 +13,7 @@ permissions:
 
 concurrency:
   group: publish-api-image
-  # Serialize version allocation and tag updates across deployments and retries.
+  # Serialize tag updates across deployments and retries.
   queue: max
   cancel-in-progress: false
 
@@ -19,11 +23,13 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
+      IMAGE_REVISION: ${{ inputs.revision }}
       IMAGE: ghcr.io/hjinco/synch-api
 
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.revision }}
           fetch-depth: 0
 
       - uses: actions/setup-node@v6
@@ -40,7 +46,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve UTC version and existing commit image
+      - name: Read release version and existing commit image
         id: release
         run: node .github/scripts/promote-api-image-release.mjs prepare
 
@@ -54,12 +60,12 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ${{ env.IMAGE }}:sha-${{ github.sha }}
+            ${{ env.IMAGE }}:sha-${{ inputs.revision }}
           annotations: |
-            index:org.opencontainers.image.revision=${{ github.sha }}
+            index:org.opencontainers.image.revision=${{ inputs.revision }}
           labels: |
             org.opencontainers.image.source=https://github.com/hjinco/synch
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ inputs.revision }}
             org.opencontainers.image.description=Self-hosted Synch API
           cache-from: |
             type=gha,scope=api-image

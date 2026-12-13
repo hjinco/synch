@@ -16,19 +16,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.commit.outputs.revision || github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - id: commit
+        if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main'
+        run: pnpm --config.verify-deps-before-run=false exec node .github/scripts/promote-api-image-commit.mjs
+
   sync-e2e:
+    needs: release
+    with:
+      ref: ${{ needs.release.outputs.revision }}
     uses: ./.github/workflows/sync-e2e.yml
 
   docker-upgrade:
+    needs: release
+    with:
+      ref: ${{ needs.release.outputs.revision }}
     if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' && !inputs.defer_migrations
     uses: ./.github/workflows/sync-docker-upgrade.yml
 
   deploy:
-    needs: sync-e2e
+    needs: [release, sync-e2e]
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release.outputs.revision }}
 
       - uses: pnpm/action-setup@v6
 
@@ -91,7 +117,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
   publish-image:
-    needs: [deploy, docker-upgrade]
+    needs: [release, deploy, docker-upgrade]
+    with:
+      revision: ${{ needs.release.outputs.revision }}
     permissions:
       contents: write
       packages: write

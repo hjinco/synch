@@ -178,6 +178,8 @@ export const zhCn = {
     "server.placeholder": "https://sync.example.com",
     "server.saved": "服务器 URL 已保存。",
     "server.savedCloud": "已选择默认服务器。",
+    "server.version": "服务器版本",
+    "server.versionUnknown": "未知",
     "server.url": "自托管服务器 URL",
     "server.urlDesc": "输入你自行托管的 Synch 服务器 URL。",
     "status.storageAlmostFull": "Synch 存储空间即将用尽。",

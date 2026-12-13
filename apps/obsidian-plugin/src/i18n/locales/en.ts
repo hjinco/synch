@@ -184,6 +184,8 @@ export const en = {
     "server.saved": "Server URL saved.",
     "server.savedCloud": "Default server selected.",
     "server.saveFailed": ({ message }: { message: string }) => `Server settings could not be saved: ${message}`,
+    "server.version": "Server version",
+    "server.versionUnknown": "Unknown",
     "server.url": "Self-hosted server URL",
     "server.urlDesc": "Enter the URL for the Synch server you host.",
     "status.storageAlmostFull": "Synch storage is almost full.",

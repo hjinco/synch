@@ -1,22 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { isMissingImageTag, promoteApiImage } from "./promote-api-image.mjs";
 
+const versionPattern = /^\d{4}\.\d{2}\.\d{2}(?:\.[1-9]\d*)?$/;
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
-
-export function releaseVersion(refs, revision, now) {
-	const day = now.toISOString().slice(0, 10).replaceAll("-", ".");
-	let next = 0;
-	for (const line of refs.split("\n")) {
-		const match = /^([a-f0-9]{40})\s+refs\/tags\/api-(\d{4}\.\d{2}\.\d{2})(?:\.([1-9]\d*))?$/.exec(line);
-		if (!match) continue;
-		const [, sha, date, suffix] = match;
-		if (sha === revision) return { version: suffix ? `${date}.${suffix}` : date, existing: true };
-		if (date === day) next = Math.max(next, Number(suffix ?? 0) + 1);
-	}
-	return { version: next ? `${day}.${next}` : day, existing: false };
-}
 
 // Both phases run under the same workflow lock. Git records the version before
 // the registry alias is created, so a partial publication can resume tomorrow.
@@ -40,15 +28,17 @@ export function apiRelease({ image, revision, run = spawnSync }) {
 	};
 	const commitTag = `sha-${revision}`;
 	return {
-		prepare(now = new Date()) {
-			const refs = execute("git", ["ls-remote", "--refs", "--tags", "origin", "refs/tags/api-*"]);
-			const { version, existing } = releaseVersion(refs, revision, now);
+		prepare(version) {
+			if (!versionPattern.test(version)) throw new Error("Invalid API version");
+			const refs = execute("git", ["ls-remote", "--refs", "--tags", "origin", `refs/tags/api-${version}`]);
+			const existing = refs.trim().split("\t")[0];
+			if (existing && existing !== revision) throw new Error(`Conflicting tag api-${version}`);
 			const digest = inspect(commitTag);
 			if (existing && !digest) throw new Error(`Missing commit image for api-${version}`);
 			return { version, digest };
 		},
 		publish(version, digest) {
-			if (!/^\d{4}\.\d{2}\.\d{2}(?:\.[1-9]\d*)?$/.test(version) || !digestPattern.test(digest)) {
+			if (!versionPattern.test(version) || !digestPattern.test(digest)) {
 				throw new Error("Invalid API version or digest");
 			}
 			const current = inspect(version);
@@ -68,9 +58,9 @@ export function apiRelease({ image, revision, run = spawnSync }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-	const release = apiRelease({ image: process.env.IMAGE, revision: process.env.GITHUB_SHA });
+	const release = apiRelease({ image: process.env.IMAGE, revision: process.env.IMAGE_REVISION });
 	if (process.argv[2] === "prepare") {
-		const { version, digest } = release.prepare();
+		const { version, digest } = release.prepare(JSON.parse(readFileSync("apps/api/metadata.json", "utf8")).version);
 		appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ndigest=${digest ?? ""}\n`);
 	} else if (process.argv[2] === "publish") {
 		const { VERSION, IMAGE, IMAGE_DIGEST } = process.env;

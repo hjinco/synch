@@ -17,6 +17,7 @@
 	"build": {
 		"command": "pnpm run build:public",
 		"watch_dir": [
+			"./metadata.json",
 			"./web",
 			"./vite.config.mts",
 			"./scripts/build-public.mjs",

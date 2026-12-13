@@ -92,6 +92,10 @@ fn run(cli: Cli) -> Result<()> {
 }
 fn status(data: &AppData, api: &Api, state: &Credentials, root: &Path) -> Result<()> {
     println!("Vault: {}\nAPI server: {}", root.display(), api.base);
+    println!(
+        "Server version: {}",
+        api.server_version().as_deref().unwrap_or("unknown")
+    );
     let account = match state.token(&api.base) {
         None => "not signed in".into(),
         Some(token) => match api.identity(token) {

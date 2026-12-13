@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import metadata from "../../../metadata.json";
 import type { SharingService } from "../modules/sharing";
 import { registerSharingRoutes } from "../modules/sharing";
 
@@ -68,6 +69,7 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 		c.json({
 			ok: true,
 			service: "synch-api",
+			version: metadata.version,
 		}),
 	);
 	registerPluginVersionRoutes(app);

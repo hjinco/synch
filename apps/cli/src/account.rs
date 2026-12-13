@@ -60,6 +60,33 @@ impl Api {
     fn post(&self, path: &str, body: Value) -> RequestBuilder {
         self.client.post(format!("{}{path}", self.base)).json(&body)
     }
+    pub fn server_version(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Health {
+            ok: bool,
+            service: String,
+            version: String,
+        }
+        let response = self
+            .client
+            .get(format!("{}/health", self.base))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .ok()?;
+        if response.status() != 200 {
+            return None;
+        }
+        let health: Health = response.json().ok()?;
+        let version = health.version;
+        (health.ok
+            && health.service == "synch-api"
+            && !version.is_empty()
+            && version.len() <= 64
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')))
+        .then_some(version)
+    }
     pub fn identity(&self, token: &str) -> Result<Option<User>> {
         #[derive(Deserialize)]
         struct Session {

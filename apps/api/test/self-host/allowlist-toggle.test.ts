@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import metadata from "../../metadata.json";
 import { reserveFreePort } from "./port";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -44,6 +45,11 @@ describe("self-hosted Node runtime: password sign-up / allowlist gating", () => 
 
 		const health = await runtime?.fetch(new Request("http://127.0.0.1:8787/health"));
 		expect(health?.status).toBe(200);
+		expect(await health?.json()).toMatchObject({
+			ok: true,
+			service: "synch-api",
+			version: metadata.version,
+		});
 
 		// Proves emailAndPassword actually reached createBetterAuth rather than
 		// merely being accepted as a config field: with the provider disabled,

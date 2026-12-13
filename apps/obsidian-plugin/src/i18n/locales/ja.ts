@@ -178,6 +178,8 @@ export const ja = {
     "server.placeholder": "https://sync.example.com",
     "server.saved": "サーバーURLを保存しました。",
     "server.savedCloud": "既定のサーバーを使用します。",
+    "server.version": "サーバーのバージョン",
+    "server.versionUnknown": "不明",
     "server.url": "セルフホストサーバーURL",
     "server.urlDesc": "自分でホストしているSynchサーバーのURLを入力してください。",
     "status.storageAlmostFull": "Synchのストレージが残りわずかです。",
