@@ -2,6 +2,24 @@
 //! its identity here. The content runtime owns the evictable ciphertext.
 use super::workspace::UploadResult;
 use std::{cell::RefCell, collections::HashSet};
+use sync_content::ContentRef;
+
+/// Local evidence for a v2 commit. A retry can rely on a previous successful
+/// PUT, but both paths must still verify the current source.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PublicationProof {
+    CommittedBase,
+    Uploaded,
+}
+
+pub(crate) struct ReadyContent {
+    pub mutation_id: String,
+    pub entry_id: String,
+    pub base_revision: u64,
+    pub reference: ContentRef<String>,
+    pub hash: String,
+    pub(super) proof: PublicationProof,
+}
 
 #[allow(async_fn_in_trait)]
 pub trait Transfer {
@@ -28,7 +46,7 @@ impl Uploads {
         blob: &str,
         reuse_base: bool,
         retain: bool,
-    ) -> Result<UploadResult, T::Error> {
+    ) -> Result<UploadResult<PublicationProof>, T::Error> {
         self.stage_checked(transfer, vault, blob, reuse_base, retain, || Ok(()))
             .await
     }
@@ -41,27 +59,34 @@ impl Uploads {
         reuse_base: bool,
         retain: bool,
         admit: impl FnOnce() -> Result<(), T::Error>,
-    ) -> Result<UploadResult, T::Error> {
+    ) -> Result<UploadResult<PublicationProof>, T::Error> {
         let key = (vault.to_owned(), blob.to_owned());
         let uploaded = || reuse_base || self.0.borrow().contains(&key);
         let encrypt = !uploaded() || (retain && !transfer.cached(vault));
         // Even a cache hit must read and verify the live file before commit.
-        match transfer.verify(encrypt).await? {
-            UploadResult::Ready => (),
-            other => return Ok(other),
-        }
-        if !uploaded() {
-            // Verification may have waited for file I/O under older rules.
-            admit()?;
-            match transfer.upload().await? {
-                UploadResult::Ready => {
-                    self.0.borrow_mut().insert(key);
-                }
-                other => return Ok(other),
+        let result = match transfer.verify(encrypt).await? {
+            UploadResult::Ready(()) if !uploaded() => {
+                // Verification may have waited for file I/O under older rules.
+                admit()?;
+                transfer.upload().await?
             }
-        }
-        transfer.finish(vault, retain);
-        Ok(UploadResult::Ready)
+            other => other,
+        };
+        Ok(match result {
+            UploadResult::Ready(()) => {
+                let proof = if reuse_base {
+                    PublicationProof::CommittedBase
+                } else {
+                    self.0.borrow_mut().insert(key);
+                    PublicationProof::Uploaded
+                };
+                transfer.finish(vault, retain);
+                UploadResult::Ready(proof)
+            }
+            UploadResult::Quota => UploadResult::Quota,
+            UploadResult::TooLarge { stored_bytes } => UploadResult::TooLarge { stored_bytes },
+            UploadResult::Changed { hash, sizes } => UploadResult::Changed { hash, sizes },
+        })
     }
 }
 
@@ -98,14 +123,14 @@ mod tests {
             if encrypt {
                 self.encrypted.set(self.encrypted.get() + 1);
             }
-            Ok(UploadResult::Ready)
+            Ok(UploadResult::Ready(()))
         }
         async fn upload(&self) -> Result<UploadResult, ()> {
             self.uploaded.set(self.uploaded.get() + 1);
             if self.fail.get() {
                 return Err(());
             }
-            Ok(UploadResult::Ready)
+            Ok(UploadResult::Ready(()))
         }
         fn finish(&self, _: &str, retain: bool) {
             self.cached.set(retain);

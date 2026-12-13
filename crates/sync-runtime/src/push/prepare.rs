@@ -64,6 +64,9 @@ pub(crate) struct UploadPlan<'a> {
 pub(super) fn inspect(input: &Input) -> Result<Action<'_>, String> {
     let mutation = &input.request.mutation;
     if mutation.op == Operation::Delete {
+        if input.metadata_hash.is_some() {
+            return Err("Delete metadata must not contain a hash.".into());
+        }
         return Ok(Action::Delete);
     }
     if !rules::portable(&input.path) {

@@ -284,7 +284,7 @@ fn remote_exclusion_clears_only_the_matching_local_edit() {
     assert_eq!(*v.log.calls.borrow(), ["clear m", "local a"]);
 }
 
-fn changed() -> UploadResult {
+fn changed() -> UploadResult<PublicationProof> {
     UploadResult::Changed {
         hash: "edit".into(),
         sizes: Sizes {
@@ -305,13 +305,13 @@ fn replacement_uses_current_remote_or_queued_base_and_preserves_local_spelling()
             ..Vault::pending()
         };
         let released = Cell::new(false);
-        let result =
-            run(v
-                .work(limit)
-                .stage(&input(Operation::Upsert), async { Ok(changed()) }, || {
-                    released.set(true)
-                }))
-            .unwrap();
+        let result = run(v.work(limit).stage(
+            &input(Operation::Upsert),
+            async { Ok(changed()) },
+            |_| panic!("changed upload must not publish"),
+            || released.set(true),
+        ))
+        .unwrap();
         assert!(released.get());
         assert_eq!(
             matches!(result, Staged::Blocked(Reason::FileTooLarge)),
@@ -341,9 +341,12 @@ fn edit_during_upload_releases_memory_without_overwriting_the_newer_file() {
         Ok(changed())
     };
     assert!(matches!(
-        run(v
-            .work(0)
-            .stage(&input(Operation::Upsert), upload, || released.set(true))),
+        run(v.work(0).stage(
+            &input(Operation::Upsert),
+            upload,
+            |_| panic!("stale upload must not publish"),
+            || released.set(true)
+        )),
         Ok(Staged::Retry)
     ));
     assert!(released.get() && v.log.updates.borrow().is_empty());
@@ -551,7 +554,12 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
                 .map_err(|_| "upload failed")
         };
         assert!(matches!(
-            run(v.work(limit).stage(&file, stage, || upload.release())),
+            run(v.work(limit).stage(
+                &file,
+                stage,
+                |_| panic!("changed upload must not publish"),
+                || upload.release()
+            )),
             Ok(Staged::Blocked(Reason::FileTooLarge))
         ));
         assert_eq!(host.attempts.get(), 0);

@@ -184,3 +184,90 @@ fn malformed_top_level_revisions_cannot_trigger_a_copy_from_nested_details() {
         ));
     }
 }
+
+#[test]
+fn only_matching_staged_content_can_be_published() {
+    let queued = || from_value::<Box<Request>>(request("a")).unwrap();
+    let ready = || ReadyContent {
+        mutation_id: "a".into(),
+        entry_id: "a".into(),
+        base_revision: 3,
+        reference: ContentRef::WholeV2("a".into()),
+        hash: "h".into(),
+        proof: PublicationProof::CommittedBase,
+    };
+    let publication = Publication::new(queued(), Some(ready())).unwrap();
+    assert_eq!(
+        serde_json::to_value(publication.wire("sealed")).unwrap(),
+        json!({
+            "mutationId":"a", "entryId":"a", "op":"upsert", "baseRevision":3,
+            "blobId":"a", "encryptedMetadata":"sealed"
+        })
+    );
+    assert!(Publication::new(queued(), None).is_err());
+    for stale in [
+        ReadyContent {
+            entry_id: "other".into(),
+            ..ready()
+        },
+        ReadyContent {
+            base_revision: 2,
+            ..ready()
+        },
+        ReadyContent {
+            mutation_id: "other".into(),
+            ..ready()
+        },
+        ReadyContent {
+            reference: ContentRef::WholeV2("other".into()),
+            ..ready()
+        },
+        ReadyContent {
+            hash: "other".into(),
+            ..ready()
+        },
+        ReadyContent {
+            proof: PublicationProof::Uploaded,
+            ..ready()
+        },
+    ] {
+        assert!(Publication::new(queued(), Some(stale)).is_err());
+    }
+    let mut new_file = queued();
+    new_file.mutation.base_revision = 0;
+    assert!(
+        Publication::new(
+            new_file.clone(),
+            Some(ReadyContent {
+                base_revision: 0,
+                ..ready()
+            })
+        )
+        .is_err()
+    );
+    assert!(
+        Publication::new(
+            new_file,
+            Some(ReadyContent {
+                base_revision: 0,
+                proof: PublicationProof::Uploaded,
+                ..ready()
+            })
+        )
+        .is_ok()
+    );
+    let mut delete = queued();
+    delete.mutation.op = Operation::Delete;
+    delete.mutation.hash = None;
+    assert!(Publication::new(delete.clone(), None).is_err());
+    delete.mutation.blob_id = None;
+    delete.mutation.hash = Some("unexpected".into());
+    assert!(Publication::new(delete.clone(), None).is_err());
+    delete.mutation.hash = None;
+    assert!(Publication::new(delete.clone(), Some(ready())).is_err());
+    let delete = Publication::new(delete, None).unwrap();
+    assert_eq!(
+        serde_json::to_value(delete.wire("sealed")).unwrap()["blobId"],
+        Value::Null
+    );
+}

@@ -5,10 +5,11 @@ pub use super::run::{PushResult, Stale, StopReason};
 use super::{
     Candidate, Prepared,
     blocked::{Reason, UploadBlock},
-    commit::{Action, Reply, Request, ServerRejection},
+    commit::{Action, Publication, Reply, ServerRejection},
     driver::{Driver, Step},
     prepare,
     progress::Progress,
+    uploads::ReadyContent,
 };
 use futures_util::{
     FutureExt, StreamExt,
@@ -24,7 +25,7 @@ pub enum Open {
 }
 
 pub enum Staged {
-    Ready,
+    Ready(ReadyContent),
     Retry,
     Quota,
     /// The replacement mutation was already saved with its block reason.
@@ -36,7 +37,7 @@ pub enum Staged {
 }
 
 enum Outcome {
-    Ready(Box<Request>),
+    Ready(Publication),
     Retry,
     Deferred,
     Blocked(Reason),
@@ -83,7 +84,7 @@ pub trait Upload {
 /// A prepared file travels with the exact request used to match its reply.
 pub struct Submission<'a, F> {
     pub file: &'a F,
-    pub request: &'a Request,
+    pub(super) publication: &'a Publication,
 }
 
 #[allow(async_fn_in_trait)]

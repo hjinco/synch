@@ -11,7 +11,11 @@ fn upload_checks_portability_and_selects_merge_bases_before_io() {
     let input = |path: &str, mut mutation: Value| {
         mutation["entryId"] = json!("e");
         mutation["mutationId"] = json!("m");
-        mutation["metadataHash"] = json!("h");
+        mutation["metadataHash"] = if mutation["op"] == "delete" {
+            Value::Null
+        } else {
+            json!("h")
+        };
         mutation["path"] = json!(path);
         from_value(mutation).unwrap()
     };
@@ -23,6 +27,9 @@ fn upload_checks_portability_and_selects_merge_bases_before_io() {
     delete["op"] = json!("delete");
     delete["blobId"] = Value::Null;
     delete["hash"] = Value::Null;
+    let mut invalid: prepare::Input = input("note:bad.md", delete.clone());
+    invalid.metadata_hash = Some("h".into());
+    assert!(inspect(&invalid).is_err());
     assert_eq!(
         inspect(&input("note:bad.md", delete)).unwrap(),
         Action::Delete

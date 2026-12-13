@@ -6,7 +6,10 @@ pub use sync_content::upload::Host as ContentHost;
 use sync_content::upload::{self, Mode, Prepared};
 use sync_platform::Bytes;
 
-use super::{uploads::Transfer, workspace::UploadResult};
+use super::{
+    uploads::{PublicationProof, ReadyContent, Transfer},
+    workspace::UploadResult,
+};
 pub use crate::blob::sizes;
 pub use crate::transfer::Uploaded;
 
@@ -71,6 +74,23 @@ impl<H: Host> Upload<H> {
         })
     }
 
+    /// Called on successful staging. Bind the result to the bytes this
+    /// transfer verified, independently of the pending database row.
+    pub(super) fn ready(
+        &self,
+        request: &super::commit::Request,
+        proof: PublicationProof,
+    ) -> ReadyContent {
+        ReadyContent {
+            mutation_id: request.mutation_id.clone(),
+            entry_id: request.entry_id.clone(),
+            base_revision: request.mutation.base_revision,
+            reference: sync_content::ContentRef::WholeV2(self.blob_id.clone()),
+            hash: self.hash.clone(),
+            proof,
+        }
+    }
+
     /// Verified ciphertext that a commit may keep as the next merge base.
     pub fn ciphertext(&self) -> Option<H::Bytes> {
         self.bytes.borrow().clone()
@@ -110,9 +130,9 @@ impl<H: Host> Transfer for Upload<H> {
         match upload::prepare(&self.host, request, &self.reservation, &self.transfer).await? {
             Prepared::Sealed(bytes) => {
                 *self.bytes.borrow_mut() = Some(bytes);
-                Ok(UploadResult::Ready)
+                Ok(UploadResult::Ready(()))
             }
-            Prepared::Verified => Ok(UploadResult::Ready),
+            Prepared::Verified => Ok(UploadResult::Ready(())),
             Prepared::Changed { hash, sizes } => Ok(UploadResult::Changed { hash, sizes }),
             Prepared::TooLarge { stored_bytes } => Ok(UploadResult::TooLarge { stored_bytes }),
         }
@@ -129,7 +149,7 @@ impl<H: Host> Transfer for Upload<H> {
                 .upload(&self.blob_id, &self.path, &bytes, &self.transfer)
                 .await?
             {
-                Uploaded::Ready => UploadResult::Ready,
+                Uploaded::Ready => UploadResult::Ready(()),
                 Uploaded::Quota => UploadResult::Quota,
                 Uploaded::TooLarge => UploadResult::TooLarge {
                     stored_bytes: bytes.len() as u64,

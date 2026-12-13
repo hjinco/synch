@@ -1,6 +1,6 @@
 use super::{
-    Action, Commit, Deferral, Driver, Open, Outcome, Progress, Staged, Submission, Upload,
-    UploadBlock, prepare,
+    Action, Commit, Deferral, Driver, Open, Outcome, Progress, Publication, Staged, Submission,
+    Upload, UploadBlock, prepare,
 };
 use std::cell::RefCell;
 
@@ -23,7 +23,11 @@ pub(super) async fn prepare<I: Upload>(
         return Err(I::invalid("Push entry changed during preparation"));
     }
     let block = match prepare::inspect(&input).map_err(|e| I::invalid(&e))? {
-        prepare::Action::Delete => return Ok(Outcome::Ready(input.request)),
+        prepare::Action::Delete => {
+            return Ok(Outcome::Ready(
+                Publication::new(input.request, None).map_err(I::invalid)?,
+            ));
+        }
         prepare::Action::Block(block) => block,
         prepare::Action::Upload(plan) => {
             let staged = match io.size(file).await? {
@@ -31,7 +35,11 @@ pub(super) async fn prepare<I: Upload>(
                 None => io.stage(file, plan).await?,
             };
             match staged {
-                Staged::Ready => return Ok(Outcome::Ready(input.request)),
+                Staged::Ready(content) => {
+                    return Ok(Outcome::Ready(
+                        Publication::new(input.request, Some(content)).map_err(I::invalid)?,
+                    ));
+                }
                 Staged::Retry => return Ok(Outcome::Retry),
                 Staged::Quota => return Ok(Outcome::Quota),
                 Staged::Blocked(reason) => return Ok(Outcome::Blocked(reason)),
@@ -56,8 +64,8 @@ pub(super) async fn commit<I: Commit>(
     let mut entries = vec![];
     for (file, outcome) in batch {
         let reason = match outcome {
-            Outcome::Ready(request) => {
-                entries.push(Submission { file, request });
+            Outcome::Ready(publication) => {
+                entries.push(Submission { file, publication });
                 continue;
             }
             Outcome::Deferred => {
@@ -80,9 +88,11 @@ pub(super) async fn commit<I: Commit>(
         }
         let mut ready = vec![];
         for (submission, check) in entries.iter().zip(checks) {
-            let Submission { file, request } = *submission;
+            let Submission { file, publication } = *submission;
             if let Some(reason) = check {
-                driver.borrow_mut().defer(request.entry_id.clone(), reason);
+                driver
+                    .borrow_mut()
+                    .defer(publication.request().entry_id.clone(), reason);
                 let message = match reason {
                     Deferral::Restored => {
                         restored.push(file.clone());
@@ -95,7 +105,7 @@ pub(super) async fn commit<I: Commit>(
                 complete(file)?;
                 io.failed(file, message)?;
             } else {
-                ready.push(Submission { file, request });
+                ready.push(Submission { file, publication });
             }
         }
         entries = ready;
@@ -105,7 +115,7 @@ pub(super) async fn commit<I: Commit>(
         let replies = io.send(&entries, verification).await?;
         let requests = entries
             .iter()
-            .map(|submission| submission.request.clone())
+            .map(|submission| submission.publication.request().clone())
             .collect();
         driver
             .borrow_mut()

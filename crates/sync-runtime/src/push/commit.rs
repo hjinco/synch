@@ -6,7 +6,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+use super::uploads::{PublicationProof, ReadyContent};
 use crate::MAX_SAFE_INTEGER;
+use sync_content::ContentRef;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +17,41 @@ pub(crate) struct Request {
     pub(super) entry_id: String,
     #[serde(flatten)]
     pub(super) mutation: Mutation,
+}
+
+/// Only this checked request can be serialized for publication. Whole v2
+/// consumes the proof locally and sends the original authenticated fields.
+pub(super) struct Publication(Box<Request>);
+
+impl Publication {
+    pub(super) fn new(
+        request: Box<Request>,
+        ready: Option<ReadyContent>,
+    ) -> Result<Self, &'static str> {
+        let mutation = &request.mutation;
+        match (mutation.op, ready) {
+            (Operation::Delete, None) if mutation.blob_id.is_none() && mutation.hash.is_none() => {}
+            (Operation::Upsert, Some(content)) => {
+                let ContentRef::WholeV2(id) = &content.reference;
+                if request.mutation_id != content.mutation_id
+                    || request.entry_id != content.entry_id
+                    || mutation.base_revision != content.base_revision
+                    || mutation.blob_id.as_ref() != Some(id)
+                    || mutation.hash.as_ref() != Some(&content.hash)
+                    || mutation.references_base()
+                        != (content.proof == PublicationProof::CommittedBase)
+                {
+                    return Err("Staged content does not match the pending mutation.");
+                }
+            }
+            _ => return Err("Invalid content for push operation."),
+        }
+        Ok(Self(request))
+    }
+
+    pub(super) fn request(&self) -> &Request {
+        &self.0
+    }
 }
 
 mod wire;

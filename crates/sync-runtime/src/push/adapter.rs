@@ -303,7 +303,12 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
         );
         let outcome = self
             .workspace()
-            .stage(input, staged, || self.release(file))
+            .stage(
+                input,
+                staged,
+                |proof| upload.ready(&file.request, proof),
+                || self.release(file),
+            )
             .await?;
         if matches!(outcome, Staged::Blocked(_)) {
             self.changes.record();
@@ -406,7 +411,11 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
         let mut mutations = Vec::with_capacity(files.len());
         for submission in files {
             self.policy.admit_upload(submission.file.input()?.path())?;
-            mutations.push(submission.request.wire(&submission.file.encrypted_metadata));
+            mutations.push(
+                submission
+                    .publication
+                    .wire(&submission.file.encrypted_metadata),
+            );
         }
         let payload = self.host.encode(&mutations)?;
         // Encoding can call back into the host. Validate both the operation and

@@ -1,5 +1,5 @@
 //! Commit request serialization and decoding of current and legacy acknowledgements.
-use super::{MAX_SAFE_INTEGER, Request, ServerRejection};
+use super::{MAX_SAFE_INTEGER, Publication, Request, ServerRejection};
 use crate::Operation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,14 +18,15 @@ pub struct WireMutation<'a> {
     encrypted_metadata: &'a str,
 }
 
-impl Request {
+impl Publication {
     pub(in crate::push) fn wire<'a>(&'a self, encrypted_metadata: &'a str) -> WireMutation<'a> {
+        let request = self.request();
         WireMutation {
-            mutation_id: &self.mutation_id,
-            entry_id: &self.entry_id,
-            op: self.mutation.op,
-            base_revision: self.mutation.base_revision,
-            blob_id: self.mutation.blob_id.as_deref(),
+            mutation_id: &request.mutation_id,
+            entry_id: &request.entry_id,
+            op: request.mutation.op,
+            base_revision: request.mutation.base_revision,
+            blob_id: request.mutation.blob_id.as_deref(),
             encrypted_metadata,
         }
     }

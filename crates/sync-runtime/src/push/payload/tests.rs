@@ -19,8 +19,8 @@ fn a_whole_read_is_verified_before_it_is_encrypted_and_uploaded() {
     let hash = sha(b"hello");
     let up = upload(&host, &hash, Some(5.0), 0);
 
-    assert_eq!(run(up.verify(true)), Ok(UploadResult::Ready));
-    assert_eq!(run(up.upload()), Ok(UploadResult::Ready));
+    assert_eq!(run(up.verify(true)), Ok(UploadResult::Ready(())));
+    assert_eq!(run(up.upload()), Ok(UploadResult::Ready(())));
     let sealed = up.ciphertext().unwrap();
     assert_eq!(
         run(host.cipher.as_ref().unwrap().decrypt_blob(&sealed, "blob")).unwrap(),
@@ -90,7 +90,7 @@ fn a_retry_reuses_retained_ciphertext_but_still_verifies_the_file() {
 
     assert!(!up.cached("other vault"));
     assert!(up.cached("vault"));
-    assert_eq!(run(up.verify(false)), Ok(UploadResult::Ready));
+    assert_eq!(run(up.verify(false)), Ok(UploadResult::Ready(())));
     assert_eq!(up.ciphertext().as_deref(), Some(&b"old ciphertext"[..]));
     assert!(host.log.borrow().contains(&"read".to_owned()));
     assert!(!host.log.borrow().iter().any(|e| e.contains("encrypt")));
@@ -134,7 +134,7 @@ fn retry_after_eviction_rebuilds_a_decryptable_base_without_uploading_again() {
         let up = upload(&host, &sha(b"note"), None, 0);
         assert_eq!(
             run(uploads.stage(&up, "vault", "blob", false, true)),
-            Ok(UploadResult::Ready)
+            Ok(UploadResult::Ready(PublicationProof::Uploaded))
         );
         let bytes = up.ciphertext().unwrap();
         up.release();
@@ -160,7 +160,7 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
         let up = upload(&host, &hash, None, 0);
         assert_eq!(
             run(uploads.stage(&up, "vault", "blob", true, retain)),
-            Ok(UploadResult::Ready)
+            Ok(UploadResult::Ready(PublicationProof::CommittedBase))
         );
         assert_eq!(up.ciphertext().is_some(), retain);
         up.release();
@@ -192,12 +192,18 @@ fn staged_retries_check_the_current_encrypted_size_limit() {
     };
     host.fail_upload.set(true);
     assert_eq!(stage(0), Err("upload failed".into()));
-    assert_eq!(stage(0), Ok(UploadResult::Ready));
+    assert_eq!(
+        stage(0),
+        Ok(UploadResult::Ready(PublicationProof::Uploaded))
+    );
     assert_eq!(
         stage(size - 1),
         Ok(UploadResult::TooLarge { stored_bytes: size })
     );
-    assert_eq!(stage(size), Ok(UploadResult::Ready));
+    assert_eq!(
+        stage(size),
+        Ok(UploadResult::Ready(PublicationProof::Uploaded))
+    );
     assert_eq!(host.attempts.get(), 2);
     assert!(
         (&host)

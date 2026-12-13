@@ -5,6 +5,7 @@ use super::{
     commit::{Action, Request, ServerRejection},
     prepare::Input,
     service::{Deferral, Open, Staged},
+    uploads::{PublicationProof, ReadyContent},
 };
 pub use crate::blob::Sizes;
 use crate::{
@@ -131,8 +132,8 @@ pub(super) struct Workspace<'a, S: Entries, O, V, W, P> {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum UploadResult {
-    Ready,
+pub enum UploadResult<T = ()> {
+    Ready(T),
     Quota,
     TooLarge { stored_bytes: u64 },
     Changed { hash: String, sizes: Sizes },
@@ -248,12 +249,13 @@ impl<
     pub async fn stage(
         &self,
         input: &Input,
-        upload: impl Future<Output = Result<UploadResult, S::Error>>,
+        upload: impl Future<Output = Result<UploadResult<PublicationProof>, S::Error>>,
+        ready: impl FnOnce(PublicationProof) -> ReadyContent,
         release: impl FnOnce(),
     ) -> Result<Staged, S::Error> {
         let watch = self.state.watch();
         let result = match upload.await {
-            Ok(UploadResult::Ready) => return Ok(Staged::Ready),
+            Ok(UploadResult::Ready(proof)) => return Ok(Staged::Ready(ready(proof))),
             Ok(UploadResult::Quota) => Ok(Staged::Quota),
             Ok(UploadResult::TooLarge { stored_bytes }) => Ok(Staged::TooLarge { stored_bytes }),
             Ok(UploadResult::Changed { hash, sizes }) => {

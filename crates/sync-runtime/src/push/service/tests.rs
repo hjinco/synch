@@ -94,8 +94,9 @@ impl<'a> Vault<'a> {
         } else {
             format!("{id}.md")
         };
+        let hash = (!delete).then_some(hash);
         json!({"entryId":id.to_string(),"mutationId":id.to_string(),"op":if delete{"delete"}else{"upsert"},
-            "baseRevision":self.base_revisions.get(&id).copied().unwrap_or(0),"blobId":id.to_string(),"hash":hash,"metadataHash":hash,
+            "baseRevision":self.base_revisions.get(&id).copied().unwrap_or(0),"blobId":(!delete).then(||id.to_string()),"hash":hash,"metadataHash":hash,
             "path":path})
     }
     async fn reconcile(&self) -> Result<(), String> {
@@ -178,9 +179,10 @@ impl Upload for Vault<'_> {
                     plan.retain_ciphertext,
                 )
                 .await;
-            if matches!(result, Ok(UploadResult::Ready)) {
+            if let Ok(UploadResult::Ready(proof)) = result {
+                let ready = upload.ready(&from_value(self.header(*id)).unwrap(), proof);
                 assert!(self.staged.borrow_mut().insert(*id, upload).is_none());
-                return Ok(Staged::Ready);
+                return Ok(Staged::Ready(ready));
             }
             upload.release();
             assert_eq!(result?, UploadResult::Quota);
@@ -189,7 +191,14 @@ impl Upload for Vault<'_> {
         Ok(if self.retry {
             Staged::Retry
         } else {
-            Staged::Ready
+            Staged::Ready(ReadyContent {
+                mutation_id: id.to_string(),
+                entry_id: id.to_string(),
+                base_revision: self.base_revisions.get(id).copied().unwrap_or(0),
+                reference: sync_content::ContentRef::WholeV2(plan.identity.blob_id().into()),
+                hash: plan.identity.hash().into(),
+                proof: crate::push::uploads::PublicationProof::Uploaded,
+            })
         })
     }
     fn failed(&self, id: &usize, reason: &str) -> Result<(), String> {
@@ -297,7 +306,7 @@ impl Commit for Vault<'_> {
             .iter()
             .map(|submission| {
                 assert_eq!(
-                    submission.request.mutation_id,
+                    submission.publication.request().mutation_id,
                     self.mutation_id(submission.file)
                 );
                 *submission.file
