@@ -1,4 +1,4 @@
-use crate::vault::matching_end;
+use crate::vault::{Publish, StagedWrite, matching_end};
 use sync_platform::Bytes;
 
 /// A write may truncate the destination first or overwrite a prefix in place.
@@ -12,7 +12,7 @@ pub fn interrupted(disk: &impl Bytes, source: &impl Bytes, target: &impl Bytes) 
 
 pub(super) enum Install<'a, B> {
     Replace(&'a B),
-    Create,
+    Create(&'a str),
     Verify(Option<&'a str>),
 }
 
@@ -21,9 +21,9 @@ pub(super) trait Destination {
     type Error;
     type Bytes;
     async fn replace(&self, expected: &Self::Bytes) -> Result<bool, Self::Error>;
-    async fn create(&self) -> Result<bool, Self::Error>;
+    async fn stage(&self) -> Result<impl StagedWrite<Error = Self::Error>, Self::Error>;
     async fn unchanged(&self, expected: Option<&str>) -> Result<bool, Self::Error>;
-    async fn write(&self) -> Result<(), Self::Error>;
+    fn check_publish(&self) -> Result<(), Self::Error>;
     async fn cancel(&self) -> Result<(), Self::Error>;
 }
 
@@ -35,11 +35,16 @@ pub(super) async fn install<I: Destination>(
 ) -> Result<bool, I::Error> {
     let installed = match plan {
         Install::Replace(expected) => io.replace(expected).await?,
-        Install::Create => io.create().await?,
+        Install::Create(operation) => {
+            let staged = io.stage().await?;
+            io.check_publish()?;
+            staged.publish(Publish::Create(operation)).await?
+        }
         Install::Verify(expected) => {
+            let staged = io.stage().await?;
             if io.unchanged(expected).await? {
-                io.write().await?;
-                true
+                io.check_publish()?;
+                staged.publish(Publish::Overwrite).await?
             } else {
                 false
             }
@@ -75,6 +80,9 @@ mod tests {
 
     struct File {
         same: bool,
+        writable: bool,
+        staged: Cell<bool>,
+        published: Cell<bool>,
         canceled: Cell<bool>,
     }
     impl Destination for File {
@@ -83,18 +91,47 @@ mod tests {
         async fn replace(&self, _: &()) -> Result<bool, ()> {
             Ok(false)
         }
-        async fn create(&self) -> Result<bool, ()> {
-            Ok(true)
+        async fn stage(&self) -> Result<impl StagedWrite<Error = ()>, ()> {
+            assert!(!self.staged.replace(true));
+            Ok(self)
         }
         async fn unchanged(&self, _: Option<&str>) -> Result<bool, ()> {
+            assert!(self.staged.get());
             Ok(self.same)
         }
-        async fn write(&self) -> Result<(), ()> {
-            Err(())
+        fn check_publish(&self) -> Result<(), ()> {
+            self.writable.then_some(()).ok_or(())
         }
         async fn cancel(&self) -> Result<(), ()> {
             self.canceled.set(true);
             Ok(())
+        }
+    }
+    impl StagedWrite for &File {
+        type Error = ();
+        async fn publish(self, mode: Publish<'_>) -> Result<bool, ()> {
+            assert!(!self.published.replace(true));
+            match mode {
+                Publish::Create("journal") => Ok(true),
+                Publish::Create(_) => panic!("unexpected journal ID"),
+                Publish::Overwrite => Err(()),
+            }
+        }
+    }
+    #[test]
+    fn a_stale_attachment_after_staging_keeps_the_journal_without_publishing() {
+        for plan in [Install::Verify(Some("hash")), Install::Create("journal")] {
+            let file = File {
+                same: true,
+                writable: false,
+                staged: Cell::new(false),
+                published: Cell::new(false),
+                canceled: Cell::new(false),
+            };
+            assert_eq!(install(&file, plan).now_or_never(), Some(Err(())));
+            assert!(file.staged.get());
+            assert!(!file.published.get());
+            assert!(!file.canceled.get());
         }
     }
     #[test]
@@ -103,10 +140,13 @@ mod tests {
             (true, Install::Verify(None), Err(())),
             (false, Install::Verify(None), Ok(false)),
             (true, Install::Replace(&()), Ok(false)),
-            (true, Install::Create, Ok(true)),
+            (true, Install::Create("journal"), Ok(true)),
         ] {
             let file = File {
                 same,
+                writable: true,
+                staged: Cell::new(false),
+                published: Cell::new(false),
                 canceled: Cell::new(false),
             };
             assert_eq!(install(&file, precondition).now_or_never(), Some(result));

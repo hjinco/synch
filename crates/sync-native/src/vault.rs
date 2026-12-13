@@ -1,5 +1,6 @@
 mod conditional;
 mod source;
+mod staging;
 use crate::Error;
 use chrono::{Datelike, Local, Timelike};
 use std::{
@@ -13,9 +14,8 @@ use std::{
 use sync_runtime::{
     mutation::Stat,
     rules::{self, LocalTime, PathClass, PathRules},
-    vault::{Expected, Writer},
+    vault::{Expected, Publish, StagedWrite, Writer},
 };
-use tempfile::{Builder, NamedTempFile};
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]
@@ -219,30 +219,6 @@ impl Vault {
         files.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(files)
     }
-    fn stage(&self, path: &str, bytes: &[u8], create: bool) -> Result<bool> {
-        let target = self.target(path)?;
-        let mut tmp = Builder::new()
-            .prefix(".synch-write-")
-            .tempfile_in(target.parent().unwrap())?;
-        tmp.write_all(bytes)?;
-        self.install(path, tmp, create)
-    }
-    fn install(&self, path: &str, tmp: NamedTempFile, create: bool) -> Result<bool> {
-        self.sync_install(tmp.as_file())?;
-        let dest = self.target(path)?;
-        if create {
-            match tmp.persist_noclobber(&dest) {
-                Ok(_) => (),
-                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-                Err(e) => return Err(e.error.into()),
-            }
-        } else {
-            tmp.persist(&dest).map_err(|e| e.error)?;
-        }
-        #[cfg(unix)]
-        self.sync_install(&fs::File::open(dest.parent().unwrap())?)?;
-        Ok(true)
-    }
     // Order ordinary file installation ahead of later SQLite commits. On macOS
     // a barrier orders writes without draining the entire device for each note.
     // Credentials and conditional merge journals keep their full flushes.
@@ -304,11 +280,23 @@ impl Writer for Vault {
     async fn read(&self, path: &str) -> Result<Vec<u8>> {
         self.read_bytes(path)
     }
+    async fn stage_verified<'a>(
+        &'a self,
+        path: &'a str,
+        content: &'a sync_runtime::blob::VerifiedContent<Vec<u8>>,
+    ) -> Result<impl StagedWrite<Error = Error> + 'a> {
+        sync_runtime::vault::parents(self, path).await?;
+        self.stage_bytes(path, content.bytes())
+    }
     async fn binary(&self, path: &str, bytes: &Vec<u8>) -> Result<()> {
-        self.stage(path, bytes, false).map(drop)
+        self.stage_bytes(path, bytes)?
+            .install(Publish::Overwrite)
+            .map(drop)
     }
     async fn text(&self, path: &str, text: &String) -> Result<()> {
-        self.stage(path, text.as_bytes(), false).map(drop)
+        self.stage_bytes(path, text.as_bytes())?
+            .install(Publish::Overwrite)
+            .map(drop)
     }
     async fn rename(&self, from: &str, to: &str) -> Result<()> {
         let source = self.target(from)?;
@@ -326,8 +314,10 @@ impl Writer for Vault {
         }
         sync_dir(target.parent().unwrap())
     }
-    async fn create(&self, path: &str, bytes: &Vec<u8>, _: &str) -> Result<Option<bool>> {
-        self.stage(path, bytes, true).map(Some)
+    async fn create(&self, path: &str, bytes: &Vec<u8>, operation: &str) -> Result<Option<bool>> {
+        self.stage_bytes(path, bytes)?
+            .install(Publish::Create(operation))
+            .map(Some)
     }
     async fn replace(
         &self,
@@ -357,11 +347,10 @@ mod tests {
     fn create_preserves_a_file_saved_while_the_download_was_staged() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(dir.path(), dir.path()).unwrap();
-        let mut tmp = NamedTempFile::new_in(dir.path()).unwrap();
-        tmp.write_all(b"download").unwrap();
+        let staged = vault.stage_bytes("note.md", b"download").unwrap();
         fs::write(dir.path().join("note.md"), b"edit").unwrap();
 
-        assert!(!vault.install("note.md", tmp, true).unwrap());
+        assert!(!staged.install(Publish::Create("operation")).unwrap());
         assert_eq!(vault.read_bytes("note.md").unwrap(), b"edit");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
@@ -375,7 +364,7 @@ mod tests {
         fs::write(outside.path().join("private.md"), b"outside").unwrap();
         symlink(outside.path(), vault_dir.path().join("link")).unwrap();
         assert!(vault.excluded("link/private.md").unwrap());
-        assert!(vault.stage("link/private.md", b"wrong", false).is_err());
+        assert!(vault.stage_bytes("link/private.md", b"wrong").is_err());
         assert!(vault.list().unwrap().is_empty());
         let folder = vault_dir.path().join("blocked");
         fs::create_dir(&folder).unwrap();

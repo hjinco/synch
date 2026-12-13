@@ -1,0 +1,114 @@
+use super::*;
+
+#[test]
+fn publishing_a_complete_file_needs_no_source_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::new(dir.path(), dir.path()).unwrap();
+    let path = "file.bin";
+    let ready = Staging::begin(&vault, path, 7)
+        .unwrap()
+        .append(b"abc")
+        .unwrap()
+        .append(b"defg")
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert!(!dir.path().join(path).exists());
+    assert!(ready.install(Publish::Create("item")).unwrap());
+    assert_eq!(vault.read_bytes(path).unwrap(), b"abcdefg");
+
+    let ready = Staging::begin(&vault, path, 0).unwrap().finish().unwrap();
+    assert_eq!(vault.read_bytes(path).unwrap(), b"abcdefg");
+    assert!(ready.install(Publish::Overwrite).unwrap());
+    assert_eq!(vault.read_bytes(path).unwrap(), b"");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn incomplete_oversized_and_cancelled_writes_leave_the_destination_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::new(dir.path(), dir.path()).unwrap();
+    let path = "file.bin";
+    fs::write(dir.path().join(path), b"original").unwrap();
+    let partial = || {
+        Staging::begin(&vault, path, 5)
+            .unwrap()
+            .append(b"part")
+            .unwrap()
+    };
+    drop(partial());
+    assert!(partial().finish().is_err());
+    assert!(partial().append(b"ial").is_err());
+    drop(partial().append(b"s").unwrap().finish().unwrap());
+    assert_eq!(vault.read_bytes(path).unwrap(), b"original");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_reused_temporary_name_is_neither_installed_nor_removed() {
+    for publish in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), dir.path()).unwrap();
+        let path = "file.bin";
+        let ready = vault.stage_bytes(path, b"download").unwrap();
+        let tmp = ready.staging.tmp.as_ref().unwrap().path().to_owned();
+        fs::rename(&tmp, dir.path().join("moved")).unwrap();
+        fs::write(&tmp, b"personal").unwrap();
+        if publish {
+            assert!(ready.install(Publish::Overwrite).is_err());
+        } else {
+            drop(ready);
+        }
+        assert!(!dir.path().join(path).exists());
+        assert_eq!(fs::read(tmp).unwrap(), b"personal");
+    }
+}
+
+#[test]
+fn failed_publication_discards_only_the_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::new(dir.path(), dir.path()).unwrap();
+    let ready = vault.stage_bytes("file.bin", b"download").unwrap();
+    let competing = dir.path().join("file.bin");
+    fs::create_dir(&competing).unwrap();
+    fs::write(competing.join("edit.md"), b"edit").unwrap();
+    assert!(ready.install(Publish::Overwrite).is_err());
+    assert_eq!(fs::read(competing.join("edit.md")).unwrap(), b"edit");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_truncated_stage_cannot_be_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::new(dir.path(), dir.path()).unwrap();
+    let ready = vault.stage_bytes("file.bin", b"download").unwrap();
+    ready
+        .staging
+        .tmp
+        .as_ref()
+        .unwrap()
+        .as_file()
+        .set_len(2)
+        .unwrap();
+    assert!(ready.install(Publish::Create("id")).is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_parent_cannot_redirect_publication_or_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let vault = Vault::new(dir.path(), dir.path()).unwrap();
+    let parent = dir.path().join("docs");
+    fs::create_dir(&parent).unwrap();
+    let ready = vault.stage_bytes("docs/file.bin", b"download").unwrap();
+    let tmp = ready.staging.tmp.as_ref().unwrap();
+    let unrelated = outside.path().join(tmp.path().file_name().unwrap());
+    fs::write(&unrelated, b"editor").unwrap();
+    fs::rename(&parent, dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &parent).unwrap();
+    assert!(ready.install(Publish::Overwrite).is_err());
+    assert!(!outside.path().join("file.bin").exists());
+    assert_eq!(fs::read(unrelated).unwrap(), b"editor");
+}

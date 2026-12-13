@@ -1,0 +1,153 @@
+//! These files live next to the destination for atomic publication. Downloads
+//! must be authenticated before entering this path. Unfinished decryption
+//! needs separate private storage outside the vault.
+use super::*;
+use tempfile::{Builder, NamedTempFile};
+
+struct Staging<'a> {
+    vault: &'a Vault,
+    path: &'a str,
+    tmp: Option<NamedTempFile>,
+    expected: u64,
+    remaining: u64,
+}
+
+/// Only a complete, flushed file can be published. No source buffer is kept.
+pub(super) struct Ready<'a> {
+    staging: Staging<'a>,
+    snapshot: fs::Metadata,
+}
+
+impl Vault {
+    pub(super) fn stage_bytes<'a>(&'a self, path: &'a str, bytes: &[u8]) -> Result<Ready<'a>> {
+        Staging::begin(self, path, bytes.len() as u64)?
+            .append(bytes)?
+            .finish()
+    }
+}
+
+impl<'a> Staging<'a> {
+    fn begin(vault: &'a Vault, path: &'a str, expected: u64) -> Result<Self> {
+        let target = vault.target(path)?;
+        let tmp = Builder::new()
+            .prefix(".synch-write-")
+            .tempfile_in(target.parent().unwrap())?;
+        Ok(Self {
+            vault,
+            path,
+            tmp: Some(tmp),
+            expected,
+            remaining: expected,
+        })
+    }
+
+    // Consume the stage on error, including after a partial write.
+    fn append(mut self, bytes: &[u8]) -> Result<Self> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or_else(|| Error::Local("Staged write exceeds the expected length".into()))?;
+        self.tmp.as_mut().unwrap().write_all(bytes)?;
+        Ok(self)
+    }
+
+    fn finish(self) -> Result<Ready<'a>> {
+        let file = self.tmp.as_ref().unwrap().as_file();
+        let snapshot = file.metadata()?;
+        if self.remaining != 0 || snapshot.len() != self.expected {
+            return Err(Error::Local("Incomplete staged write".into()));
+        }
+        self.vault.sync_install(file)?;
+        Ok(Ready {
+            staging: self,
+            snapshot,
+        })
+    }
+
+    // Publication and cancellation may both follow an asynchronous snapshot
+    // check. Never rename or unlink a different file that took the temp name.
+    fn check_name(&self, open: &fs::Metadata) -> Result<fs::Metadata> {
+        let tmp = self.tmp.as_ref().unwrap();
+        let current = tmp.path().symlink_metadata()?;
+        if !current.is_file() {
+            return Err(Error::StaleLocal);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if open.dev() != current.dev() || open.ino() != current.ino() {
+                return Err(Error::StaleLocal);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = open;
+            let original = same_file::Handle::from_file(tmp.as_file().try_clone()?)?;
+            if original != same_file::Handle::from_path(tmp.path())? {
+                return Err(Error::StaleLocal);
+            }
+        }
+        Ok(current)
+    }
+}
+
+impl Drop for Staging<'_> {
+    fn drop(&mut self) {
+        let Some(tmp) = &self.tmp else { return };
+        let parent = self.path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        if self.vault.path(parent).is_err()
+            || tmp
+                .as_file()
+                .metadata()
+                .map_err(Error::from)
+                .and_then(|open| self.check_name(&open))
+                .is_err()
+        {
+            self.tmp.as_mut().unwrap().disable_cleanup(true);
+        }
+    }
+}
+
+impl Ready<'_> {
+    pub(super) fn install(mut self, mode: Publish<'_>) -> Result<bool> {
+        let stage = &mut self.staging;
+        let dest = stage.vault.target(stage.path)?;
+        let current = stage.check_name(&self.snapshot)?;
+        if current.len() != self.snapshot.len()
+            || current.modified()? != self.snapshot.modified()?
+        {
+            return Err(Error::StaleLocal);
+        }
+        let tmp = stage.tmp.take().unwrap();
+        let result = match mode {
+            Publish::Create(_) => tmp.persist_noclobber(&dest),
+            Publish::Overwrite => tmp.persist(&dest),
+        };
+        if let Err(error) = result {
+            // Failed publication returns ownership. Use the same guarded
+            // cleanup as cancellation, even for a normal create collision.
+            stage.tmp = Some(error.file);
+            if matches!(mode, Publish::Create(_))
+                && error.error.kind() == io::ErrorKind::AlreadyExists
+            {
+                return Ok(false);
+            }
+            return Err(error.error.into());
+        }
+        #[cfg(unix)]
+        stage
+            .vault
+            .sync_install(&fs::File::open(dest.parent().unwrap())?)?;
+        Ok(true)
+    }
+}
+
+impl StagedWrite for Ready<'_> {
+    type Error = Error;
+    async fn publish(self, mode: Publish<'_>) -> Result<bool> {
+        self.install(mode)
+    }
+}
+
+#[cfg(test)]
+mod tests;

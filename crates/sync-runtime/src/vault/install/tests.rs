@@ -31,6 +31,26 @@ fn verified(body: &[u8]) -> VerifiedContent<Vec<u8>> {
 }
 
 #[test]
+fn buffered_hosts_defer_writes_and_keep_markdown_handling_at_publication() {
+    let writer = MemoryWriter::default();
+    let content = verified(b"first\r\n");
+    let stage = || run(writer.stage_verified("docs/note.md", &content)).unwrap();
+    drop(stage());
+    assert!(writer.files.borrow().is_empty());
+    assert!(writer.dirs.borrow().is_empty());
+
+    let prepared = stage();
+    assert_eq!(run(prepared.publish(Publish::Create("journal"))), Ok(true));
+    assert_eq!(writer.files.borrow()["docs/note.md"], b"first\r\n");
+    assert_eq!(writer.text_writes.get(), 1);
+    let prepared = stage();
+    run(writer.binary("docs/note.md", &b"edit".to_vec())).unwrap();
+    assert_eq!(run(prepared.publish(Publish::Create("journal"))), Ok(false));
+    assert_eq!(writer.files.borrow()["docs/note.md"], b"edit");
+    assert_eq!(writer.text_writes.get(), 1);
+}
+
+#[test]
 fn create_needs_no_local_reader_and_preserves_a_competing_file() {
     let writer = MemoryWriter::default();
     writer.conditional.set(true);

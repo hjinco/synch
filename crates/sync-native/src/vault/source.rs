@@ -224,7 +224,11 @@ mod tests {
             fs::write(dir.path().join(path), b"old").unwrap();
             let result = vault.read_stable(path, None, |reader| {
                 if replace {
-                    vault.stage(path, b"new", false).unwrap();
+                    vault
+                        .stage_bytes(path, b"new")
+                        .unwrap()
+                        .install(Publish::Overwrite)
+                        .unwrap();
                 } else {
                     fs::write(dir.path().join(path), b"longer")?;
                 }
@@ -242,7 +246,9 @@ mod tests {
         fs::write(dir.path().join(path), b"old").unwrap();
         let listed = vault.file_stat(path).unwrap().unwrap();
         let result = vault.read_chunks(path, Some(listed), &mut [0; 32], |_| {
-            vault.stage(path, b"new", false)?;
+            vault
+                .stage_bytes(path, b"new")?
+                .install(Publish::Overwrite)?;
             Ok(())
         });
         assert!(matches!(result, Err(Error::StaleLocal)));

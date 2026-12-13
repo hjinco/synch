@@ -8,6 +8,7 @@ mod content;
 mod install;
 pub use content::{VaultContent, merge_working_bytes};
 pub(crate) use install::ContentInstaller;
+pub use install::{Publish, StagedWrite};
 
 pub enum Expected<'a, B, T> {
     Bytes(&'a B),
@@ -26,6 +27,22 @@ pub trait Writer {
     async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
     async fn mkdir(&self, path: &str) -> Result<(), Self::Error>;
     async fn read(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+    /// Prepare a verified download without changing the destination. Hosts
+    /// with whole-buffer APIs defer the write until publication.
+    async fn stage_verified<'a>(
+        &'a self,
+        path: &'a str,
+        content: &'a crate::blob::VerifiedContent<Self::Bytes>,
+    ) -> Result<impl StagedWrite<Error = Self::Error> + 'a, Self::Error>
+    where
+        Self: Sized,
+    {
+        Ok(install::Buffered {
+            writer: self,
+            path,
+            content,
+        })
+    }
     async fn binary(&self, path: &str, bytes: &Self::Bytes) -> Result<(), Self::Error>;
     async fn text(&self, path: &str, text: &Self::Text) -> Result<(), Self::Error>;
     async fn rename(&self, from: &str, to: &str) -> Result<(), Self::Error>;

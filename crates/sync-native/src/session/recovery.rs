@@ -104,6 +104,13 @@ impl FileIo for Recovery<'_> {
     async fn folder(&self, path: &str) -> Result<bool> {
         Ok(matches!(self.kind(path).await?, Some(PathKind::Folder)))
     }
+    async fn stage_verified<'a>(
+        &'a self,
+        path: &'a str,
+        content: &'a sync_runtime::blob::VerifiedContent<Vec<u8>>,
+    ) -> Result<impl vault::StagedWrite<Error = Error> + 'a> {
+        vault::Writer::stage_verified(&self.run.vault, path, content).await
+    }
     async fn write_if_absent(&self, p: &str, b: &Vec<u8>, op: &str) -> Result<bool> {
         vault::create(&self.run.vault, p, b, op).await
     }

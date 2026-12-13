@@ -32,8 +32,7 @@ struct Target<'a, H: FileIo + JournalIo<H::Error, H::Bytes>> {
     host: &'a H,
     files: Files<'a, H>,
     path: &'a str,
-    bytes: &'a H::Bytes,
-    journal: &'a str,
+    content: &'a blob::VerifiedContent<H::Bytes>,
     entry_id: &'a str,
 }
 
@@ -41,12 +40,12 @@ impl<H: FileIo + JournalIo<H::Error, H::Bytes>> Destination for Target<'_, H> {
     type Error = H::Error;
     type Bytes = H::Bytes;
     async fn replace(&self, expected: &H::Bytes) -> Result<bool, H::Error> {
-        replace(self.host, self.path, expected, self.bytes).await
+        replace(self.host, self.path, expected, self.content.bytes()).await
     }
-    async fn create(&self) -> Result<bool, H::Error> {
+    async fn stage(&self) -> Result<impl crate::vault::StagedWrite<Error = H::Error>, H::Error> {
         self.host
             .for_write()?
-            .write_if_absent(self.path, self.bytes, self.journal)
+            .stage_verified(self.path, self.content)
             .await
     }
     async fn unchanged(&self, expected: Option<&str>) -> Result<bool, H::Error> {
@@ -56,8 +55,8 @@ impl<H: FileIo + JournalIo<H::Error, H::Bytes>> Destination for Target<'_, H> {
             Err(error) => Err(error),
         }
     }
-    async fn write(&self) -> Result<(), H::Error> {
-        self.host.for_write()?.write(self.path, self.bytes).await
+    fn check_publish(&self) -> Result<(), H::Error> {
+        self.host.for_write().map(drop)
     }
     async fn cancel(&self) -> Result<(), H::Error> {
         self.host.for_write()?.remove_journal(self.entry_id).await
@@ -118,10 +117,11 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
             target: write.ciphertext.cloned(),
         })
         .await?;
-    let bytes = write.content.bytes();
     let compare = match (plan.merge_source, text.as_ref()) {
         (Some(source), _) => Some(source),
-        (None, Some(text)) if crate::vault::can_replace_text(host, path, text, bytes)? => {
+        (None, Some(text))
+            if crate::vault::can_replace_text(host, path, text, write.content.bytes())? =>
+        {
             Some(text)
         }
         _ => None,
@@ -130,14 +130,13 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
         host,
         files,
         path,
-        bytes,
-        journal: &journal_id,
+        content: write.content,
         entry_id: &revision.entry_id,
     };
     let apply = async {
         let precondition = match (compare, plan.expected, host.creates_atomically()) {
             (Some(bytes), _, _) => Install::Replace(bytes),
-            (None, None, true) => Install::Create,
+            (None, None, true) => Install::Create(&journal_id),
             (None, expected, _) => Install::Verify(expected),
         };
         install(&target, precondition).await

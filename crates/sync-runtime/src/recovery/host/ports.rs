@@ -1,5 +1,6 @@
 #![allow(async_fn_in_trait)]
 use super::*;
+use crate::vault::{Publish, StagedWrite};
 use sync_content::ports::Stages;
 pub trait WriteGuard<E> {
     /// Revalidate the attachment and rules immediately before each mutation.
@@ -35,6 +36,22 @@ pub trait FileIo:
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, Self::Error>;
     /// Hosts that cannot tell folders from files report `true`.
     async fn folder(&self, path: &str) -> Result<bool, Self::Error>;
+    /// Only newly authenticated downloads take this path. Replay and local
+    /// conflict copies keep using their existing durable payloads.
+    async fn stage_verified<'a>(
+        &'a self,
+        path: &'a str,
+        content: &'a blob::VerifiedContent<Self::Bytes>,
+    ) -> Result<impl StagedWrite<Error = Self::Error> + 'a, Self::Error>
+    where
+        Self: Sized,
+    {
+        Ok(Buffered {
+            host: self,
+            path,
+            content,
+        })
+    }
     /// Creates `path` only if nothing exists there, staged under `operation`.
     async fn write_if_absent(
         &self,
@@ -57,6 +74,28 @@ pub trait FileIo:
     fn conflict(&self, event: &Conflict<'_>) -> Result<(), Self::Error>;
     fn uuid(&self) -> Result<String, Self::Error>;
     fn now(&self) -> f64;
+}
+
+struct Buffered<'a, H: FileIo> {
+    host: &'a H,
+    path: &'a str,
+    content: &'a blob::VerifiedContent<H::Bytes>,
+}
+
+impl<H: FileIo> StagedWrite for Buffered<'_, H> {
+    type Error = H::Error;
+    async fn publish(self, mode: Publish<'_>) -> Result<bool, H::Error> {
+        let bytes = self.content.bytes();
+        match mode {
+            Publish::Create(operation) => {
+                self.host.write_if_absent(self.path, bytes, operation).await
+            }
+            Publish::Overwrite => {
+                self.host.write(self.path, bytes).await?;
+                Ok(true)
+            }
+        }
+    }
 }
 
 pub trait BlobIo: Hash + WriteGuard<Self::Error> {
