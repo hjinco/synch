@@ -2,12 +2,6 @@ use super::*;
 
 use super::merge::save_merge;
 
-fn update<H: Host>(update: Update) -> Result<Reconcile, H::Error> {
-    serde_json::to_value(update)
-        .and_then(serde_json::from_value)
-        .map_err(|_| H::invalid("Invalid sync update"))
-}
-
 async fn verified<H: BlobIo>(
     host: &H,
     ciphertext: &H::Bytes,
@@ -223,30 +217,29 @@ where
             .await
     }
     async fn save_update(&self, change: Update) -> Result<(), H::Error> {
-        self.files
-            .host
-            .for_write()?
-            .run(Op::Reconcile(vec![update::<H>(change)?]))
+        let writer = self.files.host.for_write()?;
+        // A non-finite host clock would become null in a persisted JSON record.
+        if change
+            .local
+            .as_ref()
+            .is_some_and(|r| !r.updated_at.is_finite())
+            || change
+                .dirty
+                .as_ref()
+                .is_some_and(|d| !d.created_at.is_finite())
+        {
+            return Err(H::invalid("Invalid sync update"));
+        }
+        writer
+            .run(Op::Reconcile(vec![Reconcile::from(&change)]))
             .await
     }
     async fn installed(&self, path: &str) -> Result<(), H::Error> {
-        let base = &self.base;
-        let entry = EntryRow {
-            entry_id: base.entry_id.clone(),
-            path: base.path.clone(),
-            revision: base.revision.unwrap_or_default(),
-            blob_id: base.blob_id.clone(),
-            hash: base.hash.clone(),
-            deleted: base.deleted,
-            updated_at: base.updated_at,
-            local_mtime: None,
-            local_size: None,
-        };
         self.files
             .host
             .for_write()?
             .run(Op::Upsert {
-                entry,
+                entry: remote(&self.base).into(),
                 local_path: Some(path.into()),
                 with_blob: false,
             })

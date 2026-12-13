@@ -43,7 +43,8 @@ pub struct Reconcile {
     pub require_base_blob: bool,
 }
 
-// Scans and individual watcher events use the same persisted update format.
+/// Scans, watcher events, uploads and recovery share this mapping.
+/// A missing dirty edit preserves the pending mutation unless clear_dirty is set.
 impl From<&crate::mutation::Update> for Reconcile {
     fn from(update: &crate::mutation::Update) -> Self {
         Self {

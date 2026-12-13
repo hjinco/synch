@@ -77,6 +77,50 @@ fn applies_local_state_and_pending_mutations() {
 }
 
 #[test]
+fn typed_reconciliation_matches_the_persisted_update_format() {
+    use crate::{
+        Operation, local_fixture,
+        mutation::{Blocked, Dirty, Status, Update},
+    };
+
+    let mut change = Update {
+        entry_id: "a".into(),
+        local: Some(local_fixture::row("a", "a.md", None)),
+        ..Default::default()
+    };
+    let check = |update: &Update| {
+        let wire: Reconcile = serde_json::from_value(json!(update)).unwrap();
+        assert_eq!(json!(Reconcile::from(update)), json!(wire));
+    };
+    check(&change);
+    change.clear_dirty = true;
+    check(&change);
+    change.clear_dirty = false;
+    change.require_base_blob = Some(true);
+    change.dirty = Some(Dirty {
+        pending: local_fixture::pending(Operation::Upsert, "sealed"),
+        mutation_id: "edit".into(),
+        base_blob_id: Some("base".into()),
+        base_hash: Some("base-hash".into()),
+        created_at: 1.25,
+        blocked: None,
+    });
+    check(&change);
+    change.dirty.as_mut().unwrap().blocked = Some(Blocked {
+        status: Status::Blocked,
+        blocked_reason: BlockedReason::IncompatiblePath,
+        blocked_encrypted_size_bytes: 21,
+        blocked_max_file_size_bytes: 30,
+    });
+    check(&change);
+    check(&Update {
+        entry_id: "a".into(),
+        delete_entry: true,
+        ..Default::default()
+    });
+}
+
+#[test]
 fn distinguishes_an_absent_mutation_from_null() {
     let store = Memory::default();
     apply(

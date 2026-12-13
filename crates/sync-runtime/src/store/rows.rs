@@ -191,17 +191,7 @@ impl From<EntryRow> for Row {
 
 impl From<RemoteRow> for Row {
     fn from(row: RemoteRow) -> Self {
-        Self {
-            entry_id: row.entry_id,
-            path: row.path,
-            revision: Some(row.revision),
-            blob_id: row.blob_id,
-            hash: row.hash,
-            deleted: row.deleted,
-            updated_at: row.updated_at,
-            local_mtime: None,
-            local_size: None,
-        }
+        EntryRow::from(row).into()
     }
 }
 

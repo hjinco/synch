@@ -564,6 +564,25 @@ fn merge_intent() -> MergeIntent {
 }
 
 #[test]
+fn replay_rejects_an_invalid_clock_before_saving_local_state() {
+    let host = Fake::new(&[]);
+    let replay = MergeReplay::new(&host, host.reservation.clone(), merge_intent(), None);
+    let change = Update {
+        entry_id: "note".into(),
+        local: Some(Row {
+            updated_at: f64::NAN,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        run(replay.save_update(change)),
+        Err(Error::Invalid("Invalid sync update".into()))
+    );
+    assert!(host.tables.get("note").is_none());
+}
+
+#[test]
 fn conditional_merge_removes_only_a_known_unwritten_intent() {
     let host = Fake::new(&[("note.md", "local")]);
     let intent = merge_intent();
