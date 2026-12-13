@@ -23,6 +23,7 @@ on:
       - "scripts/sync-api-lockfile.mjs"
       - "scripts/api-lockfile/**"
       - ".github/workflows/api-ci.yml"
+      - ".github/workflows/api-deploy.yml"
       - ".github/workflows/api-image.yml"
       - ".github/scripts/promote-api-image*.mjs"
       - ".dockerignore"
@@ -60,7 +61,7 @@ jobs:
         uses: ./.github/actions/detect-affected
         with:
           package-dir: apps/api
-          full-run-paths: .github/scripts/update-vault-crypto.sh .cargo .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto crates/vault-crypto Cargo.toml Cargo.lock rust-toolchain.toml scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm scripts/sync-api-lockfile.mjs scripts/api-lockfile
+          full-run-paths: .github/scripts/update-vault-crypto.sh .cargo .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-deploy.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto crates/vault-crypto Cargo.toml Cargo.lock rust-toolchain.toml scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm scripts/sync-api-lockfile.mjs scripts/api-lockfile
 
       - id: vault
         if: steps.affected.outputs.affected == 'true'
@@ -152,7 +153,7 @@ jobs:
         with:
           build: "true"
 
-      - run: node --test .github/scripts/promote-api-image.test.mjs
+      - run: node --test .github/scripts/promote-api-image*.test.mjs
 
       - run: node --test scripts/api-lockfile/sync.test.mjs
 

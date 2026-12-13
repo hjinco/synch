@@ -4,6 +4,11 @@ import { pathToFileURL } from "node:url";
 const revisionKey = "org.opencontainers.image.revision";
 const fullSha = /^[a-f0-9]{40}$/;
 
+// Buildx can also report "not found" while fetching a digest after resolving the tag.
+export function isMissingImageTag(result, reference) {
+	return result.status === 1 && result.stderr?.trim() === `ERROR: ${reference}: not found`;
+}
+
 // The calling workflow must serialize the inspection and promotion together.
 export function promoteApiImage({ image, digest, revision, run = spawnSync }) {
 	if (!image || !/^sha256:[a-f0-9]{64}$/.test(digest) || !fullSha.test(revision)) {
@@ -41,13 +46,8 @@ export function promoteApiImage({ image, digest, revision, run = spawnSync }) {
 			}
 			throw new Error("Published and candidate revisions have diverged; refusing to replace latest.");
 		}
-	} else {
-		// Only an explicitly missing manifest is a first publication. Auth and
-		// network failures must never be treated as an empty registry.
-		const error = String(inspected.stderr || "");
-		if (!/manifest unknown|MANIFEST_UNKNOWN|: not found\s*$/m.test(error)) {
-			throw new Error(`Cannot inspect latest: ${error || inspected.error}`);
-		}
+	} else if (!isMissingImageTag(inspected, latest)) {
+		throw new Error(`Cannot inspect latest: ${inspected.stderr || inspected.error || inspected.status}`);
 	}
 	checked("docker", ["buildx", "imagetools", "create", "--tag", latest, `${image}@${digest}`]);
 	return "promoted";

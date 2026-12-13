@@ -70,9 +70,16 @@ void test("same-commit rebuild can promote its new digest", () => {
 	assert.equal(attempt(apiFix, manifest(apiFix)).execute(), "promoted");
 });
 
-void test("first publication accepts an explicitly missing latest manifest", () => {
-	for (const stderr of [`ERROR: ${image}:latest: not found`, "manifest unknown: manifest unknown"]) {
-		assert.equal(attempt(apiFix, { status: 1, stderr }).execute(), "promoted");
+void test("first publication accepts an explicitly missing latest tag", () => {
+	const stderr = `ERROR: ${image}:latest: not found\n`;
+	assert.equal(attempt(apiFix, { status: 1, stderr }).execute(), "promoted");
+});
+
+void test("ambiguous or unrelated missing manifests cannot replace latest", () => {
+	for (const stderr of ["manifest unknown: manifest unknown", "MANIFEST_UNKNOWN", `ERROR: ${image}:other: not found`]) {
+		const result = attempt(apiFix, { status: 1, stderr });
+		assert.throws(result.execute, /Cannot inspect latest/);
+		assert.deepEqual(result.creates, []);
 	}
 });
 

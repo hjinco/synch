@@ -4,12 +4,12 @@ on:
   workflow_call:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 concurrency:
   group: publish-api-image
-  # Serialize updates to latest across deployments and retries.
+  # Serialize version allocation and tag updates across deployments and retries.
   queue: max
   cancel-in-progress: false
 
@@ -17,6 +17,9 @@ jobs:
   publish:
     if: github.repository == 'hjinco/synch' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+
+    env:
+      IMAGE: ghcr.io/hjinco/synch-api
 
     steps:
       - uses: actions/checkout@v6
@@ -37,7 +40,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Resolve UTC version and existing commit image
+        id: release
+        run: node .github/scripts/promote-api-image-release.mjs prepare
+
       - name: Build and publish commit image
+        if: steps.release.outputs.digest == ''
         id: build
         uses: docker/build-push-action@v7
         with:
@@ -46,7 +54,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/hjinco/synch-api:sha-${{ github.sha }}
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
           annotations: |
             index:org.opencontainers.image.revision=${{ github.sha }}
           labels: |
@@ -58,9 +66,8 @@ jobs:
             type=gha,scope=api-ci-amd64
           cache-to: type=gha,mode=max,scope=api-image
 
-      - name: Advance latest without replacing a newer published commit
-        run: node .github/scripts/promote-api-image.mjs
+      - name: Publish Git and Docker version tags and advance latest
+        run: node .github/scripts/promote-api-image-release.mjs publish
         env:
-          IMAGE: ghcr.io/hjinco/synch-api
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
-          IMAGE_REVISION: ${{ github.sha }}
+          VERSION: ${{ steps.release.outputs.version }}
+          IMAGE_DIGEST: ${{ steps.release.outputs.digest || steps.build.outputs.digest }}

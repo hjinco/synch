@@ -90,6 +90,6 @@ jobs:
   publish-image:
     needs: [deploy, docker-upgrade]
     permissions:
-      contents: read
+      contents: write
       packages: write
     uses: ./.github/workflows/api-image.yml
