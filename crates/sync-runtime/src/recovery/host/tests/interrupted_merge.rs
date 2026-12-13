@@ -121,3 +121,38 @@ fn edit_before_install_confirmation_keeps_the_merge_as_a_copy_across_cleanup_ret
     assert_eq!(host.text("note.md").as_deref(), Some(latest));
     assert_eq!(host.text(COPY).as_deref(), Some(MERGED));
 }
+
+#[test]
+fn renamed_merge_outside_selection_defers_cleanup_until_reincluded() {
+    let host = interrupted_merge(2);
+    let renamed = "private.md";
+    let bytes = host.files.borrow_mut().remove("note.md").unwrap();
+    host.files
+        .borrow_mut()
+        .insert(renamed.into(), bytes.clone());
+    let mut local = host.note_state()["local"].clone();
+    local["path"] = json!(renamed);
+    crate::store::fixture::apply(
+        &host.tables,
+        json!({"reconcile": [{
+            "entryId": "note", "local": local
+        }]}),
+    )
+    .unwrap();
+    let before = host.note_state();
+
+    host.excluded.set(Some(renamed));
+    assert_eq!(replay(&host), Ok(false));
+    assert!(host.journals.borrow().contains_key("note"));
+    assert!(!host.reservation.reserved.get());
+    assert_eq!(host.note_state(), before);
+    assert_eq!(host.files.borrow().len(), 1);
+    assert_eq!(host.files.borrow()[renamed], bytes);
+
+    host.excluded.set(None);
+    assert_eq!(replay(&host), Ok(true));
+    assert!(host.journals.borrow().is_empty());
+    assert_eq!(host.files.borrow()[renamed], bytes);
+    assert_eq!(host.text(COPY).as_deref(), Some(MERGED));
+    assert_eq!(host.note_state()["dirty"]["baseRevision"], 3);
+}

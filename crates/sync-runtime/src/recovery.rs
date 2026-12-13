@@ -149,21 +149,38 @@ impl EntryState {
         } else {
             &path
         };
+        let renamed = local_path != &path;
+        let path = local_path.clone();
+        // A crash may leave the marker behind the store. A matching remote
+        // revision and blob also prove that installation has taken place.
         let same_revision = self.remote_revision == Some(revision);
         let installed =
             installed || (same_revision && self.remote_blob_id.as_ref() == Some(&base_blob_id));
+        let phase = if !installed {
+            MergePhase::Prepared {
+                original_pending: pending.mutation_id == source_mutation_id,
+            }
+        } else if same_revision
+            && pending.base_revision == revision
+            && pending.base_blob_id == Some(base_blob_id)
+        {
+            MergePhase::Rebased {
+                pending_hash: pending.hash,
+                local: self.local,
+            }
+        } else {
+            MergePhase::Installed
+        };
+        let staging = match (staged, keep_source) {
+            (false, _) => MergeStaging::Unavailable,
+            (true, false) => MergeStaging::Replace,
+            (true, true) => MergeStaging::KeepSource,
+        };
         Some(Merge {
-            path: local_path.clone(),
-            renamed: local_path != &path,
-            installed,
-            keep_source,
-            staged,
-            same_base: same_revision
-                && pending.base_revision == revision
-                && pending.base_blob_id == Some(base_blob_id),
-            original_pending: pending.mutation_id == source_mutation_id,
-            pending_hash: pending.hash,
-            local: self.local,
+            path,
+            renamed,
+            phase,
+            staging,
             source_hash,
             merged_hash,
         })
@@ -264,16 +281,31 @@ impl Download {
     }
 }
 
+/// Inferred from the journal and entry store. Only a rebased mutation
+/// has a follow-up edit that cleanup must preserve.
+enum MergePhase {
+    Prepared {
+        original_pending: bool,
+    },
+    Installed,
+    Rebased {
+        pending_hash: Option<String>,
+        local: Option<Local>,
+    },
+}
+
+#[derive(PartialEq)]
+enum MergeStaging {
+    Unavailable,
+    Replace,
+    KeepSource,
+}
+
 pub struct Merge {
     pub path: String,
     renamed: bool,
-    installed: bool,
-    keep_source: bool,
-    staged: bool,
-    same_base: bool,
-    original_pending: bool,
-    pending_hash: Option<String>,
-    local: Option<Local>,
+    phase: MergePhase,
+    staging: MergeStaging,
     source_hash: String,
     merged_hash: String,
 }
@@ -292,29 +324,32 @@ pub enum MergeAction {
 impl Merge {
     pub fn plan(&self, disk: Option<&str>) -> MergeAction {
         // If only cleanup failed, preserve the already queued follow-up mutation.
-        if self.installed
-            && self.same_base
-            && self.pending_hash.as_deref() == disk
-            && self.local.as_ref().is_some_and(|local| {
-                local.hash.as_deref() == disk
-                    && local.deleted == disk.is_none()
-                    && local.path.as_deref() == disk.map(|_| self.path.as_str())
-            })
+        if let MergePhase::Rebased {
+            pending_hash,
+            local: Some(local),
+        } = &self.phase
+            && pending_hash.as_deref() == disk
+            && local.hash.as_deref() == disk
+            && local.deleted == disk.is_none()
+            && local.path.as_deref() == disk.map(|_| self.path.as_str())
         {
             return MergeAction::Done;
         }
-        if self.keep_source && self.staged {
+        if self.staging == MergeStaging::KeepSource {
             return MergeAction::Preserve;
         }
         let merged = disk == Some(self.merged_hash.as_str());
-        let original = disk == Some(self.source_hash.as_str());
         if !self.renamed && merged {
             return MergeAction::Commit;
         }
-        if !self.renamed && !self.installed && self.original_pending && original {
+        let MergePhase::Prepared { original_pending } = self.phase else {
+            return MergeAction::Rebase;
+        };
+        let original = disk == Some(self.source_hash.as_str());
+        if !self.renamed && original_pending && original {
             return MergeAction::Done;
         }
-        if self.installed || !self.staged || merged {
+        if self.staging == MergeStaging::Unavailable || merged {
             return MergeAction::Rebase;
         }
         if !self.renamed && !original && disk.is_some() {

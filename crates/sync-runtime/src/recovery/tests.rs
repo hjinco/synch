@@ -136,11 +136,12 @@ fn renamed_download_queues_repaired_content_against_incoming_revision() {
         repair: true,
         ..Default::default()
     };
-    assert!(
+    assert_eq!(
         replay_download(&io, &base(), download(true))
             .now_or_never()
             .unwrap()
-            .unwrap()
+            .unwrap(),
+        ReplayOutcome::Resolved
     );
     assert_eq!(
         *io.log.calls.borrow(),
@@ -161,11 +162,12 @@ fn binary_repair_moves_the_live_file_before_creation_and_discards_stage_last() {
         binary: true,
         ..Default::default()
     };
-    assert!(
+    assert_eq!(
         replay_download(&io, &base(), download(true))
             .now_or_never()
             .unwrap()
-            .unwrap()
+            .unwrap(),
+        ReplayOutcome::Resolved
     );
     assert_eq!(
         &io.log.calls.borrow()[..5],
@@ -178,11 +180,12 @@ fn excluded_rename_keeps_the_journal_without_touching_disk() {
         excluded: true,
         ..Default::default()
     };
-    assert!(
-        !replay_download(&io, &base(), download(true))
+    assert_eq!(
+        replay_download(&io, &base(), download(true))
             .now_or_never()
             .unwrap()
-            .unwrap()
+            .unwrap(),
+        ReplayOutcome::Deferred
     );
     assert!(io.log.calls.borrow().is_empty());
 }
@@ -192,11 +195,12 @@ fn independent_save_stops_download_replay_before_install_or_cleanup_of_dirty_sta
         hash: Cell::new(Some("edit")),
         ..Default::default()
     };
-    assert!(
+    assert_eq!(
         replay_download(&io, &base(), download(false))
             .now_or_never()
             .unwrap()
-            .unwrap()
+            .unwrap(),
+        ReplayOutcome::Resolved
     );
     assert_eq!(*io.log.calls.borrow(), ["disk", "check"]);
 }
@@ -254,11 +258,12 @@ fn repaired_merge_is_marked_before_commit_otherwise_rebase_the_live_edit() {
         let Recovery::Merge(run) = snapshot.start() else {
             panic!("expected merge")
         };
-        assert!(
+        assert_eq!(
             replay_merge(&io, &base(), run)
                 .now_or_never()
                 .unwrap()
-                .unwrap()
+                .unwrap(),
+            ReplayOutcome::Resolved
         );
         let expected = if repair {
             vec![

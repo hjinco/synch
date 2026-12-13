@@ -1,3 +1,4 @@
+use super::ReplayOutcome;
 use super::host::{Files, Host, Intent, Stored};
 use crate::coordinator::{Coordinator, Guard, Resources, Store, retry};
 use sync_content::memory::Reservation as _;
@@ -66,8 +67,9 @@ impl<H: Host> LockedJournal<'_, H> {
             Intent::Merge(_) => None,
         };
         let id = self.stored.intent.entry_id().to_owned();
-        if !self.files.replay(self.stored).await? {
-            return Ok(false);
+        match self.files.replay(self.stored).await? {
+            ReplayOutcome::Deferred => return Ok(false),
+            ReplayOutcome::Resolved => {}
         }
         let host = self.files.host;
         if let Some(stage) = stage {

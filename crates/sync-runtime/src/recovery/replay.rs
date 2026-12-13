@@ -114,15 +114,22 @@ async fn repair_download<I: DownloadIo>(
     Ok(true)
 }
 
-/// False leaves the journal in place when a watcher moved the file outside selection.
-pub async fn replay_download<I: DownloadIo>(
+/// Only resolved entries can discard staged files and remove their journal.
+/// A watcher can move a file outside selection after discovery.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReplayOutcome {
+    Resolved,
+    Deferred,
+}
+
+pub(super) async fn replay_download<I: DownloadIo>(
     io: &I,
     base: &Row,
     run: Download,
-) -> Result<bool, I::Error> {
+) -> Result<ReplayOutcome, I::Error> {
     let path = &run.path;
     if Some(path) != base.path.as_ref() && io.journal_excluded(path).await? {
-        return Ok(false);
+        return Ok(ReplayOutcome::Deferred);
     }
     let disk = io.disk(path).await?;
     let moved = io.moved().await?;
@@ -136,10 +143,10 @@ pub async fn replay_download<I: DownloadIo>(
         after,
     } = action
     else {
-        return Ok(true);
+        return Ok(ReplayOutcome::Resolved);
     };
     if !repair_download(io, path, disk.is_some(), restore_previous, write).await? {
-        return Ok(true);
+        return Ok(ReplayOutcome::Resolved);
     }
     match after {
         AfterWrite::Done => (),
@@ -155,7 +162,7 @@ pub async fn replay_download<I: DownloadIo>(
             io.notify().await?;
         }
     }
-    Ok(true)
+    Ok(ReplayOutcome::Resolved)
 }
 
 /// Keep the live source, including an edit made while the conflict copy was saved.
@@ -179,15 +186,19 @@ pub async fn preserve<I: MergeIo>(
     Ok(copied)
 }
 
-pub async fn replay_merge<I: MergeIo>(io: &I, base: &Row, run: Merge) -> Result<bool, I::Error> {
+pub(super) async fn replay_merge<I: MergeIo>(
+    io: &I,
+    base: &Row,
+    run: Merge,
+) -> Result<ReplayOutcome, I::Error> {
     let path = &run.path;
     if Some(path) != base.path.as_ref() && io.journal_excluded(path).await? {
-        return Ok(false);
+        return Ok(ReplayOutcome::Deferred);
     }
     let disk = io.source(path).await?;
     let action = run.plan(disk.as_deref());
     match action {
-        MergeAction::Done => return Ok(true),
+        MergeAction::Done => return Ok(ReplayOutcome::Resolved),
         MergeAction::Preserve => {
             preserve(io, base, path, &run.merged_hash, disk).await?;
         }
@@ -209,5 +220,5 @@ pub async fn replay_merge<I: MergeIo>(io: &I, base: &Row, run: Merge) -> Result<
         }
     }
     io.notify().await?;
-    Ok(true)
+    Ok(ReplayOutcome::Resolved)
 }

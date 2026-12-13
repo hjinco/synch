@@ -44,7 +44,7 @@ struct Fake {
     journal_reads: Cell<usize>,
     stale_read: Cell<bool>,
     stale_cleanup: Cell<bool>,
-    excluded: Cell<bool>,
+    excluded: Cell<Option<&'static str>>,
 
     log: RefCell<Vec<String>>,
     ids: Cell<u32>,
@@ -383,8 +383,8 @@ impl Host for Fake {
         Ok(self.reservation.clone())
     }
 
-    async fn excluded(&self, _: &str) -> Result<bool, Error> {
-        Ok(self.excluded.get())
+    async fn excluded(&self, path: &str) -> Result<bool, Error> {
+        Ok(self.excluded.get() == Some(path))
     }
 
     async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>, Error> {
@@ -765,7 +765,7 @@ fn excluded_and_canceled_replays_release_the_reservation_and_preserve_the_intent
     let host = Fake::new(&[("note.md", BASE)]);
     let torn = tear_download(&host, 7);
     let state = Coordinator::default();
-    host.excluded.set(true);
+    host.excluded.set(Some("note.md"));
     assert_eq!(
         run(crate::recovery::recover(&state, &NoOwners, &host)),
         Ok(false)
@@ -773,7 +773,7 @@ fn excluded_and_canceled_replays_release_the_reservation_and_preserve_the_intent
     assert!(!host.reservation.reserved.get());
 
     // Cancel the future after it has loaded the ciphertext and before it owns the path.
-    host.excluded.set(false);
+    host.excluded.set(None);
     let file_lock = run(state
         .request(
             coordinator::Resources {

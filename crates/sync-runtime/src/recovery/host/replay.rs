@@ -1,6 +1,7 @@
 use super::*;
 
-use super::merge::save_merge;
+use super::merge::{MergeMarker, save_merge};
+use crate::recovery::ReplayOutcome;
 
 async fn verified<H: BlobIo>(
     host: &H,
@@ -51,7 +52,7 @@ pub(crate) async fn preserve_merge<H: Host>(
     intent: &MergeIntent,
     bytes: H::Bytes,
 ) -> Result<bool, H::Error> {
-    save_merge(host, intent, false).await?;
+    save_merge(host, intent, MergeMarker::Prepared).await?;
     let hash = &intent.mutation.hash;
     let replay = MergeReplay::new(
         host,
@@ -490,7 +491,12 @@ impl<H: Host> MergeIo for MergeReplay<'_, H> {
         Ok(interrupted(&disk, &previous, &received))
     }
     async fn mark_installed(&self) -> Result<(), H::Error> {
-        save_merge(self.files.host, &self.journal.intent, true).await
+        save_merge(
+            self.files.host,
+            &self.journal.intent,
+            MergeMarker::Installed,
+        )
+        .await
     }
     async fn commit_merge(&self) -> Result<(), H::Error> {
         commit_merge(self.files.host, &self.journal.intent).await
@@ -522,7 +528,7 @@ impl<H: Host> Files<'_, H> {
     pub(in crate::recovery) async fn replay(
         &self,
         stored: Stored<H::Bytes>,
-    ) -> Result<bool, H::Error> {
+    ) -> Result<ReplayOutcome, H::Error> {
         let state = self
             .host
             .query(read::state(stored.intent.entry_id().into()))
@@ -541,7 +547,7 @@ impl<H: Host> Files<'_, H> {
                     target_hash: intent.target.hash.clone(),
                     restore_previous: intent.displaced.as_ref().map(|d| d.restore_previous),
                 }) else {
-                    return Ok(true);
+                    return Ok(ReplayOutcome::Resolved);
                 };
                 let base = Row {
                     entry_id: intent.entry_id.clone(),
@@ -580,7 +586,7 @@ impl<H: Host> Files<'_, H> {
                     keep_source: intent.keep_source.unwrap_or(false),
                     staged: intent.staged.is_some(),
                 }) else {
-                    return Ok(true);
+                    return Ok(ReplayOutcome::Resolved);
                 };
                 let io = MergeReplay::new(host, reservation, intent, None);
                 replay_merge(&io, &io.base, run).await

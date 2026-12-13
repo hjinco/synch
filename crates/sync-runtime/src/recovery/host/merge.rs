@@ -1,12 +1,22 @@
 use super::*;
 
+/// Only these two milestones are written to disk. Replay infers a completed
+/// rebase from the entry store, without introducing another journal format.
+pub(super) enum MergeMarker {
+    Prepared,
+    Installed,
+}
+
 pub(super) async fn save_merge<E, B>(
     host: &impl JournalIo<E, B>,
     intent: &MergeIntent,
-    installed: bool,
+    marker: MergeMarker,
 ) -> Result<(), E> {
     let mut intent = intent.clone();
-    intent.installed = installed.then_some(true);
+    intent.installed = match marker {
+        MergeMarker::Prepared => None,
+        MergeMarker::Installed => Some(true),
+    };
     host.for_write()?
         .put_journal(&Stored {
             intent: Intent::Merge(intent),
@@ -27,7 +37,7 @@ pub(crate) async fn replace_text<H: FileIo + JournalIo<H::Error, H::Bytes>>(
     intent: Option<&MergeIntent>,
 ) -> Result<bool, H::Error> {
     if let Some(intent) = intent {
-        save_merge(host, intent, false).await?;
+        save_merge(host, intent, MergeMarker::Prepared).await?;
     }
     let installed = host
         .run_stage(
@@ -44,7 +54,7 @@ pub(crate) async fn replace_text<H: FileIo + JournalIo<H::Error, H::Bytes>>(
         return Ok(false);
     }
     if let Some(intent) = intent {
-        save_merge(host, intent, true).await?;
+        save_merge(host, intent, MergeMarker::Installed).await?;
     }
     Ok(true)
 }
