@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use zeroize::Zeroizing;
 
-use super::{install::capture_source, replay::MergeReplay, *};
+use super::{install::capture_source, replay::merge_io, *};
 use crate::{
     coordinator::{self, Coordinator},
     store::{Plan, Tables, fixture::Memory},
@@ -488,6 +488,54 @@ fn replay_of_a_torn_first_download_preserves_the_prefix_and_is_idempotent() {
 }
 
 #[test]
+fn a_download_without_local_spelling_uses_the_remote_path_and_preserves_move_evidence() {
+    let mut stored = json!({
+        "kind": "download", "entryId": "note", "path": "note.md", "revision": 3,
+        "remoteUpdatedAt": 1, "journalId": "stage", "createdAt": 2,
+        "target": {"blobId": "remote", "hash": "remote-hash"}
+    });
+    for restore in [None, Some(false), Some(true)] {
+        if let Some(restore) = restore {
+            stored["displaced"] = json!({"path": "backup.md", "restorePrevious": restore});
+        }
+        let intent: DownloadIntent = serde_json::from_value(stored.clone()).unwrap();
+        let metadata = intent.metadata();
+        assert_eq!(metadata.installed_path, "note.md");
+        assert_eq!(metadata.source_hash, None);
+        assert_eq!(metadata.restore_previous, restore);
+    }
+}
+
+#[test]
+fn replay_keeps_the_remote_path_distinct_from_the_installed_spelling() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    assert!(install_remote(&host).unwrap());
+    // The local directory spelling can differ from the remote metadata.
+    let mut journals = host.journals.borrow_mut();
+    let Intent::Download(intent) = &mut journals.get_mut("note").unwrap().0 else {
+        panic!("expected a download journal");
+    };
+    intent.local_path = Some("note.md".into());
+    intent.path = "Note.md".into();
+    drop(journals);
+
+    let files = host.files.borrow().clone();
+    assert!(
+        run(crate::recovery::recover(
+            &Coordinator::default(),
+            &NoOwners,
+            &host
+        ))
+        .unwrap()
+    );
+    let row = host.note_state();
+    assert_eq!(row["remote"]["path"], "Note.md");
+    assert_eq!(row["local"]["path"], "note.md");
+    assert_eq!(*host.files.borrow(), files);
+    assert!(host.journals.borrow().is_empty());
+}
+
+#[test]
 fn install_journals_the_replaced_file_before_writing() {
     let host = Fake::new(&[("note.md", BASE)]);
     assert!(install_remote(&host).unwrap());
@@ -559,9 +607,32 @@ fn merge_intent() -> MergeIntent {
 }
 
 #[test]
+fn merge_replay_distinguishes_the_remote_base_from_staged_and_installed_edits() {
+    let mut intent = merge_intent();
+    let base = intent.base();
+    assert_eq!(base.revision, Some(3));
+    assert_eq!(base.blob_id.as_deref(), Some("remote"));
+    assert_eq!(base.hash.as_deref(), Some("remote-hash"));
+    assert_eq!(base.updated_at, 5.);
+    let prepared = intent.metadata();
+    assert_eq!(prepared.merged_hash, "merged-hash");
+    assert_eq!(prepared.source_mutation_id, "local-edit");
+    assert!(prepared.staged);
+    assert!(!prepared.installed && !prepared.keep_source);
+
+    intent.staged = None;
+    intent.keep_source = Some(true);
+    intent.installed = Some(true);
+    let installed = intent.metadata();
+    assert!(!installed.staged);
+    assert!(installed.installed && installed.keep_source);
+    assert_eq!(intent.base(), base);
+}
+
+#[test]
 fn replay_rejects_an_invalid_clock_before_saving_local_state() {
     let host = Fake::new(&[]);
-    let replay = MergeReplay::new(&host, host.reservation.clone(), merge_intent(), None);
+    let replay = merge_io(&host, host.reservation.clone(), merge_intent());
     let change = Update {
         entry_id: "note".into(),
         local: Some(Row {
@@ -621,7 +692,7 @@ fn a_merge_is_marked_installed_before_its_upload_is_committed() {
         .blobs
         .get_mut()
         .insert("remote".into(), Some("remote-hash".into()));
-    let io = MergeReplay::new(&host, host.reservation.clone(), merge_intent(), None);
+    let io = merge_io(&host, host.reservation.clone(), merge_intent());
 
     run(io.mark_installed()).unwrap();
     run(MergeIo::commit_merge(&io)).unwrap();

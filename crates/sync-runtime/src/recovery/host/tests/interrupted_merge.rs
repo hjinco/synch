@@ -1,4 +1,5 @@
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 const LOCAL: &str = "Title\n\nlocal line\n";
 const MERGED: &str = "원격 제목\n\nlocal line\n";

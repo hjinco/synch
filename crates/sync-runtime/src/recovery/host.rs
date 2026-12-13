@@ -3,10 +3,8 @@
 //! the store to carry them out. File bytes stay in host buffers.
 
 use crate::vault::VaultContent;
-use std::cell::RefCell;
 use sync_content::{memory::Reservation, ports::Hash};
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sync_platform::{Bytes, Crypto};
@@ -26,6 +24,7 @@ use crate::{
 mod copy;
 mod install;
 mod merge;
+mod metadata;
 mod ports;
 mod replay;
 
@@ -153,23 +152,6 @@ pub struct MergeIntent {
     pub mutation: MergeMutation,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
-}
-
-impl MergeIntent {
-    /// The remote state the merge applies on top of.
-    fn base(&self) -> Row {
-        Row {
-            entry_id: self.entry_id.clone(),
-            path: Some(self.path.clone()),
-            revision: Some(self.mutation.base_revision),
-            deleted: false,
-            blob_id: Some(self.mutation.base_blob_id.clone()),
-            hash: Some(self.mutation.base_hash.clone()),
-            updated_at: self.remote_updated_at,
-            local_mtime: None,
-            local_size: None,
-        }
-    }
 }
 
 fn remote(row: &Row) -> RemoteRow {
