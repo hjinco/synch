@@ -1,6 +1,6 @@
-//! A budget can serve several runtimes. Each runtime owns its retry cache,
-//! while reservations and cancellation are shared by all budget clones.
-use super::{Budget, CacheId, Lease, RETRY_CACHE_BYTES, SharedBudget};
+//! Budget clones share reservations, eviction order and cancellation.
+//! A caller chooses each ciphertext cache's capacity and lifetime.
+use super::{Budget, CacheId, Lease, Reservation, SharedBudget};
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
@@ -75,10 +75,12 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         self.request(bytes)
     }
 
-    pub fn create_retry_cache(&self) -> Result<RetryCache<B, E>, E> {
+    /// A cache cannot exceed its own byte limit or the shared budget.
+    /// Active work may reclaim cached ciphertext before waiting for memory.
+    pub fn create_cache(&self, limit: u64) -> Result<CiphertextCache<B, E>, E> {
         self.check()?;
-        let id = self.inner.borrow_mut().open_cache(RETRY_CACHE_BYTES);
-        Ok(RetryCache {
+        let id = self.inner.borrow_mut().open_cache(limit);
+        Ok(CiphertextCache {
             budget: self.clone(),
             id,
         })
@@ -91,27 +93,28 @@ pub struct ContentReservation<B, E> {
     invalid: fn(&str) -> E,
 }
 
-impl<B, E> ContentReservation<B, E> {
-    pub fn retain(&self, bytes: f64) -> Result<(), E> {
+impl<B, E> Reservation for ContentReservation<B, E> {
+    type Error = E;
+    fn retain(&self, bytes: f64) -> Result<(), E> {
         self.lease.retain(bytes).map_err(self.invalid)
     }
-    pub fn release(&self) {
+    fn release(&self) {
         self.lease.release();
     }
 }
 
-pub struct RetryCache<B, E> {
+pub struct CiphertextCache<B, E> {
     budget: ByteBudget<B, E>,
     id: CacheId,
 }
 
-impl<B, E> Drop for RetryCache<B, E> {
+impl<B, E> Drop for CiphertextCache<B, E> {
     fn drop(&mut self) {
         self.budget.inner.borrow_mut().close_cache(self.id);
     }
 }
 
-impl<B: Bytes + Clone, E> RetryCache<B, E> {
+impl<B: Bytes + Clone, E> CiphertextCache<B, E> {
     pub fn budget(&self) -> &ByteBudget<B, E> {
         &self.budget
     }
@@ -164,7 +167,7 @@ mod tests {
             peer.request(1.).now_or_never().unwrap().err().as_deref(),
             Some("closed")
         );
-        assert_eq!(peer.create_retry_cache().err().as_deref(), Some("closed"));
+        assert_eq!(peer.create_cache(8).err().as_deref(), Some("closed"));
         let active = admitted.now_or_never().unwrap().unwrap();
         active.retain(9.).unwrap();
         active.release();
@@ -174,8 +177,8 @@ mod tests {
     #[test]
     fn caches_share_capacity_but_only_reuse_their_own_vault_and_metadata() {
         let owner = budget();
-        let a = owner.create_retry_cache().unwrap();
-        let b = owner.clone().create_retry_cache().unwrap();
+        let a = owner.create_cache(8).unwrap();
+        let b = owner.clone().create_cache(8).unwrap();
         a.put("vault", "id", "metadata", &vec![1; 4]);
         b.put("vault", "id", "metadata", &vec![2; 4]);
         assert_eq!(a.get("vault", "id", "metadata"), Some(vec![1; 4]));
@@ -192,7 +195,7 @@ mod tests {
     #[test]
     fn cancellation_evicts_ciphertext_and_late_writes_cannot_repopulate_it() {
         let owner = budget();
-        let cache = owner.create_retry_cache().unwrap();
+        let cache = owner.create_cache(8).unwrap();
         cache.put("vault", "id", "metadata", &vec![1; 4]);
         owner.cancel("closed".into());
         assert_eq!(cache.get("vault", "id", "metadata"), None);
@@ -212,5 +215,43 @@ mod tests {
         drop(clone);
         exclusive.now_or_never().unwrap().unwrap();
         assert_eq!(owner.inner.borrow().reserved(), 0.);
+    }
+
+    #[test]
+    fn individual_cache_caps_and_shared_admission_apply_together() {
+        let owner = budget();
+        let small = owner.create_cache(3).unwrap();
+        let large = owner.create_cache(8).unwrap();
+        let disabled = owner.create_cache(0).unwrap();
+        disabled.put("v", "a", "m", &vec![1]);
+        small.put("v", "a", "m", &vec![1; 4]);
+        assert_eq!(owner.inner.borrow().reserved(), 0.);
+        small.put("v", "a", "m", &vec![1; 3]);
+        large.put("v", "b", "m", &vec![2; 5]);
+        assert_eq!(owner.inner.borrow().reserved(), 8.);
+        let lease = owner.request(3.).now_or_never().unwrap().unwrap();
+        assert_eq!(small.get("v", "a", "m"), None);
+        assert_eq!(large.get("v", "b", "m"), Some(vec![2; 5]));
+        assert_eq!(large.get("v", "b", "changed"), None);
+        lease.retain(4.).unwrap();
+        assert_eq!(large.get("v", "b", "m"), None);
+        assert_eq!(owner.inner.borrow().reserved(), 4.);
+    }
+
+    #[test]
+    fn rejected_growth_does_not_consume_bytes_or_evict_ciphertext() {
+        let owner = budget();
+        let cache = owner.create_cache(6).unwrap();
+        cache.put("v", "a", "m", &vec![1; 6]);
+        let lease = owner.request(2.).now_or_never().unwrap().unwrap();
+        for n in [-1., 0.5, f64::NAN, f64::INFINITY, (1u64 << 53) as f64] {
+            assert!(lease.retain(n).is_err());
+        }
+        lease.retain(2.).unwrap();
+        assert_eq!(cache.get("v", "a", "m"), Some(vec![1; 6]));
+        assert_eq!(owner.inner.borrow().reserved(), 8.);
+        lease.release();
+        assert!(lease.retain(1.).is_err());
+        assert_eq!(owner.inner.borrow().reserved(), 6.);
     }
 }

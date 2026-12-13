@@ -1,5 +1,6 @@
 use super::*;
-use push::payload::{Host, Uploaded};
+use push::payload::{ContentHost, Host, Uploaded};
+use sync_content::ports;
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum StatSource {
@@ -21,26 +22,23 @@ pub(super) struct Session<'a> {
     pub live: Option<Rc<replica::Server>>,
     pub writer: &'a Disk,
 }
-impl sync_platform::Content for &Device {
-    type Error = String;
-    type Bytes = Vec<u8>;
-    type Reservation = encrypted::Reservation;
-    type Transfer = ();
-    fn retain(&self, r: &Self::Reservation, bytes: f64) -> Result<()> {
-        r.retain(bytes)
-    }
-    fn release(&self, r: &Self::Reservation) {
-        r.release()
-    }
+impl ports::Read for &Device {
     async fn read(&self, p: &str) -> Result<Vec<u8>> {
         self.reading.wait().await;
         self.upload_reads.set(self.upload_reads.get() + 1);
         let indexed = self.disk().indexed_path(p).ok_or("missing upload")?;
         Ok(self.disk().writer.files.borrow()[&indexed].clone())
     }
+}
+impl ports::Hash for &Device {
+    type Error = String;
+    type Bytes = Vec<u8>;
     async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
         Ok((disk::hash(&b), b))
     }
+}
+impl ports::Stages<String> for &Device {
+    type Transfer = ();
     async fn begin(&self, _: &(), stage: &str) -> Result<()> {
         if let Some(log) = &self.upload_log {
             log.stages.borrow_mut().push(format!("{stage} started"));
@@ -55,7 +53,8 @@ impl sync_platform::Content for &Device {
         Ok(())
     }
 }
-impl Host for &Device {
+
+impl ContentHost for &Device {
     type Crypto = TestCrypto;
     fn invalid(m: &str) -> String {
         m.into()
@@ -63,10 +62,13 @@ impl Host for &Device {
     fn cipher(&self) -> &Cipher<TestCrypto> {
         &self.disk().identity.as_ref().unwrap().cipher
     }
+    fn observe(&self, _: &Self::Transfer, _: f64) {}
+}
+impl Host for &Device {
+    type Reservation = encrypted::Reservation;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation> {
         self.disk().budget().request(bytes).await
     }
-    fn observe(&self, _: &Self::Transfer, _: f64) {}
     async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &Self::Transfer) -> Result<Uploaded> {
         if let Some(log) = &self.upload_log {
             log.stages.borrow_mut().push("upload".into());

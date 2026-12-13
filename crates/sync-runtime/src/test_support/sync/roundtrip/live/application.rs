@@ -382,7 +382,7 @@ fn disabled_or_failed_rule_save_releases_deferral_without_transfer() {
 
 #[test]
 fn disposal_waits_for_writes_and_releases_resources_even_if_close_fails() {
-    use crate::{test_support::transfers::Runtime, transfer::Driver};
+    let executor = sync_native::Executor::default();
     async {
         let (a, _) = pair();
         let engine = a.engine.clone();
@@ -390,7 +390,7 @@ fn disposal_waits_for_writes_and_releases_resources_even_if_close_fails() {
         let calls = RefCell::new(Vec::new());
         let mut disposal = Box::pin(engine.clone().dispose(
             a,
-            Driver::new(Runtime::default()),
+            crate::transfer::Driver::new(executor.tasks(|| "closed", |_| false)),
             false,
             async |_| {
                 assert!(engine.store().is_none());

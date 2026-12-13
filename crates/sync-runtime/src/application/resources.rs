@@ -82,6 +82,6 @@ where
 
     pub fn retry_cache(&self) -> Result<Rc<RetryCache<B, S::Error>>, S::Error> {
         self.resources
-            .retry_cache(|| self.budget.create_retry_cache())
+            .retry_cache(|| self.budget.create_cache(crate::memory::RETRY_CACHE_BYTES))
     }
 }

@@ -1,12 +1,12 @@
 //! Paired devices keep encrypted intents across pulls. The runtime decides
 //! how to install and replay them against the same files and entry tables.
 use super::*;
+use crate::vault::VaultContent;
 use crate::{
     crypto::Cipher,
     recovery::{PathKind, host},
     test_support::TestCrypto,
 };
-use sync_platform::VaultContent;
 
 pub(crate) struct JournalContext<'a> {
     disk: &'a Disk,

@@ -13,11 +13,11 @@ icu_locale_core = { version = "2", default-features = false }
 icu_normalizer = { version = "~2.0.0", default-features = false, features = ["compiled_data"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sync-content = { path = "../sync-content" }
 sync-platform = { path = "../sync-platform" }
 
 [dev-dependencies]
 syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 sha2 = "0.10"
 sync-native = { path = "../sync-native" }
 zeroize = "1"

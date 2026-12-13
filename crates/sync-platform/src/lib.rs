@@ -4,8 +4,14 @@
 //! Native hosts run it on a current-thread executor. The Wasm host forwards
 //! each call to JavaScript.
 
-mod content;
-pub use content::{Content, VaultContent, merge_working_bytes};
+/// Native hosts and standalone format tests share the same primitives.
+/// Browser hosts supply Web Crypto through the platform traits.
+#[cfg(all(feature = "native-crypto", not(target_arch = "wasm32")))]
+pub mod native_crypto;
+pub mod reply;
+
+/// The largest integer a JavaScript number holds exactly.
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// Byte buffer owned by the host.
 ///
@@ -87,16 +93,10 @@ pub trait Crypto {
     fn random(&self, out: &mut [u8]) -> Result<(), Self::Error>;
 }
 
-#[allow(async_fn_in_trait)]
-pub trait TransferExecutor: Clone + 'static {
-    type Error: 'static;
-    type Log: 'static;
+/// Single-threaded host clock and task scheduling.
+pub trait Executor: Clone + 'static {
     /// Monotonic milliseconds.
     fn now(&self) -> f64;
     /// Schedule on a later turn of the runtime thread.
     fn spawn(&self, task: impl Future<Output = ()> + 'static);
-    fn closed(&self) -> Self::Error;
-    fn congested(&self, error: &Self::Error) -> bool;
-    async fn begin(log: &Self::Log, stage: &str) -> Result<(), Self::Error>;
-    fn end(log: &Self::Log, stage: &str, success: bool) -> Result<(), Self::Error>;
 }

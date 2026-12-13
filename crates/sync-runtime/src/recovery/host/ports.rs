@@ -1,5 +1,6 @@
 #![allow(async_fn_in_trait)]
 use super::*;
+use sync_content::ports::Stages;
 pub trait WriteGuard<E> {
     /// Revalidate the attachment and rules immediately before each mutation.
     /// A failed replay leaves the journal available to the next attachment.
@@ -22,7 +23,9 @@ pub trait JournalIo<E, B>: WriteGuard<E> {
     async fn remove_journal(&self, id: &str) -> Result<(), E>;
 }
 
-pub trait FileIo: sync_platform::VaultContent + WriteGuard<Self::Error> {
+pub trait FileIo:
+    crate::vault::VaultContent + Stages<Self::Error> + WriteGuard<Self::Error>
+{
     /// The files at `paths` changed while recovery read or wrote them.
     fn changed(&self, paths: Vec<String>) -> Self::Error;
     fn is_changed(&self, error: &Self::Error) -> bool;
@@ -56,7 +59,7 @@ pub trait FileIo: sync_platform::VaultContent + WriteGuard<Self::Error> {
     fn now(&self) -> f64;
 }
 
-pub trait BlobIo: sync_platform::Content + WriteGuard<Self::Error> {
+pub trait BlobIo: Hash + WriteGuard<Self::Error> {
     type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
 
     fn cipher(&self) -> &crypto::Cipher<Self::Crypto>;

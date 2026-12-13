@@ -8,6 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+sync-content = { path = "../sync-content" }
 sync-platform = { path = "../sync-platform" }
 sync-runtime = { path = "../sync-runtime" }
 wasm-bindgen = "=0.2.130"

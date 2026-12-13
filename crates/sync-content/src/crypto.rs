@@ -8,11 +8,50 @@ use base64::{
     Engine,
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig, general_purpose::STANDARD},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sync_platform::{AES_GCM_NONCE_BYTES as NONCE_BYTES, Bytes, Crypto};
 
-use crate::{Operation, mutation::Context, mutation::Metadata};
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Operation {
+    Upsert,
+    Delete,
+}
+
+#[derive(Clone, Deserialize, Serialize, Debug)]
+pub struct Metadata {
+    pub path: String,
+    pub hash: Option<String>,
+}
+
+/// Values bound to metadata as authenticated data. All fields must match
+/// the revision being read or written.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Context<'a> {
+    pub entry_id: &'a str,
+    pub revision: u64,
+    pub op: Operation,
+    pub blob_id: Option<&'a str>,
+}
+
+impl<'a> Context<'a> {
+    /// The metadata of a pending mutation is sealed for the revision after its base.
+    pub fn pending(
+        entry_id: &'a str,
+        op: Operation,
+        blob_id: Option<&'a str>,
+        base_revision: u64,
+    ) -> Option<Self> {
+        Some(Self {
+            entry_id,
+            revision: base_revision.checked_add(1)?,
+            op,
+            blob_id,
+        })
+    }
+}
 
 mod blob_v2;
 pub use blob_v2::{BLOB_HEADER_BYTES, encrypted_blob_size};
@@ -52,7 +91,7 @@ pub enum Error<E> {
 
 impl<E> Error<E> {
     /// Keep host errors intact so cancellation and retry checks can identify them.
-    pub(crate) fn into_host(self, invalid: impl FnOnce(&str) -> E) -> E {
+    pub fn into_host(self, invalid: impl FnOnce(&str) -> E) -> E {
         match self {
             Self::Host(error) => error,
             Self::Format(message) => invalid(&message),

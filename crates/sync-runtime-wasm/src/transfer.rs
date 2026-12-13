@@ -44,15 +44,18 @@ impl PushHost {
 pub(crate) struct Browser;
 pub(crate) type BlobTransfers = transfer::Driver<Browser>;
 
-impl transfer::Host for Browser {
-    type Error = JsValue;
-    type Log = Transfer;
+impl sync_platform::Executor for Browser {
     fn now(&self) -> f64 {
         now()
     }
     fn spawn(&self, task: impl Future<Output = ()> + 'static) {
         wasm_bindgen_futures::spawn_local(task);
     }
+}
+
+impl transfer::Host for Browser {
+    type Error = JsValue;
+    type Log = Transfer;
     fn closed(&self) -> JsValue {
         Error::new("Transfer scheduler is closed.").into()
     }

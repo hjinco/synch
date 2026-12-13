@@ -5,7 +5,7 @@ use crate::platform::*;
 use js_sys::{Error, Promise, Uint8Array};
 use sync_runtime::{
     crypto::Cipher,
-    push::payload::{Host, Uploaded},
+    push::payload::{ContentHost, Host, Uploaded},
 };
 use wasm_bindgen::{JsCast, prelude::*};
 
@@ -31,7 +31,7 @@ type Uploads = sync_runtime::application::UploadContent<
 >;
 pub(super) type JsUploads = Platform<Io, Uploads>;
 
-impl Host for JsUploads {
+impl ContentHost for JsUploads {
     type Crypto = crypto::CryptoHost;
 
     fn invalid(message: &str) -> JsValue {
@@ -40,11 +40,14 @@ impl Host for JsUploads {
     fn cipher(&self) -> &Cipher<crypto::CryptoHost> {
         self.cipher.inner()
     }
-    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
-        self.context.cache.budget().request(bytes).await
-    }
     fn observe(&self, transfer: &Transfer, plaintext_bytes: f64) {
         transfer.observe(plaintext_bytes)
+    }
+}
+impl Host for JsUploads {
+    type Reservation = crate::memory::ContentReservation;
+    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
+        self.context.cache.budget().request(bytes).await
     }
     async fn upload(
         &self,

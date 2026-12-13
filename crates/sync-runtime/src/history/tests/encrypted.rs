@@ -1,13 +1,10 @@
 use super::*;
-use crate::{
-    blob::{
-        Fetch,
-        test_support::{Remote, remote},
-    },
-    crypto::Cipher,
-};
+use crate::{blob::Fetch, crypto::Cipher};
 use serde_json::json;
-use sync_native::NativeCrypto;
+use sha2::{Digest, Sha256};
+use sync_content::ports;
+use sync_content::ports::Hash as _;
+use sync_native::{MappedCrypto, NativeCrypto};
 use zeroize::Zeroizing;
 
 type Vault = Cipher<NativeCrypto>;
@@ -133,6 +130,37 @@ fn restore_submits_only_authenticated_versions_bound_to_the_next_revision() {
     assert!(run(vault.decrypt_metadata(envelope, &old)).is_err());
 }
 
+struct Remote {
+    download_gate: std::rc::Rc<crate::test_support::Gate>,
+    cipher: Cipher<MappedCrypto>,
+    blob: Vec<u8>,
+}
+
+impl ports::Hash for Remote {
+    type Error = String;
+    type Bytes = Vec<u8>;
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
+        let hash = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Ok((hash, bytes))
+    }
+}
+impl Fetch for Remote {
+    type Crypto = MappedCrypto;
+    fn invalid(message: &str) -> String {
+        message.into()
+    }
+    fn cipher(&self) -> &Cipher<MappedCrypto> {
+        &self.cipher
+    }
+    async fn download(&self, _: &str) -> Result<Vec<u8>, String> {
+        self.download_gate.wait().await;
+        Ok(self.blob.clone())
+    }
+}
+
 struct PreviewVault {
     download_gate: std::rc::Rc<crate::test_support::Gate>,
     vault: Vault,
@@ -148,9 +176,14 @@ impl PreviewHost for PreviewVault {
     type Fetch = Remote;
     type Text = String;
     fn fetch(&self) -> Result<Remote, String> {
-        let mut source = remote("blob", self.body);
-        source.download_gate = self.download_gate.clone();
-        Ok(source)
+        let cipher = Cipher::new(MappedCrypto::default(), Zeroizing::new(vec![9; 32]));
+        let blob = run(cipher.encrypt_blob(&self.body.to_vec(), "blob"))
+            .map_err(|e| e.into_host(str::to_owned))?;
+        Ok(Remote {
+            download_gate: self.download_gate.clone(),
+            cipher,
+            blob,
+        })
     }
     fn text(&self, bytes: &Vec<u8>) -> Result<Option<String>, String> {
         Ok(std::str::from_utf8(bytes).ok().map(str::to_owned))

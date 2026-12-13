@@ -2,6 +2,7 @@
 //! errors where a waiting worker needs a completed worker to release memory.
 use super::*;
 use crate::test_support::run_ready;
+use sync_content::memory::Reservation as _;
 
 fn limited(bytes: f64) -> Device {
     Device::with_budget("limited", &Rc::new(Remote::default()), Some(bytes))

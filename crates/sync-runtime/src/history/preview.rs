@@ -1,5 +1,6 @@
 use super::*;
 use crate::blob::{self, Fetch};
+use sync_content::ports;
 use sync_platform::Bytes;
 
 pub trait PreviewHost: Reader {
@@ -9,7 +10,7 @@ pub trait PreviewHost: Reader {
     fn fetch(&self) -> Result<Self::Fetch, Self::Error>;
     fn text(
         &self,
-        bytes: &<Self::Fetch as Fetch>::Bytes,
+        bytes: &<Self::Fetch as ports::Hash>::Bytes,
     ) -> Result<Option<Self::Text>, Self::Error>;
 }
 
@@ -26,7 +27,8 @@ pub enum Content<B, T> {
     Unavailable(&'static str),
 }
 
-type Output<H> = Rendered<<<H as PreviewHost>::Fetch as Fetch>::Bytes, <H as PreviewHost>::Text>;
+type Output<H> =
+    Rendered<<<H as PreviewHost>::Fetch as ports::Hash>::Bytes, <H as PreviewHost>::Text>;
 
 impl<E> History<E> {
     pub async fn preview_version<H: PreviewHost<Error = E>, L: Local<Error = E>>(

@@ -11,6 +11,9 @@ Replay fixed nonces only in tests. Keep archived outputs when adding formats.
 
 ## Encryption
 
+Run `cargo test --locked -p sync-content` to exercise the native vectors,
+upload preparation, verified downloads and transfer queues independently.
+
 [crypto.json](crypto.json) includes envelopes captured from commit
 `48f0f650`. Decode binary fields with standard Base64. Derive each 32-byte
 key with HKDF-SHA-256, an empty salt, and the UTF-8 bytes of `info`.

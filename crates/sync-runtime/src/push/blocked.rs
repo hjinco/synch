@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use sync_content::upload::fits;
 
 #[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -89,12 +90,6 @@ impl Warnings {
     fn finish(self) -> Vec<Warning> {
         self.rows
     }
-}
-
-/// Zero means unlimited. An unknown encrypted size cannot clear an existing
-/// block under a finite limit.
-pub(super) fn fits(limit: u64, encrypted_bytes: Option<u64>) -> bool {
-    limit == 0 || encrypted_bytes.is_some_and(|size| size <= limit)
 }
 
 const FILE_TOO_LARGE: &str = "file_too_large";

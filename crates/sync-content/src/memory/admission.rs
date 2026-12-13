@@ -117,7 +117,8 @@ impl<K: PartialEq, V> Lease<K, V> {
         let State::Active { size, retained } = &mut *state else {
             return Err("Content reservation was released.");
         };
-        if !(0.0..=crate::MAX_SAFE_INTEGER as f64).contains(&bytes) || bytes.fract() != 0.0 {
+        if !(0.0..=sync_platform::MAX_SAFE_INTEGER as f64).contains(&bytes) || bytes.fract() != 0.0
+        {
             return Err("Invalid retained byte count.");
         }
         *retained += bytes;

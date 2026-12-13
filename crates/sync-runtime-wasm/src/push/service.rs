@@ -96,7 +96,7 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
         &self,
         path: &str,
         size: Option<f64>,
-    ) -> Result<<JsUploads as sync_platform::Content>::Transfer, JsValue> {
+    ) -> Result<<JsUploads as sync_content::ports::Stages<JsValue>>::Transfer, JsValue> {
         Ok(self.io.upload_log().transfer(path, size))
     }
     fn event(

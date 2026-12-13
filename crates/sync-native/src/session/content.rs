@@ -1,6 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use sync_platform::{Content, VaultContent};
+use sync_content::ports;
+use sync_runtime::vault::VaultContent;
 use sync_runtime::{
     memory::{ContentReservation, RetryCache},
     pull::payload::{self, Cached},
@@ -13,25 +14,22 @@ pub struct Io<C> {
     pub(super) context: C,
 }
 type Lease = ContentReservation<Vec<u8>, Error>;
-impl<C> Content for Io<C> {
-    type Error = Error;
-    type Bytes = Vec<u8>;
-    type Transfer = ();
-    type Reservation = Lease;
-    fn retain(&self, r: &Lease, n: f64) -> Result<()> {
-        r.retain(n)
-    }
-    fn release(&self, r: &Lease) {
-        r.release()
-    }
+impl<C> ports::Read for Io<C> {
     async fn read(&self, path: &str) -> Result<Vec<u8>> {
         let vault = self.run.vault.clone();
         let path = path.to_owned();
         blocking(move || vault.read_bytes(&path)).await
     }
+}
+impl<C> ports::Hash for Io<C> {
+    type Error = Error;
+    type Bytes = Vec<u8>;
     async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
         blocking(move || Ok((format!("{:x}", Sha256::digest(&b)), b))).await
     }
+}
+impl<C> ports::Stages<Error> for Io<C> {
+    type Transfer = ();
     async fn begin(&self, _: &(), _: &str) -> Result<()> {
         Ok(())
     }
@@ -39,7 +37,9 @@ impl<C> Content for Io<C> {
         Ok(())
     }
 }
+
 impl<C> VaultContent for Io<C> {
+    type Reservation = Lease;
     async fn exists(&self, path: &str) -> Result<bool> {
         sync_runtime::vault::Writer::exists(&self.run.vault, path).await
     }
@@ -104,7 +104,7 @@ impl payload::Host for Download {
         local::now()
     }
 }
-impl push::Host for Upload {
+impl push::ContentHost for Upload {
     type Crypto = Crypto;
     fn invalid(s: &str) -> Error {
         invalid(s)
@@ -112,10 +112,13 @@ impl push::Host for Upload {
     fn cipher(&self) -> &Cipher<Crypto> {
         &self.run.cipher
     }
+    fn observe(&self, _: &(), _: f64) {}
+}
+impl push::Host for Upload {
+    type Reservation = Lease;
     async fn reserve(&self, n: f64) -> Result<Lease> {
         self.context.cache.budget().request(n).await
     }
-    fn observe(&self, _: &(), _: f64) {}
     async fn upload(
         &self,
         id: &str,

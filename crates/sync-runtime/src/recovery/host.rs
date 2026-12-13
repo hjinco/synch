@@ -2,7 +2,9 @@
 //! choose what to do. This module reads and writes the journal, the vault and
 //! the store to carry them out. File bytes stay in host buffers.
 
+use crate::vault::VaultContent;
 use std::cell::RefCell;
+use sync_content::{memory::Reservation, ports::Hash};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -190,7 +192,7 @@ fn number(value: f64) -> String {
 }
 
 /// File access shared by installs and replays.
-pub(super) struct Files<'a, H: sync_platform::Content> {
+pub(super) struct Files<'a, H: VaultContent> {
     pub(super) host: &'a H,
     pub(super) reservation: H::Reservation,
 }
@@ -227,57 +229,50 @@ impl<H: FileIo> Files<'_, H> {
         .await
     }
 }
-impl<H: BlobIo> Files<'_, H> {
-    async fn verified(
-        &self,
-        ciphertext: &H::Bytes,
-        blob_id: &str,
-        hash: &str,
-        error: &str,
-    ) -> Result<H::Bytes, H::Error> {
-        let content = blob::decrypt(
-            self.host.cipher(),
-            ciphertext,
-            blob_id,
-            Some(hash),
-            H::invalid,
-        )
+
+async fn verified<H: BlobIo>(
+    host: &H,
+    ciphertext: &H::Bytes,
+    blob_id: &str,
+    hash: &str,
+    error: &str,
+) -> Result<H::Bytes, H::Error> {
+    let content = blob::decrypt(host.cipher(), ciphertext, blob_id, Some(hash), H::invalid).await?;
+    let (_, bytes) = content
+        .verify(|bytes| host.hash(bytes), || H::invalid(error))
         .await?;
-        let (_, bytes) = content
-            .verify(|bytes| self.host.hash(bytes), || H::invalid(error))
-            .await?;
-        Ok(bytes)
-    }
-
-    /// Staged ciphertext from a journal, authenticated and verified.
-    async fn read_staged(
-        &self,
-        ciphertext: &H::Bytes,
-        blob_id: &str,
-        hash: &str,
-    ) -> Result<H::Bytes, H::Error> {
-        self.verified(
-            ciphertext,
-            blob_id,
-            hash,
-            "Interrupted write has an invalid content hash.",
-        )
-        .await
-    }
-
-    async fn read_base64(
-        &self,
-        ciphertext: &str,
-        blob_id: &str,
-        hash: &str,
-    ) -> Result<H::Bytes, H::Error> {
-        let bytes = STANDARD
-            .decode(ciphertext)
-            .map_err(|_| H::invalid("Interrupted write has invalid ciphertext."))?;
-        self.read_staged(&H::Bytes::from_vec(bytes), blob_id, hash)
-            .await
-    }
+    Ok(bytes)
 }
+
+/// Staged ciphertext from a journal, authenticated and verified.
+async fn read_staged<H: BlobIo>(
+    host: &H,
+    ciphertext: &H::Bytes,
+    blob_id: &str,
+    hash: &str,
+) -> Result<H::Bytes, H::Error> {
+    verified(
+        host,
+        ciphertext,
+        blob_id,
+        hash,
+        "Interrupted write has an invalid content hash.",
+    )
+    .await
+}
+
+async fn read_base64<H: BlobIo>(
+    host: &H,
+    ciphertext: &str,
+    blob_id: &str,
+    hash: &str,
+) -> Result<H::Bytes, H::Error> {
+    let bytes = STANDARD
+        .decode(ciphertext)
+        .map_err(|_| H::invalid("Interrupted write has invalid ciphertext."))?;
+    read_staged(host, &H::Bytes::from_vec(bytes), blob_id, hash).await
+}
+
 impl<H: FileIo> Files<'_, H> {
     /// A recovery copy of `bytes` beside `path`. Retries stage the same write.
     async fn copy(
@@ -582,7 +577,7 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
         None => (None, None, None),
     };
     if let Some(ciphertext) = write.ciphertext {
-        host.retain(reservation, ciphertext.len() as f64 * 2.0)?;
+        reservation.retain(ciphertext.len() as f64 * 2.0)?;
     }
     let journal_id = host.uuid()?;
     let intent = DownloadIntent {
@@ -670,7 +665,7 @@ async fn capture_source<H: FileIo + BlobIo>(
         }));
     }
     let blob_id = host.uuid()?;
-    host.retain(&files.reservation, bytes.len() as f64 * 4.0)?;
+    files.reservation.retain(bytes.len() as f64 * 4.0)?;
     let sealed = host
         .cipher()
         .encrypt_blob(&bytes, &blob_id)
@@ -703,9 +698,8 @@ struct MergeJournal<B> {
     merged: RefCell<Option<(String, B)>>,
 }
 
-type DownloadReplay<'a, H> =
-    ReplayFile<'a, H, DownloadJournal<<H as sync_platform::Content>::Bytes>>;
-type MergeReplay<'a, H> = ReplayFile<'a, H, MergeJournal<<H as sync_platform::Content>::Bytes>>;
+type DownloadReplay<'a, H> = ReplayFile<'a, H, DownloadJournal<<H as Hash>::Bytes>>;
+type MergeReplay<'a, H> = ReplayFile<'a, H, MergeJournal<<H as Hash>::Bytes>>;
 
 impl<'a, H: Host> MergeReplay<'a, H> {
     /// `prepared` is the merge pull just computed, when it has one.
@@ -738,10 +732,13 @@ impl<'a, H: Host> MergeReplay<'a, H> {
             .as_ref()
             .ok_or_else(|| H::invalid("Missing staged merge"))?;
         let m = &self.journal.intent.mutation;
-        let bytes = self
-            .files
-            .read_base64(&staged.merged_ciphertext, &m.blob_id, &m.hash)
-            .await?;
+        let bytes = read_base64(
+            self.files.host,
+            &staged.merged_ciphertext,
+            &m.blob_id,
+            &m.hash,
+        )
+        .await?;
         let merged = (m.hash.clone(), bytes);
         *self.journal.merged.borrow_mut() = Some(merged.clone());
         Ok(merged)
@@ -894,30 +891,25 @@ impl<H: Host> DownloadReplay<'_, H> {
     ) -> Result<H::Bytes, H::Error> {
         let files = &self.files;
         if let Some(ciphertext) = ciphertext {
-            files
-                .host
-                .retain(&files.reservation, ciphertext.len() as f64 * 4.0)?;
-            return files
-                .read_staged(&ciphertext, &blob.blob_id, &blob.hash)
-                .await;
+            files.reservation.retain(ciphertext.len() as f64 * 4.0)?;
+            return read_staged(files.host, &ciphertext, &blob.blob_id, &blob.hash).await;
         }
         let Some((_, cached)) = files.host.cached(&blob.blob_id).await? else {
             return Err(H::invalid(
                 "Cannot recover download: cached content is missing.",
             ));
         };
-        files.host.retain(
-            &files.reservation,
-            blob::download_working_bytes(cached.len() as f64),
-        )?;
         files
-            .verified(
-                &cached,
-                &blob.blob_id,
-                &blob.hash,
-                "Cannot recover download: content hash mismatch.",
-            )
-            .await
+            .reservation
+            .retain(blob::download_working_bytes(cached.len() as f64))?;
+        verified(
+            files.host,
+            &cached,
+            &blob.blob_id,
+            &blob.hash,
+            "Cannot recover download: content hash mismatch.",
+        )
+        .await
     }
 }
 
@@ -1093,8 +1085,7 @@ impl<H: Host> MergeIo for MergeReplay<'_, H> {
             .as_ref()
             .ok_or_else(|| H::invalid("Missing staged merge"))?;
         let files = &self.files;
-        files.host.retain(
-            &files.reservation,
+        files.reservation.retain(
             (staged.source_ciphertext.len() + staged.merged_ciphertext.len()) as f64 * 4.0,
         )?;
         let (_, received) = self.read_merged().await?;
@@ -1105,13 +1096,13 @@ impl<H: Host> MergeIo for MergeReplay<'_, H> {
         if !files.host.comparable(&disk, &intent.path)? {
             return Ok(false);
         }
-        let previous = files
-            .read_base64(
-                &staged.source_ciphertext,
-                &staged.source_blob_id,
-                &intent.source_hash,
-            )
-            .await?;
+        let previous = read_base64(
+            files.host,
+            &staged.source_ciphertext,
+            &staged.source_blob_id,
+            &intent.source_hash,
+        )
+        .await?;
         Ok(interrupted(&disk, &previous, &received))
     }
     async fn mark_installed(&self) -> Result<(), H::Error> {

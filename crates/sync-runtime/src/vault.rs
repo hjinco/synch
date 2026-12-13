@@ -4,6 +4,9 @@
 use crate::rules::{self, LocalTime, PathClass};
 use sync_platform::Bytes;
 
+mod content;
+pub use content::{VaultContent, merge_working_bytes};
+
 pub enum Expected<'a, B, T> {
     Bytes(&'a B),
     Text(&'a T),
@@ -149,7 +152,7 @@ fn valid_utf8(bytes: &impl Bytes) -> bool {
     true
 }
 
-pub(crate) fn can_replace_text<H: sync_platform::VaultContent>(
+pub(crate) fn can_replace_text<H: VaultContent>(
     host: &H,
     path: &str,
     source: &H::Bytes,

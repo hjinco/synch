@@ -1,12 +1,12 @@
 use std::fmt;
 
+use crate::{AES_GCM_NONCE_BYTES, Crypto};
 use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{AeadInPlace, KeyInit},
 };
 use hkdf::Hkdf;
 use sha2::Sha256;
-use sync_platform::{AES_GCM_NONCE_BYTES, Crypto};
 use zeroize::Zeroizing;
 
 /// RustCrypto primitives. AES uses hardware instructions when the CPU has them.
@@ -114,7 +114,7 @@ impl<E> Crypto for MappedCrypto<E> {
     async fn seal(
         &self,
         key: &Self::Key,
-        nonce: &[u8; sync_platform::AES_GCM_NONCE_BYTES],
+        nonce: &[u8; crate::AES_GCM_NONCE_BYTES],
         aad: &[u8],
         header: &[u8],
         plaintext: &Vec<u8>,
@@ -127,7 +127,7 @@ impl<E> Crypto for MappedCrypto<E> {
     async fn open(
         &self,
         key: &Self::Key,
-        nonce: &[u8; sync_platform::AES_GCM_NONCE_BYTES],
+        nonce: &[u8; crate::AES_GCM_NONCE_BYTES],
         aad: &[u8],
         sealed: &Vec<u8>,
         start: usize,

@@ -1,11 +1,18 @@
 //! The queue owns each request until completion, even if its caller goes away.
 //! Host callbacks and waiter wakeups always run outside the queue borrow.
-use super::{Direction, Transfers, rejected_upload_bytes};
-use crate::{push::payload::Uploaded, reply::Reply};
+use super::{Direction, Transfers, Uploaded, rejected_upload_bytes};
 use std::{cell::RefCell, rc::Rc};
-use sync_platform::Bytes;
+use sync_platform::{Bytes, reply::Reply};
 
-pub use sync_platform::TransferExecutor as Host;
+#[allow(async_fn_in_trait)]
+pub trait Host: sync_platform::Executor {
+    type Error: 'static;
+    type Log: 'static;
+    fn closed(&self) -> Self::Error;
+    fn congested(&self, error: &Self::Error) -> bool;
+    async fn begin(log: &Self::Log, stage: &str) -> Result<(), Self::Error>;
+    fn end(log: &Self::Log, stage: &str, success: bool) -> Result<(), Self::Error>;
+}
 
 /// Only a server rejection can mean a duplicate, a quota limit or an oversized
 /// file. Host failures retain their identity even if they carry an HTTP status.
@@ -14,7 +21,7 @@ pub enum UploadFailure<E> {
     Rejected { error: E, status: u16, code: String },
 }
 
-// A quota or size rejection is a useful result for push, but still a failed
+// A quota or size rejection is a useful upload result, but still a failed
 // request for diagnostics and adaptive admission.
 enum Outcome<T, E> {
     Transferred(T, f64),
@@ -218,5 +225,7 @@ impl<H: Host> Driver<H> {
     }
 }
 
+#[cfg(test)]
+mod runtime;
 #[cfg(test)]
 mod tests;

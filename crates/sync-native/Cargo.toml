@@ -5,10 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-sync-platform = { path = "../sync-platform" }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
-getrandom = "0.3"
-hkdf = "0.12"
+sync-content = { path = "../sync-content" }
+sync-platform = { path = "../sync-platform", features = ["native-crypto"] }
 sha2 = "0.10"
 zeroize = { version = "1", features = ["serde"] }
 futures-executor = "0.3"

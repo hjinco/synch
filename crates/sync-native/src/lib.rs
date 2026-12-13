@@ -15,9 +15,7 @@
 //! }
 //! ```
 
-mod crypto;
-
-pub use crypto::{CryptoError, MappedCrypto, NativeCrypto};
+pub use sync_platform::native_crypto::{CryptoError, MappedCrypto, NativeCrypto};
 
 mod executor;
 pub use executor::{Executor, LocalTasks};

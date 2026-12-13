@@ -207,7 +207,7 @@ impl<
         stat: Stat,
         bytes: u64,
     ) -> Result<Option<u64>, S::Error> {
-        if super::blocked::fits(self.limit, Some(bytes)) {
+        if sync_content::upload::fits(self.limit, Some(bytes)) {
             return Ok(None);
         }
         let local = self.store.local(&input.request.entry_id).await?;
@@ -322,7 +322,7 @@ impl<
         )
         .await?;
         update.local.local_size = Some(sizes.plaintext_bytes);
-        let blocked = !super::blocked::fits(self.limit, Some(sizes.stored_bytes));
+        let blocked = !sync_content::upload::fits(self.limit, Some(sizes.stored_bytes));
         if blocked {
             update.dirty.blocked = Some(mutation::Blocked {
                 status: mutation::Status::Blocked,

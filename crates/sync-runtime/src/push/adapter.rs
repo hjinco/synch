@@ -3,7 +3,7 @@ use super::{
     Candidate,
     acceptance::{self, Acknowledgement, ApplyError},
     commit,
-    payload::{self, Host as _, Upload as Content},
+    payload::{self, ContentHost as _, Host as _, Upload as Content},
     ports::{MetadataContext, MetadataCrypto},
     prepare,
     service::*,
@@ -21,7 +21,7 @@ use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
 };
-use sync_platform::Content as _;
+use sync_content::ports::{self, Stages as _};
 
 /// Before sending, validate both the attachment and live selection. After
 /// a server commit, persist the reply even if the selection has changed.
@@ -104,7 +104,7 @@ pub(crate) async fn drain<H: Host, R: Policy<H::Error>, T: SessionStore<Error = 
         })
 }
 type Item<H> = Rc<File<<H as Host>::Uploads>>;
-type Transfer<H> = <<H as Host>::Uploads as sync_platform::Content>::Transfer;
+type Transfer<H> = <<H as Host>::Uploads as ports::Stages<<H as Host>::Error>>::Transfer;
 
 /// Platform resources for one push. File buffers stay in the host byte type.
 #[allow(async_fn_in_trait)]
@@ -112,7 +112,7 @@ pub trait Host: Sized {
     type Error;
     type Payload;
     type Uploads: payload::Host<Error = Self::Error> + Clone;
-    type Store: Backend<Error = Self::Error, Bytes = <Self::Uploads as sync_platform::Content>::Bytes>;
+    type Store: Backend<Error = Self::Error, Bytes = <Self::Uploads as ports::Hash>::Bytes>;
     type Owners: crate::coordinator::Store<Error = Self::Error>;
     type Files: Files<Error = Self::Error>;
     type Writer: Writer<Error = Self::Error>;

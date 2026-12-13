@@ -50,7 +50,7 @@ impl<C, E: Clone + 'static> SessionResources<C, E> {
         &self,
         operation: &FileOperation<H>,
         work: impl AsyncFnOnce(FileOperation<H>) -> Result<bool, H::Error> + 'static,
-        executor: &impl sync_platform::TransferExecutor<Error = E>,
+        executor: &impl sync_platform::Executor,
     ) -> Result<(), H::Error> {
         operation.check("local work")?;
         let admitted = operation.clone();

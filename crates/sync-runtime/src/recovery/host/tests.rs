@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
 };
+use sync_content::ports;
 
 use crate::test_support::TestCrypto;
 use futures_util::FutureExt;
@@ -36,7 +37,7 @@ struct Fake {
     staged: RefCell<BTreeMap<String, Vec<u8>>>,
     cached: RefCell<BTreeMap<String, Vec<u8>>>,
     fail_replace: Cell<bool>,
-    reject_reservation: bool,
+    reservation: TestReservation,
     fail_remote: Cell<bool>,
     fail_cleanup: Cell<bool>,
     journal_saved: crate::test_support::Gate,
@@ -44,7 +45,7 @@ struct Fake {
     stale_read: Cell<bool>,
     stale_cleanup: Cell<bool>,
     excluded: Cell<bool>,
-    reserved: Cell<bool>,
+
     log: RefCell<Vec<String>>,
     ids: Cell<u32>,
     /// Bytes the next write leaves behind before failing.
@@ -70,7 +71,7 @@ impl Fake {
             staged: RefCell::default(),
             cached: RefCell::default(),
             fail_replace: Cell::default(),
-            reject_reservation: false,
+            reservation: TestReservation::default(),
             fail_remote: Cell::default(),
             fail_cleanup: Cell::default(),
             journal_saved: Default::default(),
@@ -78,7 +79,7 @@ impl Fake {
             stale_read: Cell::default(),
             stale_cleanup: Cell::default(),
             excluded: Cell::default(),
-            reserved: Cell::default(),
+
             log: RefCell::default(),
             ids: Cell::new(0),
             torn: RefCell::default(),
@@ -129,35 +130,51 @@ fn run<F: std::future::Future>(future: F) -> F::Output {
         .expect("the fake host completes synchronously")
 }
 
-impl sync_platform::Content for Fake {
+#[derive(Clone, Default)]
+struct TestReservation {
+    charges: std::rc::Rc<RefCell<Vec<f64>>>,
+    reserved: std::rc::Rc<Cell<bool>>,
+    reject_reservation: bool,
+}
+
+impl Reservation for TestReservation {
     type Error = Error;
-    type Bytes = Vec<u8>;
-    type Reservation = ();
-    type Transfer = ();
-    fn retain(&self, _: &(), bytes: f64) -> Result<(), Error> {
+    fn retain(&self, bytes: f64) -> Result<(), Error> {
+        self.charges.borrow_mut().push(bytes);
         if self.reject_reservation {
             return Err(Error::Invalid(format!("reservation denied: {bytes}")));
         }
         Ok(())
     }
-    fn release(&self, _: &()) {
+    fn release(&self) {
         assert!(self.reserved.replace(false));
     }
+}
+impl ports::Read for Fake {
     async fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
         let files = self.files.borrow();
         files.get(path).cloned().ok_or_else(|| Self::missing(path))
     }
+}
+impl ports::Hash for Fake {
+    type Error = Error;
+    type Bytes = Vec<u8>;
     async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), Error> {
         Ok((sha256(&bytes), bytes))
     }
+}
+impl ports::Stages<Error> for Fake {
+    type Transfer = ();
     async fn begin(&self, _: &(), _: &str) -> Result<(), Error> {
         Ok(())
     }
-    fn end(&self, _: &(), _: &str, _: bool) -> std::result::Result<(), Self::Error> {
+    fn end(&self, _: &(), _: &str, _: bool) -> std::result::Result<(), Error> {
         Ok(())
     }
 }
-impl sync_platform::VaultContent for Fake {
+
+impl crate::vault::VaultContent for Fake {
+    type Reservation = TestReservation;
     async fn exists(&self, path: &str) -> Result<bool, Error> {
         Ok(self.files.borrow().contains_key(path))
     }
@@ -357,9 +374,9 @@ impl BlobIo for Fake {
 }
 
 impl Host for Fake {
-    async fn reserve_exclusive(&self) -> Result<(), Error> {
-        assert!(!self.reserved.replace(true));
-        Ok(())
+    async fn reserve_exclusive(&self) -> Result<TestReservation, Error> {
+        assert!(!self.reservation.reserved.replace(true));
+        Ok(self.reservation.clone())
     }
 
     async fn excluded(&self, _: &str) -> Result<bool, Error> {
@@ -423,7 +440,7 @@ async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<bool, E
             merge_source: None,
             local_path: None,
         },
-        &(),
+        &host.reservation,
     )
     .await
 }
@@ -503,7 +520,7 @@ fn recovery_copies_keep_one_staged_write_identity_across_attempts() {
     let host = Fake::new(&[]);
     let files = Files {
         host: &host,
-        reservation: (),
+        reservation: host.reservation.clone(),
     };
     let bytes = b"partial".to_vec();
     let operation = |hash: &str| {
@@ -586,7 +603,7 @@ fn a_merge_is_marked_installed_before_its_upload_is_committed() {
         .blobs
         .get_mut()
         .insert("remote".into(), Some("remote-hash".into()));
-    let io = MergeReplay::new(&host, (), merge_intent(), None);
+    let io = MergeReplay::new(&host, host.reservation.clone(), merge_intent(), None);
 
     run(io.mark_installed()).unwrap();
     run(MergeIo::commit_merge(&io)).unwrap();
@@ -711,13 +728,13 @@ fn stale_discovery_retries_but_a_stale_cleanup_leaves_the_installed_file_for_nex
     assert_eq!(host.journal_reads.get(), 2);
     assert!(host.journals.borrow().contains_key("other"));
     assert!(host.journals.borrow().contains_key("note"));
-    assert!(!host.reserved.get());
+    assert!(!host.reservation.reserved.get());
     assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
     let files = host.files.borrow().clone();
     assert_eq!(recover(), Ok(true));
     assert_eq!(*host.files.borrow(), files);
     assert!(host.journals.borrow().is_empty());
-    assert!(!host.reserved.get());
+    assert!(!host.reservation.reserved.get());
 }
 
 #[test]
@@ -730,7 +747,7 @@ fn excluded_and_canceled_replays_release_the_reservation_and_preserve_the_intent
         run(crate::recovery::recover(&state, &NoOwners, &host)),
         Ok(false)
     );
-    assert!(!host.reserved.get());
+    assert!(!host.reservation.reserved.get());
 
     // Cancel the future after it has loaded the ciphertext and before it owns the path.
     host.excluded.set(false);
@@ -746,9 +763,9 @@ fn excluded_and_canceled_replays_release_the_reservation_and_preserve_the_intent
     .unwrap();
     let mut recovery = Box::pin(crate::recovery::recover(&state, &NoOwners, &host));
     assert!(recovery.as_mut().now_or_never().is_none());
-    assert!(host.reserved.get());
+    assert!(host.reservation.reserved.get());
     drop(recovery);
-    assert!(!host.reserved.get());
+    assert!(!host.reservation.reserved.get());
     assert!(host.journals.borrow().contains_key("note"));
     assert_eq!(host.files.borrow()["note.md"], torn);
     drop(file_lock);
@@ -774,7 +791,7 @@ fn a_journal_key_mismatch_preserves_the_file_and_both_entries() {
     assert_eq!(host.logged(), before);
     assert_eq!(host.files.borrow()["note.md"], torn);
     assert!(host.journals.borrow().contains_key("other"));
-    assert!(!host.reserved.get());
+    assert!(!host.reservation.reserved.get());
 }
 
 #[test]
@@ -952,10 +969,10 @@ fn hash_and_capture_charge_the_existing_reservation_before_reading() {
     host.files
         .borrow_mut()
         .insert("large.bin".into(), vec![0; size]);
-    host.reject_reservation = true;
+    host.reservation.reject_reservation = true;
     let files = Files {
         host: &host,
-        reservation: (),
+        reservation: host.reservation.clone(),
     };
     let denied = |bytes| Error::Invalid(format!("reservation denied: {bytes}"));
     assert_eq!(run(files.read_hash("large.bin")), Err(denied(8 * size)));
@@ -1002,4 +1019,29 @@ fn merge_commit_rechecks_the_attachment_between_store_writes() {
         Err(Error::Stale)
     );
     assert_eq!(writes.get(), 1);
+}
+
+#[test]
+fn vault_reads_charge_growth_after_the_initial_file_estimate() {
+    use crate::vault::VaultContent;
+    let host = Fake::new(&[("a.md", "abcde")]);
+    let merged = host
+        .read_for_merge("a.md", 2., &host.reservation)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(merged, b"abcde");
+    assert_eq!(host.reservation.charges.take(), [16., 24.]);
+    let (_, verified) = host
+        .verified_read("a.md", 3., &host.reservation)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(verified, merged);
+    assert_eq!(host.reservation.charges.take(), [24., 16.]);
+    host.read_for_merge("a.md", 6., &host.reservation)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(host.reservation.charges.take(), [48.]);
 }

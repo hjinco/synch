@@ -1,27 +1,20 @@
-//! Push content on host primitives. Rust decides how to read, verify,
-//! encrypt and upload one file. Plaintext and ciphertext stay in host buffers.
-
+//! Push owns the retry cache and retains verified ciphertext for merge bases.
+//! The content layer reads and verifies the live file on every attempt.
 use std::cell::RefCell;
+use sync_content::memory::Reservation;
+pub use sync_content::upload::Host as ContentHost;
+use sync_content::upload::{self, Mode, Prepared};
+use sync_platform::Bytes;
 
-use sync_platform::{Bytes, Crypto};
-
-use super::{
-    uploads::Transfer,
-    workspace::{Sizes, UploadResult},
-};
+use super::{uploads::Transfer, workspace::UploadResult};
 pub use crate::blob::sizes;
-use crate::crypto::Cipher;
+pub use crate::transfer::Uploaded;
 
 #[allow(async_fn_in_trait)]
-pub trait Host: sync_platform::Content {
-    type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
-
-    fn invalid(message: &str) -> Self::Error;
-    fn cipher(&self) -> &Cipher<Self::Crypto>;
-
+pub trait Host: ContentHost {
+    type Reservation: Reservation<Error = Self::Error>;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
 
-    fn observe(&self, transfer: &Self::Transfer, plaintext_bytes: f64);
     /// Uploads the ciphertext of the file at `path`.
     async fn upload(
         &self,
@@ -32,31 +25,6 @@ pub trait Host: sync_platform::Content {
     ) -> Result<Uploaded, Self::Error>;
 
     fn retry_cache(&self) -> &crate::memory::RetryCache<Self::Bytes, Self::Error>;
-}
-
-/// The server's answer to one blob upload.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Uploaded {
-    Ready,
-    Quota,
-    TooLarge,
-}
-
-impl Uploaded {
-    /// Other failures keep their original error for retry and session handling.
-    pub fn rejection(status: u16, code: &str) -> Option<Self> {
-        match (status, code) {
-            (413, "quota_exceeded") => Some(Self::Quota),
-            (413, _) => Some(Self::TooLarge),
-            _ => None,
-        }
-    }
-}
-
-fn oversized(sizes: &Sizes, limit: u64) -> Option<UploadResult> {
-    (!super::blocked::fits(limit, Some(sizes.stored_bytes))).then_some(UploadResult::TooLarge {
-        stored_bytes: sizes.stored_bytes,
-    })
 }
 
 /// What one upload needs to know about its mutation.
@@ -111,61 +79,7 @@ impl<H: Host> Upload<H> {
 
     pub fn release(&self) {
         self.bytes.borrow_mut().take();
-        self.host.release(&self.reservation);
-    }
-
-    /// Verifies the exact bytes used for encryption, including on retries
-    /// where the server already has the encrypted object. No plaintext
-    /// leaves this function.
-    async fn prepare(&self, encrypt: bool) -> Result<UploadResult, H::Error> {
-        let host = &self.host;
-        let (path, blob, expected) = (
-            self.path.as_str(),
-            self.blob_id.as_str(),
-            self.hash.as_str(),
-        );
-        let (bytes, sizes) = host
-            .run_stage(
-                &self.transfer,
-                "read",
-                async {
-                    let bytes = host.read(path).await?;
-                    let sizes = sizes(bytes.len() as f64);
-                    host.observe(&self.transfer, sizes.plaintext_bytes);
-                    host.retain(&self.reservation, sizes.upload_working_bytes())?;
-                    Ok((bytes, sizes))
-                },
-                |_| true,
-            )
-            .await?;
-        let (hash, bytes) = host
-            .run_stage(&self.transfer, "verify", host.hash(bytes), |(h, _)| {
-                h == expected
-            })
-            .await?;
-        if hash != expected {
-            return Ok(UploadResult::Changed { hash, sizes });
-        }
-        if let Some(too_large) = oversized(&sizes, self.limit) {
-            return Ok(too_large);
-        }
-        if encrypt {
-            let sealed = host
-                .run_stage(
-                    &self.transfer,
-                    "encrypt",
-                    async {
-                        host.cipher()
-                            .encrypt_blob(&bytes, blob)
-                            .await
-                            .map_err(|error| error.into_host(H::invalid))
-                    },
-                    |_| true,
-                )
-                .await?;
-            *self.bytes.borrow_mut() = Some(sealed);
-        }
-        Ok(UploadResult::Ready)
+        self.reservation.release();
     }
 }
 
@@ -181,7 +95,28 @@ impl<H: Host> Transfer for Upload<H> {
         found
     }
     async fn verify(&self, encrypt: bool) -> Result<UploadResult, H::Error> {
-        self.prepare(encrypt).await
+        let mode = if encrypt {
+            Mode::Encrypt {
+                blob_id: &self.blob_id,
+            }
+        } else {
+            Mode::VerifyOnly
+        };
+        let request = upload::Request {
+            path: &self.path,
+            hash: &self.hash,
+            limit: self.limit,
+            mode,
+        };
+        match upload::prepare(&self.host, request, &self.reservation, &self.transfer).await? {
+            Prepared::Sealed(bytes) => {
+                *self.bytes.borrow_mut() = Some(bytes);
+                Ok(UploadResult::Ready)
+            }
+            Prepared::Verified => Ok(UploadResult::Ready),
+            Prepared::Changed { hash, sizes } => Ok(UploadResult::Changed { hash, sizes }),
+            Prepared::TooLarge { stored_bytes } => Ok(UploadResult::TooLarge { stored_bytes }),
+        }
     }
     async fn upload(&self) -> Result<UploadResult, H::Error> {
         let bytes = self

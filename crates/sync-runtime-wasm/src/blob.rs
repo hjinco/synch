@@ -3,6 +3,7 @@
 use crate::operations::Store;
 use crate::platform::{Files, bytes, get, hashed, wait};
 use js_sys::{Error, Promise, Reflect};
+use sync_content::ports;
 use sync_runtime::{blob::Fetch, crypto::Cipher};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -96,9 +97,14 @@ pub(crate) struct JsFetch {
     pub cipher: SyncCipher,
 }
 
-impl Fetch for JsFetch {
+impl ports::Hash for JsFetch {
     type Error = JsValue;
     type Bytes = JsBytes;
+    async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
+        hashed(wait(self.js.hash(&input.0)).await?)
+    }
+}
+impl Fetch for JsFetch {
     type Crypto = crypto::CryptoHost;
 
     fn invalid(message: &str) -> JsValue {
@@ -119,8 +125,5 @@ impl Fetch for JsFetch {
                 bytes(wait(js.download(&vault, &id, None)).await?)
             })
             .await
-    }
-    async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
-        hashed(wait(self.js.hash(&input.0)).await?)
     }
 }

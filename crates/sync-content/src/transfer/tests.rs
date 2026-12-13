@@ -246,3 +246,15 @@ fn close_returns_only_waiting_jobs_and_drains_both_directions() {
     assert!(queue.drained());
     assert_eq!(queue.submit(Download, 21, 3.), Err(21));
 }
+
+#[test]
+fn upload_rejections_distinguish_quota_from_file_size_only_for_413() {
+    assert_eq!(
+        Uploaded::rejection(413, "quota_exceeded"),
+        Some(Uploaded::Quota)
+    );
+    for code in ["", "file_too_large"] {
+        assert_eq!(Uploaded::rejection(413, code), Some(Uploaded::TooLarge));
+    }
+    assert_eq!(Uploaded::rejection(503, "quota_exceeded"), None);
+}

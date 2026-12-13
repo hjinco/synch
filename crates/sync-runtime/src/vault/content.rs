@@ -1,0 +1,60 @@
+use sync_content::{memory::Reservation, ports::Read};
+use sync_platform::Bytes;
+
+/// Whole-buffer reads reserve room for local copies and text merging.
+/// Use the same estimate for admission, the actual read and any growth.
+pub fn merge_working_bytes(size: f64) -> f64 {
+    size * 8.0
+}
+
+#[allow(async_fn_in_trait)]
+pub trait VaultContent: Read {
+    type Reservation: Reservation<Error = Self::Error> + Clone;
+    async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
+    async fn size(&self, path: &str) -> Result<f64, Self::Error>;
+    /// Hosts with file metadata must check that the file stayed stable through hashing.
+    async fn read_and_hash(&self, path: &str) -> Result<(String, Self::Bytes), Self::Error> {
+        self.hash(self.read(path).await?).await
+    }
+
+    /// The file can grow between the initial stat and the read.
+    fn charge_growth(
+        &self,
+        reservation: &Self::Reservation,
+        size: f64,
+        bytes: &Self::Bytes,
+    ) -> Result<(), Self::Error> {
+        let extra = bytes.len() as f64 - size;
+        if extra > 0.0 {
+            reservation.retain(merge_working_bytes(extra))?;
+        }
+        Ok(())
+    }
+
+    async fn read_for_merge(
+        &self,
+        path: &str,
+        size: f64,
+        reservation: &Self::Reservation,
+    ) -> Result<Self::Bytes, Self::Error> {
+        reservation.retain(merge_working_bytes(size))?;
+        let bytes = self.read(path).await?;
+        self.charge_growth(reservation, size, &bytes)?;
+        Ok(bytes)
+    }
+
+    async fn verified_read(
+        &self,
+        path: &str,
+        size: f64,
+        reservation: &Self::Reservation,
+    ) -> Result<(String, Self::Bytes), Self::Error> {
+        reservation.retain(merge_working_bytes(size))?;
+        let (hash, bytes) = self.read_and_hash(path).await?;
+        self.charge_growth(reservation, size, &bytes)?;
+        Ok((hash, bytes))
+    }
+
+    /// Whether the host can compare `text` before replacing the file.
+    fn comparable(&self, text: &Self::Bytes, path: &str) -> Result<bool, Self::Error>;
+}

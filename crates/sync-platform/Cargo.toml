@@ -4,4 +4,12 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-[dependencies]
+[features]
+native-crypto = ["dep:aes-gcm", "dep:getrandom", "dep:hkdf", "dep:sha2", "dep:zeroize"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"], optional = true }
+getrandom = { version = "0.3", optional = true }
+hkdf = { version = "0.12", optional = true }
+sha2 = { version = "0.10", optional = true }
+zeroize = { version = "1", optional = true }

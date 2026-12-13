@@ -2,6 +2,7 @@
 pub(crate) use crate::diagnostics::files::Transfer;
 use crate::{crypto::JsBytes, memory::ContentReservation};
 use js_sys::{Error, Promise, Reflect, Uint8Array};
+use sync_content::ports;
 
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
@@ -119,23 +120,20 @@ pub struct Platform<J, T = ()> {
     pub(crate) context: T,
 }
 
-impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
-    type Error = JsValue;
-    type Bytes = JsBytes;
-    type Reservation = ContentReservation;
-    type Transfer = Transfer;
-    fn retain(&self, reservation: &ContentReservation, bytes: f64) -> Result<(), JsValue> {
-        reservation.retain(bytes)
-    }
-    fn release(&self, reservation: &ContentReservation) {
-        reservation.release()
-    }
+impl<J: AsRef<Files>, T> ports::Read for Platform<J, T> {
     async fn read(&self, path: &str) -> Result<JsBytes, JsValue> {
         bytes(wait(self.js.as_ref().read(path)).await?)
     }
+}
+impl<J: AsRef<Files>, T> ports::Hash for Platform<J, T> {
+    type Error = JsValue;
+    type Bytes = JsBytes;
     async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
         hashed(wait(self.js.as_ref().hash(&input.0)).await?)
     }
+}
+impl<J: AsRef<Files>, T> ports::Stages<JsValue> for Platform<J, T> {
+    type Transfer = Transfer;
     async fn begin(&self, transfer: &Transfer, stage: &str) -> Result<(), JsValue> {
         transfer.begin(stage).await
     }
@@ -145,8 +143,9 @@ impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
 }
 
 impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>, T>
-    sync_platform::VaultContent for Platform<J, T>
+    sync_runtime::vault::VaultContent for Platform<J, T>
 {
+    type Reservation = ContentReservation;
     async fn exists(&self, path: &str) -> Result<bool, JsValue> {
         Primitives::exists(self.js.as_ref(), path).await
     }

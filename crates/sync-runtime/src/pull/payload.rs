@@ -7,9 +7,11 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crate::blob::{self, Verified, plaintext_hint};
 use crate::recovery::host::{self as recovery, MergeIntent, MergeMutation, Staged};
+use crate::vault::merge_working_bytes;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
-use sync_platform::{Bytes, Crypto, merge_working_bytes};
+use sync_content::memory::Reservation;
+use sync_platform::{Bytes, Crypto};
 
 use super::{Base, Download, Merge, Metadata, Pending};
 use crate::{Operation, conflict::merge_bytes, crypto, mutation::Context};
@@ -29,7 +31,7 @@ pub struct Cached<'a, B> {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Host: sync_platform::VaultContent {
+pub trait Host: crate::vault::VaultContent + sync_content::ports::Stages<Self::Error> {
     type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
 
     fn invalid(message: &str) -> Self::Error;
@@ -112,9 +114,9 @@ impl<H: Host> Payload<H> {
         text: bool,
     ) -> Result<bool, H::Error>
     where
-        R: recovery::FileIo
+        R: recovery::BlobIo
             + recovery::JournalIo<H::Error, H::Bytes>
-            + recovery::BlobIo<
+            + recovery::FileIo<
                 Error = H::Error,
                 Bytes = H::Bytes,
                 Transfer = H::Transfer,
@@ -230,7 +232,7 @@ impl<H: Host> Payloads<H> {
 
     pub fn release(&self, slot: usize) {
         if let Some(payload) = self.slots.borrow_mut().remove(&slot) {
-            self.host.release(&payload.reservation);
+            payload.reservation.release();
         }
     }
 
@@ -367,7 +369,7 @@ impl<H: Host> Payloads<H> {
             )));
         }
         host.observe(&transfer, plaintext_hint(stored));
-        host.retain(reservation, working_bytes(stored))?;
+        reservation.retain(working_bytes(stored))?;
         let decrypt = async {
             blob::decrypt(
                 host.cipher(),
@@ -487,10 +489,9 @@ impl<H: Host> Payloads<H> {
         if &cached_hash != base_hash || !host.exists(path).await? {
             return Ok(None);
         }
-        host.retain(
-            &payload.reservation,
-            merge_working_bytes(cached.len() as f64),
-        )?;
+        payload
+            .reservation
+            .retain(merge_working_bytes(cached.len() as f64))?;
         let base_bytes = host
             .cipher()
             .decrypt_blob(&cached, base_blob)
@@ -559,10 +560,9 @@ impl<H: Host> Payloads<H> {
         let blob_id = host.uuid()?;
         let source_blob_id = host.uuid()?;
         let (local, merged) = (input.local, input.merged);
-        host.retain(
-            &payload.reservation,
-            (local.len() + merged.len()) as f64 * 4.0,
-        )?;
+        payload
+            .reservation
+            .retain((local.len() + merged.len()) as f64 * 4.0)?;
         let seal = async |bytes: &H::Bytes, id: &str| {
             cipher
                 .encrypt_blob(bytes, id)

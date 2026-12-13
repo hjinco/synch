@@ -6,9 +6,10 @@ use super::{
 use crate::store::{
     EntryRow, Invalid, Lookup, Mutation, Op, Query, Record, RemoteRow, Tables, query, run,
 };
+use crate::vault::VaultContent;
 use std::collections::HashMap;
 use std::rc::Rc;
-use sync_platform::Content;
+use sync_content::ports::{Hash, Stages};
 
 #[derive(serde::Deserialize)]
 pub struct ExpectedFile {
@@ -24,9 +25,9 @@ pub trait Apply {
     type Content: payload::Host<Error = Self::Error>;
     type Recovery<'a>: crate::recovery::host::Host<
             Error = Self::Error,
-            Bytes = <Self::Content as Content>::Bytes,
-            Reservation = <Self::Content as Content>::Reservation,
-            Transfer = <Self::Content as Content>::Transfer,
+            Bytes = <Self::Content as Hash>::Bytes,
+            Reservation = <Self::Content as VaultContent>::Reservation,
+            Transfer = <Self::Content as Stages<Self::Error>>::Transfer,
         >
     where
         Self: 'a;

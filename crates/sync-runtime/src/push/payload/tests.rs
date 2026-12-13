@@ -134,24 +134,6 @@ fn rejected_uploads_map_to_quota_and_size_results() {
 }
 
 #[test]
-fn zero_limit_and_exact_encrypted_size_are_allowed() {
-    assert_eq!(oversized(&sizes(10.0), 0), None);
-    assert_eq!(oversized(&sizes(10.0), sizes(10.0).stored_bytes), None);
-}
-
-#[test]
-fn upload_rejections_distinguish_quota_from_file_size_only_for_413() {
-    assert_eq!(
-        Uploaded::rejection(413, "quota_exceeded"),
-        Some(Uploaded::Quota)
-    );
-    for code in ["", "file_too_large"] {
-        assert_eq!(Uploaded::rejection(413, code), Some(Uploaded::TooLarge));
-    }
-    assert_eq!(Uploaded::rejection(503, "quota_exceeded"), None);
-}
-
-#[test]
 fn retry_after_eviction_rebuilds_a_decryptable_base_without_uploading_again() {
     let host = fake(b"note");
     let uploads = crate::push::uploads::Uploads::default();

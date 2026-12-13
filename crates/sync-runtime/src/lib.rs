@@ -1,9 +1,7 @@
 pub mod application;
-pub mod blob;
 pub mod checkpoint;
 pub mod conflict;
 pub mod coordinator;
-pub mod crypto;
 pub mod diagnostics;
 pub mod history;
 pub mod local;
@@ -15,31 +13,25 @@ pub mod push;
 pub mod realtime;
 pub mod reconcile;
 pub mod recovery;
-pub mod reply;
 pub mod rules;
-pub use application::{Replica, SessionHost, SyncRuntime};
-pub use store::SessionStore;
 pub mod scheduler;
 pub mod store;
 mod text_merge;
-pub mod transfer;
 pub mod transport;
 pub mod vault;
 
+pub use application::{Replica, SessionHost, SyncRuntime};
+pub use store::SessionStore;
+pub use sync_content::{Operation, blob, crypto, transfer};
+pub use sync_platform::reply;
 pub use text_merge::merge_text3;
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub total_known: bool,
     pub completed_entries: usize,
     pub total_entries: usize,
-}
-
-#[derive(serde::Deserialize, serde::Serialize, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Operation {
-    Upsert,
-    Delete,
 }
 
 #[derive(serde::Serialize)]
@@ -55,8 +47,7 @@ fn trim_js(value: &str) -> &str {
     value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
-/// The largest integer a JavaScript number holds exactly.
-pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+pub use sync_platform::MAX_SAFE_INTEGER;
 
 /// Deserializes a `u64` that JavaScript can hold exactly, such as a cursor
 /// the host stores as a number.

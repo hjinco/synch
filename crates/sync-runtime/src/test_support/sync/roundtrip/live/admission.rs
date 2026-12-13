@@ -148,10 +148,6 @@ fn a_stopped_handshake_closes_before_paused_history_opens() {
 
 #[test]
 fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes() {
-    use crate::{
-        test_support::transfers::{Log, Runtime},
-        transfer::Driver,
-    };
     async {
         let (a, _) = pair();
         let engine = a.engine.clone();
@@ -159,12 +155,11 @@ fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes(
         socket.opening.close();
         let mut replica = Box::pin(engine.pull_only(a.replica_session(&socket)).unwrap());
         assert!(replica.as_mut().now_or_never().is_none());
-        let executor = Runtime::default();
-        let transfers = Driver::new(executor.clone());
+        let mut executor = sync_native::Executor::default();
+        let transfers = crate::transfer::Driver::new(executor.tasks(|| "closed", |_| false));
         let mut downloads: Vec<_> = (0..9)
             .map(|id| {
-                let mut download =
-                    Box::pin(transfers.download(Log::default(), async move { Ok(vec![id]) }));
+                let mut download = Box::pin(transfers.download((), async move { Ok(vec![id]) }));
                 assert!(download.as_mut().now_or_never().is_none());
                 download
             })
@@ -178,13 +173,11 @@ fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes(
         assert!(engine.core.check_open().is_err());
         assert_eq!(downloads.pop().unwrap().await, Err("closed"));
         assert_eq!(
-            transfers
-                .download(Log::default(), async { Ok(vec![]) })
-                .await,
+            transfers.download((), async { Ok(vec![]) }).await,
             Err("closed")
         );
         assert!(shutdown.as_mut().now_or_never().is_none());
-        executor.drain();
+        executor.run(transfers.close());
         for (id, download) in downloads.into_iter().enumerate() {
             assert_eq!(download.await.unwrap(), [id as u8]);
         }

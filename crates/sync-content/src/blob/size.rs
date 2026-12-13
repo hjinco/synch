@@ -20,13 +20,13 @@ pub fn sizes(plaintext_bytes: f64) -> Sizes {
 
 impl Sizes {
     /// Allow for plaintext, ciphertext, the envelope and an HTTP body copy.
-    pub(crate) fn upload_working_bytes(&self) -> f64 {
+    pub fn upload_working_bytes(&self) -> f64 {
         self.plaintext_bytes + 3.0 * self.stored_bytes as f64
     }
 }
 
 /// Progress only. A short header still fails authentication in the decoder.
-pub(crate) fn plaintext_hint(stored: f64) -> f64 {
+pub fn plaintext_hint(stored: f64) -> f64 {
     (stored - encrypted_blob_size(0) as f64).max(0.0)
 }
 

@@ -2,8 +2,10 @@
 //! with the native primitives. The TypeScript suite checks the same vectors
 //! through the Wasm build.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     future::Future,
     pin::pin,
     task::{Context as TaskContext, Poll, Waker},
@@ -13,13 +15,13 @@ use aes_gcm::KeyInit;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use sync_native::NativeCrypto;
-use sync_platform::Crypto;
-use sync_runtime::{
-    Operation,
+use sync_content::{
+    Context, Metadata, Operation,
     crypto::{Cipher, Error},
-    mutation::Context,
-    mutation::Metadata,
+};
+use sync_platform::{
+    Crypto,
+    native_crypto::{CryptoError, NativeCrypto},
 };
 use zeroize::Zeroizing;
 
@@ -94,6 +96,9 @@ struct LargeBlob {
 #[derive(Default)]
 struct Replay {
     nonces: RefCell<Vec<Vec<u8>>>,
+    usages: RefCell<Vec<String>>,
+    fail_derivation: Cell<bool>,
+    truncate: Cell<bool>,
 }
 
 impl Replay {
@@ -113,6 +118,10 @@ impl Crypto for &Replay {
         secret: &Self::Secret,
         info: &str,
     ) -> Result<Self::Key, Self::Error> {
+        self.usages.borrow_mut().push(info.to_owned());
+        if self.fail_derivation.replace(false) {
+            return Err(CryptoError::KeyLength);
+        }
         NativeCrypto.derive_aes_key(secret, info).await
     }
     async fn seal(
@@ -123,7 +132,13 @@ impl Crypto for &Replay {
         header: &[u8],
         plaintext: &Vec<u8>,
     ) -> Result<Vec<u8>, Self::Error> {
-        NativeCrypto.seal(key, nonce, aad, header, plaintext).await
+        let mut bytes = NativeCrypto
+            .seal(key, nonce, aad, header, plaintext)
+            .await?;
+        if self.truncate.get() {
+            bytes.pop();
+        }
+        Ok(bytes)
     }
     async fn open(
         &self,
@@ -136,7 +151,7 @@ impl Crypto for &Replay {
         NativeCrypto.open(key, nonce, aad, sealed, start).await
     }
     fn random(&self, out: &mut [u8]) -> Result<(), Self::Error> {
-        let nonce = self.nonces.borrow_mut().pop().expect("recorded nonce");
+        let nonce = self.nonces.borrow_mut().pop().ok_or(CryptoError::Random)?;
         out.copy_from_slice(&nonce);
         Ok(())
     }
@@ -325,4 +340,58 @@ fn pending_metadata_is_sealed_for_the_next_revision() {
     let context = Context::pending("entry", Operation::Upsert, None, 4).unwrap();
     assert_eq!(context.revision, 5);
     assert!(Context::pending("entry", Operation::Upsert, None, u64::MAX).is_none());
+}
+
+#[test]
+fn failed_derivation_is_retried_and_successful_keys_are_cached_by_usage() {
+    let vectors = vectors();
+    let replay = Replay::default();
+    let cipher = Cipher::new(&replay, secret(&vectors));
+    let case = &vectors.blobs[0];
+    let encrypted = decode(&case.envelope_base64);
+    let open = || block_on(cipher.decrypt_blob(&encrypted, &case.blob_id));
+    replay.fail_derivation.set(true);
+    assert_eq!(open(), Err(Error::Host(CryptoError::KeyLength)));
+    let metadata = &vectors.metadata[0];
+    for _ in 0..2 {
+        assert_eq!(open().unwrap(), decode(&case.plaintext_base64));
+        let decoded = block_on(
+            cipher.decrypt_metadata(&wire(&metadata.envelope), &metadata.context.borrow()),
+        )
+        .unwrap();
+        assert_eq!(decoded.hash, metadata.metadata.hash);
+    }
+    assert_eq!(
+        *replay.usages.borrow(),
+        ["sync-blob:v2", "sync-blob:v2", "sync-metadata:v1"]
+    );
+}
+
+#[test]
+fn missing_randomness_and_truncated_host_output_never_produce_a_blob() {
+    let replay = Replay::default();
+    let cipher = Cipher::new(&replay, secret(&vectors()));
+    let seal = || block_on(cipher.encrypt_blob(&vec![7; 3], "test"));
+    assert_eq!(seal(), Err(Error::Host(CryptoError::Random)));
+    replay.next(vec![1; 12]);
+    replay.truncate.set(true);
+    assert_eq!(
+        seal(),
+        Err(Error::Format("Unexpected encrypted blob length.".into()))
+    );
+}
+
+#[test]
+fn failed_rebinding_never_seals_under_the_new_context() {
+    let vectors = vectors();
+    let replay = Replay::default();
+    let cipher = Cipher::new(&replay, secret(&vectors));
+    let case = &vectors.metadata[0];
+    let mut wrong = case.context.clone();
+    wrong.revision += 1;
+    let target = Context::pending("new-entry", Operation::Upsert, Some("new-blob"), 0).unwrap();
+    replay.next(vec![2; 12]);
+    let result = block_on(cipher.rebind_metadata(&wire(&case.envelope), &wrong.borrow(), &target));
+    assert_eq!(result, Err(Error::Host(CryptoError::Open)));
+    assert_eq!(replay.nonces.borrow().len(), 1);
 }

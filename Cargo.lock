@@ -1843,16 +1843,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "sync-native"
+name = "sync-content"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.22.1",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sync-platform",
+ "zeroize",
+]
+
+[[package]]
+name = "sync-native"
+version = "0.1.0"
+dependencies = [
  "chrono",
  "dirs",
  "futures-executor",
  "futures-util",
- "getrandom 0.3.4",
- "hkdf",
  "libc",
  "notify",
  "reqwest",
@@ -1861,6 +1872,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sync-content",
  "sync-platform",
  "sync-runtime",
  "tempfile",
@@ -1874,12 +1886,18 @@ dependencies = [
 [[package]]
 name = "sync-platform"
 version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "getrandom 0.3.4",
+ "hkdf",
+ "sha2",
+ "zeroize",
+]
 
 [[package]]
 name = "sync-runtime"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "base64 0.22.1",
  "futures-util",
  "icu_casemap",
@@ -1889,6 +1907,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "syn 3.0.10",
+ "sync-content",
  "sync-native",
  "sync-platform",
  "zeroize",
@@ -1901,6 +1920,7 @@ dependencies = [
  "js-sys",
  "serde",
  "serde_json",
+ "sync-content",
  "sync-platform",
  "sync-runtime",
  "wasm-bindgen",

@@ -7,6 +7,25 @@ pub use driver::{Driver, Host, UploadFailure};
 pub use queue::Direction;
 use queue::Transfers;
 
+/// The server's answer to one blob upload.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Uploaded {
+    Ready,
+    Quota,
+    TooLarge,
+}
+
+impl Uploaded {
+    /// Other failures keep their original error for retry and session handling.
+    pub fn rejection(status: u16, code: &str) -> Option<Self> {
+        match (status, code) {
+            (413, "quota_exceeded") => Some(Self::Quota),
+            (413, _) => Some(Self::TooLarge),
+            _ => None,
+        }
+    }
+}
+
 /// A duplicate upload needs no retry and contributes no new bytes to throughput.
 pub fn rejected_upload_bytes(status: u16) -> Option<f64> {
     (status == 409).then_some(0.)

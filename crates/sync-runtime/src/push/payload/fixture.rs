@@ -1,4 +1,6 @@
+use crate::crypto::Cipher;
 use std::cell::{Cell, RefCell};
+use sync_content::ports;
 
 use crate::test_support::Gate;
 use crate::test_support::TestCrypto;
@@ -45,25 +47,31 @@ impl Fake {
     }
 }
 
-impl sync_platform::Content for &Fake {
+impl Reservation for &Fake {
     type Error = String;
-    type Bytes = Vec<u8>;
-    type Reservation = ();
-    type Transfer = ();
-    fn retain(&self, _: &(), bytes: f64) -> Result<(), String> {
+    fn retain(&self, bytes: f64) -> Result<(), String> {
         self.retained.borrow_mut().push(bytes);
         Ok(())
     }
-    fn release(&self, _: &()) {
+    fn release(&self) {
         self.record("release");
     }
+}
+impl ports::Read for &Fake {
     async fn read(&self, _: &str) -> Result<Vec<u8>, String> {
         self.record("read");
         Ok(self.file.clone())
     }
+}
+impl ports::Hash for &Fake {
+    type Error = String;
+    type Bytes = Vec<u8>;
     async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
         Ok((sha(&bytes), bytes))
     }
+}
+impl ports::Stages<String> for &Fake {
+    type Transfer = ();
     async fn begin(&self, _: &(), stage: &str) -> Result<(), String> {
         self.record(format!("begin {stage}"));
         Ok(())
@@ -73,7 +81,8 @@ impl sync_platform::Content for &Fake {
         Ok(())
     }
 }
-impl Host for &Fake {
+
+impl ContentHost for &Fake {
     type Crypto = TestCrypto;
 
     fn invalid(message: &str) -> String {
@@ -82,12 +91,15 @@ impl Host for &Fake {
     fn cipher(&self) -> &Cipher<TestCrypto> {
         self.cipher.as_ref().expect("fake hosts have a cipher")
     }
-    async fn reserve(&self, bytes: f64) -> Result<(), String> {
-        self.reserved.borrow_mut().push(bytes);
-        Ok(())
-    }
     fn observe(&self, _: &(), bytes: f64) {
         self.record(format!("observe {bytes}"));
+    }
+}
+impl<'a> Host for &'a Fake {
+    type Reservation = &'a Fake;
+    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, String> {
+        self.reserved.borrow_mut().push(bytes);
+        Ok(*self)
     }
     async fn upload(&self, blob: &str, _: &str, _: &Vec<u8>, _: &()) -> Result<Uploaded, String> {
         self.record(format!("upload {blob}"));
@@ -102,7 +114,7 @@ impl Host for &Fake {
         self.cache.get_or_init(|| {
             crate::memory::ByteBudget::new(None, str::to_owned)
                 .unwrap()
-                .create_retry_cache()
+                .create_cache(crate::memory::RETRY_CACHE_BYTES)
                 .unwrap()
         })
     }

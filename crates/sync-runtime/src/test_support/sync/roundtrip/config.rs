@@ -2,10 +2,16 @@
 use super::selection::DeviceRules;
 use super::*;
 use crate::{blob, rules::PathRules, store::EntryRow, vault};
+use sync_content::ports;
 
-impl blob::Fetch for Device {
+impl ports::Hash for Device {
     type Error = String;
     type Bytes = Vec<u8>;
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>)> {
+        Ok((disk::hash(&bytes), bytes))
+    }
+}
+impl blob::Fetch for Device {
     type Crypto = TestCrypto;
     fn invalid(message: &str) -> String {
         message.into()
@@ -22,9 +28,6 @@ impl blob::Fetch for Device {
             .get(id)
             .cloned()
             .ok_or_else(|| "missing blob".into())
-    }
-    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>)> {
-        Ok((disk::hash(&bytes), bytes))
     }
 }
 
