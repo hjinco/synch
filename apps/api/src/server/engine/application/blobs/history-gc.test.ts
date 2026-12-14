@@ -4,6 +4,7 @@ import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { closeAllTestSqliteCoordinators, DEFAULT_TEST_LIMITS } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
+import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -53,6 +54,7 @@ it("reclaims a shared blob when the remaining history expires after purging the 
 
 async function deletedNote() {
 	const clock = createTestRuntime();
+	const expiry = clock.now() + 86_400_000;
 	const fixture = await createTestEngine({ runtime: clock });
 	await fixture.upload(testId("history"), 7);
 	const note = { entryId: testId("note"), encryptedMetadata: "note" };
@@ -64,8 +66,56 @@ async function deletedNote() {
 	clock.advanceTo(30_100);
 	await fixture.engine.maintenance.run();
 	const purge = () => fixture.engine.entries.purge(author, { entries: [{ entryId: testId("note"), revision: 2 }] });
-	return { ...fixture, clock, purge };
+	return { ...fixture, clock, purge, expiry };
 }
+
+it("cancels retirement on reuse and keeps the new reference through a purge and the old expiry", async () => {
+	const { engine, clock, sqlite, objects, purge, upload, expiry } = await deletedNote();
+	const id = testId("history");
+	expect(sqlite.blobStore.readBlob(id)).toMatchObject({ state: "pending_delete", deleteAfter: expiry });
+	const copy = { entryId: testId("copy"), op: "upsert" as const, encryptedMetadata: "copy" };
+	await expect(engine.entries.commit(author, { mutations: [
+		{ ...copy, mutationId: testId("reuse"), baseRevision: 0, blobId: id },
+	] })).resolves.toMatchObject({ results: [{ status: "accepted" }] });
+	expect(sqlite.blobStore.readBlob(id)).toMatchObject({ state: "live", deleteAfter: null });
+	await expect(purge()).resolves.toMatchObject({ results: [{ status: "accepted" }] });
+	expect(sqlite.blobStore.readBlob(id)).toMatchObject({ state: "live", deleteAfter: null });
+	clock.advanceTo(expiry);
+	await engine.blobs.runGc();
+	expect([...objects]).toEqual([testBlobKey("history")]);
+	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
+
+	await upload(testId("replacement"), 3);
+	await expect(engine.entries.commit(author, { mutations: [
+		{ ...copy, mutationId: testId("edit"), baseRevision: 1, blobId: testId("replacement") },
+	] })).resolves.toMatchObject({ results: [{ status: "accepted" }] });
+	expect(sqlite.blobStore.readBlob(id)).toMatchObject({ state: "pending_delete", deleteAfter: clock.now() });
+	await engine.blobs.runGc();
+	expect([...objects]).toEqual([testBlobKey("replacement")]);
+	expect(engine.vault.storageStatus().storageUsedBytes).toBe(3);
+});
+
+it.each(["repair", "gc"] as const)("protects a stale stage with only a history reference during %s", async mode => {
+	const { engine, clock, sqlite, objects, expiry } = await deletedNote();
+	const id = testId("history");
+	// Simulate a damaged staging row whose only surviving reference is a retained version.
+	sqlite.blobStore.updateState(id, "staged", clock.now());
+	clock.advanceTo(clock.now() + STAGED_BLOB_STALE_MS);
+	if (mode === "repair") {
+		await expect(engine.vault.repair(author.vaultId)).resolves.toMatchObject({
+			issue: "referenced_staged_blob", deletedStagedBlobCount: 0,
+		});
+	} else {
+		await engine.blobs.runGc();
+	}
+	expect(sqlite.blobStore.readBlob(id)).toMatchObject({ state: "staged", deleteAfter: expiry });
+	expect([...objects]).toEqual([testBlobKey("history")]);
+	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
+	clock.advanceTo(expiry);
+	await engine.blobs.runGc();
+	expect(objects.size).toBe(0);
+	expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
+});
 
 it("blocks access to purged history until its object is removed and a new upload is staged", async () => {
 	const { engine, purge, objects, upload, sqlite } = await deletedNote();
@@ -116,8 +166,8 @@ it("reclaims a purged file under quota pressure before the idle deadline", async
 });
 
 it("blocks an expired reference before the maintenance alarm removes its row", async () => {
-	const { engine, clock, objects } = await deletedNote();
-	clock.advanceTo(100 + 86_400_000);
+	const { engine, clock, objects, expiry } = await deletedNote();
+	clock.advanceTo(expiry);
 	expect(await engine.blobs.canRead(author.vaultId, testId("history"))).toBe(false);
 	const result = await engine.entries.commit(author, { mutations: [{
 		entryId: testId("copy"), op: "upsert", mutationId: testId("copy"), baseRevision: 0, blobId: testId("history"), encryptedMetadata: "meta",

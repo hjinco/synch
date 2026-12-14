@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import type { PurgeInput } from "../../domain/replication/types";
+import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
+import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -177,6 +179,34 @@ it("retries after object deletion succeeds but accounting rolls back", async () 
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
 	await upload(testId("blob"), 7);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
+});
+
+it("hands a failed repair deletion to scheduled GC without releasing its charge early", async () => {
+	const { engine, sqlite, clock, alarm, objects, usage, upload, blobStorage } = await createGcFixture();
+	const id = testId("stale");
+	await upload(id, 8);
+	clock.advanceTo(clock.now() + STAGED_BLOB_STALE_MS);
+	const retryAt = clock.now() + maintenanceRetryDelayMs(1);
+	vi.spyOn(blobStorage, "delete").mockRejectedValueOnce(new Error("unavailable"));
+	await expect(engine.vault.repair(author.vaultId)).resolves.toMatchObject({
+		issue: "blob_storage_delete_failed", deletedStagedBlobCount: 0, nextGcAt: retryAt,
+	});
+	expect(blobStorage.delete).toHaveBeenCalledExactlyOnceWith(testBlobKey("stale"));
+	expect(sqlite.blobStore.readBlob(id)).toMatchObject({ state: "deleting", deleteAfter: retryAt });
+	// Drain the original overdue staging alarm. Only the retry should remain.
+	await engine.maintenance.run();
+	expect(alarm.getAlarm()).toBe(retryAt);
+	clock.advanceTo(retryAt - 1);
+	await engine.maintenance.run();
+	expect(blobStorage.deleteMany).not.toHaveBeenCalled();
+	expect(objects.has(testBlobKey("stale"))).toBe(true);
+	expect(usage()).toBe(8);
+	clock.advanceTo(retryAt);
+	await engine.maintenance.run();
+	expect(blobStorage.deleteMany).toHaveBeenCalledExactlyOnceWith([testBlobKey("stale")]);
+	expect(sqlite.blobStore.readBlob(id)).toBeNull();
+	expect(objects.size).toBe(0);
+	expect(usage()).toBe(0);
 });
 
 it("retries an interrupted delete after restart and releases its key only after confirmation", async () => {
