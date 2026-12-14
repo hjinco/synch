@@ -5,7 +5,15 @@ The active sync path still writes v2. Section 8 describes the shared server
 GC and request handling. The v3 protocol, schema and transfer protections
 are planned for a follow-up PR.
 
-After activation, **every new or edited file uses the same v3 block format**.
+**v3 is the default for writes. The plugin and CLI read both v2 and v3.**
+At launch, the server requires the [first plugin release with v3 support](#release-checks-during-sync)
+or later for every vault. New vaults start on v3. During rollout, the
+updated clients keep the v2 writer only for existing vaults explicitly
+on v2. Once a vault switches to v3, all devices write v3 there.
+[Retire the v2 writer](#retiring-the-v2-writer) after stabilization.
+Existing v2 files and history stay readable in place.
+
+After activation, every new or edited file uses the same v3 block format.
 Partition plaintext with FastCDC 2020 using fixed 1/4/8 MiB minimum, target
 and maximum sizes. Reference the block directly when there is one cut.
 For two or more occurrences, reference a manifest that orders the blocks.
@@ -14,7 +22,7 @@ For two or more occurrences, reference a manifest that orders the blocks.
 | --- | --- | --- |
 | `block` | One block, including an authenticated zero-length block for an empty file | Decrypt the block as the file |
 | `manifest` | Two or more block occurrences | Read Manifest v1, any index pages and the blocks in order |
-| `whole` | Existing v2 content only | Decode the original v2 ciphertext |
+| `whole` | v2 content, read-only after activation | Decode the original v2 ciphertext |
 
 The root kind selects the decoder. **v3 uses hierarchical membership from
 the first release.** Count block occurrences before deduplication.
@@ -67,8 +75,11 @@ and upload support independently, using only Obsidian plugin capabilities.
 
 ## 2. Engine contract
 
-Rust owns ordering, conflicts and retries. The content layer converts a
-stable source into a publishable reference and verifies reads before installation.
+Rust owns ordering, conflicts and retries. The shared engine selects one
+writer per vault from the [current policy](#protocol-capabilities). Keep
+version-specific planning, encryption, transfer and commit logic inside
+each writer. The v3 path takes a stable source and verifies reads before
+installation.
 
 ```text
 plan = mutation.prepare(edit, previous, hostCapabilities, vaultPolicy)
@@ -91,13 +102,31 @@ install.publishIfUnchanged(verified)
   Recompute cuts on edits, merges and conflict copies. Growing or shrinking
   a file can change the root kind in an ordinary edit. Preserve the entry
   ID across these changes and retain older versions until GC.
-  Existing v2 files migrate on edit without a vault-wide rewrite.
+  After activation, existing v2 files migrate on edit without a vault-wide rewrite.
   Reading and scanning never trigger migration.
 - A source exposes bounded sequential reads and identity checks. Random
   access is optional. Only a ready result permits commit. Distinguish source
   changes, retry deadlines, cancellation, quota, space and unsupported hosts.
   Ignore stale completions for a different operation, content reference
   or key version.
+
+### v3 write paths
+
+After activation, all new commits use v3 revision metadata, even when
+they reference an existing `whole` object.
+
+| Operation | Content transfer | Committed reference |
+| --- | --- | --- |
+| Create, edit, merge or publish a conflict copy | Plan and seal a v3 transfer | `block` or `manifest` |
+| Rename without changing content | None | Exact current root of this entry |
+| Restore an authorized file version | None | Exact root of the retained version of this entry |
+| Delete or restore a tombstone | None | Null |
+
+Only a rename or authorized restore can carry forward a `whole` root.
+An unpublished v2 blob, a local cache hit or a matching file hash cannot
+authorize reuse. A rename with changed bytes follows the edit path.
+For a metadata-only operation, verify the selected revision and commit
+directly without opening a transfer.
 
 ## 3. Content and encryption
 
@@ -283,7 +312,9 @@ content key version, length and file digest inside the encrypted revision.
 A tombstone has a null content reference, content key version, length and digest.
 
 On rename or restore, seal the revision under the current metadata key
-while preserving the original content key version. Keep old keys available
+while preserving the original content key version. For a legacy `whole`
+root preserve any unknown length or digest as unknown. Only `whole`
+allows such omissions on a live revision. Keep old keys available
 to authorized readers while current files, history or recovery need them.
 When editing under a new content key, encrypt all blocks and pages with fresh IDs.
 A password change that only rewraps the same key does not require new cuts
@@ -327,7 +358,8 @@ minimum cut size, use the sole block directly. Reserve for the actual
 buffer bound and acquire additional capacity before growing the window.
 Three desktop slots reserve 108 MiB, leaving
 28 MiB after the notes reserve. One mobile slot leaves 20 MiB after notes.
-The current v2 admission policy stays in effect until v3 integration.
+Keep the current whole-file upload admission policy only for the
+temporary v2 writer. Apply the v3 budget to v3 transfers.
 Measure process RSS separately.
 
 Acquire capacity before allocating or locking paths. Release buffers after
@@ -360,11 +392,19 @@ Otherwise report an unsupported legacy read and keep syncing other files.
 
 ### Release checks during sync
 
+At v3 launch, set `minClientVersion["obsidian-plugin"]` in
+[metadata.json](../apps/api/metadata.json) to the version of the first
+published Obsidian plugin that implements v3. Apply this minimum on
+Cloudflare and self-hosted servers, even for vaults still writing v2.
+The CLI has its own minimum. The plugin and CLI in turn require the
+first v3 server release or later.
+
 The plugin and CLI send their installed version in the first `hello` on
 every sync WebSocket, including reconnects and isolated history sessions.
 They do not call HTTP `version-check` at startup or before sync. Sign-in,
 ordinary HTTP requests and sync token issuance and renewal are independent
-of this check.
+of this check. This example uses an illustrative version and omits
+[capabilities](#protocol-capabilities) for brevity.
 
 ```json
 {
@@ -377,10 +417,10 @@ of this check.
 ```
 
 1. The server compares `clientVersion` (strict `x.y.z`) with the
-   `minClientVersion` entry for `obsidian-plugin` or `cli` in
-   [metadata.json](../apps/api/metadata.json). Only heartbeats are
-   allowed before a successful hello apart from the hello itself.
-2. If the client is too old, close with code `4406` and reason
+   `minClientVersion` entry for `obsidian-plugin` or `cli`. Until hello
+   succeeds, accept only `hello` and heartbeats.
+2. At v3 launch, reject clients below the minimum and clients missing
+   `clientType` or `clientVersion`. Close with code `4406` and reason
    `update_required` before sending `hello_ack`. Otherwise store the
    client type and version in the socket session and include the server
    release from `metadata.json` as `apiVersion` in `hello_ack`.
@@ -393,28 +433,50 @@ of this check.
    and numeric build, with the unsuffixed release first. A missing,
    malformed or older release stops sync with `server_update_required`.
    Prompt for a server update and stop automatic retries.
-4. On wake the Durable Object compares each restored client's version
-   against its own current minimum. Close only outdated connections
-   with `4406`. No policy snapshot, broadcast or polling is needed.
+4. When enforcing the new minimums, recheck open sessions before
+   accepting further sync operations. On wake the Durable Object repeats
+   the check for restored sessions. Close outdated sessions and those
+   missing a client identity with `4406`.
 5. On `4406`, stop automatic retries, preserve local state and prompt
    for a client update. The code alone is sufficient. If the close
    frame is lost, normal reconnection repeats the check in `hello`.
 
-During rollout, allow legacy plugins to omit both fields together and
-keep existing attachments without a client identity usable. Keep
+Until the v3 release checks take effect, legacy plugins may omit both
+fields together and existing attachments may lack a client identity. Keep
 `GET /v1/obsidian-plugin/version-check` and its `apiMajor: 1` field
 for those plugins. A claimed version is a compatibility hint. Vault
 safety still depends on enforcing the protocol capabilities below.
 
 ### Protocol capabilities
 
-Keep the `synch.v1` WebSocket subprotocol. Clients advertise supported
-content versions and root kinds in `hello`. Support for v3 includes both
-inline and paged membership. A missing capability list implies a legacy
-client. Return `minReaderVersion`, `writeVersion`,
-`writesPaused` and object limits in `hello_ack` for
-capable clients. Enforce the stored policy on every operation, including
-HTTP and existing connections. A handshake cannot grant permanent access.
+Keep the `synch.v1` WebSocket subprotocol. In `hello`, distinguish readable
+formats from writable formats. The plugin and CLI advertise reads of
+`whole`, `block` and `manifest`, including inline and paged membership.
+Advertise both write versions during rollout and only v3 after removing
+the v2 writer. Require capabilities at v3 launch, including on vaults
+awaiting activation.
+
+The minimum API release establishes server compatibility. Each vault
+controls activation independently. Return `minReaderVersion`, `writeVersion`
+and object limits in `hello_ack`.
+Refresh policy on reconnect and on `policy_updated`. Revalidate or close
+existing sessions when the policy changes. Enforce the stored policy on
+every HTTP and WebSocket operation, including requests already queued.
+
+Use the [vault state table](#rollout-sequence) for every new write.
+Require a supported reader version and an explicit `writeVersion` supported
+by the client. Never infer the writer from `apiVersion`, a file's root kind
+or a zero size limit. On a missing, inconsistent or unsupported policy,
+keep local edits queued and show the reason. A [vault sync pause](#pausing-sync)
+stops both reads and writes regardless of the selected writer.
+
+Record offline edits without choosing a writer from stale policy.
+Bind each prepared mutation and retry to its vault and write version.
+Recheck policy before dispatch and at server admission and publication.
+On activation, stop sending v2 requests and
+[reconcile pending work](#upgrading-a-device-with-pending-work).
+Never try the other writer after a timeout, quota failure, unsupported
+device operation or protocol error.
 
 Ship small block PUT batching on both servers and in the shared client
 with v3. Advertise the following optional transport field in `hello_ack`
@@ -438,8 +500,9 @@ version. The normal write policy still applies.
 
 ### Content references and transfers
 
-Use `contentRef = { rootKind, rootId }` in negotiated entry, history,
-commit and restore messages. The kind identifies the content format.
+Vaults still on v2 use the existing v2 write protocol. The following
+rules describe v3. Use `contentRef = { rootKind, rootId }` in negotiated
+entry, history, commit and restore messages. The kind identifies the content format.
 `whole` uses v2, while `block` and `manifest` use v3. A new upload also
 supplies `transferId`. Deletion uses a null reference.
 
@@ -790,7 +853,7 @@ journal from this count. Both runtimes use the same SQL and invariants.
 | --- | --- |
 | `entries`, `entry_versions` | Keep both schemas unchanged. Use `blob_id` to look up the root kind. |
 | `blobs` | Extend the existing inventory with object kind, ownership, generation, integrity and GC state. |
-| `coordinator_state` | Add reader and writer versions, write pause and usage epoch. |
+| `coordinator_state` | Add reader and writer versions and the usage epoch. |
 | `maintenance_jobs`, `local_vault_connections`, `sync_access_revocations` | Keep existing tables. Schedule expiry and GC through the shared scheduler. |
 | `object_members` | One row per direct parent and distinct child. Shared pages own one immutable set of block edges across all parents. |
 | `transfers` | Pin one root per upload, device read lease or server-managed block GET. Keep upload progress counters on the session. |
@@ -894,8 +957,11 @@ confirmed object or share a staged reservation between uploads.
    A failed or unresolved write cannot seal the transfer. Only the
    subsequent commit publishes the revision.
 5. **Publish.** Check access and receipts as in section 5. For a new mutation,
-   recheck write policy, base revision, lease and sealed state. Commit entry,
-   history, root references, cursor, receipt and session completion atomically.
+   recheck write policy and base revision. Require a valid lease and sealed
+   transfer for uploaded content. For [operations without a transfer](#v3-write-paths),
+   validate the current or historical reference, or the tombstone, instead.
+   Commit entry, history, root references, cursor, receipt and any transfer
+   completion atomically.
    Broadcast after commit. Sealing, publication and read renewal touch a
    bounded number of rows regardless of file size.
 
@@ -963,12 +1029,12 @@ per file. Self-hosted vaults use zero for unlimited size.
 **v3 active.** Remove the per-file cap on every plan. Derive the effective
 limit from the vault's write version. Set `policy.maxFileSizeBytes` to zero
 in `hello_ack` and `policy_updated` for compatibility, including after plan
-changes and while v3 writes are paused. Ignore the legacy column for v3
-reservations and commits. Keep the logical length encrypted. Continue to
-enforce vault quota, metadata capacity and the format bounds in section 3.
+changes. Ignore the legacy column for v3 reservations and commits. Keep
+the logical length encrypted. Continue to enforce vault quota, metadata
+capacity and the format bounds in section 3.
 Distinguish these failures from the v2 `file_too_large` policy.
 
-On activation or reconnect, [recheck blocked edits](../crates/sync-runtime/src/push/blocked.rs)
+On activation or reconnect to a v3 vault, [recheck blocked edits](../crates/sync-runtime/src/push/blocked.rs)
 under the entry lock. Replan still-current edits blocked only by
 `file_too_large` from verified sources and clear their size warnings.
 Preserve other deferrals, local changes and the original edit base.
@@ -1085,7 +1151,7 @@ independently. The server sends no GC messages or temporary rejection codes.
    If space is still insufficient, return `413 quota_exceeded` for a
    single allocation or the item-level quota result for a small PUT batch.
 
-Access revocation and repair pauses take precedence when a request resumes.
+Access revocation and [vault sync pauses](#pausing-sync) take precedence when a request resumes.
 On vault removal or shutdown, reject queued work and let admitted operations
 and any outstanding deletion settle before releasing the database.
 
@@ -1478,18 +1544,17 @@ an unresolved rename and retry when capabilities, revision or intent change.
 - [ ] Deploy the server that returns `apiVersion` in `hello_ack` before
   releasing clients that require it. At v3 launch, set the shared Rust
   `MIN_SUPPORTED_API_VERSION` to the first compatible v3 server release.
-- [ ] Set each `minClientVersion` entry in
-  [metadata.json](../apps/api/metadata.json) to that client's first
-  v3-capable release. Keep it fixed across compatible deployments.
-- [ ] Require client information in `hello` before enabling v3 writes.
-  Revalidate or close pre-transition sessions with no recorded client.
-  Verify [release checks](#release-checks-during-sync) at initial hello,
-  on reconnect and on wake after changing each minimum independently.
+- [ ] Set the [plugin minimum](#release-checks-during-sync) and the
+  independent `minClientVersion.cli` to their first v3-capable releases.
+  Keep them fixed across compatible deployments. Require identity and
+  capabilities in `hello` and revalidate sessions open at launch.
 - [ ] Enforce the vault's protocol policy on HTTP and WebSocket operations,
   including sessions already open at activation. Keep the legacy HTTP
   endpoint and `apiMajor` until older plugins no longer rely on them for
   update notices. Revisit the `plugin-version` module name and move the
   shared sync policy when retiring the legacy HTTP route.
+- [ ] Verify writer selection and the transition of pending work on the
+  plugin and CLI against both Cloudflare and self-hosted servers.
 
 ### Rollout sequence
 
@@ -1497,7 +1562,7 @@ an unresolved rename and retry when capabilities, revision or intent change.
    cryptographic vectors, small PUT batch framing and error handling.
    Ship the batch route and single PUT fallback on both runtimes. Add v3
    protection checks to the shared server GC. Ship the GC changes and v3
-   support together, with v2 defaults.
+   support together. Preserve the existing policy on migrated vaults.
    Verify migrations, storage, transfers and receipts with a test client
    before enabling v3 for any production vault.
 2. Extend the shared engine, native and plugin adapters with bounded sources
@@ -1505,26 +1570,113 @@ an unresolved rename and retry when capabilities, revision or intent change.
    symlink checks and Obsidian event handling. Verify bounded v2 current and
    history reads. Initialize both durable cursors from the last safe checkpoint.
    Test paged reconciliation, interruption, moves and reinclusion.
-3. Ship typed references, journals, all readers, the small PUT scheduler
-   and the `before_v3` history reason. Verify Rust and Wasm against shared
-   vectors. Exercise CLI, desktop and mobile independently.
-4. Pause new writes, resolve ambiguous commits and drain or reject pending
-   legacy uploads. Recheck capabilities on existing sessions and reconnects.
-   Switch both versions atomically per vault, then resume compatible clients.
-   Replan unpublished edits from verified sources. Never silently downgrade.
+3. Ship both readers and both writers in the first v3 plugin and CLI.
+   The temporary v2 writer still requires a v3-capable server.
+   Verify typed references, journals, small PUT scheduling and `before_v3`
+   history with shared Rust and Wasm vectors. Exercise CLI, desktop and
+   mobile independently. Make compatible releases available before
+   enforcing the new client minimums.
+4. At launch, enforce the release checks on all vaults. Start new vaults
+   on v3. Activate existing vaults in stages. For each selected vault,
+   use the [coordinator's admission control](../apps/api/src/server/engine/application/vault/activity.ts)
+   to briefly queue new sync reads and writes while admitted operations
+   finish. Serialize this with [quota cleanup](#scheduling-and-quota-pressure).
+   If the drain times out or sync is paused, defer activation.
+5. In one transaction, check that sync is still enabled for the vault
+   and switch both versions to 3. Release queued requests on every exit
+   and recheck access and the stored policy before serving them.
+   Refresh existing sessions. After a restart or on first access to an
+   idle vault, use the committed versions to determine whether activation
+   is still needed. Devices [reconcile pending work](#upgrading-a-device-with-pending-work)
+   when they reconnect. Activation does not wait for offline devices.
 
-| Vault state | min_reader_version | write_version | writes_paused |
-| --- | ---: | ---: | ---: |
-| Migrated, v2 active | 2 | 2 | 0 |
-| Preparing activation | 2 | 2 | 1 |
-| v3 active | 3 | 3 | 0 |
-| v3 publication suspended | 3 | 3 | 1 |
+| Vault state | min_reader_version | write_version | Client action during rollout |
+| --- | ---: | ---: | --- |
+| Existing vault awaiting activation | 2 | 2 | Write v2 only |
+| New or activated vault | 3 | 3 | Write v3 only |
 
-The write pause blocks new uploads, content changes, renames, deletes and
-restores. Allow authorized reads, receipt replay, cancellation and cleanup.
-The broader repair pause and access revocations take precedence. After v3
-activation, roll back by pausing writes. Keep v3 readers, history and GC
-available. Never lower either version while v3 content remains reachable.
+Storage PUTs can outlive the coordinator operation. After activation,
+reject all v2 writes, including commits on sessions opened before the
+switch. A late PUT cannot publish a revision. Protect and charge outstanding
+reservations until safe cleanup. A v3 restore can still reference an
+authorized `whole` revision.
+
+### Pausing sync
+
+If v3 has a regression, stop further activations and use the existing
+[`sync-pause` operation](../apps/api/src/server/modules/sync/http/admin-routes.ts)
+on affected vaults. Close their sync sockets and reject both reads and
+writes with `sync_paused`, including downloads, history and restores.
+Recheck the pause before publishing a revision. Let storage operations
+already in flight settle safely. Keep local edits and journals intact.
+Unaffected vaults continue using their selected writer.
+
+The [token service](../apps/api/src/server/modules/sync/access/service.ts)
+currently lets clients clear manual pauses with `resumeSync`. Identify
+rollout incidents in the existing `sync_pause_reason` and keep the pause
+in force until an operator calls `sync-resume` after the fix. Preserve
+repair pauses. Never downgrade an activated vault to v2.
+
+The [plugin](../apps/obsidian-plugin/src/app/plugin-controller.ts)
+disables automatic sync on `sync_paused`. Affected users re-enable it
+after recovery. Routine activation therefore queues requests without
+sending `sync_paused`.
+
+### Upgrading a device with pending work
+
+Upgrading the app alone keeps the vault's writer unchanged. Once the
+device observes v3 activation, reconcile pending v2 work before sending
+new writes for that entry. This also applies after an offline upgrade.
+Authenticate existing records, preserve the original edit base and
+recheck local changes under lock. Persist the replacement plan or
+confirmed outcome before retiring the old record.
+
+| State at activation | Action |
+| --- | --- |
+| Interrupted install or merge | Recover the original operation first. Preserve both versions if recovery cannot safely finish. |
+| Local content change known to be uncommitted | Verify the live source and plan a fresh v3 mutation and transfer. Leave unused v2 staging to server cleanup. |
+| Unsent rename, deletion or restore | Recheck the base and any restore source, then use the [v3 commit rules](#v3-write-paths). |
+| Blocked solely by `file_too_large` | [Recheck the current edit](#7-quota-and-accounting). Preserve unrelated blocks and exclusions. |
+| Commit may have reached the server | Resolve its outcome before replacing the mutation or uploading bytes. Keep unresolved work pending. |
+
+Treat an unknown send state as a possible commit. The
+[v2 server](../apps/api/src/server/engine/application/entries/commit-replay.ts)
+remembers only the latest mutation per entry. [v2 restores](../apps/api/src/server/engine/application/entries/restore.ts)
+have no client mutation ID. A missing v3 receipt cannot prove that a v2
+commit failed. Compare authenticated remote state with the original
+base and intended change. Apply a confirmed acknowledgement once and
+preserve newer edits. Never replay an ambiguous restore automatically
+or submit a v2 mutation to probe its status after activation. If a source
+or key is unavailable, retain the work and continue with independent entries.
+
+### Retiring the v2 writer
+
+Remove the temporary writer in a later release once all of these hold.
+
+- All supported deployments can activate existing vaults, including idle
+  vaults and self-hosted installations upgrading directly from v2.
+- The staged rollout has completed. Verify that no active vault still
+  needs v2 writes and no unresolved v2 upload needs the old handlers.
+- Compare sync failures, stuck edits and conflicts with the pre-rollout
+  baseline. Resolve outstanding v3 regressions. The
+  [upgrade checks](#implementation-checks) must pass on desktop, mobile
+  and CLI with the v2 writer disabled.
+
+Remove legacy PUTs, v2 upload preparation, retry and repair dispatch,
+and v2 file size admission from clients. A client without that writer
+keeps edits pending on a vault still reporting `writeVersion = 2` and
+shows that activation is required. Retire server-side v2 write handlers
+only after draining legacy operations. Keep the migration path, accounting
+and GC.
+
+Retain [v2 reads](#legacy-reads), metadata authentication and old keys
+for current files, history and recovery. The [merge cache](../crates/sync-runtime/src/pull/payload/download.rs),
+[merge journal](../crates/sync-runtime/src/pull/payload/merge.rs) and
+[replacement backup](../crates/sync-runtime/src/recovery/host/install.rs)
+also use v2 encryption. Separate encrypted local snapshots from upload
+buffers. Move new snapshots to a versioned, authenticated local format
+before removing the v2 encoder. Never upload recovery ciphertext. Keep
+decoders for existing records.
 
 ### Later transport improvements
 
@@ -1605,8 +1757,40 @@ metadata, bounded fixtures and simulated storage responses on Cloudflare
 and Node. A physical 1 TB test vault is unnecessary.
 
 - Upgrade populated 0009 databases using the bundled and filesystem
-  migrations. Verify the three new tables, v2 defaults, unchanged keys,
-  preserved limits and counters, and ordered purge with foreign keys enabled.
+  migrations. Verify the three new tables, preserved v2 policy, unchanged
+  keys, limits and counters, and ordered purge with foreign keys enabled.
+  Create a fresh vault at launch and verify its first policy is `(3, 3)`.
+- Test both vault versions with the first v3 plugin, a newer release
+  and the preceding release. Accept the first two. Reject the older
+  plugin and missing identities with `4406` before `hello_ack`. Repeat
+  on reconnect, with sessions open at launch and on Durable Object wake.
+  Verify changing the plugin minimum leaves the CLI minimum unchanged.
+- Exercise every [rollout state](#rollout-sequence) on the plugin and CLI.
+  On the same server, sync an existing v2 vault and a new v3 vault.
+  Verify each uses only its selected writer across reconnects and retries.
+  Reject a server below the API minimum even with the v2 writer present.
+  Missing or invalid policy must block new writes.
+- Activate during a v2 PUT, then complete the old request. Reject v2
+  publication over both existing and new sessions. Check queued reads
+  and writes after a successful switch and a drain timeout. Neither
+  should disable automatic sync. Force a v3 upload failure and assert
+  zero v2 writes. With the v2 writer removed, verify that unactivated
+  vaults retain their queued edits.
+- [Pause sync](#pausing-sync) during a transfer. Verify socket closure,
+  rejection of new reads, history queries and writes, and no publication
+  by in-flight work. Verify other vaults still sync and a token request
+  with `resumeSync` cannot clear the incident pause. Resume after the fix
+  and re-enable sync on the plugin. Check that the writer is unchanged,
+  local edits survive and a repair pause cannot be cleared manually.
+- Upgrade offline devices with each [pending state](#upgrading-a-device-with-pending-work).
+  Interrupt recovery before and after each durable change. Include a lost
+  v2 reply followed by another edit, an ambiguous restore and an evicted
+  retry cache. Verify no duplicate revisions, lost edits or premature
+  checkpoint advances. Replay old encrypted journals with the v2 writer removed.
+- Read, rename and restore a `whole` revision without uploading content.
+  Check that the root ID and ciphertext stay unchanged and the new revision
+  authenticates the reference. Edit it to produce a `block` or `manifest`
+  and verify the original remains readable through `before_v3` history.
 - Exercise every plan before and after activation. Check initial and updated
   policies, reconnects and a plan change. Allow files above former caps
   within quota. Requeue only size-blocked edits. Check quota and format
@@ -1746,6 +1930,12 @@ the migration. Measure upgrade time on populated vaults before deployment.
 New CHECK constraints and indexes can scan existing rows. Keep foreign keys
 enabled and verify the legacy usage counter and object keys after upgrade.
 
+The SQL defaults of `2` preserve existing coordinator rows during migration.
+At v3 launch, [vault initialization](../apps/api/src/server/engine/adapters/sqlite/coordinator-state-store.ts)
+must explicitly insert `min_reader_version = 3` and `write_version = 3`
+for a new vault. Existing vaults follow the
+[activation sequence](#rollout-sequence), even on a delayed first open.
+
 ```sql
 ALTER TABLE blobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'whole'
     CHECK (kind IN ('whole', 'block', 'manifest', 'page'));
@@ -1766,8 +1956,6 @@ CREATE UNIQUE INDEX idx_storage_generation ON blobs(storage_generation)
     WHERE storage_generation IS NOT NULL;
 ALTER TABLE coordinator_state ADD COLUMN min_reader_version INTEGER NOT NULL DEFAULT 2;
 ALTER TABLE coordinator_state ADD COLUMN write_version INTEGER NOT NULL DEFAULT 2;
-ALTER TABLE coordinator_state ADD COLUMN writes_paused INTEGER NOT NULL DEFAULT 0
-    CHECK (writes_paused IN (0,1));
 ALTER TABLE coordinator_state ADD COLUMN usage_epoch INTEGER NOT NULL DEFAULT 0
     CHECK (usage_epoch >= 0);
 
