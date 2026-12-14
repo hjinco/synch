@@ -1,6 +1,7 @@
 import type {
 	CurrentEntry,
 	CommittedEntry,
+	MutationHead,
 } from "../../domain/replication/revision";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, lt, lte, or, sql } from "drizzle-orm";
 import { compareIds, idBatches } from "./id-batches";
@@ -99,6 +100,19 @@ export class CoordinatorEntryStore {
 			.orderBy(desc(entries.updatedAt), desc(entries.entryId))
 			.limit(limit)
 			.all();
+	}
+
+	readMutationHeads(entryIds: readonly string[]): MutationHead[] {
+		const { entries } = doSchema;
+		return idBatches(entryIds).flatMap(ids => this.handle.db.select({
+			entryId: entries.entryId,
+			revision: entries.revision,
+			updatedSeq: entries.updatedSeq,
+			lastMutationId: entries.lastMutationId,
+		})
+			.from(entries)
+			.where(inArray(entries.entryId, ids))
+			.all());
 	}
 
 	readEntry(entryId: string): CurrentEntry | null {

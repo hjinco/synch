@@ -1,4 +1,3 @@
-import type { BlobOperationLocks } from "./operation-locks";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import {
 	decideBlobReferenceChange,
@@ -10,16 +9,13 @@ import {
 	type PublicationStatus,
 	type V2BlobFacts,
 } from "../../domain/blobs/access-policy";
-import type { CommitResult, Mutation } from "../../domain/replication/types";
+import type { Mutation } from "../../domain/replication/types";
 
 type Stores = Pick<CoordinatorStores, "blobs" | "blobReferences">;
 
-export type CommitReferenceDependencies = {
-	blobLocks: BlobOperationLocks;
-	blobExists: (vaultId: string, blobId: string) => Promise<boolean>;
-};
+export type BlobExists = (vaultId: string, blobId: string) => Promise<boolean>;
 
-type CheckReference = (
+export type CheckReference = (
 	mutation: Mutation,
 	stores: Stores,
 	now: number,
@@ -29,33 +25,34 @@ function referencedBlobId(mutation: Mutation) {
 	return mutation.op === "upsert" ? mutation.blobId : null;
 }
 
-/** Protect preflight from restaging. GC skips those IDs, but a purge can
- * still remove history before the transaction checks the reference. */
-export function withCommitReferences(
-	{ blobLocks, blobExists }: CommitReferenceDependencies,
-	vaultId: string,
-	mutations: readonly Mutation[],
-	commit: (check: CheckReference) => CommitResult,
-): Promise<CommitResult> {
+export function commitBlobIds(mutations: readonly Mutation[]): ReadonlySet<string> {
 	const ids = new Set<string>();
 	for (const mutation of mutations) {
 		const id = referencedBlobId(mutation);
 		if (id) ids.add(id);
 	}
-	return blobLocks.run(ids, async () => {
-		const missing = new Set<string>();
-		await Promise.all(Array.from(ids, async (id) => {
-			if (!(await blobExists(vaultId, id))) missing.add(id);
-		}));
-		return commit((mutation, stores, now) => {
-			const id = referencedBlobId(mutation);
-			if (!id) return "available";
-			// History may have been purged while object preflight was in flight.
-			return v2PublicationStatus(missing.has(id)
-				? { exists: false }
-				: { exists: true, blob: v2BlobFacts(stores, id, now) });
-		});
-	});
+	return ids;
+}
+
+/** Hold the blob locks through the transaction. GC skips those IDs, but
+ * a purge can still remove history while object preflight is in flight. */
+export async function preflightCommitReferences(
+	blobExists: BlobExists,
+	vaultId: string,
+	ids: ReadonlySet<string>,
+): Promise<CheckReference> {
+	const missing = new Set<string>();
+	await Promise.all(Array.from(ids, async (id) => {
+		if (!(await blobExists(vaultId, id))) missing.add(id);
+	}));
+	return (mutation, stores, now) => {
+		const id = referencedBlobId(mutation);
+		if (!id) return "available";
+		if (!ids.has(id)) throw new Error("commit reference was not checked");
+		return v2PublicationStatus(missing.has(id)
+			? { exists: false }
+			: { exists: true, blob: v2BlobFacts(stores, id, now) });
+	};
 }
 
 function v2BlobFacts(stores: Stores, id: string, now: number): V2BlobFacts | null {

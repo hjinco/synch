@@ -9,7 +9,7 @@ export class BlobOperationLocks {
 		return ids.filter(id => !this.tails.has(id));
 	}
 
-	async run<T>(ids: ReadonlySet<string> | readonly string[], operation: () => Promise<T>): Promise<T> {
+	async run<T>(ids: ReadonlySet<string> | readonly string[], operation: (waited: boolean) => Promise<T>): Promise<T> {
 		const release = Promise.withResolvers<void>();
 		const previous = new Set<Promise<void>>();
 		for (const id of ids) {
@@ -20,7 +20,7 @@ export class BlobOperationLocks {
 
 		try {
 			if (previous.size > 0) await Promise.all(previous);
-			return await operation();
+			return await operation(previous.size > 0);
 		} finally {
 			for (const id of ids) {
 				if (this.tails.get(id) === release.promise) this.tails.delete(id);

@@ -1,6 +1,6 @@
 import type { PublicationStatus } from "../blobs/access-policy";
 import { captureEntryHistory, type MutationOrigin } from "./history-policy";
-import { revisionConflict, type CurrentEntry, type EntryVersionCapture, type CommittedEntry } from "./revision";
+import { revisionConflict, type CurrentEntry, type EntryVersionCapture, type CommittedEntry, type MutationHead } from "./revision";
 import type { CommitMutationAcceptedBatchResult, CommitMutationRejectedBatchResult, EntryAuthor, Mutation } from "./types";
 
 export type EntryMutationDecision =
@@ -27,7 +27,7 @@ type MutationFacts = {
 
 export function resolveMutationReplay(
 	mutation: Mutation,
-	current: CurrentEntry | null,
+	current: MutationHead | null,
 	duplicate: boolean,
 ): Exclude<EntryMutationDecision, { status: "apply" }> | null {
 	const { entryId, mutationId } = mutation;

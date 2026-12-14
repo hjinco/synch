@@ -71,8 +71,8 @@ it("restores eligible items, keeps the previous ciphertext in history and report
 	const { entries, list, history, restore } = await historyFixture();
 	const result = await entries.restore(author, { restores: [
 		{ ...restore, baseRevision: 1 },
-		{ ...restore, op: "delete", blobId: null },
 		restore,
+		{ ...restore, op: "delete", blobId: null },
 		// Both requests were prepared at revision 3. Only the first can apply.
 		restore,
 	] });
@@ -80,8 +80,8 @@ it("restores eligible items, keeps the previous ciphertext in history and report
 		cursor: 4, broadcastCursor: 4,
 		results: [
 			{ status: "rejected", code: "stale_revision", expectedBaseRevision: 3, receivedBaseRevision: 1 },
-			{ status: "rejected", code: "version_mismatch" },
 			{ status: "accepted", restoredFromVersionId: restore.versionId, restoredFromRevision: 2, cursor: 4, revision: 4 },
+			{ status: "rejected", code: "version_mismatch" },
 			{ status: "rejected", code: "stale_revision", expectedBaseRevision: 4, receivedBaseRevision: 3 },
 		],
 	});

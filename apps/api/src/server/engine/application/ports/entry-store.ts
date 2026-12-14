@@ -3,6 +3,7 @@ import type {
 	EntryVersionRecord,
 	CurrentEntry,
 	CommittedEntry,
+	MutationHead,
 } from "../../domain/replication/revision";
 import type {
 	DeletedEntry,
@@ -24,6 +25,7 @@ export interface EntryStore {
 		now: number,
 		limit: number,
 	): DeletedEntry[];
+	readMutationHeads(entryIds: readonly string[]): MutationHead[];
 	readEntry(entryId: string): CurrentEntry | null;
 	upsertEntry(input: CommittedEntry): void;
 }

@@ -10,6 +10,8 @@ export type CurrentEntry = {
 	lastMutationId: string | null;
 };
 
+export type MutationHead = Pick<CurrentEntry, "entryId" | "revision" | "updatedSeq" | "lastMutationId">;
+
 export function revisionConflict(current: Pick<CurrentEntry, "revision"> | null, received: number) {
 	const expected = current?.revision ?? 0;
 	if (expected === received) return null;
