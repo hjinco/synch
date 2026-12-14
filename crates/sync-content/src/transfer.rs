@@ -3,32 +3,16 @@
 
 mod driver;
 mod queue;
-pub use driver::{Driver, Host, UploadFailure};
+pub mod v2;
+pub use driver::{Driver, Host, Outcome};
 pub use queue::Direction;
 use queue::Transfers;
+pub use v2::Uploaded;
 
-/// The server's answer to one blob upload.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Uploaded {
-    Ready,
-    Quota,
-    TooLarge,
-}
-
-impl Uploaded {
-    /// Other failures keep their original error for retry and session handling.
-    pub fn rejection(status: u16, code: &str) -> Option<Self> {
-        match (status, code) {
-            (413, "quota_exceeded") => Some(Self::Quota),
-            (413, _) => Some(Self::TooLarge),
-            _ => None,
-        }
-    }
-}
-
-/// A duplicate upload needs no retry and contributes no new bytes to throughput.
-pub fn rejected_upload_bytes(status: u16) -> Option<f64> {
-    (status == 409).then_some(0.)
+/// Keep the original transport error for diagnostics and retries.
+pub enum UploadFailure<E> {
+    Host(E),
+    Rejected { error: E, status: u16, code: String },
 }
 
 pub fn congested(status: Option<u16>, name: Option<&str>, code: Option<&str>) -> bool {

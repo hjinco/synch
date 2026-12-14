@@ -1,6 +1,6 @@
 //! The queue owns each request until completion, even if its caller goes away.
 //! Host callbacks and waiter wakeups always run outside the queue borrow.
-use super::{Direction, Transfers, Uploaded, rejected_upload_bytes};
+use super::{Direction, Transfers};
 use std::{cell::RefCell, rc::Rc};
 use sync_platform::{Bytes, reply::Reply};
 
@@ -14,17 +14,11 @@ pub trait Host: sync_platform::Executor {
     fn end(log: &Self::Log, stage: &str, success: bool) -> Result<(), Self::Error>;
 }
 
-/// Only a server rejection can mean a duplicate, a quota limit or an oversized
-/// file. Host failures retain their identity even if they carry an HTTP status.
-pub enum UploadFailure<E> {
-    Host(E),
-    Rejected { error: E, status: u16, code: String },
-}
-
-// A quota or size rejection is a useful upload result, but still a failed
-// request for diagnostics and adaptive admission.
-enum Outcome<T, E> {
-    Transferred(T, f64),
+/// The caller interprets the protocol. The queue uses only the byte count
+/// on success or the original error on rejection for diagnostics and admission.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome<T, E> {
+    Transferred(T, usize),
     Rejected(T, E),
 }
 
@@ -102,7 +96,7 @@ impl<H: Host> Driver<H> {
                 self.state
                     .borrow_mut()
                     .queue
-                    .succeeded(direction, bytes, now - started);
+                    .succeeded(direction, bytes as f64, now - started);
                 Ok(value)
             }
             Ok(Outcome::Rejected(value, error)) => {
@@ -168,38 +162,20 @@ impl<H: Host> Driver<H> {
     ) -> Result<B, H::Error> {
         self.submit(Direction::Download, log, async move {
             let bytes = work.await?;
-            let size = bytes.len() as f64;
+            let size = bytes.len();
             Ok(Outcome::Transferred(bytes, size))
         })
         .await
     }
 
-    pub async fn upload(
+    /// Admit and run one upload. The job can return any typed response,
+    /// including a useful rejection that counts as a failed request.
+    pub async fn upload<T: 'static>(
         &self,
         log: H::Log,
-        size: f64,
-        work: impl Future<Output = Result<(), UploadFailure<H::Error>>> + 'static,
-    ) -> Result<Uploaded, H::Error> {
-        self.submit(Direction::Upload, log, async move {
-            match work.await {
-                Ok(()) => Ok(Outcome::Transferred(Uploaded::Ready, size)),
-                Err(UploadFailure::Host(error)) => Err(error),
-                Err(UploadFailure::Rejected {
-                    error,
-                    status,
-                    code,
-                }) => {
-                    if let Some(bytes) = rejected_upload_bytes(status) {
-                        return Ok(Outcome::Transferred(Uploaded::Ready, bytes));
-                    }
-                    match Uploaded::rejection(status, &code) {
-                        Some(reason) => Ok(Outcome::Rejected(reason, error)),
-                        None => Err(error),
-                    }
-                }
-            }
-        })
-        .await
+        work: impl Future<Output = Result<Outcome<T, H::Error>, H::Error>> + 'static,
+    ) -> Result<T, H::Error> {
+        self.submit(Direction::Upload, log, work).await
     }
 
     /// Stop admission immediately. Each caller can independently await both lanes.

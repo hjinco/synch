@@ -6,7 +6,7 @@ use crate::{
     operations::{FileHost, FileOperation},
     push::payload::Uploaded,
     scheduler::connection::{Abort, Socket},
-    transfer::{Driver, Host, UploadFailure},
+    transfer::{Driver, Host, UploadFailure, v2},
 };
 use std::rc::Rc;
 use sync_platform::Bytes;
@@ -85,9 +85,11 @@ impl<D: Host, H: FileHost<Error = D::Error> + 'static> BlobTransfers<H, D> {
     ) -> Result<Uploaded, D::Error> {
         let policy = self.policy.clone();
         let (vault, id, path) = (self.vault.clone(), id.to_owned(), path.to_owned());
+        let size = bytes.len();
         self.driver
-            .upload(log, bytes.len() as f64, async move {
-                send(vault, id, bytes, Box::new(move || policy.upload(&path))).await
+            .upload(log, async move {
+                let response = send(vault, id, bytes, Box::new(move || policy.upload(&path))).await;
+                v2::classify_upload(size, response)
             })
             .await
     }

@@ -17,7 +17,8 @@ fn completion_can_close_admission_before_release_and_all_closers_join_both_lanes
             request
         })
         .collect();
-    let mut upload = std::pin::pin!(driver.upload(Log::default(), 1., async { Ok(()) }));
+    let mut upload =
+        std::pin::pin!(driver.upload(Log::default(), async { Ok(Outcome::Transferred((), 1)) }));
     assert!(upload.as_mut().now_or_never().is_none());
     runtime.tick();
     assert_eq!(requests.remove(0).now_or_never(), Some(Ok(vec![0])));
@@ -35,7 +36,7 @@ fn completion_can_close_admission_before_release_and_all_closers_join_both_lanes
     for request in requests {
         assert!(request.now_or_never().unwrap().is_ok());
     }
-    assert_eq!(upload.now_or_never(), Some(Ok(Uploaded::Ready)));
+    assert_eq!(upload.now_or_never(), Some(Ok(())));
     assert_eq!(first.now_or_never(), Some(()));
     assert_eq!(second.now_or_never(), Some(()));
 }
@@ -64,7 +65,7 @@ fn dropping_waiters_does_not_cancel_queued_or_running_work() {
 
 #[test]
 fn only_server_rejections_change_upload_outcomes() {
-    use UploadFailure::*;
+    use crate::transfer::{UploadFailure::*, Uploaded, v2};
     let runtime = Runtime::default();
     let driver = Driver::new(runtime.clone());
     let rejected = |status, code: &str| Rejected {
@@ -79,12 +80,34 @@ fn only_server_rejections_change_upload_outcomes() {
         (rejected(503, "busy"), Err("server"), false),
         (Host("host"), Err("host"), false),
     ] {
-        let log = Log::default();
-        let mut request =
-            std::pin::pin!(driver.upload(log.clone(), 123., async move { Err(failure) }));
+        // A diagnostics failure cannot mask a host error or typed rejection.
+        let log = Log {
+            fail_end: !success,
+            ..Default::default()
+        };
+        let mut request = std::pin::pin!(driver.upload(log.clone(), async move {
+            v2::classify_upload(123, Err(failure))
+        }));
         assert!(request.as_mut().now_or_never().is_none());
         runtime.drain();
         assert_eq!(request.now_or_never(), Some(expected));
+        assert_eq!(*log.ends.borrow(), [success]);
+    }
+}
+
+#[test]
+fn upload_returns_the_protocol_reply_without_reclassifying_it() {
+    let runtime = Runtime::default();
+    let driver = Driver::new(runtime.clone());
+    for (reply, success) in [
+        (Outcome::Transferred(vec![409, 413], 32), true),
+        (Outcome::Rejected(vec![409, 413], "server"), false),
+    ] {
+        let log = Log::default();
+        let mut request = std::pin::pin!(driver.upload(log.clone(), async move { Ok(reply) }));
+        assert!(request.as_mut().now_or_never().is_none());
+        runtime.drain();
+        assert_eq!(request.now_or_never(), Some(Ok(vec![409, 413])));
         assert_eq!(*log.ends.borrow(), [success]);
     }
 }
@@ -121,7 +144,8 @@ fn uploads_fill_eight_slots_and_admit_one_waiter_per_completion() {
     let log = Log::default();
     let mut uploads = Vec::new();
     for _ in 0..13 {
-        let mut upload = Box::pin(driver.upload(log.clone(), 1., async { Ok(()) }));
+        let mut upload =
+            Box::pin(driver.upload(log.clone(), async { Ok(Outcome::Transferred((), 1)) }));
         assert!(upload.as_mut().now_or_never().is_none());
         uploads.push(upload);
     }
@@ -129,7 +153,7 @@ fn uploads_fill_eight_slots_and_admit_one_waiter_per_completion() {
     for (index, upload) in uploads.into_iter().enumerate() {
         assert_eq!(runtime.scheduled(), (13 - index).min(8));
         runtime.complete_one();
-        assert_eq!(upload.now_or_never(), Some(Ok(Uploaded::Ready)));
+        assert_eq!(upload.now_or_never(), Some(Ok(())));
     }
     assert_eq!(*log.ends.borrow(), [true; 13]);
     assert_eq!(runtime.scheduled(), 0);
