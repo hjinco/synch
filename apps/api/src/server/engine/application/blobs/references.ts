@@ -2,7 +2,7 @@ import type { CoordinatorStores } from "../ports/unit-of-work";
 import {
 	decideBlobReferenceChange,
 	type BlobReferenceChange,
-} from "../../domain/blobs/gc-policy";
+} from "../../domain/blobs/lifecycle";
 import {
 	canReadV2Blob,
 	v2PublicationStatus,

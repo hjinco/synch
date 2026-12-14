@@ -4,7 +4,7 @@ import type { BlobOperationLocks } from "./operation-locks";
 import { SyncCoordinatorApplicationError } from "../errors";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import { decideV2BlobStage, type BlobStageDecision } from "../../domain/blobs/policy";
-import { isBlobPinned } from "../../domain/blobs/gc-policy";
+import { isBlobPinned } from "../../domain/blobs/lifecycle";
 import type { CoordinatorStores, CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import type { SyncTokenVerifier } from "../ports/token-verifier";
 import type { VaultConnections } from "../ports/session";

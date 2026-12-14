@@ -1,6 +1,6 @@
-import type { BlobCollectionFacts } from "../../domain/blobs/gc-policy";
+import type { BlobLifecycleFacts } from "../../domain/blobs/lifecycle";
 
-export type BlobGcCandidate = BlobCollectionFacts & { blobId: string };
+export type BlobGcCandidate = BlobLifecycleFacts & { blobId: string };
 /** Captured in the claim transaction and carried through storage confirmation.
  * Legacy objects have a single key per ID and no physical generation. */
 export type DeletionClaim = Readonly<{

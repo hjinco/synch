@@ -3,7 +3,7 @@ import { VaultActivity } from "./application/vault/activity";
 import { BlobOperationLocks } from "./application/blobs/operation-locks";
 import { createStorageStatusBroadcast } from "./application/maintenance/storage-status-broadcast";
 import type { EngineRuntime } from "./application/ports/runtime";
-import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "./domain/blobs/gc-policy";
+import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "./domain/blobs/lifecycle";
 import { createBlobGc } from "./application/blobs/gc";
 import { createBlobOperations } from "./application/blobs/uploads";
 import { createConnections } from "./application/connections/operations";
