@@ -35,6 +35,7 @@ impl<H: Host> Payload<H> {
                 pending: plan.pending_mutation_id,
                 local_path: plan.local_path,
                 text: plan.text,
+                capture_id: plan.capture_id,
                 merge_source,
             },
             &self.reservation,

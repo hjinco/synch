@@ -10,7 +10,7 @@ import {
   type EntryLookup,
   type EntryReads,
   type SyncStore,
-  type TextMergeJournal,
+  type FileWriteJournal,
 } from "@synch/sync-runtime/store";
 
 type TestSyncEntryInput = Omit<SyncEntryRow, "localMtime" | "localSize"> &
@@ -24,13 +24,13 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
   private connection: SyncConnection | null = null;
   private readonly entries = new Map<string, EntryRecord>();
   private readonly deferred = new Map<string, DeferredSyncFile>();
-  private readonly mergeIntents = new Map<string, PullWriteIntent>();
+  private readonly writeIntents = new Map<string, PullWriteIntent>();
   private readonly blobs = new Map<string, CachedSyncBlobRow>();
-  readonly textMerges: TextMergeJournal = {
-    get: async (id) => structuredClone(this.mergeIntents.get(id)),
-    listEntryIds: async () => [...this.mergeIntents.keys()],
-    put: async (intent) => { this.mergeIntents.set(intent.entryId, structuredClone(intent)); },
-    remove: async (id) => { this.mergeIntents.delete(id); },
+  readonly fileWriteJournal: FileWriteJournal = {
+    get: async (id) => structuredClone(this.writeIntents.get(id)),
+    listEntryIds: async () => [...this.writeIntents.keys()],
+    put: async (intent) => { this.writeIntents.set(intent.entryId, structuredClone(intent)); },
+    remove: async (id) => { this.writeIntents.delete(id); },
   };
   readonly deferredFiles: DeferredSyncFileStore = {
     get: async (id) => this.deferred.get(id),

@@ -52,10 +52,9 @@ pub enum PathClass {
 
 pub fn classify(path: &str, config_dir: &str) -> PathClass {
     let path = normalize(path);
-    if path
-        .split('/')
-        .any(|s| matches!(s, ".git" | ".trash" | ".synch" | "node_modules"))
-    {
+    if path.split('/').any(|s| {
+        s.eq_ignore_ascii_case(".synch") || matches!(s, ".git" | ".trash" | "node_modules")
+    }) {
         PathClass::ReservedNeverSync
     } else if !config_dir.is_empty() && path.split('/').next() == Some(config_dir) {
         PathClass::ReservedConfigManaged

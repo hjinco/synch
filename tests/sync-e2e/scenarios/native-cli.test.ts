@@ -120,10 +120,18 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
       await peer.sync();
       expect(await peer.vault.readText("local.md")).toBe("from Rust");
 
-      // Both sides edited the same binary offline. Preserve both versions on disk.
       await peer.write("conflict.png", new Uint8Array([1]));
       await peer.sync();
       await successful(["sync"]);
+      // A normal update of an existing binary must use the native capture
+      // path and leave no operation behind after the SQLite commit.
+      await peer.write("conflict.png", new Uint8Array([0, 255, 1]));
+      await peer.sync();
+      await successful(["sync"]);
+      expect([...await readFile(path.join(vault, "conflict.png"))]).toEqual([0, 255, 1]);
+      expect(await readdir(path.join(vault, ".synch", "replacements-v1", "cli"))).toEqual([]);
+
+      // Both sides edited the same binary offline. Preserve both versions on disk.
       await writeFile(path.join(vault, "conflict.png"), new Uint8Array([2]));
       await peer.write("conflict.png", new Uint8Array([3]));
       await peer.sync();

@@ -191,12 +191,12 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
         journalId: "install", createdAt: 1, source: null, target: { blobId: "first", hash: "a", ciphertext: "YQ==" },
         pendingMutationId: null,
       };
-      await store.textMerges.put(intent);
-      expect(await store.textMerges.listEntryIds()).toEqual([file.entryId]);
-      expect(await store.textMerges.get(file.entryId)).toEqual(intent);
-      await store.textMerges.remove(file.entryId);
-      expect(await store.textMerges.get(file.entryId)).toBeUndefined();
-      expect(await store.textMerges.listEntryIds()).toEqual([]);
+      await store.fileWriteJournal.put(intent);
+      expect(await store.fileWriteJournal.listEntryIds()).toEqual([file.entryId]);
+      expect(await store.fileWriteJournal.get(file.entryId)).toEqual(intent);
+      await store.fileWriteJournal.remove(file.entryId);
+      expect(await store.fileWriteJournal.get(file.entryId)).toBeUndefined();
+      expect(await store.fileWriteJournal.listEntryIds()).toEqual([]);
     });
   });
 }

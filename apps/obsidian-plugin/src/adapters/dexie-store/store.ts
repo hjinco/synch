@@ -10,7 +10,7 @@ import {
   type SyncConnection,
   type SyncProgressCounts,
   type SyncStore,
-  type TextMergeJournal,
+  type FileWriteJournal,
 } from "@synch/sync-runtime/store";
 import {
   METADATA_ID,
@@ -33,7 +33,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     this.db = new SyncDexieDatabase(syncStoreDbName(localVaultId));
   }
 
-  readonly textMerges: TextMergeJournal = {
+  readonly fileWriteJournal: FileWriteJournal = {
     get: (id) => this.db.textMerges.get(id),
     listEntryIds: () => this.db.textMerges.toCollection().primaryKeys(),
     put: async (intent) => { await this.db.textMerges.put(intent); },

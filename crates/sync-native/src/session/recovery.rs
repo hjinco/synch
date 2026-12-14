@@ -117,6 +117,21 @@ impl FileIo for Recovery<'_> {
     fn creates_atomically(&self) -> bool {
         true
     }
+    async fn replace_attachment(
+        &self,
+        operation: &str,
+        path: &str,
+        expected: &str,
+        target: &str,
+        content: &sync_runtime::blob::VerifiedContent<Vec<u8>>,
+    ) -> Result<bool> {
+        self.run
+            .vault
+            .replace_attachment(operation, path, expected, target, content.bytes())
+    }
+    async fn finish_replacement(&self, operation: &str) -> Result<()> {
+        self.run.vault.finish_replacement(operation)
+    }
     async fn replace_if_unchanged(&self, p: &str, e: &Vec<u8>, b: &Vec<u8>) -> Result<bool> {
         vault::replace(&self.run.vault, p, vault::Expected::Bytes(e), b).await
     }

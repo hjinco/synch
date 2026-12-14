@@ -75,6 +75,11 @@ pub fn forbidden(path: &JsString, dir: &JsString) -> Result<bool, JsValue> {
     Ok(core::forbidden(&self::path(path)?, &self::path(dir)?))
 }
 
+#[wasm_bindgen(js_name = isPortableVaultPath)]
+pub fn portable(path: &JsString) -> Result<bool, JsValue> {
+    Ok(core::portable(&self::path(path)?))
+}
+
 #[wasm_bindgen(js_name = vaultPathAliasKey)]
 pub fn alias_key(path: &JsString) -> Result<String, JsValue> {
     Ok(core::path_alias_key(&self::path(path)?))

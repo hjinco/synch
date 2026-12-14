@@ -63,8 +63,12 @@ impl<H: Host> Reservation<'_, H> {
 impl<H: Host> LockedJournal<'_, H> {
     async fn replay(self) -> Result<bool, H::Error> {
         let stage = match &self.stored.intent {
-            Intent::Download(intent) => Some(intent.journal_id.clone()),
-            Intent::Merge(_) => None,
+            // Host captures own their entire staging namespace. A legacy
+            // create temp file with the same ID does not belong to them.
+            Intent::Download(intent) if intent.captured_hash.is_none() => {
+                Some(intent.journal_id.clone())
+            }
+            _ => None,
         };
         let id = self.stored.intent.entry_id().to_owned();
         match self.files.replay(self.stored).await? {

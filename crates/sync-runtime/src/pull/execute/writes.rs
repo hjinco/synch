@@ -2,6 +2,7 @@
 //! Track the first possible mutation even when a later precondition fails.
 use super::{Apply, JournalPlan};
 use crate::pull::{Application, AppliedFiles, Check, Conflict, DiskExpectation, Row, Write, alias};
+use crate::recovery::host::FileIo;
 use crate::store::{EntryRow, Invalid, Op, RemoteRow, Tables, query, read, run};
 use std::collections::HashMap;
 
@@ -9,6 +10,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct WriteProgress {
     pub(super) started: bool,
+    pub(super) captures: Vec<String>,
 }
 
 impl WriteProgress {
@@ -149,17 +151,25 @@ impl WriteProgress {
                     expected,
                     pending,
                     text,
+                    capture,
                     path,
                 } => {
+                    let operation = capture
+                        .then(|| io.recovery_host(check)?.uuid())
+                        .transpose()?;
                     let plan = JournalPlan {
                         entry_id,
                         expected_hash: expected.as_deref(),
                         pending_mutation_id: pending.as_deref(),
                         local_path: paths.get(entry_id.as_str()).map(String::as_str),
                         text: *text,
+                        capture_id: operation.as_deref(),
                     };
                     let installed = io.journal(plan, check).await;
                     self.conditional(io, path, installed)?;
+                    if let Some(operation) = operation {
+                        self.captures.push(operation);
+                    }
                 }
                 Write::Replace {
                     entry_id,

@@ -447,6 +447,7 @@ async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<bool, E
             expected: replace.then_some(expected.as_str()),
             pending: None,
             text: path.ends_with(".md"),
+            capture_id: None,
             merge_source: None,
             local_path: None,
         },

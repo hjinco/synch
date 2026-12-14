@@ -1,4 +1,5 @@
 import type { App } from "obsidian";
+import { replacementDiagnostics } from "../adapters/replacements/diagnostics";
 
 // Use shareable English labels and observations only. Never return paths, file contents or raw errors.
 export interface DiagnosticResult {
@@ -13,7 +14,7 @@ export interface DiagnosticSuite {
   run(app: App): Promise<readonly DiagnosticResult[]>;
 }
 
-export const diagnosticSuites: readonly DiagnosticSuite[] = [];
+export const diagnosticSuites: readonly DiagnosticSuite[] = [replacementDiagnostics];
 
 export async function runDiagnostics(app: App, suites: readonly DiagnosticSuite[]): Promise<DiagnosticResult[]> {
   const results: DiagnosticResult[] = [];

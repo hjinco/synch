@@ -205,11 +205,12 @@ pub(super) enum Move {
     Rename,
     Alias,
 }
-/// A pending mutation and its merge decision belong to the same incoming entry.
+/// Resolve the pending mutation and the installation policy for one entry.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Resolution {
     pub pending: Option<String>,
     pub merge: Option<super::Merge>,
+    pub capture: bool,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Plan {
@@ -249,6 +250,8 @@ pub use crate::Progress;
 pub struct Options {
     pub read_only: bool,
     pub atomic_writes: bool,
+    /// The host can capture an existing attachment before publishing without clobbering.
+    pub capture_replacements: bool,
     pub selection: bool,
     pub check_exclusions: bool,
     pub concurrency: usize,
@@ -266,6 +269,7 @@ impl Options {
             read_only: false,
             selection: false,
             atomic_writes,
+            capture_replacements: false,
             check_exclusions,
             concurrency: crate::host_count(concurrency, 10, 1),
             window_size: crate::host_count(window, 100, 100),

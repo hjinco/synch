@@ -48,6 +48,44 @@ fn check_identity(open: &same_file::Handle, path: PathBuf) -> Result<()> {
     Ok(())
 }
 
+/// Hold the inode across capture of the original. Hashing verifies bytes;
+/// checking the open file and its name again guards the publication step.
+pub(super) struct Capture {
+    file: same_file::Handle,
+    before: fs::Metadata,
+}
+impl Capture {
+    pub(super) fn open(path: &Path) -> Result<Self> {
+        let (file, before) = open_regular(path.to_owned())?;
+        Ok(Self { file, before })
+    }
+
+    pub(super) fn check(&self, path: &Path) -> Result<()> {
+        let after = self.file.as_file().metadata()?;
+        if after.len() != self.before.len() || after.modified()? != self.before.modified()? {
+            return Err(Error::StaleLocal);
+        }
+        check_identity(&self.file, path.to_owned())
+    }
+
+    pub(super) fn hash(&mut self, path: &Path) -> Result<String> {
+        let mut digest = Sha256::new();
+        let count = io::copy(
+            &mut self.file.as_file_mut().take(self.before.len()),
+            &mut digest,
+        )?;
+        if count != self.before.len() {
+            return Err(Error::StaleLocal);
+        }
+        self.check(path)?;
+        Ok(format!("{:x}", digest.finalize()))
+    }
+}
+
+pub(super) fn captured_hash(path: &Path) -> Result<String> {
+    Capture::open(path)?.hash(path)
+}
+
 struct Source<'a> {
     vault: &'a Vault,
     path: &'a str,

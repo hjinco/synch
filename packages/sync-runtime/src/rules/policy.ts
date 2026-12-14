@@ -4,6 +4,7 @@ export {
   normalizeVaultConfigSyncRules,
   getConflictOriginalPath,
   isForbiddenVaultPath,
+  isPortableVaultPath,
   isImagePath,
   isPathUnderFolders,
   normalizeSyncConflictPolicy,

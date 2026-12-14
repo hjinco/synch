@@ -134,7 +134,7 @@ export interface DeferredSyncFileStore {
   remove(entryIds: string[]): Promise<void>;
 }
 
-export interface TextMergeJournal {
+export interface FileWriteJournal {
   get(entryId: string): Promise<PullWriteIntent | undefined>;
   listEntryIds(): Promise<string[]>;
   put(intent: PullWriteIntent): Promise<void>;
@@ -149,7 +149,7 @@ export interface SyncStore
     SyncEntryTables,
     SyncBlobStore,
     SyncStoreLifecycle {
-  readonly textMerges: TextMergeJournal;
+  readonly fileWriteJournal: FileWriteJournal;
   /** Present on hosts offering device-specific file selection. */
   readonly deferredFiles?: DeferredSyncFileStore;
 }

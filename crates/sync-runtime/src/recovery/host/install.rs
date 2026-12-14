@@ -23,6 +23,7 @@ pub(crate) struct InstallPlan<'a, B> {
     pub pending: Option<&'a str>,
     /// Rust decided the replaced file is auto-merge text.
     pub text: bool,
+    pub capture_id: Option<&'a str>,
     /// The local text a clean merge matched.
     pub merge_source: Option<&'a B>,
     pub local_path: Option<&'a str>,
@@ -77,8 +78,16 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
     };
     let path = write.path;
     let revision = write.revision;
-    let (source, source_ciphertext, text) = match plan.expected {
-        Some(hash) => {
+    let capture = match plan.capture_id {
+        Some(id) => Some((
+            id,
+            plan.expected
+                .ok_or_else(|| H::invalid("Missing attachment digest"))?,
+        )),
+        None => None,
+    };
+    let (source, source_ciphertext, text) = match (capture, plan.expected) {
+        (None, Some(hash)) => {
             let Some(source) =
                 capture_source(&files, write.previous, path, hash, plan.text).await?
             else {
@@ -86,12 +95,16 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
             };
             (Some(source.blob), source.ciphertext, source.text)
         }
-        None => (None, None, None),
+        _ => (None, None, None),
     };
-    if let Some(ciphertext) = write.ciphertext {
+    let ciphertext = write.ciphertext.filter(|_| capture.is_none());
+    if let Some(ciphertext) = ciphertext {
         reservation.retain(ciphertext.len() as f64 * 2.0)?;
     }
-    let journal_id = host.uuid()?;
+    let journal_id = match capture {
+        Some((id, _)) => id.to_owned(),
+        None => host.uuid()?,
+    };
     let intent = DownloadIntent {
         kind: DownloadKind::Download,
         entry_id: revision.entry_id.clone(),
@@ -104,6 +117,7 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
         remote_updated_at: revision.updated_at,
         journal_id: journal_id.clone(),
         created_at: host.now(),
+        captured_hash: capture.map(|(_, hash)| hash.to_owned()),
         source,
         target: revision.blob.clone(),
         pending_mutation_id: plan.pending.map(Into::into),
@@ -114,7 +128,7 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
         .put_journal(&Stored {
             intent: Intent::Download(intent),
             source: source_ciphertext,
-            target: write.ciphertext.cloned(),
+            target: ciphertext.cloned(),
         })
         .await?;
     let compare = match (plan.merge_source, text.as_ref()) {
@@ -134,6 +148,25 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
         entry_id: &revision.entry_id,
     };
     let apply = async {
+        if let Some((operation, expected)) = capture {
+            // Recheck after persisting the intent. The host checks again
+            // *after* moving the file to close the final check/write race.
+            let installed = target.unchanged(Some(expected)).await?
+                && host
+                    .for_write()?
+                    .replace_attachment(
+                        operation,
+                        path,
+                        expected,
+                        &revision.blob.hash,
+                        write.content,
+                    )
+                    .await?;
+            if !installed {
+                target.cancel().await?;
+            }
+            return Ok(installed);
+        }
         let precondition = match (compare, plan.expected, host.creates_atomically()) {
             (Some(bytes), _, _) => Install::Replace(bytes),
             (None, None, true) => Install::Create(&journal_id),

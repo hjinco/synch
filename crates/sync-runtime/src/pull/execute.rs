@@ -6,6 +6,7 @@ use super::{
     Application, AppliedFiles, ApplyFailure, Check, Conflict, DiskExpectation, FileEvent, Locks,
     application::Observation, payload,
 };
+use crate::recovery::host::{FileIo, WriteGuard};
 use crate::store::{Invalid, Lookup, Op, Record, Tables, run};
 use std::rc::Rc;
 
@@ -23,6 +24,7 @@ pub struct JournalPlan<'a> {
     pub pending_mutation_id: Option<&'a str>,
     pub local_path: Option<&'a str>,
     pub text: bool,
+    pub capture_id: Option<&'a str>,
 }
 
 #[allow(async_fn_in_trait)]
@@ -111,10 +113,12 @@ pub async fn execute<A: Apply>(
     };
 
     // Cleanup can be replayed. Never restore the snapshot after commit.
-    cleanup(io, app, check).await.map_err(|error| {
-        io.invalidate();
-        ApplyFailure::AfterCommit(error)
-    })?;
+    cleanup(io, app, check, progress.captures)
+        .await
+        .map_err(|error| {
+            io.invalidate();
+            ApplyFailure::AfterCommit(error)
+        })?;
     Ok(applied)
 }
 
@@ -202,7 +206,14 @@ async fn cleanup<A: Apply>(
     io: &A,
     app: &Application,
     check: Check<'_, A::Error>,
+    captures: Vec<String>,
 ) -> Result<(), A::Error> {
+    for operation in captures {
+        io.recovery_host(check)?
+            .for_write()?
+            .finish_replacement(&operation)
+            .await?;
+    }
     for id in &app.cleanup {
         check("pull")?;
         io.cleanup(id).await?;

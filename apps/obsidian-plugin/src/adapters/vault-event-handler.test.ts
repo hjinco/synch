@@ -2,7 +2,11 @@ import { TFile, type Plugin, type TAbstractFile } from "obsidian";
 import { describe, expect, it, vi } from "vitest";
 
 import type { SyncChangeSourceContext } from "@synch/sync-runtime";
-import type { ObsidianSyncVaultAdapter } from "./vault-adapter";
+import { hashBytes } from "@synch/sync-runtime/content";
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
+import { createTestPlugin } from "../test-support/test-plugin";
+import { ROOT } from "./replacements/host-files";
+import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { SyncVaultEventHandler } from "./vault-event-handler";
 import { VaultEventReadiness } from "./startup-vault-changes";
 
@@ -10,6 +14,51 @@ type VaultEventCallback = (...args: unknown[]) => void;
 type VaultEventName = "create" | "modify" | "rename" | "delete";
 
 describe("SyncVaultEventHandler", () => {
+  it("filters capture events across startup and delayed delivery but forwards the user's delete", async () => {
+    const callbacks: Partial<Record<VaultEventName, VaultEventCallback>> = {};
+    const plugin = createTestPlugin();
+    const mock = createPlugin(callbacks);
+    plugin.app.vault.on = mock.app.vault.on;
+    plugin.registerEvent = mock.registerEvent;
+    const readiness = new VaultEventReadiness(plugin);
+    const vaultAdapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+    const handleLocalChange = vi.fn<SyncChangeSourceContext["handleLocalChange"]>(async () => "queued");
+    const onError = vi.fn();
+    new SyncVaultEventHandler({
+      plugin, readiness, vaultAdapter, handleLocalChange, onError,
+      hasActiveRemoteVaultSession: () => true,
+    }).register();
+    const file = createFile("a.png");
+    const id = crypto.randomUUID();
+    const hidden = createFile(ROOT + "/" + id + ".source");
+    const before = Uint8Array.of(1);
+    const after = Uint8Array.of(2);
+    await vaultAdapter.writeBinary(file.path, before);
+    callbacks.rename?.(hidden, file.path);
+    callbacks.delete?.(file);
+    expect(await vaultAdapter.replaceAttachment(id, file.path, await hashBytes(before), await hashBytes(after), after)).toBe(true);
+    await readiness.activate(new AbortController().signal);
+    await vaultAdapter.finishReplacement(id);
+    callbacks.rename?.(hidden, file.path);
+    callbacks.delete?.(file);
+    expect(handleLocalChange).toHaveBeenCalledTimes(2);
+    for (const [event] of handleLocalChange.mock.calls) {
+      if (event.operation !== "watch") throw new Error("Expected deferred delete");
+      expect(await event.inspect()).toBeNull();
+    }
+    handleLocalChange.mockClear();
+    await vaultAdapter.remove(file.path);
+    const exists = vi.spyOn(plugin.app.vault.adapter, "exists");
+    callbacks.delete?.(file);
+    callbacks.create?.(createFile(file.path));
+    expect(handleLocalChange.mock.calls.map(([event]) => event.operation)).toEqual(["watch", "create"]);
+    expect(exists).not.toHaveBeenCalled();
+    const [deleted] = handleLocalChange.mock.calls[0];
+    if (deleted.operation !== "watch") throw new Error("Expected deferred delete");
+    expect(await deleted.inspect()).toBe("missing");
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("forwards events in order and keeps the original path while a file moves", async () => {
     const callbacks: Partial<Record<VaultEventName, VaultEventCallback>> = {};
     const plugin = createPlugin(callbacks);

@@ -95,6 +95,10 @@ pub struct DownloadIntent {
     pub remote_updated_at: f64,
     pub journal_id: String,
     pub created_at: f64,
+    /// Host-managed captures have no blob or journal ciphertext. After the
+    /// host restores interrupted moves, replay may only reconcile metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_hash: Option<String>,
     pub source: Option<Blob>,
     pub target: Blob,
     pub pending_mutation_id: Option<String>,

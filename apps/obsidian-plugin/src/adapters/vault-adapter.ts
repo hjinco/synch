@@ -10,11 +10,14 @@ import {
   type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
 import { adapterFile, asSyncableFile, isSyncableVaultPath, readAdapterBytes, scanAdapterFolder } from "./vault-files";
+import { finishReplacement, recoverReplacements, replaceAttachment } from "./replacements";
+import { copyIfAbsent } from "./replacements/files";
 
 export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
   constructor(
     private readonly plugin: Plugin,
     private readonly getSyncFileRules: () => SyncFileRules,
+    private readonly connection?: () => AbortSignal | null,
   ) {}
 
   asSyncableFile(file: TAbstractFile): TFile | null {
@@ -209,23 +212,24 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     await this.plugin.app.vault.adapter.writeBinary(path, toArrayBuffer(content));
   }
 
+  replaceAttachment(id: string, path: string, expected: string, target: string, bytes: Uint8Array): Promise<boolean> {
+    return replaceAttachment(this.plugin.app, id, path, expected, target, bytes, this.connection?.() ?? undefined);
+  }
+
+  finishReplacement(id: string): Promise<void> {
+    return finishReplacement(this.plugin.app, id);
+  }
+
+  recoverInterruptedWrites(): Promise<void> {
+    return recoverReplacements(this.plugin.app);
+  }
+
   async writeBytesIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter;
     const scratch = this.stagedWritePath(operationId);
     try {
       await this.writeBinary(scratch, bytes);
-      try {
-        // DataAdapter.copy fails if another writer already created the destination.
-        await adapter.copy(scratch, path);
-        return true;
-      } catch (error) {
-        // A failed copy may have created a partial destination. Only a
-        // confirmed name collision lets the caller discard the write journal.
-        if (typeof error === "object" && error !== null &&
-            ("code" in error ? error.code === "EEXIST" :
-              "message" in error && error.message === "Destination file already exists!")) return false;
-        throw error;
-      }
+      return await copyIfAbsent(adapter, scratch, path);
     } finally {
       await this.discardStagedWrite(operationId);
     }

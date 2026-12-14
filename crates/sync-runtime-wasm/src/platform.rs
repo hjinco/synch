@@ -50,6 +50,8 @@ extern "C" {
     pub(crate) fn concurrency(this: &Primitives) -> Option<f64>;
     #[wasm_bindgen(method, getter, js_name=atomicWrites)]
     pub(crate) fn atomic_writes(this: &Primitives) -> bool;
+    #[wasm_bindgen(method, getter, js_name=captureReplacements)]
+    pub(crate) fn capture_replacements(this: &Primitives) -> bool;
 
     #[derive(Clone)]
     pub type Files;

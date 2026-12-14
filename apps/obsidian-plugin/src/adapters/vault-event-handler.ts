@@ -4,6 +4,8 @@ import type { ChangedFile, LocalFileEvent, SyncChangeSourceContext } from "@sync
 import type { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
 import type { StartupVaultChange, VaultEventReadiness } from "./startup-vault-changes";
+import { isInternalDelete, recentlyReplaced } from "./replacements";
+import { isReplacementPath } from "./replacements/host-files";
 
 export interface SyncVaultEventHandlerDeps extends SyncChangeSourceContext {
   plugin: Plugin;
@@ -42,18 +44,26 @@ export class SyncVaultEventHandler {
   private pathChanged(change: StartupVaultChange, file: TFile): void {
     const signal = this.deps.readiness.activeConnection;
     if (!signal) {
-      this.deps.readiness.capture(change, file);
+      if (!isReplacementPath(change.path)) this.deps.readiness.capture(change, file);
       return;
     }
     void this.applyPathChange(change, file, signal).catch(error => this.reportError(change, error, signal));
   }
 
   private async applyPathChange(change: StartupVaultChange, file: TFile | null, signal: AbortSignal): Promise<void> {
-    if (!this.deps.hasActiveRemoteVaultSession()) return;
+    if (!this.deps.hasActiveRemoteVaultSession() || isReplacementPath(change.path)) return;
     const { vaultAdapter } = this.deps;
     const current = () => !signal.aborted;
     if (change.operation === "delete") {
-      if (vaultAdapter.isSyncablePath(change.path)) await this.deps.handleLocalChange(change, current);
+      const { app } = this.deps.plugin;
+      const { path } = change;
+      if (!current() || !vaultAdapter.isSyncablePath(path)) return;
+      // Submit before any I/O so a later create cannot overtake this delete.
+      await this.deps.handleLocalChange(recentlyReplaced(app, path) ? {
+        operation: "watch",
+        path,
+        inspect: async () => await isInternalDelete(app, path) ? null : "missing",
+      } : change, current);
       return;
     }
 

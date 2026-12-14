@@ -238,6 +238,7 @@ fn options() -> Options {
     Options {
         read_only: false,
         atomic_writes: true,
+        capture_replacements: false,
         selection: true,
         check_exclusions: false,
         concurrency: 3,

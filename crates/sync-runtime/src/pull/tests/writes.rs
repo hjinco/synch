@@ -94,6 +94,7 @@ fn each_merge_keeps_its_own_install_and_commit_in_a_shared_batch() {
                 .map(|(id, merge)| Plan {
                     resolution: Resolution {
                         merge: Some(*merge),
+                        capture: false,
                         pending: Some(format!("edit-{id}")),
                     },
                     ..download(id, &format!("{id}.md"))

@@ -102,6 +102,8 @@ pub enum Write {
         pending: Option<String>,
         /// Keep the replaced text so a later conditional write can compare it.
         text: bool,
+        /// The original stays on the host filesystem until commit.
+        capture: bool,
     },
     Replace {
         entry_id: String,

@@ -1497,13 +1497,8 @@ retains legacy accounting, staging cleanup and GC without accepting new
 v2 writes.
 
 Retain [v2 reads](#legacy-reads), metadata authentication and old keys
-for current files, history and recovery. The [merge cache](../crates/sync-runtime/src/pull/payload/download.rs),
-[merge journal](../crates/sync-runtime/src/pull/payload/merge.rs) and
-[replacement backup](../crates/sync-runtime/src/recovery/host/install.rs)
-also use v2 encryption. Separate encrypted local snapshots from upload
-buffers. Move new snapshots to a versioned, authenticated local format
-before removing the v2 encoder. Never upload recovery ciphertext. Keep
-decoders for existing records.
+for current files, history and recovery. Keep existing encrypted merge
+caches and journals readable. Never upload local recovery ciphertext.
 
 ### Later transport improvements
 
@@ -1591,7 +1586,8 @@ and Node. A physical 1 TB test vault is unnecessary.
   Interrupt recovery before and after each durable change. Include a lost
   v2 reply followed by another edit, an ambiguous restore and an evicted
   retry cache. Verify no duplicate revisions, lost edits or premature
-  checkpoint advances. Replay old encrypted journals without a v2 writer.
+  checkpoint advances. Replay old encrypted journals with v2 server writes
+  disabled.
 - Read, rename and restore a `whole` revision without uploading content.
   Check that the root ID and ciphertext stay unchanged and the new revision
   authenticates the reference. Edit it to produce a `block` or `manifest`

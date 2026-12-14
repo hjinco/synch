@@ -148,19 +148,19 @@ describe("DexieSyncStore", () => {
     await checkInterruptedDownload(() => createDexieSyncStore(plugin));
   });
 
-  it("reopens a download journal with binary ciphertext intact", async () => {
+  it("reads existing textMerges records through the file write journal with ciphertext intact", async () => {
     const plugin = createPlugin();
-    const store = await createDexieSyncStore(plugin);
+    const db = new SyncDexieDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)));
     const ciphertext = Uint8Array.of(0, 1, 255);
-    await store.textMerges.put({
+    await db.textMerges.put({
       kind: "download", entryId: "file", path: "file.bin", revision: 1, remoteUpdatedAt: 1,
       journalId: "install", createdAt: 1, pendingMutationId: null, source: null,
       target: { blobId: "new", hash: "b", ciphertext },
     });
-    await store.close();
+    db.close();
     const reopened = await createDexieSyncStore(plugin);
     onTestFinished(() => reopened.close());
-    expect(await reopened.textMerges.get("file")).toMatchObject({ target: { ciphertext } });
+    expect(await reopened.fileWriteJournal.get("file")).toMatchObject({ target: { ciphertext } });
   });
 
   it("preserves both sides of concurrent local and remote writes", async () => {
@@ -277,13 +277,13 @@ describe("DexieSyncStore", () => {
         encryptedMetadata: "encrypted-metadata", createdAt: 4,
       },
     };
-    await store.textMerges.put(intent);
+    await store.fileWriteJournal.put(intent);
     await store.close();
     store = await createDexieSyncStore(plugin);
-    expect(await store.textMerges.listEntryIds()).toEqual([intent.entryId]);
-    expect(await store.textMerges.get(intent.entryId)).toEqual(intent);
-    await store.textMerges.remove(intent.entryId);
-    expect(await store.textMerges.listEntryIds()).toEqual([]);
+    expect(await store.fileWriteJournal.listEntryIds()).toEqual([intent.entryId]);
+    expect(await store.fileWriteJournal.get(intent.entryId)).toEqual(intent);
+    await store.fileWriteJournal.remove(intent.entryId);
+    expect(await store.fileWriteJournal.listEntryIds()).toEqual([]);
     await store.close();
   });
 

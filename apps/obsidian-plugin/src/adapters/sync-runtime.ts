@@ -34,6 +34,7 @@ export function createObsidianSyncRuntime(
   const vaultAdapter = new ObsidianSyncVaultAdapter(
     plugin,
     deps.getSyncFileRules,
+    () => vaultEvents.activeConnection,
   );
   const vaultConfigSource = new ObsidianVaultConfigSource(
     plugin,

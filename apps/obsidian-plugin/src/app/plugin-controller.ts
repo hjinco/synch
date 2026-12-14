@@ -72,6 +72,7 @@ import type {
 } from "../ui/contracts";
 
 import { ObsidianSyncDiagnostics } from "../adapters/sync-diagnostics";
+import { recoverReplacements } from "../adapters/replacements";
 import type { SyncFailurePhase } from "@synch/sync-runtime/diagnostics";
 
 import { SyncController } from "./sync-controller";
@@ -301,6 +302,13 @@ export class SynchPluginController implements SynchSettingsController {
 
   async initialize(layoutReady: Promise<void>): Promise<void> {
     void this.diagnostics.initialize();
+    // A captured file must be available even on an offline or signed-out
+    // launch. The runtime retries failed recovery before scanning.
+    try {
+      await recoverReplacements(this.plugin.app);
+    } catch (error) {
+      this.notifyError(error, "error.vaultRestore");
+    }
     await this.pluginDataStore.initialize();
     await this.sessionStore.migrateLegacySecrets();
     await this.sessionStore.loadStoredRemoteVaultKeySecret();

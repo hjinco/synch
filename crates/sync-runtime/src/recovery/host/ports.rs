@@ -61,6 +61,23 @@ pub trait FileIo:
     ) -> Result<bool, Self::Error>;
     /// Whether `write_if_absent` is atomic.
     fn creates_atomically(&self) -> bool;
+    /// Move the old file into private storage, compare the captured bytes,
+    /// and publish only into a vacant path. False means the race is resolved
+    /// without installing. Errors leave the operation available to recovery.
+    async fn replace_attachment(
+        &self,
+        _operation: &str,
+        _path: &str,
+        _expected_hash: &str,
+        _target_hash: &str,
+        _content: &blob::VerifiedContent<Self::Bytes>,
+    ) -> Result<bool, Self::Error> {
+        Err(Self::invalid("Attachment replacement is unavailable"))
+    }
+    /// Release a captured original only after the whole batch commits.
+    async fn finish_replacement(&self, _operation: &str) -> Result<(), Self::Error> {
+        Err(Self::invalid("Attachment recovery is unavailable"))
+    }
     async fn replace_if_unchanged(
         &self,
         path: &str,

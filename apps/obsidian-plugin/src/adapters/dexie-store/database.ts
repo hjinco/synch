@@ -16,6 +16,7 @@ export const MIN_PENDING_CREATED_AT = 0;
 export class SyncDexieDatabase extends Dexie {
   metadata!: Table<MetadataRecord, string>;
   entries!: Table<EntryRecord, string>;
+  // Keep the original IndexedDB name for existing download and merge recovery records.
   textMerges!: Table<PullWriteIntent, string>;
   deferredFiles!: Table<DeferredSyncFile, string>;
   blobs!: Table<BlobRecord, string>;

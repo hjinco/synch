@@ -108,6 +108,8 @@ export interface RemoteWriteIntent {
   remoteUpdatedAt: number;
   journalId: string;
   createdAt: number;
+  /** Original held by the host. Recovery only needs the two digests. */
+  capturedHash?: string;
   source: JournalBlob | null;
   target: JournalBlob;
   pendingMutationId: string | null;

@@ -137,6 +137,18 @@ impl<I: Preparation> PullService<'_, I> {
         } else {
             self.resolve_pending(slot, &mut batch, &mut disk).await?
         };
+        if self.options.capture_replacements && !self.options.read_only {
+            for plan in &mut batch.plans {
+                if plan.content == Content::Download
+                    && plan.resolution.merge.is_none()
+                    && let Some(path) = plan.path()
+                {
+                    // The projected disk can still make this a create after moves.
+                    plan.resolution.capture =
+                        !crate::rules::auto_merge(path) && !io.managed(path)?;
+                }
+            }
+        }
         Ok(Some(Application::build(
             batch,
             disk,

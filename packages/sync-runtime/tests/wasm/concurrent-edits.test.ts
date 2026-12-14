@@ -110,7 +110,7 @@ describe("local edits overlapping remote sync", () => {
     });
     await expect(pull.pullOnce(test.session())).rejects.toThrow("interrupted write");
     expect(isOnlyChild).toHaveBeenCalledWith(source);
-    expect(await store.textMerges.get("note")).toMatchObject({
+    expect(await store.fileWriteJournal.get("note")).toMatchObject({
       kind: "download", path: destination, localPath: source,
     });
     await pull.recoverPendingWrites();
@@ -138,7 +138,7 @@ describe("local edits overlapping remote sync", () => {
     const test = await fixture({ remote: "원격 제목\n\noriginal line\n" });
     const { merged, partial } = await interruptMergeWrite(test, "원격 제목\n\nlocal line\n");
 
-    const intent = (await test.store.textMerges.get("note"))!;
+    const intent = (await test.store.fileWriteJournal.get("note"))!;
     if (intent.kind === "download") throw new Error("Expected a text merge");
     const staged = intent.staged!;
     expect(new TextDecoder().decode(await decryptSyncBlob(TEST_VAULT_KEY,
@@ -168,7 +168,7 @@ describe("local edits overlapping remote sync", () => {
     await expectMerged(test, merged);
     const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
     expect(copies.map((path) => test.adapter.bytes(path))).toEqual([partial]);
-    expect(await test.store.textMerges.listEntryIds()).toEqual([]);
+    expect(await test.store.fileWriteJournal.listEntryIds()).toEqual([]);
   });
 
   async function interruptMergeWrite(

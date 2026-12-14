@@ -113,12 +113,15 @@ impl PullPlatform for Session {
     type Content = content::JsHost;
     type Target = execute::Io;
     fn options(&self) -> Options {
-        Options::new(
-            self.host.atomic_writes(),
-            self.host.check_hidden(),
-            self.host.concurrency(),
-            self.host.window(),
-        )
+        Options {
+            capture_replacements: self.host.capture_replacements(),
+            ..Options::new(
+                self.host.atomic_writes(),
+                self.host.check_hidden(),
+                self.host.concurrency(),
+                self.host.window(),
+            )
+        }
     }
     async fn authorize(&self) -> Result<String, JsValue> {
         let blobs: &crate::blob::BlobFetch = self.host.as_ref();

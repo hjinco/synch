@@ -29,7 +29,10 @@ impl PullPlatform for Pull {
     type Content = Download;
     type Target = Target;
     fn options(&self) -> Options {
-        Options::new(true, true, None, None)
+        Options {
+            capture_replacements: true,
+            ..Options::new(true, true, None, None)
+        }
     }
     async fn authorize(&self) -> Result<String> {
         self.run.access.token().await?;

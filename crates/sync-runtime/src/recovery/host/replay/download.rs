@@ -90,6 +90,9 @@ impl<H: Host> DownloadReplay<'_, H> {
 
 impl<H: Host> DownloadIo for DownloadReplay<'_, H> {
     async fn disk(&self, path: &str) -> Result<Option<String>, H::Error> {
+        if self.journal.intent.borrow().captured_hash.is_some() {
+            return self.files.read_hash(path).await;
+        }
         let disk = self.files.read_file(path).await?;
         let hash = disk.as_ref().map(|(hash, _)| hash.clone());
         *self.disk.borrow_mut() = disk;
@@ -108,6 +111,12 @@ impl<H: Host> DownloadIo for DownloadReplay<'_, H> {
     }
     async fn inspect(&self, path: &str, restore: bool, check: bool) -> Result<Repair, H::Error> {
         let intent = self.journal.intent.borrow().clone();
+        if intent.captured_hash.is_some() {
+            // Host recovery has already settled the physical move. Only an
+            // exact match may finish the database commit. Even a prefix of
+            // the remote bytes can be an independent user save.
+            return Ok(Repair::IndependentEdit);
+        }
 
         let desired = if restore {
             intent.source.is_some()

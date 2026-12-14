@@ -39,6 +39,17 @@ extern "C" {
     fn folder(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, getter, js_name = createsAtomically)]
     fn creates_atomically(this: &RecoveryHost) -> bool;
+    #[wasm_bindgen(method, catch, js_name = replaceAttachment)]
+    fn replace_attachment(
+        this: &RecoveryHost,
+        operation: &str,
+        path: &str,
+        expected: &str,
+        target: &str,
+        bytes: &js_sys::Uint8Array,
+    ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = finishReplacement)]
+    fn finish_replacement(this: &RecoveryHost, operation: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = discardStaged)]
     fn discard_staged(this: &RecoveryHost, operation: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = restoreFiles)]
@@ -47,7 +58,7 @@ extern "C" {
     fn split_journal(this: &RecoveryHost, record: JsValue) -> Result<JsValue, JsValue>;
 
     type JournalTable;
-    #[wasm_bindgen(method, getter, catch, js_name=textMerges)]
+    #[wasm_bindgen(method, getter, catch, js_name=fileWriteJournal)]
     fn journals(this: &Store) -> Result<JournalTable, JsValue>;
     #[wasm_bindgen(method, catch, js_name=listEntryIds)]
     async fn ids(this: &JournalTable) -> Result<JsValue, JsValue>;
@@ -191,6 +202,26 @@ impl FileIo for JsRecovery<'_> {
     }
     fn creates_atomically(&self) -> bool {
         self.js.creates_atomically()
+    }
+    async fn replace_attachment(
+        &self,
+        operation: &str,
+        path: &str,
+        expected: &str,
+        target: &str,
+        content: &sync_runtime::blob::VerifiedContent<JsBytes>,
+    ) -> Result<bool, JsValue> {
+        vault::writable(&Primitives::writer(self.js.as_ref()), path)?;
+        boolean(
+            wait(
+                self.js
+                    .replace_attachment(operation, path, expected, target, &content.bytes().0),
+            )
+            .await?,
+        )
+    }
+    async fn finish_replacement(&self, operation: &str) -> Result<(), JsValue> {
+        wait(self.js.finish_replacement(operation)).await.map(drop)
     }
     async fn replace_if_unchanged(
         &self,
