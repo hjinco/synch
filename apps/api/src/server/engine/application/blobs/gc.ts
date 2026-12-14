@@ -1,20 +1,16 @@
 import { wakeCommittedMaintenance } from "../maintenance/jobs";
-import type { BlobOperationLocks } from "./operation-locks";
+import type { BlobDeletion } from "./deletion";
 import { SyncCoordinatorApplicationError } from "../errors";
 import type { EngineRuntime } from "../ports/runtime";
 import {
-	GC_BATCH_SIZE,
 	GC_CONTINUE_AFTER_MS,
 	GC_POLICY_RECHECK_MS,
 	GC_QUIET_MS,
 	type GcPassResult,
 } from "../../domain/blobs/gc-policy";
 import { createQuotaReclaimer } from "./pressure";
-import { claimForDeletion, settleDeletion } from "./accounting";
-import type { DeletionClaim } from "../ports/blob-gc-queries";
 import type { VaultActivity } from "../vault/activity";
-import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
-import type { BlobObjectKeyBuilder, BlobObjectRepository } from "../ports/blob-objects";
+import type { CoordinatorStores } from "../ports/unit-of-work";
 import type { MaintenanceRunner, MaintenanceScheduler } from "../ports/maintenance";
 import type { StorageChangeNotifications } from "../ports/health-store";
 
@@ -29,12 +25,10 @@ class BlobObjectBatchDeleteError extends Error {
 }
 
 type Dependencies = {
-	blobLocks: BlobOperationLocks;
+	deletion: Pick<BlobDeletion, "collectBatch">;
 	runtime: Pick<EngineRuntime, "now" | "reportError" | "scheduleTimer">;
 	activity: VaultActivity;
-	unitOfWork: CoordinatorUnitOfWork<"maintenance" | "gc" | "versions" | "state">;
-	blobStorage: BlobObjectRepository;
-	objectKeyBuilder: BlobObjectKeyBuilder;
+	stores: Pick<CoordinatorStores, "gc" | "state">;
 	maintenanceScheduler: MaintenanceScheduler & Pick<MaintenanceRunner, "ensureArmed">;
 	healthService: StorageChangeNotifications;
 	mayCollect: (vaultId: string) => Promise<boolean>;
@@ -44,10 +38,8 @@ export type BlobGc = ReturnType<typeof createBlobGc>;
 
 export function createBlobGc({
 	runtime,
-	blobLocks,
-	unitOfWork,
-	blobStorage,
-	objectKeyBuilder,
+	deletion,
+	stores,
 	maintenanceScheduler,
 	healthService,
 	mayCollect,
@@ -59,7 +51,7 @@ export function createBlobGc({
 	const reclaimForReservation = createQuotaReclaimer({
 		activity,
 		runtime,
-		state: unitOfWork.stores.state,
+		state: stores.state,
 		hasWork: now => active !== undefined || readNextGcAt(now) === now,
 		collect: deadline => collect("pressure", deadline),
 	});
@@ -69,7 +61,7 @@ export function createBlobGc({
 	}
 
 	function readNextGcAt(now = readTime()) {
-		return unitOfWork.stores.gc.nextDeadline(now);
+		return stores.gc.nextDeadline(now);
 	}
 
 	function scheduleNow(now = readTime()) {
@@ -88,7 +80,7 @@ export function createBlobGc({
 	}
 
 	async function collectDue(trigger: Trigger, deadline: number): Promise<GcPassResult> {
-		const vaultId = unitOfWork.stores.state.readVaultId();
+		const vaultId = stores.state.readVaultId();
 		if (!vaultId) return "disabled";
 		const start = readTime();
 		if (trigger === "idle" && idleGcAt(start) > start) return "busy";
@@ -100,15 +92,11 @@ export function createBlobGc({
 		if (activity.isClosed || now >= deadline) return "busy";
 		if (trigger === "idle" && idleGcAt(now) > now) return "busy";
 		const retryBefore = trigger === "manual" ? Number.MAX_SAFE_INTEGER : now;
-		const claims = unitOfWork.run(stores => {
-			stores.versions.expireEntryVersions(now, GC_BATCH_SIZE);
-			const ids = stores.gc.dueBlobIds(now, GC_BATCH_SIZE, retryBefore);
-			return claimForDeletion(stores, blobLocks.available(ids),
-				blobId => objectKeyBuilder.blobObjectKey(vaultId, blobId), now, retryBefore);
-		});
-		if (claims.length) await deleteClaimedBatch(claims);
+		const { deleted, failedKeys } = await deletion.collectBatch(vaultId, now, retryBefore);
+		if (deleted) healthService.notifyStorageStatusChanged();
+		if (failedKeys.length) throw new BlobObjectBatchDeleteError(failedKeys);
 		if (activity.isClosed) return "busy";
-		unitOfWork.stores.state.recordGcCompleted(now);
+		stores.state.recordGcCompleted(now);
 		// Coalesce the expensive aggregate while more pages are due.
 		if (readNextGcAt(now) === now) await healthService.scheduleSummaryFlush(now);
 		else await maintenanceScheduler.defer("health_summary_flush", now, now);
@@ -134,7 +122,7 @@ export function createBlobGc({
 
 	async function runGc(vaultId?: string): Promise<number | null> {
 		if (activity.isClosed) return null;
-		const stored = unitOfWork.stores.state.readVaultId();
+		const stored = stores.state.readVaultId();
 		if (vaultId !== undefined && stored !== null && vaultId !== stored) {
 			throw new SyncCoordinatorApplicationError("vault_mismatch");
 		}
@@ -144,18 +132,6 @@ export function createBlobGc({
 		const next = nextDeadline(result, "manual");
 		if (next !== null) await maintenanceScheduler.defer("blob_gc", next, readTime());
 		return next;
-	}
-
-	// The durable claim excludes new writes and references. Nothing needs
-	// to hold a lock while the object store processes a batch.
-	async function deleteClaimedBatch(claims: readonly DeletionClaim[]) {
-		const keys = claims.map(claim => claim.storageKey);
-		const { failedKeys } = await blobStorage.deleteMany(keys);
-		const failed = new Set(failedKeys);
-		const confirmed = claims.filter(claim => !failed.has(claim.storageKey));
-		const deleted = unitOfWork.run(stores => settleDeletion(stores, confirmed));
-		if (deleted.length) healthService.notifyStorageStatusChanged();
-		if (failedKeys.length) throw new BlobObjectBatchDeleteError(failedKeys);
 	}
 
 	return {

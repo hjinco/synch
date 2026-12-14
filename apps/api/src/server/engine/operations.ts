@@ -4,6 +4,7 @@ import { BlobOperationLocks } from "./application/blobs/operation-locks";
 import { createStorageStatusBroadcast } from "./application/maintenance/storage-status-broadcast";
 import type { EngineRuntime } from "./application/ports/runtime";
 import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "./domain/blobs/lifecycle";
+import { createBlobDeletion } from "./application/blobs/deletion";
 import { createBlobGc } from "./application/blobs/gc";
 import { createBlobOperations } from "./application/blobs/uploads";
 import { createConnections } from "./application/connections/operations";
@@ -77,13 +78,12 @@ export function createOperations(deps: Dependencies) {
 	const blobLocks = new BlobOperationLocks();
 	const activity = new VaultActivity(runtime.now);
 	let maintenance: Promise<void> | undefined;
+	const deletion = createBlobDeletion({ blobLocks, unitOfWork, blobStorage: deps.blobStorage, objectKeyBuilder });
 	const gc = createBlobGc({
 		activity,
 		runtime,
-		blobLocks,
-		unitOfWork,
-		blobStorage: deps.blobStorage,
-		objectKeyBuilder,
+		deletion,
+		stores: unitOfWork.stores,
 		maintenanceScheduler: deps.maintenanceScheduler,
 		healthService: blobHealth,
 		mayCollect: deps.canApplyPolicy,
@@ -126,13 +126,11 @@ export function createOperations(deps: Dependencies) {
 		purgeState: () => deps.storage.purgeVaultState(),
 	});
 	const repairDependencies = {
-		blobLocks,
+		deletion,
 		now: runtime.now,
 		reportError: runtime.reportError,
-		unitOfWork,
+		stores: unitOfWork.stores,
 		gc,
-		objectKeyBuilder,
-		blobStorage: deps.blobStorage,
 	};
 	const queries = createQueries(runtime.now, unitOfWork.stores);
 	function entryRequest<A, R>(operation: (author: EntrySession, input: A) => R | Promise<R>) {

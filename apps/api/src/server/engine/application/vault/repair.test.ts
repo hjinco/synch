@@ -1,5 +1,6 @@
 import { encodeId } from "../../../db/do/uuid";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
+import { createBlobDeletion } from "../blobs/deletion";
 import { BlobOperationLocks } from "../blobs/operation-locks";
 import { author, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
@@ -190,18 +191,20 @@ describe("vault sync repair", () => {
 		const gc = { scheduleNow: vi.fn(async () => {}), readNextGcAt: () => null };
 		const blobStorage = createBlobStorage();
 		const result = await repairSyncState({
-			blobLocks: new BlobOperationLocks(),
 			now: () => repairTime,
 			reportError,
-			unitOfWork: sqlite.unitOfWork,
-			objectKeyBuilder: {
-				...objectKeyBuilder,
-				blobObjectKey(vault, id) {
-					if (id === failed) throw new Error("invalid key");
-					return objectKeyBuilder.blobObjectKey(vault, id);
+			stores: sqlite.unitOfWork.stores,
+			deletion: createBlobDeletion({
+				blobLocks: new BlobOperationLocks(),
+				unitOfWork: sqlite.unitOfWork,
+				blobStorage,
+				objectKeyBuilder: {
+					blobObjectKey(vault, id) {
+						if (id === failed) throw new Error("invalid key");
+						return objectKeyBuilder.blobObjectKey(vault, id);
+					},
 				},
-			},
-			blobStorage,
+			}),
 			gc,
 		}, vaultId);
 		expect(result).toMatchObject({
@@ -389,15 +392,16 @@ function createRepairControls(
 	},
 ) {
 	const runtime = createTestRuntime(repairTime);
+	const deletion = createBlobDeletion({
+		blobLocks: new BlobOperationLocks(), unitOfWork: sqlite.unitOfWork, objectKeyBuilder, blobStorage,
+	});
 	return {
 		...createPauseControls(runtime, sqlite.cursorStore, {closeAllSockets: vi.fn()}),
 		repairSyncState: (vaultId: string) => repairSyncState({
-			blobLocks: new BlobOperationLocks(),
 			now: runtime.now,
 			reportError: runtime.reportError,
-			unitOfWork: sqlite.unitOfWork,
-			objectKeyBuilder,
-			blobStorage,
+			stores: sqlite.unitOfWork.stores,
+			deletion,
 			gc: blobGcService,
 		}, vaultId),
 	};

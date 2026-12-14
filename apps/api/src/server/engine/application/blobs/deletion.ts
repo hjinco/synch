@@ -1,0 +1,82 @@
+import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
+import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
+import type { BlobObjectKeyBuilder, BlobObjectRepository } from "../ports/blob-objects";
+import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
+import { claimForDeletion, DeletionKeyError, settleDeletion } from "./accounting";
+import type { BlobOperationLocks } from "./operation-locks";
+
+type Dependencies = {
+	blobLocks: BlobOperationLocks;
+	unitOfWork: CoordinatorUnitOfWork<"blobs" | "gc" | "maintenance" | "state" | "versions">;
+	blobStorage: Pick<BlobObjectRepository, "delete" | "deleteMany">;
+	objectKeyBuilder: Pick<BlobObjectKeyBuilder, "blobObjectKey">;
+};
+
+type RepairDeletion =
+	| { kind: "skipped" | "protected" | "deleted" }
+	| { kind: "failed"; error: unknown };
+
+export type BlobDeletion = ReturnType<typeof createBlobDeletion>;
+
+/** Only durable claims may reach storage. Keep I/O between the preparation
+ * and settlement transactions so failures leave a retryable, charged row. */
+export function createBlobDeletion({ blobLocks, unitOfWork, blobStorage, objectKeyBuilder }: Dependencies) {
+	function keyFor(vaultId: string) {
+		return (blobId: string) => objectKeyBuilder.blobObjectKey(vaultId, blobId);
+	}
+
+	function prepareBatch(vaultId: string, now: number, retryBefore: number) {
+		return unitOfWork.run(stores => {
+			stores.versions.expireEntryVersions(now, GC_BATCH_SIZE);
+			const ids = stores.gc.dueBlobIds(now, GC_BATCH_SIZE, retryBefore);
+			return claimForDeletion(stores, blobLocks.available(ids), keyFor(vaultId), now, retryBefore);
+		});
+	}
+
+	async function collectBatch(vaultId: string, now: number, retryBefore: number) {
+		const claims = prepareBatch(vaultId, now, retryBefore);
+		if (!claims.length) return { deleted: 0, failedKeys: [] };
+
+		// The claim excludes new references without holding locks during storage I/O.
+		const { failedKeys } = await blobStorage.deleteMany(claims.map(claim => claim.storageKey));
+		const failed = new Set(failedKeys);
+		const confirmed = claims.filter(claim => !failed.has(claim.storageKey));
+		const removed = unitOfWork.run(stores => settleDeletion(stores, confirmed));
+		return { deleted: removed.length, failedKeys };
+	}
+
+	function prepareStaleStage(vaultId: string, blobId: string, now: number) {
+		return unitOfWork.run(stores => {
+			// A commit or retry may have finished while repair waited for the lock.
+			const current = stores.blobs.readBlob(blobId);
+			if (current?.state !== "staged" || current.lastUploadedAt > now - STAGED_BLOB_STALE_MS) {
+				return { kind: "skipped" } as const;
+			}
+			const [claim] = claimForDeletion(stores, [blobId], keyFor(vaultId), now);
+			return claim ? { kind: "claimed", claim } as const : { kind: "protected" } as const;
+		});
+	}
+
+	function deleteStaleStage(vaultId: string, blobId: string, now: number): Promise<RepairDeletion> {
+		return blobLocks.run([blobId], async () => {
+			let prepared;
+			try {
+				prepared = prepareStaleStage(vaultId, blobId, now);
+			} catch (error) {
+				if (!(error instanceof DeletionKeyError)) throw error;
+				return { kind: "failed", error };
+			}
+			if (prepared.kind !== "claimed") return prepared;
+			const { claim } = prepared;
+			try {
+				await blobStorage.delete(claim.storageKey);
+				unitOfWork.run(stores => settleDeletion(stores, [claim]));
+				return { kind: "deleted" };
+			} catch (error) {
+				return { kind: "failed", error };
+			}
+		});
+	}
+
+	return { collectBatch, deleteStaleStage };
+}

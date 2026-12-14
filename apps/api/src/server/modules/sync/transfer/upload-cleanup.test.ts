@@ -9,6 +9,7 @@ import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
 import { VaultActivity } from "../../../engine/application/vault/activity";
 import { BlobOperationLocks } from "../../../engine/application/blobs/operation-locks";
 import { createBlobOperations } from "../../../engine/application/blobs/uploads";
+import { createBlobDeletion } from "../../../engine/application/blobs/deletion";
 import { createBlobGc } from "../../../engine/application/blobs/gc";
 import {
 	createSqliteCoordinator,
@@ -36,12 +37,10 @@ it("retains a completed object after a failed retry until GC removes its object 
 	const blobLocks = new BlobOperationLocks();
 	const activity = new VaultActivity(runtime.now);
 	const gc = createBlobGc({
-		blobLocks,
 		runtime,
-		unitOfWork,
+		stores: unitOfWork.stores,
 		activity,
-		blobStorage: storage,
-		objectKeyBuilder: keys,
+		deletion: createBlobDeletion({ blobLocks, unitOfWork, blobStorage: storage, objectKeyBuilder: keys }),
 		maintenanceScheduler: scheduler,
 		healthService: health,
 		mayCollect: async () => true,

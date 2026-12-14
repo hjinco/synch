@@ -1,28 +1,23 @@
-import type { BlobObjectKeyBuilder, BlobObjectRepository } from "../ports/blob-objects";
-import type { BlobOperationLocks } from "../blobs/operation-locks";
-import type { DeletionClaim } from "../ports/blob-gc-queries";
-import { claimForDeletion, DeletionKeyError, settleDeletion } from "../blobs/accounting";
+import type { BlobDeletion } from "../blobs/deletion";
 import type { BlobGc } from "../blobs/gc";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
-import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
+import type { CoordinatorStores } from "../ports/unit-of-work";
 import { assessRepair, finishRepair, MAX_REPAIRABLE_STALE_STAGED_BLOBS, type SyncRepairResult } from "../../domain/vault-health/repair-policy";
 import type { ReportError } from "../ports/runtime";
 
 type Dependencies = {
-	blobLocks: BlobOperationLocks;
+	deletion: Pick<BlobDeletion, "deleteStaleStage">;
 	now: () => number;
 	reportError: ReportError;
-	unitOfWork: CoordinatorUnitOfWork<"blobs" | "state" | "gc" | "maintenance">;
-	objectKeyBuilder: BlobObjectKeyBuilder;
-	blobStorage: Pick<BlobObjectRepository, "delete">;
+	stores: Pick<CoordinatorStores, "blobs" | "state">;
 	gc: Pick<BlobGc, "readNextGcAt" | "scheduleNow">;
 };
 
 export async function repairSyncState(
-	{ unitOfWork, blobLocks, objectKeyBuilder, blobStorage, gc, now: readTime, reportError }: Dependencies,
+	{ stores, deletion, gc, now: readTime, reportError }: Dependencies,
 	vaultId: string,
 ): Promise<SyncRepairResult> {
-	if (!unitOfWork.stores.state.vaultStateExistsFor(vaultId)) {
+	if (!stores.state.vaultStateExistsFor(vaultId)) {
 		return {
 			status: "not_paused",
 			deletedStagedBlobCount: 0,
@@ -33,8 +28,8 @@ export async function repairSyncState(
 	}
 
 	const now = readTime();
-	const pause = unitOfWork.stores.state.readSyncPause();
-	const staleBlobs = unitOfWork.stores.blobs.listStaleStagedBlobs(
+	const pause = stores.state.readSyncPause();
+	const staleBlobs = stores.blobs.listStaleStagedBlobs(
 		now - STAGED_BLOB_STALE_MS,
 		MAX_REPAIRABLE_STALE_STAGED_BLOBS + 1,
 	);
@@ -44,44 +39,30 @@ export async function repairSyncState(
 
 	let deletedStagedBlobCount = 0;
 	let issue: SyncRepairResult["issue"];
-	function deletionFailed(blobId: string, error: unknown) {
-		reportError("[sync-repair] blob object deletion failed", {
-			vaultId,
-			blobId,
-			error: error instanceof Error ? error.message : String(error),
-		});
-		issue = "blob_storage_delete_failed";
-	}
 
-	for (const blob of staleBlobs) {
-		await blobLocks.run([blob.blobId], async () => {
-			const current = unitOfWork.stores.blobs.readBlob(blob.blobId);
-			if (current?.state !== "staged" || current.lastUploadedAt > now - STAGED_BLOB_STALE_MS) return;
-			let claim: DeletionClaim | undefined;
-			try {
-				[claim] = unitOfWork.run(stores => claimForDeletion(stores, [blob.blobId],
-					id => objectKeyBuilder.blobObjectKey(vaultId, id), now));
-			} catch (error) {
-				if (!(error instanceof DeletionKeyError)) throw error;
-				return deletionFailed(blob.blobId, error);
-			}
-			if (!claim) {
+	for (const { blobId } of staleBlobs) {
+		const result = await deletion.deleteStaleStage(vaultId, blobId, now);
+		switch (result.kind) {
+			case "skipped":
+				break;
+			case "deleted":
+				deletedStagedBlobCount++;
+				break;
+			case "protected":
 				issue = "referenced_staged_blob";
-				return;
-			}
-
-			try {
-				await blobStorage.delete(claim.storageKey);
-				unitOfWork.run(stores => settleDeletion(stores, [claim]));
-			} catch (error) {
-				return deletionFailed(blob.blobId, error);
-			}
-
-			deletedStagedBlobCount += 1;
-		});
+				break;
+			case "failed":
+				reportError("[sync-repair] blob object deletion failed", {
+					vaultId,
+					blobId,
+					error: result.error instanceof Error ? result.error.message : String(result.error),
+				});
+				issue = "blob_storage_delete_failed";
+				break;
+		}
 	}
 
-	const remainingStaleBlobs = unitOfWork.stores.blobs.listStaleStagedBlobs(
+	const remainingStaleBlobs = stores.blobs.listStaleStagedBlobs(
 		now - STAGED_BLOB_STALE_MS,
 		MAX_REPAIRABLE_STALE_STAGED_BLOBS + 1,
 	);
@@ -91,6 +72,6 @@ export async function repairSyncState(
 	await gc.scheduleNow(now);
 
 	const result = finishRepair(pause, deletedStagedBlobCount, remainingStaleBlobs.length, nextGcAt, issue);
-	if (pause && result.status === "repaired") unitOfWork.stores.state.clearSyncPause();
+	if (pause && result.status === "repaired") stores.state.clearSyncPause();
 	return result;
 }
