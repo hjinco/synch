@@ -2,13 +2,12 @@ import type {
 	CoordinatorStores,
 	CoordinatorUnitOfWork,
 } from "../../application/ports/unit-of-work";
-import { CoordinatorBlobStore } from "./blob-store";
+import { CoordinatorBlobReferenceStore, CoordinatorBlobStore } from "./blob-store";
 import { CoordinatorBlobGcQueries } from "./blob-gc-queries";
 import { CoordinatorStateStore } from "./coordinator-state-store";
 import { CoordinatorEntryStore } from "./entry-store";
 import { CoordinatorEntryVersionStore } from "./entry-version-store";
 import { CoordinatorLocalVaultConnectionStore } from "./local-vault-connection-store";
-import { readBlobReferenceFacts } from "./blob-reference-facts";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 import { SqliteMaintenanceJobStore } from "./maintenance-job-store";
 
@@ -49,8 +48,6 @@ function createStores(handle: CoordinatorStorageHandle): CoordinatorStores {
 		state: new CoordinatorStateStore(handle),
 		connections: new CoordinatorLocalVaultConnectionStore(handle),
 		gc: new CoordinatorBlobGcQueries(handle),
-		blobReferences: {
-			read: (blobId, now) => readBlobReferenceFacts(handle.db, blobId, now),
-		},
+		blobReferences: new CoordinatorBlobReferenceStore(handle),
 	};
 }

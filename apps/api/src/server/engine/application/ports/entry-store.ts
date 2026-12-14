@@ -44,6 +44,7 @@ export interface EntryVersionStore {
 	): RestoreSource | null;
 	insertEntryVersion(input: EntryVersionRecord): boolean;
 	hasRestorableHistory(entryId: string, now: number): boolean;
-	purgeEntryVersions(entryId: string, now: number): void;
+	/** Manual purge must release blob references in the same transaction first. */
+	deleteEntryVersions(entryId: string): void;
 	expireEntryVersions(now: number, limit?: number): void;
 }

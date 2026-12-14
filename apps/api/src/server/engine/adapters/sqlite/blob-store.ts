@@ -1,7 +1,9 @@
-import { and, asc, eq, lte } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, lte, not, sql } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
-import type { BlobStore } from "../../application/ports/blob-store";
-import type { BlobRow, BlobState } from "../../domain/blobs/model";
+import type { BlobReferenceStore, BlobStore } from "../../application/ports/blob-store";
+import type { BlobReferenceFacts, BlobRow, BlobState } from "../../domain/blobs/model";
+import { pageState } from "./blob-collectability";
+import { currentBlobReference, lastHistoryExpiry, retainedBlobReference } from "./blob-reference-facts";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorBlobStore implements BlobStore {
@@ -74,4 +76,37 @@ export function toBlobRow(row: typeof doSchema.blobs.$inferSelect): BlobRow {
 		lastUploadedAt: Number(row.lastUploadedAt),
 		deleteAfter: row.deleteAfter === null ? null : Number(row.deleteAfter),
 	};
+}
+
+export class CoordinatorBlobReferenceStore implements BlobReferenceStore {
+	constructor(private readonly handle: CoordinatorStorageHandle) {}
+
+	read(blobId: string, now: number): BlobReferenceFacts {
+		const row = this.handle.db.get<{ currentRef: number; historyRef: number }>(sql`
+			SELECT ${currentBlobReference(blobId)} AS currentRef,
+			       ${retainedBlobReference(now, blobId)} AS historyRef
+		`);
+		return {
+			hasCurrentReference: Boolean(row.currentRef),
+			hasRetainedHistory: Boolean(row.historyRef),
+		};
+	}
+
+	retireForHistoryPurge(entryId: string, now: number) {
+		// A previous GC pass may have deferred a shared blob to the expiry of
+		// this entry. Recompute its deadline while the affected IDs are indexed.
+		const { db } = this.handle;
+		const { blobs, entryVersions } = doSchema;
+		const affected = db.select({ id: entryVersions.blobId })
+			.from(entryVersions)
+			.where(and(eq(entryVersions.entryId, entryId), isNotNull(entryVersions.blobId)));
+		db.update(blobs).set({
+			state: "pending_delete",
+			deleteAfter: sql`coalesce(${lastHistoryExpiry(now, entryId)}, ${now})`,
+		}).where(and(
+			inArray(blobs.blobId, affected),
+			inArray(pageState, ["live", "pending_delete"]),
+			not(currentBlobReference()),
+		)).run();
+	}
 }

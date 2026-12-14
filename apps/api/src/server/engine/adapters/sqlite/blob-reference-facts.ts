@@ -2,8 +2,6 @@ import { and, eq, exists, gt, max, ne, sql } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/sqlite-core";
 
 import { blobs, entries, entryVersions } from "../../../db/do";
-import type { BlobReferenceFacts } from "../../domain/blobs/model";
-import type { CoordinatorDb } from "./storage-handle";
 
 // Use the same predicates for a single UUID and a correlated blobs query.
 // Drizzle binds UUID parameters through the column encoder and keeps outer
@@ -35,22 +33,6 @@ export function lastHistoryExpiry(now: number, excludingEntryId?: string) {
 			unexpiredHistory(blobs.blobId, now),
 			excludingEntryId === undefined ? undefined : ne(entryVersions.entryId, excludingEntryId),
 		));
-}
-
-/** Both existence checks must see the same transaction snapshot. */
-export function readBlobReferenceFacts(
-	db: Pick<CoordinatorDb, "get">,
-	blobId: string,
-	now: number,
-): BlobReferenceFacts {
-	const row = db.get<{ currentRef: number; historyRef: number }>(sql`
-		SELECT ${currentBlobReference(blobId)} AS currentRef,
-		       ${retainedBlobReference(now, blobId)} AS historyRef
-	`);
-	return {
-		hasCurrentReference: Boolean(row.currentRef),
-		hasRetainedHistory: Boolean(row.historyRef),
-	};
 }
 
 export function blobReferenceColumns(now: number) {

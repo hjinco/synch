@@ -6,7 +6,8 @@ import { SyncCoordinatorApplicationError } from "../../application/errors";
 import type { CoordinatorUnitOfWork } from "../../application/ports/unit-of-work";
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
 import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/blobs/accounting";
-import { canReadBlob, enqueueBlobDeletion } from "../../application/blobs/references";
+import { canReadBlob } from "../../application/blobs/references";
+import { enqueueBlobDeletion } from "../../application/blobs/lifecycle";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,

@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { expect, it } from "vitest";
+import { purgeEntryHistory } from "../../../server/engine/application/blobs/lifecycle";
 import { SqliteCoordinatorUnitOfWork } from "../../../server/engine/adapters/sqlite/unit-of-work";
 import { SqliteCoordinatorStorageHandle } from "./storage-handle";
 import { SqliteCoordinatorStorage } from "./storage-lifecycle";
@@ -122,7 +123,7 @@ it("upgrades populated 0008 vaults without changing identity, history or account
 		expect(versions.readRestoreSource(entry, version)?.blobId).toBe(blob);
 		expect(entries.listDeletedEntries(null, 20, 10)).toMatchObject([{ entryId: entry }]);
 		expect(blobReferences.read(blob, 20).hasRetainedHistory).toBe(true);
-		work.run(stores => stores.versions.purgeEntryVersions(entry, 20));
+		work.run(stores => purgeEntryHistory(stores, entry, 20));
 		expect(blobs.readBlob(blob)).toMatchObject({ state: "pending_delete", deleteAfter: 20 });
 
 		connections.deleteLocalVaultConnection(user, local);

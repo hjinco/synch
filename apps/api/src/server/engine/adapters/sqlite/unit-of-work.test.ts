@@ -1,7 +1,11 @@
 import { testId } from "../../../../../test/helpers/uuid";
+import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import * as schema from "../../../db/do";
 import type { EntryVersionRecord, CommittedEntry } from "../../domain/replication/revision";
 import { claimForDeletion, settleDeletion } from "../../application/blobs/accounting";
+import { purgeEntryHistory } from "../../application/blobs/lifecycle";
+import { SqliteCoordinatorUnitOfWork } from "./unit-of-work";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
@@ -109,6 +113,54 @@ describe("coordinator unit of work", () => {
 			unitOfWork.stores.versions.listEntryVersions(testId("entry-1"), null, 0, 10),
 		).toEqual([]);
 		expect(unitOfWork.stores.blobs.readBlob(testId("blob"))?.state).toBe("staged");
+	});
+
+	it("retires a purged entry's blobs in one indexed update without disturbing other states", async () => {
+		const { unitOfWork, sqlite, handle } = await createSqliteCoordinator();
+		const states = ["live", "pending_delete", "staged", "deleting"] as const;
+		unitOfWork.run(({ blobs, versions }) => {
+			for (const state of states) {
+				const blobId = testId(state);
+				blobs.persistStage(blobId, { now: 100, sizeBytes: 1, deleteAfter: 1000 });
+				blobs.updateState(blobId, state, state === "live" ? null : 1000);
+				expect(versions.insertEntryVersion({
+					...version, blobId, versionId: testId("version-" + state), bucketStartMs: null,
+				})).toBe(true);
+			}
+		});
+		const statements: { query: string; params: unknown[] }[] = [];
+		const db = drizzle(sqlite, {
+			schema,
+			logger: { logQuery: (query, params) => statements.push({ query, params }) },
+		});
+		const work = new SqliteCoordinatorUnitOfWork({
+			db,
+			exec(query, ...params) {
+				statements.push({ query, params });
+				return handle.exec(query, ...params);
+			},
+		});
+		work.run(stores => purgeEntryHistory(stores, version.entryId, 200));
+		const { blobs, versions } = unitOfWork.stores;
+		for (const state of states) {
+			const expected = state === "staged" || state === "deleting"
+				? { state, deleteAfter: 1000 }
+				: { state: "pending_delete", deleteAfter: 200 };
+			expect(blobs.readBlob(testId(state))).toMatchObject(expected);
+		}
+		expect(versions.listEntryVersions(version.entryId, null, 200, 10)).toEqual([]);
+
+		expect(statements.map(({ query }) => query)).toEqual([
+			expect.stringMatching(/^\s*update\b/i),
+			expect.stringMatching(/^\s*delete\b/i),
+		]);
+		const plan = statements.flatMap(({ query, params }) =>
+			handle.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params).toArray());
+		const details = plan.map(row => row.detail).join("\n");
+		expect(details).toMatch(/SEARCH blobs USING .*\(blob_id=\?\)/);
+		expect(details).toContain("idx_entries_blob_id");
+		expect(details).toContain("idx_entry_versions_blob_expires_at");
+		expect(details).not.toMatch(/SCAN (entries|entry_versions|blobs)\b/);
 	});
 
 	it("binds storage keys in the transaction and rolls back a failed key lookup", async () => {

@@ -1,4 +1,5 @@
-import { canReadBlob, enqueueBlobDeletion } from "./references";
+import { canReadBlob } from "./references";
+import { enqueueBlobDeletion } from "./lifecycle";
 import type { VaultActivity } from "../vault/activity";
 import type { BlobOperationLocks } from "./operation-locks";
 import { SyncCoordinatorApplicationError } from "../errors";

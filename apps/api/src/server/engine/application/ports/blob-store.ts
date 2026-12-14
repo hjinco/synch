@@ -15,4 +15,5 @@ export interface BlobStore {
 }
 export interface BlobReferenceStore {
 	read(blobId: string, now: number): BlobReferenceFacts;
+	retireForHistoryPurge(entryId: string, now: number): void;
 }

@@ -1,3 +1,4 @@
+import { purgeEntryHistory } from "../blobs/lifecycle";
 import { enqueueCommitMaintenance } from "../maintenance/jobs";
 import { SyncCoordinatorApplicationError } from "../errors";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
@@ -5,7 +6,7 @@ import { decideDeletedEntryPurge } from "../../domain/replication/entry-policy";
 import type { PurgeInput, PurgeDeletedEntryBatchResult } from "../../domain/replication/types";
 
 export async function purgeEntries(
-	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "state" | "maintenance">,
+	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "blobReferences" | "state" | "maintenance">,
 	wake: (vaultId: string) => Promise<void>,
 	vaultId: string,
 	input: PurgeInput,
@@ -22,7 +23,7 @@ export async function purgeEntries(
 				hasRestorableHistory: stores.versions.hasRestorableHistory(entryId, now),
 			});
 			if (decision.kind === "accepted") {
-				stores.versions.purgeEntryVersions(entryId, now);
+				purgeEntryHistory(stores, entryId, now);
 				return { status: "accepted", entryId };
 			}
 			if (decision.kind === "stale_revision") {

@@ -1,4 +1,4 @@
-import { replaceBlobReference } from "../blobs/references";
+import { replaceBlobReference } from "../blobs/lifecycle";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import type { EntryMutationDecision } from "../../domain/replication/entry-policy";
 
