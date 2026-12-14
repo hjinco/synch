@@ -2,6 +2,11 @@ export type BlobState = "staged" | "live" | "pending_delete" | "deleting";
 
 export const STAGED_BLOB_STALE_MS = 60 * 60 * 1000;
 
+export type BlobReferenceFacts = {
+	hasCurrentReference: boolean;
+	hasRetainedHistory: boolean;
+};
+
 export type BlobRow = {
 	blobId: string;
 	state: BlobState;

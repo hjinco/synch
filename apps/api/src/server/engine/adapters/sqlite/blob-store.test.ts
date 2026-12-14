@@ -6,7 +6,7 @@ import { SyncCoordinatorApplicationError } from "../../application/errors";
 import type { CoordinatorUnitOfWork } from "../../application/ports/unit-of-work";
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
 import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/blobs/accounting";
-import { blobAvailability, enqueueBlobDeletion } from "../../application/blobs/references";
+import { canReadBlob, enqueueBlobDeletion } from "../../application/blobs/references";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
@@ -305,7 +305,7 @@ describe("sqlite backend: blob staging", () => {
 		unitOfWork.run(stores => {
 			enqueueBlobDeletion(stores, id, 3_000);
 			expect(blobStore.readBlob(id)).toMatchObject({ state: "unknown", deleteAfter: 2_000 });
-			expect(blobAvailability(stores, id, 3_000)).toBe("missing_object");
+			expect(canReadBlob(stores, id, 3_000)).toBe(false);
 			expect(claimForDeletion(stores, [id], 3_000, 3_000)).toEqual([]);
 			expect(stores.state.readStorageUsedBytes()).toBe(100);
 		});

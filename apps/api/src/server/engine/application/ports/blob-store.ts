@@ -1,5 +1,5 @@
-import type { BlobRow, BlobState } from "../../domain/blobs/model";
-import type { BlobReferenceFacts } from "../../domain/blobs/gc-policy";
+import type { BlobReferenceFacts, BlobRow, BlobState } from "../../domain/blobs/model";
+
 export interface BlobStore {
 	readBlob(blobId: string): BlobRow | null;
 	persistStage(

@@ -1,4 +1,4 @@
-import type { BlobState } from "./model";
+import type { BlobReferenceFacts, BlobState } from "./model";
 
 /**
  * Default staged-blob grace period before a blob becomes collectable.
@@ -14,11 +14,6 @@ export const GC_PRESSURE_WAIT_MS = 2_000;
 export const GC_MAX_PRESSURE_PASSES = 8;
 
 export type GcPassResult = "completed" | "busy" | "disabled";
-
-export type BlobReferenceFacts = {
-	hasCurrentReference: boolean;
-	hasRetainedHistory: boolean;
-};
 
 export type BlobCollectionFacts = BlobReferenceFacts & {
 	state: BlobState;
@@ -36,21 +31,6 @@ function pinReason(facts: BlobReferenceFacts): PinReason | null {
 
 export function isBlobPinned(facts: BlobReferenceFacts): boolean {
 	return pinReason(facts) !== null;
-}
-
-/** Only a retiring blob needs a reference lookup on the read path. */
-export function blobReadPolicy(state: BlobState) {
-	switch (state) {
-		case "live":
-		case "staged":
-			return "allow";
-		case "pending_delete":
-			return "require_reference";
-		case "deleting":
-		default:
-			// SQLite stores unconstrained text. A newer state may be unreadable.
-			return "deny";
-	}
 }
 
 export type BlobReferenceChange =

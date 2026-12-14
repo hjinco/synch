@@ -1,3 +1,4 @@
+import type { PublicationStatus } from "../blobs/access-policy";
 import { captureEntryHistory, type MutationOrigin } from "./history-policy";
 import { revisionConflict, type CurrentEntry, type EntryVersionCapture, type CommittedEntry } from "./revision";
 import type { CommitMutationAcceptedBatchResult, CommitMutationRejectedBatchResult, EntryAuthor, Mutation } from "./types";
@@ -13,12 +14,10 @@ export type EntryMutationDecision =
 			releasedBlobId: string | null;
 	  };
 
-export type BlobAvailability = "available" | "missing_object" | "missing_row";
-
 type MutationFacts = {
 	mutation: Mutation;
 	current: CurrentEntry | null;
-	blob: BlobAvailability;
+	blob: PublicationStatus;
 	cursor: number;
 	author: EntryAuthor;
 	now: number;

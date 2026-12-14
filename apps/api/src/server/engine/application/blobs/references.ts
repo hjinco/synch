@@ -1,12 +1,15 @@
 import type { BlobOperationLocks } from "./operation-locks";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import {
-	blobReadPolicy,
 	decideBlobReferenceChange,
-	isBlobPinned,
 	type BlobReferenceChange,
 } from "../../domain/blobs/gc-policy";
-import type { BlobAvailability } from "../../domain/replication/entry-policy";
+import {
+	canReadV2Blob,
+	v2PublicationStatus,
+	type PublicationStatus,
+	type V2BlobFacts,
+} from "../../domain/blobs/access-policy";
 import type { CommitResult, Mutation } from "../../domain/replication/types";
 
 type Stores = Pick<CoordinatorStores, "blobs" | "blobReferences">;
@@ -20,7 +23,7 @@ type CheckReference = (
 	mutation: Mutation,
 	stores: Stores,
 	now: number,
-) => BlobAvailability;
+) => PublicationStatus;
 
 function referencedBlobId(mutation: Mutation) {
 	return mutation.op === "upsert" ? mutation.blobId : null;
@@ -47,23 +50,25 @@ export function withCommitReferences(
 		return commit((mutation, stores, now) => {
 			const id = referencedBlobId(mutation);
 			if (!id) return "available";
-			if (missing.has(id)) return "missing_object";
 			// History may have been purged while object preflight was in flight.
-			return blobAvailability(stores, id, now);
+			return v2PublicationStatus(missing.has(id)
+				? { exists: false }
+				: { exists: true, blob: v2BlobFacts(stores, id, now) });
 		});
 	});
 }
 
-/** Logical deletion takes effect before the storage batch runs. */
-export function blobAvailability(stores: Stores, id: string, now: number): BlobAvailability {
+function v2BlobFacts(stores: Stores, id: string, now: number): V2BlobFacts | null {
 	const blob = stores.blobs.readBlob(id);
-	if (!blob) return "missing_row";
-	switch (blobReadPolicy(blob.state)) {
-		case "allow": return "available";
-		case "deny": return "missing_object";
-		case "require_reference":
-			return isBlobPinned(stores.blobReferences.read(id, now)) ? "available" : "missing_object";
-	}
+	if (!blob) return null;
+	const { state } = blob;
+	return state === "pending_delete"
+		? { state, references: stores.blobReferences.read(id, now) }
+		: { state };
+}
+
+export function canReadBlob(stores: Stores, id: string, now: number): boolean {
+	return canReadV2Blob(v2BlobFacts(stores, id, now));
 }
 
 function applyReferenceChange(

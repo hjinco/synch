@@ -1,4 +1,4 @@
-import { blobAvailability, enqueueBlobDeletion } from "./references";
+import { canReadBlob, enqueueBlobDeletion } from "./references";
 import type { VaultActivity } from "../vault/activity";
 import type { BlobOperationLocks } from "./operation-locks";
 import { SyncCoordinatorApplicationError } from "../errors";
@@ -84,7 +84,7 @@ export function createBlobOperations(deps: Dependencies) {
 		const stores = deps.unitOfWork.stores;
 		if (deps.activity.isClosed || stores.state.readVaultId() !== vaultId) return false;
 		if (stores.state.readSyncPause()) throw syncPausedError();
-		return blobAvailability(stores, blobId, deps.now()) === "available";
+		return canReadBlob(stores, blobId, deps.now());
 	}
 
 	async function abortStagedBlob(vaultId: string, blobId: string) {

@@ -2,7 +2,7 @@ import { and, eq, exists, gt, max, ne, sql } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/sqlite-core";
 
 import { blobs, entries, entryVersions } from "../../../db/do";
-import type { BlobReferenceFacts } from "../../domain/blobs/gc-policy";
+import type { BlobReferenceFacts } from "../../domain/blobs/model";
 import type { CoordinatorDb } from "./storage-handle";
 
 // Use the same predicates for a single UUID and a correlated blobs query.
