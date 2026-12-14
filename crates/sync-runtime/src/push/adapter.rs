@@ -24,6 +24,7 @@ use std::{
     rc::Rc,
 };
 use sync_content::ports::{self, Stages as _};
+use sync_content::upload::V2FileLimit;
 
 /// Before sending, validate both the attachment and live selection. After
 /// a server commit, persist the reply even if the selection has changed.
@@ -34,7 +35,7 @@ pub(crate) trait Policy<E>: FilePolicy<E> {
 }
 
 pub(crate) struct Batch<'a, E> {
-    pub limit: u64,
+    pub file_limit: V2FileLimit,
     pub report: &'a dyn Fn(crate::Progress) -> Result<(), E>,
     pub priority: Vec<String>,
     pub workers: Option<usize>,
@@ -49,7 +50,7 @@ pub(crate) struct Session<'a, T> {
 }
 struct Drain<'a, H: Host, R, T> {
     session: Session<'a, T>,
-    limit: u64,
+    file_limit: V2FileLimit,
     report: &'a dyn Fn(crate::Progress) -> Result<(), H::Error>,
     generation: Option<u64>,
     policy: R,
@@ -65,7 +66,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Drain<'_, 
             owners: self.host.owners(),
             store: self.host.store(),
             files: self.host.files(),
-            limit: self.limit,
+            file_limit: self.file_limit,
         }
     }
 }
@@ -81,7 +82,7 @@ pub(crate) async fn drain<H: Host, R: Policy<H::Error>, T: SessionStore<Error = 
     let service = PushService::new(cursor, batch.priority, batch.workers);
     let io = Drain {
         session,
-        limit: batch.limit,
+        file_limit: batch.file_limit,
         report: batch.report,
         generation: batch.generation,
         policy,
@@ -291,7 +292,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
             identity: plan.identity,
             metadata: &file.encrypted_metadata,
             plaintext_bytes,
-            limit: self.workspace().limit,
+            file_limit: self.file_limit,
         };
         let upload =
             Rc::new(Content::reserve(self.host.uploads().clone(), request, transfer).await?);

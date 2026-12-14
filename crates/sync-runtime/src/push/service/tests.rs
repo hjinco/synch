@@ -164,7 +164,7 @@ impl Upload for Vault<'_> {
                     identity: plan.identity,
                     metadata: "metadata",
                     plaintext_bytes: Some(crate::blob::LogicalBytes(host.file.len() as f64)),
-                    limit: 0,
+                    file_limit: sync_content::upload::V2FileLimit::from_policy(0),
                 },
                 (),
             )

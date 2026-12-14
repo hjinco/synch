@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::collections::HashMap;
-use sync_content::{blob::StoredBytes, upload::fits};
+use sync_content::{blob::StoredBytes, upload::V2FileLimit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadBlock {
@@ -152,22 +152,20 @@ pub async fn unblock<S: Tables, O: coordinator::Store, E>(
     state: &Coordinator,
     owners: &O,
     store: &S,
-    limit: u64,
+    max_file_size_bytes: u64,
     changes: &Changes,
 ) -> Result<(), E>
 where
     S::Error: Into<E>,
     O::Error: Into<E>,
 {
+    let file_limit = V2FileLimit::from_policy(max_file_size_bytes);
     let rows = store::query(store, read::blocked(Reason::FileTooLarge))
         .await
         .map_err(Into::into)?;
 
     for expected in rows.into_iter().map(Mutation::from) {
-        if !fits(
-            limit,
-            expected.blocked_encrypted_size_bytes.map(StoredBytes),
-        ) {
+        if !file_limit.allows_retry(expected.blocked_encrypted_size_bytes.map(StoredBytes)) {
             continue;
         }
         let id = expected.entry_id;

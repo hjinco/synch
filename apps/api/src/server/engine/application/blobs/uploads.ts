@@ -3,7 +3,7 @@ import type { VaultActivity } from "../vault/activity";
 import type { BlobOperationLocks } from "./operation-locks";
 import { SyncCoordinatorApplicationError } from "../errors";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
-import { decideBlobStage, type BlobStageDecision } from "../../domain/blobs/policy";
+import { decideV2BlobStage, type BlobStageDecision } from "../../domain/blobs/policy";
 import { isBlobPinned } from "../../domain/blobs/gc-policy";
 import type { CoordinatorStores, CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import type { SyncTokenVerifier } from "../ports/token-verifier";
@@ -131,15 +131,17 @@ export function stageBlobRecord(
 	if (pause) return { kind: "sync_paused", reason: pause.reason } as const;
 	const blob = stores.blobs.readBlob(blobId);
 	const limits = stores.state.readVaultLimits();
-	const decision = decideBlobStage({
+	const decision = decideV2BlobStage({
 		blobId,
 		sizeBytes,
 		now,
 		staleAfterMs: STAGED_BLOB_STALE_MS,
 		existing: blob,
 		isPinned: blob ? isBlobPinned(stores.blobReferences.read(blobId, now)) : false,
-		storageUsedBytes: stores.state.readStorageUsedBytes(),
-		storageLimitBytes: limits.storageLimitBytes,
+		storage: {
+			storageUsedBytes: stores.state.readStorageUsedBytes(),
+			storageLimitBytes: limits.storageLimitBytes,
+		},
 		maxFileSizeBytes: limits.maxFileSizeBytes,
 	});
 	if (decision.kind === "sync_paused") stores.state.pauseSync(now, decision.reason);

@@ -48,6 +48,10 @@ fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
         assert!(row.get(field).is_none(), "{field}");
     }
     assert_eq!(
+        store.get("unknown").unwrap().pending_status,
+        Some(store::Status::Blocked)
+    );
+    assert_eq!(
         store
             .get("larger")
             .unwrap()
@@ -74,6 +78,12 @@ fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
     ))
     .unwrap();
     assert!(!changes.changed());
+    for id in ["larger", "unknown"] {
+        let row = ask(&store, json!({"dirty": id}));
+        assert_eq!(row["mutationId"], format!("m-{id}"));
+        assert!(row.get("blockedReason").is_none());
+        assert!(row.get("status").is_none());
+    }
     assert_eq!(
         store.get("path").unwrap().pending_status,
         Some(store::Status::Blocked)

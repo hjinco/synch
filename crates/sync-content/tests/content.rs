@@ -184,7 +184,7 @@ impl<'a> Source<'a> {
                 read: async || self.read(PATH).await.map(upload::SourceData::Bytes),
                 expected_hash: hash,
             },
-            limit,
+            file_limit: upload::V2FileLimit::from_policy(limit),
             mode,
         };
         run(upload::prepare(self, request, self, &()))
@@ -337,8 +337,19 @@ fn reuse_still_reads_and_hashes_the_source_without_sealing_it() {
         Ok(Prepared::Verified)
     );
     source.assert_stages(&[("read", true), ("verify", true)]);
-    assert!(upload::fits(0, None));
-    assert!(!upload::fits(100, None));
+}
+
+#[test]
+fn a_plan_cap_only_limits_the_stored_v2_envelope() {
+    let capped = upload::V2FileLimit::from_policy(100);
+    assert_eq!(capped.exceeded_by(StoredBytes(100)), None);
+    assert_eq!(capped.exceeded_by(StoredBytes(101)), Some(100));
+    assert!(!capped.allows_retry(None));
+    assert!(capped.allows_retry(Some(StoredBytes(100))));
+    assert!(!capped.allows_retry(Some(StoredBytes(101))));
+    let unlimited = upload::V2FileLimit::from_policy(0);
+    assert!(unlimited.allows_retry(None));
+    assert_eq!(unlimited.exceeded_by(StoredBytes(u64::MAX)), None);
 }
 
 #[test]
@@ -357,7 +368,7 @@ fn streamed_verification_has_the_same_change_and_size_checks_without_a_whole_buf
                 },
                 expected_hash: expected,
             },
-            limit,
+            file_limit: upload::V2FileLimit::from_policy(limit),
             mode,
         };
         run(upload::prepare(&host, request, &host, &()))
@@ -427,7 +438,7 @@ fn upload_charges_the_callers_grant_until_explicit_release() {
             read: async || source.read(PATH).await.map(upload::SourceData::Bytes),
             expected_hash: &hash,
         },
-        limit: 0,
+        file_limit: upload::V2FileLimit::from_policy(0),
         mode: Mode::Encrypt { blob_id: ID },
     };
     let limit = WholeV2Sizes::for_upload(LogicalBytes(source.body.len() as f64))
@@ -466,7 +477,7 @@ fn denied_read_does_not_invoke_the_source() {
             },
             expected_hash: "unused",
         },
-        limit: 0,
+        file_limit: upload::V2FileLimit::from_policy(0),
         mode: Mode::VerifyOnly,
     };
     assert_eq!(
@@ -490,7 +501,7 @@ fn upload_reads_only_the_selected_source_and_rechecks_it_before_reuse() {
                 read: async || reader.read(PATH).await.map(upload::SourceData::Bytes),
                 expected_hash: &hash,
             },
-            limit: 0,
+            file_limit: upload::V2FileLimit::from_policy(0),
             mode: Mode::VerifyOnly,
         };
         run(upload::prepare(&host, request, &host, &()))

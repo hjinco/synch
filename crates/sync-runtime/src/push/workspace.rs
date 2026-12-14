@@ -15,6 +15,7 @@ use crate::{
     mutation::{self, ContentPlan, Row, Update, Writer},
 };
 use serde::Serialize;
+use sync_content::upload::V2FileLimit;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,7 +129,7 @@ pub(super) struct Workspace<'a, S: Entries, O, V, W, P> {
     pub owners: &'a O,
     pub store: &'a S,
     pub files: &'a V,
-    pub limit: u64,
+    pub file_limit: V2FileLimit,
 }
 
 #[derive(Debug, PartialEq)]
@@ -208,7 +209,7 @@ impl<
         stat: Stat,
         bytes: StoredBytes,
     ) -> Result<Option<StoredBytes>, S::Error> {
-        if sync_content::upload::fits(self.limit, Some(bytes)) {
+        if self.file_limit.exceeded_by(bytes).is_none() {
             return Ok(None);
         }
         let local = self.store.local(&input.request.entry_id).await?;
@@ -234,8 +235,7 @@ impl<
                         status: crate::store::Status::Blocked,
                         blocked_reason: block.reason(),
                         blocked_encrypted_size_bytes: bytes,
-                        blocked_max_file_size_bytes: bytes
-                            .and((self.limit != 0).then_some(self.limit)),
+                        blocked_max_file_size_bytes: bytes.and(self.file_limit.maximum()),
                     },
                 )
                 .await?;
@@ -321,17 +321,17 @@ impl<
         )
         .await?;
         update.local.local_size = Some(sizes.logical().0);
-        let outcome = if sync_content::upload::fits(self.limit, Some(sizes.stored())) {
-            Staged::Retry
-        } else {
+        let outcome = if let Some(max) = self.file_limit.exceeded_by(sizes.stored()) {
             let reason = Reason::FileTooLarge;
             update.dirty.blocked = Some(mutation::Blocked {
                 status: mutation::Status::Blocked,
                 blocked_reason: reason,
                 blocked_encrypted_size_bytes: sizes.stored().0,
-                blocked_max_file_size_bytes: self.limit,
+                blocked_max_file_size_bytes: max,
             });
             Staged::Blocked(reason)
+        } else {
+            Staged::Retry
         };
         self.policy.check_push()?;
         self.store.apply(update.into()).await?;

@@ -130,13 +130,15 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
         let engine = self.runtime();
         engine
             .activity(self.progress(), activity::Kind::Push, async |id| {
-                let (limit, workers) = self.upload_limits(socket);
+                let (max_file_size_bytes, workers) = self.upload_limits(socket);
                 engine
                     .push(
                         &self.files(),
                         session.attachment.clone(),
                         adapter::Batch {
-                            limit,
+                            file_limit: sync_content::upload::V2FileLimit::from_policy(
+                                max_file_size_bytes,
+                            ),
                             report: &|snapshot| {
                                 engine.report_progress(self.progress(), id, snapshot)
                             },

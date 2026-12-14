@@ -1,3 +1,4 @@
+import { checkStorageQuota } from "../../domain/blobs/quota";
 import { GC_MAX_PRESSURE_PASSES, GC_PRESSURE_WAIT_MS, type GcPassResult } from "../../domain/blobs/gc-policy";
 import type { CoordinatorStateStore } from "../ports/coordinator-state-store";
 import type { EngineRuntime } from "../ports/runtime";
@@ -27,7 +28,8 @@ export function createQuotaReclaimer({ activity, runtime, state, hasWork, collec
 			if (activity.isClosed || now >= round.deadline) return;
 			const { storageLimitBytes: limit } = state.readVaultLimits();
 			if (!limit || round.requiredBytes > limit) return;
-			if (state.readStorageUsedBytes() + round.requiredBytes <= limit) return;
+			const storage = { storageUsedBytes: state.readStorageUsedBytes(), storageLimitBytes: limit };
+			if (!checkStorageQuota(storage, round.requiredBytes)) return;
 			if (!hasWork(now)) return;
 			if (await collect(round.deadline) === "disabled") return;
 		}

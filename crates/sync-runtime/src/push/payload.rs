@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use sync_content::memory::Reservation;
 pub use sync_content::upload::Host as ContentHost;
-use sync_content::upload::{self, Mode, Prepared};
+use sync_content::upload::{self, Mode, Prepared, V2FileLimit};
 use sync_platform::Bytes;
 
 use super::{
@@ -45,7 +45,7 @@ pub(super) struct Request<'a> {
     pub metadata: &'a str,
     /// The plaintext size, when the host knows it before reading.
     pub plaintext_bytes: Option<LogicalBytes>,
-    pub limit: u64,
+    pub file_limit: V2FileLimit,
 }
 
 /// One file's upload. It holds the reservation until released.
@@ -55,7 +55,7 @@ pub(super) struct Upload<H: Host> {
     blob_id: String,
     hash: String,
     metadata: String,
-    limit: u64,
+    file_limit: V2FileLimit,
     reservation: H::Reservation,
     pub transfer: H::Transfer,
     bytes: RefCell<Option<H::Bytes>>,
@@ -76,7 +76,7 @@ impl<H: Host> Upload<H> {
             blob_id: request.identity.blob_id().into(),
             hash: request.identity.hash().into(),
             metadata: request.metadata.into(),
-            limit: request.limit,
+            file_limit: request.file_limit,
             reservation,
             transfer,
             bytes: RefCell::default(),
@@ -144,7 +144,7 @@ impl<H: Host> Transfer for Upload<H> {
                 },
                 expected_hash: &self.hash,
             },
-            limit: self.limit,
+            file_limit: self.file_limit,
             mode,
         };
         match upload::prepare(&self.host, request, &self.reservation, &self.transfer).await? {

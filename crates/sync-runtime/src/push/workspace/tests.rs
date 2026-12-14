@@ -52,7 +52,7 @@ impl Vault {
             owners: self,
             store: self,
             files: self,
-            limit,
+            file_limit: V2FileLimit::from_policy(limit),
         }
     }
     fn assert_locked(&self) {
@@ -554,7 +554,7 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
             identity: file.request().mutation.identity().unwrap(),
             metadata: "sealed",
             plaintext_bytes: Some(LogicalBytes(5.)),
-            limit,
+            file_limit: V2FileLimit::from_policy(limit),
         };
         let upload = run(payload::Upload::reserve(&host, request, ())).unwrap();
         let uploads = Uploads::default();
