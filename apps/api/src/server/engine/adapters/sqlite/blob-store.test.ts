@@ -306,7 +306,7 @@ describe("sqlite backend: blob staging", () => {
 			enqueueBlobDeletion(stores, id, 3_000);
 			expect(blobStore.readBlob(id)).toMatchObject({ state: "unknown", deleteAfter: 2_000 });
 			expect(canReadBlob(stores, id, 3_000)).toBe(false);
-			expect(claimForDeletion(stores, [id], 3_000, 3_000)).toEqual([]);
+			expect(claimForDeletion(stores, [id], id => `vault/${id}`, 3_000, 3_000)).toEqual([]);
 			expect(stores.state.readStorageUsedBytes()).toBe(100);
 		});
 	});
@@ -440,6 +440,6 @@ function deleteCollectible(
 	ids: readonly string[],
 	now: number,
 ) {
-	const claims = unitOfWork.run(stores => claimForDeletion(stores, ids, now));
+	const claims = unitOfWork.run(stores => claimForDeletion(stores, ids, id => `vault/${id}`, now));
 	return unitOfWork.run(stores => settleDeletion(stores, claims));
 }

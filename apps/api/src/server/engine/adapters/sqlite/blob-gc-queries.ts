@@ -3,6 +3,7 @@ import * as doSchema from "../../../db/do";
 import type {
 	BlobGcCandidate,
 	BlobGcQueries,
+	DeletionClaim,
 } from "../../application/ports/blob-gc-queries";
 import { decodeId, type StoredId } from "../../../db/do/uuid";
 import { compareIds, idBatches } from "./id-batches";
@@ -91,8 +92,13 @@ export class CoordinatorBlobGcQueries implements BlobGcQueries {
 		}
 	}
 
-	settle(ids: readonly string[]) {
+	settle(claims: readonly DeletionClaim[]) {
 		const { blobs } = doSchema;
+		// Only legacy claims can be matched by logical ID and deleting state alone.
+		const ids = claims.map(claim => {
+			if (claim.generation !== null) throw new Error("Unsupported blob generation");
+			return claim.blobId;
+		});
 		return idBatches(ids).flatMap(batch => this.handle.db.delete(blobs)
 			.where(and(inArray(blobs.blobId, batch), eq(pageState, "deleting")))
 			.returning({ blobId: blobs.blobId, sizeBytes: blobs.sizeBytes })

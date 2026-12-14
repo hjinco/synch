@@ -178,6 +178,57 @@ describe("vault sync repair", () => {
 		expect(sqlite.cursorStore.readSyncPause()).toBeNull();
 	});
 
+	it("rolls back a failed key lookup and continues repairing other objects", async () => {
+		const sqlite = await createSqliteCoordinator();
+		const vaultId = testId("vault-1");
+		const failed = testId("first");
+		const stale = repairTime - STAGED_BLOB_STALE_MS;
+		stageBlobForTest(sqlite.unitOfWork, failed, 10, stale - 2, repairTime - 1);
+		stageBlobForTest(sqlite.unitOfWork, testId("second"), 20, stale - 1, repairTime - 1);
+		sqlite.unitOfWork.stores.state.pauseSync(repairTime - 1, "staged blob first remained staged for at least one hour");
+		const reportError = vi.fn();
+		const gc = { scheduleNow: vi.fn(async () => {}), readNextGcAt: () => null };
+		const blobStorage = createBlobStorage();
+		const result = await repairSyncState({
+			blobLocks: new BlobOperationLocks(),
+			now: () => repairTime,
+			reportError,
+			unitOfWork: sqlite.unitOfWork,
+			objectKeyBuilder: {
+				...objectKeyBuilder,
+				blobObjectKey(vault, id) {
+					if (id === failed) throw new Error("invalid key");
+					return objectKeyBuilder.blobObjectKey(vault, id);
+				},
+			},
+			blobStorage,
+			gc,
+		}, vaultId);
+		expect(result).toMatchObject({
+			status: "manual_repair_required", issue: "blob_storage_delete_failed",
+			deletedStagedBlobCount: 1, remainingStaleStagedBlobCount: 1,
+		});
+		expect(reportError).toHaveBeenCalledExactlyOnceWith(expect.any(String), {
+			vaultId, blobId: failed, error: "invalid key",
+		});
+		expect(sqlite.blobStore.readBlob(failed)?.state).toBe("staged");
+		expect(sqlite.cursorStore.readSyncPause()).not.toBeNull();
+		expect(sqlite.unitOfWork.stores.state.readStorageUsedBytes()).toBe(10);
+		expect(blobStorage.delete).toHaveBeenCalledExactlyOnceWith(testBlobKey("second"));
+		expect(gc.scheduleNow).toHaveBeenCalledExactlyOnceWith(repairTime);
+	});
+
+	it("propagates a failed database claim during repair", async () => {
+		const sqlite = await createSqliteCoordinator();
+		stageBlobForTest(sqlite.unitOfWork, testId("blob"), 10, 1, 2);
+		sqlite.handle.exec(`CREATE TRIGGER fail_claim BEFORE UPDATE OF state ON blobs
+			BEGIN SELECT RAISE(ABORT, 'claim failed'); END`);
+		const storage = createBlobStorage();
+		await expect(createRepairControls(sqlite, storage).repairSyncState(testId("vault-1")))
+			.rejects.toThrow("claim failed");
+		expect(storage.delete).not.toHaveBeenCalled();
+	});
+
 	it("retains the charge and a durable claim on failed repair deletion", async () => {
 		const sqlite = await createSqliteCoordinator();
 		const now = repairTime;
@@ -345,7 +396,8 @@ function createRepairControls(
 			now: runtime.now,
 			reportError: runtime.reportError,
 			unitOfWork: sqlite.unitOfWork,
-			deleteObject: (id, blobId) => blobStorage.delete(objectKeyBuilder.blobObjectKey(id, blobId)),
+			objectKeyBuilder,
+			blobStorage,
 			gc: blobGcService,
 		}, vaultId),
 	};

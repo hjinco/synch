@@ -131,8 +131,8 @@ export function createOperations(deps: Dependencies) {
 		reportError: runtime.reportError,
 		unitOfWork,
 		gc,
-		deleteObject: (id: string, blob: string) =>
-			deps.blobStorage.delete(objectKeyBuilder.blobObjectKey(id, blob)),
+		objectKeyBuilder,
+		blobStorage: deps.blobStorage,
 	};
 	const queries = createQueries(runtime.now, unitOfWork.stores);
 	function entryRequest<A, R>(operation: (author: EntrySession, input: A) => R | Promise<R>) {

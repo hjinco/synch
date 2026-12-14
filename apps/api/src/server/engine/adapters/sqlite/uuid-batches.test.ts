@@ -42,8 +42,10 @@ it("claims and settles a full UUID GC page without charging twice or deleting a 
 	const { gc, blobs, state } = unitOfWork.stores;
 	const due = gc.dueBlobIds(2, 100, 2);
 	expect(due).toHaveLength(100);
-	const claims = unitOfWork.run(stores => claimForDeletion(stores, due, 2));
-	expect(claims).toEqual(ids.slice(0, 99).sort());
+	const claims = unitOfWork.run(stores => claimForDeletion(stores, due, id => `vault/${id}`, 2));
+	expect(claims).toEqual(ids.slice(0, 99).sort().map(blobId => ({
+		blobId, storageKey: `vault/${blobId}`, generation: null,
+	})));
 	expect(blobs.readBlob(ids[99])?.deleteAfter).toBeNull();
 	unitOfWork.run(stores => settleDeletion(stores, [...claims, claims[0]]));
 	expect(state.readStorageUsedBytes()).toBe(2);

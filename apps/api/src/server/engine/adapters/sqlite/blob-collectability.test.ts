@@ -98,8 +98,8 @@ describe("SQL and domain GC contract", () => {
 		});
 		const ids = Array.from({ length: count }, (_, i) => testId(`blob-${i}`));
 		expect(eligibleClaims(unitOfWork.stores.gc, ids, now, now + 1).sort()).toEqual(withRetries.sort());
-		const claims = unitOfWork.run(stores => claimForDeletion(stores, ids, now));
-		expect(claims.sort()).toEqual(expected.sort());
+		const claims = unitOfWork.run(stores => claimForDeletion(stores, ids, id => `vault/${id}`, now));
+		expect(claims.map(c => c.blobId).sort()).toEqual(expected.sort());
 		const deleted = unitOfWork.run(stores => settleDeletion(stores, claims));
 		expect(deleted.map((row) => row.blobId).sort()).toEqual(expected);
 		expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(
@@ -131,7 +131,7 @@ describe("SQL and domain GC contract", () => {
 		const { gc } = unitOfWork.stores;
 		const first = gc.dueBlobIds(2, 10, 2);
 		expect(first).toHaveLength(10);
-		expect(unitOfWork.run(stores => claimForDeletion(stores, first, 2))).toEqual([]);
+		expect(unitOfWork.run(stores => claimForDeletion(stores, first, id => `vault/${id}`, 2))).toEqual([]);
 		const next = gc.dueBlobIds(2, 1, 2);
 		expect(eligibleClaims(gc, next, 2)).toEqual([testId("blob-10")]);
 	});

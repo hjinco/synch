@@ -11,6 +11,7 @@ import {
 } from "../../domain/blobs/gc-policy";
 import { createQuotaReclaimer } from "./pressure";
 import { claimForDeletion, settleDeletion } from "./accounting";
+import type { DeletionClaim } from "../ports/blob-gc-queries";
 import type { VaultActivity } from "../vault/activity";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import type { BlobObjectKeyBuilder, BlobObjectRepository } from "../ports/blob-objects";
@@ -102,9 +103,10 @@ export function createBlobGc({
 		const claims = unitOfWork.run(stores => {
 			stores.versions.expireEntryVersions(now, GC_BATCH_SIZE);
 			const ids = stores.gc.dueBlobIds(now, GC_BATCH_SIZE, retryBefore);
-			return claimForDeletion(stores, blobLocks.available(ids), now, retryBefore);
+			return claimForDeletion(stores, blobLocks.available(ids),
+				blobId => objectKeyBuilder.blobObjectKey(vaultId, blobId), now, retryBefore);
 		});
-		if (claims.length) await deleteClaimedBatch(vaultId, claims);
+		if (claims.length) await deleteClaimedBatch(claims);
 		if (activity.isClosed) return "busy";
 		unitOfWork.stores.state.recordGcCompleted(now);
 		// Coalesce the expensive aggregate while more pages are due.
@@ -146,11 +148,11 @@ export function createBlobGc({
 
 	// The durable claim excludes new writes and references. Nothing needs
 	// to hold a lock while the object store processes a batch.
-	async function deleteClaimedBatch(vaultId: string, claims: readonly string[]) {
-		const keys = claims.map((blobId) => objectKeyBuilder.blobObjectKey(vaultId, blobId));
+	async function deleteClaimedBatch(claims: readonly DeletionClaim[]) {
+		const keys = claims.map(claim => claim.storageKey);
 		const { failedKeys } = await blobStorage.deleteMany(keys);
 		const failed = new Set(failedKeys);
-		const confirmed = claims.filter((_, index) => !failed.has(keys[index]));
+		const confirmed = claims.filter(claim => !failed.has(claim.storageKey));
 		const deleted = unitOfWork.run(stores => settleDeletion(stores, confirmed));
 		if (deleted.length) healthService.notifyStorageStatusChanged();
 		if (failedKeys.length) throw new BlobObjectBatchDeleteError(failedKeys);

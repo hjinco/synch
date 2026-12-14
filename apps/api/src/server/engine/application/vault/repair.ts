@@ -1,5 +1,7 @@
+import type { BlobObjectKeyBuilder, BlobObjectRepository } from "../ports/blob-objects";
 import type { BlobOperationLocks } from "../blobs/operation-locks";
-import { claimForDeletion, settleDeletion } from "../blobs/accounting";
+import type { DeletionClaim } from "../ports/blob-gc-queries";
+import { claimForDeletion, DeletionKeyError, settleDeletion } from "../blobs/accounting";
 import type { BlobGc } from "../blobs/gc";
 import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
@@ -11,12 +13,13 @@ type Dependencies = {
 	now: () => number;
 	reportError: ReportError;
 	unitOfWork: CoordinatorUnitOfWork<"blobs" | "state" | "gc" | "maintenance">;
-	deleteObject: (vaultId: string, blobId: string) => Promise<void>;
+	objectKeyBuilder: BlobObjectKeyBuilder;
+	blobStorage: Pick<BlobObjectRepository, "delete">;
 	gc: Pick<BlobGc, "readNextGcAt" | "scheduleNow">;
 };
 
 export async function repairSyncState(
-	{ unitOfWork, blobLocks, deleteObject, gc, now: readTime, reportError }: Dependencies,
+	{ unitOfWork, blobLocks, objectKeyBuilder, blobStorage, gc, now: readTime, reportError }: Dependencies,
 	vaultId: string,
 ): Promise<SyncRepairResult> {
 	if (!unitOfWork.stores.state.vaultStateExistsFor(vaultId)) {
@@ -41,27 +44,37 @@ export async function repairSyncState(
 
 	let deletedStagedBlobCount = 0;
 	let issue: SyncRepairResult["issue"];
+	function deletionFailed(blobId: string, error: unknown) {
+		reportError("[sync-repair] blob object deletion failed", {
+			vaultId,
+			blobId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		issue = "blob_storage_delete_failed";
+	}
+
 	for (const blob of staleBlobs) {
 		await blobLocks.run([blob.blobId], async () => {
 			const current = unitOfWork.stores.blobs.readBlob(blob.blobId);
 			if (current?.state !== "staged" || current.lastUploadedAt > now - STAGED_BLOB_STALE_MS) return;
-			const claims = unitOfWork.run(stores => claimForDeletion(stores, [blob.blobId], now));
-			if (!claims.length) {
+			let claim: DeletionClaim | undefined;
+			try {
+				[claim] = unitOfWork.run(stores => claimForDeletion(stores, [blob.blobId],
+					id => objectKeyBuilder.blobObjectKey(vaultId, id), now));
+			} catch (error) {
+				if (!(error instanceof DeletionKeyError)) throw error;
+				return deletionFailed(blob.blobId, error);
+			}
+			if (!claim) {
 				issue = "referenced_staged_blob";
 				return;
 			}
 
 			try {
-				await deleteObject(vaultId, blob.blobId);
-				unitOfWork.run(stores => settleDeletion(stores, claims));
+				await blobStorage.delete(claim.storageKey);
+				unitOfWork.run(stores => settleDeletion(stores, [claim]));
 			} catch (error) {
-				reportError("[sync-repair] blob object deletion failed", {
-					vaultId,
-					blobId: blob.blobId,
-					error: error instanceof Error ? error.message : String(error),
-				});
-				issue = "blob_storage_delete_failed";
-				return;
+				return deletionFailed(blob.blobId, error);
 			}
 
 			deletedStagedBlobCount += 1;

@@ -111,12 +111,36 @@ describe("coordinator unit of work", () => {
 		expect(unitOfWork.stores.blobs.readBlob(testId("blob"))?.state).toBe("staged");
 	});
 
+	it("binds storage keys in the transaction and rolls back a failed key lookup", async () => {
+		const { unitOfWork } = await createSqliteCoordinator();
+		const ids = [testId("a"), testId("b")].sort();
+		for (const id of ids) stageBlobForTest(unitOfWork, id, 10, 100, 200);
+
+		const { blobs, state } = unitOfWork.stores;
+		expect(() => unitOfWork.run(stores => claimForDeletion(stores, ids, id => {
+			if (id === ids[1]) throw new Error("cannot resolve storage key");
+			return `old/${id}`;
+		}, 200))).toThrow("cannot resolve storage key");
+		for (const id of ids) expect(blobs.readBlob(id)).toMatchObject({ state: "staged", deleteAfter: 200 });
+		expect(state.readStorageUsedBytes()).toBe(20);
+
+		let prefix = "vault/";
+		const claims = unitOfWork.run(stores => claimForDeletion(stores, ids, id => prefix + id, 200));
+		prefix = "other/";
+		expect(claims.map(c => c.storageKey)).toEqual(ids.map(id => `vault/${id}`));
+		const confirmed = claims.filter(c => c.storageKey === `vault/${ids[0]}`);
+		unitOfWork.run(stores => settleDeletion(stores, confirmed));
+		expect(blobs.readBlob(ids[0])).toBeNull();
+		expect(blobs.readBlob(ids[1])?.state).toBe("deleting");
+		expect(state.readStorageUsedBytes()).toBe(10);
+	});
+
 	it("restores deleted records if accounting fails, and accounts once on retry", async () => {
 		const { unitOfWork, handle } = await createSqliteCoordinator();
 		stageBlobForTest(unitOfWork, testId("blob"), 10, 100, 200);
 		handle.exec(`CREATE TRIGGER fail_accounting BEFORE UPDATE OF storage_used_bytes ON coordinator_state
    BEGIN SELECT RAISE(ABORT, 'storage accounting write failed'); END`);
-		const claims = unitOfWork.run(stores => claimForDeletion(stores, [testId("blob")], 200));
+		const claims = unitOfWork.run(stores => claimForDeletion(stores, [testId("blob")], id => `vault/${id}`, 200));
 		const settle = () => unitOfWork.run(stores => settleDeletion(stores, claims));
 		expect(settle).toThrow("storage accounting write failed");
 		expect(unitOfWork.stores.blobs.readBlob(testId("blob"))?.state).toBe("deleting");
@@ -130,7 +154,7 @@ describe("coordinator unit of work", () => {
 	it("ignores a repeated GC confirmation after the ID has been staged again", async () => {
 		const { unitOfWork } = await createSqliteCoordinator();
 		stageBlobForTest(unitOfWork, testId("blob"), 10, 100, 200);
-		const claims = unitOfWork.run(stores => claimForDeletion(stores, [testId("blob")], 200));
+		const claims = unitOfWork.run(stores => claimForDeletion(stores, [testId("blob")], id => `vault/${id}`, 200));
 		const confirm = () => unitOfWork.run(stores => settleDeletion(stores, claims));
 		expect(confirm()).toEqual([{ blobId: testId("blob"), sizeBytes: 10 }]);
 
