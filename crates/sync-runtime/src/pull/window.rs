@@ -94,8 +94,9 @@ impl<I: Workspace> PullService<'_, I> {
                         .plan(selection, &items, last, &completed)
                         .await
                         .map_err(ApplyFailure::BeforeWrite)?;
-                    self.execute(&watch, batches, &mut completed, &mut totals)
-                        .await?;
+                    // Keep the content read and install futures off the enclosing
+                    // history and sync stacks. Allocate once per window attempt.
+                    Box::pin(self.execute(&watch, batches, &mut completed, &mut totals)).await?;
                     Ok(deferred)
                 }
                 .await;

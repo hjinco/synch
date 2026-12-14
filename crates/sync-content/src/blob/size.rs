@@ -51,6 +51,11 @@ impl WholeV2Sizes {
     pub fn download_working_bytes(stored: StoredBytes) -> WorkingBytes {
         WorkingBytes(3.0 * stored.0 as f64)
     }
+
+    /// Download replay keeps the original journal envelope while reading a copy.
+    pub fn journal_read_working_bytes(stored: StoredBytes) -> WorkingBytes {
+        WorkingBytes(4.0 * stored.0 as f64)
+    }
 }
 
 #[cfg(test)]
@@ -68,6 +73,10 @@ mod tests {
             assert_eq!(
                 WholeV2Sizes::download_working_bytes(stored),
                 WorkingBytes(3.0 * stored.0 as f64)
+            );
+            assert_eq!(
+                WholeV2Sizes::journal_read_working_bytes(stored),
+                WorkingBytes(4.0 * stored.0 as f64)
             );
             assert_eq!(
                 size.upload_working_bytes(),

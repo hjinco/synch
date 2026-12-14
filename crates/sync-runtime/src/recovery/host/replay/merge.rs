@@ -31,7 +31,7 @@ async fn read_base64<H: BlobIo>(
     let bytes = STANDARD
         .decode(ciphertext)
         .map_err(|_| H::invalid("Interrupted write has invalid ciphertext."))?;
-    read_staged(host, &H::Bytes::from_vec(bytes), blob_id, hash).await
+    read_staged(host, H::Bytes::from_vec(bytes), blob_id, hash).await
 }
 
 pub(crate) async fn preserve_merge<H: Host>(

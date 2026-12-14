@@ -7,8 +7,11 @@ use std::cell::{Cell, RefCell};
 use sync_content::ports;
 use sync_content::ports::{Hash as _, Read as _};
 use sync_content::{
-    Context, Metadata, Operation,
-    blob::{Fetch, LogicalBytes, StoredBytes, WholeV2Sizes, decrypt, download},
+    ContentRef, Context, Metadata, Operation,
+    blob::{
+        ContentReader, Fetch, LogicalBytes, ReadRequest, StoredBytes, WholeV2Sizes, decrypt,
+        download,
+    },
     crypto::Cipher,
     upload::{self, Mode, Prepared},
 };
@@ -149,6 +152,82 @@ fn authentication_precedes_hashing_even_when_the_caller_keeps_ciphertext() {
     assert_eq!(source.hashed.get(), 0);
 }
 
+#[test]
+fn tracked_reads_select_the_authenticated_id_and_return_the_same_envelope() {
+    let remote = remote(ID, b"note");
+    let stages = Source::new(b"");
+    let envelope = remote.blob.clone();
+    let ptr = envelope.as_ptr();
+    let expected = digest(b"note");
+    let reader = ContentReader {
+        host: &remote,
+        cipher: Remote::cipher,
+        invalid: Remote::invalid,
+    };
+    let verified = run(reader.read_with_stages(
+        ReadRequest {
+            reference: ContentRef::WholeV2(ID),
+            expected_hash: Some(&expected),
+            retain_ciphertext: std::convert::identity,
+        },
+        async move |id| {
+            assert_eq!(id, ID);
+            Ok(envelope)
+        },
+        || panic!("correct file"),
+        &stages,
+        &(),
+    ))
+    .unwrap();
+    assert_eq!(verified.content.bytes(), b"note");
+    assert_eq!(verified.ciphertext.as_ptr(), ptr);
+    assert_eq!(verified.hash, expected);
+    stages.assert_stages(&[("decrypt", true), ("verify", true)]);
+}
+
+#[test]
+fn failed_and_denied_reads_stop_at_their_stage_without_exposing_plaintext() {
+    for failure in ["load", "decrypt", "wrong id", "verify", "mismatch"] {
+        let remote = remote(ID, b"note");
+        let mut stages = Source::new(b"");
+        stages.fail = Some(failure);
+        let reader = ContentReader {
+            host: &remote,
+            cipher: Remote::cipher,
+            invalid: Remote::invalid,
+        };
+        let id = if failure == "wrong id" { "another" } else { ID };
+        let request = ReadRequest {
+            reference: ContentRef::WholeV2(id),
+            expected_hash: Some("other digest"),
+            retain_ciphertext: drop,
+        };
+        let error = run(reader.read_with_stages(
+            request,
+            async |id| {
+                stages.check("load")?;
+                remote.download(id).await
+            },
+            || "mismatch".into(),
+            &stages,
+            &(),
+        ))
+        .err()
+        .unwrap();
+        if failure != "wrong id" {
+            assert_eq!(error, failure);
+        }
+        assert_eq!(remote.hashed.get(), usize::from(failure == "mismatch"));
+        match failure {
+            "load" | "decrypt" => stages.assert_stages(&[]),
+            "wrong id" => stages.assert_stages(&[("decrypt", false)]),
+            "verify" => stages.assert_stages(&[("decrypt", true)]),
+            "mismatch" => stages.assert_stages(&[("decrypt", true), ("verify", false)]),
+            _ => unreachable!(),
+        }
+    }
+}
+
 const PATH: &str = "폴더/bin.dat";
 const ID: &str = "object-1";
 
@@ -228,6 +307,9 @@ impl ports::Hash for Source<'_> {
 impl ports::Stages<String> for Source<'_> {
     type Transfer = ();
     async fn begin(&self, _: &(), stage: &str) -> Result<(), String> {
+        if matches!(stage, "decrypt" | "verify") {
+            self.check(stage)?;
+        }
         if stage == "read" {
             self.check("read admission")?;
         }

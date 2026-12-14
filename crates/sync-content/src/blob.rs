@@ -1,7 +1,9 @@
 //! Whole-file v2 reads and sizing shared by sync, preview and recovery.
 //! Only remote callers need a fetcher. File bytes stay in host buffers.
 
+mod reader;
 mod size;
+pub use reader::{ContentReader, ReadRequest, VerifiedRead};
 pub use size::{LogicalBytes, StoredBytes, WholeV2Sizes, WorkingBytes};
 
 use sync_platform::Crypto;
@@ -87,16 +89,24 @@ pub async fn download<F: Fetch>(
     mismatch: &str,
     keep_ciphertext: bool,
 ) -> Result<Verified<F::Bytes>, F::Error> {
-    let encrypted = fetch.download(blob_id).await?;
-    let content = decrypt(fetch.cipher(), &encrypted, blob_id, expected, F::invalid).await?;
-    // Drop the envelope before hashing unless the caller keeps it.
-    let ciphertext = keep_ciphertext.then_some(encrypted);
-    let (hash, verified) = content
-        .verify(|bytes| fetch.hash(bytes), || F::invalid(mismatch))
-        .await?;
+    let result = ContentReader {
+        host: fetch,
+        cipher: F::cipher,
+        invalid: F::invalid,
+    }
+    .read(
+        ReadRequest {
+            reference: crate::ContentRef::WholeV2(blob_id),
+            expected_hash: expected,
+            retain_ciphertext: |bytes| keep_ciphertext.then_some(bytes),
+        },
+        async |id| fetch.download(id).await,
+        || F::invalid(mismatch),
+    )
+    .await?;
     Ok(Verified {
-        bytes: verified.into_bytes(),
-        hash,
-        ciphertext,
+        bytes: result.content.into_bytes(),
+        hash: result.hash,
+        ciphertext: result.ciphertext,
     })
 }

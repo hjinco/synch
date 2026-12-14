@@ -1,6 +1,6 @@
 //! Fill a reserved slot from a verified download or a matching local file.
 //! Only authenticated content can enter the slot or the merge cache.
-use super::{Cached, Host, Loaded, Payload, Payloads, stage};
+use super::{Cached, Host, Loaded, Payload, Payloads};
 use crate::{
     blob::{self, StoredBytes, WholeV2Sizes},
     pull::{Check, Content, Download},
@@ -47,44 +47,43 @@ impl<H: Host> Payloads<H> {
         let expected = state.stored_bytes().map_err(|e| H::invalid(&e))?;
         let hint = expected.map(|stored| WholeV2Sizes::plaintext_hint(stored).0);
         let transfer = host.transfer(plan.final_path, hint)?;
-        check("pull")?;
-        let encrypted = host.download(blob_id, &transfer).await?;
-        check("pull")?;
-        let stored = StoredBytes(encrypted.len() as u64);
-        if expected.is_some_and(|size| size != stored) {
-            return Err(H::invalid(&format!(
-                "Entry state {} blob size does not match metadata.",
-                state.entry_id
-            )));
-        }
-        host.observe(&transfer, WholeV2Sizes::plaintext_hint(stored).0);
-        reservation.retain(WholeV2Sizes::download_working_bytes(stored).0)?;
-        let decrypt = async {
-            blob::decrypt(
-                host.cipher(),
-                &encrypted,
-                blob_id,
-                Some(identity.hash()),
-                H::invalid,
-            )
-            .await
+        let reader = blob::ContentReader {
+            host,
+            cipher: H::cipher,
+            invalid: H::invalid,
         };
-        let unverified = host
-            .run_stage(&transfer, stage::DECRYPT, decrypt, |_| true)
-            .await?;
+        let request = blob::ReadRequest {
+            reference: identity.reference(),
+            expected_hash: Some(identity.hash()),
+            retain_ciphertext: std::convert::identity,
+        };
+        let load = async |id: &str| {
+            check("pull")?;
+            let encrypted = host.download(id, &transfer).await?;
+            check("pull")?;
+            let stored = StoredBytes(encrypted.len() as u64);
+            if expected.is_some_and(|size| size != stored) {
+                return Err(H::invalid(&format!(
+                    "Entry state {} blob size does not match metadata.",
+                    state.entry_id
+                )));
+            }
+            host.observe(&transfer, WholeV2Sizes::plaintext_hint(stored).0);
+            reservation.retain(WholeV2Sizes::download_working_bytes(stored).0)?;
+            Ok(encrypted)
+        };
         let mismatch = || {
             H::invalid(&format!(
                 "Entry state {}@{} hash does not match metadata.",
                 state.entry_id, state.revision
             ))
         };
-        let (hash, content) = host
-            .run_stage(
-                &transfer,
-                stage::VERIFY,
-                unverified.verify(|bytes| host.hash(bytes), mismatch),
-                |_| true,
-            )
+        let blob::VerifiedRead {
+            hash,
+            content,
+            ciphertext: encrypted,
+        } = reader
+            .read_with_stages(request, load, mismatch, host, &transfer)
             .await?;
         if plan.cache_base {
             check("pull")?;

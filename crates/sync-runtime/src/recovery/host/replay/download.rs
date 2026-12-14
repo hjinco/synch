@@ -1,5 +1,6 @@
 //! Recover downloaded content from staged bytes or the verified base cache.
 use super::*;
+use crate::blob::{StoredBytes, WholeV2Sizes};
 
 struct DownloadJournal<B> {
     intent: RefCell<DownloadIntent>,
@@ -59,22 +60,28 @@ impl<H: Host> DownloadReplay<'_, H> {
     ) -> Result<H::Bytes, H::Error> {
         let files = &self.files;
         if let Some(ciphertext) = ciphertext {
-            files.reservation.retain(ciphertext.len() as f64 * 4.0)?;
-            return read_staged(files.host, &ciphertext, &blob.blob_id, &blob.hash).await;
+            let stored = StoredBytes(ciphertext.len() as u64);
+            files
+                .reservation
+                .retain(WholeV2Sizes::journal_read_working_bytes(stored).0)?;
+            return read_staged(files.host, ciphertext, &blob.blob_id, &blob.hash).await;
         }
-        let Some((_, cached)) = files.host.cached(&blob.blob_id).await? else {
-            return Err(H::invalid(
-                "Cannot recover download: cached content is missing.",
-            ));
-        };
-        files.reservation.retain(
-            blob::WholeV2Sizes::download_working_bytes(blob::StoredBytes(cached.len() as u64)).0,
-        )?;
-        verified(
+        read_verified(
             files.host,
-            &cached,
             &blob.blob_id,
             &blob.hash,
+            async |id| {
+                let Some((_, cached)) = files.host.cached(id).await? else {
+                    return Err(H::invalid(
+                        "Cannot recover download: cached content is missing.",
+                    ));
+                };
+                let stored = StoredBytes(cached.len() as u64);
+                files
+                    .reservation
+                    .retain(WholeV2Sizes::download_working_bytes(stored).0)?;
+                Ok(cached)
+            },
             "Cannot recover download: content hash mismatch.",
         )
         .await

@@ -922,6 +922,41 @@ fn recovery_discards_a_journal_removed_while_waiting_for_the_path() {
 }
 
 #[test]
+fn replay_never_substitutes_cached_bytes_for_a_present_journal_envelope() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    let torn = tear_download(&host, 7);
+    let wrong = run(host.cipher.encrypt_blob(&b"other".to_vec(), "remote")).unwrap();
+    let correct = host
+        .journals
+        .borrow_mut()
+        .get_mut("note")
+        .unwrap()
+        .2
+        .replace(wrong.clone())
+        .unwrap();
+    host.cached
+        .borrow_mut()
+        .insert("remote".into(), correct.clone());
+    let state = Coordinator::default();
+    let recover = || run(crate::recovery::recover(&state, &NoOwners, &host));
+    let before = host.logged();
+    assert_eq!(
+        recover(),
+        Err(Error::Invalid(
+            "Interrupted write has an invalid content hash.".into()
+        ))
+    );
+    assert_eq!(host.files.borrow()["note.md"], torn);
+    assert_eq!(host.logged(), before);
+    assert_eq!(host.cached.borrow()["remote"], correct);
+    host.journals.borrow_mut().get_mut("note").unwrap().2 = Some(correct);
+    host.cached.borrow_mut().insert("remote".into(), wrong);
+    assert!(recover().unwrap());
+    assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
+    assert!(host.journals.borrow().is_empty());
+}
+
+#[test]
 fn corrupted_target_keeps_the_partial_file_and_journal() {
     for (path, message) in [
         ("note.md", "Cannot recover download: content hash mismatch."),

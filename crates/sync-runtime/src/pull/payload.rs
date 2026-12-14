@@ -15,12 +15,6 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use sync_content::memory::Reservation;
 use sync_platform::Crypto;
 
-/// Diagnostics stages, matching the host's transfer log.
-mod stage {
-    pub const DECRYPT: &str = "decrypt";
-    pub const VERIFY: &str = "verify";
-}
-
 /// A cached encrypted blob.
 pub struct Cached<'a, B> {
     pub blob_id: &'a str,
