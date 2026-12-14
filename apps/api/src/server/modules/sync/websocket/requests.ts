@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CLIENT_KINDS, isStrictSemver } from "../../plugin-version";
 import { trimmedUuid } from "../../../platform/uuid";
 
 const nonEmptyString = z.string().trim().min(1);
@@ -42,7 +43,10 @@ const helloMessageSchema = z.object({
 	type: z.literal("hello"),
 	requestId: nonEmptyString,
 	lastKnownCursor: nonNegativeInteger,
-});
+	// Legacy plugins omit both fields until the v3 cutover.
+	clientType: z.enum(CLIENT_KINDS).optional(),
+	clientVersion: z.string().refine(isStrictSemver).optional(),
+}).refine(message => (message.clientType === undefined) === (message.clientVersion === undefined));
 
 const commitMutationsMessageSchema = z.object({
 	type: z.literal("commit_mutations"),

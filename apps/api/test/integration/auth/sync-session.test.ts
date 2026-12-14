@@ -18,6 +18,9 @@ it("keeps a renewed socket through its original alarm and expires it at the sign
 	const socket = response.webSocket!;
 	socket.accept();
 	try {
+		const hello = new Promise<MessageEvent>(resolve => socket.addEventListener("message", resolve, { once: true }));
+		socket.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0, clientType: "cli", clientVersion: "99.0.0" }));
+		expect(JSON.parse(String((await hello).data))).toMatchObject({ type: "hello_ack" });
 		const renew = async (credential: string) => {
 			const ack = new Promise<unknown>((resolve) =>
 				socket.addEventListener("message", event => resolve(JSON.parse(String(event.data))), { once: true }),
@@ -31,6 +34,9 @@ it("keeps a renewed socket through its original alarm and expires it at the sign
 			socket.addEventListener("close", (event) => resolve(event.code), { once: true }),
 		);
 		await runInDurableObject(env.SYNC_COORDINATOR.getByName(vaultId), async (instance, state) => {
+			expect(state.getWebSockets()[0].deserializeAttachment()).toMatchObject({
+				client: { type: "cli", version: "99.0.0" },
+			});
 			const deadline = () => state.storage.sql.exec<{ due_at: number }>(
 				"SELECT due_at FROM maintenance_jobs WHERE key = 'socket_expiry'",
 			).one().due_at;

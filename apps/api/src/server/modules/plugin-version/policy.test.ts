@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { checkObsidianPluginVersion, compareStrictSemver } from "./policy";
+import metadata from "../../../../metadata.json";
+import { checkObsidianPluginVersion, CLIENT_KINDS, compareStrictSemver, requiresClientUpdate } from "./policy";
+
+it.each(CLIENT_KINDS)("checks %s against its own minimum", type => {
+	const version = metadata.minClientVersion[type];
+	expect(requiresClientUpdate({ type, version })).toBe(false);
+	expect(requiresClientUpdate({ type, version: "0.0.0" })).toBe(true);
+});
 
 describe("compareStrictSemver", () => {
 	it("compares strict x.y.z versions", () => {

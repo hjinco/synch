@@ -25,6 +25,10 @@ impl ErrorFacts {
         let code = self.code.as_deref();
         if self.realtime && code == Some(crate::realtime::CURSOR_AHEAD) {
             Some(Kind::History)
+        } else if self.realtime
+            && matches!(code, Some("update_required" | "server_update_required"))
+        {
+            Some(Kind::UpdateRequired)
         } else if self.unavailable {
             Some(Kind::Unavailable)
         } else if server_pause(code, self.api_message.as_deref()) {
@@ -45,6 +49,7 @@ pub enum Kind {
     History,
     /// The remote vault was deleted or access was revoked.
     Unavailable,
+    UpdateRequired,
     /// The server paused sync for repair.
     Paused,
     /// The realtime connection dropped. Reconnection handles it.
@@ -59,6 +64,7 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stop {
     HistoryMismatch,
+    UpdateRequired,
     Unavailable,
     Paused,
 }
@@ -66,6 +72,7 @@ pub enum Stop {
 impl Stop {
     pub fn name(self) -> &'static str {
         match self {
+            Self::UpdateRequired => "update_required",
             Self::HistoryMismatch => "sync_history_mismatch",
             Self::Unavailable => "remote_vault_unavailable",
             Self::Paused => "sync_paused",
@@ -82,6 +89,7 @@ impl Stop {
 /// The terminal stop an error causes, if any.
 pub fn terminal(kind: Option<&Kind>) -> Option<Stop> {
     match kind? {
+        Kind::UpdateRequired => Some(Stop::UpdateRequired),
         Kind::History => Some(Stop::HistoryMismatch),
         Kind::Unavailable => Some(Stop::Unavailable),
         Kind::Paused => Some(Stop::Paused),
@@ -101,6 +109,7 @@ pub enum Response {
 /// A connection or session error outside a sync run.
 pub fn report(kind: Option<Kind>) -> Response {
     match kind {
+        Some(Kind::UpdateRequired) => Response::Stop(Stop::UpdateRequired),
         Some(Kind::Paused) => Response::Stop(Stop::Paused),
         Some(Kind::Connection) => Response::Ignore,
         _ => Response::Surface,
@@ -236,17 +245,18 @@ mod tests {
         ));
     }
 
-    const ALL: [Option<Kind>; 6] = [
+    const ALL: [Option<Kind>; 7] = [
         None,
         Some(Kind::History),
         Some(Kind::Unavailable),
         Some(Kind::Paused),
         Some(Kind::Connection),
         Some(Kind::Rules),
+        Some(Kind::UpdateRequired),
     ];
 
     #[test]
-    fn only_history_access_and_pause_errors_stop_sync() {
+    fn history_access_pause_and_required_updates_stop_sync() {
         let stops: Vec<_> = ALL.iter().map(|kind| terminal(kind.as_ref())).collect();
         assert_eq!(
             stops,
@@ -256,7 +266,8 @@ mod tests {
                 Some(Stop::Unavailable),
                 Some(Stop::Paused),
                 None,
-                None
+                None,
+                Some(Stop::UpdateRequired),
             ]
         );
         assert_eq!(Stop::HistoryMismatch.name(), "sync_history_mismatch");
@@ -279,7 +290,8 @@ mod tests {
                 Surface,
                 Stop(super::Stop::Paused),
                 Ignore,
-                Surface
+                Surface,
+                Stop(super::Stop::UpdateRequired),
             ]
         );
         assert_eq!(
@@ -290,7 +302,8 @@ mod tests {
                 Surface,
                 Stop(super::Stop::Paused),
                 Ignore,
-                Surface
+                Surface,
+                Stop(super::Stop::UpdateRequired),
             ]
         );
     }

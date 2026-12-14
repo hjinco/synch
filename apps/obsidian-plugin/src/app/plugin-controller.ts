@@ -106,7 +106,7 @@ export class SynchPluginController implements SynchSettingsController {
     refreshUi: () => {
       this.refreshUi();
     },
-    onPluginUpdateRequired: () => {
+    onUpdateRequired: () => {
       this.syncController.suspendVaultEvents();
       this.syncController.stopAutoSyncAndMarkNotReady();
     },
@@ -223,6 +223,7 @@ export class SynchPluginController implements SynchSettingsController {
     onBlockedSyncFilesChange: () => {
       this.emitUiEvent({ type: "file-size-blocked-changed" });
     },
+    compatibility: this.updateService,
     onSyncPaused: async () => {
       await this.setSyncEnabled(false);
     },
@@ -244,7 +245,7 @@ export class SynchPluginController implements SynchSettingsController {
     signal: this.lifetime.signal,
     onStoreReady: () => this.versionHistoryController.updateStoreAvailability("ready"),
     waitForStartup: () => this.waitForStartup(),
-    isPluginUpdateRequired: () => this.updateService.isPluginUpdateRequired(),
+    isUpdateRequired: () => this.updateService.isUpdateRequired(),
     refreshAuthReadiness: async () => await this.authManager.refreshReadiness(),
     isSyncEnabled: () => this.isSyncEnabled(),
     clearSyncTokenState: () => {
@@ -312,7 +313,7 @@ export class SynchPluginController implements SynchSettingsController {
     }
   }
 
-  /** Vault operations need the loaded file index and the initial server checks. */
+  /** Vault operations need the loaded file index and initial authentication. */
   async waitForStartup(): Promise<boolean> {
     await this.startup;
     return !this.lifetime.signal.aborted;
@@ -322,11 +323,7 @@ export class SynchPluginController implements SynchSettingsController {
     const stopped = new Promise<void>((resolve) => {
       this.lifetime.signal.addEventListener("abort", () => resolve(), { once: true });
     });
-    const checks = Promise.all([
-      layoutReady,
-      this.updateService.checkServerCompatibility(this.lifetime.signal),
-      this.authManager.initialize(),
-    ]);
+    const checks = Promise.all([layoutReady, this.authManager.initialize()]);
     await Promise.race([checks, stopped]);
     this.startup = null;
     this.refreshUi();
@@ -348,7 +345,7 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   registerVaultEvents(): void {
-    if (this.updateService.isPluginUpdateRequired()) {
+    if (this.updateService.isUpdateRequired()) {
       return;
     }
 
@@ -442,7 +439,7 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   getSyncState(): SynchSyncState {
-    if (this.updateService.isPluginUpdateRequired()) {
+    if (this.updateService.isUpdateRequired()) {
       return "update_required";
     }
 
@@ -482,8 +479,8 @@ export class SynchPluginController implements SynchSettingsController {
   async setSyncEnabled(enabled: boolean): Promise<void> {
     const request = ++this.syncEnabledRequest;
     if (enabled && (!await this.waitForStartup() || request !== this.syncEnabledRequest)) return;
-    if (enabled && this.updateService.isPluginUpdateRequired()) {
-      new Notice(this.updateService.getPluginUpdateRequiredMessage());
+    if (enabled && this.updateService.isUpdateRequired()) {
+      new Notice(this.updateService.getUpdateRequiredMessage());
       this.syncController.stopAutoSyncAndMarkNotReady();
       this.refreshUi();
       return;
@@ -698,6 +695,7 @@ export class SynchPluginController implements SynchSettingsController {
     if (changed) {
       this.readinessCoordinator.connectionChanged("vault");
       this.updateService.clearCommunityPluginUpdateStatus();
+      this.updateService.resetServerCompatibility();
       this.refreshUi();
     }
   }

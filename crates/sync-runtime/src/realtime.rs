@@ -2,10 +2,12 @@ pub const REPAIR_MESSAGE: &str = "vault sync is temporarily paused for repair";
 
 pub mod channel;
 mod protocol;
+mod version;
 pub use protocol::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+pub use version::MIN_SUPPORTED_API_VERSION;
 
 #[derive(Debug, PartialEq)]
 pub enum Fault {
@@ -194,6 +196,9 @@ impl<T> Session<T> {
         Some(delay.clamp(5_000, 14 * 60_000) as u32)
     }
     fn hello(&mut self, body: &Value) -> Result<(), Fault> {
+        if let Some(minimum) = MIN_SUPPORTED_API_VERSION {
+            version::check(body["apiVersion"].as_str(), minimum)?;
+        }
         let cursor = integer(&body["cursor"])
             .ok_or_else(|| Fault::invalid("sync websocket returned invalid cursor"))?;
         self.storage(body, true)?;

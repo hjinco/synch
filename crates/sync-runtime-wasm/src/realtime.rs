@@ -161,7 +161,7 @@ impl RealtimeSession {
         io: Io,
         events: Events,
         signal: &Signal,
-        cursor: f64,
+        hello: JsValue,
     ) -> Result<Self, JsValue> {
         let session = Self(Rc::new(Channel::new(
             Live {
@@ -179,7 +179,7 @@ impl RealtimeSession {
                         .await?
                         .map(|close| (close.code(), close.reason())))
                 },
-                cursor.into(),
+                hello,
             )
             .await?;
         Ok(session)

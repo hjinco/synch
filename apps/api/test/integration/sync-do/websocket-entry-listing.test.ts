@@ -25,6 +25,9 @@ async function withVaultSocket(
 
 	socket.accept();
 	try {
+		expect(await sendControlMessage(socket, {
+			type: "hello", requestId: "hello", lastKnownCursor: 0,
+		})).toMatchObject({ type: "hello_ack" });
 		await run({ socket, vaultId, token });
 	} finally {
 		socket.close();

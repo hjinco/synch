@@ -12,8 +12,8 @@ import type {
 } from "./token";
 import { DEFAULT_SYNC_TOKEN_TTL_SECONDS, SOCKET_AUTH_SECONDS } from "./token-policy";
 
-// TODO: Remove this field after MIN_SUPPORTED_OBSIDIAN_PLUGIN_VERSION is
-// raised past plugin releases that still validate syncFormatVersion.
+// TODO: Remove this field when metadata.json no longer supports plugin
+// releases that still validate syncFormatVersion.
 const CURRENT_SYNC_FORMAT_VERSION = 2;
 
 type IssueDependencies = {

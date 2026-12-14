@@ -30,7 +30,7 @@ async function openVault(options: {
   }
   Object.assign(plugin.app, { vault: Object.assign(vault, {
     getFiles: () => files, readBinary: (file: TFile) => vault.adapter.readBinary(file.path), on: vi.fn(),
-  }), workspace: { getLeavesOfType: () => [] } });
+  }), workspace: { getLeavesOfType: () => [], getActiveFile: () => files[0] ?? null } });
   const store = await createDexieSyncStore(plugin);
   let localVaultId: string;
   try {
@@ -47,7 +47,6 @@ async function openVault(options: {
     const { url, method } = input as { url: string; method: string };
     const path = new URL(url).pathname;
     switch (path) {
-      case "/v1/obsidian-plugin/version-check": return { status: 200, json: { status: "ok", apiMajor: 1, minVersion: "0.0.1" } };
       case "/v1/auth/get-session": return sessionResponse();
       case "/v1/vaults/vault-1/bootstrap": return bootstrapResponse();
       case "/v1/sync/token": return tokenRequests();
@@ -80,6 +79,53 @@ it("silently persists disabled sync after the server pauses sync and keeps the v
     expect(peer.sockets).toHaveLength(0);
     expect(getNotices()).toEqual(notices);
   } finally { await controller.stop(); }
+});
+
+it("stops without reconnecting when a live socket closes with 4406", async () => {
+  const { controller, plugin, peer, tokenRequests } = await openVault({
+    note: "synced note", upload: () => ({ status: 201 }),
+  });
+  try {
+    const key = await readStoredRemoteVaultKeySecret(plugin);
+    peer.hello.resolve();
+    peer.page.resolve();
+    await controller.ensureAutoSyncState();
+    await vi.waitFor(() => expect(controller.getSyncState()).toBe("up_to_date"));
+
+    const socket = peer.sockets[0]!;
+    socket.emit("close", { code: 4406, reason: "update_required" });
+    await vi.waitFor(() => expect(controller.getSyncState()).toBe("update_required"));
+    await controller.ensureAutoSyncState();
+    await expect(controller.listActiveFileVersions(null, 25, "automatic"))
+      .rejects.toThrow(t("plugin.latestAvailable"));
+    expect(peer.sockets).toHaveLength(1);
+    expect(tokenRequests).toHaveBeenCalledOnce();
+    expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(key);
+    expect(getNotices().filter(({ message }) => message === t("plugin.latestAvailable"))).toHaveLength(1);
+  } finally {
+    await controller.stop();
+  }
+});
+
+it("records 4406 during paused history and blocks subsequent manual requests", async () => {
+  const { controller, peer } = await openVault();
+  try {
+    await controller.setSyncEnabled(false);
+    await controller.ensureAutoSyncState();
+    const message = t("plugin.latestAvailable");
+    const page = controller.listDeletedFiles(null, 25);
+    await vi.waitFor(() => expect(peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    peer.sockets[0]!.emit("close", { code: 4406, reason: "" });
+
+    await expect(page).rejects.toMatchObject({ message, cause: { code: "update_required" } });
+    expect(controller.getSyncState()).toBe("update_required");
+    expect(controller.isSyncEnabled()).toBe(false);
+    await expect(controller.listDeletedFiles(null, 25)).rejects.toThrow(message);
+    expect(peer.sockets).toHaveLength(1);
+    expect(getNotices().filter(notice => notice.message === message)).toEqual([{ message, timeout: 0 }]);
+  } finally {
+    await controller.stop();
+  }
 });
 
 it("pauses on an upload quota rejection and clears the warning after a successful retry", async () => {

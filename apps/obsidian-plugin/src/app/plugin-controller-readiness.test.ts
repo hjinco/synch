@@ -102,7 +102,7 @@ describe("SynchPluginController readiness reconciliation", () => {
           data: JSON.stringify({ ...body, requestId }),
         }));
         if (type === "hello") {
-          queueMicrotask(() => reply({ type: "hello_ack", cursor: 0,
+          queueMicrotask(() => reply({ type: "hello_ack", apiVersion: "2026.12.13", cursor: 0,
             policy: { storageLimitBytes: 1000, maxFileSizeBytes: 100 },
             storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000 } }));
         } else if (type === "list_entry_versions") {

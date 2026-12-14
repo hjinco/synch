@@ -14,6 +14,8 @@ extern "C" {
     #[derive(Clone)]
     #[wasm_bindgen(typescript_type = "import('../host/index').RuntimeHost")]
     pub type Io;
+    #[wasm_bindgen(method)]
+    fn hello(this: &Io, cursor: f64) -> JsValue;
     #[wasm_bindgen(method, catch, js_name=getSyncToken)]
     async fn token(this: &crate::app::App) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method,catch,js_name=open)]
@@ -94,7 +96,7 @@ impl Io {
         events: Events,
     ) -> Result<Socket, JsValue> {
         let io = self.open_session(token, cursor).await?;
-        Socket::open(io, events, signal, cursor).await
+        Socket::open(io, events, signal, self.hello(cursor)).await
     }
 }
 

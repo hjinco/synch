@@ -1,3 +1,5 @@
+import metadata from "../../../../../metadata.json";
+import { requiresClientUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
 import type { ClientControlMessage } from "./requests";
 import type {
 	CommitMutationsResult,
@@ -74,6 +76,11 @@ export class CoordinatorControlMessageHandler
 			return;
 		}
 
+		if (session.helloPending && parsed.type !== "hello" && parsed.type !== "heartbeat") {
+			this.socketService.closeSocket(connectionId, 1008, "hello required");
+			return;
+		}
+
 		const entrySession = () => ({ ...session, connectionId });
 		switch (parsed.type) {
 			case "reauthenticate": {
@@ -107,9 +114,21 @@ export class CoordinatorControlMessageHandler
 			}
 			case "hello":
 				try {
+					const client = parsed.clientType && parsed.clientVersion
+						? { type: parsed.clientType, version: parsed.clientVersion }
+						: session.client;
+					if (client && requiresClientUpdate(client)) {
+						this.socketService.closeSocket(connectionId, UPDATE_REQUIRED_CLOSE_CODE, "update_required");
+						return;
+					}
 					const snapshot = await this.services.hello(session, parsed.lastKnownCursor);
+					const current = this.socketService.readSocketSession(connectionId);
+					if (!current) return;
+					this.socketService.attachSocketSession(connectionId, {
+						...current, helloPending: false, ...(client ? { client } : {}),
+					});
 					this.socketService.sendSocketMessage(connectionId, {
-						type: "hello_ack", requestId: parsed.requestId, presenceSupported: true, ...snapshot,
+						type: "hello_ack", apiVersion: metadata.version, requestId: parsed.requestId, presenceSupported: true, ...snapshot,
 						reauthenticateAfterMs: this.services.reauthenticateAfterMs(session),
 					});
 				} catch (error) {

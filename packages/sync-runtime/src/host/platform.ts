@@ -29,6 +29,7 @@ export interface SyncVaultConfigSource {
 }
 
 export type SyncTerminalStopReason =
+  | { type: "update_required"; error: Error }
   | { type: "sync_paused"; error: Error }
   | { type: "remote_vault_unavailable"; error: RemoteVaultUnavailableError }
   | { type: "sync_history_mismatch"; error: Error }
@@ -42,6 +43,7 @@ export interface SyncEngineDeps extends SyncAccess {
   vaultConfigSource: SyncVaultConfigSource;
   changeSource: SyncChangeSource;
   getConfigDir: () => string;
+  clientInfo?: { type: "obsidian-plugin" | "cli"; version: string };
   createWebSocket?: WebSocketFactory["create"];
   getRemoteVaultKey: () => Uint8Array;
   getConflictPolicy?: () => SyncConflictPolicy;

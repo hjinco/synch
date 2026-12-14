@@ -1,3 +1,4 @@
+import metadata from "../../../../../metadata.json";
 import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -294,6 +295,17 @@ describe("coordinator websocket control messages", () => {
 		expect(socketService.broadcastStorageStatus).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		{ clientType: "cli" },
+		{ clientVersion: "1.0.0" },
+		{ clientType: "cli", clientVersion: "invalid" },
+		{ clientType: "unknown", clientVersion: "1.0.0" },
+	])("rejects malformed client information in hello %j", fields => {
+		expect(parseClientControlMessage({
+			type: "hello", requestId: "hello", lastKnownCursor: 0, ...fields,
+		}).success).toBe(false);
+	});
+
 	it("includes policy and storage status in the hello acknowledgement", async () => {
 		const socketService = socketServiceMock();
 		const service = await createControlService(socketService);
@@ -307,7 +319,7 @@ describe("coordinator websocket control messages", () => {
 		);
 
 		expect(socketService.sendSocketMessage).toHaveBeenCalledWith("test", {
-			type: "hello_ack",
+			type: "hello_ack", apiVersion: metadata.version,
 			requestId: "request-hello",
 			cursor: 0,
 			presenceSupported: true,

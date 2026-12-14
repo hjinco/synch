@@ -13,7 +13,7 @@ Only the Managed deployment loads `billing/managed.ts` and its Polar integration
 | `vault` | Account-level vault records, key wrappers, deletion and retention |
 | `sharing` | Organization membership, invitations, enrollment and access refresh |
 | `sync` | Token issuance, blob transfers, HTTP, WebSocket and coordinator messages |
-| `plugin-version` | Obsidian client version checks |
+| `plugin-version` | Minimum sync versions for the plugin and CLI, and the legacy plugin HTTP check |
 | `redirect` | Device flow redirects to a local client |
 
 [Composition](../composition/) connects the account database, services and

@@ -15,6 +15,9 @@ export function socketIO(
   client: SessionClient,
 ) {
   return {
+    hello(lastKnownCursor: number) {
+      return { lastKnownCursor, clientType: deps.clientInfo?.type, clientVersion: deps.clientInfo?.version };
+    },
     async open(token: SyncTokenResponse, cursor: number) {
       const base = deps.getApiBaseUrl();
       const { vaultId, localVaultId } = token;

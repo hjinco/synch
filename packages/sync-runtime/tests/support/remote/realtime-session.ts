@@ -79,6 +79,7 @@ function scriptedTransport(peer: SyncRealtimeSession): SocketIO {
       };
       switch (frame.type) {
         case "hello": return deliver("hello_ack", {
+          apiVersion: "2026.12.13",
           cursor: peer.serverCursor, presenceSupported: peer.presenceSupported ?? true,
           policy: { storageLimitBytes: peer.storageLimitBytes, maxFileSizeBytes: peer.maxFileSizeBytes },
           storageStatus: { storageUsedBytes: peer.storageUsedBytes, storageLimitBytes: peer.storageLimitBytes },

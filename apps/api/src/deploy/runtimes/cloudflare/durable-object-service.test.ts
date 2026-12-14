@@ -24,21 +24,38 @@ describe("CoordinatorSocketService", () => {
 		expect(closed.close).not.toHaveBeenCalled();
 	});
 
-	it("preserves the access version after a socket attachment is restored", () => {
-		const session = testSession({ accessVersion: 3 });
-		let attachment: unknown;
-		const socket = {
-			deserializeAttachment: () => attachment,
-			serializeAttachment: (value: unknown) => { attachment = value; },
-		} as unknown as WebSocket;
+	it("preserves client information through subscriptions and hibernation", () => {
+		const session = testSession({ accessVersion: 3, client: { type: "cli", version: "99.0.0" } });
+		const socket = testSocket(session);
 		const state = testDurableObjectState([socket]);
 		const service = new CoordinatorSocketService(state);
 		const connectionId = service.connectionIdFor(socket);
-		service.attachSocketSession(connectionId, session);
-
-		// A fresh adapter has no in-memory connection IDs, as after hibernation.
+		const updated = { ...session, wantsStorageStatus: true };
+		service.attachSocketSession(connectionId, updated);
 		const restored = new CoordinatorSocketService(state);
-		expect(restored.readSocketSession(connectionId)).toEqual(session);
+		restored.revalidateSockets();
+		expect(restored.readSocketSession(connectionId)).toEqual(updated);
+		expect(socket.close).not.toHaveBeenCalled();
+	});
+
+	it("closes only outdated clients on wake, leaving current and legacy sessions open", () => {
+		const stale = testSocket(testSession({ client: { type: "cli", version: "0.0.0" } }));
+		const current = testSocket(testSession({ client: { type: "obsidian-plugin", version: "99.0.0" } }));
+		const legacy = testSocket(testSession());
+		const state = testDurableObjectState([stale, current, legacy]);
+		new CoordinatorSocketService(state).revalidateSockets();
+		expect(stale.close).toHaveBeenCalledExactlyOnceWith(4406, "update_required");
+		expect(stale.send).not.toHaveBeenCalled();
+		expect(current.close).not.toHaveBeenCalled();
+		expect(legacy.close).not.toHaveBeenCalled();
+	});
+
+	it("isolates a malformed client attachment from other sessions on wake", () => {
+		const malformed = testSocket(testSession({ client: { type: "cli", version: "invalid" } }));
+		const current = testSocket(testSession({ client: { type: "cli", version: "99.0.0" } }));
+		new CoordinatorSocketService(testDurableObjectState([malformed, current])).revalidateSockets();
+		expect(malformed.close).toHaveBeenCalledOnce();
+		expect(current.close).not.toHaveBeenCalled();
 	});
 
 	it.each([0, -1, 1.5, Number.NaN, "3", null])(
@@ -163,7 +180,7 @@ describe("CoordinatorSocketService", () => {
 		const service = new CoordinatorSocketService(testDurableObjectState([socket]));
 
 		expect(service.readSocketSession("conn-1")).toBeNull();
-		service.closeExpiredSockets();
+		service.revalidateSockets();
 		expect(socket.close).toHaveBeenCalledWith(1012, "refresh sync credentials");
 	});
 });
@@ -197,11 +214,13 @@ function testSocket(
 	send: ReturnType<typeof vi.fn>;
 	close: ReturnType<typeof vi.fn>;
 } {
+	let attachment: unknown = session;
 	return {
 		readyState,
 		send: vi.fn(),
 		close: vi.fn(),
-		deserializeAttachment: vi.fn(() => session),
+		deserializeAttachment: () => attachment,
+		serializeAttachment: (value: unknown) => { attachment = value; },
 	} as unknown as WebSocket & {
 		send: ReturnType<typeof vi.fn>;
 		close: ReturnType<typeof vi.fn>;

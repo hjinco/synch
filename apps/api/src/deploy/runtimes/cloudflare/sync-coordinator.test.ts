@@ -179,7 +179,7 @@ describe("SyncCoordinator error boundaries", () => {
 		expect(consoleError).not.toHaveBeenCalled();
 	});
 
-	it.each([1000, 1001, 1005, 4409])("silently cleans up expected close %i", async (code) => {
+	it.each([1000, 1001, 1005, 4406, 4409])("silently cleans up expected close %i", async (code) => {
 		await coordinator.webSocketClose({} as WebSocket, code, "", true);
 
 		expect(consoleWarn).not.toHaveBeenCalled();

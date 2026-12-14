@@ -172,7 +172,8 @@ fn synchronize(
         key.remote_vault_id.clone(),
         store.identity()?.0,
         Zeroizing::new(token.into()),
-    )?;
+    )?
+    .with_cli_version(env!("CARGO_PKG_VERSION"));
     let mut executor = Executor::default();
     let tasks = executor.tasks(Error::closed, Error::congested);
     executor.run(async {

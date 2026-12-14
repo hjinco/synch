@@ -9,6 +9,9 @@ export type EntrySession = SocketAuthorization & {
 };
 
 export type SocketSession = EntrySession & {
+	/** Absent on attachments created before the hello requirement. */
+	helloPending?: boolean;
+	client?: { type: "obsidian-plugin" | "cli"; version: string };
 	displayName: string;
 	wantsStorageStatus: boolean;
 	wantsPresence: boolean;

@@ -45,7 +45,13 @@ impl Request {
             output,
         };
         match self {
-            Hello => spec("hello", Wrap("lastKnownCursor"), "hello_ack", "hello", &[]),
+            Hello => spec(
+                "hello",
+                Fields(&["lastKnownCursor", "clientType", "clientVersion"]),
+                "hello_ack",
+                "hello",
+                &[],
+            ),
             Reauthenticate => spec(
                 "reauthenticate",
                 Wrap("token"),
@@ -155,6 +161,8 @@ pub fn close_error(code: u16, reason: &str) -> Option<Fault> {
         )
     } else if paused(code, reason) {
         ("sync_paused", crate::realtime::REPAIR_MESSAGE)
+    } else if code == 4406 {
+        ("update_required", "Update the Synch client before syncing")
     } else if code == 4409 {
         (
             "local_vault_replaced",

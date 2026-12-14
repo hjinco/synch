@@ -12,6 +12,21 @@ import {
 } from "../../../support/remote/socket";
 
 describe("SyncRealtimeClient connection health", () => {
+  it("stops auto sync on 4406 without retrying or relying on the close reason", async () => {
+    vi.useFakeTimers();
+    const store = createTestSyncStore();
+    const onSyncTerminalStop = vi.fn();
+    const { runtime, sockets } = await wireRuntime(store, { onSyncTerminalStop });
+    await runtime.startAutoSync();
+    sockets[0]!.emit("close", { code: 4406, reason: "" });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(onSyncTerminalStop).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "update_required", error: expect.objectContaining({ code: "update_required" }),
+    }));
+    expect(sockets).toHaveLength(1);
+    await store.close();
+  });
+
   it("renews in place while a request and presence subscription are active", async () => {
     vi.useFakeTimers();
     const token = { vaultId: "vault-1", localVaultId: "local", expiresAt: 100, token: "fresh" };

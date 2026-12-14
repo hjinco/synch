@@ -67,26 +67,10 @@ export type SynchCommunityPluginUpdateStatus =
     };
 
 export type SynchServerCompatibilityStatus =
+  | { state: "idle" }
   | {
-      state: "idle";
-    }
-  | {
-      state: "ok";
+      state: "update_required" | "server_update_required";
       currentVersion: string;
-      minVersion: string;
-      apiMajor: number;
-    }
-  | {
-      state: "update_required";
-      currentVersion: string;
-      minVersion: string;
-      message: string;
-    }
-  | {
-      state: "incompatible";
-      currentVersion: string;
-      minVersion: string;
-      apiMajor: number;
       message: string;
     };
 

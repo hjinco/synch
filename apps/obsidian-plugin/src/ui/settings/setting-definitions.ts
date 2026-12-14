@@ -90,9 +90,7 @@ export function buildSynchSettingDefinitions(
     getServerDeployment(controller.getApiBaseUrl()) === "official_cloud";
   const isDeviceLoginInProgress = controller.isDeviceLoginInProgress();
   const serverCompatibility = controller.getServerCompatibilityStatus();
-  const syncBlocked =
-    serverCompatibility.state === "update_required" ||
-    serverCompatibility.state === "incompatible";
+  const syncBlocked = serverCompatibility.state !== "idle";
   const requestRefresh = (): void => host.requestRefresh();
 
   // Kick off the update check here, not in the update row's render callback:

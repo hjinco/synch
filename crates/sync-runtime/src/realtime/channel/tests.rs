@@ -306,16 +306,25 @@ fn disconnect_after_hello_before_open_resumes_never_starts_heartbeat() {
 }
 
 #[test]
-fn repair_closes_reject_open_and_pending_requests_with_the_same_fault() {
-    let reason = "sync paused for vault repair";
-    let fault = Socket::fault(
-        &(),
-        Fault::Server {
-            code: "sync_paused".into(),
-            message: crate::realtime::REPAIR_MESSAGE.into(),
-        },
-    );
-    for code in [1013, 4403] {
+fn terminal_closes_reject_open_and_pending_requests_with_the_same_fault() {
+    let repair = "sync paused for vault repair";
+    for (code, reason, error_code, message) in [
+        (1013, repair, "sync_paused", crate::realtime::REPAIR_MESSAGE),
+        (4403, repair, "sync_paused", crate::realtime::REPAIR_MESSAGE),
+        (
+            4406,
+            "",
+            "update_required",
+            "Update the Synch client before syncing",
+        ),
+    ] {
+        let fault = Socket::fault(
+            &(),
+            Fault::Server {
+                code: error_code.into(),
+                message: message.into(),
+            },
+        );
         let (channel, trace) = setup();
         let opening = channel.open(async { Ok(Some((code, reason.into()))) }, Value::Null);
         assert_eq!(opening.now_or_never(), Some(Err(fault.clone())));

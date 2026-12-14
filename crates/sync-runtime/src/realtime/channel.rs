@@ -105,7 +105,7 @@ impl<H: Host> Channel<H> {
     pub async fn open(
         &self,
         connect: impl Future<Output = Result<Option<(u16, String)>, H::Error>>,
-        cursor: H::Body,
+        hello: H::Body,
     ) -> Result<(), H::Error> {
         let result = async {
             if let Some((code, reason)) = connect.await? {
@@ -115,7 +115,7 @@ impl<H: Host> Channel<H> {
                         self.connection("sync websocket closed before the session started")
                     }));
             }
-            self.request(Request::Hello, cursor).await?;
+            self.request(Request::Hello, hello).await?;
             let host = self.socket.borrow().clone()?;
             host.start()?;
             let delay = self.state.borrow().renewal_ms;

@@ -112,7 +112,6 @@ describe("SynchSettingTab", () => {
       getServerCompatibilityStatus: () => ({
         state: "update_required",
         currentVersion: "0.0.1",
-        minVersion: "1.2.0",
         message: "Update Synch before syncing.",
       }),
     });
@@ -121,6 +120,16 @@ describe("SynchSettingTab", () => {
     expect(getSettingNames()).toContain(t("sync.paused"));
     expect(getSettingDescriptions()).toContain("Update Synch before syncing.");
     expect(buttonTexts()).toContain(t("plugin.openCommunityPlugins"));
+    expect(buttonTexts()).not.toContain(t("sync.start"));
+  });
+
+  it("shows server update instructions without a Community plugins button", () => {
+    const message = t("plugin.serverUpdateRequired", { version: "2026.12.13" });
+    openConnectedSettingsTab({
+      getServerCompatibilityStatus: () => ({ state: "server_update_required", currentVersion: "0.7.0", message }),
+    });
+    expect(getSettingDescriptions()).toContain(message);
+    expect(buttonTexts()).not.toContain(t("plugin.openCommunityPlugins"));
     expect(buttonTexts()).not.toContain(t("sync.start"));
   });
 

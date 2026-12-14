@@ -578,6 +578,11 @@ function createDeps({
     hasConnectedRemoteVault: () => true,
     hasAuthenticatedSession: () => true,
     diagnostics: new InMemorySyncDiagnostics("test"),
+    compatibility: {
+      isUpdateRequired: () => false,
+      getUpdateRequiredMessage: vi.fn(),
+      handleCompatibilityError: () => false,
+    },
     notifyError: vi.fn(),
     ...overrides,
   };

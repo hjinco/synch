@@ -227,6 +227,11 @@ impl Socket {
             ));
         }
         let (outgoing, mut outgoing_rx) = mpsc::unbounded_channel();
+        let mut hello = json!({"lastKnownCursor": cursor});
+        if let Some(version) = access.cli_version {
+            hello["clientType"] = json!("cli");
+            hello["clientVersion"] = json!(version);
+        }
         let ch = Rc::new_cyclic(|weak| {
             Channel::new(
                 Io {
@@ -280,7 +285,7 @@ impl Socket {
                 let _ = channel.failed_connection();
             }
         });
-        ch.open(async { Ok(None) }, json!(cursor)).await?;
+        ch.open(async { Ok(None) }, hello).await?;
         Ok(Self(ch))
     }
     pub async fn request(&self, kind: Request, input: Value) -> Result<Value> {

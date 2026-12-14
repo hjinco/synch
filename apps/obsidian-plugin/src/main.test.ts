@@ -8,6 +8,7 @@ import { writeStoredRemoteVaultKeySecret } from "./adapters/remote-vault-device-
 import { createDexieSyncStore } from "./adapters/dexie-store";
 import { bootstrapResponse, storedConnection } from "./app/__tests__/readiness-helpers";
 import { createTestPlugin } from "./test-support/test-plugin";
+import * as syncRuntime from "@synch/sync-runtime";
 import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
@@ -64,7 +65,6 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
   }
 
   const peer = createPeer(cursor);
-  const version = Promise.withResolvers<unknown>();
   const auth = Promise.withResolvers<unknown>();
   const bootstrap = Promise.withResolvers<unknown>();
   const paths: string[] = [];
@@ -72,7 +72,6 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
     const path = new URL((input as { url: string }).url).pathname;
     paths.push(path);
     switch (path) {
-      case "/v1/obsidian-plugin/version-check": return version.promise;
       case "/v1/auth/get-session": return auth.promise;
       case "/v1/vaults/vault-1/bootstrap": return bootstrap.promise;
       case "/v1/sync/token": return {
@@ -91,13 +90,11 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
   expect(settingTabs[0]?.getSettingDefinitions()).toEqual([
     { name: t("authentication"), desc: t("loading") },
   ]);
-  expect(paths).toEqual(["/v1/obsidian-plugin/version-check", "/v1/auth/get-session"]);
-  return { plugin, statusBar, commands, layout, version, auth, bootstrap, paths, peer, syncNow };
+  expect(paths).toEqual(["/v1/auth/get-session"]);
+  return { plugin, statusBar, commands, layout, auth, bootstrap, paths, peer, syncNow };
 }
 
 const verified = { status: 200, json: { user: { id: "user", email: "test@example.com" } } };
-const compatible = { status: 200, json: { status: "ok", minVersion: "0.0.1", apiMajor: 1 } };
-const incompatible = { ...compatible, json: { ...compatible.json, apiMajor: 2 } };
 
 const startupNotice = { message: t("sync.state.syncing"), timeout: 0 };
 
@@ -110,7 +107,6 @@ it("shows the startup notice before layout and hides it when the first sync fini
     ]);
     app.layout.resolve();
     app.auth.resolve(verified);
-    app.version.resolve(compatible);
     app.bootstrap.resolve(bootstrapResponse());
     await vi.waitFor(() => expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
     expect(getNotices()).toEqual([startupNotice]);
@@ -130,7 +126,6 @@ it("keeps the notice during realtime transfer after startup and hides it when sy
   try {
     app.layout.resolve();
     app.auth.resolve(verified);
-    app.version.resolve(compatible);
     app.bootstrap.resolve(bootstrapResponse());
     await vi.waitFor(() => expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading")));
     expect(getNotices()).toEqual([startupNotice]);
@@ -170,7 +165,7 @@ it("captures vault renames when the layout is ready even while local settings ar
   }
 });
 
-it("loads the UI with both requests pending and shares vault restoration with a queued manual sync", async () => {
+it("loads the UI during authentication and shares vault restoration with a queued manual sync", async () => {
   const history = Promise.withResolvers<void>();
   const plugin = createPlugin();
   const previous = new ObsidianSyncDiagnostics(plugin);
@@ -184,10 +179,9 @@ it("loads the UI with both requests pending and shares vault restoration with a 
   let manualFinished = false;
   const manual = Promise.resolve(app.syncNow()).then(() => { manualFinished = true; });
   app.auth.resolve(verified);
-  app.version.resolve(compatible);
   // The vault index is still loading. No manual scan or bootstrap may start.
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  expect(app.paths).toHaveLength(2);
+  expect(app.paths).toHaveLength(1);
   app.layout.resolve();
   await vi.waitFor(() => expect(app.paths).toContain("/v1/vaults/vault-1/bootstrap"));
   expect(manualFinished).toBe(false);
@@ -201,43 +195,70 @@ it("loads the UI with both requests pending and shares vault restoration with a 
   app.plugin.onunload();
 });
 
-it("replaces the startup spinner with the compatibility warning while authentication is pending", async () => {
+it("sends the plugin version in hello and surfaces 4406 without an HTTP version check", async () => {
   const app = await loadPlugin();
-  const warning = { message: t("plugin.serverIncompatible"), timeout: 0 };
   try {
     app.layout.resolve();
-    const manual = app.syncNow();
-    app.version.resolve(incompatible);
-    await vi.waitFor(() => expect(getNotices()).toEqual([warning]));
-
     app.auth.resolve(verified);
-    await manual;
-    expect(app.peer.sockets).toEqual([]);
-    expect(getNotices()).toEqual([warning]);
+    app.bootstrap.resolve(bootstrapResponse());
+    await vi.waitFor(() => expect(app.peer.sockets[0]?.sentMessageAt(0)).toEqual({
+      type: "hello", lastKnownCursor: 0, requestId: expect.any(String),
+      clientType: "obsidian-plugin", clientVersion: app.plugin.manifest.version,
+    }));
+    app.peer.sockets[0]!.emit("close", { code: 4406, reason: "update_required" });
+    await vi.waitFor(() => expect(getNotices()).toEqual([{ message: t("plugin.latestAvailable"), timeout: 0 }]));
+    expect(app.paths.some(path => path.endsWith("/version-check"))).toBe(false);
+    expect(app.peer.sockets).toHaveLength(1);
   } finally {
     app.plugin.onunload();
   }
 });
 
-it.each([incompatible, compatible])("ignores a version response after unload", async (response) => {
+it.each([undefined, "2026.12.12"])("syncs without a server minimum for hello_ack API version %s", async apiVersion => {
   const app = await loadPlugin();
-  app.layout.resolve();
-  const manual = app.syncNow();
-  app.auth.resolve(verified);
-  app.plugin.onunload();
-  await manual;
-  app.version.resolve(response);
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  expect(app.paths).not.toContain("/v1/vaults/vault-1/bootstrap");
-  expect(app.peer.sockets).toEqual([]);
-  expect(getNotices()).toEqual([]);
+  try {
+    app.layout.resolve();
+    app.auth.resolve(verified);
+    app.bootstrap.resolve(bootstrapResponse());
+    await vi.waitFor(() => expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    const socket = app.peer.sockets[0]!;
+    socket.emitMessage({
+      type: "hello_ack", requestId: socket.sentMessageAt(0).requestId, apiVersion, cursor: 1,
+      policy: { storageLimitBytes: 1000000, maxFileSizeBytes: 100000 },
+      storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
+    });
+    await vi.waitFor(() => expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading")));
+    expect(socket.closed).toBe(false);
+  } finally {
+    app.peer.page.resolve();
+    app.plugin.onunload();
+  }
+});
+
+it("shows the runtime's minimum server version in the update notice", async () => {
+  vi.spyOn(syncRuntime, "minimumApiVersion").mockReturnValue("2026.12.13");
+  const app = await loadPlugin();
+  try {
+    app.layout.resolve();
+    app.auth.resolve(verified);
+    app.bootstrap.resolve(bootstrapResponse());
+    await vi.waitFor(() => expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    const socket = app.peer.sockets[0]!;
+    socket.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
+    await vi.waitFor(() => expect(getNotices()).toEqual([{
+      message: t("plugin.serverUpdateRequired", { version: "2026.12.13" }), timeout: 0,
+    }]));
+    expect(socket.sent).toHaveLength(1);
+    expect(socket.closed).toBe(true);
+  } finally {
+    app.plugin.onunload();
+  }
 });
 
 it("ignores a vault restore response received after unload", async () => {
   const app = await loadPlugin();
   app.layout.resolve();
   app.auth.resolve(verified);
-  app.version.resolve(compatible);
   const manual = app.syncNow();
   await vi.waitFor(() => expect(app.paths).toContain("/v1/vaults/vault-1/bootstrap"));
   app.plugin.onunload();

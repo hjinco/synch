@@ -273,12 +273,64 @@ Otherwise report an unsupported legacy read and keep syncing other files.
 
 ## 5. Transfer protocol
 
+### Release checks during sync
+
+The plugin and CLI send their installed version in the first `hello` on
+every sync WebSocket, including reconnects and isolated history sessions.
+They do not call HTTP `version-check` at startup or before sync. Sign-in,
+ordinary HTTP requests and sync token issuance and renewal are independent
+of this check.
+
+```json
+{
+  "type": "hello",
+  "requestId": "hello-1",
+  "lastKnownCursor": 0,
+  "clientType": "obsidian-plugin",
+  "clientVersion": "0.7.0"
+}
+```
+
+1. The server compares `clientVersion` (strict `x.y.z`) with the
+   `minClientVersion` entry for `obsidian-plugin` or `cli` in
+   [metadata.json](../apps/api/metadata.json). Only heartbeats are
+   allowed before a successful hello apart from the hello itself.
+2. If the client is too old, close with code `4406` and reason
+   `update_required` before sending `hello_ack`. Otherwise store the
+   client type and version in the socket session and include the server
+   release from `metadata.json` as `apiVersion` in `hello_ack`.
+   Preserve them across reauthentication and subscription changes.
+3. The [shared Rust runtime](../crates/sync-runtime/src/realtime/version.rs)
+   defines `MIN_SUPPORTED_API_VERSION` for both the plugin and CLI. Keep it
+   at `None` until v3 so older servers may omit `apiVersion`. This does
+   not affect the server's minimum client check. Once enabled, compare
+   `apiVersion` against the minimum using `YYYY.MM.DD[.N]` by date
+   and numeric build, with the unsuffixed release first. A missing,
+   malformed or older release stops sync with `server_update_required`.
+   Prompt for a server update and stop automatic retries.
+4. On wake the Durable Object compares each restored client's version
+   against its own current minimum. Close only outdated connections
+   with `4406`. No policy snapshot, broadcast or polling is needed.
+5. On `4406`, stop automatic retries, preserve local state and prompt
+   for a client update. The code alone is sufficient. If the close
+   frame is lost, normal reconnection repeats the check in `hello`.
+
+During rollout, allow legacy plugins to omit both fields together and
+keep existing attachments without a client identity usable. Keep
+`GET /v1/obsidian-plugin/version-check` and its `apiMajor: 1` field
+for those plugins. A claimed version is a compatibility hint. Vault
+safety still depends on enforcing the protocol capabilities below.
+
+### Protocol capabilities
+
 Keep the `synch.v1` WebSocket subprotocol. Clients advertise supported
 content versions and root kinds in `hello`. A missing capability
 list implies a legacy client. Return `minReaderVersion`, `writeVersion`,
 `writesPaused` and object limits in `hello_ack` for
 capable clients. Enforce the stored policy on every operation, including
 HTTP and existing connections. A handshake cannot grant permanent access.
+
+### Content references and transfers
 
 Use `contentRef = { rootKind, rootId }` in negotiated entry, history,
 commit and restore messages. The kind identifies the content format.
@@ -973,6 +1025,26 @@ Never interpret an unreadable local file as absent. Preserve both paths on
 an unresolved rename and retry when capabilities, revision or intent change.
 
 ## 12. Implementation and rollout
+
+### TODO before enabling v3 writes
+
+- [ ] Deploy the server that returns `apiVersion` in `hello_ack` before
+  releasing clients that require it. At v3 launch, set the shared Rust
+  `MIN_SUPPORTED_API_VERSION` to the first compatible v3 server release.
+- [ ] Set each `minClientVersion` entry in
+  [metadata.json](../apps/api/metadata.json) to that client's first
+  v3-capable release. Keep it fixed across compatible deployments.
+- [ ] Require client information in `hello` before enabling v3 writes.
+  Revalidate or close pre-transition sessions with no recorded client.
+  Verify [release checks](#release-checks-during-sync) at initial hello,
+  on reconnect and on wake after changing each minimum independently.
+- [ ] Enforce the vault's protocol policy on HTTP and WebSocket operations,
+  including sessions already open at activation. Keep the legacy HTTP
+  endpoint and `apiMajor` until older plugins no longer rely on them for
+  update notices. Revisit the `plugin-version` module name and move the
+  shared sync policy when retiring the legacy HTTP route.
+
+### Rollout sequence
 
 1. In the implementation PR, freeze message contracts, content references,
    cryptographic vectors and error handling. Add v3 protection checks

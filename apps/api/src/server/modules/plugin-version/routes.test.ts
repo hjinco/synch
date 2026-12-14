@@ -1,61 +1,39 @@
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 
-import {
-	MIN_SUPPORTED_OBSIDIAN_PLUGIN_VERSION,
-	SYNCH_API_MAJOR_VERSION,
-} from "./policy";
+import metadata from "../../../../metadata.json";
 import { registerPluginVersionRoutes } from "./routes";
 
-describe("plugin version routes", () => {
-	it("returns ok for a supported Obsidian plugin version", async () => {
-		const app = createTestApp();
+const app = new Hono();
+registerPluginVersionRoutes(app);
 
-		const response = await app.request(
-			`/v1/obsidian-plugin/version-check?version=${MIN_SUPPORTED_OBSIDIAN_PLUGIN_VERSION}`,
-		);
+describe("legacy plugin version check", () => {
+	const minVersion = metadata.minClientVersion["obsidian-plugin"];
+	const check = (version: string) => app.request(`/v1/obsidian-plugin/version-check?version=${version}`);
 
-		expect(response.status).toBe(200);
-		await expect(response.json()).resolves.toMatchObject({
-			status: "ok",
-			minVersion: MIN_SUPPORTED_OBSIDIAN_PLUGIN_VERSION,
-			apiMajor: SYNCH_API_MAJOR_VERSION,
-		});
+	it("accepts the minimum and later releases", async () => {
+		for (const version of [minVersion, "99.0.0"]) {
+			const response = await check(version);
+			expect(response.status).toBe(200);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			await expect(response.json()).resolves.toEqual({
+				status: "ok", minVersion, apiMajor: 1,
+			});
+		}
 	});
 
-	it("returns update_required for an unsupported Obsidian plugin version", async () => {
-		const app = createTestApp();
-
-		const response = await app.request(
-			`/v1/obsidian-plugin/version-check?version=${versionBelow(
-				MIN_SUPPORTED_OBSIDIAN_PLUGIN_VERSION,
-			)}`,
-		);
-
+	it("requires an update below the client minimum", async () => {
+		const response = await check(versionBelow(minVersion));
 		expect(response.status).toBe(200);
-		await expect(response.json()).resolves.toMatchObject({
-			status: "update_required",
-			minVersion: MIN_SUPPORTED_OBSIDIAN_PLUGIN_VERSION,
-			apiMajor: SYNCH_API_MAJOR_VERSION,
+		await expect(response.json()).resolves.toEqual({
+			status: "update_required", minVersion, message: expect.any(String), apiMajor: 1,
 		});
 	});
 
 	it("rejects malformed versions", async () => {
-		const app = createTestApp();
-
-		const response = await app.request(
-			"/v1/obsidian-plugin/version-check?version=0.0.8-beta.1",
-		);
-
-		expect(response.status).toBe(400);
+		expect((await check("0.0.8-beta.1")).status).toBe(400);
 	});
 });
-
-function createTestApp(): Hono {
-	const app = new Hono();
-	registerPluginVersionRoutes(app);
-	return app;
-}
 
 // Returns a strict x.y.z version just below the given one, so the
 // "update required" case stays valid if the minimum version changes.

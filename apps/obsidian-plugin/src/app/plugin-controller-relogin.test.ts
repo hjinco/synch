@@ -31,9 +31,6 @@ it("keeps the synced entry and revision when a note is renamed and edited before
     setRequestUrlMock(async (input) => {
       const url = String((input as { url: string }).url);
       if (url.endsWith("/v1/auth/get-session")) return { status: 401, json: {} };
-      if (url.endsWith("/v1/obsidian-plugin/version-check")) {
-        return { status: 200, json: { status: "ok", minVersion: "0.0.1", apiMajor: 1 } };
-      }
       throw new Error(`Unexpected request: ${url}`);
     });
     await initializePluginController(controller);

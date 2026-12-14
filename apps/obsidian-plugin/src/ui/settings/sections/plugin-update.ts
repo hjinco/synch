@@ -28,6 +28,7 @@ export function populatePluginUpdateSetting(
   }
 
   setting.setName(content.name).setDesc(content.desc);
+  if (controller.getServerCompatibilityStatus().state === "server_update_required") return;
   setting.addButton((button) =>
     button
       .setButtonText(t("plugin.openCommunityPlugins"))
@@ -48,10 +49,7 @@ export function getPluginUpdateRowContent(
   controller: SynchSettingsController,
 ): PluginUpdateRowContent | null {
   const serverCompatibility = controller.getServerCompatibilityStatus();
-  if (
-    serverCompatibility.state === "update_required" ||
-    serverCompatibility.state === "incompatible"
-  ) {
+  if (serverCompatibility.state !== "idle") {
     return {
       name: t("plugin.updateRequired"),
       desc: serverCompatibility.message,

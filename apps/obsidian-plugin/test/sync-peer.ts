@@ -12,7 +12,7 @@ export function createPeer(cursor = 0, maxFileSizeBytes = 100000) {
       this.onSend = frame => {
         if (frame.type === "hello") {
           void hello.promise.then(() => this.emitMessage({
-            type: "hello_ack", requestId: frame.requestId, cursor,
+            type: "hello_ack", apiVersion: "2026.12.13", requestId: frame.requestId, cursor,
             policy: { storageLimitBytes: 1000000, maxFileSizeBytes },
             storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
           }));

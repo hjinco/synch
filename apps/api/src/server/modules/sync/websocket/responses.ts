@@ -30,6 +30,7 @@ export type DeletedEntriesPurgedMessage = Reply<
 
 export type HelloAckMessage = {
 	type: "hello_ack";
+	apiVersion: string;
 	requestId: string;
 	cursor: number;
 	policy: VaultPolicySnapshot;

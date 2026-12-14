@@ -16,6 +16,12 @@ pub fn socket_defaults() -> Result<JsValue, JsValue> {
     encode(&transport::SOCKET)
 }
 
+// The plugin uses the same release as the handshake for its localized notice.
+#[wasm_bindgen(js_name = minimumApiVersion)]
+pub fn minimum_api_version() -> Option<String> {
+    sync_runtime::realtime::MIN_SUPPORTED_API_VERSION.map(str::to_owned)
+}
+
 #[wasm_bindgen(js_name = socketUrl)]
 pub fn socket_url(base: &JsString, vault: &JsString) -> Result<String, JsValue> {
     transport::socket_url(&identifier(base)?, &identifier(vault)?)

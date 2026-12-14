@@ -22,6 +22,7 @@ describe("SocketConnectionService", () => {
 			localVaultId: "local-vault-1",
 			vaultId: "vault-1",
 			displayName: "User",
+			helloPending: true,
 			wantsStorageStatus: false,
 			wantsPresence: false,
 			presenceEntryId: null,

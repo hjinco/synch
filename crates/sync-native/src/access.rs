@@ -18,6 +18,7 @@ struct Token {
 }
 pub struct Access {
     pub vault: String,
+    pub(crate) cli_version: Option<&'static str>,
     local: String,
     base: String,
     session: Zeroizing<String>,
@@ -62,8 +63,13 @@ impl Access {
             vault,
             local,
             session,
+            cli_version: None,
             token: Default::default(),
         })
+    }
+    pub fn with_cli_version(mut self, version: &'static str) -> Self {
+        self.cli_version = Some(version);
+        self
     }
     pub async fn token(&self) -> Result<Zeroizing<String>> {
         let now = chrono::Utc::now().timestamp().max(0) as u64;

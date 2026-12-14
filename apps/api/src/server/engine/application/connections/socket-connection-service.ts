@@ -60,6 +60,7 @@ export class SocketConnectionService {
 		const claims = await this.syncTokenService.verifySyncToken(token, vaultId);
 		await this.vaultInitializer.ensureVaultState(claims.vaultId);
 		const session = {
+			helloPending: true,
 			...(claims.accessVersion === undefined
 				? {}
 				: { accessVersion: claims.accessVersion }),

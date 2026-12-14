@@ -14,6 +14,7 @@ import { ObsidianSyncChangeSource } from "./change-source";
 
 export type ObsidianSyncRuntimeDeps = Omit<
   SyncRuntimeDeps,
+  | "clientInfo"
   | "vaultAdapter"
   | "vaultConfigSource"
   | "authorizedRequests"
@@ -41,6 +42,9 @@ export function createObsidianSyncRuntime(
 
   return new SyncRuntime({
     ...runtime,
+    clientInfo: {
+      type: "obsidian-plugin", version: plugin.manifest.version,
+    },
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),
     vaultAdapter,
     vaultConfigSource,
