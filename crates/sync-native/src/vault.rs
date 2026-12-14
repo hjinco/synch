@@ -290,7 +290,7 @@ impl Writer for Vault {
         content: &'a sync_runtime::blob::VerifiedContent<Vec<u8>>,
     ) -> Result<impl StagedWrite<Error = Error> + 'a> {
         sync_runtime::vault::parents(self, path).await?;
-        self.stage_bytes(path, content.bytes())
+        self.stage_verified_bytes(path, content).await
     }
     async fn binary(&self, path: &str, bytes: &Vec<u8>) -> Result<()> {
         self.stage_bytes(path, bytes)?

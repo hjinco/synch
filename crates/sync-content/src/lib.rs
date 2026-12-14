@@ -11,6 +11,7 @@ pub mod crypto;
 mod identity;
 pub mod memory;
 pub mod ports;
+pub mod stream;
 pub mod transfer;
 pub mod upload;
 

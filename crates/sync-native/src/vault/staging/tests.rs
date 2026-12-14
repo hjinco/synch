@@ -112,3 +112,39 @@ fn a_replaced_parent_cannot_redirect_publication_or_cleanup() {
     assert!(!outside.path().join("file.bin").exists());
     assert_eq!(fs::read(unrelated).unwrap(), b"editor");
 }
+
+#[test]
+fn verified_downloads_cross_windows_and_preserve_a_competing_local_create() {
+    use futures_executor::block_on;
+    use sha2::{Digest, Sha256};
+    use sync_content::{blob, crypto::Cipher};
+    use zeroize::Zeroizing;
+
+    block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), dir.path()).unwrap();
+        let path = "docs/data.bin";
+        let mut body = vec![7; 512 * 1024];
+        body.push(9);
+        let cipher = Cipher::new(crate::MappedCrypto::default(), Zeroizing::new(vec![4; 32]));
+        let encrypted = cipher.encrypt_blob(&body, "id").await.unwrap();
+        let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let expected = digest(&body);
+        let opened = blob::decrypt(&cipher, &encrypted, "id", Some(&expected), str::to_owned)
+            .await
+            .unwrap();
+        let (_, content) = opened
+            .verify(async |bytes| Ok((digest(&bytes), bytes)), || "mismatch")
+            .await
+            .unwrap();
+        let ready = vault.stage_verified(path, &content).await.unwrap();
+        assert!(!dir.path().join(path).exists());
+        fs::write(dir.path().join(path), b"edit").unwrap();
+        assert!(!ready.publish(Publish::Create("id")).await.unwrap());
+        assert_eq!(vault.read_bytes(path).unwrap(), b"edit");
+        let ready = vault.stage_verified(path, &content).await.unwrap();
+        assert!(ready.publish(Publish::Overwrite).await.unwrap());
+        assert_eq!(vault.read_bytes(path).unwrap(), body);
+        assert_eq!(fs::read_dir(dir.path().join("docs")).unwrap().count(), 1);
+    });
+}

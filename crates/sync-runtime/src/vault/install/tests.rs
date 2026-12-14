@@ -154,3 +154,5 @@ fn replacement_rechecks_the_local_hash_and_respects_a_declined_write() {
     assert_eq!(writer.files.borrow()["a.bin"], b"remote");
     assert_eq!(writer.text_writes.get(), 1);
 }
+
+mod chunks;

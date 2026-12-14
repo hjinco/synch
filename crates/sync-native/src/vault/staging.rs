@@ -2,6 +2,11 @@
 //! must be authenticated before entering this path. Unfinished decryption
 //! needs separate private storage outside the vault.
 use super::*;
+use std::num::NonZeroUsize;
+use sync_runtime::{
+    blob::VerifiedContent,
+    vault::staging::{Staging as ChunkStage, VerifiedChunk, stage_verified_chunks},
+};
 use tempfile::{Builder, NamedTempFile};
 
 struct Staging<'a> {
@@ -19,6 +24,16 @@ pub(super) struct Ready<'a> {
 }
 
 impl Vault {
+    pub(super) async fn stage_verified_bytes<'a>(
+        &'a self,
+        path: &'a str,
+        content: &VerifiedContent<Vec<u8>>,
+    ) -> Result<Ready<'a>> {
+        const WINDOW: NonZeroUsize = NonZeroUsize::new(256 * 1024).unwrap();
+        let stage = Staging::begin(self, path, content.bytes().len() as u64)?;
+        stage_verified_chunks(stage, content, WINDOW).await
+    }
+
     pub(super) fn stage_bytes<'a>(&'a self, path: &'a str, bytes: &[u8]) -> Result<Ready<'a>> {
         Staging::begin(self, path, bytes.len() as u64)?
             .append(bytes)?
@@ -88,6 +103,21 @@ impl<'a> Staging<'a> {
             }
         }
         Ok(current)
+    }
+}
+
+impl<'a> ChunkStage for Staging<'a> {
+    type Error = Error;
+    type Bytes = Vec<u8>;
+    type Ready = Ready<'a>;
+
+    async fn append(self, chunk: VerifiedChunk<'_, Vec<u8>>) -> Result<Self> {
+        let (bytes, range) = chunk.into_parts();
+        Staging::append(self, &bytes[range])
+    }
+
+    async fn finish(self) -> Result<Self::Ready> {
+        Staging::finish(self)
     }
 }
 

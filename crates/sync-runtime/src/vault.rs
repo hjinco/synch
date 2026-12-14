@@ -6,6 +6,7 @@ use sync_platform::Bytes;
 
 mod content;
 mod install;
+pub mod staging;
 pub use content::{VaultContent, merge_working_bytes};
 pub(crate) use install::ContentInstaller;
 pub use install::{Publish, StagedWrite};
