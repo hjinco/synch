@@ -42,6 +42,7 @@ impl Schedule {
     }
 
     pub(super) fn reset_transfers(&mut self) {
+        self.interrupt_push();
         self.execution = Execution::Idle;
         self.pending = Batch::default();
         self.running = Batch::default();

@@ -30,12 +30,74 @@ pub trait Transfer {
     fn finish(&self, vault: &str, retain: bool);
 }
 
+/// The reservation and ciphertext stay on the file. Only a successful PUT
+/// can turn this single-use request into evidence for a commit.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PendingPut {
+    key: (String, String),
+    retain: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Verified {
+    Reuse(PublicationProof),
+    Put(PendingPut),
+}
+
 #[derive(Default)]
 pub struct Uploads(RefCell<HashSet<(String, String)>>);
 
 impl Uploads {
     pub fn forget(&self, vault: &str, blob: &str) {
         self.0.borrow_mut().remove(&(vault.into(), blob.into()));
+    }
+
+    pub(super) async fn prepare<T: Transfer>(
+        &self,
+        transfer: &T,
+        vault: &str,
+        blob: &str,
+        reuse_base: bool,
+        retain: bool,
+    ) -> Result<UploadResult<Verified>, T::Error> {
+        let key = (vault.to_owned(), blob.to_owned());
+        let uploaded = || reuse_base || self.0.borrow().contains(&key);
+        let encrypt = !uploaded() || (retain && !transfer.cached(vault));
+        // Even a cache hit must read and verify the live file before commit.
+        let verified = transfer.verify(encrypt).await?;
+        let reusable = uploaded();
+        Ok(verified.map_ready(|()| {
+            if !reusable {
+                return Verified::Put(PendingPut { key, retain });
+            }
+            transfer.finish(vault, retain);
+            Verified::Reuse(if reuse_base {
+                PublicationProof::CommittedBase
+            } else {
+                PublicationProof::Uploaded
+            })
+        }))
+    }
+
+    pub(super) async fn upload<T: Transfer>(
+        &self,
+        transfer: &T,
+        put: PendingPut,
+        admit: impl FnOnce() -> Result<(), T::Error>,
+    ) -> Result<UploadResult<PublicationProof>, T::Error> {
+        let PendingPut { key, retain } = put;
+        // Rules can change during verification or while waiting for a PUT slot.
+        admit()?;
+        let result = if self.0.borrow().contains(&key) {
+            UploadResult::Ready(())
+        } else {
+            transfer.upload().await?
+        };
+        Ok(result.map_ready(|()| {
+            transfer.finish(&key.0, retain);
+            self.0.borrow_mut().insert(key);
+            PublicationProof::Uploaded
+        }))
     }
 
     #[cfg(test)]
@@ -47,46 +109,20 @@ impl Uploads {
         reuse_base: bool,
         retain: bool,
     ) -> Result<UploadResult<PublicationProof>, T::Error> {
-        self.stage_checked(transfer, vault, blob, reuse_base, retain, || Ok(()))
-            .await
-    }
-
-    pub(super) async fn stage_checked<T: Transfer>(
-        &self,
-        transfer: &T,
-        vault: &str,
-        blob: &str,
-        reuse_base: bool,
-        retain: bool,
-        admit: impl FnOnce() -> Result<(), T::Error>,
-    ) -> Result<UploadResult<PublicationProof>, T::Error> {
-        let key = (vault.to_owned(), blob.to_owned());
-        let uploaded = || reuse_base || self.0.borrow().contains(&key);
-        let encrypt = !uploaded() || (retain && !transfer.cached(vault));
-        // Even a cache hit must read and verify the live file before commit.
-        let result = match transfer.verify(encrypt).await? {
-            UploadResult::Ready(()) if !uploaded() => {
-                // Verification may have waited for file I/O under older rules.
-                admit()?;
-                transfer.upload().await?
-            }
-            other => other,
-        };
-        Ok(match result {
-            UploadResult::Ready(()) => {
-                let proof = if reuse_base {
-                    PublicationProof::CommittedBase
-                } else {
-                    self.0.borrow_mut().insert(key);
-                    PublicationProof::Uploaded
-                };
-                transfer.finish(vault, retain);
-                UploadResult::Ready(proof)
-            }
-            UploadResult::Quota => UploadResult::Quota,
-            UploadResult::TooLarge { stored_bytes } => UploadResult::TooLarge { stored_bytes },
-            UploadResult::Changed { hash, sizes } => UploadResult::Changed { hash, sizes },
-        })
+        Ok(
+            match self
+                .prepare(transfer, vault, blob, reuse_base, retain)
+                .await?
+            {
+                UploadResult::Ready(Verified::Put(put)) => {
+                    return self.upload(transfer, put, || Ok(())).await;
+                }
+                UploadResult::Ready(Verified::Reuse(proof)) => UploadResult::Ready(proof),
+                UploadResult::Quota => UploadResult::Quota,
+                UploadResult::TooLarge { stored_bytes } => UploadResult::TooLarge { stored_bytes },
+                UploadResult::Changed { hash, sizes } => UploadResult::Changed { hash, sizes },
+            },
+        )
     }
 }
 
@@ -132,6 +168,40 @@ mod tests {
         fn finish(&self, _: &str, retain: bool) {
             self.cached.set(retain);
         }
+    }
+
+    #[test]
+    fn cancelled_put_is_not_evidence_and_dispatch_rechecks_admission() {
+        let uploads = Uploads::default();
+        let file = File::default();
+        let prepare = || {
+            let result = uploads
+                .prepare(&file, "vault", "blob", false, true)
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            let UploadResult::Ready(Verified::Put(put)) = result else {
+                panic!("Preparing ciphertext must not authorize commit");
+            };
+            put
+        };
+        drop(prepare());
+        let denied = uploads
+            .upload(&file, prepare(), || Err(()))
+            .now_or_never()
+            .unwrap();
+        assert_eq!(denied, Err(()));
+        assert_eq!(file.uploaded.get(), 0);
+        assert!(!file.cached.get());
+        assert_eq!(
+            uploads
+                .upload(&file, prepare(), || Ok(()))
+                .now_or_never()
+                .unwrap(),
+            Ok(UploadResult::Ready(PublicationProof::Uploaded))
+        );
+        assert_eq!(file.uploaded.get(), 1);
+        assert!(file.cached.get());
     }
 
     #[test]

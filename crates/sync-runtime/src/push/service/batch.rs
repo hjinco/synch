@@ -1,54 +1,113 @@
 use super::{
-    Action, Commit, Deferral, Driver, Open, Outcome, Progress, Publication, Staged, Submission,
-    Upload, UploadBlock, prepare,
+    Action, Admission, Commit, Deferral, Driver, Open, Outcome, Progress, Publication, QueueIo,
+    Staged, Submission, Upload, UploadBlock, prepare,
 };
+use crate::push::{commit::Request, uploads::PendingPut};
 use std::cell::RefCell;
+
+pub(super) struct Pending {
+    request: Box<Request>,
+    put: PendingPut,
+}
+
+pub(super) enum Work {
+    Prepared(Pending),
+    // An unpolled preparation has no file resources to release.
+    Unopened,
+    Cancelled,
+    Complete(Outcome),
+}
 
 pub(super) async fn prepare<I: Upload>(
     io: &I,
     id: &str,
     file: &I::File,
     progress: &Progress,
-) -> Result<Outcome, I::Error> {
+    admission: &Admission,
+) -> Result<Work, I::Error> {
+    if admission.stopped() {
+        return Ok(Work::Unopened);
+    }
     io.authenticate(file).await?;
+    if admission.stopped() {
+        return Ok(Work::Unopened);
+    }
     progress
         .register(io.mutation_id(file))
         .map_err(I::invalid)?;
     let input = match io.open(file).await? {
-        Open::Deferred => return Ok(Outcome::Deferred),
-        Open::Retry => return Ok(Outcome::Retry),
+        Open::Deferred => return Ok(Work::Complete(Outcome::Deferred)),
+        Open::Retry => return Ok(Work::Complete(Outcome::Retry)),
         Open::Inspect(input) => input,
     };
+    if admission.stopped() {
+        return Ok(Work::Cancelled);
+    }
     if input.request.entry_id != id {
         return Err(I::invalid("Push entry changed during preparation"));
     }
-    let block = match prepare::inspect(&input).map_err(|e| I::invalid(&e))? {
+    let outcome = match prepare::inspect(&input).map_err(|e| I::invalid(&e))? {
         prepare::Action::Delete => {
-            return Ok(Outcome::Ready(
-                Publication::new(input.request, None).map_err(I::invalid)?,
-            ));
+            Outcome::Ready(Publication::new(input.request, None).map_err(I::invalid)?)
         }
-        prepare::Action::Block(block) => block,
+        prepare::Action::Block(block) => {
+            io.block(file, block).await?;
+            Outcome::Blocked(block.reason())
+        }
         prepare::Action::Upload(plan) => {
-            let staged = match io.size(file).await? {
-                Some(stored_bytes) => Staged::TooLarge { stored_bytes },
-                None => io.stage(file, plan).await?,
-            };
-            match staged {
-                Staged::Ready(content) => {
-                    return Ok(Outcome::Ready(
-                        Publication::new(input.request, Some(content)).map_err(I::invalid)?,
-                    ));
-                }
-                Staged::Retry => return Ok(Outcome::Retry),
-                Staged::Quota => return Ok(Outcome::Quota),
-                Staged::Blocked(reason) => return Ok(Outcome::Blocked(reason)),
-                Staged::TooLarge { stored_bytes } => UploadBlock::FileTooLarge { stored_bytes },
+            let size = io.size(file).await?;
+            if admission.stopped() {
+                return Ok(Work::Cancelled);
             }
+            let staged = match size {
+                Some(stored_bytes) => Staged::TooLarge { stored_bytes },
+                None => io.prepare(file, plan, admission).await?,
+            };
+            return staged_work(io, file, input.request, staged).await;
         }
     };
-    io.block(file, block).await?;
-    Ok(Outcome::Blocked(block.reason()))
+    Ok(Work::Complete(outcome))
+}
+
+pub(super) async fn upload<I: QueueIo>(
+    io: &I,
+    run: &RefCell<Driver>,
+    file: &I::File,
+    pending: Pending,
+) -> Result<Work, I::Error> {
+    let interrupt = io.interrupted()?;
+    if !run
+        .borrow_mut()
+        .begin_upload(&pending.request.entry_id, interrupt)
+        .map_err(I::invalid)?
+    {
+        return Ok(Work::Cancelled);
+    }
+    let staged = io.upload(file, pending.put).await?;
+    staged_work(io, file, pending.request, staged).await
+}
+
+async fn staged_work<I: Upload>(
+    io: &I,
+    file: &I::File,
+    request: Box<Request>,
+    staged: Staged,
+) -> Result<Work, I::Error> {
+    Ok(Work::Complete(match staged {
+        Staged::Cancelled => return Ok(Work::Cancelled),
+        Staged::Pending(put) => return Ok(Work::Prepared(Pending { request, put })),
+        Staged::Ready(content) => {
+            Outcome::Ready(Publication::new(request, Some(content)).map_err(I::invalid)?)
+        }
+        Staged::Retry => Outcome::Retry,
+        Staged::Quota => Outcome::Quota,
+        Staged::Blocked(reason) => Outcome::Blocked(reason),
+        Staged::TooLarge { stored_bytes } => {
+            let block = UploadBlock::FileTooLarge { stored_bytes };
+            io.block(file, block).await?;
+            Outcome::Blocked(block.reason())
+        }
+    }))
 }
 
 pub(super) type Batch<F> = Vec<(F, Outcome)>;

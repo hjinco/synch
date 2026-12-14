@@ -165,7 +165,13 @@ fn quota_stops_once_and_leaves_the_whole_batch_ready_for_restart() {
         let pending = || ids.each_ref().map(|id| a.disk().state(id)["dirty"].clone());
         let before = pending();
         a.live.quota_exceeded.set(true);
-        assert!(!a.engine.core.scheduler.sync_now(&a).await.unwrap());
+        // Both requests must have entered transport before either reports quota.
+        a.remote.upload_gate.close();
+        let mut push = Box::pin(a.engine.core.scheduler.sync_now(&a));
+        assert!(push.as_mut().now_or_never().is_none());
+        assert_eq!(a.remote.uploads.get(), 2);
+        a.remote.upload_gate.open();
+        assert!(!push.await.unwrap());
         assert_eq!(
             a.live.events.take(),
             ["pull", "push", "quota", "storage_quota_exceeded"]

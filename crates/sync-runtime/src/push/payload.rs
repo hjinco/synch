@@ -148,7 +148,7 @@ impl<H: Host> Transfer for Upload<H> {
             mode,
         };
         match upload::prepare(&self.host, request, &self.reservation, &self.transfer).await? {
-            Prepared::Sealed(bytes) => {
+            Prepared::Encrypted(bytes) => {
                 *self.bytes.borrow_mut() = Some(bytes);
                 Ok(UploadResult::Ready(()))
             }

@@ -33,7 +33,7 @@ pub enum Mode<'a> {
 
 #[derive(Debug, PartialEq)]
 pub enum Prepared<B> {
-    Sealed(B),
+    Encrypted(B),
     Verified,
     Changed { hash: String, sizes: WholeV2Sizes },
     TooLarge { stored_bytes: StoredBytes },
@@ -67,7 +67,7 @@ where
         return Ok(Prepared::Verified);
     };
     let bytes = bytes.ok_or_else(|| H::invalid("Encryption requires source bytes"))?;
-    let sealed = host
+    let encrypted = host
         .run_stage(
             transfer,
             "encrypt",
@@ -80,7 +80,7 @@ where
             |_| true,
         )
         .await?;
-    Ok(Prepared::Sealed(sealed))
+    Ok(Prepared::Encrypted(encrypted))
 }
 
 /// The plan cap applies to a single v2 envelope. It says nothing about

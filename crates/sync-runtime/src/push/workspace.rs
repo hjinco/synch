@@ -5,7 +5,6 @@ use super::{
     commit::{Action, Request, ServerRejection},
     prepare::Input,
     service::{Deferral, Open, Staged},
-    uploads::{PublicationProof, ReadyContent},
 };
 use crate::blob::{StoredBytes, WholeV2Sizes};
 use crate::{
@@ -140,6 +139,17 @@ pub enum UploadResult<T = ()> {
     Changed { hash: String, sizes: WholeV2Sizes },
 }
 
+impl<T> UploadResult<T> {
+    pub(super) fn map_ready<U>(self, f: impl FnOnce(T) -> U) -> UploadResult<U> {
+        match self {
+            Self::Ready(value) => UploadResult::Ready(f(value)),
+            Self::Quota => UploadResult::Quota,
+            Self::TooLarge { stored_bytes } => UploadResult::TooLarge { stored_bytes },
+            Self::Changed { hash, sizes } => UploadResult::Changed { hash, sizes },
+        }
+    }
+}
+
 pub(super) struct Dispatch {
     watch: Watch,
     resources: Resources,
@@ -244,18 +254,18 @@ impl<
         Ok(false)
     }
 
-    // Admission precedes the watch. Only a ready upload may retain its byte
-    // reservation while the service waits for the rest of the batch.
-    pub async fn stage(
+    // Start the watch before reading the source. Prepared and ready files
+    // retain their reservations through dispatch and local application.
+    pub async fn stage<T>(
         &self,
         input: &Input,
-        upload: impl Future<Output = Result<UploadResult<PublicationProof>, S::Error>>,
-        ready: impl FnOnce(PublicationProof) -> ReadyContent,
+        upload: impl Future<Output = Result<UploadResult<T>, S::Error>>,
+        success: impl FnOnce(T) -> Staged,
         release: impl FnOnce(),
     ) -> Result<Staged, S::Error> {
         let watch = self.state.watch();
         let result = match upload.await {
-            Ok(UploadResult::Ready(proof)) => return Ok(Staged::Ready(ready(proof))),
+            Ok(UploadResult::Ready(value)) => return Ok(success(value)),
             Ok(UploadResult::Quota) => Ok(Staged::Quota),
             Ok(UploadResult::TooLarge { stored_bytes }) => Ok(Staged::TooLarge { stored_bytes }),
             Ok(UploadResult::Changed { hash, sizes }) => {

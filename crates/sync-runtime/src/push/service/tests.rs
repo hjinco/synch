@@ -5,7 +5,7 @@ use crate::{
             self,
             fixture::{Fake, sha},
         },
-        uploads::Uploads,
+        uploads::{Uploads, Verified},
         workspace::UploadResult,
     },
     test_support::Gate,
@@ -14,6 +14,7 @@ use serde_json::{from_value, json};
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashSet},
+    rc::Rc,
 };
 
 mod transfers;
@@ -24,7 +25,7 @@ type Corrupt = fn(&mut Vec<serde_json::Value>);
 struct Vault<'a> {
     // Only transfer scenarios need real hashing, encryption and upload retries.
     files: &'a [Fake],
-    staged: RefCell<HashMap<usize, payload::Upload<&'a Fake>>>,
+    staged: RefCell<HashMap<usize, Rc<payload::Upload<&'a Fake>>>>,
     uploads: Uploads,
     missing: Cell<bool>,
     pending: RefCell<BTreeSet<usize>>,
@@ -154,7 +155,12 @@ impl Upload for Vault<'_> {
         self.pending.borrow_mut().remove(id);
         Ok(())
     }
-    async fn stage(&self, id: &usize, plan: prepare::UploadPlan<'_>) -> Result<Staged, String> {
+    async fn prepare(
+        &self,
+        id: &usize,
+        plan: prepare::UploadPlan<'_>,
+        _: &Admission,
+    ) -> Result<Staged, String> {
         assert!(!plan.reuse_base && plan.retain_ciphertext);
         if let Some(host) = self.files.get(*id) {
             let upload = payload::Upload::reserve(
@@ -169,24 +175,32 @@ impl Upload for Vault<'_> {
                 (),
             )
             .await?;
-            let result = self
-                .uploads
-                .stage(
-                    &upload,
-                    "vault",
-                    plan.identity.blob_id(),
-                    plan.reuse_base,
-                    plan.retain_ciphertext,
-                )
-                .await;
-            if let Ok(UploadResult::Ready(proof)) = result {
-                let ready = upload.ready(&from_value(self.header(*id)).unwrap(), proof);
-                assert!(self.staged.borrow_mut().insert(*id, upload).is_none());
-                return Ok(Staged::Ready(ready));
-            }
-            upload.release();
-            assert_eq!(result?, UploadResult::Quota);
-            return Ok(Staged::Quota);
+            let upload = Rc::new(upload);
+            assert!(
+                self.staged
+                    .borrow_mut()
+                    .insert(*id, upload.clone())
+                    .is_none()
+            );
+            return Ok(
+                match self
+                    .uploads
+                    .prepare(
+                        upload.as_ref(),
+                        "vault",
+                        plan.identity.blob_id(),
+                        plan.reuse_base,
+                        plan.retain_ciphertext,
+                    )
+                    .await?
+                {
+                    UploadResult::Ready(Verified::Put(put)) => Staged::Pending(put),
+                    UploadResult::Ready(Verified::Reuse(proof)) => {
+                        Staged::Ready(upload.ready(&from_value(self.header(*id)).unwrap(), proof))
+                    }
+                    other => panic!("Unexpected file verification: {other:?}"),
+                },
+            );
         }
         Ok(if self.retry {
             Staged::Retry
@@ -200,6 +214,18 @@ impl Upload for Vault<'_> {
                 proof: crate::push::uploads::PublicationProof::Uploaded,
             })
         })
+    }
+    async fn upload(&self, id: &usize, put: PendingPut) -> Result<Staged, String> {
+        let upload = self.staged.borrow()[id].clone();
+        Ok(
+            match self.uploads.upload(upload.as_ref(), put, || Ok(())).await? {
+                UploadResult::Ready(proof) => {
+                    Staged::Ready(upload.ready(&from_value(self.header(*id)).unwrap(), proof))
+                }
+                UploadResult::Quota => Staged::Quota,
+                other => panic!("Unexpected PUT result: {other:?}"),
+            },
+        )
     }
     fn failed(&self, id: &usize, reason: &str) -> Result<(), String> {
         self.errors.borrow_mut().push((*id, reason.into()));

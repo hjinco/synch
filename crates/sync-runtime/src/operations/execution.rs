@@ -265,6 +265,14 @@ impl<H: FileHost> crate::push::workspace::FilePolicy<H::Error> for FileOperation
 }
 
 impl<H: FileHost> crate::push::adapter::Policy<H::Error> for FileOperation<H> {
+    fn watch_push(&self, generation: u64, admission: &Rc<crate::push::admission::Admission>) {
+        self.host
+            .operations()
+            .scheduler
+            .schedule
+            .borrow_mut()
+            .watch_push(generation, admission);
+    }
     fn should_yield(&self, generation: u64) -> bool {
         self.host
             .operations()

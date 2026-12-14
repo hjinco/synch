@@ -270,7 +270,7 @@ fn empty_and_binary_files_round_trip_between_independent_hosts_at_the_exact_limi
             hash: Some(hash.clone()),
         };
         let envelope = run(source.cipher.encrypt_metadata(&meta, &context)).unwrap();
-        let Prepared::Sealed(blob) = source
+        let Prepared::Encrypted(blob) = source
             .prepare(&hash, expected.stored().0, Mode::Encrypt { blob_id: ID })
             .unwrap()
         else {
@@ -448,7 +448,7 @@ fn upload_charges_the_callers_grant_until_explicit_release() {
     let grant = run(budget.request(1.)).unwrap();
     let peer = grant.clone();
     let prepared = run(upload::prepare(&source, request(), &grant, &())).unwrap();
-    assert!(matches!(prepared, Prepared::Sealed(_)));
+    assert!(matches!(prepared, Prepared::Encrypted(_)));
     let mut next = std::pin::pin!(budget.request(1.));
     assert!(next.as_mut().now_or_never().is_none());
     drop(prepared);

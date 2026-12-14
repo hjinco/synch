@@ -2,6 +2,7 @@
 use super::{
     Candidate,
     acceptance::{self, Acknowledgement, ApplyError},
+    admission::Admission,
     blocked::UploadBlock,
     commit,
     payload::{self, ContentHost as _, Host as _, Upload as Content},
@@ -9,6 +10,7 @@ use super::{
     prepare,
     service::*,
     storage::{Backend, BatchStore},
+    uploads::{PendingPut, Verified},
     workspace::*,
 };
 use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
@@ -29,6 +31,7 @@ use sync_content::upload::V2FileLimit;
 /// Before sending, validate both the attachment and live selection. After
 /// a server commit, persist the reply even if the selection has changed.
 pub(crate) trait Policy<E>: FilePolicy<E> {
+    fn watch_push(&self, generation: u64, admission: &Rc<Admission>);
     fn should_yield(&self, generation: u64) -> bool;
     fn check_attachment(&self) -> Result<(), E>;
     fn admit_upload(&self, path: &str) -> Result<(), E>;
@@ -80,6 +83,9 @@ pub(crate) async fn drain<H: Host, R: Policy<H::Error>, T: SessionStore<Error = 
 ) -> Result<PushResult, H::Error> {
     policy.check_push()?;
     let service = PushService::new(cursor, batch.priority, batch.workers);
+    if let Some(run) = batch.generation {
+        policy.watch_push(run, &service.admission());
+    }
     let io = Drain {
         session,
         file_limit: batch.file_limit,
@@ -277,10 +283,11 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
         }
         Ok(())
     }
-    async fn stage(
+    async fn prepare(
         &self,
         file: &Item<H>,
         plan: prepare::UploadPlan<'_>,
+        admission: &Admission,
     ) -> Result<Staged, H::Error> {
         let input = file.input()?;
         let plaintext_bytes = *file.plaintext_bytes.borrow();
@@ -294,23 +301,31 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
             plaintext_bytes,
             file_limit: self.file_limit,
         };
-        let upload =
-            Rc::new(Content::reserve(self.host.uploads().clone(), request, transfer).await?);
+        let reserve = Content::reserve(self.host.uploads().clone(), request, transfer);
+        let Some(upload) = admission.reserve(input.entry_id(), reserve).await? else {
+            return Ok(Staged::Cancelled);
+        };
+        let upload = Rc::new(upload);
         *file.upload.borrow_mut() = Some(upload.clone());
-        let staged = self.session.uploads.stage_checked(
+        if admission.stopped() || self.interrupted()? {
+            return Ok(Staged::Cancelled);
+        }
+        let staged = self.session.uploads.prepare(
             upload.as_ref(),
             &self.session.vault,
             plan.identity.blob_id(),
             plan.reuse_base,
             plan.retain_ciphertext,
-            || self.policy.admit_upload(plan.path),
         );
         let outcome = self
             .workspace()
             .stage(
                 input,
                 staged,
-                |proof| upload.ready(&file.request, proof),
+                |verified| match verified {
+                    Verified::Put(put) => Staged::Pending(put),
+                    Verified::Reuse(proof) => Staged::Ready(upload.ready(&file.request, proof)),
+                },
                 || self.release(file),
             )
             .await?;
@@ -318,6 +333,23 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
             self.changes.record();
         }
         Ok(outcome)
+    }
+    async fn upload(&self, file: &Item<H>, put: PendingPut) -> Result<Staged, H::Error> {
+        let input = file.input()?;
+        let upload = file
+            .upload()
+            .ok_or_else(|| Self::invalid("Missing prepared upload"))?;
+        let sending = self.session.uploads.upload(upload.as_ref(), put, || {
+            self.policy.admit_upload(input.path())
+        });
+        self.workspace()
+            .stage(
+                input,
+                sending,
+                |proof| Staged::Ready(upload.ready(&file.request, proof)),
+                || self.release(file),
+            )
+            .await
     }
     fn failed(&self, file: &Item<H>, reason: &str) -> Result<(), H::Error> {
         self.host

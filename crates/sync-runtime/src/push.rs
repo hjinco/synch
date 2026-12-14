@@ -4,6 +4,7 @@ use crate::Operation;
 use serde::{Deserialize, Serialize};
 use sync_content::{ContentIdentity, MissingContent};
 mod acceptance;
+pub(crate) mod admission;
 pub mod blocked;
 pub mod commit;
 mod driver;
@@ -17,7 +18,7 @@ pub(crate) mod service;
 pub(crate) mod uploads;
 pub mod workspace;
 use queue::Candidate;
-use run::Prepared;
+use run::Completion;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

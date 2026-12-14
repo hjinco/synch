@@ -9,11 +9,13 @@ pub(crate) mod lifecycle;
 mod runner;
 pub mod status;
 mod timers;
+use crate::push::admission::Admission;
 pub use crate::push::service::{PushResult, Stale, StopReason};
 use drain::drain;
 pub use drain::{Driver, Runtime};
 pub use runner::Control;
 use serde::Serialize;
+use std::rc::{Rc, Weak};
 pub(crate) use timers::Timer;
 use timers::Timers;
 pub use timers::{CancelTimer, Clock, Tick};
@@ -130,6 +132,7 @@ pub(crate) struct Schedule {
     pending: Batch,
     running: Batch,
     priority: Vec<String>,
+    push_admission: Weak<Admission>,
     sync_retry: Backoff,
     reconnect: Backoff,
     polling: bool,
@@ -165,6 +168,22 @@ impl Schedule {
         self.active() && self.generation == generation
     }
 
+    // Scheduled drains are serialized. If every reader is waiting for memory,
+    // a pull or stop can be the only event capable of waking the current push.
+    pub fn watch_push(&mut self, generation: u64, admission: &Rc<Admission>) {
+        if self.should_yield_push(generation) {
+            admission.stop();
+        } else {
+            self.push_admission = Rc::downgrade(admission);
+        }
+    }
+
+    fn interrupt_push(&mut self) {
+        if let Some(admission) = std::mem::take(&mut self.push_admission).upgrade() {
+            admission.stop();
+        }
+    }
+
     pub fn should_yield_push(&self, generation: u64) -> bool {
         !self.is_current(generation) || self.pending.pull
     }
@@ -193,6 +212,9 @@ impl Schedule {
                     push: true,
                 }
             }
+        }
+        if self.pending.pull {
+            self.interrupt_push();
         }
     }
 

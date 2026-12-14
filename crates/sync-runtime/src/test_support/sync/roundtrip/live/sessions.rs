@@ -575,8 +575,11 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
             a.engine.core.scheduler.notify_local(&a).unwrap();
             let mut push = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
             assert!(push.as_mut().now_or_never().is_none());
-            let started = a.upload_reads.get();
+            // A single file can finish encryption while the first PUTs are held.
+            // A pull drains only those already sent.
+            let started = a.remote.uploads.get() - usize::from(!stop);
             assert_eq!(started, 12);
+            assert_eq!(a.upload_reads.get(), started + 1);
             if stop {
                 a.engine.stop(&a, false).unwrap();
                 a.remote.upload_gate.open();
@@ -839,4 +842,51 @@ fn live_limit_change_releases_the_same_mutation_before_deferred_upload() {
     }
     .now_or_never()
     .unwrap()
+}
+
+#[test]
+fn scheduler_wakes_a_push_when_all_readers_wait_for_an_unrelated_lease() {
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    use sync_content::memory::Reservation as _;
+
+    for stop in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, _) = pair();
+            a.start_connected().await.unwrap();
+            a.edit(PATH, "pending").await;
+            let budget = a.disk().budget();
+            let other = budget.exclusive().await.unwrap();
+            a.live.events.take();
+            let scheduler = &a.engine.core.scheduler;
+            scheduler.notify_local(&a).unwrap();
+            // Only poll the drain when it has actually been woken.
+            let mut pushes = FuturesUnordered::new();
+            pushes.push(scheduler.flush_and_wait(&a));
+            assert!(pushes.next().now_or_never().is_none());
+            // Consume the self-wake from inserting the preparation future.
+            assert!(pushes.next().now_or_never().is_none());
+            assert_eq!(budget.pending(), 1);
+            assert_eq!(a.live.events.take(), ["push"]);
+            if stop {
+                a.engine.stop(&a, false).unwrap();
+                pushes.next().await.unwrap().unwrap();
+                assert_eq!(budget.pending(), 0);
+                assert_eq!(a.upload_reads.get(), 0);
+                other.release();
+                a.sync().await.unwrap();
+            } else {
+                let mut pull = Box::pin(scheduler.request_pull(&a));
+                assert!(pull.as_mut().now_or_never().is_none());
+                assert!(pushes.next().now_or_never().is_none());
+                assert!(a.live.events.borrow().iter().any(|event| event == "pull"));
+                assert_eq!(a.upload_reads.get(), 0);
+                other.release();
+                futures_util::future::try_join(async { pushes.next().await.unwrap() }, pull)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(a.remote.uploads.get(), 1);
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+        });
+    }
 }

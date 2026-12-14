@@ -2,7 +2,7 @@ use crate::{checkpoint::PushCheckpoint, push::queue::Queue};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Prepared {
+pub enum Completion {
     Ready,
     Retry,
     Deferred,
@@ -95,14 +95,14 @@ impl PushRun {
 
     /// Only the prefix through the first quota failure participates in this batch.
     /// Already prepared uploads before it may still commit.
-    pub fn prepared(&mut self, batch: &[(String, Prepared)]) -> usize {
+    pub fn commit_prefix(&mut self, batch: &[(String, Completion)]) -> usize {
         let count = batch.len();
         for (index, (entry_id, item)) in batch.iter().enumerate() {
             match item {
-                Prepared::Ready | Prepared::Blocked => {}
-                Prepared::Deferred => self.queue.defer(entry_id.clone()),
-                Prepared::Retry => self.retry(entry_id.clone()),
-                Prepared::Quota => {
+                Completion::Ready | Completion::Blocked => {}
+                Completion::Deferred => self.queue.defer(entry_id.clone()),
+                Completion::Retry => self.retry(entry_id.clone()),
+                Completion::Quota => {
                     self.quota = true;
                     self.queue.yield_work();
                     return index + 1;

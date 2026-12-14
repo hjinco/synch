@@ -294,7 +294,7 @@ fn remote_exclusion_clears_only_the_matching_local_edit() {
     assert_eq!(*v.log.calls.borrow(), ["clear m", "local a"]);
 }
 
-fn changed() -> UploadResult<PublicationProof> {
+fn changed() -> UploadResult {
     UploadResult::Changed {
         hash: "edit".into(),
         sizes: WholeV2Sizes::for_upload(LogicalBytes(9.)),
