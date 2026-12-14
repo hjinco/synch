@@ -30,9 +30,9 @@ jobs:
           cache-from: |
             type=gha,scope=api-ci-amd64
             type=gha,scope=api-image
-          # PRs restore main's cache; only main refreshes this shared scope.
+          # Only main refreshes this shared scope.
           # Keep it separate from the publisher's multi-platform cache.
-          cache-to: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'type=gha,mode=max,scope=api-ci-amd64' || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=api-ci-amd64' || '' }}
 
       - name: Smoke test Docker image
         run: |

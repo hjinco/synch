@@ -4,8 +4,6 @@ on:
   workflow_dispatch:
   pull_request:
     paths: &api-inputs
-      - "tests/sync-e2e/docker/**"
-      - ".github/workflows/sync-docker-upgrade.yml"
       - "apps/api/**"
       - "packages/**"
       - ".github/scripts/update-vault-crypto.sh"
@@ -46,7 +44,6 @@ jobs:
     runs-on: ubuntu-latest
 
     outputs:
-      docker-affected: ${{ steps.affected.outputs.affected == 'true' || steps.docker.outputs.changed == 'true' }}
       vault-affected: ${{ steps.vault.outputs.affected }}
       api-affected: ${{ steps.affected.outputs.affected }}
 
@@ -75,16 +72,6 @@ jobs:
                apps/api/scripts/build-vault-crypto.mjs apps/api/web/vendor apps/api/package.json \
                package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json .github/workflows/api-ci.yml; then
             echo "affected=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - id: docker
-        if: steps.affected.outputs.affected == 'false'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          paths=$(git diff --name-only --no-renames "$BASE" HEAD -- tests/sync-e2e/docker .github/workflows/sync-docker-upgrade.yml)
-          if [[ -n "$paths" ]]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
   prepare:
@@ -269,34 +256,20 @@ jobs:
       - name: Build Cloudflare managed artifact
         run: pnpm -C apps/api build:cloudflare:managed
 
-  docker-upgrade:
-    needs: [detect, prepare]
-    if: needs.detect.outputs.docker-affected == 'true'
-    uses: ./.github/workflows/sync-docker-upgrade.yml
-    with:
-      ref: ${{ needs.prepare.outputs.sha }}
-    permissions:
-      contents: read
-
   # Preserve the existing api check name while collecting every parallel result.
   api:
-    needs: [detect, prepare, checks, node-e2e, cloudflare-integration, build, docker-upgrade]
+    needs: [detect, prepare, checks, node-e2e, cloudflare-integration, build]
     if: always()
     runs-on: ubuntu-latest
 
     steps:
       - name: Require all API checks to pass
         env:
-          DOCKER_AFFECTED: ${{ needs.detect.outputs.docker-affected }}
-          DOCKER_RESULT: ${{ needs.docker-upgrade.result }}
           DETECT_RESULT: ${{ needs.detect.result }}
           API_AFFECTED: ${{ needs.detect.outputs.api-affected }}
           CHECK_RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           test "$DETECT_RESULT" = success
-          if [ "$DOCKER_AFFECTED" = true ]; then
-            test "$DOCKER_RESULT" = success
-          fi
           if [ "$API_AFFECTED" = false ]; then
             echo "API is unaffected."
             exit 0
