@@ -12,7 +12,7 @@ use crate::{
     Operation,
     coordinator::{self, Coordinator, Resources, Watch},
     local::{Spellings, Stat},
-    mutation::{self, Context, Row, Update, Writer},
+    mutation::{self, ContentPlan, Row, Update, Writer},
 };
 use serde::Serialize;
 
@@ -451,15 +451,17 @@ impl<
             };
             // History may pin the old blob. Authenticate a fresh identity
             // and change the local reference only if it still names that file.
+            if mutation.op != Operation::Upsert {
+                return Err(W::invalid("Only an upsert can replace its content"));
+            }
+            let identity = mutation
+                .identity()
+                .map_err(|_| W::invalid("Missing replacement content"))?;
             let mutation_id = self.writer.uuid()?;
-            let blob_id = self.writer.uuid()?;
-            let context = Context::pending(id, mutation.op, Some(&blob_id), mutation.base_revision)
-                .filter(|ctx| ctx.revision <= crate::MAX_SAFE_INTEGER)
-                .ok_or_else(|| W::invalid("Invalid push revision"))?;
-            let encrypted_metadata = self
-                .writer
-                .encrypt(path, mutation.hash.as_deref(), context)
+            let sealed = ContentPlan::fresh(identity.hash(), || self.writer.uuid())?
+                .seal(self.writer, id, path, mutation.base_revision)
                 .await?;
+            let blob_id = sealed.blob_id;
             let mut local = self
                 .store
                 .local(id)
@@ -476,7 +478,7 @@ impl<
                     Replacement {
                         mutation_id,
                         blob_id,
-                        encrypted_metadata,
+                        encrypted_metadata: sealed.encrypted_metadata,
                     },
                     local,
                 )

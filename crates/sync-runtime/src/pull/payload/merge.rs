@@ -2,9 +2,8 @@
 //! Installation owns the first journal or vault write.
 use super::{Host, Payload, Payloads, Prepared};
 use crate::{
-    Operation,
     conflict::merge_bytes,
-    mutation::Context,
+    mutation::ContentPlan,
     pull::{Base, Merge, Metadata, Pending},
     recovery::host::{DownloadRevision, MergeIntent, MergeMutation, Staged},
     vault::merge_working_bytes,
@@ -108,7 +107,7 @@ impl<H: Host> Payloads<H> {
         let host = &self.host;
         let cipher = host.cipher();
         let revision = input.revision.revision;
-        let blob_id = host.uuid()?;
+        let plan = ContentPlan::fresh(input.merged_hash, || host.uuid())?;
         let source_blob_id = host.uuid()?;
         let (local, merged) = (input.local, input.merged);
         payload
@@ -123,24 +122,26 @@ impl<H: Host> Payloads<H> {
         };
         let staged = Staged {
             source_ciphertext: seal(local, &source_blob_id).await?,
-            merged_ciphertext: seal(merged, &blob_id).await?,
+            merged_ciphertext: seal(merged, plan.blob_id()).await?,
             source_blob_id,
         };
-        let metadata = Metadata {
-            path: input.path.into(),
-            hash: Some(input.merged_hash.into()),
-        };
-        let context = Context::pending(
-            &input.dirty.entry_id,
-            Operation::Upsert,
-            Some(&blob_id),
-            revision,
-        )
-        .ok_or_else(|| H::invalid("Invalid pull merge revision"))?;
-        let encrypted_metadata = cipher
-            .encrypt_metadata(&metadata, &context)
-            .await
-            .map_err(|error| error.into_host(H::invalid))?;
+        let sealed = plan
+            .seal_with(
+                &input.dirty.entry_id,
+                revision,
+                H::invalid,
+                async |hash, context| {
+                    let metadata = Metadata {
+                        path: input.path.into(),
+                        hash: Some(hash.into()),
+                    };
+                    cipher
+                        .encrypt_metadata(&metadata, &context)
+                        .await
+                        .map_err(|error| error.into_host(H::invalid))
+                },
+            )
+            .await?;
         Ok(Box::new(MergeIntent {
             entry_id: input.dirty.entry_id.clone(),
             path: input.path.into(),
@@ -156,10 +157,10 @@ impl<H: Host> Payloads<H> {
                 base_revision: revision,
                 base_blob_id: input.revision.blob.blob_id.clone(),
                 base_hash: input.revision.blob.hash.clone(),
-                blob_id,
-                hash: input.merged_hash.into(),
+                blob_id: sealed.blob_id,
+                hash: sealed.hash.into(),
                 created_at: host.now(),
-                encrypted_metadata,
+                encrypted_metadata: sealed.encrypted_metadata,
                 // Preserve the operation field in the persisted journal.
                 extra: [("op".into(), Value::from("upsert"))].into_iter().collect(),
             },

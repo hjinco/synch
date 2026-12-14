@@ -175,6 +175,7 @@ impl Row {
 }
 
 mod content;
+pub(crate) use content::ContentPlan;
 
 /// The physical spelling can differ from the authenticated remote path.
 pub async fn prepare<W: Writer>(

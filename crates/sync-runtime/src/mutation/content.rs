@@ -17,19 +17,92 @@ pub(super) fn reusable_reference<'a>(
         .map(ContentIdentity::reference)
 }
 
-/// Only upserts can own content. The hash stays paired with its reference
-/// from selection until both are encoded into the v2 pending row.
+fn pending_context<'a>(
+    entry_id: &'a str,
+    blob_id: Option<&'a str>,
+    base_revision: u64,
+) -> Option<Context<'a>> {
+    let op = if blob_id.is_some() {
+        Operation::Upsert
+    } else {
+        Operation::Delete
+    };
+    Context::pending(entry_id, op, blob_id, base_revision)
+        .filter(|ctx| ctx.revision <= crate::MAX_SAFE_INTEGER)
+}
+
+/// Merges and repairs always need fresh content. Only an ordinary edit may
+/// carry forward a matching reference.
+pub(crate) struct ContentPlan<'a> {
+    hash: &'a str,
+    reference: ContentRef<String>,
+}
+
+pub(crate) struct SealedContent<'a> {
+    pub blob_id: String,
+    pub hash: &'a str,
+    pub encrypted_metadata: String,
+}
+
+impl<'a> ContentPlan<'a> {
+    pub(crate) fn fresh<E>(
+        hash: &'a str,
+        allocate: impl FnOnce() -> Result<String, E>,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            hash,
+            reference: ContentRef::WholeV2(allocate()?),
+        })
+    }
+
+    /// Recovery must encrypt the merged bytes under the very same reference.
+    pub(crate) fn blob_id(&self) -> &str {
+        let ContentRef::WholeV2(id) = &self.reference;
+        id
+    }
+
+    pub(crate) async fn seal<W: Writer>(
+        self,
+        io: &W,
+        entry_id: &str,
+        path: &str,
+        base_revision: u64,
+    ) -> Result<SealedContent<'a>, W::Error> {
+        self.seal_with(
+            entry_id,
+            base_revision,
+            W::invalid,
+            async |hash, context| io.encrypt(path, Some(hash), context).await,
+        )
+        .await
+    }
+
+    /// The local writer and pull's journal cipher use the same upsert context.
+    pub(crate) async fn seal_with<E>(
+        self,
+        entry_id: &str,
+        base_revision: u64,
+        invalid: impl FnOnce(&str) -> E,
+        encrypt: impl AsyncFnOnce(&str, Context<'_>) -> Result<String, E>,
+    ) -> Result<SealedContent<'a>, E> {
+        let context = pending_context(entry_id, Some(self.blob_id()), base_revision)
+            .ok_or_else(|| invalid("Invalid base revision"))?;
+        let encrypted_metadata = encrypt(self.hash, context).await?;
+        let ContentRef::WholeV2(blob_id) = self.reference;
+        Ok(SealedContent {
+            blob_id,
+            hash: self.hash,
+            encrypted_metadata,
+        })
+    }
+}
+
 pub(super) enum Content<'a> {
     Delete,
-    Upsert {
-        hash: &'a str,
-        reference: ContentRef<String>,
-    },
+    Upsert(ContentPlan<'a>),
 }
 
 impl<'a> Edit<'a> {
-    /// Only a fresh reference consumes an ID. Resolving an edit requires no
-    /// cipher, metadata path, mutation ID, or access to the pending store.
     pub(super) fn resolve_content<E>(
         &self,
         base: Option<&Row>,
@@ -38,11 +111,14 @@ impl<'a> Edit<'a> {
         let Edit::Upsert { hash, previous, .. } = self else {
             return Ok(Content::Delete);
         };
-        let reference = match reusable_reference(*previous, base, hash) {
-            Some(ContentRef::WholeV2(id)) => ContentRef::WholeV2(id.to_owned()),
-            None => ContentRef::WholeV2(allocate()?),
+        let plan = match reusable_reference(*previous, base, hash) {
+            Some(ContentRef::WholeV2(id)) => ContentPlan {
+                hash,
+                reference: ContentRef::WholeV2(id.to_owned()),
+            },
+            None => ContentPlan::fresh(hash, allocate)?,
         };
-        Ok(Content::Upsert { hash, reference })
+        Ok(Content::Upsert(plan))
     }
 }
 
@@ -55,22 +131,33 @@ impl Content<'_> {
         path: &str,
         base_revision: u64,
     ) -> Result<Pending, W::Error> {
-        let (op, blob_id, hash) = match self {
-            Self::Delete => (Operation::Delete, None, None),
-            Self::Upsert {
-                hash,
-                reference: ContentRef::WholeV2(id),
-            } => (Operation::Upsert, Some(id), Some(hash)),
+        let (op, blob_id, hash, encrypted_metadata) = match self {
+            Self::Delete => {
+                let context = pending_context(entry_id, None, base_revision)
+                    .ok_or_else(|| W::invalid("Invalid base revision"))?;
+                (
+                    Operation::Delete,
+                    None,
+                    None,
+                    io.encrypt(path, None, context).await?,
+                )
+            }
+            Self::Upsert(plan) => {
+                let sealed = plan.seal(io, entry_id, path, base_revision).await?;
+                (
+                    Operation::Upsert,
+                    Some(sealed.blob_id),
+                    Some(sealed.hash.to_owned()),
+                    sealed.encrypted_metadata,
+                )
+            }
         };
-        let context = Context::pending(entry_id, op, blob_id.as_deref(), base_revision)
-            .ok_or_else(|| W::invalid("Invalid base revision"))?;
-        let encrypted_metadata = io.encrypt(path, hash, context).await?;
         Ok(Pending {
             entry_id: entry_id.into(),
             op,
             base_revision,
             blob_id,
-            hash: hash.map(str::to_owned),
+            hash,
             encrypted_metadata,
         })
     }

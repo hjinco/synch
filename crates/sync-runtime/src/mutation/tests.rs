@@ -58,7 +58,7 @@ fn resolving_a_delete_or_rename_does_not_require_an_allocator() {
     };
     assert!(matches!(
         edit.resolve_content(Some(&base), unavailable),
-        Ok(Content::Upsert { hash: "same", reference: ContentRef::WholeV2(id) }) if id == "blob-e"
+        Ok(Content::Upsert(plan)) if plan.blob_id() == "blob-e"
     ));
     assert!(matches!(
         Edit::Delete.resolve_content(Some(&base), unavailable),
@@ -152,5 +152,35 @@ fn resolution_never_yields_a_prepared_change_if_metadata_cannot_be_sealed() {
         run(prepare(&io, "e", "a", None, edit, None)),
         Err("locked")
     ));
+    assert!(io.seals.borrow().is_empty());
+}
+
+#[test]
+fn fresh_content_binds_the_journal_reference_and_checks_revision_before_encrypting() {
+    let io = Log::default();
+    let plan = ContentPlan::fresh("merged", || io.uuid()).unwrap();
+    let staged_id = plan.blob_id().to_owned();
+    let base = crate::MAX_SAFE_INTEGER - 1;
+    let sealed = run(
+        plan.seal_with("entry", base, Log::invalid, async |hash, context| {
+            assert_eq!(hash, "merged");
+            assert_eq!(context.blob_id, Some(staged_id.as_str()));
+            assert_eq!(context.entry_id, "entry");
+            assert_eq!(context.op, Operation::Upsert);
+            assert_eq!(context.revision, crate::MAX_SAFE_INTEGER);
+            Ok("journal".to_owned())
+        }),
+    )
+    .unwrap();
+    assert_eq!(sealed.blob_id, staged_id);
+    assert_eq!(sealed.hash, "merged");
+    assert_eq!(sealed.encrypted_metadata, "journal");
+
+    for base_revision in [crate::MAX_SAFE_INTEGER, u64::MAX] {
+        let plan = ContentPlan::fresh("new", || io.uuid()).unwrap();
+        assert!(run(plan.seal(&io, "entry", "a", base_revision)).is_err());
+        let base = row("entry", "a", Some(base_revision));
+        assert!(run(prepare(&io, "entry", "a", Some(&base), Edit::Delete, None)).is_err());
+    }
     assert!(io.seals.borrow().is_empty());
 }

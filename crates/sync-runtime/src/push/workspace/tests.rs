@@ -605,3 +605,19 @@ fn a_path_writer_after_delete_verification_invalidates_dispatch_even_if_it_alrea
         run(dispatch.send(&v, async || panic!("stale delete reached the server")));
     assert_eq!(result, Err("stale"));
 }
+
+#[test]
+fn failed_replacement_seal_leaves_the_pending_edit_and_local_reference_alone() {
+    let v = Vault::pending();
+    v.log.fail.set(true);
+    assert_eq!(
+        run(v.work(0).repair(
+            &input(Operation::Upsert),
+            &ServerRejection::default(),
+            Action::Replace
+        )),
+        Err("locked")
+    );
+    assert!(v.writes.borrow().is_empty());
+    assert!(v.log.seals.borrow().is_empty());
+}
