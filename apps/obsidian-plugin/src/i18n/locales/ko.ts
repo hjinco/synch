@@ -100,6 +100,9 @@ export const ko = {
     "deleted.restoredCount": ({ count }: { count: number }) => `${count}개 복원됨`,
     "deleted.failedCount": ({ count }: { count: number }) => `${count}개 실패`,
     done: "완료",
+    "checks.title": "플러그인 진단",
+    "checks.explain": "이 기기에서 검사합니다. 결과는 자동으로 전송되지 않습니다.",
+    "checks.run": "진단 실행",
     "diagnostics.header": "동기화 진단 로그",
     "diagnostics.desc": ({ count }: { count: number }) =>
       count > 0 ? `최근 진단 로그 ${count}개가 있습니다.` : "진단 로그가 없습니다.",

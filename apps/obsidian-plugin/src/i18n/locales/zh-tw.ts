@@ -105,6 +105,9 @@ export const zhTw = {
     "deleted.restoredCount": ({ count }: { count: number }) => `已還原 ${count} 個`,
     "deleted.failedCount": ({ count }: { count: number }) => `${count} 個失敗`,
     done: "完成",
+    "checks.title": "外掛診斷",
+    "checks.explain": "在此裝置上執行檢查。結果不會自動傳送。",
+    "checks.run": "執行診斷",
     "diagnostics.header": "同步診斷記錄",
     "diagnostics.desc": ({ count }: { count: number }) =>
       count > 0 ? `有 ${count} 筆最近的診斷記錄。` : "沒有診斷記錄。",

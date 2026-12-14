@@ -321,6 +321,8 @@ export class MockExtraButtonComponent {
   }
 }
 
+export const apiVersion = "1.13.0";
+
 export class App {
   private readonly secrets = new Map<string, string>();
   private readonly localStorage = new Map<string, unknown>();
@@ -370,6 +372,7 @@ export class TFolder extends TAbstractFile {}
 export class Plugin {
   app = new App();
   manifest = {
+    name: "Synchrun",
     version: "0.0.1",
   };
 

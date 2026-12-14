@@ -1,6 +1,7 @@
-import { App, Setting } from "obsidian";
+import { App, type PluginManifest, Setting } from "obsidian";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
+import { DiagnosticsModal } from "../diagnostics-modal";
 import { SyncLogsModal } from "../sync-logs-modal";
 import { SyncDiagnosticsSettingControls } from "./shared";
 
@@ -31,4 +32,11 @@ export function populateSyncDiagnosticsSetting(
       setting.setDesc(t("diagnostics.desc", { count }));
     },
   };
+}
+
+export function populateDiagnosticChecksSetting(setting: Setting, app: App, manifest: PluginManifest): void {
+  setting.setName(t("checks.title")).setDesc(t("checks.explain"))
+    .addButton(button => button.setButtonText(t("checks.run")).onClick(() => {
+      new DiagnosticsModal(app, manifest).open();
+    }));
 }

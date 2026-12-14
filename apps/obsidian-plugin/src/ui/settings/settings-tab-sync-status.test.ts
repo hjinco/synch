@@ -193,7 +193,7 @@ describe("SynchSettingTab sync status", () => {
     const setConflictPolicy = vi.fn(async () => {});
     const tab = openConnectedSettingsTab({ getConflictPolicy: () => "prefer-remote", setConflictPolicy });
 
-    expect(getSettingNames().at(-2)).toBe(t("sync.conflictPolicy"));
+    expect(getSettingNames()).toContain(t("sync.conflictPolicy"));
     const dropdown = getDropdownComponents().find((control) => control.options.has("prefer-remote"));
     expect(dropdown?.value).toBe("prefer-remote");
     expect([...dropdown?.options.entries() ?? []]).toEqual([
@@ -210,8 +210,10 @@ describe("SynchSettingTab sync status", () => {
     const setSyncIntervalMs = vi.fn(async () => {});
     openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, setSyncIntervalMs });
 
-    expect(getSettingNames().at(-3)).toBe(t("sync.frequency"));
-    expect(getSettingNames().at(-1)).toBe(t("diagnostics.header"));
+    expect(getSettingNames().slice(-4)).toEqual([
+      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.header"), t("checks.title"),
+    ]);
+    expect(buttonTexts().slice(-2)).toEqual([t("diagnostics.open"), t("checks.run")]);
     const dropdown = getDropdownComponents()[0];
     expect(dropdown?.value).toBe("180000");
     expect([...dropdown?.options.entries() ?? []]).toContainEqual([
@@ -222,7 +224,7 @@ describe("SynchSettingTab sync status", () => {
     expect(setSyncIntervalMs).toHaveBeenCalledWith(300_000);
   });
 
-  it("opens, copies, and clears the current sync diagnostics from the final setting", async () => {
+  it("opens, copies, and clears the current sync diagnostics from the log setting", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     let logText = "Synch sync diagnostics\nentry";

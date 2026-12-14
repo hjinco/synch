@@ -1,6 +1,7 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 
 import { t } from "../../i18n";
+import { addReportArea, copyReport } from "./diagnostic-report";
 import type { SynchSyncLogs } from "../contracts";
 
 export class SyncLogsModal extends Modal {
@@ -51,16 +52,8 @@ export class SyncLogsModal extends Modal {
         text: t("diagnostics.empty"),
       });
     } else {
-      const logSetting = new Setting(contentEl);
-      logSetting.settingEl.addClass("synch-diagnostics-log-setting");
-      logSetting.addTextArea((component) => {
-        component.setValue(snapshot.text);
-        component.inputEl.readOnly = true;
-        component.inputEl.rows = 20;
-        component.inputEl.classList.add("synch-diagnostics-textarea");
-        textArea = component.inputEl;
-        this.textArea = component.inputEl;
-      });
+      textArea = addReportArea(contentEl, snapshot.text);
+      this.textArea = textArea;
     }
 
     const actions = new Setting(contentEl);
@@ -82,9 +75,10 @@ export class SyncLogsModal extends Modal {
           .setButtonText(t("diagnostics.copy"))
           .setCta()
           .onClick(async () => {
-            await this.copyLogs(
+            await copyReport(
               this.options.getSyncLogs().text,
               currentTextArea,
+              { copied: t("diagnostics.copied"), copyFailed: t("diagnostics.copyFailed") },
             );
           }),
       );
@@ -103,24 +97,5 @@ export class SyncLogsModal extends Modal {
       return;
     }
     this.render(snapshot);
-  }
-
-  private async copyLogs(
-    text: string,
-    textArea: HTMLTextAreaElement,
-  ): Promise<void> {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        new Notice(t("diagnostics.copied"));
-        return;
-      }
-    } catch {
-      // Fall through to selecting the text for manual copying.
-    }
-
-    textArea.focus();
-    textArea.select();
-    new Notice(t("diagnostics.copyFailed"));
   }
 }
