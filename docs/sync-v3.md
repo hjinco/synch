@@ -346,32 +346,16 @@ Otherwise report an unsupported legacy read and keep syncing other files.
 
 ### Release checks during sync
 
-At launch, set `minClientVersion["obsidian-plugin"]` and
-`minClientVersion.cli` in [metadata.json](../apps/api/metadata.json)
-to the first published v3 release of each client. Apply these independent
-minimums on Cloudflare and self-hosted servers. The plugin and CLI require
-the first server release that serves the v3 protocol in production.
-Keep earlier releases that only test v3 internally below that minimum.
+At launch, set both client minimums in [metadata.json](../apps/api/metadata.json)
+to the first published v3 plugin and CLI releases. Set the shared
+[`MIN_SUPPORTED_API_VERSION`](../crates/sync-runtime/src/realtime/version.rs)
+to the first production v3 server release.
 
-At v3 launch, reject clients below the minimum and clients missing
-`clientType` or `clientVersion`. Close with code `4406` and reason
-`update_required` before sending `hello_ack`.
-
-The [shared Rust runtime](../crates/sync-runtime/src/realtime/version.rs)
-defines `MIN_SUPPORTED_API_VERSION` for both the plugin and CLI. Keep it
-at `None` until v3 so older servers may omit `apiVersion`. This does
-not affect the server's minimum client check. Once enabled, compare
-`apiVersion` against the minimum using `YYYY.MM.DD[.N]` by date
-and numeric build, with the unsuffixed release first. A missing,
-malformed or older release stops sync with `server_update_required`.
-Prompt for a server update and stop automatic retries.
-
-When enforcing the new minimums, recheck open sessions before
-accepting further sync operations. On wake the Durable Object repeats
-checks for restored sessions. Close outdated sessions and those
-missing a client identity with `4406`.
-
-Refresh limits on reconnect and on `policy_updated`.
+Require `clientType` and `clientVersion` before `hello_ack`. Extend the
+[hello check](../apps/api/src/server/modules/sync/websocket/control-message-handler.ts)
+and [restored session check](../apps/api/src/deploy/runtimes/cloudflare/durable-object-service.ts)
+to close unidentified clients with `4406 update_required`. Revalidate
+open sessions before accepting further operations at cutover.
 
 Record offline edits locally and [reconcile pending v2 work](#upgrading-a-device-with-pending-work)
 before dispatch. Never retry a failed v3 operation using v2.
@@ -570,13 +554,11 @@ If the revision is no longer available, reconcile before retrying.
 An individual failed block GET can still be retried during a live transfer
 under its valid lease.
 
-Recheck path ownership, revisions, attachment, rules and local edits under
-lock immediately before installation. Create without clobbering or replace
-conditionally. Preserve both files on a race. Once installation starts,
-recover it from the journal before cleaning up any files. Recover related
-renames together. After a crash compare the original, temporary file,
-backup and target before retrying. Complete only the database update if
-installation already succeeded. Avoid duplicate conflict copies.
+Integrate verified staging files with the [installation journal](../crates/sync-runtime/src/recovery/host/install.rs)
+and [crash recovery](../crates/sync-runtime/src/recovery/host/replay.rs)
+without loading the whole file. Recheck ownership, revision and local
+edits under lock before publishing. Recover related renames together and
+verify that replay preserves concurrent edits without duplicate conflict copies.
 
 ## 10. Scaling metadata independently of bytes
 
@@ -681,17 +663,14 @@ an unresolved rename and retry when capabilities, revision or intent change.
 ### Rollout sequence
 
 1. **Verify the plugin and CLI end to end.** Ship both readers and only
-   the v3 writer. Test shared Rust and Wasm vectors, bounded sources,
-   recoverable installs and `before_v3` history.
-   Preserve open-file identity, vault boundaries, symlink checks and
-   Obsidian event handling. Initialize both durable cursors from the last
-   safe checkpoint. Exercise paged reconciliation, interruption, moves,
-   reinclusion and pending v2 work on CLI, desktop and mobile.
+   the v3 writer. Initialize both durable cursors from the last safe
+   checkpoint. Exercise paged reconciliation, interruption, moves,
+   reinclusion and pending v2 work on CLI, desktop and mobile. Verify
+   open-file identity, vault boundaries, symlink checks and Obsidian events
+   with the new streaming paths.
 2. **Coordinate the releases.** Make compatible clients available before
-   enforcing the [client minimums](#release-checks-during-sync). Set their
-   shared `MIN_SUPPORTED_API_VERSION` to the production v3 server release.
-   A client installed early keeps local edits pending until its server
-   upgrades. Retain the legacy HTTP version check for update notices.
+   enforcing the [release minimums](#release-checks-during-sync). An early
+   client must keep edits pending until its server upgrades.
 3. **Switch the entire deployment.** Stop admitting v2 writes and drain
    admitted coordinator operations. Prevent old server
    instances from publishing revisions or running legacy GC against v3
@@ -748,7 +727,7 @@ caches and journals readable. Never upload local recovery ciphertext.
 ### Later transport improvements
 
 The first release uses individual HTTP transfers and sequential manifest
-uploads with page reuse. Later proposals cover [batching](sync-batching.md),
+uploads with page reuse. Later proposals cover [client batching](sync-batching.md),
 [local block reuse and selective reads](sync-block-reuse.md#local-block-reuse),
 [resuming manifest downloads](sync-download-resume.md) and
 [mobile file selection](sync-mobile.md).
@@ -797,12 +776,10 @@ and Node. A physical 1 TB test vault is unnecessary.
 - Measure upgrade time on populated vaults before deployment. Verify that
   active, idle and new vaults accept only v3 writes across restarts,
   including a pre-launch vault first opened after cutover.
-- Test the first v3 plugin and CLI, newer releases and their predecessors.
-  Reject older clients and missing identities
-  with `4406` before `hello_ack`. Repeat on reconnect, with sessions open
-  at launch and on Durable Object wake. Verify changing the plugin minimum
-  leaves the CLI minimum unchanged. Both clients must reject a missing,
-  invalid or older API release and preserve local edits.
+- Test the [release minimums](#release-checks-during-sync) with the published
+  plugin, CLI and server builds and their predecessors. Include unidentified
+  clients, reconnects, open sessions and Durable Object wake. Verify that
+  blocked clients preserve local edits.
 - Verify that a failed drain keeps v3 closed. Cut over with a v2 storage
   PUT in flight and finish it late. Reject new legacy PUTs and staging.
   Submit a staged blob, rename, delete, single restore and batch restore
