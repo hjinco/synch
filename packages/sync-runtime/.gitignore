@@ -1,4 +1,3 @@
 /src/wasm/bindings.js
-/src/wasm/bindings.d.ts
 /tests/wasm/crypto-fixtures.js
 /tests/wasm/crypto-fixtures.d.ts

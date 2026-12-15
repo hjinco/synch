@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, readFileSync } from "node:fs";
 
 const { apiBaseUrl } = JSON.parse(readFileSync("release-source.json", "utf8"));
-execFileSync("pnpm", ["-C", "apps/obsidian-plugin", "build"], {
+// The export includes the Wasm modules so reviewers only need Node and pnpm.
+execFileSync("pnpm", ["-C", "apps/obsidian-plugin", "build:bundle"], {
   stdio: "inherit",
   env: { ...process.env, API_BASE_URL: apiBaseUrl, OBSIDIAN_PLUGIN_DIR: "" },
 });

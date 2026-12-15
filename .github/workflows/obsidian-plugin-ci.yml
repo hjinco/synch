@@ -76,13 +76,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
         if: steps.affected.outputs.affected == 'true'
 
+      - name: Lint plugin sources before generating Wasm bindings
+        if: steps.affected.outputs.affected == 'true'
+        run: pnpm lint:obsidian
+
       - uses: ./.github/actions/setup-sync-wasm
         if: steps.affected.outputs.affected == 'true'
         with:
           build: "true"
 
-      - run: pnpm lint:obsidian
+      - name: Verify checked-in Wasm declarations
         if: steps.affected.outputs.affected == 'true'
+        run: |
+          git diff --exit-code -- packages/sync-runtime/src/wasm/bindings.d.ts \
+            packages/vault-crypto/src/wasm/vault-bindings.d.ts
 
       - name: Typecheck affected packages
         if: steps.affected.outputs.affected == 'true'

@@ -52,9 +52,12 @@ route tree are excluded. Test assertions often inspect mock methods without
 calling them, so test files skip the unbound method rule.
 
 Run `pnpm lint:obsidian` to apply the full recommended preset from
-`eslint-plugin-obsidianmd` to the plugin and its shared runtime. Run
-`pnpm lint:all` for both checks. CI runs Oxlint on every pull request
-and ESLint on changes that affect the plugin.
+`eslint-plugin-obsidianmd` to the plugin and its shared runtime. This check
+works before building Wasm because the release source includes `bindings.d.ts`
+and `vault-bindings.d.ts`. When changing the Wasm API, run `pnpm build:wasm`
+and commit any changes to these declarations. Plugin CI lints before the build
+and checks that the regenerated declarations match. Run `pnpm lint:all` for
+both checks.
 
 ## Type checking
 
@@ -123,7 +126,8 @@ used for that release. The export records this value and the source commit in
 
 ### Build an exported copy
 
-Install rustup and wasm-bindgen-cli as described above. From the exported root, run the following commands.
+Use Node 24 and the pnpm version in `package.json`. From the exported root, run
+the following commands.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -131,9 +135,15 @@ pnpm build
 ```
 
 The build writes all three distribution files to the root and uses the recorded
-endpoint even when local environment variables differ. You can also run
-`pnpm lint`, `pnpm typecheck` and `pnpm test` here. Obsidian's own review
-still needs a separate preview scan.
+endpoint even when local environment variables differ. The export includes
+the two JavaScript modules with embedded Wasm. The exporter rebuilds them
+from the included Rust sources and compares their SHA-256 hashes and those
+of their TypeScript declarations before publishing the source.
+
+To rebuild Wasm yourself or generate fixtures for `pnpm lint`, `pnpm typecheck`
+and `pnpm test`, install the Rust tools described above and run `pnpm build:wasm`.
+Run `pnpm build` again to bundle the regenerated modules. Obsidian's own
+review still needs a separate preview scan.
 
 ## Publish the Obsidian plugin
 

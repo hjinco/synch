@@ -78,6 +78,21 @@ mkdir "$tmp/tag"
 git archive "$release" | tar -xf - -C "$tmp/tag"
 diff -qr "$RUNNER_TEMP/obsidian-source" "$tmp/tag"
 [[ ! -e "$tmp/tag/apps/api" && ! -e "$tmp/tag/apps/cli" ]]
+# The review builder has Node and pnpm, but may have no Rust toolchain.
+(
+  cd "$tmp/tag"
+  mkdir "$tmp/no-rust"
+  for tool in rustc cargo rustup wasm-bindgen; do
+    printf '#!/bin/sh\necho "Unexpected build dependency: $0" >&2\nexit 1\n' > "$tmp/no-rust/$tool"
+    chmod +x "$tmp/no-rust/$tool"
+  done
+  export PATH="$tmp/no-rust:$PATH"
+  pnpm install --frozen-lockfile
+  pnpm build
+  for file in main.js manifest.json styles.css; do
+    cmp "$file" "$RUNNER_TEMP/obsidian-assets/$file"
+  done
+)
 grep -qx "version=$version" "$GITHUB_OUTPUT"
 grep -qx "commit=$release" "$GITHUB_OUTPUT"
 grep -q "/tree/$release" "$RUNNER_TEMP/obsidian-notes.md"
