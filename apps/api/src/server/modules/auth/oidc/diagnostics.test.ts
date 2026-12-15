@@ -17,14 +17,9 @@ function emptyState(): OidcDiagnosticDedupState {
 }
 
 describe("decideOidcDiagnosticEmission", () => {
-	it("emits a diagnostic the first time a failure key is seen", () => {
-		const decision = decideOidcDiagnosticEmission(emptyState(), DISCOVERY_FAILURE_KEY, 1_000);
-
-		expect(decision.shouldEmit).toBe(true);
-	});
-
-	it("suppresses repeat diagnostics for the same failure key within the window", () => {
+	it("emits only the first diagnostic for a failure key within the window", () => {
 		const first = decideOidcDiagnosticEmission(emptyState(), DISCOVERY_FAILURE_KEY, 1_000);
+		expect(first.shouldEmit).toBe(true);
 		const second = decideOidcDiagnosticEmission(first.nextState, DISCOVERY_FAILURE_KEY, 1_500);
 		const third = decideOidcDiagnosticEmission(
 			second.nextState,
@@ -117,24 +112,13 @@ describe("decideTimeWindowedAction", () => {
 		return new Map();
 	}
 
-	it("allows the first attempt for a key", () => {
-		const decision = decideTimeWindowedAction(emptyGateState(), DIAGNOSTIC_KEY, 0, COOLDOWN_MS);
-
-		expect(decision.allowed).toBe(true);
-	});
-
-	it("blocks a repeat attempt for the same key inside the window", () => {
+	it("allows the first attempt and blocks repeats until the window expires", () => {
 		const first = decideTimeWindowedAction(emptyGateState(), DIAGNOSTIC_KEY, 0, COOLDOWN_MS);
-		const second = decideTimeWindowedAction(first.nextState, DIAGNOSTIC_KEY, COOLDOWN_MS - 1, COOLDOWN_MS);
+		const retryAt = (now: number) => decideTimeWindowedAction(first.nextState, DIAGNOSTIC_KEY, now, COOLDOWN_MS);
 
-		expect(second.allowed).toBe(false);
-	});
-
-	it("allows the next attempt once the window elapses", () => {
-		const first = decideTimeWindowedAction(emptyGateState(), DIAGNOSTIC_KEY, 0, COOLDOWN_MS);
-		const second = decideTimeWindowedAction(first.nextState, DIAGNOSTIC_KEY, COOLDOWN_MS, COOLDOWN_MS);
-
-		expect(second.allowed).toBe(true);
+		expect(first.allowed).toBe(true);
+		expect(retryAt(COOLDOWN_MS - 1).allowed).toBe(false);
+		expect(retryAt(COOLDOWN_MS).allowed).toBe(true);
 	});
 
 	// The actual property under test: attempts must not scale with request

@@ -75,6 +75,11 @@ fn every_short_ack_trace_advances_only_over_a_contiguous_prefix() {
                 if slot >= 2 {
                     seen[slot - 2] = true;
                 }
+                // Each prefix occurs in every possible continuation. Check it
+                // only on the trace whose remaining base-six digits are zero.
+                if digits != 0 {
+                    continue;
+                }
                 let prefix = seen.iter().take_while(|&&ack| ack).count() as u64;
                 let highest = seen
                     .iter()

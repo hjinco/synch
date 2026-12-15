@@ -38,26 +38,17 @@ describe("SynchSettingTab", () => {
     expect(getButtonComponents().at(-1)?.text).toBe(t("auth.signInOnThisDevice"));
   });
 
-  it("shows the normal sign-in button when device login is idle", () => {
-    openSettingsTab({ isDeviceLoginInProgress: () => false });
+  it("shows the idle sign-in action above server settings when signed out", () => {
+    openSettingsTab({ hasAuthenticatedSession: () => false, isDeviceLoginInProgress: () => false });
 
-    const signInButton = getButtonComponents()[0];
-    expect(signInButton?.text).toBe(t("auth.signInOnThisDevice"));
-    expect(signInButton?.disabled).toBe(false);
-    expect(buttonTexts()).not.toContain(t("cancel"));
-  });
-
-  it("shows account before server settings before sign-in", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => false });
-
-    const labels = buttonTexts();
     expect(getSettingNames().slice(0, 4)).toEqual([
       t("account"),
       t("authentication"),
       t("server.heading"),
       t("server.mode"),
     ]);
-    expect(labels).toEqual([t("auth.signInOnThisDevice")]);
+    expect(buttonTexts()).toEqual([t("auth.signInOnThisDevice")]);
+    expect(getButtonComponents()[0]?.disabled).toBe(false);
     expect(getToggleComponents()[0]?.value).toBe(false);
     expect(getProgressBarComponents()).toEqual([]);
   });
@@ -452,14 +443,6 @@ describe("SynchSettingTab", () => {
     expect(labels).not.toContain(t("auth.openSignInAgain"));
     expect(labels).not.toContain(t("cancel"));
     expect(labels).toContain(t("auth.signOut"));
-  });
-
-  it("hides sign out before sign-in", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => false });
-
-    const labels = buttonTexts();
-    expect(labels).toContain(t("auth.signInOnThisDevice"));
-    expect(labels).not.toContain(t("auth.signOut"));
   });
 
   it("does not own remote storage usage watching while visible", () => {

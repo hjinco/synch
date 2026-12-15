@@ -18,7 +18,7 @@ describe("vault authorization policy", () => {
 		expect(canRequestVaultDeletion(activeMember)).toBe(false);
 	});
 
-	it("allows organization owners and admins to manage before key enrollment", () => {
+	it("allows owners and admins to request deletion but denies vault access before key enrollment", () => {
 		for (const role of ["owner", "admin"]) {
 			const facts = {
 				...activeMember,
@@ -26,19 +26,9 @@ describe("vault authorization policy", () => {
 				vaultMembership: null,
 			} satisfies VaultAuthorizationFacts;
 
+			expect(canAccessVault(facts)).toBe(false);
 			expect(canRequestVaultDeletion(facts)).toBe(true);
 		}
-	});
-
-	it("allows an organization owner to manage without key enrollment", () => {
-		const facts = {
-			...activeMember,
-			vaultMembership: null,
-			organizationRole: "owner",
-		} satisfies VaultAuthorizationFacts;
-
-		expect(canAccessVault(facts)).toBe(false);
-		expect(canRequestVaultDeletion(facts)).toBe(true);
 	});
 
 	it("allows the owner to repeat a deletion while denying access", () => {

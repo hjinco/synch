@@ -15,6 +15,18 @@ afterEach(() => {
 });
 
 describe("sqlite backend: storage lifecycle", () => {
+	it("opens independent WAL databases from the migrated schema", async () => {
+		const first = await createSqliteCoordinator(testId("first"));
+		const second = await createSqliteCoordinator(testId("second"));
+
+		expect(first.cursorStore.readVaultId()).toBe(testId("first"));
+		expect(second.cursorStore.readVaultId()).toBe(testId("second"));
+		expect(second.sqlite.pragma("journal_mode", { simple: true })).toBe("wal");
+		expect(second.sqlite.pragma("locking_mode", { simple: true })).toBe("exclusive");
+		await first.lifecycle.purgeVaultState();
+		expect(second.cursorStore.readVaultId()).toBe(testId("second"));
+	});
+
 	it("migrate() creates the coordinator schema", async () => {
 		const sqlite = new Database(":memory:");
 		const lifecycle = new SqliteCoordinatorStorage(sqlite);

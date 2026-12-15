@@ -2,7 +2,7 @@ import { testId } from "./uuid";
 import { BlobOperationLocks } from "../../src/server/engine/application/blobs/operation-locks";
 import { systemRuntime } from "../../src/server/engine/adapters/runtime";
 import type Database from "better-sqlite3";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SqliteCoordinatorUnitOfWork } from "../../src/server/engine/adapters/sqlite/unit-of-work";
@@ -24,6 +24,7 @@ export const DEFAULT_TEST_LIMITS: VaultStateLimits = {
 };
 
 const openConnections: Array<{ sqlite: Database.Database; dir: string }> = [];
+let migratedSchema: Buffer | undefined;
 
 /**
  * Backed by a real file with the same `journal_mode = WAL` +
@@ -39,11 +40,17 @@ export async function createSqliteCoordinator(
 ) {
 	const dir = mkdtempSync(path.join(tmpdir(), "synch-sqlite-test-"));
 	const filePath = path.join(dir, "vault.sqlite");
+	// Copy only the empty, migrated database. Every fixture still opens its
+	// own file, acquires the production lock and seeds its own vault state.
+	if (migratedSchema) writeFileSync(filePath, migratedSchema);
 	const sqlite = openExclusiveSqliteConnection(filePath);
 	openConnections.push({ sqlite, dir });
 
 	const lifecycle = new SqliteCoordinatorStorage(sqlite);
-	await lifecycle.migrate();
+	if (!migratedSchema) {
+		await lifecycle.migrate();
+		migratedSchema = sqlite.serialize();
+	}
 
 	const handle = new SqliteCoordinatorStorageHandle(sqlite);
 	const unitOfWork = new SqliteCoordinatorUnitOfWork(handle);

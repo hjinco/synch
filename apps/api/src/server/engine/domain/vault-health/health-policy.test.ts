@@ -26,21 +26,6 @@ describe("evaluateHealth", () => {
 		});
 	});
 
-	it("does not treat version-held pending_delete census as a backlog", () => {
-		expect(
-			evaluateHealth(
-				createFacts({
-					collectiblePendingDeleteBlobCount: 0,
-					oldestPendingDeleteAgeMs: null,
-				}),
-				10_000,
-			),
-		).toEqual({
-			status: "ok",
-			reasons: [],
-		});
-	});
-
 	it("warns pending_delete_stale from collectible age", () => {
 		expect(
 			evaluateHealth(
@@ -56,7 +41,7 @@ describe("evaluateHealth", () => {
 		});
 	});
 
-	it("does not warn pending_delete_stale when only pinned blobs remain", () => {
+	it("reports neither backlog nor stale deletions when only pinned blobs remain", () => {
 		expect(
 			evaluateHealth(
 				createFacts({

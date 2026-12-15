@@ -28,11 +28,14 @@ describe("Node server config", () => {
 			dataDir: "./data",
 			publicUrl: "http://localhost:8787",
 			blob: { kind: "disk", directory: "./data/blobs" },
+			emailAndPassword: "enabled",
+			versionHistoryRetentionDays: 1,
+			requestTimeoutMs: 300_000,
 		});
+		expect(config.oidc).toBeUndefined();
 	});
 
 	it("validates version history retention in whole days", () => {
-		expect(parseNodeServerConfig(requiredEnv).versionHistoryRetentionDays).toBe(1);
 		for (const days of [1, 30, 90, 36500]) {
 			expect(parseNodeServerConfig({ ...requiredEnv, VERSION_HISTORY_RETENTION_DAYS: String(days) })
 				.versionHistoryRetentionDays).toBe(days);
@@ -43,7 +46,6 @@ describe("Node server config", () => {
 	});
 
 	it("keeps request timeouts finite and below staged GC expiry", () => {
-		expect(parseNodeServerConfig(requiredEnv).requestTimeoutMs).toBe(300_000);
 		expect(parseNodeServerConfig({ ...requiredEnv, REQUEST_TIMEOUT_MS: "900000" }))
 			.toMatchObject({ requestTimeoutMs: 900_000 });
 		for (const value of ["0", "-1", "1500001", "NaN"]) {
@@ -118,12 +120,6 @@ describe("Node server config", () => {
 		expect(config.emailAndPassword).toBe("disabled");
 	});
 
-	it("defaults emailAndPassword to enabled", () => {
-		const config = parseNodeServerConfig(requiredEnv);
-
-		expect(config.emailAndPassword).toBe("enabled");
-	});
-
 	it("rejects AUTH_EMAIL_PASSWORD values other than enabled or disabled", () => {
 		expect(() =>
 			parseNodeServerConfig({ ...requiredEnv, AUTH_EMAIL_PASSWORD: "sometimes" }),
@@ -140,11 +136,5 @@ describe("Node server config", () => {
 				clientSecret: fullOidcEnv.OIDC_CLIENT_SECRET,
 			}),
 		);
-	});
-
-	it("leaves oidc undefined when no OIDC environment variables are set", () => {
-		const config = parseNodeServerConfig(requiredEnv);
-
-		expect(config.oidc).toBeUndefined();
 	});
 });

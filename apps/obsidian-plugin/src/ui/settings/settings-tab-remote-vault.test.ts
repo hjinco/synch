@@ -56,14 +56,12 @@ async function openDeletedFiles(files: SynchDeletedFile[], overrides: Partial<Sy
 describe("SynchSettingTab remote vault settings", () => {
   beforeEach(resetObsidianMocks);
 
-  it("shows a remote vault management button after connection", () => {
-    openConnectedSettingsTab();
-    expect(buttonTexts()).toContain(t("vault.manageRemote"));
-  });
-
   it("only offers create, connect, and sign out before connection", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true });
+    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
     expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
+    expect(getSettingNames()).not.toContain(t("vault.manage"));
+    expect(getSettingNames()).not.toContain(t("vault.setting"));
+    expect(getSettingNames()).not.toContain(t("deleted.header"));
     expect(getSettingNames()).not.toContain(t("fileSync.header"));
     expect(getSettingNames()).not.toContain(t("subscription.label"));
     expect(getSettingNames()).not.toContain(t("diagnostics.header"));
@@ -82,31 +80,13 @@ describe("SynchSettingTab remote vault settings", () => {
     expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
   });
 
-  it("shows vault management and sync connection controls only after connection", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
-
-    expect(getSettingNames()).not.toContain(t("vault.manage"));
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
-
-    resetObsidianMocks();
-
+  it("shows management, disconnect and deleted file controls after connection", () => {
     openConnectedSettingsTab();
 
     expect(getSettingNames()).toContain(t("vault.manage"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
+    expect(buttonTexts()).toContain(t("vault.manageRemote"));
     expect(buttonTexts()).toContain(t("sync.disconnect"));
-  });
-
-  it("shows deleted file restore controls only for connected vaults", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
-
-    expect(getSettingNames()).not.toContain(t("deleted.header"));
-    expect(buttonTexts()).not.toContain(t("vault.viewDeletedFiles"));
-
-    resetObsidianMocks();
-
-    openConnectedSettingsTab();
-
     expect(getSettingNames()).toContain(t("deleted.header"));
     expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
   });

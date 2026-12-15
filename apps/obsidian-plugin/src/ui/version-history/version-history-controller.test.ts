@@ -9,13 +9,12 @@ import { SynchVersionHistoryController } from "./version-history-controller";
 import { SYNCH_VERSION_HISTORY_VIEW_TYPE, SynchVersionHistoryView } from "./version-history-view";
 
 describe("SynchVersionHistoryController", () => {
-  it("creates one right-side history leaf when none exists", async () => {
+  it("creates a right-side history leaf once and reuses it on repeated calls", async () => {
     const workspace = createWorkspaceMock();
     const controller = createController(workspace);
 
     await controller.ensurePane();
 
-    expect(workspace.ensureSideLeaf).toHaveBeenCalledTimes(1);
     expect(workspace.ensureSideLeaf).toHaveBeenCalledWith(
       SYNCH_VERSION_HISTORY_VIEW_TYPE,
       "right",
@@ -26,13 +25,7 @@ describe("SynchVersionHistoryController", () => {
       },
     );
     expect(workspace.leaves).toHaveLength(1);
-  });
 
-  it("reuses the existing history leaf on repeated ensure calls", async () => {
-    const workspace = createWorkspaceMock();
-    const controller = createController(workspace);
-
-    await controller.ensurePane();
     await controller.ensurePane();
 
     expect(workspace.ensureSideLeaf).toHaveBeenCalledTimes(1);

@@ -19,8 +19,9 @@ beforeEach(() => {
 afterEach(() => {
 	cleanups.splice(0).forEach((dispose) => dispose());
 	closeAllTestSqliteCoordinators();
-	vi.useRealTimers();
+	// Restore spies on the fake clock before putting the real timers back.
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 function createScheduler(runtime: "cloudflare" | "node", handle: CoordinatorStorageHandle) {
@@ -133,7 +134,6 @@ it.each([30, 100])("fires a %i-day Node alarm once using bounded timers", async 
 	const delay = days * 24 * 60 * 60 * 1_000;
 	const maxTimeout = 2_147_483_647;
 	const timer = vi.spyOn(globalThis, "setTimeout");
-	cleanups.push(() => timer.mockRestore());
 	await scheduler.defer("health_summary_flush", Date.now() + delay);
 
 	let remaining = delay;

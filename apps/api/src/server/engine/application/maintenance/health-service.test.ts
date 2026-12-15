@@ -8,7 +8,7 @@ import { HealthService } from "./health-service";
 import type { HealthStateStore, VaultHealthSnapshot } from "../ports/health-store";
 
 describe("HealthService", () => {
-	it("coalesces delayed health summary flush scheduling", async () => {
+	it("coalesces later activity into the earliest scheduled health summary flush", async () => {
 		const stateRepository = createStateRepository();
 		const deferMaintenance = vi.fn(async () => {});
 		const service = new HealthService(
@@ -22,6 +22,7 @@ describe("HealthService", () => {
 		await service.scheduleSummaryFlush(1_000);
 		await service.scheduleSummaryFlush(30_000);
 		await service.scheduleSummaryFlush(60_999);
+		await service.scheduleSummaryFlush(61_000);
 
 		expect(deferMaintenance).toHaveBeenCalledTimes(1);
 		expect(deferMaintenance).toHaveBeenCalledWith(
@@ -29,23 +30,6 @@ describe("HealthService", () => {
 			601_000,
 			1_000,
 		);
-	});
-
-	it("keeps the earliest scheduled flush after later activity", async () => {
-		const stateRepository = createStateRepository();
-		const deferMaintenance = vi.fn(async () => {});
-		const service = new HealthService(
-			() => 1_000,
-			stateRepository,
-			null,
-			30 * 24 * 60 * 60 * 1000,
-			{ defer: deferMaintenance },
-		);
-
-		await service.scheduleSummaryFlush(1_000);
-		await service.scheduleSummaryFlush(61_000);
-
-		expect(deferMaintenance).toHaveBeenCalledTimes(1);
 	});
 
 	it("allows the next activity to schedule after a successful flush", async () => {

@@ -67,13 +67,6 @@ describe("SynchStatusBar", () => {
     expectElementState(item, "syncing", 37);
   });
 
-  it("does not require the native Obsidian sync status bar item", () => {
-    const plugin = renderStatusBar("offline", 0);
-
-    expect(plugin.addedStatusBarItems).toHaveLength(1);
-    expectElementState(plugin.addedStatusBarItems[0], "offline", 0);
-  });
-
   it("opens the Synch settings tab when clicked", () => {
     const plugin = renderStatusBar("up_to_date", 100);
     plugin.addedStatusBarItems[0].click();
@@ -86,7 +79,6 @@ describe("SynchStatusBar", () => {
     ["paused", 0],
     ["pending", 100],
     ["reconciling", 100],
-    ["syncing", 37],
     ["offline", 0],
     ["reconnecting", 0],
     ["up_to_date", 100],
@@ -96,6 +88,7 @@ describe("SynchStatusBar", () => {
     (syncState, percent) => {
       const plugin = renderStatusBar(syncState, percent);
 
+      expect(plugin.addedStatusBarItems).toHaveLength(1);
       expectElementState(plugin.addedStatusBarItems[0], syncState, percent);
     },
   );
