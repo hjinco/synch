@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import type { EngineRuntime } from "../application/ports/runtime";
 
 export const systemRuntime: EngineRuntime = {
+	createSha256: () => createHash("sha256"),
 	now: () => Date.now(),
 	newId: () => crypto.randomUUID(),
 	scheduleTimer(callback, delayMs) {

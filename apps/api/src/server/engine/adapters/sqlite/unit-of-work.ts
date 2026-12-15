@@ -1,3 +1,7 @@
+import { SqliteLeaseStore } from "./lease-store";
+import { SqliteReceiptStore } from "./receipt-store";
+import { SqliteV3ObjectStore } from "./v3-object-store";
+import { SqliteUploadStore } from "./upload-store";
 import type {
 	CoordinatorStores,
 	CoordinatorUnitOfWork,
@@ -45,6 +49,10 @@ function createStores(handle: CoordinatorStorageHandle): CoordinatorStores {
 		entries: new CoordinatorEntryStore(handle),
 		versions: new CoordinatorEntryVersionStore(handle),
 		blobs: new CoordinatorBlobStore(handle),
+		objects: new SqliteV3ObjectStore(handle),
+		uploads: new SqliteUploadStore(handle),
+		leases: new SqliteLeaseStore(handle),
+		receipts: new SqliteReceiptStore(handle),
 		state: new CoordinatorStateStore(handle),
 		connections: new CoordinatorLocalVaultConnectionStore(handle),
 		gc: new CoordinatorBlobGcQueries(handle),

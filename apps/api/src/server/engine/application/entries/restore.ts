@@ -1,3 +1,4 @@
+import { check } from "../errors";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import type { Commit } from "./commit";
 import { decideRestore, rejectedRestore, type PreparedRestore } from "../../domain/replication/restore-policy";
@@ -8,6 +9,8 @@ type Stores = Pick<CoordinatorStores, "entries" | "versions" | "state">;
 
 function prepareRestores(stores: Stores, restores: readonly RestoreInput[], now: number): PreparedRestore[] {
 	return restores.map((restore) => {
+		check(restore && typeof restore === "object" && "blobId" in restore &&
+			!("contentRef" in restore) && !("transferId" in restore), "invalid_mutations");
 		const current = stores.entries.readEntry(restore.entryId);
 		const target = current ? stores.versions.readRestoreSource(restore.entryId, restore.versionId) : null;
 		return decideRestore(restore, current, target, now);

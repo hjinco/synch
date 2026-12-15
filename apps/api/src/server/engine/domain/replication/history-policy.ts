@@ -1,12 +1,17 @@
 import type { CommittedEntry, CurrentEntry, EntryVersionCapture } from "./revision";
 
-export type MutationOrigin = "edit" | "restore";
+export type MutationOrigin = "edit" | "restore" | "conversion";
 
 const AUTO_ENTRY_VERSION_BUCKET_MS = 5 * 60 * 1000;
+
+export function historyExpiry(now: number, retentionDays: number) {
+	return now + retentionDays * 24 * 60 * 60 * 1000;
+}
 
 function selectSnapshot(current: CurrentEntry | null, next: CommittedEntry, origin: MutationOrigin) {
 	if (!current) return null;
 	if (next.deleted) return { image: current, reason: "before_delete", bucketStartMs: null } as const;
+	if (origin === "conversion") return { image: current, reason: "before_v3", bucketStartMs: null } as const;
 	if (origin === "restore") return { image: current, reason: "before_restore", bucketStartMs: null } as const;
 	return {
 		image: next,

@@ -22,11 +22,15 @@ function applyReferenceChange(
 export function replaceBlobReference(
 	stores: Stores,
 	releasedBlobId: string | null,
-	nextBlobId: string | null,
+	promoteWholeId: string | null,
 	now: number,
 ): number | null {
-	if (nextBlobId) applyReferenceChange(stores, nextBlobId, { kind: "attach" }, now);
+	if (promoteWholeId) applyReferenceChange(stores, promoteWholeId, { kind: "attach" }, now);
 	if (!releasedBlobId) return null;
+	if (stores.blobs.readBlob(releasedBlobId)?.kind !== "whole") {
+		stores.blobReferences.retireUnpinned([releasedBlobId], now);
+		return now;
+	}
 	return applyReferenceChange(stores, releasedBlobId, {
 		kind: "release",
 		references: stores.blobReferences.read(releasedBlobId, now),
@@ -39,7 +43,7 @@ export function enqueueBlobDeletion(
 	now: number,
 ) {
 	const blob = stores.blobs.readBlob(blobId);
-	if (!blob) return;
+	if (!blob || blob.kind !== "whole") return;
 	const deadline = applyReferenceChange(stores, blobId, {
 		kind: "request_deletion",
 		facts: { ...blob, ...stores.blobReferences.read(blobId, now) },

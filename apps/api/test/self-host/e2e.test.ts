@@ -25,6 +25,22 @@ class SlowDeleteDisk extends LocalDiskBlobObjectStorage {
 }
 
 describe("self-hosted Node runtime: end-to-end sync", () => {
+	it("keeps a distinct loopback port for each concurrently initialized server", async () => {
+		const boots = await Promise.allSettled(Array.from({ length: 4 }, () => bootServer()));
+		const servers = boots.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+		for (const { dataDir, runtime, server, wss } of servers) {
+			onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+			onTestFinished(() => runtime.dispose());
+			onTestFinished(() => closeServer(server, wss));
+		}
+		for (const result of boots) if (result.status === "rejected") throw result.reason;
+		expect(new Set(servers.map(s => s.baseUrl)).size).toBe(servers.length);
+		for (const { server, baseUrl } of servers) {
+			expect(server.address()).toMatchObject({ address: "127.0.0.1", port: Number(new URL(baseUrl).port) });
+			expect((await fetch(baseUrl + "/health")).status).toBe(200);
+		}
+	});
+
     it("shares retained history through personal passwords, recovers with approval, and closes revoked sockets", async () => {
       const { baseUrl, dataDir, runtime, server, wss, api } = await bootServer();
       onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));

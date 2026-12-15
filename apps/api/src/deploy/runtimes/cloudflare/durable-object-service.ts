@@ -2,7 +2,8 @@ import { CLIENT_KINDS, isStrictSemver, requiresClientUpdate, UPDATE_REQUIRED_CLO
 import type { ServerControlMessage, SocketGateway } from "../../../server/modules/sync";
 import type { SocketSession } from "../../../server/engine";
 import { shouldReplaceSocketSession } from "../../../server/engine";
-import { SocketBroadcaster } from "../../../server/modules/sync";
+import { SOCKET_FILES, SocketBroadcaster } from "../../../server/modules/sync";
+import { SyncCoordinatorApplicationError } from "../../../server/engine";
 import { selectSyncWebSocketProtocol } from "../../../server/modules/sync";
 
 type SocketAttachment = SocketSession & { connectionId: string };
@@ -60,6 +61,17 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 	sendSocketMessage(connectionId: string, message: ServerControlMessage): boolean {
 		const socket = this.findSocket(connectionId);
 		return socket ? this.trySend(socket, JSON.stringify(message)) : false;
+	}
+
+	sendSocketBinary(connectionId: string, frame: ArrayBuffer): boolean {
+		const socket = this.findSocket(connectionId);
+		// The Workers socket API exposes queued bytes but no flush callback.
+		let queued = 0;
+		for (const peer of this.ctx.getWebSockets()) queued += peer.bufferedAmount;
+		if (queued + frame.byteLength > SOCKET_FILES.maxInFlight * (SOCKET_FILES.maxCipherBytes + 512)) {
+			throw new SyncCoordinatorApplicationError("transfer_busy");
+		}
+		return socket ? this.trySend(socket, frame) : false;
 	}
 
 	protected socketsForBroadcast() {
@@ -172,7 +184,7 @@ export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> imple
 		return null;
 	}
 
-	protected trySend(socket: WebSocket, encoded: string): boolean {
+	protected trySend(socket: WebSocket, encoded: string | ArrayBuffer): boolean {
 		if (socket.readyState !== WebSocket.OPEN || !this.checkSocketAuth(socket)) return false;
 		return sendToOpenSocket(socket, encoded);
 	}
@@ -212,7 +224,7 @@ function readSerializedAttachment(socket: WebSocket): Partial<SocketAttachment> 
 	return value && typeof value === "object" ? value as Partial<SocketAttachment> : null;
 }
 
-function sendToOpenSocket(socket: WebSocket, encoded: string): boolean {
+function sendToOpenSocket(socket: WebSocket, encoded: string | ArrayBuffer): boolean {
 	try {
 		socket.send(encoded);
 		return true;

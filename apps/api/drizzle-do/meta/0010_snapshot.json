@@ -1,0 +1,1152 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "ff1c6b6f-d6ea-4382-a240-b403fa85df00",
+  "prevId": "015e71e6-b57e-426b-aea5-6ee9079f95ab",
+  "tables": {
+    "blobs": {
+      "name": "blobs",
+      "columns": {
+        "blob_id": {
+          "name": "blob_id",
+          "type": "blob",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "size_bytes": {
+          "name": "size_bytes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_uploaded_at": {
+          "name": "last_uploaded_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "delete_after": {
+          "name": "delete_after",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'whole'"
+        },
+        "owner_entry_id": {
+          "name": "owner_entry_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "cipher_sha256": {
+          "name": "cipher_sha256",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "io_until": {
+          "name": "io_until",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "storage_generation": {
+          "name": "storage_generation",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "staged_root_generation": {
+          "name": "staged_root_generation",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "page_members": {
+          "name": "page_members",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "idx_storage_generation": {
+          "name": "idx_storage_generation",
+          "columns": [
+            "storage_generation"
+          ],
+          "isUnique": true,
+          "where": "\"blobs\".\"storage_generation\" IS NOT NULL"
+        },
+        "idx_blobs_pending_io": {
+          "name": "idx_blobs_pending_io",
+          "columns": [
+            "io_until",
+            "blob_id"
+          ],
+          "isUnique": false,
+          "where": "\"blobs\".\"io_until\" IS NOT NULL"
+        },
+        "idx_blobs_state_delete_after": {
+          "name": "idx_blobs_state_delete_after",
+          "columns": [
+            "state",
+            "delete_after"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "check_blob_id_uuid": {
+          "name": "check_blob_id_uuid",
+          "value": "typeof(\"blobs\".\"blob_id\") = 'blob' AND length(\"blobs\".\"blob_id\") = 16"
+        },
+        "check_owner_entry_id_uuid": {
+          "name": "check_owner_entry_id_uuid",
+          "value": "\"blobs\".\"owner_entry_id\" IS NULL OR (typeof(\"blobs\".\"owner_entry_id\") = 'blob' AND length(\"blobs\".\"owner_entry_id\") = 16)"
+        },
+        "check_storage_generation_uuid": {
+          "name": "check_storage_generation_uuid",
+          "value": "\"blobs\".\"storage_generation\" IS NULL OR (typeof(\"blobs\".\"storage_generation\") = 'blob' AND length(\"blobs\".\"storage_generation\") = 16)"
+        },
+        "check_staged_root_generation_uuid": {
+          "name": "check_staged_root_generation_uuid",
+          "value": "\"blobs\".\"staged_root_generation\" IS NULL OR (typeof(\"blobs\".\"staged_root_generation\") = 'blob' AND length(\"blobs\".\"staged_root_generation\") = 16)"
+        },
+        "check_blob_kind": {
+          "name": "check_blob_kind",
+          "value": "\"blobs\".\"kind\" IN ('whole', 'block', 'manifest', 'page')"
+        },
+        "check_blob_state": {
+          "name": "check_blob_state",
+          "value": "\"blobs\".\"kind\" = 'whole' OR \"blobs\".\"state\" IN ('staged', 'live', 'pending_delete', 'deleting')"
+        },
+        "check_blob_owner": {
+          "name": "check_blob_owner",
+          "value": "\"blobs\".\"kind\" = 'whole' OR \"blobs\".\"owner_entry_id\" IS NOT NULL"
+        },
+        "check_blob_checksum": {
+          "name": "check_blob_checksum",
+          "value": "\"blobs\".\"cipher_sha256\" IS NULL OR\n\t\t\t(typeof(\"blobs\".\"cipher_sha256\") = 'blob' AND length(\"blobs\".\"cipher_sha256\") = 32)"
+        },
+        "check_confirmed_checksum": {
+          "name": "check_confirmed_checksum",
+          "value": "\"blobs\".\"kind\" = 'whole' OR\n\t\t\t\"blobs\".\"state\" NOT IN ('live', 'pending_delete') OR \"blobs\".\"cipher_sha256\" IS NOT NULL"
+        },
+        "check_blob_deadline": {
+          "name": "check_blob_deadline",
+          "value": "\"blobs\".\"kind\" = 'whole' OR\n\t\t\t\"blobs\".\"state\" NOT IN ('pending_delete', 'deleting') OR\n\t\t\t(typeof(\"blobs\".\"delete_after\") = 'integer' AND \"blobs\".\"delete_after\" >= 0)"
+        },
+        "check_blob_io_until": {
+          "name": "check_blob_io_until",
+          "value": "\"blobs\".\"io_until\" IS NULL OR\n\t\t\t(typeof(\"blobs\".\"io_until\") = 'integer' AND \"blobs\".\"io_until\" >= 0)"
+        },
+        "check_blob_generation": {
+          "name": "check_blob_generation",
+          "value": "(\"blobs\".\"kind\" = 'whole' AND \"blobs\".\"storage_generation\" IS NULL) OR\n\t\t\t(\"blobs\".\"kind\" <> 'whole' AND \"blobs\".\"storage_generation\" IS NOT NULL AND\n\t\t\ttypeof(\"blobs\".\"size_bytes\") = 'integer' AND \"blobs\".\"size_bytes\" >= 0)"
+        },
+        "check_staged_generation": {
+          "name": "check_staged_generation",
+          "value": "(\"blobs\".\"kind\" <> 'whole' AND \"blobs\".\"state\" = 'staged')\n\t\t\t= (\"blobs\".\"staged_root_generation\" IS NOT NULL)"
+        },
+        "check_page_members": {
+          "name": "check_page_members",
+          "value": "(\"blobs\".\"kind\" = 'page' AND typeof(\"blobs\".\"page_members\") = 'integer'\n\t\t\tAND \"blobs\".\"page_members\" > 0) OR (\"blobs\".\"kind\" <> 'page' AND \"blobs\".\"page_members\" IS NULL)"
+        }
+      }
+    },
+    "coordinator_state": {
+      "name": "coordinator_state",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "vault_id": {
+          "name": "vault_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "current_cursor": {
+          "name": "current_cursor",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "storage_used_bytes": {
+          "name": "storage_used_bytes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "storage_limit_bytes": {
+          "name": "storage_limit_bytes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "max_file_size_bytes": {
+          "name": "max_file_size_bytes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "version_history_retention_days": {
+          "name": "version_history_retention_days",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        },
+        "last_commit_at": {
+          "name": "last_commit_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_gc_at": {
+          "name": "last_gc_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "sync_paused_at": {
+          "name": "sync_paused_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "sync_pause_reason": {
+          "name": "sync_pause_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "usage_epoch": {
+          "name": "usage_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "check_vault_id_uuid": {
+          "name": "check_vault_id_uuid",
+          "value": "typeof(\"coordinator_state\".\"vault_id\") = 'blob' AND length(\"coordinator_state\".\"vault_id\") = 16"
+        },
+        "check_usage_epoch": {
+          "name": "check_usage_epoch",
+          "value": "typeof(\"coordinator_state\".\"usage_epoch\") = 'integer' AND \"coordinator_state\".\"usage_epoch\" >= 0"
+        }
+      }
+    },
+    "entries": {
+      "name": "entries",
+      "columns": {
+        "entry_id": {
+          "name": "entry_id",
+          "type": "blob",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "blob_id": {
+          "name": "blob_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "encrypted_metadata": {
+          "name": "encrypted_metadata",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "deleted": {
+          "name": "deleted",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "updated_seq": {
+          "name": "updated_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_by_user_id": {
+          "name": "updated_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_by_local_vault_id": {
+          "name": "updated_by_local_vault_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_mutation_id": {
+          "name": "last_mutation_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "idx_entries_updated_seq_entry_id": {
+          "name": "idx_entries_updated_seq_entry_id",
+          "columns": [
+            "updated_seq",
+            "entry_id"
+          ],
+          "isUnique": false
+        },
+        "idx_entries_deleted_updated": {
+          "name": "idx_entries_deleted_updated",
+          "columns": [
+            "updated_at",
+            "entry_id"
+          ],
+          "isUnique": false,
+          "where": "\"entries\".\"deleted\" = 1"
+        },
+        "idx_entries_blob_id": {
+          "name": "idx_entries_blob_id",
+          "columns": [
+            "blob_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "check_entry_id_uuid": {
+          "name": "check_entry_id_uuid",
+          "value": "typeof(\"entries\".\"entry_id\") = 'blob' AND length(\"entries\".\"entry_id\") = 16"
+        },
+        "check_blob_id_uuid": {
+          "name": "check_blob_id_uuid",
+          "value": "\"entries\".\"blob_id\" IS NULL OR (typeof(\"entries\".\"blob_id\") = 'blob' AND length(\"entries\".\"blob_id\") = 16)"
+        },
+        "check_updated_by_local_vault_id_uuid": {
+          "name": "check_updated_by_local_vault_id_uuid",
+          "value": "typeof(\"entries\".\"updated_by_local_vault_id\") = 'blob' AND length(\"entries\".\"updated_by_local_vault_id\") = 16"
+        },
+        "check_last_mutation_id_uuid": {
+          "name": "check_last_mutation_id_uuid",
+          "value": "\"entries\".\"last_mutation_id\" IS NULL OR (typeof(\"entries\".\"last_mutation_id\") = 'blob' AND length(\"entries\".\"last_mutation_id\") = 16)"
+        }
+      }
+    },
+    "entry_versions": {
+      "name": "entry_versions",
+      "columns": {
+        "version_id": {
+          "name": "version_id",
+          "type": "blob",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "entry_id": {
+          "name": "entry_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "source_revision": {
+          "name": "source_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "op_type": {
+          "name": "op_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "blob_id": {
+          "name": "blob_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "encrypted_metadata": {
+          "name": "encrypted_metadata",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "bucket_start_ms": {
+          "name": "bucket_start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "captured_at": {
+          "name": "captured_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_by_local_vault_id": {
+          "name": "created_by_local_vault_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "idx_entry_versions_entry_captured_at": {
+          "name": "idx_entry_versions_entry_captured_at",
+          "columns": [
+            "entry_id",
+            "captured_at",
+            "version_id"
+          ],
+          "isUnique": false
+        },
+        "idx_entry_versions_revision": {
+          "name": "idx_entry_versions_revision",
+          "columns": [
+            "entry_id",
+            "source_revision",
+            "blob_id",
+            "expires_at"
+          ],
+          "isUnique": false
+        },
+        "idx_entry_versions_auto_bucket": {
+          "name": "idx_entry_versions_auto_bucket",
+          "columns": [
+            "entry_id",
+            "reason",
+            "bucket_start_ms"
+          ],
+          "isUnique": true
+        },
+        "idx_entry_versions_expires_at": {
+          "name": "idx_entry_versions_expires_at",
+          "columns": [
+            "expires_at"
+          ],
+          "isUnique": false
+        },
+        "idx_entry_versions_blob_expires_at": {
+          "name": "idx_entry_versions_blob_expires_at",
+          "columns": [
+            "blob_id",
+            "expires_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "check_version_id_uuid": {
+          "name": "check_version_id_uuid",
+          "value": "typeof(\"entry_versions\".\"version_id\") = 'blob' AND length(\"entry_versions\".\"version_id\") = 16"
+        },
+        "check_entry_id_uuid": {
+          "name": "check_entry_id_uuid",
+          "value": "typeof(\"entry_versions\".\"entry_id\") = 'blob' AND length(\"entry_versions\".\"entry_id\") = 16"
+        },
+        "check_blob_id_uuid": {
+          "name": "check_blob_id_uuid",
+          "value": "\"entry_versions\".\"blob_id\" IS NULL OR (typeof(\"entry_versions\".\"blob_id\") = 'blob' AND length(\"entry_versions\".\"blob_id\") = 16)"
+        },
+        "check_created_by_local_vault_id_uuid": {
+          "name": "check_created_by_local_vault_id_uuid",
+          "value": "typeof(\"entry_versions\".\"created_by_local_vault_id\") = 'blob' AND length(\"entry_versions\".\"created_by_local_vault_id\") = 16"
+        }
+      }
+    },
+    "local_vault_connections": {
+      "name": "local_vault_connections",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "local_vault_id": {
+          "name": "local_vault_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_connected_at": {
+          "name": "last_connected_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "local_vault_connections_user_id_local_vault_id_pk": {
+          "columns": [
+            "user_id",
+            "local_vault_id"
+          ],
+          "name": "local_vault_connections_user_id_local_vault_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "check_local_vault_id_uuid": {
+          "name": "check_local_vault_id_uuid",
+          "value": "typeof(\"local_vault_connections\".\"local_vault_id\") = 'blob' AND length(\"local_vault_connections\".\"local_vault_id\") = 16"
+        }
+      }
+    },
+    "maintenance_jobs": {
+      "name": "maintenance_jobs",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "due_at": {
+          "name": "due_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "retry_count": {
+          "name": "retry_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_error_at": {
+          "name": "last_error_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "idx_maintenance_jobs_due_at": {
+          "name": "idx_maintenance_jobs_due_at",
+          "columns": [
+            "due_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "mutation_receipts": {
+      "name": "mutation_receipts",
+      "columns": {
+        "local_vault_id": {
+          "name": "local_vault_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "mutation_id": {
+          "name": "mutation_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "entry_id": {
+          "name": "entry_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "request_hash": {
+          "name": "request_hash",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "upload_request_hash": {
+          "name": "upload_request_hash",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "restore_source_revision": {
+          "name": "restore_source_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "cursor": {
+          "name": "cursor",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "idx_receipt_expiry": {
+          "name": "idx_receipt_expiry",
+          "columns": [
+            "expires_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "mutation_receipts_local_vault_id_mutation_id_pk": {
+          "columns": [
+            "local_vault_id",
+            "mutation_id"
+          ],
+          "name": "mutation_receipts_local_vault_id_mutation_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "check_local_vault_id_uuid": {
+          "name": "check_local_vault_id_uuid",
+          "value": "typeof(\"mutation_receipts\".\"local_vault_id\") = 'blob' AND length(\"mutation_receipts\".\"local_vault_id\") = 16"
+        },
+        "check_mutation_id_uuid": {
+          "name": "check_mutation_id_uuid",
+          "value": "typeof(\"mutation_receipts\".\"mutation_id\") = 'blob' AND length(\"mutation_receipts\".\"mutation_id\") = 16"
+        },
+        "check_entry_id_uuid": {
+          "name": "check_entry_id_uuid",
+          "value": "typeof(\"mutation_receipts\".\"entry_id\") = 'blob' AND length(\"mutation_receipts\".\"entry_id\") = 16"
+        },
+        "check_receipt_hash": {
+          "name": "check_receipt_hash",
+          "value": "length(\"mutation_receipts\".\"request_hash\") = 32"
+        },
+        "check_receipt_upload_hash": {
+          "name": "check_receipt_upload_hash",
+          "value": "length(\"mutation_receipts\".\"upload_request_hash\") = 32"
+        },
+        "check_restore_revision": {
+          "name": "check_restore_revision",
+          "value": "\"mutation_receipts\".\"restore_source_revision\" > 0"
+        },
+        "check_receipt_result": {
+          "name": "check_receipt_result",
+          "value": "\"mutation_receipts\".\"revision\" > 0 AND \"mutation_receipts\".\"cursor\" > 0 AND \"mutation_receipts\".\"expires_at\" >= 0"
+        }
+      }
+    },
+    "object_members": {
+      "name": "object_members",
+      "columns": {
+        "parent_id": {
+          "name": "parent_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "child_id": {
+          "name": "child_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "declaration_batch": {
+          "name": "declaration_batch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_here": {
+          "name": "created_here",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "idx_members_child": {
+          "name": "idx_members_child",
+          "columns": [
+            "child_id",
+            "parent_id"
+          ],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "object_members_parent_id_blobs_blob_id_fk": {
+          "name": "object_members_parent_id_blobs_blob_id_fk",
+          "tableFrom": "object_members",
+          "tableTo": "blobs",
+          "columnsFrom": [
+            "parent_id"
+          ],
+          "columnsTo": [
+            "blob_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "object_members_child_id_blobs_blob_id_fk": {
+          "name": "object_members_child_id_blobs_blob_id_fk",
+          "tableFrom": "object_members",
+          "tableTo": "blobs",
+          "columnsFrom": [
+            "child_id"
+          ],
+          "columnsTo": [
+            "blob_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "object_members_parent_id_declaration_batch_child_id_pk": {
+          "columns": [
+            "parent_id",
+            "declaration_batch",
+            "child_id"
+          ],
+          "name": "object_members_parent_id_declaration_batch_child_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "check_distinct_endpoints": {
+          "name": "check_distinct_endpoints",
+          "value": "\"object_members\".\"parent_id\" <> \"object_members\".\"child_id\""
+        },
+        "check_declaration_batch": {
+          "name": "check_declaration_batch",
+          "value": "\"object_members\".\"declaration_batch\" >= 0"
+        },
+        "check_created_here": {
+          "name": "check_created_here",
+          "value": "\"object_members\".\"created_here\" IN (0, 1)"
+        }
+      }
+    },
+    "sync_access_revocations": {
+      "name": "sync_access_revocations",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "minimum_version": {
+          "name": "minimum_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "transfers": {
+      "name": "transfers",
+      "columns": {
+        "transfer_id": {
+          "name": "transfer_id",
+          "type": "blob",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "direction": {
+          "name": "direction",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "local_vault_id": {
+          "name": "local_vault_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "entry_id": {
+          "name": "entry_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "root_id": {
+          "name": "root_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "mutation_id": {
+          "name": "mutation_id",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "base_revision": {
+          "name": "base_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "request_hash": {
+          "name": "request_hash",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "phase": {
+          "name": "phase",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "member_kind": {
+          "name": "member_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "expected_members": {
+          "name": "expected_members",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "declared_members": {
+          "name": "declared_members",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "missing_count": {
+          "name": "missing_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        }
+      },
+      "indexes": {
+        "idx_transfer_ttl": {
+          "name": "idx_transfer_ttl",
+          "columns": [
+            "phase",
+            "expires_at",
+            "transfer_id"
+          ],
+          "isUnique": false
+        },
+        "idx_transfer_root": {
+          "name": "idx_transfer_root",
+          "columns": [
+            "root_id",
+            "phase",
+            "expires_at"
+          ],
+          "isUnique": false
+        },
+        "idx_one_writer": {
+          "name": "idx_one_writer",
+          "columns": [
+            "root_id"
+          ],
+          "isUnique": true,
+          "where": "\"transfers\".\"direction\" = 'upload' AND \"transfers\".\"phase\" IN ('open', 'sealed')"
+        },
+        "idx_active_upload_mutation": {
+          "name": "idx_active_upload_mutation",
+          "columns": [
+            "local_vault_id",
+            "mutation_id"
+          ],
+          "isUnique": true,
+          "where": "\"transfers\".\"direction\" = 'upload' AND \"transfers\".\"phase\" IN ('open', 'sealed')"
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "check_transfer_id_uuid": {
+          "name": "check_transfer_id_uuid",
+          "value": "typeof(\"transfers\".\"transfer_id\") = 'blob' AND length(\"transfers\".\"transfer_id\") = 16"
+        },
+        "check_local_vault_id_uuid": {
+          "name": "check_local_vault_id_uuid",
+          "value": "typeof(\"transfers\".\"local_vault_id\") = 'blob' AND length(\"transfers\".\"local_vault_id\") = 16"
+        },
+        "check_entry_id_uuid": {
+          "name": "check_entry_id_uuid",
+          "value": "typeof(\"transfers\".\"entry_id\") = 'blob' AND length(\"transfers\".\"entry_id\") = 16"
+        },
+        "check_root_id_uuid": {
+          "name": "check_root_id_uuid",
+          "value": "typeof(\"transfers\".\"root_id\") = 'blob' AND length(\"transfers\".\"root_id\") = 16"
+        },
+        "check_mutation_id_uuid": {
+          "name": "check_mutation_id_uuid",
+          "value": "\"transfers\".\"mutation_id\" IS NULL OR (typeof(\"transfers\".\"mutation_id\") = 'blob' AND length(\"transfers\".\"mutation_id\") = 16)"
+        },
+        "check_transfer_direction": {
+          "name": "check_transfer_direction",
+          "value": "\"transfers\".\"direction\" IN ('upload', 'read')"
+        },
+        "check_transfer_phase": {
+          "name": "check_transfer_phase",
+          "value": "\"transfers\".\"phase\" IN ('open', 'sealed', 'committed', 'closed')"
+        },
+        "check_member_kind": {
+          "name": "check_member_kind",
+          "value": "\"transfers\".\"member_kind\" IN ('block', 'page')"
+        },
+        "check_transfer_hash": {
+          "name": "check_transfer_hash",
+          "value": "length(\"transfers\".\"request_hash\") = 32"
+        },
+        "check_upload_identity": {
+          "name": "check_upload_identity",
+          "value": "\"transfers\".\"direction\" <> 'upload' OR\n\t\t(\"transfers\".\"mutation_id\" IS NOT NULL AND \"transfers\".\"request_hash\" IS NOT NULL AND\n\t\t\"transfers\".\"base_revision\" IS NOT NULL AND \"transfers\".\"base_revision\" >= 0)"
+        },
+        "check_upload_members": {
+          "name": "check_upload_members",
+          "value": "\"transfers\".\"direction\" <> 'upload' OR\n\t\t(\"transfers\".\"expected_members\" IS NOT NULL AND \"transfers\".\"declared_members\" <= \"transfers\".\"expected_members\" AND\n\t\t((\"transfers\".\"member_kind\" IS NULL AND \"transfers\".\"expected_members\" = 0) OR\n\t\t (\"transfers\".\"member_kind\" IS NOT NULL AND \"transfers\".\"expected_members\" > 0)))"
+        },
+        "check_transfer_counters": {
+          "name": "check_transfer_counters",
+          "value": "\"transfers\".\"expires_at\" >= 0 AND\n\t\t\"transfers\".\"declared_members\" >= 0 AND \"transfers\".\"missing_count\" >= 0"
+        },
+        "check_sealed_upload": {
+          "name": "check_sealed_upload",
+          "value": "\"transfers\".\"direction\" <> 'upload' OR\n\t\t\"transfers\".\"phase\" NOT IN ('sealed', 'committed') OR\n\t\t(\"transfers\".\"declared_members\" = \"transfers\".\"expected_members\" AND \"transfers\".\"missing_count\" = 0)"
+        }
+      }
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {}
+  }
+}

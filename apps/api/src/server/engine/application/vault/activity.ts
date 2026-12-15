@@ -8,14 +8,23 @@ export class VaultActivity {
 	private held?: PromiseWithResolvers<void>;
 	private drained?: PromiseWithResolvers<void>;
 
+	get isPaused() {
+		return !!this.held;
+	}
+
 	get isClosed() {
 		return this.closed;
 	}
 
 	constructor(private readonly now: () => number) {}
 
-	async run<T>(operation: (waited: boolean) => T | Promise<T>): Promise<T> {
-		const hold = this.held;
+	async run<T>(
+		operation: (waited: boolean) => T | Promise<T>,
+		admission: "normal" | "during-quota-pause" = "normal",
+	): Promise<T> {
+		// Finishing admitted I/O and releasing or renewing existing leases
+		// cannot add a reservation. Shutdown still rejects and drains them.
+		const hold = admission === "normal" ? this.held : undefined;
 		if (hold) await hold.promise;
 		if (this.closed) throw new SyncCoordinatorApplicationError("not_found");
 		this.running++;

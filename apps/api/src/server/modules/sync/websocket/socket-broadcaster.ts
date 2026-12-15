@@ -1,4 +1,4 @@
-import type { SocketSession } from "../../../engine";
+import { type SocketSession, V3_OBJECT_LIMITS } from "../../../engine";
 import type {
 	PolicyUpdatedMessage,
 	PresenceClearedMessage,
@@ -17,11 +17,11 @@ export abstract class SocketBroadcaster<Socket> {
 		this.sendTo(this.socketsForBroadcast(), { type: "storage_status_updated", ...update }, (socket) => this.sessionForBroadcast(socket)?.wantsStorageStatus === true);
 	}
 
-	broadcastPolicyUpdated(update: Omit<PolicyUpdatedMessage, "type">): void {
-		this.sendTo(this.socketsForBroadcast(), { type: "policy_updated", ...update });
+	broadcastPolicyUpdated(update: Omit<PolicyUpdatedMessage, "type" | "objectLimits">): void {
+		this.sendTo(this.socketsForBroadcast(), { type: "policy_updated", ...update, objectLimits: V3_OBJECT_LIMITS });
 	}
 
-	broadcastExcept(excludedConnectionId: string, message: ServerControlMessage): void {
+	broadcastExcept(excludedConnectionId: string | undefined, message: ServerControlMessage): void {
 		this.sendTo(this.socketsForBroadcast(), message, (socket) => this.connectionIdFor(socket) !== excludedConnectionId);
 	}
 

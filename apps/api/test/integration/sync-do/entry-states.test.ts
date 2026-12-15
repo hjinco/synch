@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import * as schema from "../../../src/server/db/do";
 import { CoordinatorEntryStore } from "../../../src/server/engine/adapters/sqlite/entry-store";
-import { createAuthorizedSyncSession, createSyncSession, commitMutation, listEntryStates, uploadBlob } from "./helpers";
+import { createAuthorizedSyncSession, createStagedSyncSession, createSyncSession, commitMutation, listEntryStates, uploadBlob } from "./helpers";
 
 describe("sync durable object entry-state integration", () => {
 	it("seeks first and late pages with bounded reads even when many entries share a sequence", async () => {
@@ -97,14 +97,14 @@ describe("sync durable object entry-state integration", () => {
 	});
 
 	it("returns latest entry-state deltas with retained delete tombstones", async () => {
-		const { stub, session } = await createSyncSession(testId("local-vault-entry-states"));
+		const { stub, session, blobId } = await createStagedSyncSession(testId("local-vault-entry-states"));
 
 		await commitMutation(stub, session, {
 			mutationId: testId("entry-state-a-1"),
 			entryId: testId("entry-a"),
 			op: "upsert",
 			baseRevision: 0,
-			blobId: null,
+			blobId,
 			encryptedMetadata: "meta-a-1",
 		});
 		await commitMutation(stub, session, {
@@ -112,7 +112,7 @@ describe("sync durable object entry-state integration", () => {
 			entryId: testId("entry-a"),
 			op: "upsert",
 			baseRevision: 1,
-			blobId: null,
+			blobId,
 			encryptedMetadata: "meta-a-2",
 		});
 		await commitMutation(stub, session, {
@@ -120,7 +120,7 @@ describe("sync durable object entry-state integration", () => {
 			entryId: testId("entry-b"),
 			op: "upsert",
 			baseRevision: 0,
-			blobId: null,
+			blobId,
 			encryptedMetadata: "meta-b-1",
 		});
 		await commitMutation(stub, session, {

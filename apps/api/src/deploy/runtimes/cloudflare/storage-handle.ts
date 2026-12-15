@@ -14,6 +14,10 @@ export class DurableObjectCoordinatorStorageHandle implements CoordinatorStorage
 		this.db = drizzleDurable(storage, { schema: doSchema });
 	}
 
+	databaseBytes(): number {
+		return this.storage.sql.databaseSize;
+	}
+
 	exec<T extends Record<string, CoordinatorSqlValue> = Record<string, CoordinatorSqlValue>>(
 		query: string,
 		...bindings: unknown[]

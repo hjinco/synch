@@ -9,6 +9,10 @@ export function registerBlobTransferRoutes(
 	app: Hono,
 	deps: { uploadBlob: UploadBlob; downloadBlob: DownloadBlob },
 ): void {
+	/**
+	 * @deprecated Use the v3 transfer API for new uploads.
+	 * Remove this v2 PUT route after the v3 write cutover.
+	 */
 	app.put(
 		"/v1/vaults/:vaultId/blobs/:blobId",
 		blobParams,
@@ -60,6 +64,10 @@ export function registerBlobTransferRoutes(
 		},
 	);
 
+	/**
+	 * @deprecated Use GET /v1/sync/roots/{blobId}/objects/{blobId}
+	 * with the entryId and revision query parameters for v2 reads.
+	 */
 	app.get(
 		"/v1/vaults/:vaultId/blobs/:blobId",
 		blobParams,

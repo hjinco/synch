@@ -4,7 +4,7 @@ import { WebSocketServer, type RawData } from "ws";
 import { VaultAccessError } from "../../../server/engine";
 
 import {
-	decodeSocketMessage,
+	decodeSocketMessage, isSocketDecodeError,
 	readSyncTokenFromRequest,
 	SYNC_WEBSOCKET_PROTOCOL,
 } from "../../../server/modules/sync";
@@ -87,11 +87,13 @@ export function createNodeWebSocketUpgradeHandler(runtime: { coordinatorNamespac
 		}
 
 		wss.handleUpgrade(req, socket, head, (ws) => {
+			ws.binaryType = "arraybuffer";
 			const connectionId = coordinator.socketGateway.registerSocket(ws, session);
 
 			ws.on("message", (data, isBinary) => {
-				const parsed = decodeSocketMessage(isBinary ? null : decodeText(data));
-				if (parsed.type === "session_error") {
+				const frame = isBinary ? (data instanceof ArrayBuffer ? data : null) : decodeText(data);
+				const parsed = decodeSocketMessage(frame);
+				if (isSocketDecodeError(parsed)) {
 					coordinator.socketGateway.sendSocketMessage(connectionId, parsed);
 					return;
 				}

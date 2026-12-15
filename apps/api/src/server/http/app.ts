@@ -30,6 +30,7 @@ export type AppDependencies = {
 	sessionReader: SessionReader;
 	syncTokenIssuer: IssueSyncToken;
 	syncTokenRequestVerifier: CoordinatorRequestTokenVerifier;
+	transferVerifier: CoordinatorRequestTokenVerifier;
 	uploadBlob: UploadBlob;
 	downloadBlob: DownloadBlob;
 	coordinatorClient: CoordinatorClient;
@@ -97,6 +98,7 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 	});
 	registerCoordinatorProxyRoutes(app, {
 		syncTokenVerifier: deps.syncTokenRequestVerifier,
+		transferVerifier: deps.transferVerifier,
 		coordinatorClient: deps.coordinatorClient,
 	});
 	registerCoordinatorAdminRoutes(app, {

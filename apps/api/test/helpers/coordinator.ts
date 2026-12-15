@@ -54,6 +54,7 @@ export function createMockCoordinatorSocketService(
 		listSocketSessions: vi.fn(() => []),
 		attachSocketSession: vi.fn(),
 		sendSocketMessage: vi.fn(() => true),
+		sendSocketBinary: vi.fn(() => true),
 		broadcastStorageStatus: vi.fn(),
 		broadcastPolicyUpdated: vi.fn(),
 		broadcastPresenceToWatchers: vi.fn(),

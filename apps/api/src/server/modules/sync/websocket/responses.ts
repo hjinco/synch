@@ -1,5 +1,6 @@
-import type { StorageStatusSnapshot, VaultPolicySnapshot, VaultOperations } from "../../../engine";
+import type { BLOCK_GET_BATCH, BLOCK_PUT_BATCH, StorageStatusSnapshot, VaultPolicySnapshot, VaultOperations, V3CommitResult, V3_OBJECT_LIMITS } from "../../../engine";
 import type { PresenceSelection } from "./requests";
+import type { fileFailure, SOCKET_FILES } from "../v3/socket-files";
 
 type Entries = VaultOperations["entries"];
 type Reply<T extends string, Data> = { type: T; requestId: string } & Data;
@@ -8,7 +9,7 @@ type Restore = Awaited<ReturnType<Entries["restore"]>>;
 
 export type CommitMutationsCommittedMessage = Reply<
 	"commit_mutations_committed",
-	Pick<Commit, "cursor" | "results">
+	Pick<Commit | V3CommitResult, "cursor" | "results">
 >;
 export type EntryStatesListedMessage = Reply<"entry_states_listed", Awaited<ReturnType<Entries["listStates"]>>>;
 export type EntryVersionsListedMessage = Reply<
@@ -35,6 +36,10 @@ export type HelloAckMessage = {
 	cursor: number;
 	policy: VaultPolicySnapshot;
 	storageStatus: StorageStatusSnapshot;
+	objectLimits: typeof V3_OBJECT_LIMITS;
+	blockPutBatch: typeof BLOCK_PUT_BATCH;
+	blockGetBatch: typeof BLOCK_GET_BATCH;
+	socketFiles: typeof SOCKET_FILES;
 	presenceSupported: true;
 	reauthenticateAfterMs: number;
 };
@@ -51,6 +56,7 @@ export type StorageStatusUpdatedMessage = {
 
 export type PolicyUpdatedMessage = {
 	type: "policy_updated";
+	objectLimits: typeof V3_OBJECT_LIMITS;
 	policy: VaultPolicySnapshot;
 	storageStatus: StorageStatusSnapshot;
 };
@@ -74,14 +80,6 @@ export type PresenceAvailabilityMessage = {
 	enabled: boolean;
 };
 
-export type CommitAcceptedMessage = {
-	type: "commit_accepted";
-	requestId: string;
-	cursor: number;
-	entryId: string;
-	revision: number;
-};
-
 export type LocalVaultDetachedMessage = {
 	type: "local_vault_detached";
 	requestId: string;
@@ -90,15 +88,6 @@ export type LocalVaultDetachedMessage = {
 export type HeartbeatAckMessage = {
 	type: "heartbeat_ack";
 	requestId: string;
-};
-
-export type CommitRejectedMessage = {
-	type: "commit_rejected";
-	requestId: string;
-	code: string;
-	message: string;
-	expectedBaseRevision?: number;
-	receivedBaseRevision?: number;
 };
 
 export type EntryVersionRestoredMessage = {
@@ -125,16 +114,16 @@ type RequestFailedMessage<Type extends string> = {
 };
 
 export type ServerControlMessage =
+	| Reply<"put_block_commit_result", { result: V3CommitResult["results"][number] | { status: "pending"; transferId: string } }>
+	| ReturnType<typeof fileFailure>
 	| HelloAckMessage
 	| Reply<"reauthenticated", { reauthenticateAfterMs: number }>
 	| { type: "reauthentication_failed"; requestId: string }
 	| CursorAdvancedMessage
 	| StorageStatusUpdatedMessage
 	| PolicyUpdatedMessage
-	| CommitAcceptedMessage
 	| LocalVaultDetachedMessage
 	| HeartbeatAckMessage
-	| CommitRejectedMessage
 	| CommitMutationsCommittedMessage
 	| RequestFailedMessage<"commit_mutations_failed">
 	| EntryStatesListedMessage
@@ -152,11 +141,6 @@ export type ServerControlMessage =
 	| PresenceUpdatedMessage
 	| PresenceClearedMessage
 	| PresenceAvailabilityMessage;
-
-export type CommitMutationResult = {
-	message: CommitAcceptedMessage | CommitRejectedMessage;
-	broadcastCursor: number | null;
-};
 
 export type CommitMutationsResult = {
 	message: CommitMutationsCommittedMessage;

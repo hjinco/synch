@@ -111,7 +111,7 @@ Validate each ciphertext checksum before its own reservation. A bad
 checksum rejects only that item.
 
 Process reservations in request order using the
-[v3 publication rules](sync-v3.md#upload-progress-and-publication). Check current
+[v3 publication rules](../apps/api/src/server/engine/application/entries/commit-v3.ts). Check current
 access and policy per item, including after waits. Use independent
 transactions and bounded storage concurrency. Reserve each item as a
 write slot opens. Start with at most four object writes per request.
@@ -124,7 +124,7 @@ entire response. Bound the wait by the request deadline. Report unresolved
 writes as `pending` and unstarted items as `not_attempted` while retaining
 protection for [outstanding writes](sync-v3.md#unresolved-put-recovery).
 
-Apply [quota pressure handling](sync-v3.md#scheduling-and-quota-pressure)
+Apply [quota pressure handling](../apps/api/src/server/engine/application/blobs/pressure.ts)
 per item. The batch envelope holds no admission slot while waiting.
 
 Small block PUT batches reserve each root separately. Charge each new

@@ -1,3 +1,4 @@
+import { blobObjectKey, blobObjectKeyPrefix } from "../../src/server/platform/blob/object-key";
 import { testId } from "./uuid";
 import { onTestFinished, vi } from "vitest";
 import {
@@ -9,7 +10,7 @@ import { createSqliteCoordinator, DEFAULT_TEST_LIMITS } from "./sqlite-coordinat
 
 export const author = { sid: "sid-1", authExpiresAt: Number.MAX_SAFE_INTEGER, userId: "user-1", vaultId: testId("vault-1"), localVaultId: testId("local-1") };
 
-type Options = Pick<VaultEngineDependencies, "runtime" | "socketGateway" | "blobGracePeriodMs" | "createVerifier" | "initialLimits" | "canApplyPolicy" | "readAccess">;
+type Options = Pick<VaultEngineDependencies, "runtime" | "databaseCapacity" | "socketGateway" | "blobGracePeriodMs" | "createVerifier" | "initialLimits" | "canApplyPolicy" | "readAccess">;
 
 export async function createTestEngine(overrides: Partial<Options> = {}) {
 	const sqlite = await createSqliteCoordinator(author.vaultId);
@@ -19,6 +20,8 @@ export async function createTestEngine(overrides: Partial<Options> = {}) {
 		return { failedKeys: [] };
 	}
 	const blobStorage = {
+		putCiphertext: vi.fn<VaultEngineDependencies["blobStorage"]["putCiphertext"]>().mockResolvedValue("stored"),
+		download: vi.fn<VaultEngineDependencies["blobStorage"]["download"]>(),
 		exists: async (key: string) => objects.has(key),
 		delete: async (key: string) => { objects.delete(key); },
 		deleteMany: vi.fn(deleteMany),
@@ -65,10 +68,7 @@ export async function createTestEngine(overrides: Partial<Options> = {}) {
 		socketGateway: createMockCoordinatorSocketService(),
 		socketCounter: { count: () => 0 },
 		blobStorage,
-		objectKeyBuilder: {
-			blobObjectKey: (id, blobId) => `${id}/${blobId}`,
-			blobObjectKeyPrefix: (id) => `${id}/`,
-		},
+		objectKeyBuilder: { blobObjectKey, blobObjectKeyPrefix },
 		maintenanceScheduler: scheduler,
 		statusWriter,
 		canApplyPolicy: async () => true,

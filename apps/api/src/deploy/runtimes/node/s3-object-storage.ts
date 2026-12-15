@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { ReadableStream as NodeReadableStream } from "node:stream/web";
 
 import { AwsClient } from "aws4fetch";
 
 import type { BlobObjectStorage } from "../../../server/modules/sync";
+import { ciphertextReader } from "./ciphertext-stream";
 import { consumeUploadBody } from "./upload-body";
 
 const LIST_BATCH_SIZE = 1000;
@@ -31,6 +33,76 @@ export class S3BlobObjectStorage implements BlobObjectStorage {
 		this.baseUrl = `${config.endpoint.replace(/\/+$/, "")}/${config.bucket}`;
 	}
 
+	openCiphertext(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
+		const ready = Promise.withResolvers<void>();
+		const pinned = Promise.withResolvers<void>();
+		const reader = ciphertextReader(body, signal);
+		let result: ReturnType<S3BlobObjectStorage["sendCiphertext"]>;
+		let released = false;
+		const chunks = async function* (size: number, checksum: Uint8Array) {
+			try {
+				yield* reader.chunks(size, checksum, async () => {
+					ready.resolve();
+					await pinned.promise;
+					released = true;
+				});
+			} catch (error) {
+				ready.reject(error);
+				throw error;
+			}
+		};
+		return {
+			prepare: async (key: string, size: number, checksum: Uint8Array) => {
+				reader.signal.throwIfAborted();
+				const onAbort = () => ready.reject(reader.signal.reason);
+				reader.signal.addEventListener("abort", onAbort, { once: true });
+				try {
+					const stream = NodeReadableStream.from(chunks(size, checksum)) as unknown as ReadableStream<Uint8Array>;
+					result = this.sendCiphertext(key, stream, size, checksum, reader.signal);
+					// Storage can reject before it even starts consuming the body.
+					const ended = () => { if (!released) reader.abort("object_write_failed"); };
+					void result.then(ended, ended);
+					await ready.promise;
+				} finally {
+					reader.signal.removeEventListener("abort", onAbort);
+				}
+			},
+			put: async () => {
+				if (reader.signal.aborted) return "absent" as const;
+				pinned.resolve();
+				return result;
+			},
+			close() {
+				reader.close();
+				pinned.resolve();
+			},
+		};
+	}
+
+	async putCiphertext(key: string, bytes: Uint8Array<ArrayBuffer>, checksum: Uint8Array<ArrayBuffer>) {
+		return this.sendCiphertext(key, bytes, bytes.length, checksum);
+	}
+
+	private async sendCiphertext(
+		key: string, body: Uint8Array<ArrayBuffer> | ReadableStream<Uint8Array>, size: number, checksum: Uint8Array,
+		signal?: AbortSignal,
+	) {
+		// Bypass automatic PUT retries. A lost response is reconciled by the
+		// coordinator before any second writer can use the physical key.
+		const digest = Buffer.from(checksum).toString("base64");
+		const request = await this.client.sign(this.objectUrl(key), {
+			method: "PUT", body, headers: { "content-length": String(size), "x-amz-checksum-sha256": digest },
+		});
+		const response = await fetch(request, { redirect: "error", signal });
+		await response.body?.cancel();
+		if (!response.ok) {
+			// A definitive request rejection did not create a new object.
+			if ([400, 401, 403, 404, 413].includes(response.status)) return "absent" as const;
+			throw new Error(`s3 ciphertext upload failed: ${response.status}`);
+		}
+		return response.headers.get("x-amz-checksum-sha256") === digest ? "stored" as const : "verify" as const;
+	}
+
 	async upload(
 		key: string,
 		body: ReadableStream<Uint8Array>,
@@ -53,8 +125,9 @@ export class S3BlobObjectStorage implements BlobObjectStorage {
 		return { size: buffer.byteLength, sizeMismatch: false };
 	}
 
-	async download(key: string): Promise<ReadableStream<Uint8Array> | null> {
-		const response = await this.client.fetch(this.objectUrl(key));
+	async download(key: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | null> {
+		const response = await this.client.fetch(this.objectUrl(key), { signal });
+		if (!response.ok) await response.body?.cancel();
 		if (response.status === 404) {
 			return null;
 		}
@@ -103,8 +176,8 @@ export class S3BlobObjectStorage implements BlobObjectStorage {
 		} while (continuationToken);
 	}
 
-	async exists(key: string): Promise<boolean> {
-		const response = await this.client.fetch(this.objectUrl(key), { method: "HEAD" });
+	async exists(key: string, signal?: AbortSignal): Promise<boolean> {
+		const response = await this.client.fetch(this.objectUrl(key), { method: "HEAD", signal });
 		if (response.status === 404) {
 			return false;
 		}

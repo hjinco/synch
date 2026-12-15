@@ -1,5 +1,5 @@
 import type { ApiApplicationConfig } from "../../../server/composition/api";
-import { CoordinatorClient } from "../../../server/modules/sync";
+import { WorkerCoordinatorClient } from "./worker-upload";
 import { logServerError } from "../../../server/platform/logging";
 import { createDb } from "./app-db";
 import { R2BlobObjectStorage } from "./r2-object-storage";
@@ -14,7 +14,7 @@ export function cloudflareHttp(env: CloudflareRuntimeEnv, request: Request, auth
 		deps: {
 			db: createDb(env.DB),
 			blobStorage: new R2BlobObjectStorage(env.SYNC_BLOBS),
-			coordinator: new CoordinatorClient(env.SYNC_COORDINATOR),
+			coordinator: new WorkerCoordinatorClient(env),
 		},
 		config: {
 			corsOrigin: config.corsOrigin,

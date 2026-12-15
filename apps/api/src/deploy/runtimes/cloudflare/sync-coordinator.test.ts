@@ -20,7 +20,7 @@ vi.mock(
 vi.mock("./coordinator", () => runtimeMocks);
 
 import { SyncCoordinatorApplicationError, VaultAccessError } from "../../../server/engine";
-import type { CommitMutationMessage } from "../../../server/modules/sync";
+import type { CommitMutationsMessage } from "../../../server/modules/sync";
 import type { SocketSession } from "../../../server/engine";
 import { CloudflareSyncCoordinator } from "./sync-coordinator";
 
@@ -29,6 +29,15 @@ class SyncCoordinator extends CloudflareSyncCoordinator {
 		super(ctx, env, vi.fn());
 	}
 }
+
+const request: CommitMutationsMessage = {
+	type: "commit_mutations",
+	requestId: "delete",
+	mutations: [{
+		entryId: crypto.randomUUID(), mutationId: crypto.randomUUID(), op: "delete",
+		baseRevision: 1, blobId: null, encryptedMetadata: "deleted",
+	}],
+};
 
 describe("SyncCoordinator error boundaries", () => {
 	let runtime: ReturnType<typeof createRuntime>;
@@ -78,13 +87,13 @@ describe("SyncCoordinator error boundaries", () => {
 		coordinator = new SyncCoordinator(testDurableObjectState(), {} as Env);
 
 		await expect(
-			coordinator.commitMutation(
+			coordinator.commitMutations(
 				{} as SocketSession,
-				{} as CommitMutationMessage,
+				request,
 			),
 		).rejects.toBe(error);
 
-		expect(runtime.services.commitMutation).not.toHaveBeenCalled();
+		expect(runtime.services.commitMutations).not.toHaveBeenCalled();
 		expect(consoleError).toHaveBeenCalled();
 	});
 
@@ -92,31 +101,31 @@ describe("SyncCoordinator error boundaries", () => {
 		new VaultAccessError(503, "sync_paused", "vault paused"),
 		new VaultAccessError(403, "vault_access_denied", "access revoked"),
 	])("preserves $code when access changes during a commit", async error => {
-		runtime.services.commitMutation.mockRejectedValueOnce(error);
-		await expect(coordinator.commitMutation({} as SocketSession, {} as CommitMutationMessage))
+		runtime.services.commitMutations.mockRejectedValueOnce(error);
+		await expect(coordinator.commitMutations({} as SocketSession, request))
 			.rejects.toMatchObject({ status: error.status, cause: { code: error.code } });
 		expect(consoleError).not.toHaveBeenCalled();
 	});
 
 	it("keeps application RPC error mapping while logging and rethrowing unknown errors", async () => {
 		const applicationError = new SyncCoordinatorApplicationError("not_found");
-		runtime.services.commitMutation.mockRejectedValueOnce(applicationError);
+		runtime.services.commitMutations.mockRejectedValueOnce(applicationError);
 
 		await expect(
-			coordinator.commitMutation(
+			coordinator.commitMutations(
 				{} as SocketSession,
-				{} as CommitMutationMessage,
+				request,
 			),
 		).rejects.toMatchObject({ status: 404 });
 		expect(consoleError).not.toHaveBeenCalled();
 
 		const internalError = new Error("sqlite unavailable");
-		runtime.services.commitMutation.mockRejectedValueOnce(internalError);
+		runtime.services.commitMutations.mockRejectedValueOnce(internalError);
 
 		await expect(
-			coordinator.commitMutation(
+			coordinator.commitMutations(
 				{} as SocketSession,
-				{} as CommitMutationMessage,
+				request,
 			),
 		).rejects.toBe(internalError);
 		expect(consoleError).toHaveBeenCalled();
@@ -255,7 +264,7 @@ function createRuntime() {
 			fetch: vi.fn(async () => new Response("ok")),
 		},
 		services: {
-			commitMutation: vi.fn(async () => ({})),
+			commitMutations: vi.fn(async () => ({})),
 			handleSocketClose: vi.fn(async () => {}),
 		},
 		socketMessageHandler: {

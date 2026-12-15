@@ -49,5 +49,5 @@ export type CommittedEntry = {
 	updatedAt: number;
 	updatedByUserId: string;
 	updatedByLocalVaultId: string;
-	lastMutationId: string;
+	lastMutationId: string | null;
 };

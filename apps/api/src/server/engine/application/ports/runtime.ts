@@ -3,6 +3,7 @@ export type ScheduleTimer = (callback: () => void, delayMs: number) => () => voi
 
 export interface EngineRuntime {
 	now: () => number;
+	createSha256: () => { update(chunk: Uint8Array): void; digest(): Uint8Array };
 	newId: () => string;
 	scheduleTimer: ScheduleTimer;
 	reportError: ReportError;

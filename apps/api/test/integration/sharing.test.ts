@@ -1,6 +1,6 @@
 import { testId } from "../helpers/uuid";
 import { encodeBase64, type KeyTransferContext, type KeyTransferEnvelope } from "../../web/vendor/vault-crypto.js";
-import type { VaultClientRequest } from "../helpers/vault-client.mjs";
+import { clientOperation, plus } from "../helpers/cloudflare-sharing";
 import {
 	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
@@ -21,31 +21,11 @@ import {
 	issueSyncToken,
 } from "../helpers/api";
 
-async function plus(organizationId: string) {
-	await env.DB.prepare(
-		"INSERT INTO polar_subscription (id, product_id, organization_id, polar_customer_id, polar_subscription_id, status, period_end) VALUES (?, 'test-plus-monthly', ?, ?, ?, 'active', ?)",
-	)
-		.bind(
-			crypto.randomUUID(),
-			organizationId,
-			crypto.randomUUID(),
-			crypto.randomUUID(),
-			Date.now() + 86400000,
-		)
-		.run();
-}
 const mutation = (cookie: string, body?: unknown, method = "POST") => ({
 	method,
 	headers: { cookie, "content-type": "application/json" },
 	...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
-
-async function clientOperation<T>(request: VaultClientRequest): Promise<T> {
-	const client = (env as Env & { TEST_VAULT_CLIENT: Fetcher }).TEST_VAULT_CLIENT;
-	const response = await client.fetch("https://client.test/", { method: "POST", body: JSON.stringify(request) });
-	expect(response.ok).toBe(true);
-	return response.json<T>();
-}
 
 async function startTransfer(path: string, cookie: string, id: string) {
 	const receiver = await clientOperation<{ publicKey: string; privateKey: string }>({ op: "receiver" });

@@ -3,16 +3,17 @@ import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 import { expect, it, vi } from "vitest";
+import { verifyV3Migration } from "../../helpers/v3-migration";
 import migrations from "../../../drizzle-do/migrations";
 import { DurableCoordinatorStorage } from "../../../src/deploy/runtimes/cloudflare/durable-object-storage";
 import { DurableObjectCoordinatorStorageHandle } from "../../../src/deploy/runtimes/cloudflare/storage-handle";
 import { SqliteCoordinatorUnitOfWork } from "../../../src/server/engine/adapters/sqlite/unit-of-work";
 
-async function installLegacySchema(storage: DurableObjectStorage) {
+async function installLegacySchema(storage: DurableObjectStorage, version = 8) {
 	// The constructor initialized this fresh test object at the latest schema.
 	await storage.deleteAll();
 	await migrate(drizzle(storage), {
-		journal: { entries: migrations.journal.entries.slice(0, 9) },
+		journal: { entries: migrations.journal.entries.slice(0, version + 1) },
 		migrations: migrations.migrations,
 	});
 }
@@ -96,5 +97,18 @@ it("logs the failed migration and SQLite constraint, rolls back and permits retr
 		} finally {
 			log.mockRestore();
 		}
+	});
+});
+
+it("upgrades a populated 0009 Durable Object and purges shared pages with foreign keys enabled", async () => {
+	const stub = env.SYNC_COORDINATOR.getByName(crypto.randomUUID());
+	await runInDurableObject(stub, async (_instance, state) => {
+		await installLegacySchema(state.storage, 9);
+		await verifyV3Migration(
+			new DurableObjectCoordinatorStorageHandle(state.storage),
+			new DurableCoordinatorStorage(state),
+		);
+		expect(state.storage.sql.exec("SELECT max(created_at) AS version FROM __drizzle_migrations").one())
+			.toEqual({ version: migrations.journal.entries.at(-1)?.when });
 	});
 });

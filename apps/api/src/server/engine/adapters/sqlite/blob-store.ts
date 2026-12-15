@@ -2,8 +2,10 @@ import { and, asc, eq, inArray, isNotNull, lte, not, sql } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
 import type { BlobReferenceStore, BlobStore } from "../../application/ports/blob-store";
 import type { BlobReferenceFacts, BlobRow, BlobState } from "../../domain/blobs/model";
+import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
+import { retireUnpinnedObjects } from "./retire-objects";
 import { pageState } from "./blob-collectability";
-import { currentBlobReference, lastHistoryExpiry, retainedBlobReference } from "./blob-reference-facts";
+import { currentBlobReference, lastHistoryExpiry, noObjectPins, retainedBlobReference } from "./blob-reference-facts";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorBlobStore implements BlobStore {
@@ -32,6 +34,7 @@ export class CoordinatorBlobStore implements BlobStore {
 			})
 			.onConflictDoUpdate({
 				target: doSchema.blobs.blobId,
+				setWhere: eq(doSchema.blobs.kind, "whole"),
 				set: {
 					state: "staged",
 					lastUploadedAt: input.now,
@@ -45,11 +48,12 @@ export class CoordinatorBlobStore implements BlobStore {
 		state: BlobState,
 		deleteAfter: number | null,
 	): void {
-		this.handle.db
+		const saved = this.handle.db
 			.update(doSchema.blobs)
 			.set({ state, deleteAfter })
-			.where(eq(doSchema.blobs.blobId, blobId))
-			.run();
+			.where(and(eq(doSchema.blobs.blobId, blobId), eq(doSchema.blobs.kind, "whole")))
+			.returning({ state: doSchema.blobs.state }).get();
+		if (saved?.state !== state) throw new Error("Could not persist whole blob state");
 	}
 	listStaleStagedBlobs(uploadedBefore: number, limit: number): BlobRow[] {
 		return this.handle.db
@@ -57,6 +61,7 @@ export class CoordinatorBlobStore implements BlobStore {
 			.from(doSchema.blobs)
 			.where(
 				and(
+					eq(doSchema.blobs.kind, "whole"),
 					eq(doSchema.blobs.state, "staged"),
 					lte(doSchema.blobs.lastUploadedAt, uploadedBefore),
 				),
@@ -70,6 +75,10 @@ export class CoordinatorBlobStore implements BlobStore {
 export function toBlobRow(row: typeof doSchema.blobs.$inferSelect): BlobRow {
 	return {
 		blobId: row.blobId,
+		kind: row.kind,
+		ownerEntryId: row.ownerEntryId,
+		storageGeneration: row.storageGeneration,
+		ioUntil: row.ioUntil,
 		state: row.state as BlobState,
 		sizeBytes: Number(row.sizeBytes),
 		createdAt: Number(row.createdAt),
@@ -92,6 +101,10 @@ export class CoordinatorBlobReferenceStore implements BlobReferenceStore {
 		};
 	}
 
+	retireUnpinned(ids: readonly string[], now: number) {
+		retireUnpinnedObjects(this.handle, ids, now);
+	}
+
 	retireForHistoryPurge(entryId: string, now: number) {
 		// A previous GC pass may have deferred a shared blob to the expiry of
 		// this entry. Recompute its deadline while the affected IDs are indexed.
@@ -102,10 +115,14 @@ export class CoordinatorBlobReferenceStore implements BlobReferenceStore {
 			.where(and(eq(entryVersions.entryId, entryId), isNotNull(entryVersions.blobId)));
 		db.update(blobs).set({
 			state: "pending_delete",
-			deleteAfter: sql`coalesce(${lastHistoryExpiry(now, entryId)}, ${now})`,
+			deleteAfter: sql`CASE WHEN ${blobs.kind} = 'whole'
+				THEN coalesce(${lastHistoryExpiry(now, entryId)}, ${now})
+				ELSE ${now + V3_DELETE_GRACE_MS} END`,
 		}).where(and(
 			inArray(blobs.blobId, affected),
-			inArray(pageState, ["live", "pending_delete"]),
+			sql`((${blobs.kind} = 'whole' AND ${pageState} IN ('live', 'pending_delete'))
+				OR (${blobs.kind} <> 'whole' AND ${pageState} = 'live'
+					AND ${lastHistoryExpiry(now, entryId)} IS NULL AND ${noObjectPins(now)}))`,
 			not(currentBlobReference()),
 		)).run();
 	}

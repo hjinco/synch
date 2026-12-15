@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
 import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import type { PurgeInput } from "../../domain/replication/types";
-import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
+import { staleStagedBlobReason, STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import { maintenanceRetryDelayMs } from "../../domain/vault-health/deadlines";
 
 afterEach(() => {
@@ -181,11 +181,33 @@ it("retries after object deletion succeeds but accounting rolls back", async () 
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
 });
 
+it("does not clear a stale blob pause while GC is waiting for the physical delete", async () => {
+	const { engine, sqlite, clock, holdNextDeletion, upload } = await createGcFixture();
+	const id = testId("held-gc");
+	await upload(id, 48);
+	clock.advanceTo(clock.now() + STAGED_BLOB_STALE_MS);
+	sqlite.cursorStore.pauseSync(clock.now(), staleStagedBlobReason(id));
+	const held = holdNextDeletion();
+	const gc = engine.blobs.runGc();
+	await held.started;
+	try {
+		expect(await engine.vault.repair(author.vaultId)).toMatchObject({
+			status: "manual_repair_required", issue: "blob_deletion_pending",
+		});
+		expect(sqlite.cursorStore.readSyncPause()?.reason).toBe(staleStagedBlobReason(id));
+	} finally {
+		held.release();
+		await gc;
+	}
+	expect(await engine.vault.repair(author.vaultId)).toMatchObject({ status: "repaired", pause: null });
+});
+
 it("hands a failed repair deletion to scheduled GC without releasing its charge early", async () => {
 	const { engine, sqlite, clock, alarm, objects, usage, upload, blobStorage } = await createGcFixture();
 	const id = testId("stale");
 	await upload(id, 8);
 	clock.advanceTo(clock.now() + STAGED_BLOB_STALE_MS);
+	sqlite.cursorStore.pauseSync(clock.now(), staleStagedBlobReason(id));
 	const retryAt = clock.now() + maintenanceRetryDelayMs(1);
 	vi.spyOn(blobStorage, "delete").mockRejectedValueOnce(new Error("unavailable"));
 	await expect(engine.vault.repair(author.vaultId)).resolves.toMatchObject({
@@ -193,6 +215,9 @@ it("hands a failed repair deletion to scheduled GC without releasing its charge 
 	});
 	expect(blobStorage.delete).toHaveBeenCalledExactlyOnceWith(testBlobKey("stale"));
 	expect(sqlite.blobStore.readBlob(id)).toMatchObject({ state: "deleting", deleteAfter: retryAt });
+	expect(await engine.vault.repair(author.vaultId)).toMatchObject({
+		status: "manual_repair_required", issue: "blob_deletion_pending", pause: { reason: staleStagedBlobReason(id) },
+	});
 	// Drain the original overdue staging alarm. Only the retry should remain.
 	await engine.maintenance.run();
 	expect(alarm.getAlarm()).toBe(retryAt);
@@ -207,6 +232,7 @@ it("hands a failed repair deletion to scheduled GC without releasing its charge 
 	expect(sqlite.blobStore.readBlob(id)).toBeNull();
 	expect(objects.size).toBe(0);
 	expect(usage()).toBe(0);
+	expect(await engine.vault.repair(author.vaultId)).toMatchObject({ status: "repaired", pause: null });
 });
 
 it("retries an interrupted delete after restart and releases its key only after confirmation", async () => {

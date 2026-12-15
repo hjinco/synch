@@ -131,6 +131,9 @@ export function stageBlobRecord(
 	const pause = stores.state.readSyncPause();
 	if (pause) return { kind: "sync_paused", reason: pause.reason } as const;
 	const blob = stores.blobs.readBlob(blobId);
+	if (blob && (blob.kind !== "whole" || blob.ioUntil !== null)) {
+		return { kind: "rejected", code: "blob_already_live", sizeBytes } as const;
+	}
 	const limits = stores.state.readVaultLimits();
 	const decision = decideV2BlobStage({
 		blobId,

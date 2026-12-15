@@ -11,7 +11,10 @@ import { runScheduledTasks } from "./scheduled";
 
 export class SyncCoordinator extends CloudflareSyncCoordinator {
 	constructor(ctx: DurableObjectState, env: ManagedEnv) {
-		super(ctx, env, (db) => ({ policyReader: managedPolicy(db, readPolarProductIdsByPlanId(env)) }));
+		super(ctx, env, (db) => ({
+			databaseLimitBytes: 10_000_000_000,
+			policyReader: managedPolicy(db, readPolarProductIdsByPlanId(env)),
+		}));
 	}
 }
 

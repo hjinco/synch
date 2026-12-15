@@ -47,7 +47,7 @@ async function main(): Promise<void> {
 	const webSockets = createNodeWebSocketUpgradeHandler(runtime, config.publicUrl);
 	// Without a custom createServer option, @hono/node-server always creates an HTTP/1 server.
 	const server = serve({
-		fetch: (request) => runtime.fetch(request),
+		fetch: (request, env) => runtime.fetch(request, env),
 		port: config.port,
 		hostname: config.host,
 		serverOptions: {

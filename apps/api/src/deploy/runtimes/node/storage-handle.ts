@@ -15,6 +15,13 @@ export class SqliteCoordinatorStorageHandle implements CoordinatorStorageHandle 
 		this.db = drizzle(sqlite, { schema: doSchema });
 	}
 
+	databaseBytes(): number {
+		// Count pages in use, including index and WAL-backed changes. Free
+		// pages can be reused without waiting for a VACUUM or checkpoint.
+		const read = (name: string) => Number(this.sqlite.pragma(name, { simple: true }));
+		return (read("page_count") - read("freelist_count")) * read("page_size");
+	}
+
 	/**
 	 * Mirrors `DurableObjectStorage["sql"]["exec"]`, which runs the statement
 	 * immediately regardless of whether the caller reads any rows back.

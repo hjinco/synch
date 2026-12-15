@@ -1,3 +1,4 @@
+import type { Http2Bindings, HttpBindings } from "@hono/node-server";
 import { createVaultPurgeWorker } from "../../../server/composition/vault";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { createClient } from "@libsql/client";
@@ -128,7 +129,15 @@ export async function createNodeRuntime(config: NodeRuntimeConfig) {
 	}, 5 * 60 * 1000);
 	sharingRefreshTimer.unref();
 	return {
-		fetch: (request: Request) => application.app.fetch(request),
+		async fetch(request: Request, env?: HttpBindings | Http2Bindings) {
+			const response = await application.app.fetch(request);
+			// A streaming upload can finish early, e.g. on quota or size errors.
+			// Don't reuse an HTTP/1 socket while the adapter drains the request.
+			if (env && !env.incoming.complete && "shouldKeepAlive" in env.outgoing) {
+				env.outgoing.shouldKeepAlive = false;
+			}
+			return response;
+		},
 		coordinatorNamespace,
 		syncTokenVerifier: application.syncTokenVerifier,
 		dispose: async () => {

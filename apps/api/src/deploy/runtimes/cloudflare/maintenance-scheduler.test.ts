@@ -123,6 +123,7 @@ describe("CoordinatorMaintenanceScheduler", () => {
 		const scheduler = new CoordinatorMaintenanceScheduler(ctx);
 		const handlers = {
 			socket_expiry: async () => null,
+			blob_io: async () => null,
 			blob_gc: vi.fn(async () => {
 				throw error;
 			}),
@@ -172,6 +173,7 @@ describe("CoordinatorMaintenanceScheduler", () => {
 		const deferSpy = vi.spyOn(scheduler, "defer");
 		const handlers = {
 			socket_expiry: async () => null,
+			blob_io: async () => null,
 			blob_gc: vi.fn(async () => null),
 			health_summary_flush: vi.fn(async () => {
 				// Mirrors HealthSyncService: defer is a no-op while the overdue

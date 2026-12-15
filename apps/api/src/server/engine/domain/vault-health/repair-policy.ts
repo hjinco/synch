@@ -4,8 +4,10 @@ import { pauseKind } from "./pause-policy";
 export const MAX_REPAIRABLE_STALE_STAGED_BLOBS = 100;
 
 export type SyncRepairIssue =
+	| "pause_changed"
 	| "unsupported_pause_reason"
 	| "referenced_staged_blob"
+	| "blob_deletion_pending"
 	| "blob_storage_delete_failed"
 	| "repair_limit_exceeded";
 

@@ -1,7 +1,8 @@
 import { testId } from "../helpers/uuid";
 import { serve, type ServerType } from "@hono/node-server";
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync, readdirSync } from "node:fs";
+import { once } from "node:events";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { reserveFreePort } from "./port";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,10 +10,10 @@ import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
 import WebSocket from "ws";
 import { type OidcProviderConfig } from "../../src/server/modules/auth/oidc/config";
-import { createNodeRuntime } from "../../src/deploy/targets/node-community/application";
+import { createNodeRuntime, type NodeRuntime } from "../../src/deploy/targets/node-community/application";
 import { createNodeWebSocketUpgradeHandler } from "../../src/deploy/runtimes/node/websocket";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/node/local-disk-object-storage";
-import { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL } from "../../src/server/modules/sync";
+import { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL, type BlobObjectStorage } from "../../src/server/modules/sync";
 import { createApiRequest, createTestApiClient } from "../helpers/api-client";
 
 export const API_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -48,32 +49,47 @@ export function listPublicFiles(dir: string, prefix = ""): string[] {
 
 /** Boots a full self-hosted Node runtime (libSQL app DB + SQLite coordinator + local disk blobs) against an ephemeral port. */
 export async function bootServer(
-	existingDataDir?: string, oidc?: OidcProviderConfig, storage?: LocalDiskBlobObjectStorage,
+	existingDataDir?: string, oidc?: OidcProviderConfig, storage?: BlobObjectStorage,
 ) {
 	const dataDir = existingDataDir ?? mkdtempSync(path.join(tmpdir(), "synch-self-host-e2e-"));
-	const port = await reserveFreePort();
-	const baseUrl = `http://127.0.0.1:${port}`;
-	const runtime = await createNodeRuntime({
-		dataDir,
-		publicUrl: baseUrl,
-		betterAuthSecret: "test-secret-test-secret-test-secret",
-		authAllowedEmails: `${SELF_HOST_ALLOWED_EMAIL},member@test.invalid`,
-		syncTokenSecret: "test-sync-token-secret-test-sync",
-		blobStorage: storage ?? new LocalDiskBlobObjectStorage(path.join(dataDir, "blobs")),
-		oidc,
+	// Keep the bound port while initializing the runtime with its public URL.
+	// A probe that closes first can lose the port to another test worker.
+	let runtime: NodeRuntime | undefined;
+	const server = serve({
+		hostname: "127.0.0.1", port: 0,
+		fetch: (request, env) => runtime?.fetch(request, env) ?? new Response(null, { status: 503 }),
 	});
-	const { wss, handleUpgrade } = createNodeWebSocketUpgradeHandler(runtime, baseUrl);
-	const server = serve({ fetch: (request) => runtime.fetch(request), port });
-	server.on("upgrade", handleUpgrade);
-	await new Promise<void>((resolve) => server.once("listening", resolve));
-	return { dataDir, runtime, server, wss, baseUrl, api: nodeApiClient(baseUrl) };
+	try {
+		await once(server, "listening");
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("Missing self-host test port");
+		const baseUrl = `http://127.0.0.1:${address.port}`;
+		runtime = await createNodeRuntime({
+			dataDir,
+			publicUrl: baseUrl,
+			betterAuthSecret: "test-secret-test-secret-test-secret",
+			authAllowedEmails: `${SELF_HOST_ALLOWED_EMAIL},member@test.invalid`,
+			syncTokenSecret: "test-sync-token-secret-test-sync",
+			blobStorage: storage ?? new LocalDiskBlobObjectStorage(path.join(dataDir, "blobs")),
+			oidc,
+		});
+		const wss = createNodeWebSocketUpgradeHandler(runtime, baseUrl);
+		server.on("upgrade", wss.handleUpgrade);
+		return { dataDir, runtime, server, wss, baseUrl, api: nodeApiClient(baseUrl) };
+	} catch (error) {
+		server.close();
+		await runtime?.dispose();
+		if (existingDataDir === undefined) rmSync(dataDir, { recursive: true, force: true });
+		throw error;
+	}
 }
 
-export function closeServer(server: ServerType, wss: import("ws").WebSocketServer): Promise<void> {
-	return new Promise((resolve) => {
-		wss.close();
-		server.close(() => resolve());
-	});
+export async function closeServer(server: ServerType, wss: ReturnType<typeof createNodeWebSocketUpgradeHandler>) {
+	// The upgrade handler also drains disconnect jobs that still use SQLite.
+	await Promise.all([
+		wss.close(1001, "test shutdown"),
+		new Promise<void>(resolve => server.close(() => resolve())),
+	]);
 }
 
 export async function waitForHealth(baseUrl: string, deadline = Date.now() + 10_000): Promise<void> {

@@ -1,4 +1,4 @@
-export type MaintenanceJobKey = "blob_gc" | "health_summary_flush" | "socket_expiry";
+export type MaintenanceJobKey = "blob_gc" | "blob_io" | "health_summary_flush" | "socket_expiry";
 
 const MAINTENANCE_RETRY_MIN_MS = 30 * 1000;
 const MAINTENANCE_RETRY_MAX_MS = 15 * 60 * 1000;

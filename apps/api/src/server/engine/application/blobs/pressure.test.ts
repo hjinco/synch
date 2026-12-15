@@ -1,3 +1,7 @@
+import { envelope } from "../../../../../test/helpers/metadata-envelope";
+import { createTestRuntime } from "../../../../../test/helpers/engine-runtime";
+import { VaultActivity } from "../vault/activity";
+import { createQuotaReclaimer } from "./pressure";
 import { testBlobKey, testId } from "../../../../../test/helpers/uuid";
 import { afterEach, expect, it, vi } from "vitest";
 import { closeAllTestSqliteCoordinators } from "../../../../../test/helpers/sqlite-coordinator";
@@ -241,6 +245,10 @@ it("rechecks access before a held request can read or mutate a paused vault", as
 		engine.blobs.canRead(author.vaultId, testId("old"), "token"),
 		engine.entries.listStates(author, listPage),
 		engine.entries.commit(author, { mutations: [] }),
+		engine.entries.commitV3(author, { mutations: [{
+			entryId: testId("entry"), mutationId: testId("mutation"), op: "delete",
+			baseRevision: 1, contentRef: null, encryptedMetadata: envelope("deleted"),
+		}] }),
 	].map(request => expect(request).rejects.toMatchObject({ code: "sync_paused" }));
 	engine.vault.setSyncPause(author.vaultId, "maintenance");
 	deletion.release();
@@ -306,4 +314,28 @@ it("coalesces pressure requests, bounds their wait and never spends a pending de
 	deletion.release();
 	await engine.blobs.runGc();
 	expect(usage()).toBe(0);
+});
+
+it("does not let an impossible metadata request suppress a viable multi-pass payload reclamation", async () => {
+	const runtime = createTestRuntime();
+	const activity = new VaultActivity(runtime.now);
+	let used = 1000;
+	const collect = vi.fn(async () => {
+		used -= 100;
+		return "completed" as const;
+	});
+	const request = createQuotaReclaimer({
+		activity, runtime, collect, hasWork: () => used > 0,
+		state: {
+			readStorageUsedBytes: () => used,
+			readVaultLimits: () => ({ storageLimitBytes: 1000, versionHistoryRetentionDays: 1, maxFileSizeBytes: 0 }),
+		},
+	});
+	const invalid = () => request(1001, { maximumUsedBytes: 900, usedBytes: () => used });
+	expect(invalid()).toBeUndefined();
+	const pending = request(250);
+	expect(invalid()).toBeUndefined();
+	await pending;
+	expect(collect).toHaveBeenCalledTimes(3);
+	expect(activity.isPaused).toBe(false);
 });

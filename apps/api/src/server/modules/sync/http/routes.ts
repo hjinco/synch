@@ -1,3 +1,4 @@
+import { createTransferRoutes, type TransferOperations } from "../v3/routes";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -31,12 +32,14 @@ const policyLimitsSchema = z.object({
 
 export function createCoordinatorApp(deps: {
 	services: CoordinatorHttpServices;
+	transfers?: TransferOperations;
 	socketHandshake: CoordinatorSocketHandshake;
 	authorize?: (token: string | null, vaultId: string) => Promise<unknown>;
 	refreshSharing?: (vaultId: string) => Promise<void>;
 	canApplyPolicy?: (vaultId: string) => Promise<boolean>;
 }) {
 	const app = new Hono();
+	if (deps.transfers) app.route("/v1/sync", createTransferRoutes(deps.transfers));
 	app.post("/internal/v1/vaults/:vaultId/sync-pause",
 		vaultParams,
 		zValidator("json", z.object({ reason: z.string().trim().min(1).max(500) })),
@@ -44,6 +47,9 @@ export function createCoordinatorApp(deps: {
 	);
 	app.post("/internal/v1/vaults/:vaultId/sync-resume", vaultParams, (c) =>
 		c.json(deps.services.setSyncPause(c.req.valid("param").vaultId, null)),
+	);
+	app.post("/internal/v1/vaults/:vaultId/sync-resume-client", vaultParams, (c) =>
+		c.json(deps.services.setSyncPause(c.req.valid("param").vaultId, null, "client")),
 	);
 	app.post("/internal/v1/vaults/:vaultId/authorize", vaultParams, async (c) => {
 		if (!deps.authorize) return c.json({ error: "access_unavailable" }, 503);
@@ -73,13 +79,14 @@ export function createCoordinatorApp(deps: {
 		},
 	);
 
-	// The authenticated download handler must not serve logically deleted objects.
+	/** @deprecated Only the v2 blob GET needs this check. V3 authorizes reads by revision. */
 	app.get("/internal/v1/vaults/:vaultId/blobs/:blobId", blobParams, async (c) => {
 		const { vaultId, blobId } = c.req.valid("param");
 		const allowed = await deps.services.canReadBlob(vaultId, blobId, readSyncTokenFromRequest(c.req.raw));
 		return new Response(null, { status: allowed ? 204 : 404 });
 	});
 
+	/** @deprecated Only the v2 blob PUT stages uploads here. Use v3 transfers. */
 	app.put(
 		"/internal/v1/vaults/:vaultId/blobs/:blobId/stage",
 		blobParams,
@@ -107,6 +114,7 @@ export function createCoordinatorApp(deps: {
 		},
 	);
 
+	/** @deprecated Keep until in-flight v2 uploads have finished or aborted. */
 	app.delete(
 		"/internal/v1/vaults/:vaultId/blobs/:blobId/stage",
 		blobParams,

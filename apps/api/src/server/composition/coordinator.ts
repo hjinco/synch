@@ -30,7 +30,7 @@ import { createSyncTokenFeature } from "./sync-access";
 export type CoordinatorApplicationDependencies = {
 	db: AppDb;
 	storage: CoordinatorStorageLifecycle;
-	storageHandle: CoordinatorStorageHandle;
+	storageHandle: CoordinatorStorageHandle & { databaseBytes(): number };
 	blobStorage: BlobObjectRepository;
 	socketGateway: SocketGateway & {
 		openSocket(
@@ -48,6 +48,7 @@ export type CoordinatorApplicationConfig = {
 	configuredLimits?: SubscriptionPlanPolicy["limits"];
 	syncTokenSecret: string;
 	syncTokenTtlSeconds?: number;
+	databaseLimitBytes: number;
 	blobGracePeriodMs?: number;
 	cursorActiveTtlMs?: number;
 };
@@ -65,6 +66,10 @@ export function createCoordinatorApplication(
 	const engine = createVaultEngine({
 		storage: deps.storage,
 		storageHandle: deps.storageHandle,
+		databaseCapacity: {
+			limitBytes: config.databaseLimitBytes,
+			usedBytes: () => deps.storageHandle.databaseBytes(),
+		},
 		blobStorage: deps.blobStorage,
 		socketGateway: deps.socketGateway,
 		socketCounter: deps.socketCounter,
@@ -118,6 +123,7 @@ export function createCoordinatorApplication(
 		prepareStoredVault: engine.prepareStoredVault,
 		authorizeSyncAccess: engine.access.authorizeSyncAccess,
 		app: createCoordinatorApp({
+			transfers: engine,
 			services,
 			socketHandshake: deps.socketGateway,
 			authorize: engine.access.authorize,

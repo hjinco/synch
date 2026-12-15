@@ -1,19 +1,20 @@
 import Database from "better-sqlite3";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { expect, it } from "vitest";
+import { verifyV3Migration } from "../../../../test/helpers/v3-migration";
 import { purgeEntryHistory } from "../../../server/engine/application/blobs/lifecycle";
 import { SqliteCoordinatorUnitOfWork } from "../../../server/engine/adapters/sqlite/unit-of-work";
 import { SqliteCoordinatorStorageHandle } from "./storage-handle";
 import { SqliteCoordinatorStorage } from "./storage-lifecycle";
 
-function installLegacySchema(sqlite: Database.Database) {
+function installLegacySchema(sqlite: Database.Database, version = 8) {
 	const migrations = readMigrationFiles({ migrationsFolder: "./drizzle-do" });
-	for (const migration of migrations.slice(0, 9)) {
+	for (const migration of migrations.slice(0, version + 1)) {
 		for (const statement of migration.sql) sqlite.exec(statement);
 	}
 	sqlite.exec("CREATE TABLE __drizzle_migrations (id SERIAL PRIMARY KEY, hash TEXT NOT NULL, created_at NUMERIC)");
 	sqlite.prepare("INSERT INTO __drizzle_migrations(hash, created_at) VALUES (?, ?)")
-		.run(migrations[8].hash, migrations[8].folderMillis);
+		.run(migrations[version].hash, migrations[version].folderMillis);
 }
 
 it("rolls back the table and index rebuild on an ID collision", async () => {
@@ -128,6 +129,17 @@ it("upgrades populated 0008 vaults without changing identity, history or account
 
 		connections.deleteLocalVaultConnection(user, local);
 		expect(sqlite.prepare("SELECT * FROM local_vault_connections").all()).toEqual([]);
+		expect(sqlite.pragma("integrity_check", { simple: true })).toBe("ok");
+	} finally {
+		sqlite.close();
+	}
+});
+
+it("upgrades a populated 0009 vault and purges shared pages with foreign keys enabled", async () => {
+	const sqlite = new Database(":memory:");
+	try {
+		installLegacySchema(sqlite, 9);
+		await verifyV3Migration(new SqliteCoordinatorStorageHandle(sqlite), new SqliteCoordinatorStorage(sqlite));
 		expect(sqlite.pragma("integrity_check", { simple: true })).toBe("ok");
 	} finally {
 		sqlite.close();

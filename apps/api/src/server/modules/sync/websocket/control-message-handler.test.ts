@@ -321,6 +321,14 @@ describe("coordinator websocket control messages", () => {
 		expect(socketService.sendSocketMessage).toHaveBeenCalledWith("test", {
 			type: "hello_ack", apiVersion: metadata.version,
 			requestId: "request-hello",
+			blockPutBatch: { version: 2, maxItems: 256, maxItemCipherBytes: 131072 },
+			blockGetBatch: { version: 1, maxItems: 256, maxItemCipherBytes: 131072 },
+			socketFiles: { maxCipherBytes: 256 * 1024 + 32, maxInFlight: 32 },
+			objectLimits: {
+				maxBlockCipherBytes: 8 * 1024 * 1024 + 32,
+				maxBatchChildren: 256, maxInlineBlocks: 256, maxPages: 1024, maxBlocksPerPage: 1024,
+				maxPageCipherBytes: 128 * 1024, maxManifestCipherBytes: 128 * 1024,
+			},
 			cursor: 0,
 			presenceSupported: true,
 			reauthenticateAfterMs: expect.any(Number),

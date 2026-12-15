@@ -1,7 +1,11 @@
+import { Buffer } from "node:buffer";
+import { block, objectFixture } from "../../../../../test/helpers/v3-objects";
 import { testId } from "../../../../../test/helpers/uuid";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import * as schema from "../../../db/do";
+import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
+import { V3_UPLOAD_IDLE_MS } from "../../domain/blobs/v3-objects";
 import type { EntryVersionRecord, CommittedEntry } from "../../domain/replication/revision";
 import { claimForDeletion, settleDeletion } from "../../application/blobs/accounting";
 import { purgeEntryHistory } from "../../application/blobs/lifecycle";
@@ -40,6 +44,29 @@ const version: EntryVersionRecord = {
 	createdByUserId: "user",
 	createdByLocalVaultId: testId("local"),
 };
+
+type TestCoordinator = Awaited<ReturnType<typeof createSqliteCoordinator>>;
+
+function traceQueries(sqlite: TestCoordinator["sqlite"], handle: TestCoordinator["handle"]) {
+	const statements: { query: string; params: unknown[] }[] = [];
+	const db = drizzle(sqlite, {
+		schema,
+		logger: { logQuery: (query, params) => statements.push({ query, params }) },
+	});
+	const work = new SqliteCoordinatorUnitOfWork({
+		db,
+		exec(query, ...params) {
+			statements.push({ query, params });
+			return handle.exec(query, ...params);
+		},
+	});
+	function queryPlan() {
+		const plan = statements.flatMap(({ query, params }) =>
+			handle.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params).toArray());
+		return plan.map(row => row.detail).join("\n");
+	}
+	return { work, statements, queryPlan };
+}
 
 describe("coordinator unit of work", () => {
 	it("shares writes with reads across stores and rolls every table back on failure", async () => {
@@ -128,18 +155,7 @@ describe("coordinator unit of work", () => {
 				})).toBe(true);
 			}
 		});
-		const statements: { query: string; params: unknown[] }[] = [];
-		const db = drizzle(sqlite, {
-			schema,
-			logger: { logQuery: (query, params) => statements.push({ query, params }) },
-		});
-		const work = new SqliteCoordinatorUnitOfWork({
-			db,
-			exec(query, ...params) {
-				statements.push({ query, params });
-				return handle.exec(query, ...params);
-			},
-		});
+		const { work, statements, queryPlan } = traceQueries(sqlite, handle);
 		work.run(stores => purgeEntryHistory(stores, version.entryId, 200));
 		const { blobs, versions } = unitOfWork.stores;
 		for (const state of states) {
@@ -154,13 +170,138 @@ describe("coordinator unit of work", () => {
 			expect.stringMatching(/^\s*update\b/i),
 			expect.stringMatching(/^\s*delete\b/i),
 		]);
-		const plan = statements.flatMap(({ query, params }) =>
-			handle.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params).toArray());
-		const details = plan.map(row => row.detail).join("\n");
+		const details = queryPlan();
 		expect(details).toMatch(/SEARCH blobs USING .*\(blob_id=\?\)/);
 		expect(details).toContain("idx_entries_blob_id");
 		expect(details).toContain("idx_entry_versions_blob_expires_at");
 		expect(details).not.toMatch(/SCAN (entries|entry_versions|blobs)\b/);
+	});
+
+	it("uses bounded index reads to expire transfers and detach a batch of shared parents", async () => {
+		const { sqlite, handle } = await createSqliteCoordinator();
+		const { start } = objectFixture(handle, { now: () => 100 });
+		const roots = Array.from({ length: 90 }, (_, i) => testId(`parent-${i}`));
+		const child = testId("shared-block");
+		for (const root of roots) {
+			const upload = start(root, "block", 1);
+			upload.attach(root, [block(child, root === roots[0] ? "new" : "reuse")]);
+			if (root === roots[0]) upload.confirm(child);
+		}
+		const { work, statements, queryPlan } = traceQueries(sqlite, handle);
+		work.run(stores => {
+			const now = 100 + V3_UPLOAD_IDLE_MS;
+			stores.gc.expireTransfers(now, 100);
+			const ids = stores.gc.dueBlobIds(now, 100, now);
+			const claims = claimForDeletion(stores, ids, id => id, now, now);
+			expect(claims).toHaveLength(90);
+			expect(settleDeletion(stores, claims)).toHaveLength(90);
+		});
+		expect(statements.filter(({ query }) => /DELETE FROM object_members/i.test(query))).toHaveLength(1);
+		expect(Math.max(...statements.map(s => s.params.length))).toBeLessThanOrEqual(100);
+		const details = queryPlan();
+		expect(details).toContain("idx_transfer_ttl");
+		expect(details).toContain("idx_transfer_root");
+		expect(details).toContain("idx_members_child");
+		expect(details).toContain("idx_receipt_expiry");
+		expect(details).toMatch(/SEARCH object_members USING PRIMARY KEY .parent_id=/);
+		expect(details).not.toMatch(/SCAN (entries|entry_versions|blobs|object_members|transfers|mutation_receipts)\b/);
+	});
+
+	it("expires transfers and receipts in bounded passes without retiring a sealed upload early", async () => {
+		const { handle } = await createSqliteCoordinator();
+		const { start, read, work } = objectFixture(handle, { now: () => 100 });
+		const rootId = testId("sealed");
+		const uploadExpiry = 100 + V3_UPLOAD_IDLE_MS;
+		start(rootId, null, 0).confirm(rootId);
+		const { db } = handle;
+		const { mutationReceipts, transfers } = schema;
+		work.run(() => {
+			for (let i = 0; i < 101; i++) {
+				const id = testId(`lease-${i}`);
+				const identity = { userId: "user", localVaultId: testId("device"), entryId: testId("entry") };
+				db.insert(transfers).values({
+					...identity, transferId: id, rootId, phase: "open", direction: "read", expiresAt: 200,
+				}).run();
+				db.insert(mutationReceipts).values({
+					...identity, mutationId: id, revision: 1, cursor: i + 1,
+					requestHash: Buffer.alloc(32), expiresAt: 200,
+				}).run();
+			}
+		});
+		const expire = (now: number) => work.run(({ gc }) => {
+			gc.expireTransfers(now, 100);
+			return gc.nextDeadline(now);
+		});
+		expect(expire(199)).toBe(200);
+		expect(expire(200)).toBe(200);
+		expect(db.select().from(transfers).all()).toHaveLength(2);
+		expect(db.select().from(mutationReceipts).all()).toHaveLength(1);
+		expect(expire(200)).toBe(uploadExpiry);
+		expect(db.select().from(transfers).all()).toMatchObject([{ rootId, phase: "sealed" }]);
+		expect(db.select().from(mutationReceipts).all()).toEqual([]);
+		expect(read(rootId)?.state).toBe("live");
+		expect(expire(uploadExpiry)).toBe(uploadExpiry + V3_DELETE_GRACE_MS);
+		expect(read(rootId)?.state).toBe("pending_delete");
+	});
+
+	it("inserts a full declaration in bounded groups and preserves every edge", async () => {
+		const { sqlite, handle } = await createSqliteCoordinator();
+		const { work, statements } = traceQueries(sqlite, handle);
+		const rootId = testId("manifest");
+		const { start } = objectFixture(handle, { now: () => 100 });
+		const { rootGeneration } = start(rootId, "block", 256);
+		const ids = Array.from({ length: 256 }, (_, i) => testId(`child-${i}`)).sort();
+		work.run(({ objects }) => {
+			const rows = ids.map(blobId => ({
+				blobId, sizeBytes: 64, kind: "block" as const, storageGeneration: testId(`generation-${blobId}`),
+				ownerEntryId: testId("entry"), pageMembers: null,
+			}));
+			expect(objects.insertChildren(rows, rootGeneration, 100)).toBe(true);
+			objects.addEdges(ids.map(childId => ({ parentId: rootId, childId, declarationBatch: 0, createdHere: true })));
+		});
+		expect(statements.length).toBeLessThanOrEqual(37);
+		expect(Math.max(...statements.map(s => s.params.length))).toBeLessThanOrEqual(100);
+		expect(work.stores.objects.batch(rootId, 0).map(row => row.blobId)).toEqual(ids);
+	});
+
+	it("looks up reused children by ID even with a backlog of pending deletions", async () => {
+		const { sqlite, handle } = await createSqliteCoordinator();
+		const { work, statements, queryPlan } = traceQueries(sqlite, handle);
+		const ids = Array.from({ length: 256 }, (_, i) => testId(`reuse-${i}`));
+		work.run(({ objects }) => {
+			objects.readMany(ids);
+			objects.revive(ids);
+		});
+		expect(statements).toHaveLength(6);
+		expect(Math.max(...statements.map(s => s.params.length))).toBeLessThanOrEqual(100);
+		expect(queryPlan()).not.toMatch(/SCAN blobs|idx_blobs_state_delete_after/);
+	});
+
+	it("seeks active uploads and late declaration batches without scanning the vault", async () => {
+		const { sqlite, handle } = await createSqliteCoordinator();
+		const { work, queryPlan } = traceQueries(sqlite, handle);
+		const { uploads, objects, leases } = work.stores;
+		const rootId = testId("manifest");
+		const pageId = testId("last-page");
+		const mutationId = testId("mutation");
+		const localVaultId = testId("device");
+		work.stores.receipts.read(localVaultId, mutationId, 100);
+		uploads.writers({
+			rootId, localVaultId, mutationId, userId: "user", entryId: testId("entry"), transferId: testId("upload"),
+			requestHash: Buffer.alloc(32), baseRevision: 0, memberKind: "page", expectedMembers: 1024, expiresAt: 1000,
+		});
+		leases.referencesRevision({ entryId: testId("entry"), rootId, revision: 5 }, 100);
+		objects.lastMember(rootId);
+		uploads.previousPage(rootId, pageId);
+		objects.batch(pageId, 3);
+		objects.hasMember(pageId, testId("block"));
+		const details = queryPlan();
+		expect(details).toContain("idx_active_upload_mutation");
+		expect(details).toContain("idx_entry_versions_revision");
+		expect(details).toMatch(/idx_(one_writer|transfer_root)/);
+		expect(details).toContain("idx_members_child");
+		expect(details).toMatch(/SEARCH object_members USING PRIMARY KEY \(parent_id=\? AND declaration_batch=\?/);
+		expect(details).not.toMatch(/SCAN (blobs|object_members|transfers|mutation_receipts)\b|USE TEMP B-TREE/);
 	});
 
 	it("binds storage keys in the transaction and rolls back a failed key lookup", async () => {

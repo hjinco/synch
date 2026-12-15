@@ -1,6 +1,7 @@
 import type { ZodError } from "zod";
 import type { SessionErrorMessage } from "./responses";
 import { clientControlMessageSchema } from "./requests";
+import { decodeBlockCommit, invalidFileRequest } from "../v3/socket-files";
 
 export function parseClientControlMessage(value: unknown) {
 	return clientControlMessageSchema.safeParse(value);
@@ -17,9 +18,7 @@ export function formatClientControlMessageError(error: ZodError): string {
 }
 
 export function decodeSocketMessage(frame: string | null | ArrayBuffer) {
-	if (typeof frame !== "string") {
-		return frameError("invalid_message", "binary websocket messages are not supported");
-	}
+	if (typeof frame !== "string") return frame ? decodeBlockCommit(frame) : invalidFileRequest(null);
 	let value: unknown;
 	try {
 		value = JSON.parse(frame);
@@ -27,7 +26,14 @@ export function decodeSocketMessage(frame: string | null | ArrayBuffer) {
 		return frameError("invalid_json", "websocket message must be valid json");
 	}
 	const parsed = parseClientControlMessage(value);
-	return parsed.success ? parsed.data : frameError("invalid_message", formatClientControlMessageError(parsed.error));
+	if (parsed.success) return parsed.data;
+	if (value && typeof value === "object" && "type" in value &&
+		(value.type === "get_object" || value.type === "put_block_commit")) return invalidFileRequest(value, value.type);
+	return frameError("invalid_message", formatClientControlMessageError(parsed.error));
+}
+
+export function isSocketDecodeError(parsed: ReturnType<typeof decodeSocketMessage>) {
+	return parsed.type === "session_error" || parsed.type === "put_block_commit_result" || parsed.type === "get_object_failed";
 }
 
 function frameError(code: string, message: string): SessionErrorMessage {

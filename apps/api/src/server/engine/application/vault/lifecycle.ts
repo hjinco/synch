@@ -1,3 +1,4 @@
+import { check } from "../errors";
 import type { VaultConnections } from "../ports/session";
 import type { CoordinatorStateStore } from "../ports/coordinator-state-store";
 import type { VaultStateLimits } from "../../domain/vault-health/state";
@@ -18,6 +19,7 @@ type Dependencies = {
 
 export function createLifecycle(deps: Dependencies) {
 	let purged = false;
+	let initializing: { vaultId: string; ready: Promise<void> } | undefined;
 
 	async function prepareStoredVault(expectedVaultId?: string) {
 		// Node derives the ID from the filename. An empty file is valid.
@@ -26,12 +28,26 @@ export function createLifecycle(deps: Dependencies) {
 	}
 
 	async function ensureVaultState(vaultId: string): Promise<void> {
-		if (deps.state.vaultStateExistsFor(vaultId)) {
-			return;
+		check(!purged, "not_found");
+		if (deps.state.vaultStateExistsFor(vaultId)) return;
+		if (initializing) {
+			check(initializing.vaultId === vaultId, "vault_mismatch");
+			return initializing.ready;
 		}
 
-		const initialLimits = await deps.initialLimits.readInitialVaultLimits(vaultId);
-		deps.state.ensureVaultState(vaultId, initialLimits);
+		const ready = deps.initialLimits.readInitialVaultLimits(vaultId).then(limits => {
+			check(!purged, "not_found");
+			// An intervening policy push may already have initialized this vault.
+			if (!deps.state.vaultStateExistsFor(vaultId)) deps.state.ensureVaultState(vaultId, limits);
+		}).finally(() => { initializing = undefined; });
+		initializing = { vaultId, ready };
+		return ready;
+	}
+
+	function acceptInitialPolicy(vaultId: string, limits: VaultStateLimits) {
+		if (!purged && initializing?.vaultId === vaultId && !deps.state.vaultStateExistsFor(vaultId)) {
+			deps.state.ensureVaultState(vaultId, limits);
+		}
 	}
 
 	async function purge(vaultId: string) {
@@ -42,5 +58,5 @@ export function createLifecycle(deps: Dependencies) {
 		await deps.purgeState();
 	}
 
-	return { prepareStoredVault, ensureVaultState, purge, isPurged: () => purged };
+	return { prepareStoredVault, ensureVaultState, acceptInitialPolicy, purge, isPurged: () => purged };
 }

@@ -1,5 +1,6 @@
 import { testId } from "../../helpers/uuid";
-import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { describe, expect, it, vi } from "vitest";
 
 import {
 	apiRequest,
@@ -18,7 +19,9 @@ describe("blob upload: declared-size enforcement", () => {
 		// Declares 1 byte, but streams far more. The native fixed-length stream
 		// should stop the source shortly after the declared length.
 		let bytesProduced = 0;
+		const cancel = vi.fn();
 		const oversizedBody = new ReadableStream<Uint8Array>({
+			cancel,
 			pull(controller) {
 				if (bytesProduced >= 10 * 1024 * 1024) {
 					controller.close();
@@ -42,6 +45,9 @@ describe("blob upload: declared-size enforcement", () => {
 		});
 
 		expect(uploaded.status).toBe(400);
+		expect(await uploaded.json()).toMatchObject({ error: "size_mismatch" });
+		await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+		expect(await env.SYNC_BLOBS.head(primary.vaultId + "/" + blobId)).toBeNull();
 		expect(bytesProduced).toBeLessThan(1024 * 1024);
 	});
 

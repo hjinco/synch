@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import type { BlobObjectStorage } from "../../../server/modules/sync";
+import { ciphertextReader } from "./ciphertext-stream";
 import { consumeUploadBody } from "./upload-body";
 
 export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
@@ -27,34 +28,102 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 		}
 	}
 
+	readonly authoritativeAbsence = true;
+
+	openCiphertext(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
+		const reader = ciphertextReader(body, signal);
+		const temporaryPath = this.partPath();
+		let published = false;
+		return {
+			prepare: async (_key: string, size: number, checksum: Uint8Array) => {
+				await mkdir(this.uploadsDir, { recursive: true });
+				await writeFile(temporaryPath, reader.chunks(size, checksum), { flag: "wx", flush: true });
+			},
+			put: async (key: string) => {
+				const target = this.resolveKeyPath(key);
+				await mkdir(path.dirname(target), { recursive: true });
+				await rename(temporaryPath, target);
+				published = true;
+				await this.ensureDurable(key);
+				return "stored" as const;
+			},
+			close: async () => {
+				reader.close();
+				if (!published) await this.discardPart(temporaryPath);
+			},
+		};
+	}
+
+	async putCiphertext(key: string, bytes: Uint8Array<ArrayBuffer>) {
+		// The caller has verified this private buffer. Only a complete write
+		// followed by an atomic rename makes the generation visible.
+		await this.writeAtomically(key, async temp => {
+			await writeFile(temp, bytes, { flag: "wx", flush: true });
+			return true;
+		});
+		await this.ensureDurable(key);
+		return "stored" as const;
+	}
+
+	async ensureDurable(key: string) {
+		// Persist the rename and the links to any newly created ancestors.
+		// Concurrent mkdir calls can each observe directories created by another
+		// writer, so neither writer can rely on its own mkdir result alone.
+		const root = path.resolve(this.baseDir);
+		let directory = path.dirname(this.resolveKeyPath(key));
+		for (;;) {
+			const handle = await open(directory, "r");
+			try {
+				await handle.sync();
+			} finally {
+				await handle.close();
+			}
+			if (directory === root) return;
+			directory = path.dirname(directory);
+		}
+	}
+
 	async upload(
 		key: string,
 		body: ReadableStream<Uint8Array>,
 		declaredSizeBytes: number,
 	): Promise<{ size: number; sizeMismatch: boolean }> {
-		const filePath = this.resolveKeyPath(key);
-		await mkdir(path.dirname(filePath), { recursive: true });
-		await mkdir(this.uploadsDir, { recursive: true });
-		const temporaryPath = path.join(this.uploadsDir, `${randomUUID()}.part`);
-		let completed = false;
-		try {
+		const stored = await this.writeAtomically(key, async temporaryPath => {
 			const written = await consumeUploadBody(body, declaredSizeBytes, (readable) =>
 				pipeline(
 					Readable.fromWeb(readable as unknown as import("node:stream/web").ReadableStream),
 					createWriteStream(temporaryPath, { flags: "wx" }),
 				),
 			);
-			if (written.sizeMismatch) return written;
+			return !written.sizeMismatch;
+		});
+		return { size: stored ? declaredSizeBytes : 0, sizeMismatch: !stored };
+	}
+
+	private async writeAtomically(key: string, write: (temporaryPath: string) => Promise<boolean>) {
+		const filePath = this.resolveKeyPath(key);
+		await mkdir(path.dirname(filePath), { recursive: true });
+		await mkdir(this.uploadsDir, { recursive: true });
+		const temporaryPath = this.partPath();
+		let completed = false;
+		try {
+			if (!await write(temporaryPath)) return false;
 			await rename(temporaryPath, filePath);
 			completed = true;
-			return { size: declaredSizeBytes, sizeMismatch: false };
+			return true;
 		} finally {
-			if (!completed) {
-				await rm(temporaryPath, { force: true }).catch(() => {
-					console.warn("[blob-storage] incomplete upload cleanup failed", { key, temporaryPath });
-				});
-			}
+			if (!completed) await this.discardPart(temporaryPath);
 		}
+	}
+
+	private partPath() {
+		return path.join(this.uploadsDir, `${randomUUID()}.part`);
+	}
+
+	private async discardPart(temporaryPath: string) {
+		await rm(temporaryPath, { force: true }).catch(() => {
+			console.warn("[blob-storage] incomplete upload cleanup failed", { temporaryPath });
+		});
 	}
 
 	async download(key: string): Promise<ReadableStream<Uint8Array> | null> {
@@ -87,11 +156,21 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 	}
 
 	private resolveKeyPath(key: string): string {
-		if (key.split("/").includes("..")) {
+		const segments = key.split("/");
+		if (segments.includes("..")) {
 			throw new Error(`blob key must not contain ".." segments: ${key}`);
 		}
+		// Keep the legacy file "v3" separate. Both IDs are UUIDs, so a dot
+		// separates them without creating a directory for every object.
+		let diskKey = key;
+		if (segments[1] === "v3" && segments.length > 2) {
+			const [vault, , directory, id, generation] = segments;
+			diskKey = segments.length === 5 && id && generation
+				? `${vault}/.v3/${directory}/${id}.${generation}`
+				: `${vault}/.v3/${segments.slice(2).join("/")}`;
+		}
 		const resolvedBase = path.resolve(this.baseDir);
-		const resolved = path.resolve(resolvedBase, key);
+		const resolved = path.resolve(resolvedBase, diskKey);
 		if (resolved !== resolvedBase && !resolved.startsWith(resolvedBase + path.sep)) {
 			throw new Error(`blob key escapes storage base directory: ${key}`);
 		}

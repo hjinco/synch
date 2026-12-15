@@ -1,10 +1,10 @@
 import type { BlobReferenceFacts, BlobState } from "./model";
 
 export type V2BlobFacts =
-	| { state: Exclude<BlobState, "pending_delete"> }
+	| { state: Exclude<BlobState, "pending_delete">; deleteAfter: number | null }
 	| { state: "pending_delete"; references: BlobReferenceFacts };
 
-export type PublicationStatus = "available" | "missing_object" | "missing_row";
+export type PublicationStatus = "already_live" | "available" | "missing_object" | "missing_row";
 
 /** V2 exposes staged uploads. Only a retiring object needs a current entry
  * or unexpired history. Additional GC protections must never grant access. */
@@ -33,5 +33,6 @@ export function v2PublicationStatus(
 ): PublicationStatus {
 	if (!input.exists) return "missing_object";
 	if (!input.blob) return "missing_row";
+	if (input.blob.state === "live" && input.blob.deleteAfter === null) return "already_live";
 	return visibleV2Blob(input.blob) ? "available" : "missing_object";
 }

@@ -10,12 +10,10 @@ import {
 	resolveMutationReplay,
 	type EntryMutationDecision,
 } from "../../domain/replication/entry-policy";
-import type { MutationOrigin } from "../../domain/replication/history-policy";
+import { historyExpiry, type MutationOrigin } from "../../domain/replication/history-policy";
 import { persistMutation } from "./persist-mutation";
 import { planV2Commit, prepareV2Batch, type BatchItem } from "./commit-replay";
 import type { CommitMutationBatchResult, Mutation, CommitResult } from "../../domain/replication/types";
-
-const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
 type Dependencies = {
 	blobLocks: BlobOperationLocks;
@@ -56,15 +54,16 @@ export function createCommit({
 			// Access and entry heads may have changed during object preflight.
 			requireAccess(author, stores.state);
 			const initialCursor = stores.state.currentCursor();
-			const versionExpiresAt = now + stores.state.readVersionHistoryRetentionDays() * DAY_IN_MS;
+			const versionExpiresAt = historyExpiry(now, stores.state.readVersionHistoryRetentionDays());
 			const results: CommitMutationBatchResult[] = [];
 			let broadcastCursor: number | null = null;
 			let gcAt: number | null = null;
 			let highestResponseCursor: number | null = null;
-			for (const { mutation, duplicate } of batch) {
+			for (const { mutation, duplicate, rejection } of batch) {
 				const current = duplicate ? null : stores.entries.readEntry(mutation.entryId);
 				const decision: EntryMutationDecision =
 					resolveMutationReplay(mutation, current, duplicate) ??
+					rejection ??
 					rejectStaleMutation(mutation, current) ??
 					decideNewEntryMutation({
 						mutation,

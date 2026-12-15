@@ -19,6 +19,7 @@ export function createSyncAccessFeature(config: {
 	return {
 		tokenVerifier,
 		requestTokenVerifier: createRequestTokenVerifier(tokenVerifier),
+		transferVerifier: createRequestTokenVerifier(new VerifySyncTokenService(codec)),
 		tokenIssuer: new IssueSyncTokenService({
 			vault: config.vaultService,
 			signer: codec,

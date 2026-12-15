@@ -3,14 +3,15 @@ import { canReadV2Blob, v2PublicationStatus, type V2BlobFacts } from "./access-p
 import { decideBlobCollection } from "./gc-policy";
 
 it.each([
-	{ state: "staged", allowed: true },
-	{ state: "live", allowed: true },
-	{ state: "deleting", allowed: false },
-	{ state: "unknown", allowed: false },
-])("checks v2 reads and publication for $state", ({ state, allowed }) => {
-	const blob = { state } as V2BlobFacts;
-	expect(canReadV2Blob(blob)).toBe(allowed);
-	expect(v2PublicationStatus({ exists: true, blob })).toBe(allowed ? "available" : "missing_object");
+	{ state: "staged", deleteAfter: 100, status: "available" },
+	{ state: "live", deleteAfter: null, status: "already_live" },
+	{ state: "live", deleteAfter: 100, status: "available" },
+	{ state: "deleting", deleteAfter: 100, status: "missing_object" },
+	{ state: "unknown", deleteAfter: null, status: "missing_object" },
+])("checks v2 reads and publication for $state with deadline $deleteAfter", ({ state, deleteAfter, status }) => {
+	const blob = { state, deleteAfter } as V2BlobFacts;
+	expect(canReadV2Blob(blob)).toBe(status !== "missing_object");
+	expect(v2PublicationStatus({ exists: true, blob })).toBe(status);
 });
 
 it("distinguishes missing reservations from missing objects at commit", () => {

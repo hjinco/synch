@@ -1,6 +1,8 @@
+import { SyncCoordinatorApplicationError } from "../errors";
+import type { VaultActivity } from "./activity";
 import type { BlobDeletion } from "../blobs/deletion";
 import type { BlobGc } from "../blobs/gc";
-import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
+import { staleStagedBlobId, STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import { assessRepair, finishRepair, MAX_REPAIRABLE_STALE_STAGED_BLOBS, type SyncRepairResult } from "../../domain/vault-health/repair-policy";
 import type { ReportError } from "../ports/runtime";
@@ -12,6 +14,22 @@ type Dependencies = {
 	stores: Pick<CoordinatorStores, "blobs" | "state">;
 	gc: Pick<BlobGc, "readNextGcAt" | "scheduleNow">;
 };
+
+// A second repair must not mistake the first repair's in-flight deletes
+// for an empty staging area and resume the vault too early.
+export function createSyncRepair(activity: VaultActivity, deps: Dependencies) {
+	let active: { vaultId: string; task: Promise<SyncRepairResult> } | undefined;
+	return function repair(vaultId: string): Promise<SyncRepairResult> {
+		if (active) {
+			if (active.vaultId !== vaultId) return Promise.reject(new SyncCoordinatorApplicationError("vault_mismatch"));
+			return active.task;
+		}
+		const task = activity.run(() => repairSyncState(deps, vaultId))
+			.finally(() => { active = undefined; });
+		active = { vaultId, task };
+		return task;
+	};
+}
 
 export async function repairSyncState(
 	{ stores, deletion, gc, now: readTime, reportError }: Dependencies,
@@ -62,16 +80,21 @@ export async function repairSyncState(
 		}
 	}
 
+	// Scheduling can yield to a new pause. Keep the final checks and clear synchronous.
+	await gc.scheduleNow(now);
 	const remainingStaleBlobs = stores.blobs.listStaleStagedBlobs(
 		now - STAGED_BLOB_STALE_MS,
 		MAX_REPAIRABLE_STALE_STAGED_BLOBS + 1,
 	);
 	const nextGcAt = gc.readNextGcAt(now);
 
-	// Retry unfinished deletes via the same durable scheduler.
-	await gc.scheduleNow(now);
-
-	const result = finishRepair(pause, deletedStagedBlobCount, remainingStaleBlobs.length, nextGcAt, issue);
+	const current = stores.state.readSyncPause();
+	if (current?.pausedAt !== pause?.pausedAt || current?.reason !== pause?.reason) issue ??= "pause_changed";
+	// A GC claim or a failed delete moves the triggering blob out of the
+	// staged index. Wait for storage confirmation before clearing its pause.
+	const trigger = current && staleStagedBlobId(current.reason);
+	if (trigger && stores.blobs.readBlob(trigger)?.state === "deleting") issue ??= "blob_deletion_pending";
+	const result = finishRepair(current, deletedStagedBlobCount, remainingStaleBlobs.length, nextGcAt, issue);
 	if (pause && result.status === "repaired") stores.state.clearSyncPause();
 	return result;
 }

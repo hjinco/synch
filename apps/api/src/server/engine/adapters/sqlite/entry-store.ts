@@ -1,9 +1,10 @@
+import { revisionContent } from "../../domain/replication/projections";
 import type {
 	CurrentEntry,
 	CommittedEntry,
 	MutationHead,
 } from "../../domain/replication/revision";
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import { compareIds, idBatches } from "./id-batches";
 
 import * as doSchema from "../../../db/do";
@@ -45,6 +46,7 @@ export class CoordinatorEntryStore {
 			revision: entries.revision,
 			blobId: entries.blobId,
 			blobSize: blobs.sizeBytes,
+			kind: blobs.kind,
 			encryptedMetadata: entries.encryptedMetadata,
 			deleted: entries.deleted,
 			updatedSeq: entries.updatedSeq,
@@ -63,8 +65,9 @@ export class CoordinatorEntryStore {
 			rows.sort((a, b) => a.updatedSeq - b.updatedSeq || compareIds(a.entryId, b.entryId));
 			rows.length = Math.min(rows.length, limit);
 		}
-		return rows.map(row => ({
+		return rows.map(({ kind, ...row }) => ({
 			...row,
+			...revisionContent(row.deleted ? null : row.blobId, kind, row.blobSize),
 			blobSize: row.deleted ? null : row.blobSize,
 			deleted: Boolean(row.deleted),
 		}));
@@ -84,12 +87,10 @@ export class CoordinatorEntryStore {
 		})
 			.from(entries)
 			.where(and(
-				eq(entries.deleted, 1),
+				sql`${entries.deleted} = 1`,
 				gt(entries.revision, 0),
-				before ? or(
-					lt(entries.updatedAt, before.deletedAt),
-					and(eq(entries.updatedAt, before.deletedAt), lt(entries.entryId, before.entryId)),
-				) : undefined,
+				before ? sql`(${entries.updatedAt}, ${entries.entryId}) <
+					(${before.deletedAt}, ${sql.param(before.entryId, entries.entryId)})` : undefined,
 				exists(this.handle.db.select({ id: entryVersions.entryId }).from(entryVersions).where(and(
 					eq(entryVersions.entryId, entries.entryId),
 					eq(entryVersions.opType, "upsert"),
@@ -144,34 +145,13 @@ export class CoordinatorEntryStore {
 			: null;
 	}
 	upsertEntry(input: CommittedEntry): void {
-		this.handle.db
+		const { entryId, deleted, ...revision } = input;
+		const values = { ...revision, deleted: deleted ? 1 : 0 };
+		const saved = this.handle.db
 			.insert(doSchema.entries)
-			.values({
-				entryId: input.entryId,
-				revision: input.revision,
-				blobId: input.blobId,
-				encryptedMetadata: input.encryptedMetadata,
-				deleted: input.deleted ? 1 : 0,
-				updatedSeq: input.updatedSeq,
-				updatedAt: input.updatedAt,
-				updatedByUserId: input.updatedByUserId,
-				updatedByLocalVaultId: input.updatedByLocalVaultId,
-				lastMutationId: input.lastMutationId,
-			})
-			.onConflictDoUpdate({
-				target: doSchema.entries.entryId,
-				set: {
-					revision: input.revision,
-					blobId: input.blobId,
-					encryptedMetadata: input.encryptedMetadata,
-					deleted: input.deleted ? 1 : 0,
-					updatedSeq: input.updatedSeq,
-					updatedAt: input.updatedAt,
-					updatedByUserId: input.updatedByUserId,
-					updatedByLocalVaultId: input.updatedByLocalVaultId,
-					lastMutationId: input.lastMutationId,
-				},
-			})
-			.run();
+			.values({ entryId, ...values })
+			.onConflictDoUpdate({ target: doSchema.entries.entryId, set: values })
+			.returning({ revision: doSchema.entries.revision }).get();
+		if (saved?.revision !== input.revision) throw new Error("Could not persist entry revision");
 	}
 }

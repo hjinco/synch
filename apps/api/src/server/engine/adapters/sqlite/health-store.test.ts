@@ -1,8 +1,10 @@
 import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
+import { objectFixture } from "../../../../../test/helpers/v3-objects";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { PENDING_DELETE_STALE_MS } from "../../domain/vault-health/health-policy";
+import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
+import { evaluateHealth, PENDING_DELETE_STALE_MS } from "../../domain/vault-health/health-policy";
 import { CoordinatorHealthStore } from "./health-store";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 import {
@@ -42,6 +44,21 @@ describe("sqlite backend: health summary", () => {
 			entryCount: 1,
 			websocketCount: 3,
 		});
+	});
+
+	it("counts v3 reservations but only warns about stale legacy uploads", async () => {
+		const { handle, healthStore, blobStore } = await createSqliteCoordinator();
+		const { start } = objectFixture(handle, { now: () => 0 });
+		const now = STAGED_BLOB_STALE_MS;
+		start(testId("manifest"), "block", 1);
+		const snapshot = healthStore.readHealthSnapshot(now, 0)!;
+		expect(snapshot).toMatchObject({ stagedBlobCount: 1, oldestStagedBlobAgeMs: null });
+		expect(evaluateHealth(snapshot, now).reasons).not.toContain("staged_blob_stale");
+
+		blobStore.persistStage(testId("legacy"), { now: 1, sizeBytes: 64, deleteAfter: now });
+		const mixed = healthStore.readHealthSnapshot(now + 1, 0)!;
+		expect(mixed).toMatchObject({ stagedBlobCount: 2, oldestStagedBlobAgeMs: now });
+		expect(evaluateHealth(mixed, now + 1).reasons).toContain("staged_blob_stale");
 	});
 
 	it("counts version-pinned pending_delete as census only", async () => {

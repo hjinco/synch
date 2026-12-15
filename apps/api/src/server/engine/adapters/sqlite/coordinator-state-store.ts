@@ -187,26 +187,28 @@ export class CoordinatorStateStore {
 		this.handle.db
 			.update(doSchema.coordinatorState)
 			.set({
+				usageEpoch: sql`${doSchema.coordinatorState.usageEpoch} + 1`,
 				storageUsedBytes: sql`max(0, ${doSchema.coordinatorState.storageUsedBytes} + ${delta})`,
 			})
 			.where(eq(doSchema.coordinatorState.id, 1))
 			.run();
 	}
-	pauseSync(now: number, reason: string): void {
+	pauseSync(now: number, reason: string, replaceReason = false): void {
 		this.handle.db
 			.update(doSchema.coordinatorState)
 			.set({
 				syncPausedAt: sql`coalesce(${doSchema.coordinatorState.syncPausedAt}, ${now})`,
-				syncPauseReason: sql`coalesce(${doSchema.coordinatorState.syncPauseReason}, ${reason})`,
+				syncPauseReason: replaceReason ? reason : sql`coalesce(${doSchema.coordinatorState.syncPauseReason}, ${reason})`,
 			})
 			.where(eq(doSchema.coordinatorState.id, 1))
 			.run();
 	}
 	saveCommit(cursor: number, now: number): void {
-		this.handle.db
+		const saved = this.handle.db
 			.update(doSchema.coordinatorState)
 			.set({ currentCursor: cursor, lastCommitAt: now })
 			.where(eq(doSchema.coordinatorState.id, 1))
-			.run();
+			.returning({ cursor: doSchema.coordinatorState.currentCursor }).get();
+		if (saved?.cursor !== cursor) throw new Error("Could not persist commit cursor");
 	}
 }

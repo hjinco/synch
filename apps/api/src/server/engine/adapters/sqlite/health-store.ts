@@ -1,5 +1,5 @@
 import type { SQL } from "drizzle-orm";
-import { eq, gte, inArray, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, sql } from "drizzle-orm";
 
 import type { VaultHealthSnapshot } from "../../application/ports/health-store";
 import * as doSchema from "../../../db/do";
@@ -53,9 +53,12 @@ export class CoordinatorHealthStore {
 					doSchema.blobs,
 					collectiblePendingDelete(now),
 				),
-				oldestStagedBlobAt: sql<
-					number | null
-				>`(SELECT min(${doSchema.blobs.lastUploadedAt}) FROM ${doSchema.blobs} WHERE ${eq(doSchema.blobs.state, "staged")})`,
+				// V3 reservations expire with their transfer. Only legacy uploads use the stale-stage warning.
+				oldestStagedBlobAt: sql<number | null>`(SELECT min(${doSchema.blobs.lastUploadedAt})
+					FROM ${doSchema.blobs} WHERE ${and(
+						eq(doSchema.blobs.state, "staged"),
+						eq(doSchema.blobs.kind, "whole"),
+					)})`,
 				oldestPendingDeleteAt: sql<
 					number | null
 				>`(SELECT min(${doSchema.blobs.deleteAfter}) FROM ${doSchema.blobs} WHERE ${collectiblePendingDelete(now)})`,

@@ -3,7 +3,30 @@ import type { BlobObjectStorage } from "../../../server/modules/sync";
 const R2_LIST_BATCH_SIZE = 1000;
 
 export class R2BlobObjectStorage implements BlobObjectStorage {
+	readonly verifiesPutChecksum = true;
 	constructor(private readonly bucket: R2Bucket) {}
+
+	async putCiphertext(key: string, bytes: Uint8Array<ArrayBuffer>, checksum: Uint8Array<ArrayBuffer>) {
+		return this.putVerified(key, bytes, bytes.byteLength, checksum);
+	}
+
+	async putVerified(key: string, body: Uint8Array<ArrayBuffer> | ReadableStream<Uint8Array>, size: number, checksum: Uint8Array) {
+		let object;
+		try {
+			object = await this.bucket.put(key, body, { sha256: checksum });
+		} catch (error) {
+			// Workers exposes R2 BadDigest as a numeric suffix. Other failures
+			// may be lost acknowledgments and must go through recovery.
+			if (error instanceof Error && error.message.endsWith("(10037)")) return "checksum_mismatch" as const;
+			throw error;
+		}
+		const digest = object?.checksums.sha256;
+		if (object?.key !== key || object.size !== size || !digest ||
+			digest.byteLength !== checksum.length || !new Uint8Array(digest).every((byte, i) => byte === checksum[i])) {
+			return "verify" as const;
+		}
+		return "stored" as const;
+	}
 
 	async upload(
 		key: string,

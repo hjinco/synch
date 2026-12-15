@@ -1,7 +1,8 @@
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
-import { STAGED_BLOB_STALE_MS } from "../../domain/blobs/model";
+import { STAGED_BLOB_STALE_MS, type PhysicalObject } from "../../domain/blobs/model";
 import type { BlobObjectKeyBuilder, BlobObjectRepository } from "../ports/blob-objects";
 import type { CoordinatorUnitOfWork } from "../ports/unit-of-work";
+import type { ExpiredTransfer } from "../ports/blob-gc-queries";
 import { claimForDeletion, DeletionKeyError, settleDeletion } from "./accounting";
 import type { BlobOperationLocks } from "./operation-locks";
 
@@ -10,6 +11,7 @@ type Dependencies = {
 	unitOfWork: CoordinatorUnitOfWork<"blobs" | "gc" | "maintenance" | "state" | "versions">;
 	blobStorage: Pick<BlobObjectRepository, "delete" | "deleteMany">;
 	objectKeyBuilder: Pick<BlobObjectKeyBuilder, "blobObjectKey">;
+	onTransfersExpired?: (expired: ExpiredTransfer[]) => void;
 };
 
 type RepairDeletion =
@@ -20,17 +22,22 @@ export type BlobDeletion = ReturnType<typeof createBlobDeletion>;
 
 /** Only durable claims may reach storage. Keep I/O between the preparation
  * and settlement transactions so failures leave a retryable, charged row. */
-export function createBlobDeletion({ blobLocks, unitOfWork, blobStorage, objectKeyBuilder }: Dependencies) {
+export function createBlobDeletion({ blobLocks, unitOfWork, blobStorage, objectKeyBuilder, onTransfersExpired }: Dependencies) {
 	function keyFor(vaultId: string) {
-		return (blobId: string) => objectKeyBuilder.blobObjectKey(vaultId, blobId);
+		return (blobId: string, physical?: PhysicalObject) => objectKeyBuilder.blobObjectKey(vaultId, blobId, physical);
 	}
 
 	function prepareBatch(vaultId: string, now: number, retryBefore: number) {
-		return unitOfWork.run(stores => {
+		const { expired, claims } = unitOfWork.run(stores => {
 			stores.versions.expireEntryVersions(now, GC_BATCH_SIZE);
+			const expired = stores.gc.expireTransfers(now, GC_BATCH_SIZE);
 			const ids = stores.gc.dueBlobIds(now, GC_BATCH_SIZE, retryBefore);
-			return claimForDeletion(stores, blobLocks.available(ids), keyFor(vaultId), now, retryBefore);
+			const claims = claimForDeletion(stores, blobLocks.available(ids), keyFor(vaultId), now, retryBefore);
+			return { expired, claims };
 		});
+		// Only a committed deletion makes the same ID available again.
+		if (expired.length) onTransfersExpired?.(expired);
+		return claims;
 	}
 
 	async function collectBatch(vaultId: string, now: number, retryBefore: number) {
@@ -49,7 +56,7 @@ export function createBlobDeletion({ blobLocks, unitOfWork, blobStorage, objectK
 		return unitOfWork.run(stores => {
 			// A commit or retry may have finished while repair waited for the lock.
 			const current = stores.blobs.readBlob(blobId);
-			if (current?.state !== "staged" || current.lastUploadedAt > now - STAGED_BLOB_STALE_MS) {
+			if (current?.kind !== "whole" || current.state !== "staged" || current.lastUploadedAt > now - STAGED_BLOB_STALE_MS) {
 				return { kind: "skipped" } as const;
 			}
 			const [claim] = claimForDeletion(stores, [blobId], keyFor(vaultId), now);

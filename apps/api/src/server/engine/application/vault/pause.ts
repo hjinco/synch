@@ -21,11 +21,14 @@ export function createPauseControls(
 		return state.readSyncPause();
 	}
 
-	function setSyncPause(vaultId: string, reason: string | null): { syncPause: SyncPauseState | null } {
+	function setSyncPause(
+		vaultId: string, reason: string | null, source: "operator" | "client" = "operator",
+	): { syncPause: SyncPauseState | null } {
 		if (!state.vaultStateExistsFor(vaultId)) {
 			throw new SyncCoordinatorApplicationError("not_found");
 		}
-		const decision = decideManualPause(state.readSyncPause(), reason);
+		const decision = decideManualPause(state.readSyncPause(), reason, source);
+		if (decision.kind === "operator_required") throw new SyncCoordinatorApplicationError("sync_paused");
 		// A manual action must never overwrite or clear a data-integrity repair pause.
 		if (decision.kind === "repair_required") {
 			throw new SyncCoordinatorApplicationError("sync_repair_required", {
@@ -35,7 +38,7 @@ export function createPauseControls(
 		if (decision.kind === "resume") {
 			state.clearSyncPause();
 		} else {
-			state.pauseSync(runtime.now(), decision.reason);
+			state.pauseSync(runtime.now(), decision.reason, decision.escalate);
 			// Preserve the close reason understood by existing plugin versions.
 			sockets.closeAllSockets(1013, "sync paused for vault repair");
 		}

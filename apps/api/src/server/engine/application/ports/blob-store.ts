@@ -15,5 +15,6 @@ export interface BlobStore {
 }
 export interface BlobReferenceStore {
 	read(blobId: string, now: number): BlobReferenceFacts;
+	retireUnpinned(ids: readonly string[], now: number): void;
 	retireForHistoryPurge(entryId: string, now: number): void;
 }

@@ -74,6 +74,26 @@ async function saveEntry(
 }
 
 describe("WebSocket entry listing", () => {
+	it("publishes only the entries within the UTF-8 metadata limit", async () => {
+		await withVaultSocket(async ({ socket }) => {
+			const exact = "한".repeat(2730) + "ab";
+			const mutations = [exact + "c", exact].map((encryptedMetadata, i) => ({
+				entryId: testId("entry-" + i), mutationId: testId("mutation-" + i),
+				op: "delete" as const, baseRevision: 0, blobId: null, encryptedMetadata,
+			}));
+			expect(await sendControlMessage(socket, {
+				type: "commit_mutations", requestId: "batch", mutations,
+			})).toMatchObject({
+				type: "commit_mutations_committed", results: [
+					{ status: "rejected", code: "metadata_too_large" }, { status: "accepted" },
+				],
+			});
+			expect(await sendControlMessage(socket, {
+				type: "list_entry_states", requestId: "list", sinceCursor: 0, targetCursor: null, after: null, limit: 500,
+			})).toMatchObject({ targetCursor: 1, entries: [{ entryId: mutations[1].entryId, encryptedMetadata: exact }] });
+		});
+	});
+
 	it("returns a page of persisted entry-state deltas", async () => {
 		await withVaultSocket(async (connection) => {
 			await saveEntry(connection, testId("earlier-entry"));

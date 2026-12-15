@@ -5,7 +5,8 @@ import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
 
-import { entries, entryVersions } from "../../../src/server/db/do";
+import * as schema from "../../../src/server/db/do";
+import { SqliteCoordinatorUnitOfWork } from "../../../src/server/engine/adapters/sqlite/unit-of-work";
 import {
 	apiRequest,
 	initializeCoordinatorState,
@@ -20,7 +21,50 @@ import {
 	uploadBlob,
 } from "./helpers";
 
+const { entries, entryVersions } = schema;
+
 describe("sync durable object entry history integration", () => {
+	it("seeks past equal timestamps in deleted entries and version history using binary UUIDs", async () => {
+		const stub = env.SYNC_COORDINATOR.getByName(crypto.randomUUID());
+		await runInDurableObject(stub, (_instance, state) => {
+			const { sql } = state.storage;
+			const statements: { query: string; params: unknown[] }[] = [];
+			const db = drizzle(state.storage, {
+				schema, logger: { logQuery: (query, params) => statements.push({ query, params }) },
+			});
+			const { stores } = new SqliteCoordinatorUnitOfWork({
+				db, exec: (query, ...params) => sql.exec(query, ...params),
+			});
+			const ids = Array.from({ length: 4 }, () => crypto.randomUUID()).sort();
+			const shared = crypto.randomUUID();
+			for (const [i, id] of ids.entries()) {
+				const at = i === 3 ? 99 : 100;
+				stores.entries.upsertEntry({
+					entryId: id, revision: 2, blobId: null, deleted: true, updatedAt: at, updatedSeq: i + 1,
+					encryptedMetadata: "encrypted", updatedByUserId: "user", updatedByLocalVaultId: shared, lastMutationId: null,
+				});
+				for (const entryId of [id, shared]) {
+					stores.versions.insertEntryVersion({
+						entryId, versionId: entryId === shared ? id : crypto.randomUUID(), sourceRevision: i + 1,
+						opType: "upsert", blobId: id, encryptedMetadata: "encrypted", reason: "before_delete",
+						bucketStartMs: null, createdAt: at, expiresAt: 200, createdByUserId: "user", createdByLocalVaultId: shared,
+					});
+				}
+			}
+			statements.length = 0;
+			const deleted = stores.entries.listDeletedEntries({ deletedAt: 100, entryId: ids[1] }, 101, 10);
+			const history = stores.versions.listEntryVersions(shared, { capturedAt: 100, versionId: ids[1] }, 101, 10);
+			expect(deleted.map(row => row.entryId)).toEqual([ids[0], ids[3]]);
+			expect(history.map(row => row.versionId)).toEqual([ids[0], ids[3]]);
+			const plan = statements.flatMap(({ query, params }) =>
+				sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params).toArray()
+			).map(row => row.detail).join("\n");
+			expect(plan).toMatch(/SEARCH entries USING INDEX idx_entries_deleted_updated .*updated_at,entry_id/);
+			expect(plan).toMatch(/SEARCH entry_versions USING INDEX idx_entry_versions_entry_captured_at .*captured_at,version_id/);
+			expect(plan).not.toContain("USE TEMP B-TREE");
+		});
+	});
+
 	it("keeps sampled entry versions, lists history, and restores client-assisted history", async () => {
 		const { primary, stub, session, token } = await createAuthorizedSyncSession(testId("local-vault-history"));
 		const entryId = testId("entry-history");

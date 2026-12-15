@@ -77,6 +77,7 @@ export function createApiApplication(
 				sessionReader: authFeature.sessionReader,
 				syncTokenIssuer: syncAccessFeature.tokenIssuer,
 				syncTokenRequestVerifier: syncAccessFeature.requestTokenVerifier,
+				transferVerifier: syncAccessFeature.transferVerifier,
 				uploadBlob: blobTransfer,
 				downloadBlob: blobTransfer,
 				vaultService,

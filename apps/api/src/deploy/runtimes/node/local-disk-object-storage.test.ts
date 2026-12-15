@@ -30,6 +30,33 @@ describe("LocalDiskBlobObjectStorage", () => {
 		expect(await storage.exists("vault-1/blob-1")).toBe(false);
 	});
 
+	it("keeps generated keys separate from legacy files and purges both with the vault", async () => {
+		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
+		const storage = new LocalDiskBlobObjectStorage(dir);
+		await storage.upload("vault/v3", streamOf("legacy"), 6);
+		const key = "vault/v3/pages/id/generation";
+		await storage.upload(key, streamOf("page"), 4);
+		expect(readFileSync(path.join(dir, "vault/.v3/pages/id.generation"), "utf8")).toBe("page");
+		await storage.delete("vault/v3/pages/id/previous");
+		expect(await new Response(await storage.download(key)).text()).toBe("page");
+		expect(await new Response(await storage.download("vault/v3")).text()).toBe("legacy");
+		await storage.deleteByPrefix("vault/");
+		expect(await storage.exists(key)).toBe(false);
+	});
+
+	it("removes generated objects without leaving a directory per ID or deleting other generations", async () => {
+		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
+		const storage = new LocalDiskBlobObjectStorage(dir);
+		const oldKey = "vault/v3/blocks/id/previous";
+		const newKey = "vault/v3/blocks/id/current";
+		await storage.upload(oldKey, streamOf("old"), 3);
+		await storage.upload(newKey, streamOf("new"), 3);
+		await storage.delete(oldKey);
+		expect(await new Response(await storage.download(newKey)).text()).toBe("new");
+		expect(await storage.deleteMany([oldKey, newKey])).toEqual({ failedKeys: [] });
+		expect(readdirSync(path.join(dir, "vault/.v3/blocks"))).toEqual([]);
+	});
+
 	it("deletes many keys without touching other vault prefixes", async () => {
 		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
 		const storage = new LocalDiskBlobObjectStorage(dir);

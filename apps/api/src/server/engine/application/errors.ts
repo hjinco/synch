@@ -24,3 +24,7 @@ export class SyncCoordinatorApplicationError extends Error {
 		super(code);
 	}
 }
+
+export function check(condition: unknown, code: string): asserts condition {
+	if (!condition) throw new SyncCoordinatorApplicationError(code);
+}

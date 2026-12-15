@@ -25,10 +25,16 @@ export { mapBlobTransferApplicationError } from "./transfer/error-mapper";
 export { registerBlobTransferRoutes } from "./transfer/routes";
 export { BlobTransferService } from "./transfer/service";
 export { CoordinatorControlMessageHandler } from "./websocket/control-message-handler";
-export { decodeSocketMessage } from "./websocket/protocol";
+export { coordinatorWriteSchemas } from "./websocket/requests";
+export { decodeSocketMessage, isSocketDecodeError } from "./websocket/protocol";
+export { SOCKET_FILES } from "./v3/socket-files";
+export { readBlockBatch } from "./v3/block-batch";
+export { emptyBody } from "./v3/request";
+export type { UploadSource } from "./v3/upload-source";
 export type {
 	ClientControlMessage,
-	CommitMutationMessage,
+	ClientSocketMessage,
+	CommitMutationsMessage,
 	CommitMutationPayload,
 } from "./websocket/requests";
 export type { ServerControlMessage } from "./websocket/responses";

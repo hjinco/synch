@@ -12,7 +12,10 @@ type Dependencies = {
 	collect: (deadline: number) => Promise<GcPassResult>;
 };
 
+type MetadataTarget = { maximumUsedBytes: number; usedBytes(): number };
+
 type Round = {
+	metadata?: MetadataTarget;
 	requiredBytes: number;
 	deadline: number;
 	resumed: Promise<void>;
@@ -27,25 +30,39 @@ export function createQuotaReclaimer({ activity, runtime, state, hasWork, collec
 			const now = runtime.now();
 			if (activity.isClosed || now >= round.deadline) return;
 			const { storageLimitBytes: limit } = state.readVaultLimits();
-			if (!limit || round.requiredBytes > limit) return;
-			const storage = { storageUsedBytes: state.readStorageUsedBytes(), storageLimitBytes: limit };
-			if (!checkStorageQuota(storage, round.requiredBytes)) return;
+			const payloadBlocked = limit > 0 && round.requiredBytes <= limit && checkStorageQuota({
+				storageUsedBytes: state.readStorageUsedBytes(), storageLimitBytes: limit,
+			}, round.requiredBytes);
+			// A failed post-write check rolled back its own page growth. Try one
+			// bounded pass before comparing the new size to the target.
+			const metadataBlocked = round.metadata &&
+				(pass === 0 || round.metadata.usedBytes() > round.metadata.maximumUsedBytes);
+			if (!payloadBlocked && !metadataBlocked) return;
 			if (!hasWork(now)) return;
 			if (await collect(round.deadline) === "disabled") return;
 		}
 	}
 
-	return function reclaimForReservation(sizeBytes: number): Promise<void> {
-		if (activity.isClosed) return Promise.resolve();
+	return function reclaimForReservation(sizeBytes: number, metadata?: MetadataTarget): Promise<void> | undefined {
+		if (activity.isClosed) return;
+		// An impossible allocation must not replace a smaller caller's
+		// reclaim target when metadata and payload failures share a pause.
+		if (metadata) {
+			const { storageLimitBytes } = state.readVaultLimits();
+			if (storageLimitBytes > 0 && sizeBytes > storageLimitBytes) return;
+		}
 		if (current) {
 			current.requiredBytes = Math.max(current.requiredBytes, sizeBytes);
+			if (metadata && (!current.metadata || metadata.maximumUsedBytes < current.metadata.maximumUsedBytes)) {
+				current.metadata = metadata;
+			}
 			return current.resumed;
 		}
 		const now = runtime.now();
-		if (!hasWork(now)) return Promise.resolve();
+		if (!hasWork(now)) return;
 
 		const { drained, resumed } = activity.pause();
-		const round = { requiredBytes: sizeBytes, deadline: now + GC_PRESSURE_WAIT_MS, resumed };
+		const round = { metadata, requiredBytes: sizeBytes, deadline: now + GC_PRESSURE_WAIT_MS, resumed };
 		current = round;
 		// Release waiters on timeout. Keep the round until outstanding work settles
 		// so another reservation cannot pause the vault behind the same slow DELETE.

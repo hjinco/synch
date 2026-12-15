@@ -1,3 +1,4 @@
+import { V3_OBJECT_LIMITS } from "../../../server/engine";
 import { describe, expect, it, vi } from "vitest";
 
 import { CoordinatorSocketService } from "./durable-object-service";
@@ -7,6 +8,18 @@ const OPEN = 1;
 const CLOSED = 3;
 
 describe("CoordinatorSocketService", () => {
+	it("bounds pending binary bytes across slow readers of the same vault", () => {
+		const reader = testSocket(testSession());
+		const busy = testSocket(testSession());
+		Object.assign(busy, { bufferedAmount: 9 * 1024 * 1024 });
+		const service = new CoordinatorSocketService(testDurableObjectState([reader, busy]));
+		const id = service.connectionIdFor(reader);
+		expect(() => service.sendSocketBinary(id, new ArrayBuffer(48))).toThrow("transfer_busy");
+		expect(reader.send).not.toHaveBeenCalled();
+		Object.assign(busy, { bufferedAmount: 0 });
+		expect(service.sendSocketBinary(id, new ArrayBuffer(48))).toBe(true);
+	});
+
 	it("lists and closes live sockets with one platform enumeration", () => {
 		const first = testSocket(testSession());
 		const second = testSocket(testSession());
@@ -115,7 +128,7 @@ describe("CoordinatorSocketService", () => {
 		service.broadcastStorageStatus({ storageStatus });
 		service.broadcastPolicyUpdated({ policy, storageStatus });
 
-		const updated = { type: "policy_updated", policy, storageStatus };
+		const updated = { type: "policy_updated", policy, storageStatus, objectLimits: V3_OBJECT_LIMITS };
 		expect(watcher.send.mock.calls.map(([frame]) => JSON.parse(frame))).toEqual([
 			{ type: "storage_status_updated", storageStatus }, updated,
 		]);
@@ -216,6 +229,7 @@ function testSocket(
 } {
 	let attachment: unknown = session;
 	return {
+		bufferedAmount: 0,
 		readyState,
 		send: vi.fn(),
 		close: vi.fn(),

@@ -1,3 +1,7 @@
+import type { LeaseStore } from "./lease-store";
+import type { ReceiptStore } from "./receipt-store";
+import type { V3ObjectStore } from "./v3-object-store";
+import type { UploadStore } from "./upload-store";
 import type { EntryStore, EntryVersionStore } from "./entry-store";
 import type { BlobStore, BlobReferenceStore } from "./blob-store";
 import type { CoordinatorStateStore } from "./coordinator-state-store";
@@ -10,6 +14,10 @@ export interface CoordinatorStores {
 	entries: EntryStore;
 	versions: EntryVersionStore;
 	blobs: BlobStore;
+	objects: V3ObjectStore;
+	uploads: UploadStore;
+	leases: LeaseStore;
+	receipts: ReceiptStore;
 	blobReferences: BlobReferenceStore;
 	state: CoordinatorStateStore;
 	connections: LocalVaultConnectionStore;

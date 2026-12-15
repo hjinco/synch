@@ -200,6 +200,7 @@ function isMaintenanceJobKey(value: string): value is MaintenanceJobKey {
 	return (
 		value === "socket_expiry" ||
 		value === "blob_gc" ||
+		value === "blob_io" ||
 		value === "health_summary_flush"
 	);
 }

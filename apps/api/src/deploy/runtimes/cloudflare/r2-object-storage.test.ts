@@ -35,6 +35,21 @@ describe("R2BlobObjectStorage", () => {
 		vi.unstubAllGlobals();
 	});
 
+	it("only treats R2 BadDigest as definitive checksum rejection", async () => {
+		const put = vi.fn();
+		const storage = new R2BlobObjectStorage({ put } as unknown as R2Bucket);
+		const send = () => storage.putCiphertext("key", new Uint8Array(48), new Uint8Array(32));
+		put.mockRejectedValueOnce(new Error("put: checksum mismatch (10037)"));
+		await expect(send()).resolves.toBe("checksum_mismatch");
+		for (const message of ["put: internal error (10001)", "lost reply", "put: (10037) network failure"]) {
+			const error = new Error(message);
+			put.mockRejectedValueOnce(error);
+			await expect(send()).rejects.toBe(error);
+		}
+		put.mockResolvedValueOnce({ key: "key", size: 48, checksums: {} });
+		await expect(send()).resolves.toBe("verify");
+	});
+
 	it("cancels input when R2 rejects before consuming the upload", async () => {
 		const error = new Error("R2 unavailable");
 		const cancel = vi.fn();

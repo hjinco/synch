@@ -37,6 +37,11 @@ export function createVaultEngine(deps: VaultEngineDependencies) {
 		() => cursorStore.readSyncPause() !== null,
 	);
 	const syncTokenService = deps.createVerifier((access) => syncAccess.require(access));
+	const requireVaultAccess = (session: EntrySession) => syncAccess.require({
+		vaultId: session.vaultId,
+		userId: session.userId,
+		accessVersion: session.accessVersion ?? 1,
+	});
 	const requireSessionAccess = (session: EntrySession) => {
 		const now = runtime.now();
 		if (!(session.authExpiresAt > now)) {
@@ -46,14 +51,10 @@ export function createVaultEngine(deps: VaultEngineDependencies) {
 				throw new StaleSocketSessionError();
 			}
 		}
-		syncAccess.require({
-			vaultId: session.vaultId,
-			userId: session.userId,
-			accessVersion: session.accessVersion ?? 1,
-		});
+		requireVaultAccess(session);
 	};
 	return {
-		...createOperations({ ...deps, runtime, unitOfWork, healthStore, syncTokenService, requireSessionAccess }),
+		...createOperations({ ...deps, runtime, unitOfWork, healthStore, syncTokenService, requireSessionAccess, requireVaultAccess }),
 		access: {
 			authorizeSyncAccess: async (input: VerifiedVaultAccess) => syncAccess.authorizeVerified(input),
 			refreshSharing: (vaultId: string) => syncAccess.refresh(vaultId),

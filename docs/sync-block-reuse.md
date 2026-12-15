@@ -1,11 +1,12 @@
 # Client transfer optimizations
 
-**Proposal · 2026-12-14** · Follow-up to [Synch v3](sync-v3.md).
+**Proposal · 2026-12-15** · [Synch v3](sync-v3.md).
 
-The first v3 writer already reuses verified blocks on upload. These three
-optimizations can ship independently on clients using the same protocol,
-server schema and encrypted formats. Keep the [memory limits](sync-v3.md#4-working-memory)
-and the existing rules for keys, ownership, retries and recovery.
+The first v3 writer reuses verified blocks and [pages](#page-reuse) on upload.
+Local block reuse on download and selective upload reads can ship later
+using the same protocol, server schema and encrypted formats. Keep the
+[memory limits](sync-v3.md#4-working-memory) and the existing rules for
+keys, ownership, retries and recovery.
 
 ## Local block reuse
 
@@ -49,10 +50,8 @@ reach the same cuts and upload only missing blocks.
 
 ## Page reuse
 
-The first writer creates fresh pages. Later writers can reuse immutable
-pages under the [Manifest v1 rules](sync-v3.md#page-format-and-compatibility).
-Readers and servers already support these references. Keep fresh pages as
-a fallback when no verified candidate exists.
+Reuse immutable pages under the [Manifest v1 rules](sync-v3.md#page-format-and-compatibility).
+Create fresh pages when no verified candidate exists.
 
 After assigning block IDs, look up candidates by digest in a verified
 manifest from the same vault, entry, content key version and page format.
@@ -74,7 +73,7 @@ revision 12    M12 -> [R, P]    upload only M12 if the cuts and records match
 Declare only a reused page's ID and reuse metadata under the new root.
 Its existing edges protect all child blocks. Journal the decision before
 sending any declarations. Preserve page IDs on retry. If the server
-rejects reuse, follow the [reservation rules](sync-v3.md#upload-progress-and-publication).
+rejects reuse, follow the [reservation rules](../apps/api/src/server/engine/application/blobs/v3-objects.ts).
 
 For the example above, assume 2,048 distinct blocks
 per revision. Every manifest sets `memberKind = page` and
@@ -100,7 +99,7 @@ rewrites the entire page. Insertions can shift page boundaries even when
 most block ciphertext survives.
 
 The SQLite 3.53.0 model compares a flat layout with the
-[v3 schema](sync-v3.md#per-vault-sqlite) using page reuse. Sum `dbstat.pgsize` for the membership table
+[v3 schema](../apps/api/drizzle-do/0010_sync_v3_objects.sql) using page reuse. Sum `dbstat.pgsize` for the membership table
 and its unique reverse index using 4 KiB database pages and random
 16-byte IDs. Retain all versions, replace the first block per edit and
 reuse every unchanged page. Each file starts with distinct blocks.

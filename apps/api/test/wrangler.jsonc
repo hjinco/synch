@@ -5,7 +5,7 @@
 	"name": "synch-api-test",
 	"main": "../src/deploy/targets/cloudflare-managed/worker.ts",
 	"compatibility_date": "2026-04-14",
-	"compatibility_flags": ["nodejs_compat"],
+	"compatibility_flags": ["nodejs_compat", "enable_request_signal"],
 	"rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["SyncCoordinator"] }],
 	"durable_objects": {

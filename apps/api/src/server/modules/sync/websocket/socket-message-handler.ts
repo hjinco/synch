@@ -1,6 +1,6 @@
-import type { ClientControlMessage } from "./requests";
+import type { ClientSocketMessage } from "./requests";
 
 export interface CoordinatorSocketMessageHandler {
-	handle(connectionId: string, message: ClientControlMessage): Promise<void>;
+	handle(connectionId: string, message: ClientSocketMessage): Promise<void>;
 	handleDisconnect(connectionId: string): void;
 }

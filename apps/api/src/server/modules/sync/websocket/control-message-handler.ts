@@ -1,6 +1,7 @@
 import metadata from "../../../../../metadata.json";
 import { requiresClientUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
-import type { ClientControlMessage } from "./requests";
+import { fileFailure, SOCKET_FILES } from "../v3/socket-files";
+import type { ClientSocketMessage } from "./requests";
 import type {
 	CommitMutationsResult,
 	RestoreEntryVersionResult,
@@ -9,13 +10,16 @@ import type {
 } from "./responses";
 import type { CoordinatorApi } from "../coordinator-api";
 import type { SocketGateway } from "./socket-gateway";
-import { EntrySyncRequestError, StaleSocketSessionError, VaultAccessError } from "../../../engine";
+import {
+	BLOCK_GET_BATCH, BLOCK_PUT_BATCH, EntrySyncRequestError, StaleSocketSessionError,
+	VaultAccessError, V3_OBJECT_LIMITS, SyncCoordinatorApplicationError,
+} from "../../../engine";
 import type { CoordinatorSocketMessageHandler } from "./socket-message-handler";
 import { SocketPresenceHandler } from "./socket-presence-handler";
 
 export type CoordinatorControlMessageServices = Pick<CoordinatorApi,
-	| "prepareRenewal" | "assertSessionAccess" | "reauthenticateAfterMs"
-	| "hello" | "storageStatus" | "requireAccess" | "detachLocalVault" | "commitMutations" | "listEntryStates" | "listEntryVersions"
+	| "files" | "prepareRenewal" | "assertSessionAccess" | "reauthenticateAfterMs"
+	| "hello" | "storageStatus" | "requireAccess" | "detachLocalVault" | "queueCommit" | "commitMutations" | "listEntryStates" | "listEntryVersions"
 	| "listDeletedEntries" | "restoreEntryVersion" | "restoreEntryVersions" | "purgeDeletedEntries"
 >;
 
@@ -29,7 +33,7 @@ export class CoordinatorControlMessageHandler
 			SocketGateway,
 			| "readSocketSession"
 			| "attachSocketSession"
-			| "sendSocketMessage"
+			| "sendSocketMessage" | "sendSocketBinary"
 			| "closeSocket"
 			| "broadcastExcept"
 			| "broadcastPresenceToWatchers"
@@ -40,9 +44,27 @@ export class CoordinatorControlMessageHandler
 		this.presence = new SocketPresenceHandler(socketService);
 	}
 
+	// Node orders socket frames, but HTTP cancellations and new uploads can
+	// run while a frame waits. Capture its transfers now and authorize it in
+	// handle() using the latest socket session when the queue reaches it.
+	async enqueue(
+		connectionId: string, parsed: ClientSocketMessage, queue: (work: () => Promise<void>) => Promise<void>,
+	) {
+		if (parsed.type === "put_block_commit" || parsed.type === "get_object") return this.handle(connectionId, parsed);
+		if (parsed.type !== "commit_mutations") return queue(() => this.handle(connectionId, parsed));
+		const session = this.socketService.readSocketSession(connectionId);
+		const pending = session ? this.services.queueCommit(session, parsed) : undefined;
+		try {
+			await queue(() => this.handle(connectionId, parsed, pending?.run));
+		} finally {
+			pending?.release();
+		}
+	}
+
 	async handle(
 		connectionId: string,
-		parsed: ClientControlMessage,
+		parsed: ClientSocketMessage,
+		queuedCommit?: NonNullable<ReturnType<CoordinatorApi["queueCommit"]>>["run"],
 	): Promise<void> {
 		const session = this.socketService.readSocketSession(connectionId);
 		if (!session) {
@@ -62,18 +84,7 @@ export class CoordinatorControlMessageHandler
 		try {
 			this.services.requireAccess(session);
 		} catch (error) {
-			if (error instanceof StaleSocketSessionError) {
-				this.socketService.closeSocket(connectionId, 1012, "refresh sync credentials");
-				return;
-			}
-			const failure = socketAccessFailure(error);
-			this.socketService.sendSocketMessage(connectionId, {
-				type: "session_error",
-				code: failure.code,
-				message: error instanceof Error ? error.message : "Vault access could not be verified",
-			});
-			this.socketService.closeSocket(connectionId, failure.closeCode, failure.reason);
-			return;
+			return this.denyAccess(connectionId, error);
 		}
 
 		if (session.helloPending && parsed.type !== "hello" && parsed.type !== "heartbeat") {
@@ -83,6 +94,33 @@ export class CoordinatorControlMessageHandler
 
 		const entrySession = () => ({ ...session, connectionId });
 		switch (parsed.type) {
+			case "get_object":
+			case "put_block_commit": {
+				try {
+					const reply = await this.services.files.run(entrySession(), parsed, (frame, signal) => {
+						const current = this.socketService.readSocketSession(connectionId);
+						if (!current) return false;
+						this.services.requireAccess(current);
+						return this.socketService.sendSocketBinary(connectionId, frame, signal);
+					});
+					if (!reply) return;
+					if (reply.broadcastCursor !== null) this.broadcastCursor(reply.broadcastCursor, connectionId);
+					const current = this.socketService.readSocketSession(connectionId);
+					if (!current) return;
+					this.services.requireAccess(current);
+					this.socketService.sendSocketMessage(connectionId, {
+						type: "put_block_commit_result", requestId: parsed.requestId, result: reply.result,
+					});
+				} catch (error) {
+					if (error instanceof StaleSocketSessionError || error instanceof VaultAccessError) {
+						return this.denyAccess(connectionId, error);
+					}
+					const code = error instanceof SyncCoordinatorApplicationError ? error.code : "internal_error";
+					this.socketService.sendSocketMessage(connectionId,
+						fileFailure(parsed.type, parsed.requestId, code, "file transfer failed"));
+				}
+				return;
+			}
 			case "reauthenticate": {
 				try {
 					const prepared = await this.services.prepareRenewal(session, parsed.token);
@@ -129,6 +167,8 @@ export class CoordinatorControlMessageHandler
 					});
 					this.socketService.sendSocketMessage(connectionId, {
 						type: "hello_ack", apiVersion: metadata.version, requestId: parsed.requestId, presenceSupported: true, ...snapshot,
+						objectLimits: V3_OBJECT_LIMITS,
+						blockPutBatch: BLOCK_PUT_BATCH, blockGetBatch: BLOCK_GET_BATCH, socketFiles: SOCKET_FILES,
 						reauthenticateAfterMs: this.services.reauthenticateAfterMs(session),
 					});
 				} catch (error) {
@@ -142,20 +182,22 @@ export class CoordinatorControlMessageHandler
 			case "commit_mutations": {
 				let result: CommitMutationsResult;
 				try {
-					result = await this.services.commitMutations(entrySession(), parsed);
+					result = queuedCommit
+						? await queuedCommit(entrySession())
+						: await this.services.commitMutations(entrySession(), parsed);
 				} catch (error) {
 					this.socketService.sendSocketMessage(connectionId, {
 						type: "commit_mutations_failed",
 						requestId: parsed.requestId,
-						code: "commit_failed",
-						message: error instanceof Error ? error.message : "commit failed",
+						code: error instanceof SyncCoordinatorApplicationError ? error.code : "commit_failed",
+						message: error instanceof SyncCoordinatorApplicationError ? error.message : "commit failed",
 					});
 					return;
 				}
 
 				this.socketService.sendSocketMessage(connectionId, result.message);
 				if (result.broadcastCursor !== null) {
-					this.broadcastCursorExcept(connectionId, result.broadcastCursor);
+					this.broadcastCursor(result.broadcastCursor, connectionId);
 				}
 				return;
 			}
@@ -203,7 +245,7 @@ export class CoordinatorControlMessageHandler
 
 				this.socketService.sendSocketMessage(connectionId, result.message);
 				if (result.broadcastCursor !== null) {
-					this.broadcastCursorExcept(connectionId, result.broadcastCursor);
+					this.broadcastCursor(result.broadcastCursor, connectionId);
 				}
 				return;
 			}
@@ -273,7 +315,23 @@ export class CoordinatorControlMessageHandler
 	}
 
 	handleDisconnect(connectionId: string): void {
+		this.services.files.disconnect(connectionId);
 		this.presence.handleDisconnect(connectionId);
+	}
+
+	private denyAccess(connectionId: string, error: unknown): void {
+		if (error instanceof StaleSocketSessionError) {
+			this.socketService.closeSocket(connectionId, 1012, "refresh sync credentials");
+			return;
+		}
+		const failure = socketAccessFailure(error);
+		this.socketService.sendSocketMessage(connectionId, {
+			type: "session_error",
+			code: failure.code,
+			message: error instanceof Error ? error.message : "Vault access could not be verified",
+		});
+		this.socketService.closeSocket(connectionId, failure.closeCode, failure.reason);
+		return;
 	}
 
 	private sendRequestError(
@@ -288,7 +346,7 @@ export class CoordinatorControlMessageHandler
 		});
 	}
 
-	private broadcastCursorExcept(connectionId: string, cursor: number): void {
+	broadcastCursor(cursor: number, connectionId?: string): void {
 		try {
 			this.socketService.broadcastExcept(connectionId, {
 				type: "cursor_advanced",

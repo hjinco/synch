@@ -1,10 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import { UPDATE_REQUIRED_CLOSE_CODE } from "../../../server/modules/plugin-version";
-import type { CoordinatorApi } from "../../../server/modules/sync";
+import type { CoordinatorApi, UploadSource } from "../../../server/modules/sync";
 import type { VaultAccessDecision, VerifiedVaultAccess } from "../../../server/engine";
 import { SyncCoordinatorApplicationError, VaultAccessError } from "../../../server/engine";
 import { apiError } from "../../../server/http/errors";
-import { decodeSocketMessage } from "../../../server/modules/sync";
+import { coordinatorWriteSchemas, decodeSocketMessage, isSocketDecodeError } from "../../../server/modules/sync";
 import { formatLogError, formatRequestForLog } from "../../../server/platform/logging";
 import { createCoordinatorRuntime, type CoordinatorPolicyFactory } from "./coordinator";
 import type { CloudflareRuntimeEnv } from "./config";
@@ -34,6 +34,22 @@ export abstract class CloudflareSyncCoordinator extends DurableObject<Cloudflare
 		return this.runtime.authorizeSyncAccess(input);
 	}
 
+	async upload(metadata: Request, source: UploadSource, cancelled: () => Promise<boolean>): Promise<Response> {
+		const controller = new AbortController();
+		void cancelled().then(aborted => {
+			if (aborted) controller.abort();
+		}, () => controller.abort());
+		try {
+			await this.runtime.ready;
+			const request = new Request(metadata, { signal: controller.signal });
+			return await this.runtime.app.fetch(request, { uploadSource: source });
+		} finally {
+			for (const callback of [cancelled, source.isEmpty, source.batch, source.readBlock, source.verifyBlock, source.prepare, source.put]) {
+				(callback as Partial<Disposable> | undefined)?.[Symbol.dispose]?.();
+			}
+		}
+	}
+
 	async fetch(request: Request): Promise<Response> {
 		try {
 			await this.runtime.ready;
@@ -54,7 +70,7 @@ export abstract class CloudflareSyncCoordinator extends DurableObject<Cloudflare
 			await this.runtime.ready;
 			if (!connectionId) return;
 			const parsed = decodeSocketMessage(message);
-			if (parsed.type === "session_error") {
+			if (isSocketDecodeError(parsed)) {
 				this.runtime.socketGateway.sendSocketMessage(connectionId, parsed);
 				return;
 			}
@@ -65,12 +81,10 @@ export abstract class CloudflareSyncCoordinator extends DurableObject<Cloudflare
 		}
 	}
 
-	commitMutations(...args: Parameters<CoordinatorApi["commitMutations"]>) {
-		return this.withRpcError("commitMutations", () => this.runtime.services.commitMutations(...args));
-	}
-
-	commitMutation(...args: Parameters<CoordinatorApi["commitMutation"]>) {
-		return this.withRpcError("commitMutation", () => this.runtime.services.commitMutation(...args));
+	commitMutations(...[session, input]: Parameters<CoordinatorApi["commitMutations"]>) {
+		return this.withRpcError("commitMutations", () =>
+			this.runtime.services.commitMutations(session, parseWrite(coordinatorWriteSchemas.commitMutations, input)),
+		);
 	}
 
 	listEntryStates(...args: Parameters<CoordinatorApi["listEntryStates"]>) {
@@ -85,12 +99,16 @@ export abstract class CloudflareSyncCoordinator extends DurableObject<Cloudflare
 		return this.withRpcError("listDeletedEntries", () => this.runtime.services.listDeletedEntries(...args));
 	}
 
-	restoreEntryVersion(...args: Parameters<CoordinatorApi["restoreEntryVersion"]>) {
-		return this.withRpcError("restoreEntryVersion", () => this.runtime.services.restoreEntryVersion(...args));
+	restoreEntryVersion(...[session, input]: Parameters<CoordinatorApi["restoreEntryVersion"]>) {
+		return this.withRpcError("restoreEntryVersion", () =>
+			this.runtime.services.restoreEntryVersion(session, parseWrite(coordinatorWriteSchemas.restoreEntryVersion, input)),
+		);
 	}
 
-	restoreEntryVersions(...args: Parameters<CoordinatorApi["restoreEntryVersions"]>) {
-		return this.withRpcError("restoreEntryVersions", () => this.runtime.services.restoreEntryVersions(...args));
+	restoreEntryVersions(...[session, input]: Parameters<CoordinatorApi["restoreEntryVersions"]>) {
+		return this.withRpcError("restoreEntryVersions", () =>
+			this.runtime.services.restoreEntryVersions(session, parseWrite(coordinatorWriteSchemas.restoreEntryVersions, input)),
+		);
 	}
 
 	purgeDeletedEntries(...args: Parameters<CoordinatorApi["purgeDeletedEntries"]>) {
@@ -245,6 +263,12 @@ export abstract class CloudflareSyncCoordinator extends DurableObject<Cloudflare
 			error: formatLogError(error),
 		});
 	}
+}
+
+function parseWrite<T>(schema: import("zod").ZodType<T>, input: unknown): T {
+	const result = schema.safeParse(input);
+	if (!result.success) throw new SyncCoordinatorApplicationError("bad_request");
+	return result.data;
 }
 
 function internalErrorResponse(): Response {

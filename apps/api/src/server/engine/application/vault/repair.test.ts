@@ -29,6 +29,53 @@ afterEach(() => {
 });
 
 describe("vault sync repair", () => {
+	it("joins overlapping repairs while storage still owns the first deletion", async () => {
+		const runtime = createTestRuntime(repairTime);
+		const { engine, blobStorage, sqlite } = await createTestEngine({ runtime });
+		const { vaultId } = author;
+		const blobId = testId("stale");
+		stageBlobForTest(sqlite.unitOfWork, blobId, 12, 1, 2);
+		sqlite.cursorStore.pauseSync(5, "staged blob stale remained staged for at least one hour");
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const deletion = vi.spyOn(blobStorage, "delete").mockImplementationOnce(async () => {
+			started.resolve();
+			await finish.promise;
+		});
+		const first = engine.vault.repair(vaultId);
+		await started.promise;
+		const second = engine.vault.repair(vaultId);
+		await expect(engine.vault.repair(testId("other"))).rejects.toMatchObject({ code: "vault_mismatch" });
+		expect(sqlite.cursorStore.readSyncPause()?.pausedAt).toBe(5);
+		expect(sqlite.blobStore.readBlob(blobId)?.state).toBe("deleting");
+		finish.resolve();
+		const results = await Promise.all([first, second]);
+		expect(results[0]).toMatchObject({ status: "repaired", deletedStagedBlobCount: 1, pause: null });
+		expect(results[1]).toEqual(results[0]);
+		expect(deletion).toHaveBeenCalledTimes(1);
+		expect(await engine.vault.repair(vaultId)).toMatchObject({ status: "not_paused" });
+	});
+
+	it.each([
+		[2, "manual: incident: rollout"],
+		[3, "staged blob stale remained staged for at least one hour"],
+	] as const)("preserves a pause replaced during recovery at %d", async (pausedAt, reason) => {
+		const sqlite = await createSqliteCoordinator();
+		const state = sqlite.cursorStore;
+		state.pauseSync(2, "staged blob stale remained staged for at least one hour");
+		const service = createRepairControls(sqlite, createBlobStorage(), {
+			readNextGcAt: () => null,
+			scheduleNow: async () => {
+				state.clearSyncPause();
+				state.pauseSync(pausedAt, reason);
+			},
+		});
+		expect(await service.repairSyncState(author.vaultId)).toMatchObject({
+			status: "manual_repair_required", issue: "pause_changed", pause: { pausedAt, reason },
+		});
+		expect(state.readSyncPause()).toEqual({ pausedAt, reason });
+	});
+
 	it("removes unreferenced stale staged blobs and clears the pause", async () => {
 		const sqlite = await createSqliteCoordinator();
 		const now = repairTime;
@@ -372,6 +419,8 @@ function createBlobStorage(
 	overrides: Partial<BlobObjectRepository> = {},
 ): BlobObjectRepository {
 	return {
+		putCiphertext: vi.fn(),
+		download: vi.fn(),
 		exists: vi.fn(async () => true),
 		delete: vi.fn(async () => {}),
 		deleteMany: vi.fn(async () => ({ failedKeys: [] })),
@@ -431,6 +480,20 @@ describe("manual sync pause", () => {
 		}
 		expect(sqlite.cursorStore.readSyncPause()).toEqual({ pausedAt: 123, reason: "repair required" });
 		expect(() => service.setSyncPause("wrong-vault", null)).toThrow();
+	});
+
+	it("escalates an ordinary pause and keeps incident recovery under operator control", async () => {
+		const sqlite = await createSqliteCoordinator();
+		const service = createRepairControls(sqlite, createBlobStorage());
+		const vaultId = testId("vault-1");
+		sqlite.cursorStore.pauseSync(123, "manual: wait");
+		const incident = service.setSyncPause(vaultId, "Incident: restore checks");
+		expect(incident.syncPause).toEqual({ pausedAt: 123, reason: "manual: Incident: restore checks" });
+		expect(() => service.setSyncPause(vaultId, null, "client")).toThrow("sync_paused");
+		expect(service.setSyncPause(vaultId, "wait")).toEqual(incident);
+		expect(service.setSyncPause(vaultId, null)).toEqual({ syncPause: null });
+		service.setSyncPause(vaultId, "ordinary manual stop");
+		expect(service.setSyncPause(vaultId, null, "client")).toEqual({ syncPause: null });
 	});
 
 	it("rejects a commit when paused while its asynchronous preflight is running", async () => {

@@ -3,6 +3,7 @@ import { and, eq, lte, not, sql } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
 import {
 	currentBlobReference,
+	noObjectPins,
 	retainedBlobReference,
 } from "./blob-reference-facts";
 
@@ -16,6 +17,7 @@ export function collectiblePendingDelete(now: number): SQL {
 	return and(
 		eq(doSchema.blobs.state, "pending_delete"),
 		lte(doSchema.blobs.deleteAfter, now),
+		noObjectPins(now),
 		not(currentBlobReference()),
 		not(retainedBlobReference(now)),
 	) as SQL;

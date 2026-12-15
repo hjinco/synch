@@ -1,7 +1,10 @@
+import type { ContentRef } from "./v3-mutation";
+
 export type EntryVersionCaptureReason =
 	| "auto"
 	| "before_delete"
 	| "before_restore"
+	| "before_v3"
 	| "manual";
 
 export type EntryAuthor = { vaultId: string; userId: string; localVaultId: string };
@@ -40,7 +43,8 @@ export type CommitMutationRejectedBatchResult = {
 	mutationId: string;
 	entryId: string;
 	code:
-		"blob_not_found" | "blob_not_staged" | "stale_revision" | "commit_failed" | "duplicate_mutation_id";
+		"blob_not_found" | "blob_not_staged" | "stale_revision" | "commit_failed" | "duplicate_mutation_id"
+		| "metadata_too_large";
 	message: string;
 	expectedBaseRevision?: number;
 	receivedBaseRevision?: number;
@@ -60,11 +64,16 @@ export type EntryStatePageCursor = {
 	entryId: string;
 };
 
+type RevisionContent = {
+	contentRef: ContentRef | null;
+	rootCipherBytes: number | null;
+};
+
 export type EntryStates = {
 	targetCursor: number;
 	hasMore: boolean;
 	nextAfter: EntryStatePageCursor | null;
-	entries: Array<{
+	entries: Array<RevisionContent & {
 		entryId: string;
 		revision: number;
 		blobId: string | null;
@@ -88,7 +97,7 @@ export type DeletedEntryPageCursor = {
 
 export type EntryVersions = {
 	entryId: string;
-	versions: Array<{
+	versions: Array<RevisionContent & {
 		versionId: string;
 		sourceRevision: number;
 		op: "upsert" | "delete";

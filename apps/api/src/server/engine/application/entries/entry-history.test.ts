@@ -28,6 +28,14 @@ async function historyFixture(runtime = createTestRuntime()) {
 	return { engine, entries, list, history, restore, objects };
 }
 
+it("rejects oversized replacement metadata without changing the restored entry or history", async () => {
+	const { entries, history, restore } = await historyFixture();
+	const before = await history();
+	expect(await entries.restore(author, { restores: [{ ...restore, encryptedMetadata: "x".repeat(8193) }] }))
+		.toMatchObject({ cursor: 3, broadcastCursor: null, results: [{ status: "rejected", code: "metadata_too_large" }] });
+	expect(await history()).toEqual(before);
+});
+
 it("checks a shared object once and reports missing objects separately from missing rows", async () => {
 	const { engine, upload, objects, blobStorage } = await createTestEngine();
 	await upload(testId("shared"), 10);
@@ -92,7 +100,7 @@ it("restores eligible items, keeps the previous ciphertext in history and report
 });
 
 it("keeps deleted history when a paused vault rejects purge", async () => {
-	const { engine, entries, history, restore } = await historyFixture();
+	const { engine, entries, history, restore, list } = await historyFixture();
 	await entries.commit(author, { mutations: [{
 		entryId: restore.entryId, baseRevision: 3, mutationId: testId("delete"), op: "delete", blobId: null, encryptedMetadata: "deleted",
 	}] });
@@ -100,6 +108,10 @@ it("keeps deleted history when a paused vault rejects purge", async () => {
 	engine.vault.setSyncPause(author.vaultId, "stop");
 	await expect(entries.purge(author, { entries: [{ entryId: restore.entryId, revision: 4 }] }))
 		.rejects.toMatchObject({ code: "sync_paused" });
+	await expect(history()).rejects.toMatchObject({ code: "sync_paused" });
+	await expect(list()).rejects.toMatchObject({ code: "sync_paused" });
+	await expect(entries.restore(author, { restores: [restore] })).rejects.toMatchObject({ code: "sync_paused" });
+	engine.vault.setSyncPause(author.vaultId, null);
 	expect(await history()).toEqual(before);
 });
 

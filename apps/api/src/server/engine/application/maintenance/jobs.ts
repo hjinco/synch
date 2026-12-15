@@ -6,7 +6,7 @@ import type { HealthService } from "./health-service";
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import { DEFAULT_HEALTH_SUMMARY_FLUSH_DELAY_MS } from "../../domain/vault-health/health-policy";
 import type { VaultConnections } from "../ports/session";
-import type { MaintenanceRunner } from "../ports/maintenance";
+import type { MaintenanceJobHandler, MaintenanceRunner } from "../ports/maintenance";
 
 // Only a newly requested GC deadline needs the quiet window. A running job
 // computes its own continuation deadline, including any new vault activity.
@@ -20,6 +20,7 @@ export function runMaintenance(
 	health: Pick<HealthService, "flushSummary">,
 	sockets: Pick<VaultConnections, "listSocketSessions">,
 	now: number,
+	recoverWrites: MaintenanceJobHandler,
 ): Promise<void> {
 	return scheduler.drain({
 		// Compute the next deadline synchronously with the durable job update.
@@ -36,6 +37,7 @@ export function runMaintenance(
 			return next;
 		},
 		blob_gc: gc.runScheduledGc,
+		blob_io: recoverWrites,
 		health_summary_flush: (now) => health.flushSummary({ now, throwOnError: true }),
 	}, now);
 }

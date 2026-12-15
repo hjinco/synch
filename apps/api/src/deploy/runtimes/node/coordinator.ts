@@ -7,7 +7,7 @@ import {
 	type CoordinatorApplicationConfig,
 } from "../../../server/composition/coordinator";
 import type { AppDb } from "../../../server/db/client";
-import type { ClientControlMessage } from "../../../server/modules/sync";
+import type { ClientSocketMessage } from "../../../server/modules/sync";
 import type { SocketSession } from "../../../server/engine";
 import type { BlobObjectStorage } from "../../../server/modules/sync";
 import { NodeMaintenanceScheduler } from "./node-maintenance-scheduler";
@@ -79,6 +79,7 @@ export function createNodeCoordinatorRuntime(
 		{
 			policyReader: deps.policyReader,
 			configuredLimits: deps.configuredLimits,
+			databaseLimitBytes: 10_000_000_000,
 			syncTokenSecret: deps.syncTokenSecret,
 			syncTokenTtlSeconds: deps.syncTokenTtlSeconds,
 		},
@@ -99,7 +100,10 @@ export function createNodeCoordinatorRuntime(
 		app: {
 			fetch: (request: Request) => {
 				const path = new URL(request.url).pathname;
-				if (path.startsWith(`/internal/v1/vaults/${vaultId}/blobs/`)) {
+				// The engine admits and drains storage work independently. Holding the
+				// lifecycle lock across a stream would block revocation and pause.
+				if (path.startsWith(`/internal/v1/vaults/${vaultId}/blobs/`) ||
+					path.startsWith("/v1/sync/")) {
 					return application.app.fetch(request);
 				}
 				return lifecycle.run(vaultId, () => application.app.fetch(request));
@@ -110,16 +114,18 @@ export function createNodeCoordinatorRuntime(
 				lifecycle.run(vaultId, () => application.services.handleSocketClose()),
 		},
 		socketMessageHandler: {
-			handle: (connectionId: string, message: ClientControlMessage) => {
-				const handle = () => application.socketMessageHandler.handle(connectionId, message);
+			handle: (connectionId: string, message: ClientSocketMessage) => {
 				// A waiting data request must never delay a heartbeat or credential renewal.
 				return message.type === "heartbeat" || message.type === "reauthenticate"
-					? handle() : socketMessages.run(vaultId, handle);
+					? application.socketMessageHandler.handle(connectionId, message)
+					: application.socketMessageHandler.enqueue(connectionId, message, work => socketMessages.run(vaultId, work));
 			},
-			handleDisconnect: (connectionId: string) =>
-				socketMessages.run(vaultId, () => {
+			handleDisconnect: (connectionId: string) => {
+				application.services.files.disconnect(connectionId);
+				return socketMessages.run(vaultId, () => {
 					application.socketMessageHandler.handleDisconnect(connectionId);
-				}),
+				});
+			},
 		},
 		socketConnectionService: {
 			// No await/lock queue between this local check and native socket acceptance.

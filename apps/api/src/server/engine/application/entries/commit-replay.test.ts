@@ -13,6 +13,21 @@ function upsert(name: string, entry = name, baseRevision = 0) {
 	};
 }
 
+it("limits new v2 metadata by UTF-8 bytes without blocking siblings or replays", async () => {
+	const { engine, upload, blobStorage } = await createTestEngine();
+	const exact = { ...upsert("exact"), encryptedMetadata: "한".repeat(2730) + "ab" };
+	const over = { ...upsert("over"), encryptedMetadata: exact.encryptedMetadata + "c" };
+	await upload(exact.blobId, 10);
+	using exists = vi.spyOn(blobStorage, "exists");
+	const batch = await engine.entries.commit(author, { mutations: [over, exact] });
+	expect(exists).toHaveBeenCalledExactlyOnceWith(testBlobKey("exact"));
+	expect(batch).toMatchObject({ cursor: 1, results: [
+		{ status: "rejected", code: "metadata_too_large" }, { status: "accepted" },
+	] });
+	expect(await engine.entries.commit(author, { mutations: [{ ...exact, encryptedMetadata: over.encryptedMetadata }] }))
+		.toMatchObject({ broadcastCursor: null, results: [batch.results[1]] });
+});
+
 it("returns v2 replays without object storage and checks access first", async () => {
 	const { engine, upload, blobStorage } = await createTestEngine();
 	const original = upsert("original");

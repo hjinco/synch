@@ -5,6 +5,9 @@ import type { CoordinatorDb } from "./storage-handle";
 
 export function purgeCoordinatorState(db: CoordinatorDb): void {
 	db.transaction((tx) => {
+		tx.delete(schema.transfers).run();
+		tx.delete(schema.mutationReceipts).run();
+		tx.delete(schema.objectMembers).run();
 		tx.delete(schema.entryVersions).run();
 		tx.delete(schema.entries).run();
 		tx.delete(schema.blobs).run();

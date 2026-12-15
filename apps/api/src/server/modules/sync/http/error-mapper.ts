@@ -1,7 +1,25 @@
 import { syncAccessPublicError } from "../access/errors";
 import { SyncCoordinatorApplicationError } from "../../../engine";
 
-const DOMAIN_STATUS: Record<string, 409 | 413> = {
+const DOMAIN_STATUS: Record<string, 400 | 403 | 404 | 409 | 413 | 503 | 504 | 507> = {
+	invalid_request: 400,
+	invalid_batch: 400,
+	batch_too_large: 413,
+	batch_busy: 503,
+	batch_timeout: 504,
+	invalid_upload: 400,
+	invalid_declaration: 400,
+	invalid_cursor: 400,
+	invalid_read: 400,
+	size_mismatch: 400,
+	checksum_mismatch: 400,
+	upload_forbidden: 403,
+	read_forbidden: 403,
+	upload_not_found: 404,
+	object_not_found: 404,
+	metadata_capacity: 507,
+	object_write_failed: 503,
+	storage_timeout: 504,
 	sync_state_uninitialized: 409,
 	file_too_large: 413,
 	quota_exceeded: 413,
