@@ -1,6 +1,6 @@
 import { exports as workerExports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { signUpAccount } from "../../helpers/api";
+import { signUpAccount, signUpAndCreateVault } from "../../helpers/api";
 
 const vaultId = "a7b4782c-6282-4365-a755-a409d2696e8d";
 
@@ -42,6 +42,35 @@ describe("session write origins", () => {
 			expect(response.status).toBe(410);
 			expect(await response.json()).toMatchObject({ error: "organization_access_inherited" });
 		}
+	});
+
+	it("only persists valid organization names from trusted browser or Bearer writes", async () => {
+		const { sessionCookie, organizationId } = await signUpAndCreateVault();
+		const path = "/v1/organizations/" + organizationId;
+		const url = new URL(path, process.env.BETTER_AUTH_URL);
+		const browser = { cookie: sessionCookie, origin: url.origin };
+		const rename = (headers: Record<string, string>, name: string) =>
+			workerExports.default.fetch(new Request(url, {
+				method: "PATCH",
+				headers: { ...headers, "content-type": "application/json" },
+				body: JSON.stringify({ name }),
+			}));
+		const readName = async () => {
+			const response = await request("GET", path, browser);
+			expect(response.status).toBe(200);
+			return (await response.json<{ name: string }>()).name;
+		};
+
+		const limit = "a".repeat(100);
+		expect((await rename(browser, limit)).status).toBe(200);
+		expect((await rename(browser, limit + "b")).status).toBe(400);
+		expect((await rename({ cookie: sessionCookie }, "Missing origin")).status).toBe(403);
+		expect((await rename({ ...browser, origin: "https://external.example" }, "External")).status).toBe(403);
+		expect(await readName()).toBe(limit);
+
+		const authorization = "Bearer " + sessionCookie.slice(sessionCookie.indexOf("=") + 1);
+		expect((await rename({ authorization }, "Updated")).status).toBe(200);
+		expect(await readName()).toBe("Updated");
 	});
 
 	it("preserves the order of session and Origin errors on unauthenticated writes", async () => {

@@ -22,6 +22,50 @@ describe("billing routes", () => {
 		vi.clearAllMocks();
 	});
 
+	it("uses the session identity and selected organization for checkout", async () => {
+		authMocks.readSession.mockResolvedValueOnce(signedIn);
+		const checkout = { checkoutId: "checkout-1", url: "https://polar.example/checkout" };
+		const billingService = fakeBillingService({ createCheckout: vi.fn(async () => checkout) });
+		const response = await createTestApp(billingService).request("/v1/billing/checkout", {
+			method: "POST",
+			headers: { origin: trustedOrigin, "content-type": "application/json" },
+			body: JSON.stringify({ organizationId: "org-2" }),
+		});
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual(checkout);
+		expect(billingService.createCheckout).toHaveBeenCalledWith({
+			userId: signedIn.user.id, email: signedIn.user.email, organizationId: "org-2",
+			planId: "starter", billingInterval: "monthly",
+		});
+	});
+
+	it.each([
+		["checkout", { organizationId: "" }],
+		["checkout", { planId: "unknown" }],
+		["checkout", { unexpected: true }],
+		["change", { planId: "starter", billingInterval: 12 }],
+		["portal", { returnPath: 42 }],
+		["portal", { returnPath: "" }],
+		["portal", { returnPath: "billing" }],
+		["portal", { returnPath: "https://external.example/billing" }],
+		["portal", { returnPath: "//external.example/billing" }],
+	] as const)("rejects invalid %s input before billing calls (%j)", async (action, body) => {
+		authMocks.readSession.mockResolvedValueOnce(signedIn);
+		const billingService = fakeBillingService();
+		const response = await createTestApp(billingService).request(`/v1/billing/${action}`, {
+			method: "POST",
+			headers: { origin: trustedOrigin, "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({ error: "bad_request" });
+		expect(billingService.createCheckout).not.toHaveBeenCalled();
+		expect(billingService.changeSubscriptionPlan).not.toHaveBeenCalled();
+		expect(billingService.createCustomerPortalSession).not.toHaveBeenCalled();
+	});
+
 	it("explains why checkout needs a different billing email", async () => {
 		authMocks.readSession.mockResolvedValueOnce(signedIn);
 		const app = createTestApp(fakeBillingService({
@@ -65,7 +109,6 @@ describe("billing routes", () => {
 			},
 			body: JSON.stringify({
 				returnPath: "/ko/billing",
-            undefined,
 			}),
 		});
 
@@ -76,7 +119,7 @@ describe("billing routes", () => {
 		expect(billingService.createCustomerPortalSession).toHaveBeenCalledWith(
 			"user-1",
 			"/ko/billing",
-            undefined,
+			undefined,
 		);
 	});
 

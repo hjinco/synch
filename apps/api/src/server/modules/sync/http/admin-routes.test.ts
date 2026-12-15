@@ -25,26 +25,29 @@ function buildApp(adminToken: string | undefined = "admin-token") {
 	return { app, repairSyncState, readSyncPause, setSyncPause };
 }
 
+describe("admin sync authorization", () => {
+	it.each(["sync-state", "sync-pause", "sync-resume", "sync-repair"])(
+		"checks authorization before coordinator access for %s", async (action) => {
+			for (const [token, authorization, status] of [
+				["", undefined, 404],
+				["admin-token", undefined, 401],
+				["admin-token", "Bearer wrong-token", 401],
+			] as const) {
+				const { app, repairSyncState, setSyncPause, readSyncPause } = buildApp(token);
+				const response = await app.request(`/admin/v1/vaults/${vaultId}/${action}`, {
+					method: action === "sync-state" ? "GET" : "POST",
+					headers: authorization ? { authorization } : {},
+				});
+				expect(response.status).toBe(status);
+				expect(repairSyncState).not.toHaveBeenCalled();
+				expect(setSyncPause).not.toHaveBeenCalled();
+				expect(readSyncPause).not.toHaveBeenCalled();
+			}
+		},
+	);
+});
+
 describe("admin sync repair route", () => {
-	it("hides the endpoint when no admin token is configured", async () => {
-		const { app, repairSyncState } = buildApp("");
-		const response = await app.request(`/admin/v1/vaults/${vaultId}/sync-repair`, {
-			method: "POST",
-		});
-		expect(response.status).toBe(404);
-		expect(repairSyncState).not.toHaveBeenCalled();
-	});
-
-	it("requires the configured bearer token", async () => {
-		const { app, repairSyncState } = buildApp();
-		const response = await app.request(`/admin/v1/vaults/${vaultId}/sync-repair`, {
-			method: "POST",
-			headers: { authorization: "Bearer wrong-token" },
-		});
-		expect(response.status).toBe(401);
-		expect(repairSyncState).not.toHaveBeenCalled();
-	});
-
 	it("returns the coordinator result", async () => {
 		const { app, repairSyncState } = buildApp();
 		const response = await app.request(`/admin/v1/vaults/${vaultId}/sync-repair`, {
@@ -78,18 +81,7 @@ describe("admin sync repair route", () => {
 	});
 });
 
-
 describe("admin sync pause routes", () => {
-	it.each(["sync-state", "sync-pause", "sync-resume"])("authenticates %s before coordinator access", async (action) => {
-		for (const [token, status] of [["", 404], ["admin-token", 401]] as const) {
-			const { app, setSyncPause, readSyncPause } = buildApp(token);
-			const response = await app.request(`/admin/v1/vaults/${vaultId}/${action}`, { method: action === "sync-state" ? "GET" : "POST" });
-			expect(response.status).toBe(status);
-			expect(setSyncPause).not.toHaveBeenCalled();
-			expect(readSyncPause).not.toHaveBeenCalled();
-		}
-	});
-
 	it("validates the reason and forwards pause and resume", async () => {
 		const { app, setSyncPause } = buildApp();
 		const headers = { authorization: "Bearer admin-token", "content-type": "application/json" };

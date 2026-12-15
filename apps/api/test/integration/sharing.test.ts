@@ -1,6 +1,5 @@
 import { testId } from "../helpers/uuid";
-import { encodeBase64, type KeyTransferContext, type KeyTransferEnvelope } from "../../web/vendor/vault-crypto.js";
-import { clientOperation, plus } from "../helpers/cloudflare-sharing";
+import { clientOperation, mutation, plus, startTransfer } from "../helpers/cloudflare-sharing";
 import {
 	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
@@ -20,25 +19,6 @@ import {
 	DEFAULT_VAULT_WRAPPER,
 	issueSyncToken,
 } from "../helpers/api";
-
-const mutation = (cookie: string, body?: unknown, method = "POST") => ({
-	method,
-	headers: { cookie, "content-type": "application/json" },
-	...(body === undefined ? {} : { body: JSON.stringify(body) }),
-});
-
-async function startTransfer(path: string, cookie: string, id: string) {
-	const receiver = await clientOperation<{ publicKey: string; privateKey: string }>({ op: "receiver" });
-	const result = await jsonRequest<{ vaultId: string; userId: string; accessVersion: number }>(
-		path, mutation(cookie, { id, publicKey: receiver.publicKey }),
-	);
-	expect(result.response.status).toBe(201);
-	const { vaultId, userId, accessVersion } = result.json!;
-	const context: KeyTransferContext = { requestId: id, vaultId, userId, accessVersion };
-	const key = encodeBase64(crypto.getRandomValues(new Uint8Array(32)));
-	const envelope = await clientOperation<KeyTransferEnvelope>({ op: "seal", key, publicKey: receiver.publicKey, context });
-	return { receiver, context, key, envelope };
-}
 
 describe("Plus organization sharing on Cloudflare", () => {
 	it("lists visible members and invitations without draining pending sharing refreshes", async () => {
