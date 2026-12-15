@@ -116,7 +116,10 @@ for (const [name, module, dest] of [
     // wasm-bindgen emits untyped externrefs in the raw Wasm exports. Keep them
     // opaque while preserving the typed public functions above InitOutput.
     const bindings = isVaultCrypto ? vaultBindings(source, extension) : extension === "d.ts"
-      ? source.replace(/export interface InitOutput \{[^}]*\}/, abi => abi.replace(/\bany\b/g, "unknown"))
+      ? source.replace(/export interface InitOutput \{[^}]*\}/, abi => abi
+        // Only the JS glue calls these closure trampolines. Their Rust crate hashes vary across builds.
+        .replace(/^ +readonly wasm_bindgen_[0-9a-f]{16}___convert__closures_____invoke___.*;\n/gm, "")
+        .replace(/\bany\b/g, "unknown"))
       : deferInitialization(source, name);
     publish(join(dest, file), file, header + bindings + "\n" + extra + "\n");
   }
