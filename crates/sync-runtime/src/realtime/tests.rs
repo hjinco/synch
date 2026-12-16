@@ -31,6 +31,57 @@ fn connected() -> Session<u32> {
 }
 
 #[test]
+fn capabilities_are_bound_to_the_local_endpoint_and_the_validated_hello() {
+    for deployment in [
+        Deployment::Managed,
+        Deployment::SelfHosted,
+        Deployment::Unknown,
+    ] {
+        let mut s = Session::new(deployment);
+        assert_eq!(s.capabilities(), None);
+        s.begin(Request::Hello, 1).unwrap();
+        let mut ack = frames()["helloAck"].take();
+        ack["deployment"] = json!("official_cloud");
+        ack["apiVersion"] = json!("2026.03.12.10");
+        assert_eq!(receive(&mut s, &ack), Event::Reply(1, Ok(Request::Hello)));
+        let initial = s.capabilities().unwrap();
+        assert_eq!(initial.deployment, deployment);
+        assert_eq!(initial.api_version, ApiVersion::parse("2026.03.12.10"));
+        assert!(initial.presence);
+
+        let mut update = ack;
+        update["type"] = json!("policy_updated");
+        update["apiVersion"] = json!("2026.04.01");
+        update["presenceSupported"] = json!(false);
+        update["policy"]["maxFileSizeBytes"] = json!(42);
+        assert!(matches!(
+            receive(&mut s, &update),
+            Event::Notify(Notification::Policy(..))
+        ));
+        assert_eq!(s.policy.max_file_size_bytes, 42);
+        assert_eq!(s.capabilities(), Some(initial));
+    }
+}
+
+#[test]
+fn missing_or_invalid_legacy_releases_remain_unconfirmed() {
+    assert_eq!(connected().capabilities().unwrap().api_version, None);
+    for version in [
+        Value::Null,
+        json!(123),
+        json!("2025.02.29"),
+        json!("unknown"),
+    ] {
+        let mut s = Session::new(Deployment::SelfHosted);
+        s.begin(Request::Hello, 1).unwrap();
+        let mut ack = frames()["helloAck"].take();
+        ack["apiVersion"] = version;
+        assert_eq!(receive(&mut s, &ack), Event::Reply(1, Ok(Request::Hello)));
+        assert_eq!(s.capabilities().unwrap().api_version, None);
+    }
+}
+
+#[test]
 fn interleaved_push_and_reversed_replies_do_not_decode_bulk_payloads() {
     let mut s = connected();
     let frames = frames();
@@ -122,6 +173,17 @@ fn session_error_drains_in_send_order_and_only_suppresses_the_same_close_reason(
 }
 
 #[test]
+fn a_failed_request_does_not_reset_the_live_session() {
+    let mut s = connected();
+    let initial = s.capabilities().unwrap();
+    s.begin(Request::Detach, 2).unwrap();
+    let frame = json!({"type":"session_error","code":"detach_failed","message":"retry"});
+    assert!(matches!(receive(&mut s, &frame), Event::SessionError(tokens, _) if tokens == [2]));
+    assert_eq!(s.capabilities(), Some(initial));
+    assert!(s.subscription(Subscription::ClearPresence).is_some());
+}
+
+#[test]
 fn hello_uses_the_policy_limit_even_when_the_usage_snapshot_is_older() {
     let mut s = Session::<u32>::default();
     let ticket = s.begin(Request::Hello, 1).unwrap();
@@ -177,7 +239,7 @@ fn presence_requires_negotiation_and_valid_positions_and_caps_unique_ids() {
     hello.as_object_mut().unwrap().remove("presenceSupported");
     s.begin(Request::Hello, 1).unwrap();
     assert_eq!(receive(&mut s, &hello), Event::Reply(1, Ok(Request::Hello)));
-    assert!(!s.presence);
+    assert!(!s.supports_presence());
     for action in [
         Subscription::WatchPresence(vec!["entry".into()]),
         Subscription::UpdatePresence {

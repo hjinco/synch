@@ -1,3 +1,4 @@
+import { apiHostname } from "./deployment";
 import type { SyncEngineDeps } from "./platform";
 import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose, type SyncTokenResponse } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
@@ -22,13 +23,15 @@ export function socketIO(
       const base = deps.getApiBaseUrl();
       const { vaultId, localVaultId } = token;
       const source = await client.openSession(base, token, cursor);
-      return source.transport(async () => {
+      const transport = source.transport(async () => {
         if (deps.getApiBaseUrl() !== base) return;
         const fresh = await deps.getSyncToken({ forceRefresh: true });
         if (deps.getApiBaseUrl() === base && fresh.vaultId === vaultId && fresh.localVaultId === localVaultId) {
           return fresh.token;
         }
       });
+      // Use the same base as openSession even if settings changed while it opened.
+      return { transport, hostname: apiHostname(base) };
     },
     unavailableClose: (code: number, reason: string, vault: string) =>
       remoteVaultUnavailableFromWebSocketClose({ code, reason }, vault),

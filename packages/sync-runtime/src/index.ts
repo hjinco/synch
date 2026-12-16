@@ -1,5 +1,6 @@
 export { SyncRealtimeError } from "./transport/realtime/contracts";
 export { ensureInitialized as initializeSyncRuntime, minimumApiVersion } from "./wasm/bindings.js";
+export { isManagedSyncServer } from "./host/deployment";
 export type { SyncAccess, AuthorizedRequests, SyncRequest, SyncTokenResponse } from "@synch/sync-transport/access";
 export type { ReconcileOnceResult, SyncResult } from "./host/local";
 export type {

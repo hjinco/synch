@@ -92,6 +92,8 @@ export function isForbiddenVaultPath(path: string, dir: string): boolean;
 
 export function isImagePath(path: string): boolean;
 
+export function isManagedSyncHost(hostname: string): boolean;
+
 export function isPathUnderFolders(path: string, folders: readonly string[]): boolean;
 
 export function isPortableVaultPath(path: string): boolean;
@@ -162,6 +164,7 @@ export interface InitOutput {
     readonly hashLocalFile: (a: number, b: unknown, c: number) => unknown;
     readonly isForbiddenVaultPath: (a: unknown, b: unknown) => [number, number, number];
     readonly isImagePath: (a: unknown) => [number, number, number];
+    readonly isManagedSyncHost: (a: number, b: number) => number;
     readonly isPathUnderFolders: (a: unknown, b: number, c: number) => [number, number, number];
     readonly isPortableVaultPath: (a: unknown) => [number, number, number];
     readonly isReservedSyncPath: (a: unknown, b: number) => [number, number, number];

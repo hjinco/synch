@@ -22,6 +22,13 @@ pub fn minimum_api_version() -> Option<String> {
     sync_runtime::realtime::MIN_SUPPORTED_API_VERSION.map(str::to_owned)
 }
 
+// The same hostname classifier drives settings and both realtime clients.
+#[wasm_bindgen(js_name = isManagedSyncHost)]
+pub fn is_managed_sync_host(hostname: &str) -> bool {
+    use sync_runtime::realtime::Deployment;
+    Deployment::from_hostname(Some(hostname)) == Deployment::Managed
+}
+
 #[wasm_bindgen(js_name = socketUrl)]
 pub fn socket_url(base: &JsString, vault: &JsString) -> Result<String, JsValue> {
     transport::socket_url(&identifier(base)?, &identifier(vault)?)

@@ -203,6 +203,7 @@ impl Socket {
             .socket_url()?
             .into_client_request()
             .map_err(|_| Error::Local("Invalid socket URL".into()))?;
+        let deployment = realtime::Deployment::from_hostname(request.uri().host());
         let protocols = format!("{}, {}{}", SOCKET.protocol, SOCKET.auth_prefix, token);
         let mut header = protocols
             .parse::<reqwest::header::HeaderValue>()
@@ -244,6 +245,7 @@ impl Socket {
                     heartbeat: RefCell::default(),
                 },
                 (),
+                deployment,
             )
         });
         let weak = Rc::downgrade(&ch);
@@ -290,6 +292,9 @@ impl Socket {
     }
     pub async fn request(&self, kind: Request, input: Value) -> Result<Value> {
         self.0.request(kind, input).await
+    }
+    pub fn file_limit(&self) -> u64 {
+        self.0.file_limit()
     }
     pub fn policy(&self) -> realtime::Policy {
         self.0.policy()

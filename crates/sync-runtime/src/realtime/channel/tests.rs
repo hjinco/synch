@@ -30,6 +30,7 @@ fn setup() -> (Rc<Channel<Socket>>, Rc<Trace>) {
                 trace: trace.clone(),
             },
             (),
+            Deployment::SelfHosted,
         )
     });
     (channel, trace)
@@ -241,10 +242,12 @@ fn missing_hello_policy_disconnects_before_starting_heartbeat() {
     let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
     assert!(opening.as_mut().now_or_never().is_none());
     let mut ack = super::super::tests::frames()["helloAck"].take();
+    ack["apiVersion"] = serde_json::json!("2026.03.12");
     ack.as_object_mut().unwrap().remove("policy");
     channel
         .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
         .unwrap();
+    assert_eq!(channel.capabilities(), None);
     assert!(
         opening
             .now_or_never()
@@ -297,7 +300,10 @@ fn disconnect_after_hello_before_open_resumes_never_starts_heartbeat() {
     channel
         .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
         .unwrap();
+    assert!(channel.capabilities().is_some());
     channel.disconnected(1000, "").unwrap();
+    assert_eq!(channel.capabilities(), None);
+    assert!(!channel.supports_presence());
     assert!(opening.now_or_never().unwrap().is_err());
     assert_eq!(
         *trace.events.borrow(),
@@ -366,6 +372,11 @@ fn policy_received_before_open_resumes_survives_session_start() {
         .receive("policy_updated", None, &update, || update.clone())
         .unwrap();
     assert_eq!(opening.now_or_never(), Some(Ok(())));
+    assert_eq!(channel.file_limit(), 20);
+    assert_eq!(
+        channel.capabilities().unwrap().deployment,
+        Deployment::SelfHosted
+    );
     assert_eq!(channel.storage().storage_used_bytes, 10);
     assert_eq!(channel.storage().storage_limit_bytes, 60);
     assert_eq!(

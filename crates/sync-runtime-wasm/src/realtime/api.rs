@@ -4,7 +4,7 @@ use wasm_bindgen::prelude::*;
 
 impl RealtimeSession {
     pub(crate) fn file_limit(&self) -> u64 {
-        self.0.policy().max_file_size_bytes
+        self.0.file_limit()
     }
     pub(crate) fn status(&self) -> Result<JsValue, JsValue> {
         encode(&self.0.storage())

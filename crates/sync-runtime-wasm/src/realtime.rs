@@ -5,7 +5,7 @@ use crate::connection::{Events, Signal};
 use js_sys::{Error, Function, Object, Reflect};
 use std::rc::Rc;
 use sync_runtime::realtime::{
-    Fault, Input, Notification, Request, Subscription, Ticket,
+    Deployment, Fault, Input, Notification, Request, Subscription, Ticket,
     channel::{Channel, Host},
 };
 use wasm_bindgen::prelude::*;
@@ -162,6 +162,7 @@ impl RealtimeSession {
         events: Events,
         signal: &Signal,
         hello: JsValue,
+        deployment: Deployment,
     ) -> Result<Self, JsValue> {
         let session = Self(Rc::new(Channel::new(
             Live {
@@ -169,6 +170,7 @@ impl RealtimeSession {
                 events,
             },
             io.errors(),
+            deployment,
         )));
         session
             .0

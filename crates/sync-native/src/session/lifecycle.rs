@@ -85,9 +85,7 @@ impl Host for Run {
     }
     async fn unblock(&self, s: &Socket, c: &Changes) -> Result<()> {
         self.engine
-            .unblock(self, c, |store| {
-                (store.clone(), s.policy().max_file_size_bytes)
-            })
+            .unblock(self, c, |store| (store.clone(), s.file_limit()))
             .await
     }
     fn notify_blocked(&self) -> Result<()> {

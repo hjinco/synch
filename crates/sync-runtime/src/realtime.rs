@@ -1,13 +1,15 @@
 pub const REPAIR_MESSAGE: &str = "vault sync is temporarily paused for repair";
 
+mod capabilities;
 pub mod channel;
 mod protocol;
 mod version;
+pub use capabilities::{Capabilities, Deployment};
 pub use protocol::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-pub use version::MIN_SUPPORTED_API_VERSION;
+pub use version::{ApiVersion, MIN_SUPPORTED_API_VERSION};
 
 #[derive(Debug, PartialEq)]
 pub enum Fault {
@@ -87,12 +89,19 @@ pub struct Session<T> {
     reported: Option<String>,
     renewal_ms: Option<u32>,
     pub cursor: u64,
-    pub presence: bool,
+    deployment: Deployment,
+    capabilities: Option<Capabilities>,
     pub policy: Policy,
     pub storage: Storage,
 }
 impl<T> Default for Session<T> {
     fn default() -> Self {
+        Self::new(Deployment::Unknown)
+    }
+}
+
+impl<T> Session<T> {
+    pub fn new(deployment: Deployment) -> Self {
         Self {
             next: 0,
             next_request: 0,
@@ -100,14 +109,21 @@ impl<T> Default for Session<T> {
             reported: None,
             renewal_ms: None,
             cursor: 0,
-            presence: false,
+            deployment,
+            capabilities: None,
             policy: Policy::default(),
             storage: Storage::default(),
         }
     }
-}
 
-impl<T> Session<T> {
+    pub fn capabilities(&self) -> Option<Capabilities> {
+        self.capabilities
+    }
+
+    pub fn supports_presence(&self) -> bool {
+        self.capabilities.is_some_and(|c| c.presence)
+    }
+
     pub fn begin(&mut self, request: Request, token: T) -> Option<Ticket> {
         // Cloudflare auto-replies only to the exact heartbeat frame. Its wire
         // ID is constant, so timers also carry a unique local generation.
@@ -144,6 +160,12 @@ impl<T> Session<T> {
             .filter(|p| p.serial == serial)
             .map(|p| p.request)
     }
+    fn disconnect(&mut self) -> Vec<T> {
+        self.capabilities = None;
+        self.drain()
+    }
+
+    // A session_error can reject all requests while the socket stays live.
     pub fn drain(&mut self) -> Vec<T> {
         let mut pending: Vec<_> = std::mem::take(&mut self.pending).into_values().collect();
         pending.sort_unstable_by_key(|p| p.serial);
@@ -154,7 +176,7 @@ impl<T> Session<T> {
         Some(match action {
             WatchStorage => json!({"type":"watch_storage_status"}),
             UnwatchStorage => json!({"type":"unwatch_storage_status"}),
-            _ if !self.presence => return None,
+            _ if !self.supports_presence() => return None,
             WatchPresence(ids) => json!({"type":"watch_presence","entryIds":presence_ids(ids)}),
             UnwatchPresence => json!({"type":"unwatch_presence"}),
             ClearPresence => json!({"type":"presence_clear"}),
@@ -196,15 +218,13 @@ impl<T> Session<T> {
         Some(delay.clamp(5_000, 14 * 60_000) as u32)
     }
     fn hello(&mut self, body: &Value) -> Result<(), Fault> {
-        if let Some(minimum) = MIN_SUPPORTED_API_VERSION {
-            version::check(body["apiVersion"].as_str(), minimum)?;
-        }
+        let capabilities = Capabilities::negotiate(self.deployment, body)?;
         let cursor = integer(&body["cursor"])
             .ok_or_else(|| Fault::invalid("sync websocket returned invalid cursor"))?;
         self.storage(body, true)?;
         self.renewal_ms = Self::renewal_delay(body);
         self.cursor = cursor;
-        self.presence = body["presenceSupported"] == true;
+        self.capabilities = Some(capabilities);
         Ok(())
     }
     // Decode control bodies lazily. Ordinary replies only need the envelope:

@@ -1,8 +1,8 @@
 //! Request lifetimes and socket shutdown. A host call can synchronously deliver
 //! another frame or close the socket, so never borrow session state across it.
 use super::{
-    Event, Fault, Notification, Policy, Request, Session, Storage, Subscription, Ticket,
-    close_error,
+    Capabilities, Deployment, Event, Fault, Notification, Policy, Request, Session, Storage,
+    Subscription, Ticket, close_error,
 };
 use crate::reply::Reply;
 use serde_json::Value;
@@ -73,12 +73,18 @@ pub struct Channel<H: Host> {
 }
 
 impl<H: Host> Channel<H> {
-    pub fn new(host: H, errors: H::Errors) -> Self {
+    pub fn new(host: H, errors: H::Errors, deployment: Deployment) -> Self {
         Self {
-            state: RefCell::default(),
+            state: RefCell::new(Session::new(deployment)),
             socket: RefCell::new(Ok(Rc::new(host))),
             errors,
         }
+    }
+    pub fn capabilities(&self) -> Option<Capabilities> {
+        self.state.borrow().capabilities()
+    }
+    pub fn file_limit(&self) -> u64 {
+        self.policy().max_file_size_bytes
     }
     pub fn policy(&self) -> Policy {
         self.state.borrow().policy
@@ -90,7 +96,7 @@ impl<H: Host> Channel<H> {
         self.state.borrow().cursor
     }
     pub fn supports_presence(&self) -> bool {
-        self.state.borrow().presence
+        self.state.borrow().supports_presence()
     }
     fn connection(&self, message: &str) -> H::Error {
         H::connection(&self.errors, message)
@@ -142,7 +148,7 @@ impl<H: Host> Channel<H> {
         let Ok(host) = self.socket.replace(Err(error.clone())) else {
             unreachable!()
         };
-        let pending = self.state.borrow_mut().drain();
+        let pending = self.state.borrow_mut().disconnect();
         host.detach();
         let cancelled = Pending::reject_all(pending, error);
         notify(&host).and(cancelled)

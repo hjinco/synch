@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { socketIO } from "../../../../src/host/connection";
+import { createToken } from "../../../support/fixtures/sync";
+import { testSession } from "../../../support/remote/realtime-session";
 import frames from "../../../fixtures/realtime.json";
 import { createTestSyncStore } from "../../../support/memory/in-memory-sync-store";
 import { testPlatform } from "../../../support/platform";
@@ -12,6 +15,21 @@ import {
 } from "../../../support/remote/socket";
 
 describe("SyncRealtimeClient connection health", () => {
+  it("binds the hostname to the endpoint that opened each session across settings changes", async () => {
+    let base = "https://PREVIEW.API.SYNCH.RUN:443/v1";
+    const app = testPlatform({ getApiBaseUrl: () => base });
+    const openSession = vi.fn(async () => testSession());
+    const io = socketIO(app, { openSession });
+    const token = createToken();
+    const opening = io.open(token, 12);
+    expect(openSession).toHaveBeenCalledWith(base, token, 12);
+    base = "http://localhost:8787/api.synch.run";
+    expect((await opening).hostname).toBe("preview.api.synch.run");
+    expect((await io.open(token, 13)).hostname).toBe("localhost");
+    base = "invalid";
+    expect((await io.open(token, 14)).hostname).toBeUndefined();
+  });
+
   it("stops auto sync on 4406 without retrying or relying on the close reason", async () => {
     vi.useFakeTimers();
     const store = createTestSyncStore();
@@ -25,6 +43,20 @@ describe("SyncRealtimeClient connection health", () => {
     }));
     expect(sockets).toHaveLength(1);
     await store.close();
+  });
+
+  it("keeps negotiated presence on an open connection after detach fails", async () => {
+    const { socket, session } = await openRealtimeSession();
+    session.setPresenceWatching(true);
+    socket.emitMessage({ type: "presence_availability", enabled: true });
+    const pending = session.detachLocalVaultFromServer();
+    await waitForSentMessage(socket, 2);
+    socket.emitMessage({ type: "session_error", code: "detach_failed", message: "retry" });
+    await expect(pending).rejects.toMatchObject({ code: "detach_failed" });
+    expect(socket.closed).toBe(false);
+    session.setPresenceWatchEntryIds(["entry-1"]);
+    expect(socket.sentMessageAt(3)).toMatchObject({ type: "watch_presence", entryIds: ["entry-1"] });
+    session.stopAutoSync();
   });
 
   it("renews in place while a request and presence subscription are active", async () => {
