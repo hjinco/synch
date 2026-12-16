@@ -141,6 +141,20 @@ export interface FileWriteJournal {
   remove(entryId: string): Promise<void>;
 }
 
+/** Scratch objects are scoped to one plan. Pages and manifests reserve an ID
+ * but do not participate in length + SHA-256 block lookups. */
+export interface PlanObject {
+  id: string;
+  fingerprint?: string;
+  verified?: boolean;
+}
+
+export interface PlanIndex {
+  isEmpty(): Promise<boolean>;
+  find(fingerprint: string): Promise<PlanObject | null>;
+  reserve(objects: PlanObject[]): Promise<void>;
+}
+
 export interface SyncStore
   extends SyncConnectionStore,
     SyncEntryStore,
@@ -149,6 +163,7 @@ export interface SyncStore
     SyncEntryTables,
     SyncBlobStore,
     SyncStoreLifecycle {
+  withPlanIndex?<T>(work: (index: PlanIndex) => Promise<T>): Promise<T>;
   readonly fileWriteJournal: FileWriteJournal;
   /** Present on hosts offering device-specific file selection. */
   readonly deferredFiles?: DeferredSyncFileStore;

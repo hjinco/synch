@@ -1,5 +1,7 @@
 import {
   checkInterruptedDownload,
+  checkPlanIndex,
+  checkPlanScan,
   createPullService,
   createVaultAdapter,
   pushWithConcurrentEdit,
@@ -14,6 +16,7 @@ import { decryptSyncMetadata, encryptSyncBlob, encryptSyncMetadata } from "@sync
 import {
   createEmptyEntryRecord,
   type PendingMutationRow,
+  type RevisionInfo,
   type SyncEntryRow,
   type TextMergeIntent,
 } from "@synch/sync-runtime/store";
@@ -27,7 +30,7 @@ import {
   createDexieSyncStore,
   readDexieSyncStoreConnection,
 } from "./dexie-store";
-import { applyLocalState, applyRemoteState, clearDirtyEntryByMutationId, deleteEntry, getEntryStateById, getOrCreateEntryId, getRemoteStateById, listEntries, markEntryDirty, replaceDirtyEntry, unblockDirtyEntriesByReason } from "@synch/sync-runtime/testing";
+import { applyLocalState, applyRemoteState, clearDirtyEntryByMutationId, clearRemoteState, deleteEntry, getEntryStateById, getOrCreateEntryId, getRemoteStateById, listEntries, markEntryDirty, replaceDirtyEntry, unblockDirtyEntriesByReason } from "@synch/sync-runtime/testing";
 
 function connection(localVaultId: string, lastPulledCursor = 0) {
   return { localVaultId, remoteVaultId: "remote-vault-1", lastPulledCursor };
@@ -44,6 +47,164 @@ async function openTestStore() {
 }
 
 describe("DexieSyncStore", () => {
+  it("scopes temporary Wasm block lookups to one scan and removes abandoned plans", async () => {
+    const store = await openTestStore();
+    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
+    onTestFinished(() => db.close());
+    await db.planObjects.bulkAdd([
+      { plan: "abandoned", id: "", expiresAt: 1 },
+      { plan: "abandoned", id: "old-block", fingerprint: "previous", verified: true },
+    ]);
+    const withIndex = store.withPlanIndex?.bind(store);
+    if (!withIndex) throw new Error("Missing disk index");
+    await withIndex(async index => {
+      await checkPlanIndex(index);
+      await withIndex(async separate => {
+        expect(await separate.isEmpty()).toBe(true);
+        await checkPlanScan(separate);
+        expect(await index.isEmpty()).toBe(false);
+      });
+    });
+    expect(await db.planObjects.count()).toBe(0);
+    const closed = await withIndex(async index => index);
+    await expect(closed.find("stale")).rejects.toThrow("Expired plan");
+    await expect(withIndex(async index => {
+      await index.reserve([{ id: "page" }]);
+      throw new Error("cancelled");
+    })).rejects.toThrow("cancelled");
+    expect(await db.planObjects.count()).toBe(0);
+  });
+
+  it("keeps a read-only reuse scan live across cleanup but expires an idle handle", async () => {
+    const store = await openTestStore();
+    const withIndex = store.withPlanIndex?.bind(store);
+    if (!withIndex) throw new Error("Missing disk index");
+    let time = Date.now();
+    const now = vi.spyOn(Date, "now").mockImplementation(() => time);
+    onTestFinished(() => { now.mockRestore(); });
+    const hour = 60 * 60 * 1000;
+    const block = { id: "verified", fingerprint: "existing", verified: true };
+    await withIndex(async active => {
+      await active.reserve([block]);
+      await withIndex(async idle => {
+        for (let i = 0; i < 25; i++) {
+          time += hour;
+          expect(await active.find(block.fingerprint)).toEqual(block);
+        }
+        await withIndex(async next => { expect(await next.isEmpty()).toBe(true); });
+        await expect(idle.isEmpty()).rejects.toThrow("Expired plan index");
+        expect(await active.find(block.fingerprint)).toEqual(block);
+        await active.reserve([{ id: "new-manifest" }]);
+      });
+    });
+  });
+
+  it("protects a v3 edit base after clearing the remote during a legacy scan", async () => {
+    const store = await openTestStore();
+    const entryId = "00000000-0000-4000-8000-00000000000b";
+    const path = "a.md";
+    await store.upsertEntry(storedEntry({ entryId, path, revision: 1, blobId: "old", hash: "legacy" }));
+    const v3: RevisionInfo = {
+      metadataKeyVersion: 9, contentKeyVersion: 7, length: 6,
+      contentRef: { rootKind: "block", rootId: "00000000-0000-4000-8000-000000000002" },
+    };
+    await applyRemoteState(store, {
+      entryId, path, revision: 2, v3, blobId: null, hash: "ab".repeat(32), deleted: false, updatedAt: 2,
+    });
+    await clearRemoteState(store, entryId);
+    const before = await getEntryStateById(store, entryId);
+    expect(before).toMatchObject({ base: { v3 }, remote: null, local: { blobId: "old" } });
+
+    const contentRuntime = new SyncContentRuntime();
+    onTestFinished(() => contentRuntime.dispose());
+    const scan = testScan({
+      contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => new Uint8Array(32),
+      scanner: { listFiles: async () => [] },
+    });
+    await expect(scan.reconcileOnce()).rejects.toThrow("Cannot reconcile v3 state");
+    expect(await getEntryStateById(store, entryId)).toEqual(before);
+  });
+
+  it("rejects an ambiguous or null v3 reference in single lookups and scan projections", async () => {
+    const store = await openTestStore();
+    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
+    const contentRuntime = new SyncContentRuntime();
+    onTestFinished(async () => { db.close(); await contentRuntime.dispose(); });
+    const entryId = "00000000-0000-4000-8000-00000000000b";
+    const scan = testScan({
+      contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => new Uint8Array(32),
+      scanner: { listFiles: async () => [] },
+    });
+    const ref = { rootKind: "block", rootId: "00000000-0000-4000-8000-000000000002" };
+    for (const localV3 of [
+      null,
+      [9, ref, 7, 1],
+      { metadataKeyVersion: 9, contentKeyVersion: 7, length: 1, contentRef: { ...ref, blobId: "conflict" } },
+    ]) {
+      // Simulate an incompatible record written by another version.
+      const row = {
+        ...createEmptyEntryRecord(entryId), localKnown: true, localPath: "a.md", localDeleted: false,
+        localV3, localHash: "ab".repeat(32), localPathKey: "a.md",
+      };
+      await db.table("entries").put(row);
+      await expect(store.getEntryById(entryId)).rejects.toThrow();
+      await expect(scan.reconcileOnce()).rejects.toThrow("Invalid sync entry batch");
+      expect(await db.entries.get(entryId)).toEqual(row);
+    }
+  });
+
+  it("persists v3 roots, key rotations and the pending edit base without rewriting v2 records", async () => {
+    const plugin = createPlugin();
+    const store = await createDexieSyncStore(plugin);
+    const entryId = "00000000-0000-4000-8000-00000000000b";
+    const baseV3: RevisionInfo = {
+      metadataKeyVersion: 8, contentKeyVersion: 5, length: null,
+      contentRef: { rootKind: "whole", rootId: "00000000-0000-4000-8000-000000000001" },
+    };
+    const v3: RevisionInfo = {
+      metadataKeyVersion: 9, contentKeyVersion: 7, length: 6,
+      contentRef: { rootKind: "block", rootId: "00000000-0000-4000-8000-000000000002" },
+    };
+    const manifest: RevisionInfo = {
+      ...v3, length: 2 ** 40,
+      contentRef: { rootKind: "manifest", rootId: "00000000-0000-4000-8000-000000000003" },
+    };
+    const path = "메모.md";
+    const hash = "e92c55209e155763ad2b15f2998589716ed5454160ab813f62b9aab05878d062";
+    const legacy = storedEntry({ entryId: "legacy", path: "old.md", revision: 2, blobId: "old", hash: "old-hash" });
+    await store.upsertEntry(legacy);
+    await store.upsertEntry(storedEntry({ entryId, path, revision: 41, v3: baseV3 }));
+    await applyLocalState(store, { entryId, path, v3, hash, blobId: null, deleted: false, updatedAt: 2, localSize: 6, localMtime: 2 });
+    const mutation: PendingMutationRow = {
+      entryId, mutationId: "00000000-0000-4000-8000-000000000004", op: "upsert", baseRevision: 41,
+      v3, baseV3, hash, blobId: null, createdAt: 3,
+      encryptedMetadata: JSON.stringify({ version: 2, keyVersion: 9, nonce: "AAAAAAAAAAAAAAAA", ciphertext: "AAAAAAAAAAAAAAAAAAAAAA==" }),
+    };
+    await markEntryDirty(store, mutation);
+    await applyRemoteState(store, { entryId, path: "new.md", revision: 42, hash, v3: manifest, blobId: null, deleted: false, updatedAt: 4 });
+    await store.close();
+
+    const reopened = await createDexieSyncStore(plugin);
+    onTestFinished(() => reopened.close());
+    expect(await reopened.getEntryById("legacy")).toEqual(legacy);
+    expect(await getEntryStateById(reopened, entryId)).toMatchObject({
+      remote: { v3: manifest }, base: { path, v3: baseV3 }, local: { v3 }, dirty: mutation,
+    });
+    expect(await reopened.listDirtyEntries()).toEqual([mutation]);
+    await reopened.scanEntries("reconcile", json => {
+      const record = JSON.parse(json).find((row: { entryId: string }) => row.entryId === entryId);
+      expect(record).toMatchObject({ remoteV3: manifest, localV3: v3, pendingV3: v3, pendingBaseV3: baseV3 });
+    });
+    await expect(markEntryDirty(reopened, { ...mutation, blobId: "ambiguous" })).rejects.toThrow();
+    await expect(markEntryDirty(reopened, { ...mutation, v3: { ...v3, metadataKeyVersion: 8 } })).rejects.toThrow();
+    expect(await reopened.listDirtyEntries()).toEqual([mutation]);
+    await clearDirtyEntryByMutationId(reopened, mutation.mutationId);
+    const [[cleared]] = await reopened.readEntries([{ id: entryId }]);
+    expect(cleared).not.toHaveProperty("pendingV3");
+    expect(cleared).not.toHaveProperty("pendingBaseV3");
+    expect(cleared.baseV3).toEqual(baseV3);
+  });
+
   it("pages a single snapshot in key order and recounts progress across pages", async () => {
     const plugin = createPlugin();
     const db = new SyncDexieDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)));

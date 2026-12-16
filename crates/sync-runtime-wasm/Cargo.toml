@@ -21,3 +21,6 @@ serde = "1"
 [[example]]
 name = "crypto_fixtures"
 crate-type = ["cdylib"]
+
+[dev-dependencies]
+base64 = "0.22"

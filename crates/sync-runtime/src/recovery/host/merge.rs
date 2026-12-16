@@ -69,6 +69,8 @@ pub(crate) async fn commit_merge<E>(
         .run(Op::ApplyRemote(remote(&intent.base())))
         .await?;
     let mutation = Mutation {
+        base_v3: None,
+        v3: None,
         mutation_id: m.mutation_id.clone(),
         entry_id: intent.entry_id.clone(),
         op: Operation::Upsert,
@@ -92,6 +94,7 @@ pub(crate) async fn commit_merge<E>(
         .await?;
     host.for_write()?
         .run(Op::ApplyLocal(Row {
+            v3: None,
             entry_id: intent.entry_id.clone(),
             path: Some(intent.path.clone()),
             revision: None,

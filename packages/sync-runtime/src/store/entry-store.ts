@@ -19,19 +19,20 @@ import type {
 import { queryEntries, runEntryOp } from "../wasm/bindings.js";
 
 // Match the fields consumed by Record::local, remote and has_pending.
-// Never serialize base snapshots, duplicate index keys or legacy data here.
 const remotePaths = ["entryId", "remoteKnown", "remotePath", "remoteDeleted", "remoteUpdatedAt"] as const;
-const remote = [...remotePaths, "remoteRevision", "remoteBlobId", "remoteHash"] as const;
+const remote = [...remotePaths, "remoteRevision", "remoteBlobId", "remoteHash", "remoteV3"] as const;
 const local = [
-  "localKnown", "localPath", "localBlobId", "localHash", "localDeleted", "localUpdatedAt", "localMtime", "localSize",
+  "localKnown", "localPath", "localV3", "localBlobId", "localHash", "localDeleted", "localUpdatedAt", "localMtime", "localSize",
 ] as const;
+// Only reconciliation needs to detect and validate v3 edit bases.
+const v3BaseFields = ["baseV3", "baseRevision", "baseDeleted", "baseBlobId", "baseHash"] as const;
 const scanFields = {
   remotePaths: [...remotePaths],
   remote: [...remote],
   local: ["entryId", ...local],
   reconcile: [
     ...remote, ...local, "dirty", "pendingMutationId", "pendingOp", "pendingStatus", "pendingBaseRevision",
-    "pendingBlobId", "pendingHash", "pendingEncryptedMetadata", "pendingCreatedAt",
+    "pendingV3", "pendingBaseV3", "pendingBaseBlobId", "pendingBaseHash", "pendingBlobId", "pendingHash", "pendingEncryptedMetadata", "pendingCreatedAt",
   ],
 } satisfies Record<EntryScanFields, (keyof EntryRecord)[]>;
 
@@ -52,7 +53,24 @@ export abstract class EntryStore implements SyncEntryTables {
   }
 
   async scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void): Promise<void> {
-    return this.forEachEntryPage((rows, total) => visit(JSON.stringify(rows, scanFields[fields]), total));
+    const keys = scanFields[fields];
+    return this.forEachEntryPage((rows, total) => {
+      // A JSON property list also filters nested fields. Preserve complete
+      // revision objects for Rust to reject unexpected or conflicting data.
+      const nested = rows.some(r => r.remoteV3 !== undefined || r.localV3 !== undefined
+        || r.pendingV3 !== undefined || r.pendingBaseV3 !== undefined
+        || (fields === "reconcile" && r.baseV3 !== undefined));
+      if (!nested) return visit(JSON.stringify(rows, keys), total);
+      const projected = rows.map(row => {
+        const result: Record<string, unknown> = {};
+        for (const key of keys) result[key] = row[key];
+        if (fields === "reconcile" && row.baseV3 !== undefined) {
+          for (const key of v3BaseFields) result[key] = row[key];
+        }
+        return result;
+      });
+      visit(JSON.stringify(projected), total);
+    });
   }
 
   abstract readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]>;

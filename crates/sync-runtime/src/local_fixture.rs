@@ -19,6 +19,7 @@ pub fn row(id: &str, path: &str, revision: Option<u64>) -> Row {
 }
 pub fn pending(op: Operation, path: &str) -> Pending {
     Pending {
+        v3: None,
         entry_id: "a".into(),
         op,
         base_revision: 2,

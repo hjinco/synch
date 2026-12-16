@@ -53,7 +53,9 @@ impl<H: Hash, C: Crypto<Error = H::Error, Bytes = H::Bytes>> ContentReader<'_, H
         stages: &S,
         transfer: &S::Transfer,
     ) -> Result<VerifiedRead<H::Bytes, T>, H::Error> {
-        let ContentRef::WholeV2(id) = request.reference;
+        let ContentRef::WholeV2(id) = request.reference else {
+            return Err((self.invalid)("Expected a whole-file v2 reference"));
+        };
         let encrypted = load(id).await?;
         let open = async {
             decrypt(

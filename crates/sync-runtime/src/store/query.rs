@@ -67,6 +67,9 @@ impl Query {
         if rows.len() != self.lookups().len() {
             return Err(Invalid("Store returned the wrong number of rows.".into()));
         }
+        for record in rows.iter().flatten() {
+            record.validate_v3()?;
+        }
         let mut rows = rows.into_iter();
         Ok(match self {
             Self::Remote(_) | Self::RemoteAt(_) => json(one(&mut rows).and_then(|r| r.remote())),

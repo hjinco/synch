@@ -1,0 +1,232 @@
+//! Reject ambiguous v3 state before a host publishes it. Old rows can
+//! still be incomplete and are read under the legacy rules.
+use super::{Invalid, Mutation, Reconcile, Record, RevisionInfo, StateInput, StateRow};
+use crate::Operation;
+use sync_content::v3::{EncryptedRevision, Id};
+
+impl StateRow {
+    pub(crate) fn has_v3(&self) -> bool {
+        self.base.v3.is_some()
+            || self.remote.as_ref().is_some_and(|r| r.v3.is_some())
+            || self.local.as_ref().is_some_and(|r| r.v3.is_some())
+            || self
+                .dirty
+                .as_ref()
+                .is_some_and(|r| r.v3.is_some() || r.base_v3.is_some())
+    }
+}
+
+impl Record {
+    pub(crate) fn has_v3(&self) -> bool {
+        self.remote_v3.is_some()
+            || self.local_v3.is_some()
+            || self.base_v3.is_some()
+            || self.pending_v3.is_some()
+            || self.pending_base_v3.is_some()
+    }
+
+    /// Old rows may be partial. Validate the new fields only where a v3
+    /// revision is present. Authentication still happens at the crypto boundary.
+    pub fn validate_v3(&self) -> Result<(), Invalid> {
+        if !self.has_v3() {
+            return Ok(());
+        }
+        let invalid = |message: &'static str| Invalid(message.into());
+        self.entry_id.parse::<Id>().map_err(invalid)?;
+        let check = |info: &RevisionInfo, id: &Option<String>, hash: &Option<String>, deleted| {
+            info.validate(id.as_deref(), hash.as_deref(), deleted)
+                .map_err(invalid)
+        };
+        if let Some(info) = &self.remote_v3 {
+            if !self.remote_known || !(1..=crate::MAX_SAFE_INTEGER).contains(&self.remote_revision)
+            {
+                return Err(invalid("Invalid v3 remote revision"));
+            }
+            check(
+                info,
+                &self.remote_blob_id,
+                &self.remote_hash,
+                self.remote_deleted,
+            )?;
+        }
+        if let Some(info) = &self.local_v3 {
+            if !self.local_known {
+                return Err(invalid("Missing v3 local revision"));
+            }
+            check(
+                info,
+                &self.local_blob_id,
+                &self.local_hash,
+                self.local_deleted,
+            )?;
+        }
+        if let Some(info) = &self.base_v3 {
+            if !(1..=crate::MAX_SAFE_INTEGER).contains(&self.base_revision) {
+                return Err(invalid("Invalid v3 base revision"));
+            }
+            check(info, &self.base_blob_id, &self.base_hash, self.base_deleted)?;
+        }
+        if let Some(info) = &self.pending_base_v3 {
+            if self.pending_v3.is_none() || self.pending_base_revision.is_none_or(|n| n == 0) {
+                return Err(invalid("Missing pending v3 revision"));
+            }
+            check(
+                info,
+                &self.pending_base_blob_id,
+                &self.pending_base_hash,
+                info.content_ref.is_none(),
+            )?;
+        }
+        if let Some(info) = &self.pending_v3 {
+            if !self.has_pending()
+                || self
+                    .pending_base_revision
+                    .is_none_or(|n| n >= crate::MAX_SAFE_INTEGER)
+            {
+                return Err(invalid("Incomplete v3 mutation"));
+            }
+            self.pending_mutation_id
+                .as_deref()
+                .unwrap_or_default()
+                .parse::<Id>()
+                .map_err(invalid)?;
+            check(
+                info,
+                &self.pending_blob_id,
+                &self.pending_hash,
+                self.pending_op == Some(Operation::Delete),
+            )?;
+            let envelope = EncryptedRevision::parse(
+                self.pending_encrypted_metadata
+                    .as_deref()
+                    .unwrap_or_default(),
+            )
+            .map_err(invalid)?;
+            if envelope.key_version() != info.metadata_key_version {
+                return Err(invalid("Mismatched pending metadata key version"));
+            }
+        }
+        Ok(())
+    }
+
+    /// A rollback can restore an exact pre-upgrade snapshot. Ordinary
+    /// updates must not replace an existing v3 side with legacy fields.
+    pub(super) fn validate_replacement(&self, old: &Self) -> Result<(), Invalid> {
+        let downgrades = (old.remote_v3.is_some() && self.remote_known && self.remote_v3.is_none())
+            || (old.local_v3.is_some() && self.local_known && self.local_v3.is_none())
+            || (old.pending_v3.is_some() && self.dirty && self.pending_v3.is_none())
+            || (old.base_v3.is_some() && self.base_revision > 0 && self.base_v3.is_none());
+        if downgrades {
+            return Err(Invalid(
+                "Cannot replace a v3 revision with a legacy write".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+// A host can supply nested rows. Check their original owner before
+// flattening them into a record under the outer entry ID.
+fn check_owner(entry: &str, nested: &str, v3: bool) -> Result<(), Invalid> {
+    if v3 && entry != nested {
+        return Err(Invalid("Wrong entry for v3 revision".into()));
+    }
+    Ok(())
+}
+
+fn check_mutation(entry: &str, mutation: &Mutation) -> Result<(), Invalid> {
+    check_owner(
+        entry,
+        &mutation.entry_id,
+        mutation.v3.is_some() || mutation.base_v3.is_some(),
+    )
+}
+
+impl Mutation {
+    /// Resolve a v3 edit against its original revision, never against a
+    /// newer path or a different root that happens to have the same hash.
+    pub(super) fn validate_target(&self, old: Option<&Record>) -> Result<(), Invalid> {
+        if self.v3.is_none() {
+            if self.base_v3.is_some() || old.is_some_and(Record::has_v3) {
+                return Err(Invalid(
+                    "Cannot queue a legacy mutation over v3 state".into(),
+                ));
+            }
+            return Ok(());
+        }
+        let stale = || Invalid("Stale v3 mutation base".into());
+        if self.base_revision == 0 {
+            if self.base_v3.is_some()
+                || self.base_blob_id.is_some()
+                || self.base_hash.is_some()
+                || old.is_some_and(|r| r.base_revision != 0 || r.remote_revision != 0)
+            {
+                return Err(stale());
+            }
+            return Ok(());
+        }
+        let old = old.ok_or_else(stale)?;
+        let (info, blob, hash) = if old.remote_known && old.remote_revision == self.base_revision {
+            (&old.remote_v3, &old.remote_blob_id, &old.remote_hash)
+        } else if old.base_revision == self.base_revision {
+            (&old.base_v3, &old.base_blob_id, &old.base_hash)
+        } else {
+            return Err(stale());
+        };
+        if info != &self.base_v3 || blob != &self.base_blob_id || hash != &self.base_hash {
+            return Err(stale());
+        }
+        Ok(())
+    }
+}
+
+impl Reconcile {
+    pub(super) fn validate_v3_entry(&self, old: Option<&Record>) -> Result<(), Invalid> {
+        if self.delete_entry {
+            // The entry may have changed since the legacy scan selected it.
+            if old.is_some_and(Record::has_v3) {
+                return Err(Invalid("Cannot delete v3 state with a legacy scan".into()));
+            }
+            return Ok(());
+        }
+        if let Some(local) = &self.local {
+            check_owner(&self.entry_id, &local.entry_id, local.v3.is_some())?;
+        }
+        if let Some(Some(mutation)) = &self.dirty {
+            mutation.validate_target(old)?;
+            check_mutation(&self.entry_id, mutation)?;
+        } else if (self.dirty.is_some() || self.clear_dirty)
+            && old.is_some_and(|record| record.pending_v3.is_some())
+        {
+            // Neither dirty: null nor clearDirty identifies the edit the scan saw.
+            return Err(Invalid(
+                "Cannot clear a pending v3 edit with a legacy scan".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl StateInput {
+    pub(super) fn validate_v3_entry(&self) -> Result<(), Invalid> {
+        check_owner(&self.entry_id, &self.base.entry_id, self.base.v3.is_some())?;
+        if let Some(remote) = &self.remote {
+            check_owner(&self.entry_id, &remote.entry_id, remote.v3.is_some())?;
+        }
+        if let Some(local) = &self.local {
+            check_owner(&self.entry_id, &local.entry_id, local.v3.is_some())?;
+        }
+        if let Some(mutation) = &self.dirty {
+            check_mutation(&self.entry_id, mutation)?;
+            if mutation.v3.is_some()
+                && (mutation.base_revision != self.base.revision
+                    || mutation.base_v3 != self.base.v3
+                    || mutation.base_blob_id != self.base.blob_id
+                    || mutation.base_hash != self.base.hash)
+            {
+                return Err(Invalid("Inconsistent pending v3 snapshot base".into()));
+            }
+        }
+        Ok(())
+    }
+}

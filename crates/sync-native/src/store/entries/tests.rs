@@ -122,3 +122,125 @@ fn pending_queue_filters_exclusions_before_applying_the_limit() {
         .collect();
     assert_eq!(ids, [vec!["a"], vec!["file"], vec!["b"]]);
 }
+
+#[test]
+fn scan_detects_a_v3_base_without_a_remote_or_pending_edit() {
+    let db = database();
+    let record: Record = serde_json::from_value(json!({
+        "entryId": "00000000-0000-4000-8000-00000000000b",
+        "localKnown": true, "localPath": "a.md", "localPathKey": "a.md",
+        "localDeleted": false, "localBlobId": "old", "localHash": "legacy",
+        "basePath": "a.md", "baseRevision": 2, "baseDeleted": false, "baseHash": "ab".repeat(32),
+        "baseV3": {
+            "contentRef": {"rootKind": "block", "rootId": "00000000-0000-4000-8000-000000000002"},
+            "metadataKeyVersion": 9, "contentKeyVersion": 7, "length": 6
+        }
+    }))
+    .unwrap();
+    record.validate_v3().unwrap();
+    put(&db, &[record, edited_file()]).unwrap();
+    let entries = scan(&db).unwrap();
+    assert!(entries[0].base_is_v3);
+    assert!(!entries[1].base_is_v3);
+}
+
+#[test]
+fn v3_references_survive_lookups_scans_and_overwrites() {
+    let db = database();
+    let mut value = serde_json::to_value(edited_file()).unwrap();
+    let id = "00000000-0000-4000-8000-00000000000b";
+    value["entryId"] = json!(id);
+    value["pendingMutationId"] = json!("00000000-0000-4000-8000-000000000004");
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../../../packages/sync-runtime/tests/fixtures/v3.json"
+    ))
+    .unwrap();
+    value["pendingEncryptedMetadata"] = vectors["expected"]["revision"].clone();
+    for (prefix, kind, n, length) in [
+        ("remote", "manifest", 1, 2000000),
+        ("base", "whole", 2, 5),
+        ("local", "block", 2, 6),
+        ("pendingBase", "whole", 2, 5),
+        ("pending", "block", 2, 6),
+    ] {
+        value[format!("{prefix}BlobId")] = Value::Null;
+        value[format!("{prefix}Hash")] = json!("ab".repeat(32));
+        value[format!("{prefix}V3")] = json!({
+            "contentRef":{"rootKind":kind,"rootId":format!("00000000-0000-4000-8000-{n:012x}")},
+            "metadataKeyVersion":9,"contentKeyVersion":7,"length":length,
+        });
+    }
+    let record: Record = serde_json::from_value(value).unwrap();
+    record.validate_v3().unwrap();
+    put(&db, std::slice::from_ref(&record)).unwrap();
+    let found = lookups(&db, &[Lookup::Id(id.into())]).unwrap();
+    assert_eq!(found[0], std::slice::from_ref(&record));
+    let mut scanned = scan(&db).unwrap();
+    let entry = scanned.pop().unwrap();
+    assert_eq!(entry.local.unwrap().v3, record.local_v3);
+    assert_eq!(entry.remote.unwrap().v3, record.remote_v3);
+    assert_eq!(entry.dirty.unwrap().v3, record.pending_v3);
+    let legacy = Record {
+        entry_id: id.into(),
+        ..edited_file()
+    };
+    put(&db, std::slice::from_ref(&legacy)).unwrap();
+    assert_eq!(lookups(&db, &[Lookup::All]).unwrap()[0], [legacy]);
+    for invalid in [
+        "null",
+        r#"[9,{"rootKind":"block","rootId":"00000000-0000-4000-8000-000000000002"},7,6]"#,
+    ] {
+        db.execute("UPDATE entries SET local_v3=?", [invalid])
+            .unwrap();
+        assert!(lookups(&db, &[Lookup::All]).is_err());
+        assert!(scan(&db).is_err());
+    }
+}
+
+#[test]
+fn reopening_and_inspecting_preserve_pending_work_and_recovery_data() {
+    use crate::{app_data::AppData, store::Store};
+    let data = tempfile::tempdir().unwrap();
+    let vault = tempfile::tempdir().unwrap();
+    let (replica, store) = AppData::at(data.path())
+        .unwrap()
+        .connect(vault.path(), "server", "vault")
+        .unwrap();
+    let db = store.db();
+    let record = edited_file();
+    put(db, std::slice::from_ref(&record)).unwrap();
+    db.execute_batch(
+        "UPDATE metadata SET cursor=17,completed=2,total=3;
+        INSERT INTO blobs VALUES ('old-blob','old-hash',x'0102','file',0);
+        INSERT INTO journal VALUES ('file','intent',x'03',x'04');",
+    )
+    .unwrap();
+    drop(store);
+
+    let verify = |store: &Store| {
+        let db = store.db();
+        assert_eq!(store.identity().unwrap().2, 17);
+        let (counts, dirty) = store.progress().unwrap();
+        assert_eq!(
+            (counts.completed_entries, counts.total_entries, dirty),
+            (2, 3, true)
+        );
+        assert_eq!(
+            lookups(db, &[Lookup::All]).unwrap()[0],
+            std::slice::from_ref(&record)
+        );
+        assert!(
+            db.query_row(
+                "SELECT bytes=x'0102' FROM blobs WHERE id='old-blob'",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
+        assert!(db.query_row("SELECT intent='intent' AND source=x'03' AND target=x'04' FROM journal WHERE id='file'", [], |r|r.get::<_,bool>(0)).unwrap());
+    };
+    verify(&replica.inspect().unwrap());
+    assert!(replica.open("server", "other").is_err());
+    verify(&replica.open("server", "vault").unwrap());
+    verify(&replica.inspect().unwrap());
+}

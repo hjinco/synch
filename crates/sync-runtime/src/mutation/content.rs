@@ -35,7 +35,7 @@ fn pending_context<'a>(
 /// carry forward a matching reference.
 pub(crate) struct ContentPlan<'a> {
     hash: &'a str,
-    reference: ContentRef<String>,
+    blob_id: String,
 }
 
 pub(crate) struct SealedContent<'a> {
@@ -51,14 +51,13 @@ impl<'a> ContentPlan<'a> {
     ) -> Result<Self, E> {
         Ok(Self {
             hash,
-            reference: ContentRef::WholeV2(allocate()?),
+            blob_id: allocate()?,
         })
     }
 
     /// Recovery must encrypt the merged bytes under the very same reference.
     pub(crate) fn blob_id(&self) -> &str {
-        let ContentRef::WholeV2(id) = &self.reference;
-        id
+        &self.blob_id
     }
 
     pub(crate) async fn seal<W: Writer>(
@@ -88,9 +87,8 @@ impl<'a> ContentPlan<'a> {
         let context = pending_context(entry_id, Some(self.blob_id()), base_revision)
             .ok_or_else(|| invalid("Invalid base revision"))?;
         let encrypted_metadata = encrypt(self.hash, context).await?;
-        let ContentRef::WholeV2(blob_id) = self.reference;
         Ok(SealedContent {
-            blob_id,
+            blob_id: self.blob_id,
             hash: self.hash,
             encrypted_metadata,
         })
@@ -114,9 +112,9 @@ impl<'a> Edit<'a> {
         let plan = match reusable_reference(*previous, base, hash) {
             Some(ContentRef::WholeV2(id)) => ContentPlan {
                 hash,
-                reference: ContentRef::WholeV2(id.to_owned()),
+                blob_id: id.to_owned(),
             },
-            None => ContentPlan::fresh(hash, allocate)?,
+            _ => ContentPlan::fresh(hash, allocate)?,
         };
         Ok(Content::Upsert(plan))
     }
@@ -153,6 +151,7 @@ impl Content<'_> {
             }
         };
         Ok(Pending {
+            v3: None,
             entry_id: entry_id.into(),
             op,
             base_revision,

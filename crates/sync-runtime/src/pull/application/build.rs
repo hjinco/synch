@@ -251,6 +251,7 @@ impl Entry {
     fn remote(&self, path: Option<String>) -> Remote {
         let s = &self.state;
         Remote {
+            v3: None,
             entry_id: self.id().into(),
             path,
             revision: s.revision,

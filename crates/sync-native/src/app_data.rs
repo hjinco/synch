@@ -389,13 +389,17 @@ mod tests {
             schema_version(&Connection::open(&path).unwrap()).unwrap(),
             1
         );
-        for unsupported in [0, 2] {
+        for unsupported in [0, 2, 3] {
             Connection::open(&path)
                 .unwrap()
                 .pragma_update(None, "user_version", unsupported)
                 .unwrap();
             assert!(replica.inspect().is_err());
             assert!(replica.open("server", "remote").is_err());
+            assert_eq!(
+                schema_version(&Connection::open(&path).unwrap()).unwrap(),
+                unsupported
+            );
         }
         fs::remove_file(&path).unwrap();
         assert!(data.connect(vault.path(), "server", "remote").is_err());

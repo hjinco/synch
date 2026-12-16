@@ -32,7 +32,9 @@ impl Publication {
         match (mutation.op, ready) {
             (Operation::Delete, None) if mutation.blob_id.is_none() && mutation.hash.is_none() => {}
             (Operation::Upsert, Some(content)) => {
-                let ContentRef::WholeV2(id) = &content.reference;
+                let ContentRef::WholeV2(id) = &content.reference else {
+                    return Err("Cannot publish a v3 root through a legacy commit.");
+                };
                 if request.mutation_id != content.mutation_id
                     || request.entry_id != content.entry_id
                     || mutation.base_revision != content.base_revision

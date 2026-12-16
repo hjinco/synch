@@ -15,6 +15,8 @@ use crate::{
 };
 
 mod entries;
+mod plan_index;
+pub use plan_index::PlanIndex;
 
 const SCHEMA: &str = include_str!("store/schema.sql");
 const SCHEMA_VERSION: u32 = 1;

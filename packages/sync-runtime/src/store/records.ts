@@ -1,4 +1,4 @@
-import type { LocalEntry, MutationOp, RemoteEntry } from "./entries";
+import type { LocalEntry, MutationOp, RemoteEntry, RevisionInfo } from "./entries";
 
 /** A remote revision omitted by this device's file selection. Keep it separate
  * from the last applied revision used as the base for local edits. */
@@ -47,6 +47,8 @@ export interface SyncBlockedSyncFile {
 }
 
 export interface PendingMutationRow {
+  v3?: RevisionInfo;
+  baseV3?: RevisionInfo;
   mutationId: string;
   entryId: string;
   op: MutationOp;

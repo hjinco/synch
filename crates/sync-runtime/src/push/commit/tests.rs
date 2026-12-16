@@ -207,6 +207,14 @@ fn only_matching_staged_content_can_be_published() {
     assert!(Publication::new(queued(), None).is_err());
     for stale in [
         ReadyContent {
+            reference: ContentRef::Block("a".into()),
+            ..ready()
+        },
+        ReadyContent {
+            reference: ContentRef::Manifest("a".into()),
+            ..ready()
+        },
+        ReadyContent {
             entry_id: "other".into(),
             ..ready()
         },

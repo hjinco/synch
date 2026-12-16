@@ -261,6 +261,7 @@ async fn upsert<S: Tables>(
     local_path: Option<String>,
 ) -> Result<(), S::Error> {
     let entry = EntryRow {
+        v3: None,
         entry_id: row.entry_id.clone(),
         path: row.path.clone(),
         revision: row

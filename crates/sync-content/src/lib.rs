@@ -14,6 +14,7 @@ pub mod ports;
 pub mod stream;
 pub mod transfer;
 pub mod upload;
+pub mod v3;
 
 pub use crypto::{Context, Metadata, Operation};
 pub use identity::{ContentIdentity, ContentRef, MissingContent};

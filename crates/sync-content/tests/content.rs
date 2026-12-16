@@ -607,3 +607,29 @@ fn upload_reads_only_the_selected_source_and_rechecks_it_before_reuse() {
         ("read", false),
     ]);
 }
+
+#[test]
+fn whole_reader_rejects_v3_before_loading_bytes() {
+    let source = remote(ID, b"note");
+    for reference in [ContentRef::Block(ID), ContentRef::Manifest(ID)] {
+        let reader = ContentReader {
+            host: &source,
+            cipher: Remote::cipher,
+            invalid: Remote::invalid,
+        };
+        let request = ReadRequest {
+            reference,
+            expected_hash: None,
+            retain_ciphertext: |_| (),
+        };
+        assert!(
+            run(reader.read(
+                request,
+                async |_| panic!("unexpected I/O"),
+                || panic!("unexpected hash")
+            ))
+            .is_err()
+        );
+    }
+    assert_eq!(source.hashed.get(), 0);
+}

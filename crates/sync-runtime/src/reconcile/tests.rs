@@ -159,6 +159,7 @@ fn entry(id: &str, path: &str, revision: u64) -> Entry {
         local: Some(row(id, path, None)),
         remote: Some(row(id, path, Some(revision))),
         dirty: None,
+        base_is_v3: false,
         delete_path: None,
     }
 }
@@ -625,4 +626,32 @@ fn invalidation_drains_the_running_hash_without_reading_the_next_file() {
     assert_eq!(*v.reads.borrow(), [0]);
     assert_eq!(*v.log.calls.borrow(), ["drained"]);
     assert!(v.log.seals.borrow().is_empty());
+}
+
+#[test]
+fn legacy_selection_preserves_a_v3_local_only_entry_on_a_missing_path() {
+    let mut stored = entry("a", "a.md", 0);
+    stored.remote = None;
+    let local = stored.local.as_mut().unwrap();
+    local.blob_id = None;
+    local.v3 = Some(
+        serde_json::from_value(serde_json::json!({
+            "metadataKeyVersion":1,"contentKeyVersion":1,"length":5,
+            "contentRef":{"rootKind":"block","rootId":"00000000-0000-4000-8000-00000000000c"}
+        }))
+        .unwrap(),
+    );
+    let v = vault(&[], vec![stored]);
+    let result = attempt(
+        &v,
+        &v,
+        options(&v),
+        crate::coordinator::Coordinator::default().watch(),
+        || Ok(()),
+        || panic!("unexpected write"),
+    )
+    .now_or_never()
+    .unwrap();
+    assert!(result.is_err());
+    assert!(v.log.updates.borrow().is_empty());
 }

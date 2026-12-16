@@ -38,7 +38,13 @@ CREATE TABLE entries (
     pending_created_at REAL,
     remote_path_key TEXT,
     local_path_key TEXT,
-    extra TEXT
+    extra TEXT,
+    -- JSON RevisionInfo for each side. NULL retains the legacy blob reference.
+    remote_v3 TEXT,
+    base_v3 TEXT,
+    local_v3 TEXT,
+    pending_v3 TEXT,
+    pending_base_v3 TEXT
 );
 CREATE UNIQUE INDEX local_path ON entries(local_path_key) WHERE local_path_key IS NOT NULL;
 CREATE UNIQUE INDEX remote_path ON entries(remote_path_key) WHERE remote_path_key IS NOT NULL;

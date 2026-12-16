@@ -1,0 +1,464 @@
+use super::*;
+
+const ENTRY: &str = "00000000-0000-4000-8000-00000000000b";
+const MUTATION: &str = "00000000-0000-4000-8000-00000000000c";
+const ID: &str = "00000000-0000-4000-8000-000000000002";
+
+fn info(kind: &str, length: u64) -> Value {
+    json!({
+        "metadataKeyVersion": 9, "contentKeyVersion": 7, "length": length,
+        "contentRef": {"rootKind": kind, "rootId": ID}
+    })
+}
+
+fn block() -> Value {
+    let mut row = remote(ENTRY, "a.md", 41);
+    row["blobId"] = Value::Null;
+    row["hash"] = json!("ab".repeat(32));
+    row["v3"] = info("block", 6);
+    row
+}
+
+fn pending_edit(base: &Value) -> Value {
+    let mut edit = mutation(ENTRY);
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../../../packages/sync-runtime/tests/fixtures/v3.json"
+    ))
+    .unwrap();
+    edit["mutationId"] = json!(MUTATION);
+    edit["baseRevision"] = base["revision"].clone();
+    if let Some(info) = base.get("v3") {
+        edit["baseV3"] = info.clone();
+    }
+    edit["baseHash"] = base["hash"].clone();
+    edit["baseBlobId"] = base["blobId"].clone();
+    edit["blobId"] = Value::Null;
+    edit["v3"] = info("block", 7);
+    edit["v3"]["contentRef"]["rootId"] = json!("00000000-0000-4000-8000-000000000003");
+    edit["hash"] = json!("cd".repeat(32));
+    // Storage checks the envelope header only. Opening it requires a vault key.
+    edit["encryptedMetadata"] = vectors["expected"]["revision"].clone();
+    edit
+}
+
+fn pending_delete() -> Value {
+    let mut delete = pending_edit(&block());
+    delete["op"] = json!("delete");
+    delete["v3"] = json!({
+        "metadataKeyVersion":9, "contentRef":null, "length":null, "contentKeyVersion":null
+    });
+    delete["hash"] = Value::Null;
+    delete
+}
+
+#[test]
+fn snapshot_matches_every_reference_field_and_preserves_host_data() {
+    let store = Memory::default();
+    apply(&store, json!({"ensure": ENTRY})).unwrap();
+    store
+        .entries
+        .borrow_mut()
+        .get_mut(ENTRY)
+        .unwrap()
+        .extra
+        .insert("extension".into(), json!([2]));
+    apply(&store, json!({"upsert": {"entry": block()}})).unwrap();
+    let original = ask(&store, json!({"state": ENTRY}));
+    let mut next = original.clone();
+    let mut manifest = info("manifest", 2_u64.pow(40));
+    manifest["contentRef"]["rootId"] = json!(MUTATION);
+    for side in ["remote", "base", "local"] {
+        next[side]["v3"] = manifest.clone();
+    }
+    for side in ["remote", "base"] {
+        next[side]["revision"] = json!(42);
+    }
+    let ack = |expected: &Value| json!({"commitPush":[{"expected":expected, "next": next, "blob":false}]});
+    for path in [
+        "/remote/v3/contentRef/rootId",
+        "/base/v3/contentRef/rootKind",
+        "/local/v3/contentKeyVersion",
+        "/remote/v3/metadataKeyVersion",
+        "/base/v3/length",
+    ] {
+        let mut stale = original.clone();
+        let field = stale.pointer_mut(path).unwrap();
+        *field = if path.ends_with("rootId") {
+            json!(MUTATION)
+        } else if path.ends_with("rootKind") {
+            json!("whole")
+        } else {
+            json!(5)
+        };
+        assert!(!apply(&store, ack(&stale)).unwrap(), "{path}");
+        assert_eq!(ask(&store, json!({"state": ENTRY})), original);
+    }
+    let mut foreign = ack(&original);
+    foreign["commitPush"][0]["next"]["local"]["entryId"] = json!(MUTATION);
+    assert!(apply(&store, foreign).is_err());
+    assert!(apply(&store, ack(&original)).unwrap());
+    assert_eq!(ask(&store, json!({"state": ENTRY})), next);
+    assert_eq!(store.get(ENTRY).unwrap().extra["extension"], json!([2]));
+    assert!(!apply(&store, ack(&original)).unwrap());
+}
+
+#[test]
+fn stale_scan_cannot_clear_a_v3_edit_on_a_legacy_base() {
+    let store = Memory::default();
+    let old = remote(ENTRY, "a.md", 41);
+    apply(&store, json!({"upsert":{"entry":old}})).unwrap();
+    let mut pending = pending_edit(&old);
+    apply(&store, json!({"markDirty":{"mutation":pending}})).unwrap();
+    let before = store.get(ENTRY).unwrap();
+    for update in [
+        json!({"entryId":ENTRY,"clearDirty":true}),
+        json!({"entryId":ENTRY,"dirty":null}),
+    ] {
+        let batch =
+            json!({"reconcile":[{"entryId":"other","local":local("other","b.md")}, update]});
+        assert!(apply(&store, batch).is_err());
+        assert_eq!(store.get(ENTRY).unwrap(), before);
+        assert!(store.get("other").is_none());
+    }
+
+    // A replacement takes precedence over a baseline clear.
+    pending["mutationId"] = json!(ID);
+    apply(
+        &store,
+        json!({"reconcile":[{"entryId":ENTRY,"clearDirty":true,"dirty":pending}]}),
+    )
+    .unwrap();
+    assert_eq!(ask(&store, json!({"dirty":ENTRY}))["mutationId"], ID);
+    apply(&store, json!({"clearMutation":ID})).unwrap();
+    assert!(!store.get(ENTRY).unwrap().dirty);
+}
+
+#[test]
+fn required_whole_base_uses_the_v3_root_id_and_digest() {
+    let mut whole = block();
+    whole["v3"] = info("whole", 6);
+    let edit = pending_edit(&whole);
+    for op in [
+        json!({"markDirty":{"mutation":edit,"requireBaseBlob":true}}),
+        json!({"reconcile":[{"entryId":ENTRY,"dirty":edit,"requireBaseBlob":true}]}),
+    ] {
+        let store = Memory::default();
+        apply(&store, json!({"upsert":{"entry":whole}})).unwrap();
+        let before = store.get(ENTRY);
+        for cached in [None, Some("cd".repeat(32))] {
+            store.blobs.borrow_mut().insert(ID.into(), cached);
+            assert_eq!(
+                apply(&store, op.clone()),
+                Err(format!(
+                    "Dirty entry {ENTRY} requires cached base blob {ID}."
+                ))
+            );
+            assert_eq!(store.get(ENTRY), before);
+        }
+        store
+            .blobs
+            .borrow_mut()
+            .insert(ID.into(), Some("ab".repeat(32)));
+        apply(&store, op).unwrap();
+        assert!(store.get(ENTRY).unwrap().dirty);
+    }
+}
+
+#[test]
+fn only_whole_roots_with_a_digest_require_a_cached_blob() {
+    let mut unknown = block();
+    unknown["v3"] = info("whole", 6);
+    unknown["hash"] = Value::Null;
+    let mut manifest = block();
+    manifest["v3"] = info("manifest", 2_000_000);
+    for base in [block(), manifest, unknown] {
+        let edit = pending_edit(&base);
+        let op = json!({"markDirty":{"mutation":edit,"requireBaseBlob":true}});
+        let plan = Plan::new(serde_json::from_value(op).unwrap());
+        assert!(plan.reads().blobs.is_empty());
+    }
+}
+
+#[test]
+fn stale_scan_cannot_delete_a_v3_base_acquired_after_selection() {
+    let store = Memory::default();
+    apply(&store, json!({"applyLocal":local(ENTRY,"a.md")})).unwrap();
+    let stale = json!({"reconcile":[{"entryId":ENTRY,"deleteEntry":true}]});
+    apply(&store, json!({"applyRemote":block()})).unwrap();
+    apply(&store, json!({"clearRemote":ENTRY})).unwrap();
+    let before = store.get(ENTRY).unwrap();
+    assert!(before.base_v3.is_some());
+    assert!(apply(&store, stale).is_err());
+    assert_eq!(store.get(ENTRY).unwrap(), before);
+}
+
+#[test]
+fn requeue_after_path_release_preserves_the_v3_edit_base() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote":block()})).unwrap();
+    let delete = pending_delete();
+    let mut local_delete = local(ENTRY, "a.md");
+    local_delete["deleted"] = json!(true);
+    local_delete["path"] = Value::Null;
+    local_delete["hash"] = Value::Null;
+    local_delete["blobId"] = Value::Null;
+    local_delete["v3"] = delete["v3"].clone();
+    apply(
+        &store,
+        json!({"reconcile":[{"entryId":ENTRY,"local":local_delete,"dirty":delete}]}),
+    )
+    .unwrap();
+
+    apply(&store, json!({"applyLocal":local("new","a.md")})).unwrap();
+    let expected = ask(&store, json!({"state":"new"}));
+    let mut next = expected.clone();
+    next["remote"] = remote("new", "a.md", 1);
+    assert!(
+        apply(
+            &store,
+            json!({"commitPush":[{"expected":expected,"next":next,"blob":false}]})
+        )
+        .unwrap()
+    );
+    let displaced = store.get(ENTRY).unwrap();
+    assert!(displaced.remote_path.is_none());
+    assert_eq!(displaced.base_path.as_deref(), Some("a.md"));
+
+    apply(&store, json!({"markDirty":{"mutation":delete}})).unwrap();
+    let queued = store.get(ENTRY).unwrap();
+    assert_eq!(queued.base_path, displaced.base_path);
+    assert_eq!(queued, displaced);
+}
+
+#[test]
+fn pending_tombstone_keeps_the_edit_base_through_remote_updates_and_restart() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote":block()})).unwrap();
+    let delete = pending_delete();
+    let mark = json!({"markDirty":{"mutation":delete}});
+    apply(&store, mark.clone()).unwrap();
+    let mut moved = block();
+    moved["revision"] = json!(42);
+    moved["path"] = json!("new.md");
+    apply(&store, json!({"applyRemote":moved})).unwrap();
+    apply(&store, mark).unwrap();
+    let reopened = Memory::default();
+    store.reopen_into(&reopened);
+    let state = ask(&reopened, json!({"state":ENTRY}));
+    assert_eq!(state["remote"]["path"], "new.md");
+    assert_eq!(state["base"]["path"], "a.md");
+    assert_eq!(state["base"]["v3"], block()["v3"]);
+    assert_eq!(state["dirty"]["baseV3"], block()["v3"]);
+    assert_eq!(state["dirty"]["v3"], delete["v3"]);
+    let pending: crate::mutation::Pending = reopened.get(ENTRY).unwrap().pending().unwrap().into();
+    assert!(pending.context().is_none());
+    apply(&reopened, json!({"clearMutation":MUTATION})).unwrap();
+    let row = reopened.get(ENTRY).unwrap();
+    assert!(row.pending_v3.is_none() && row.pending_base_v3.is_none() && !row.dirty);
+    assert_eq!(row.base_v3, row.remote_v3);
+    let mut deleted = moved;
+    deleted["v3"] = delete["v3"].clone();
+    deleted["hash"] = Value::Null;
+    deleted["revision"] = json!(43);
+    deleted["deleted"] = json!(true);
+    apply(&reopened, json!({"upsert":{"entry": deleted}})).unwrap();
+    let row = reopened.get(ENTRY).unwrap();
+    assert!(row.local_deleted && row.remote_deleted && row.base_deleted);
+    assert!(row.local_v3.unwrap().content_ref.is_none());
+    assert_eq!(count([&reopened.get(ENTRY).unwrap()]), Progress::default());
+}
+
+#[test]
+fn malformed_or_mixed_format_updates_are_atomic() {
+    let store = Memory::default();
+    apply(&store, json!({"upsert":{"entry":block()}})).unwrap();
+    let original = store.get(ENTRY).unwrap();
+    for (path, bad) in [
+        ("/blobId", json!("old")),
+        ("/hash", json!("AB".repeat(32))),
+        ("/hash", Value::Null),
+        ("/v3/contentKeyVersion", Value::Null),
+        ("/v3/length", json!(8388609)),
+        ("/deleted", json!(true)),
+        ("/revision", json!(0)),
+        ("/v3/contentRef/rootKind", json!("manifest")),
+    ] {
+        let mut update = block();
+        *update.pointer_mut(path).unwrap() = bad;
+        assert!(
+            apply(&store, json!({"applyRemote":update})).is_err(),
+            "{path}"
+        );
+    }
+    for (path, bad) in [
+        ("/baseBlobId", json!("old")),
+        ("/mutationId", json!("old")),
+        ("/entryId", json!(MUTATION)),
+        ("/baseRevision", json!(crate::MAX_SAFE_INTEGER)),
+        ("/op", json!("upsert")),
+        ("/v3/metadataKeyVersion", json!(1)),
+        ("/baseHash", Value::Null),
+        ("/encryptedMetadata", json!("not encrypted")),
+        ("/v3/length", json!(0)),
+    ] {
+        let mut update = pending_delete();
+        *update.pointer_mut(path).unwrap() = bad;
+        let batch = json!({"reconcile":[
+            {"entryId":"b","local":local("b","other.md")},
+            {"entryId":ENTRY,"dirty":update}
+        ]});
+        assert!(apply(&store, batch).is_err(), "{path}");
+        assert!(store.get("b").is_none());
+    }
+    for op in [
+        json!({"applyRemote":remote(ENTRY,"new.md",42)}),
+        json!({"applyLocal":local(ENTRY,"new.md")}),
+        json!({"markDirty":{"mutation":mutation(ENTRY)}}),
+        json!({"upsert":{"entry":remote(ENTRY,"new.md",42)}}),
+    ] {
+        assert!(apply(&store, op).is_err());
+    }
+    assert_eq!(store.get(ENTRY).unwrap(), original);
+    let legacy = Record::empty(ENTRY.into());
+    block_on(run(
+        &store,
+        Op::Restore(vec![(ENTRY.into(), Some(legacy.clone()))]),
+    ))
+    .unwrap();
+    assert_eq!(store.get(ENTRY).unwrap(), legacy);
+}
+
+#[test]
+fn legacy_whole_keeps_unknown_digest_and_length_on_a_v3_rename() {
+    let store = Memory::default();
+    let mut whole = block();
+    whole["v3"]["contentRef"]["rootKind"] = json!("whole");
+    whole["v3"]["length"] = Value::Null;
+    whole["hash"] = Value::Null;
+    apply(&store, json!({"upsert":{"entry":whole}})).unwrap();
+    let entry = ask(&store, json!({"entry":ENTRY}));
+    assert_eq!(entry["v3"], whole["v3"]);
+    assert!(entry["hash"].is_null() && entry["blobId"].is_null());
+    let mut corrupt = store.get(ENTRY).unwrap();
+    corrupt.local_blob_id = Some("legacy".into());
+    store.entries.borrow_mut().insert(ENTRY.into(), corrupt);
+    assert!(block_on(local_at(&store, "a.md")).is_err());
+    assert!(block_on(local_rows(&store)).is_err());
+    assert!(apply(&store, json!({"markClean":ENTRY})).is_err());
+}
+
+#[test]
+fn queued_edits_must_match_a_known_base_before_changing_its_path() {
+    let store = Memory::default();
+    apply(&store, json!({"upsert":{"entry":block()}})).unwrap();
+    let mark = |item: Value| apply(&store, json!({"markDirty":{"mutation":item}}));
+    let previous = store.get(ENTRY).unwrap();
+    let mut reset = mutation(ENTRY);
+    reset["baseRevision"] = json!(0);
+    assert!(mark(reset).is_err());
+    for (key, changed) in [
+        ("/baseV3/contentRef/rootId", json!(MUTATION)),
+        ("/baseV3/contentKeyVersion", json!(6)),
+        ("/baseV3/metadataKeyVersion", json!(7)),
+        ("/baseHash", json!("cd".repeat(32))),
+    ] {
+        let mut stale = pending_delete();
+        *stale.pointer_mut(key).unwrap() = changed;
+        assert!(mark(stale).is_err(), "{key}");
+    }
+    assert_eq!(store.get(ENTRY).unwrap(), previous);
+    let mut moved = block();
+    moved["revision"] = json!(42);
+    moved["path"] = json!("b.md");
+    apply(&store, json!({"applyRemote":moved})).unwrap();
+    assert!(mark(pending_delete()).is_err());
+    let row = store.get(ENTRY).unwrap();
+    assert_eq!(row.base_revision, 42);
+    assert_eq!(row.base_path.as_deref(), Some("b.md"));
+    assert!(!row.dirty);
+}
+
+#[test]
+fn a_legacy_upsert_cannot_erase_a_v3_edit_on_a_legacy_base() {
+    let store = Memory::default();
+    let old = remote(ENTRY, "a.md", 41);
+    apply(&store, json!({"upsert":{"entry":old}})).unwrap();
+    let mut pending = pending_delete();
+    pending.as_object_mut().unwrap().remove("baseV3");
+    pending["baseBlobId"] = old["blobId"].clone();
+    pending["baseHash"] = old["hash"].clone();
+    apply(&store, json!({"markDirty":{"mutation":pending}})).unwrap();
+    let before = store.get(ENTRY).unwrap();
+    assert!(apply(&store, json!({"upsert":{"entry":old}})).is_err());
+    assert_eq!(store.get(ENTRY).unwrap(), before);
+    let snapshot = ask(&store, json!({"state":ENTRY}));
+    let mut next = snapshot.clone();
+    next["dirty"] = Value::Null;
+    assert!(
+        apply(
+            &store,
+            json!({"commitPush":[{"expected":snapshot, "next":next, "blob":false}]})
+        )
+        .is_err()
+    );
+    assert_eq!(store.get(ENTRY).unwrap(), before);
+    apply(&store, json!({"clearMutation":MUTATION})).unwrap();
+    assert!(!store.get(ENTRY).unwrap().dirty);
+}
+
+#[test]
+fn an_explicit_null_is_not_a_missing_legacy_field() {
+    for field in [
+        "localV3",
+        "remoteV3",
+        "baseV3",
+        "pendingBaseV3",
+        "pendingV3",
+    ] {
+        let mut row = json!({"entryId":ENTRY});
+        row[field] = Value::Null;
+        assert!(serde_json::from_value::<Record>(row).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn conditional_writes_compare_pending_content_to_the_next_base() {
+    let store = Memory::default();
+    apply(&store, json!({"upsert":{"entry":block()}})).unwrap();
+    let current = ask(&store, json!({"state":ENTRY}));
+    let mut next = current.clone();
+    next["dirty"] = pending_delete();
+    let commit = |next: &Value| {
+        apply(
+            &store,
+            json!({"commitPush":[{"expected":current,"next":next,"blob":false}]}),
+        )
+    };
+    for (field, changed) in [
+        ("/dirty/baseRevision", json!(42)),
+        ("/dirty/baseV3/contentRef/rootId", json!(MUTATION)),
+        ("/dirty/baseV3/metadataKeyVersion", json!(2)),
+        ("/dirty/baseHash", json!("ef".repeat(32))),
+    ] {
+        let mut wrong = next.clone();
+        *wrong.pointer_mut(field).unwrap() = changed;
+        assert!(commit(&wrong).is_err(), "{field}");
+        assert_eq!(ask(&store, json!({"state":ENTRY})), current);
+    }
+    assert!(commit(&next).unwrap());
+}
+
+#[test]
+fn stored_revisions_require_named_nullable_fields() {
+    let reference = block()["v3"]["contentRef"].clone();
+    for invalid in [
+        json!([9, reference, 7, 6]),
+        json!({"metadataKeyVersion":9}),
+        json!({"contentRef":null,"metadataKeyVersion":9,"contentKeyVersion":null}),
+    ] {
+        assert!(serde_json::from_value::<RevisionInfo>(invalid.clone()).is_err());
+        assert!(
+            serde_json::from_value::<Record>(json!({"entryId":ENTRY, "localV3":invalid})).is_err()
+        );
+    }
+}

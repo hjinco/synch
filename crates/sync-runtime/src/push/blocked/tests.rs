@@ -247,3 +247,47 @@ fn a_later_store_failure_preserves_the_release_and_its_notification() {
     assert!(ask(&store, json!({"dirty":"a"})).get("status").is_none());
     assert_eq!(ask(&store, json!({"dirty":"b"}))["status"], "blocked");
 }
+
+#[test]
+fn legacy_warnings_and_retries_keep_mixed_and_v3_rows_intact() {
+    let store = Memory::default();
+    let mixed = "00000000-0000-4000-8000-00000000000b";
+    let new = "00000000-0000-4000-8000-00000000000c";
+    let info = json!({"metadataKeyVersion":9,"contentKeyVersion":7,"length":3,
+        "contentRef":{"rootKind":"block","rootId":"00000000-0000-4000-8000-000000000002"}});
+    block(&store, "legacy", Some(9));
+    block(&store, mixed, Some(9));
+    apply(
+        &store,
+        json!({"applyRemote":{
+            "entryId":mixed,"revision":2,"path":"mixed.md","deleted":false,"updatedAt":2,
+            "v3":info,"blobId":null,"hash":"ab".repeat(32)
+        }}),
+    )
+    .unwrap();
+    let envelope = json!({"version":2,"keyVersion":9,"nonce":"AAAAAAAAAAAAAAAA","ciphertext":"AAAAAAAAAAAAAAAAAAAAAA=="});
+    apply(&store, json!({"markDirty":{"mutation":{
+        "entryId":new,"mutationId":"00000000-0000-4000-8000-000000000004",
+        "op":"upsert","createdAt":2,"baseRevision":0,"status":"blocked","blockedReason":"file_too_large",
+        "blockedEncryptedSizeBytes":9,"encryptedMetadata":envelope.to_string(),
+        "v3":info,"blobId":null,"hash":"cd".repeat(32)
+    }}})).unwrap();
+    let before = [store.get(mixed), store.get(new)];
+    let warnings = block_on(list(&store, &Paths)).unwrap();
+    assert!(warnings.iter().any(|w| w.path == "한글:1.md"));
+    let changes = Changes::default();
+    block_on(unblock::<_, _, String>(
+        &Coordinator::default(),
+        &EmptyOwners,
+        &store,
+        10,
+        &changes,
+    ))
+    .unwrap();
+    assert!(changes.changed());
+    assert_eq!(
+        store.get("legacy").unwrap().pending_status,
+        Some(store::Status::Pending)
+    );
+    assert_eq!([store.get(mixed), store.get(new)], before);
+}

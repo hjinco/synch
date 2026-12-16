@@ -19,6 +19,8 @@ pub struct Listed {
 #[cfg_attr(test, derive(Serialize))]
 pub struct Entry {
     pub entry_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_is_v3: bool,
     pub local: Option<Row>,
     pub remote: Option<Row>,
     pub dirty: Option<mutation::Pending>,
@@ -29,6 +31,7 @@ impl From<crate::store::ReconcileState> for Entry {
     fn from(state: crate::store::ReconcileState) -> Self {
         Self {
             entry_id: state.entry_id,
+            base_is_v3: state.base_is_v3,
             local: state.local,
             remote: state.remote.map(Into::into),
             dirty: state.dirty.map(Into::into),
@@ -177,6 +180,17 @@ pub(crate) async fn attempt<S: Scan>(
     check()?;
     let entries = io.entries().await?;
     check()?;
+    // A missing file can trigger deletion even if only the edit base is v3.
+    if entries.iter().any(|e| {
+        e.base_is_v3
+            || e.remote.as_ref().is_some_and(|r| r.v3.is_some())
+            || e.local.as_ref().is_some_and(|r| r.v3.is_some())
+            || e.dirty.as_ref().is_some_and(|r| r.v3.is_some())
+    }) {
+        return Err(S::Local::invalid(
+            "Cannot reconcile v3 state with a legacy scan",
+        ));
+    }
     let mut changes = Changes::default();
     let entries = selection::select(
         io,

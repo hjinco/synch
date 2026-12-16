@@ -12,11 +12,11 @@ pub trait Backend: store::RemoteWrites {
     fn entries(&self) -> &impl Tables<Error: Into<Self::Error>>;
 
     async fn pending_mutation(&self, id: &str) -> Result<Option<Mutation>, Self::Error> {
-        Ok(store::by_id(self.entries(), id)
-            .await
-            .map_err(Into::into)?
-            .and_then(|r| r.pending())
-            .map(Into::into))
+        let record = store::by_id(self.entries(), id).await.map_err(Into::into)?;
+        if record.as_ref().is_some_and(store::Record::has_v3) {
+            return Err(Self::invalid("Cannot dispatch v3 state via legacy sync"));
+        }
+        Ok(record.and_then(|r| r.pending()).map(Into::into))
     }
 
     async fn pending_page(
@@ -31,6 +31,9 @@ pub trait Backend: store::RemoteWrites {
         let rows = store::read_checked(self.entries(), &[lookup])
             .await
             .map_err(Into::into)?;
+        if rows.iter().flatten().any(store::Record::has_v3) {
+            return Err(Self::invalid("Cannot dispatch v3 state via legacy sync"));
+        }
         Ok(rows
             .into_iter()
             .flatten()

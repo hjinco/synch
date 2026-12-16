@@ -94,6 +94,9 @@ impl store::Tables for Tables {
             move |json: String, total: usize| {
                 let page: Vec<Record> = serde_json::from_str(&json)
                     .map_err(|_| js_sys::Error::new("Invalid sync entry batch"))?;
+                for record in &page {
+                    record.validate_v3().map_err(invalid)?;
+                }
                 let mut output = output.borrow_mut();
                 let scan = output.get_or_insert_with(|| ScanOutput {
                     total,

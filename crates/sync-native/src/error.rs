@@ -78,6 +78,11 @@ impl From<Fault> for Error {
         }
     }
 }
+impl From<&'static str> for Error {
+    fn from(message: &'static str) -> Self {
+        Self::Local(message.into())
+    }
+}
 impl From<Invalid> for Error {
     fn from(e: Invalid) -> Self {
         Self::Local(e.0)

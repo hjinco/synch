@@ -92,6 +92,9 @@ async fn snapshot<S: Tables>(store: &S, locks: &Locks) -> Result<Vec<Option<Reco
             if rows.len() > 1 || rows.first().is_some_and(|r| r.entry_id != *id) {
                 return Err(Invalid("Unexpected pull snapshot entry".into()).into());
             }
+            if rows.first().is_some_and(Record::has_v3) {
+                return Err(Invalid("Cannot apply a legacy pull over v3 state".into()).into());
+            }
             Ok(rows.pop())
         })
         .collect()

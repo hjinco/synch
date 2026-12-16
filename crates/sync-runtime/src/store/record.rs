@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
+use sync_content::ContentRef;
 
+use super::RevisionInfo;
 use super::rows::{BaseRow, EntryRow, RemoteRow, StateInput};
 use crate::{
     Operation,
@@ -19,6 +22,12 @@ pub struct Record {
     pub remote_known: bool,
     pub remote_path: Option<String>,
     pub remote_revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub remote_v3: Option<Box<RevisionInfo>>,
     pub remote_blob_id: Option<String>,
     pub remote_hash: Option<String>,
     pub remote_deleted: bool,
@@ -26,12 +35,24 @@ pub struct Record {
 
     pub base_path: Option<String>,
     pub base_revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub base_v3: Option<Box<RevisionInfo>>,
     pub base_blob_id: Option<String>,
     pub base_hash: Option<String>,
     pub base_deleted: bool,
 
     pub local_known: bool,
     pub local_path: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub local_v3: Option<Box<RevisionInfo>>,
     pub local_blob_id: Option<String>,
     pub local_hash: Option<String>,
     pub local_deleted: bool,
@@ -47,8 +68,20 @@ pub struct Record {
     pub pending_blocked_encrypted_size_bytes: Option<u64>,
     pub pending_blocked_max_file_size_bytes: Option<u64>,
     pub pending_base_revision: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pending_base_v3: Option<Box<RevisionInfo>>,
     pub pending_base_blob_id: Option<String>,
     pub pending_base_hash: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pending_v3: Option<Box<RevisionInfo>>,
     pub pending_blob_id: Option<String>,
     pub pending_hash: Option<String>,
     pub pending_encrypted_metadata: Option<String>,
@@ -88,10 +121,22 @@ pub struct Mutation {
     #[serde(default)]
     pub blocked_max_file_size_bytes: Option<u64>,
     pub base_revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub base_v3: Option<Box<RevisionInfo>>,
     #[serde(default)]
     pub base_blob_id: Option<String>,
     #[serde(default)]
     pub base_hash: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub v3: Option<Box<RevisionInfo>>,
     pub blob_id: Option<String>,
     pub hash: Option<String>,
     pub encrypted_metadata: String,
@@ -111,8 +156,10 @@ impl From<&crate::mutation::Dirty> for Mutation {
             blocked_encrypted_size_bytes: blocked.map(|b| b.blocked_encrypted_size_bytes),
             blocked_max_file_size_bytes: blocked.map(|b| b.blocked_max_file_size_bytes),
             base_revision: pending.base_revision,
+            base_v3: dirty.base_v3.clone(),
             base_blob_id: dirty.base_blob_id.clone(),
             base_hash: dirty.base_hash.clone(),
+            v3: pending.v3.clone(),
             blob_id: pending.blob_id.clone(),
             hash: pending.hash.clone(),
             encrypted_metadata: pending.encrypted_metadata.clone(),
@@ -122,11 +169,20 @@ impl From<&crate::mutation::Dirty> for Mutation {
 }
 
 impl Mutation {
-    /// A required base names both its blob and its content hash.
-    pub(super) fn base_blob(&self) -> Option<&str> {
-        let present = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
-        (present(&self.base_blob_id) && present(&self.base_hash))
-            .then(|| self.base_blob_id.as_deref().unwrap_or_default())
+    /// Only whole-file roots with a known digest use the legacy merge cache.
+    pub(super) fn base_blob(&self) -> Option<Cow<'_, str>> {
+        self.base_hash.as_deref().filter(|hash| !hash.is_empty())?;
+        match &self.base_v3 {
+            Some(base) => match base.content_ref {
+                Some(ContentRef::WholeV2(id)) => Some(Cow::Owned(id.to_string())),
+                _ => None,
+            },
+            None => self
+                .base_blob_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .map(Cow::Borrowed),
+        }
     }
 }
 
@@ -188,17 +244,20 @@ impl Record {
             remote_known: false,
             remote_path: None,
             remote_revision: 0,
+            remote_v3: None,
             remote_blob_id: None,
             remote_hash: None,
             remote_deleted: true,
             remote_updated_at: 0.0,
             base_path: None,
             base_revision: 0,
+            base_v3: None,
             base_blob_id: None,
             base_hash: None,
             base_deleted: true,
             local_known: false,
             local_path: None,
+            local_v3: None,
             local_blob_id: None,
             local_hash: None,
             local_deleted: true,
@@ -213,8 +272,10 @@ impl Record {
             pending_blocked_encrypted_size_bytes: None,
             pending_blocked_max_file_size_bytes: None,
             pending_base_revision: None,
+            pending_base_v3: None,
             pending_base_blob_id: None,
             pending_base_hash: None,
+            pending_v3: None,
             pending_blob_id: None,
             pending_hash: None,
             pending_encrypted_metadata: None,
@@ -258,8 +319,10 @@ impl Record {
         self.pending_blocked_encrypted_size_bytes = None;
         self.pending_blocked_max_file_size_bytes = None;
         self.pending_base_revision = None;
+        self.pending_base_v3 = None;
         self.pending_base_blob_id = None;
         self.pending_base_hash = None;
+        self.pending_v3 = None;
         self.pending_blob_id = None;
         self.pending_hash = None;
         self.pending_encrypted_metadata = None;
@@ -287,8 +350,10 @@ impl Record {
         self.pending_blocked_max_file_size_bytes =
             mutation.blocked_max_file_size_bytes.filter(|_| blocked);
         self.pending_base_revision = Some(mutation.base_revision);
+        self.pending_base_v3 = mutation.base_v3.clone();
         self.pending_base_blob_id = mutation.base_blob_id.clone();
         self.pending_base_hash = mutation.base_hash.clone();
+        self.pending_v3 = mutation.v3.clone();
         self.pending_blob_id = mutation.blob_id.clone();
         self.pending_hash = mutation.hash.clone();
         self.pending_encrypted_metadata = Some(mutation.encrypted_metadata.clone());
@@ -298,12 +363,26 @@ impl Record {
     /// The pending mutation also becomes the base for the next local edit.
     pub(super) fn set_pending(&mut self, mutation: &Mutation) {
         self.set_pending_fields(mutation);
+        // A displaced owner releases its remote path without changing revision.
+        // Only reuse its saved path when re-queuing against that same base.
+        let released_path =
+            self.remote_path.is_none() && self.base_revision == mutation.base_revision;
+        let use_remote = mutation.v3.is_none()
+            || (self.remote_revision == mutation.base_revision && !released_path);
+        if self.remote_known && use_remote {
+            self.base_path.clone_from(&self.remote_path);
+            self.base_deleted = self.remote_deleted;
+        }
         self.base_revision = mutation.base_revision;
+        self.base_v3 = mutation.base_v3.clone();
         self.base_blob_id = mutation.base_blob_id.clone();
         self.base_hash = mutation.base_hash.clone();
-        if self.remote_known {
-            self.base_path = self.remote_path.clone();
-            self.base_deleted = self.remote_deleted;
+        if mutation.v3.is_some() && mutation.base_revision == 0 {
+            self.base_path = None;
+            self.base_deleted = true;
+        }
+        if let Some(base) = &self.base_v3 {
+            self.base_deleted = base.content_ref.is_none();
         }
     }
 
@@ -317,6 +396,7 @@ impl Record {
     pub(super) fn set_local(&mut self, local: &Row) {
         self.local_known = true;
         self.local_path = local.path.clone();
+        self.local_v3 = local.v3.clone();
         self.local_blob_id = local.blob_id.clone();
         self.local_hash = local.hash.clone();
         self.local_deleted = local.deleted;
@@ -329,6 +409,7 @@ impl Record {
         let empty = Self::empty(String::new());
         self.local_known = false;
         self.local_path = None;
+        self.local_v3 = None;
         self.local_blob_id = None;
         self.local_hash = None;
         self.local_deleted = true;
@@ -341,6 +422,7 @@ impl Record {
         self.remote_known = true;
         self.remote_path = remote.path.clone();
         self.remote_revision = remote.revision;
+        self.remote_v3 = remote.v3.clone();
         self.remote_blob_id = remote.blob_id.clone();
         self.remote_hash = remote.hash.clone();
         self.remote_deleted = remote.deleted;
@@ -351,6 +433,7 @@ impl Record {
         self.remote_known = false;
         self.remote_path = None;
         self.remote_revision = 0;
+        self.remote_v3 = None;
         self.remote_blob_id = None;
         self.remote_hash = None;
         self.remote_deleted = true;
@@ -360,6 +443,7 @@ impl Record {
     pub(super) fn set_base(&mut self, base: &BaseRow) {
         self.base_path = base.path.clone();
         self.base_revision = base.revision;
+        self.base_v3 = base.v3.clone();
         self.base_blob_id = base.blob_id.clone();
         self.base_hash = base.hash.clone();
         self.base_deleted = base.deleted;
@@ -368,6 +452,7 @@ impl Record {
     pub(super) fn copy_remote_to_base(&mut self) {
         self.base_path = self.remote_path.clone();
         self.base_revision = self.remote_revision;
+        self.base_v3 = self.remote_v3.clone();
         self.base_blob_id = self.remote_blob_id.clone();
         self.base_hash = self.remote_hash.clone();
         self.base_deleted = self.remote_deleted;
@@ -380,6 +465,7 @@ impl Record {
             entry_id: entry.entry_id.clone(),
             path: entry.path.clone(),
             revision: entry.revision,
+            v3: entry.v3.clone(),
             blob_id: entry.blob_id.clone(),
             hash: entry.hash.clone(),
             deleted: entry.deleted,
@@ -392,6 +478,7 @@ impl Record {
             path: local_path.map(str::to_owned).or_else(|| entry.path.clone()),
             revision: None,
             deleted: entry.deleted,
+            v3: entry.v3.clone(),
             blob_id: entry.blob_id.clone(),
             hash: entry.hash.clone(),
             updated_at: entry.updated_at,

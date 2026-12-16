@@ -4,6 +4,7 @@
 import Dexie, { type Table } from "dexie/dist/dexie.mjs";
 
 import type { DeferredSyncFile, PullWriteIntent } from "@synch/sync-runtime/store";
+import type { ScratchRow } from "./plan-index";
 import type { BlobRecord, EntryRecord, MetadataRecord } from "./records";
 
 const DB_NAMESPACE_VERSION = "v1";
@@ -14,6 +15,7 @@ export const METADATA_ID = "sync";
 export const MIN_PENDING_CREATED_AT = 0;
 
 export class SyncDexieDatabase extends Dexie {
+  planObjects!: Table<ScratchRow, [string, string]>;
   metadata!: Table<MetadataRecord, string>;
   entries!: Table<EntryRecord, string>;
   // Keep the original IndexedDB name for existing download and merge recovery records.
@@ -34,6 +36,8 @@ export class SyncDexieDatabase extends Dexie {
       entries: "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]",
       blobs: "&blobId",
     });
+    // Optional v3 entry fields need no eager rewrite of existing records.
+    this.version(5).stores({ planObjects: "[plan+id],[plan+fingerprint],expiresAt" });
   }
 }
 

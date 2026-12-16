@@ -1,6 +1,6 @@
 //! Conditional push acknowledgements. Only a fully matching batch can claim
 //! paths, release displaced owners or publish selected ciphertext.
-use super::{Draft, Lookup, Reads, Record, Writes};
+use super::{Draft, Invalid, Lookup, Reads, Record};
 use crate::store::rows::{StateInput, StateRow, same_snapshot};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -89,17 +89,30 @@ pub(super) fn reads(writes: &[PushWrite]) -> Reads {
     )
 }
 
-pub(super) fn decide(writes: &[PushWrite], mut draft: Draft) -> Option<Writes> {
-    let mut blobs = Vec::new();
+pub(super) fn apply(
+    writes: &[PushWrite],
+    draft: &mut Draft,
+    blobs: &mut Vec<usize>,
+) -> Result<bool, Invalid> {
     for (index, write) in writes.iter().enumerate() {
         let current = draft.get(&write.next.entry_id);
         if !write.expected.matches(current) {
-            return None;
+            return Ok(false);
         }
+        write.next.validate_v3_entry()?;
         let mut record = Record::from_state(&write.next);
         // A push acknowledges sync state. Other host fields can
         // change independently after the snapshot was read.
         if let Some(current) = current {
+            if (current.has_v3() && !record.has_v3())
+                || (current.pending_v3.is_some()
+                    && record.pending_v3.is_none()
+                    && record.remote_v3.is_none())
+            {
+                return Err(Invalid(
+                    "Legacy acknowledgement cannot replace v3 state".into(),
+                ));
+            }
             record.extra.clone_from(&current.extra);
         }
         draft.set(&write.next.entry_id, Some(record));
@@ -107,8 +120,8 @@ pub(super) fn decide(writes: &[PushWrite], mut draft: Draft) -> Option<Writes> {
             blobs.push(index);
         }
     }
-    release_displaced_paths(&mut draft, writes);
-    Some(draft.finish(blobs))
+    release_displaced_paths(draft, writes);
+    Ok(true)
 }
 
 // A rename or restore can be acknowledged before the former owner's

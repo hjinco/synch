@@ -1,3 +1,5 @@
+mod v3;
+
 use super::{fixture::*, *};
 use serde_json::{Value, json};
 
@@ -100,6 +102,7 @@ fn typed_reconciliation_matches_the_persisted_update_format() {
     change.dirty = Some(Dirty {
         pending: local_fixture::pending(Operation::Upsert, "sealed"),
         mutation_id: "edit".into(),
+        base_v3: None,
         base_blob_id: Some("base".into()),
         base_hash: Some("base-hash".into()),
         created_at: 1.25,

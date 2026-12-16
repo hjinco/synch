@@ -501,3 +501,28 @@ fn suppressed_rename_and_untracked_delete_have_distinct_results() {
     );
     assert_eq!(run(Change::Delete), Outcome::Skipped("untracked-delete"));
 }
+
+#[test]
+fn legacy_events_preserve_local_only_v3_files_before_the_first_upload() {
+    let store = Store::default();
+    let id = "00000000-0000-4000-8000-00000000000b";
+    apply(
+        &store.tables,
+        json!({"applyLocal":{
+            "entryId": id, "path":"a.md", "deleted":false,"blobId":null,
+            "hash":"ab".repeat(32), "updatedAt": 1,
+            "v3":{"metadataKeyVersion":1,"contentKeyVersion":1,"length":1,
+                "contentRef":{"rootKind":"block","rootId":"00000000-0000-4000-8000-00000000000c"}}
+        }}),
+    )
+    .unwrap();
+    let previous = store.state(id);
+    for event in [
+        delete(),
+        Event::Delete { local_only: true },
+        write("new", 2., None, false),
+    ] {
+        assert_eq!(run(&store, "a.md", event), Err("invalid"));
+        assert_eq!(store.state(id), previous);
+    }
+}

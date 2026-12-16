@@ -160,6 +160,7 @@ pub struct MergeIntent {
 
 fn remote(row: &Row) -> RemoteRow {
     RemoteRow {
+        v3: None,
         entry_id: row.entry_id.clone(),
         path: row.path.clone(),
         revision: row.revision.unwrap_or_default(),

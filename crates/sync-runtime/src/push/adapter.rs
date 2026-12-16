@@ -162,7 +162,10 @@ struct File<U: payload::Host> {
     upload: RefCell<Option<Rc<Content<U>>>>,
 }
 impl<U: payload::Host> File<U> {
-    fn candidate(row: store::Mutation) -> (Candidate, Rc<Self>) {
+    fn candidate(row: store::Mutation) -> Result<(Candidate, Rc<Self>), U::Error> {
+        if row.v3.is_some() || row.base_v3.is_some() {
+            return Err(U::invalid("Cannot dispatch a v3 mutation via legacy sync"));
+        }
         let candidate = Candidate {
             entry_id: row.entry_id.clone(),
             blocked: row.status == Some(store::Status::Blocked),
@@ -179,7 +182,7 @@ impl<U: payload::Host> File<U> {
                 base_hash: row.base_hash,
             },
         };
-        (
+        Ok((
             candidate,
             Rc::new(Self {
                 request,
@@ -188,7 +191,7 @@ impl<U: payload::Host> File<U> {
                 plaintext_bytes: RefCell::default(),
                 upload: RefCell::default(),
             }),
-        )
+        ))
     }
 
     fn input(&self) -> Result<&prepare::Input, U::Error> {
@@ -379,12 +382,12 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> QueueIo
         self.session.store.marked(ids).await
     }
     async fn pending(&self, id: &str) -> Result<Option<(Candidate, Item<H>)>, H::Error> {
-        Ok(self
-            .host
+        self.host
             .store()
             .pending_mutation(id)
             .await?
-            .map(File::candidate))
+            .map(File::candidate)
+            .transpose()
     }
     async fn page(
         &self,
@@ -393,7 +396,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> QueueIo
     ) -> Result<Vec<(Candidate, Item<H>)>, H::Error> {
         let limit = u32::try_from(limit).unwrap_or(u32::MAX);
         let rows = self.host.store().pending_page(limit, ids).await?;
-        Ok(rows.into_iter().map(File::candidate).collect())
+        rows.into_iter().map(File::candidate).collect()
     }
     fn delay(&self, ms: u32) -> std::pin::Pin<Box<dyn Future<Output = ()> + '_>> {
         self.host.delay(ms)

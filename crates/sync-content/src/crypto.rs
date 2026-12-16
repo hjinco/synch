@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sync_platform::{AES_GCM_NONCE_BYTES as NONCE_BYTES, Bytes, Crypto};
 
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Operation {
     Upsert,
@@ -54,6 +54,7 @@ impl<'a> Context<'a> {
 }
 
 mod blob_v2;
+pub(crate) mod v3;
 pub use blob_v2::{BLOB_HEADER_BYTES, encrypted_blob_size};
 
 /// One cipher per operation, including retries. A failed key lookup does not
@@ -232,7 +233,7 @@ fn metadata_aad(context: &Context<'_>) -> Vec<u8> {
 }
 
 /// JavaScript `String.prototype.trim`, which earlier clients used.
-fn js_trim(value: &str) -> &str {
+pub(crate) fn js_trim(value: &str) -> &str {
     value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 

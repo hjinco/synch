@@ -3,7 +3,7 @@ use rusqlite::{Connection, Row, params};
 use sync_runtime::{
     Operation,
     reconcile::Entry,
-    store::{Lookup, Record, Status},
+    store::{Lookup, Record, RevisionInfo, Status},
 };
 
 // Both queries select this prefix in the order consumed by read_scan_fields.
@@ -15,7 +15,7 @@ macro_rules! scan_columns {
     local_deleted, local_updated_at, local_mtime, local_size,
     dirty, pending_mutation_id, pending_op, pending_status,
     pending_base_revision, pending_blob_id, pending_hash, pending_encrypted_metadata,
-    pending_created_at"
+    pending_created_at, remote_v3, local_v3, pending_v3, pending_base_v3, pending_base_blob_id, pending_base_hash"
     };
 }
 
@@ -27,7 +27,7 @@ macro_rules! select_record {
             ",
             base_path, base_revision, base_blob_id, base_hash, base_deleted,
             pending_blocked_reason, pending_blocked_encrypted_size_bytes,
-            pending_blocked_max_file_size_bytes, pending_base_blob_id, pending_base_hash,
+            pending_blocked_max_file_size_bytes, base_v3,
             remote_path_key, local_path_key, extra FROM entries ",
             $filter
         )
@@ -38,10 +38,16 @@ pub(super) fn scan(db: &Connection) -> Result<Vec<Entry>> {
     let mut stmt = db.prepare_cached(concat!(
         "SELECT ",
         scan_columns!(),
-        " FROM entries ORDER BY id"
+        ", base_v3 IS NOT NULL AS base_is_v3 FROM entries ORDER BY id"
     ))?;
     let rows = stmt.query_map([], |row| {
-        Ok(read_scan_fields(row)?.reconcile_state().into())
+        let record = read_scan_fields(row)?;
+        record
+            .validate_v3()
+            .map_err(|e| conversion_error(row, "id", e.0.into()))?;
+        let mut state = record.reconcile_state();
+        state.base_is_v3 = row.get("base_is_v3")?;
+        Ok(state.into())
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -97,8 +103,29 @@ fn read_scan_fields(row: &Row<'_>) -> rusqlite::Result<Record> {
         pending_hash: row.get(22)?,
         pending_encrypted_metadata: row.get(23)?,
         pending_created_at: row.get(24)?,
+        remote_v3: revision_info(row, 25)?,
+        local_v3: revision_info(row, 26)?,
+        pending_v3: revision_info(row, 27)?,
+        pending_base_v3: revision_info(row, 28)?,
+        pending_base_blob_id: row.get(29)?,
+        pending_base_hash: row.get(30)?,
         ..Record::default()
     })
+}
+
+fn revision_info(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Box<RevisionInfo>>> {
+    match row.get_ref(index)? {
+        rusqlite::types::ValueRef::Null => Ok(None),
+        value => {
+            let name = row.as_ref().column_name(index)?;
+            let bytes = value
+                .as_str()
+                .map_err(|e| conversion_error(row, name, Box::new(e)))?;
+            serde_json::from_str(bytes)
+                .map(Some)
+                .map_err(|e| conversion_error(row, name, Box::new(e)))
+        }
+    }
 }
 
 fn conversion_error(
@@ -123,8 +150,7 @@ fn read_record(row: &Row<'_>) -> rusqlite::Result<Record> {
         pending_blocked_reason: row.get("pending_blocked_reason")?,
         pending_blocked_encrypted_size_bytes: row.get("pending_blocked_encrypted_size_bytes")?,
         pending_blocked_max_file_size_bytes: row.get("pending_blocked_max_file_size_bytes")?,
-        pending_base_blob_id: row.get("pending_base_blob_id")?,
-        pending_base_hash: row.get("pending_base_hash")?,
+        base_v3: revision_info(row, row.as_ref().column_index("base_v3")?)?,
         remote_path_key: row.get("remote_path_key")?,
         local_path_key: row.get("local_path_key")?,
         extra: row
@@ -232,6 +258,20 @@ pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
             r.remote_path_key,
             r.local_path_key,
             extra,
+            r.remote_v3
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            r.base_v3.as_ref().map(serde_json::to_string).transpose()?,
+            r.local_v3.as_ref().map(serde_json::to_string).transpose()?,
+            r.pending_v3
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            r.pending_base_v3
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
         ])?;
     }
     Ok(())

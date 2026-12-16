@@ -7,6 +7,7 @@ import {
   type DeferredSyncFileStore,
   type EntryLookup,
   type EntryReads,
+  type PlanIndex,
   type SyncConnection,
   type SyncProgressCounts,
   type SyncStore,
@@ -18,6 +19,7 @@ import {
   SyncDexieDatabase,
   syncStoreDbName,
 } from "./database";
+import { withPlanIndex } from "./plan-index";
 import { toSyncConnection } from "./mappers";
 import type { EntryRecord, MetadataRecord } from "./records";
 
@@ -31,6 +33,10 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   constructor(private readonly localVaultId: string) {
     super();
     this.db = new SyncDexieDatabase(syncStoreDbName(localVaultId));
+  }
+
+  withPlanIndex<T>(work: (index: PlanIndex) => Promise<T>): Promise<T> {
+    return withPlanIndex(this.db, work);
   }
 
   readonly fileWriteJournal: FileWriteJournal = {

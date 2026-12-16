@@ -33,7 +33,7 @@ impl UploadBlock {
 }
 
 fn context(row: &Mutation) -> Result<Option<MetadataContext>, &'static str> {
-    if row.op == Operation::Delete {
+    if row.v3.is_some() || row.base_v3.is_some() || row.op == Operation::Delete {
         return Ok(None);
     }
     MetadataContext::for_base(
@@ -165,7 +165,10 @@ where
         .map_err(Into::into)?;
 
     for expected in rows.into_iter().map(Mutation::from) {
-        if !file_limit.allows_retry(expected.blocked_encrypted_size_bytes.map(StoredBytes)) {
+        if expected.v3.is_some()
+            || expected.base_v3.is_some()
+            || !file_limit.allows_retry(expected.blocked_encrypted_size_bytes.map(StoredBytes))
+        {
             continue;
         }
         let id = expected.entry_id;
@@ -180,10 +183,8 @@ where
             .resolve(owners)
             .await
             .map_err(Into::into)?;
-        let Some(current) = store::query(store, read::dirty(id.clone()))
-            .await
-            .map_err(Into::into)?
-        else {
+        let record = store::by_id(store, id.clone()).await.map_err(Into::into)?;
+        let Some(current) = record.filter(|r| !r.has_v3()).and_then(|r| r.pending()) else {
             continue;
         };
         let mut current = Mutation::from(current);

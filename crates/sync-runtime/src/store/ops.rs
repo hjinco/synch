@@ -1,7 +1,7 @@
 //! Store writes. Each operation names the records it reads, then decides
 //! all writes from them in one synchronous step.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use serde::Deserialize;
 
@@ -151,7 +151,7 @@ impl Draft {
     }
 
     /// Releases each unique path a write claims from an earlier owner first.
-    fn finish(self, blobs: Vec<usize>) -> Writes {
+    fn finish(self, blobs: Vec<usize>, restoring: bool) -> Result<Writes, Invalid> {
         let Self {
             order,
             before,
@@ -187,6 +187,12 @@ impl Draft {
             if previous == next {
                 continue;
             }
+            if let Some(next) = next {
+                next.validate_v3()?;
+                if !restoring && let Some(old) = previous {
+                    next.validate_replacement(old)?;
+                }
+            }
             writes.progress.add(Progress::delta(previous, next));
             let Some(previous) = previous else { continue };
             let releases = [&previous.local_path_key, &previous.remote_path_key]
@@ -203,7 +209,7 @@ impl Draft {
                 writes.put.push(record);
             }
         }
-        writes
+        Ok(writes)
     }
 }
 
@@ -266,15 +272,15 @@ impl Plan {
             }
         };
         for (base, _) in self.required_bases() {
-            if !reads.blobs.iter().any(|known| known == base) {
-                reads.blobs.push(base.to_owned());
+            if !reads.blobs.iter().any(|known| known == base.as_ref()) {
+                reads.blobs.push(base.into_owned());
             }
         }
         reads
     }
 
     /// Only an edit with both a base ID and a hash can require a cached blob.
-    fn required_bases(&self) -> impl Iterator<Item = (&str, &Mutation)> {
+    fn required_bases(&self) -> impl Iterator<Item = (Cow<'_, str>, &Mutation)> {
         let (updates, single): (&[Reconcile], _) = match &self.0 {
             Op::Reconcile(updates) => (updates, None),
             Op::MarkDirty {
@@ -294,7 +300,7 @@ impl Plan {
         let hashes: HashMap<&str, Option<String>> =
             reads.blobs.iter().map(String::as_str).zip(hashes).collect();
         for (id, mutation) in self.required_bases() {
-            if hashes.get(id).and_then(Option::as_deref) != mutation.base_hash.as_deref() {
+            if hashes.get(id.as_ref()).and_then(Option::as_deref) != mutation.base_hash.as_deref() {
                 return Err(Invalid(format!(
                     "Dirty entry {} requires cached base blob {id}.",
                     mutation.entry_id
@@ -316,15 +322,23 @@ impl Plan {
             return Err(Invalid("Store returned the wrong number of rows.".into()));
         }
         self.check_bases(&reads, blob_hashes)?;
+        for record in entries.iter().flatten() {
+            record.validate_v3()?;
+        }
         let mut draft = Draft::new(entries);
         let mut blobs = Vec::new();
         match &self.0 {
             Op::Reconcile(updates) => {
                 for update in updates {
+                    update.validate_v3_entry(draft.get(&update.entry_id))?;
                     update.apply(&mut draft);
                 }
             }
-            Op::CommitPush(writes) => return Ok(commit_push::decide(writes, draft)),
+            Op::CommitPush(writes) => {
+                if !commit_push::apply(writes, &mut draft, &mut blobs)? {
+                    return Ok(None);
+                }
+            }
             Op::Restore(rows) => {
                 for (id, record) in rows {
                     draft.set(id, record.clone());
@@ -360,11 +374,18 @@ impl Plan {
                 if *with_blob {
                     blobs.push(0);
                 }
-                let record = Record::from_entry(entry, local_path.as_deref());
+                let mut record = Record::from_entry(entry, local_path.as_deref());
+                if let Some(current) = draft.get(&entry.entry_id) {
+                    if entry.v3.is_none() && current.has_v3() {
+                        return Err(Invalid("Cannot upsert a legacy row over v3 state".into()));
+                    }
+                    record.extra.clone_from(&current.extra);
+                }
                 draft.set(&entry.entry_id, Some(record));
             }
             Op::Delete(id) => draft.set(id, None),
             Op::MarkDirty { mutation, .. } => {
+                mutation.validate_target(draft.get(&mutation.entry_id))?;
                 draft.update(&mutation.entry_id, |record| record.set_pending(mutation))
             }
             Op::Unblock(_) => draft.update_existing(Record::unblock),
@@ -387,6 +408,8 @@ impl Plan {
                 }
             }
         }
-        Ok(Some(draft.finish(blobs)))
+        draft
+            .finish(blobs, matches!(self.0, Op::Restore(_)))
+            .map(Some)
     }
 }

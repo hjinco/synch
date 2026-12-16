@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::RevisionInfo;
 use super::record::{Mutation, Record, Status};
 use crate::{Operation, mutation::Row};
 
@@ -15,6 +16,12 @@ pub struct RemoteRow {
     pub entry_id: String,
     pub path: Option<String>,
     pub revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub v3: Option<Box<RevisionInfo>>,
     pub blob_id: Option<String>,
     pub hash: Option<String>,
     pub deleted: bool,
@@ -27,6 +34,12 @@ pub struct BaseRow {
     pub entry_id: String,
     pub path: Option<String>,
     pub revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub v3: Option<Box<RevisionInfo>>,
     pub blob_id: Option<String>,
     pub hash: Option<String>,
     pub deleted: bool,
@@ -39,6 +52,12 @@ pub struct EntryRow {
     pub entry_id: String,
     pub path: Option<String>,
     pub revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub v3: Option<Box<RevisionInfo>>,
     pub blob_id: Option<String>,
     pub hash: Option<String>,
     pub deleted: bool,
@@ -55,10 +74,22 @@ pub struct PendingRow {
     pub entry_id: String,
     pub op: Operation,
     pub base_revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub v3: Option<Box<RevisionInfo>>,
     pub blob_id: Option<String>,
     pub hash: Option<String>,
     pub encrypted_metadata: String,
     pub created_at: f64,
+    #[serde(
+        default,
+        deserialize_with = "RevisionInfo::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub base_v3: Option<Box<RevisionInfo>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_blob_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,6 +134,8 @@ pub struct StateInput {
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileState {
     pub entry_id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub base_is_v3: bool,
     pub remote: Option<RemoteRow>,
     pub local: Option<Row>,
     pub dirty: Option<PendingRow>,
@@ -114,6 +147,7 @@ impl From<PendingRow> for crate::mutation::Pending {
             entry_id: p.entry_id,
             op: p.op,
             base_revision: p.base_revision,
+            v3: p.v3,
             blob_id: p.blob_id,
             hash: p.hash,
             encrypted_metadata: p.encrypted_metadata,
@@ -126,6 +160,7 @@ impl From<RemoteRow> for EntryRow {
             entry_id: r.entry_id,
             path: r.path,
             revision: r.revision,
+            v3: r.v3,
             blob_id: r.blob_id,
             hash: r.hash,
             deleted: r.deleted,
@@ -143,8 +178,10 @@ impl From<PendingRow> for Mutation {
             entry_id: row.entry_id,
             op: row.op,
             base_revision: row.base_revision,
+            base_v3: row.base_v3,
             base_blob_id: row.base_blob_id,
             base_hash: row.base_hash,
+            v3: row.v3,
             blob_id: row.blob_id,
             hash: row.hash,
             encrypted_metadata: row.encrypted_metadata,
@@ -179,6 +216,7 @@ impl From<EntryRow> for Row {
             entry_id: row.entry_id,
             path: row.path,
             revision: Some(row.revision),
+            v3: row.v3,
             blob_id: row.blob_id,
             hash: row.hash,
             deleted: row.deleted,
@@ -201,6 +239,7 @@ impl Record {
             entry_id: self.entry_id.clone(),
             path: self.remote_path.clone(),
             revision: self.remote_revision,
+            v3: self.remote_v3.clone(),
             blob_id: self.remote_blob_id.clone(),
             hash: self.remote_hash.clone(),
             deleted: self.remote_deleted,
@@ -214,6 +253,7 @@ impl Record {
             path: self.local_path.clone(),
             revision: None,
             deleted: self.local_deleted,
+            v3: self.local_v3.clone(),
             blob_id: self.local_blob_id.clone(),
             hash: self.local_hash.clone(),
             updated_at: self.local_updated_at,
@@ -227,6 +267,7 @@ impl Record {
             entry_id: self.entry_id.clone(),
             path: self.base_path.clone(),
             revision: self.base_revision,
+            v3: self.base_v3.clone(),
             blob_id: self.base_blob_id.clone(),
             hash: self.base_hash.clone(),
             deleted: self.base_deleted,
@@ -243,10 +284,12 @@ impl Record {
             entry_id: self.entry_id.clone(),
             op: self.pending_op?,
             base_revision: self.pending_base_revision?,
+            v3: self.pending_v3.clone(),
             blob_id: self.pending_blob_id.clone(),
             hash: self.pending_hash.clone(),
             encrypted_metadata: self.pending_encrypted_metadata.clone()?,
             created_at: self.pending_created_at?,
+            base_v3: self.pending_base_v3.clone(),
             base_blob_id: self.pending_base_blob_id.clone(),
             base_hash: self.pending_base_hash.clone(),
             blocked: (status == Status::Blocked).then(|| BlockedRow {
@@ -275,6 +318,12 @@ impl Record {
             } else {
                 0
             },
+            v3: if local {
+                &self.local_v3
+            } else {
+                &self.remote_v3
+            }
+            .clone(),
             blob_id: pick(&self.local_blob_id, &self.remote_blob_id),
             hash: pick(&self.local_hash, &self.remote_hash),
             deleted: if local {
@@ -305,6 +354,7 @@ impl Record {
     pub fn reconcile_state(&self) -> ReconcileState {
         ReconcileState {
             entry_id: self.entry_id.clone(),
+            base_is_v3: self.base_v3.is_some(),
             remote: self.remote(),
             local: self.local(),
             dirty: self.pending(),

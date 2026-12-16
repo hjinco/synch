@@ -395,3 +395,75 @@ fn failed_rebinding_never_seals_under_the_new_context() {
     assert_eq!(result, Err(Error::Host(CryptoError::Open)));
     assert_eq!(replay.nonces.borrow().len(), 1);
 }
+
+#[path = "support/v3.rs"]
+mod v3;
+
+#[test]
+fn v3_native_compatibility_vectors() {
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../packages/sync-runtime/tests/fixtures/v3.json"
+    ))
+    .unwrap();
+    let replay = Replay::default();
+    for nonce in (1..=7).rev() {
+        replay.next(vec![nonce; 12]);
+    }
+    let cipher = Cipher::new(
+        &replay,
+        Zeroizing::new(decode(fixtures["vaultKeyBase64"].as_str().unwrap())),
+    );
+    assert_eq!(
+        block_on(v3::exercise(&cipher)).unwrap(),
+        fixtures["expected"]
+    );
+    assert!(replay.nonces.borrow().is_empty());
+}
+
+#[test]
+fn v3_rejects_missing_randomness_and_truncated_host_output() {
+    use sync_content::{
+        ContentRef,
+        v3::{Block, FileDigest, Id, KeyVersion, Metadata, Revision},
+    };
+    let replay = Replay::default();
+    let cipher = Cipher::new(&replay, secret(&vectors()));
+    let id = |n| {
+        format!("00000000-0000-4000-8000-{n:012x}")
+            .parse::<Id>()
+            .unwrap()
+    };
+    let version = KeyVersion::new(7).unwrap();
+    let vault = cipher.v3(id(1), version);
+    let block = Block {
+        id: id(2),
+        length: 0,
+        sha256: FileDigest::of(&[]).sha256,
+    };
+    let revision = Revision {
+        entry_id: id(3),
+        op: Operation::Upsert,
+        revision: 1,
+        content_ref: Some(ContentRef::Block(block.id)),
+    };
+    let fields = Metadata {
+        path: "a.md".into(),
+        content_key_version: Some(version),
+        length: Some(0),
+        sha256: Some(block.sha256),
+    };
+    let seal = || block_on(vault.seal_block(block, &vec![]));
+    assert_eq!(seal(), Err(Error::Host(CryptoError::Random)));
+    assert_eq!(
+        block_on(vault.seal_revision(revision, &fields)),
+        Err(Error::Host(CryptoError::Random))
+    );
+    replay.truncate.set(true);
+    replay.next(vec![1; 12]);
+    assert!(matches!(seal(), Err(Error::Format(_))));
+    replay.next(vec![2; 12]);
+    assert!(matches!(
+        block_on(vault.seal_revision(revision, &fields)),
+        Err(Error::Format(_))
+    ));
+}

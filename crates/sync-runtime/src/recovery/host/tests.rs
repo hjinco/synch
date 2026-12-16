@@ -1181,3 +1181,40 @@ fn vault_reads_charge_growth_after_the_initial_file_estimate() {
         .unwrap();
     assert_eq!(host.reservation.charges.take(), [48.]);
 }
+
+#[test]
+fn legacy_journal_cannot_overwrite_a_v3_file_or_discard_recovery_data() {
+    const ID: &str = "00000000-0000-4000-8000-00000000000b";
+    let host = Fake::new(&[("note.md", BASE)]);
+    let torn = tear_download(&host, 7);
+    let (mut intent, source, target) = host.journals.borrow_mut().remove("note").unwrap();
+    let Intent::Download(download) = &mut intent else {
+        panic!()
+    };
+    download.entry_id = ID.into();
+    host.journals
+        .borrow_mut()
+        .insert(ID.into(), (intent, source, target));
+    crate::store::fixture::apply(
+        &host.tables,
+        json!({"upsert":{"entry":{
+            "entryId":ID,"path":"note.md","revision":2,"blobId":null,
+            "hash":sha256(BASE.as_bytes()),"deleted":false,"updatedAt":2,
+            "v3":{"metadataKeyVersion":1,"contentKeyVersion":1,"length":BASE.len(),
+               "contentRef":{"rootKind":"block","rootId":"00000000-0000-4000-8000-00000000000c"}}
+        }}}),
+    )
+    .unwrap();
+    host.log.borrow_mut().clear();
+    let before = host.tables.get(ID);
+    let result = run(crate::recovery::recover(
+        &Coordinator::default(),
+        &NoOwners,
+        &host,
+    ));
+    assert!(matches!(result, Err(Error::Invalid(ref error)) if error.contains("v3")));
+    assert_eq!(host.files.borrow()["note.md"], torn);
+    assert_eq!(host.tables.get(ID), before);
+    assert!(host.journals.borrow().contains_key(ID));
+    assert!(host.logged().is_empty());
+}

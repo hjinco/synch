@@ -6,9 +6,11 @@ mod query;
 pub mod read;
 mod record;
 mod rows;
+mod validation;
 pub(crate) use rows::sort_by_update;
 
 use crate::mutation::BlockedReason;
+pub use crate::mutation::RevisionInfo;
 use serde::{Deserialize, Serialize};
 
 pub use ops::{Deferred, Op, Plan, PushWrite, Reconcile};
@@ -258,6 +260,9 @@ pub(crate) async fn read_checked<S: Tables + ?Sized>(
     let rows = store.read(lookups).await?;
     if rows.len() != lookups.len() {
         return Err(Invalid("Store returned the wrong number of rows.".into()).into());
+    }
+    for record in rows.iter().flatten() {
+        record.validate_v3()?;
     }
     Ok(rows)
 }

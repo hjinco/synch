@@ -160,8 +160,14 @@ async fn prepare_write<C: MetadataCrypto>(
     {
         return Ok(Write::Keep);
     }
+    if snapshot.is_some_and(StateRow::has_v3) {
+        return Err(ApplyError::Invalid(
+            "Legacy acknowledgement cannot replace v3 state",
+        ));
+    }
     let deleted = item.op == Operation::Delete;
     let base = BaseRow {
+        v3: None,
         entry_id: item.entry_id.clone(),
         path: Some(item.path.clone()),
         revision: item.accepted_revision,
@@ -182,6 +188,7 @@ async fn prepare_write<C: MetadataCrypto>(
         && previous
             .is_none_or(|local| local.path.as_ref() == Some(&item.path) && local.hash == item.hash);
     let local = refresh.then(|| Row {
+        v3: None,
         revision: None,
         entry_id: base.entry_id.clone(),
         path: base.path.clone(),
@@ -221,6 +228,7 @@ async fn prepare_write<C: MetadataCrypto>(
     Ok(Write::Update(Box::new(Update {
         entry_id: item.entry_id.clone(),
         remote: RemoteRow {
+            v3: None,
             entry_id: base.entry_id.clone(),
             path: base.path.clone(),
             revision: base.revision,
