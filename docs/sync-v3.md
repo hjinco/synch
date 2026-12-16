@@ -1,13 +1,15 @@
 # Synch v3 sync design
 
-**Proposal · Updated 2026-12-15** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
-**At launch, every vault writes only v3. The plugin and CLI read both v2 and v3.**
-Each server deployment switches all its vaults together, including idle vaults
-and vaults created before launch that have never synced. The first v3 clients
-and servers [require compatible releases](#release-checks-during-sync) on
-both sides. Read existing v2 files and history [in place](#download-by-root-kind).
+**Proposal · Updated 2026-12-16** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
+**Synch Managed switches to v3 at launch. Self-hosted servers switch when
+their operators upgrade.** For several months after launch, the plugin and
+CLI keep syncing with supported self-hosted v2 servers and
+[prompt users to upgrade](#self-hosted-upgrade-grace-period).
 
-Every new or edited file uses the same v3 block format.
+Each deployment switches all its vaults together, including idle vaults
+and vaults that have never synced. After cutover, only v3 clients can sync.
+They read existing v2 files and history [in place](#download-by-root-kind)
+and write every new or edited file in the same v3 block format.
 Partition plaintext with FastCDC 2020 using fixed 1/4/8 MiB minimum, target
 and maximum sizes. Reference the block directly when there is one cut.
 For two or more occurrences, reference a manifest that orders the blocks.
@@ -26,7 +28,7 @@ Count block occurrences before deduplication.
 257–1,048,576      manifest → pages → blocks
 ```
 
-All plans drop the per-file size limit at launch. Vault quotas and
+At cutover, all plans drop the per-file size limit. Vault quotas and
 format bounds still apply. A 1 TB vault is a design target. Bound active
 buffers independently of file size and bound work per change independently
 of vault size. Validate with representative files, synthetic metadata and
@@ -346,10 +348,9 @@ Otherwise report an unsupported legacy read and keep syncing other files.
 
 ### Release checks during sync
 
-At launch, set both client minimums in [metadata.json](../apps/api/metadata.json)
-to the first published v3 plugin and CLI releases. Set the shared
-[`MIN_SUPPORTED_API_VERSION`](../crates/sync-runtime/src/realtime/version.rs)
-to the first production v3 server release.
+In the first v3 server release, set both client minimums in
+[metadata.json](../apps/api/metadata.json) to the first published v3
+plugin and CLI releases. Enforce them at each deployment's cutover.
 
 Require `clientType` and `clientVersion` before `hello_ack`. Extend the
 [hello check](../apps/api/src/server/modules/sync/websocket/control-message-handler.ts)
@@ -357,8 +358,15 @@ and [restored session check](../apps/api/src/deploy/runtimes/cloudflare/durable-
 to close unidentified clients with `4406 update_required`. Revalidate
 open sessions before accepting further operations at cutover.
 
+Before dispatching any sync work, select the protocol from the deployment
+type and the server's `hello_ack.apiVersion`. During the
+[grace period](#self-hosted-upgrade-grace-period), use the first production
+v3 API version as the threshold for v3 writes. Defer raising the shared
+[`MIN_SUPPORTED_API_VERSION`](../crates/sync-runtime/src/realtime/version.rs)
+to that version until the grace period ends.
+
 Record offline edits locally and [reconcile pending v2 work](#upgrading-a-device-with-pending-work)
-before dispatch. Never retry a failed v3 operation using v2.
+before the first v3 writes. Never retry a failed v3 operation using v2.
 
 ### Legacy operations at cutover
 
@@ -660,23 +668,50 @@ an unresolved rename and retry when capabilities, revision or intent change.
 
 ## 12. Implementation and rollout
 
+### Self-hosted upgrade grace period
+
+**Required before v3 launch.** Implement and test the grace period in the
+plugin and CLI. Publish the minimum v3 server version, upgrade instructions
+and the end date of the multi-month grace period.
+
+| Deployment | Clients released during the grace period | Clients released after the grace period |
+| --- | --- | --- |
+| Synch Managed | Require v3 at launch | Require v3 |
+| Self-hosted server running v3 | Require v3 immediately and clear any upgrade notice | Require v3 |
+| Supported self-hosted v2 server | Continue v2 reads and writes with an upgrade notice | Pause sync with `server_update_required` and preserve local edits |
+
+Use the plugin's [deployment check](../apps/obsidian-plugin/src/config.ts)
+to identify self-hosted URLs and apply the same rules in the CLI.
+For eligible v2 servers, show a persistent, non-blocking notice in
+sync settings and a warning in the CLI. Include the required server
+version, deadline and upgrade instructions. Make clear that sync still
+works and that all devices will need v3 clients once the server upgrades.
+
+Recheck the server on reconnect. Only a confirmed compatible v2 server
+qualifies for v2 sync. A missing or invalid version, a failed connection
+or a v3 error must never select v2. Remember each deployment's v3 cutover
+across restarts and refuse a downgrade even during the grace period.
+
 ### Rollout sequence
 
-1. **Verify the plugin and CLI end to end.** Ship both readers and only
-   the v3 writer. Initialize both durable cursors from the last safe
+1. **Verify the plugin and CLI end to end.** Test both protocols and the
+   transition to v3. Initialize both durable cursors from the last safe
    checkpoint. Exercise paged reconciliation, interruption, moves,
    reinclusion and pending v2 work on CLI, desktop and mobile. Verify
    open-file identity, vault boundaries, symlink checks and Obsidian events
    with the new streaming paths.
 2. **Coordinate the releases.** Make compatible clients available before
-   enforcing the [release minimums](#release-checks-during-sync). An early
-   client must keep edits pending until its server upgrades.
+   enforcing the [release minimums](#release-checks-during-sync). Keep
+   edits pending if no compatible protocol is available.
 3. **Switch the entire deployment.** Stop admitting v2 writes and drain
    admitted coordinator operations. Prevent old server
    instances from publishing revisions or running legacy GC against v3
    data. Enforce the release checks,
    revalidate or close existing sockets and enable only the
    [v3 write paths](#v3-write-paths). Recheck queued requests before serving them.
+4. **End the grace period.** Release clients that enforce the v3 API
+   minimum for all deployments. Remove the temporary v2 sync path and
+   retain [v2 reads and journal recovery](#legacy-compatibility).
 
 The same cutover applies to a self-hosted installation upgrading directly
 from v2. It requires no vault activation job or change to vault creation.
@@ -687,7 +722,7 @@ Compare sync failures, stuck edits and conflicts with the pre-launch baseline.
 
 ### Upgrading a device with pending work
 
-On the first compatible connection after upgrade, reconcile pending v2
+On the first v3 connection after server cutover, reconcile pending v2
 work before sending new writes for that entry. This also applies to
 devices that were offline at cutover. Never dispatch a saved v2 request.
 Authenticate existing records, preserve the original edit base and
@@ -714,8 +749,9 @@ unavailable, retain the work and continue with independent entries.
 
 ### Legacy compatibility
 
-Remove the v2 HTTP transfer client, legacy upload preparation, retry and
-repair dispatch, and v2 file size admission from the first v3 clients.
+During the grace period, keep the v2 HTTP transfer client, legacy upload
+preparation, retry and repair dispatch, and v2 file size admission
+available only for eligible self-hosted v2 sessions.
 Keep the code needed to read and reconcile old journals. The v3 server
 retains legacy accounting, staging cleanup and GC without accepting new
 v2 writes.
@@ -780,6 +816,15 @@ and Node. A physical 1 TB test vault is unnecessary.
   plugin, CLI and server builds and their predecessors. Include unidentified
   clients, reconnects, open sessions and Durable Object wake. Verify that
   blocked clients preserve local edits.
+- Upgrade the plugin and CLI first against a self-hosted v2 server.
+  Verify that the notice appears and edits still sync in both directions.
+  Upgrade the server during the grace period and verify the notice clears,
+  pending work survives and v2 stays disabled across reconnects and restarts.
+  Test a reported downgrade, missing and malformed API versions, and a
+  Managed URL. None may enable v2.
+- Connect clients that enforce the final API minimum to a self-hosted v2
+  server. Verify that sync pauses with upgrade instructions, local edits
+  survive and sync resumes after the server upgrade.
 - Verify that a failed drain keeps v3 closed. Cut over with a v2 storage
   PUT in flight and finish it late. Reject new legacy PUTs and staging.
   Submit a staged blob, rename, delete, single restore and batch restore
