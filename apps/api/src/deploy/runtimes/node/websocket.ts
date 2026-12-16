@@ -1,16 +1,58 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData } from "ws";
-import { VaultAccessError } from "../../../server/engine";
 
+import { SharingError } from "../../../server/modules/sharing";
 import {
-	decodeSocketMessage, isSocketDecodeError,
+	decodeSocketMessage,
+	isSocketDecodeError,
 	readSyncTokenFromRequest,
+	syncAccessPublicError,
 	SYNC_WEBSOCKET_PROTOCOL,
+	type VerifySyncToken,
 } from "../../../server/modules/sync";
+import { trimmedUuid } from "../../../server/platform/uuid";
 import type { NodeCoordinatorNamespace } from "./coordinator-namespace";
 
 const SOCKET_PATH_PATTERN = /^\/v1\/vaults\/([^/]+)\/socket$/;
+
+const HTTP_STATUS_TEXT: Record<number, string> = {
+	400: "Bad Request",
+	401: "Unauthorized",
+	403: "Forbidden",
+	404: "Not Found",
+	409: "Conflict",
+	429: "Too Many Requests",
+	503: "Service Unavailable",
+};
+
+function writeHttpError(
+	socket: Duplex,
+	status: number,
+	body: { error: string; message: string },
+): void {
+	const reason = HTTP_STATUS_TEXT[status] ?? "Error";
+	const payload = JSON.stringify(body);
+	socket.once("finish", () => socket.destroy());
+	socket.end(
+		`HTTP/1.1 ${status} ${reason}\r\n` +
+			"Connection: close\r\n" +
+			"Content-Type: application/json; charset=utf-8\r\n" +
+			`Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n` +
+			payload,
+	);
+}
+
+function parseVaultId(encodedVaultId: string): string | null {
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(encodedVaultId);
+	} catch {
+		return null;
+	}
+	const parsed = trimmedUuid.safeParse(decoded);
+	return parsed.success ? parsed.data : null;
+}
 
 function toFetchRequest(req: IncomingMessage, url: URL): Request {
 	const headers = new Headers();
@@ -37,7 +79,13 @@ function decodeText(data: RawData): string {
  * (`deploy/targets/node-community/main.ts`) and tests that boot the runtime against an ephemeral
  * port, so both exercise the exact same upgrade path.
  */
-export function createNodeWebSocketUpgradeHandler(runtime: { coordinatorNamespace: NodeCoordinatorNamespace }, publicUrl: string) {
+export function createNodeWebSocketUpgradeHandler(
+	runtime: {
+		coordinatorNamespace: NodeCoordinatorNamespace;
+		syncTokenVerifier: VerifySyncToken;
+	},
+	publicUrl: string,
+) {
 	const pendingTasks = new Set<Promise<unknown>>();
 	let closing = false;
 	const wss = new WebSocketServer({
@@ -57,28 +105,46 @@ export function createNodeWebSocketUpgradeHandler(runtime: { coordinatorNamespac
 			socket.destroy();
 			return;
 		}
-		const vaultId = decodeURIComponent(match[1]);
+		const vaultId = parseVaultId(match[1]);
+		if (!vaultId) {
+			writeHttpError(socket, 400, {
+				error: "invalid_request",
+				message: "invalid vault id",
+			});
+			return;
+		}
 		const request = toFetchRequest(req, url);
+		const token = readSyncTokenFromRequest(request);
 
-		const coordinator = runtime.coordinatorNamespace.getOrCreateRuntime(vaultId);
-		await coordinator.ready;
-
+		let coordinator;
 		let session;
 		try {
+			// Verify the sync token and vault binding before opening a per-vault SQLite coordinator.
+			await runtime.syncTokenVerifier.verifySyncToken(token, vaultId);
+			coordinator = runtime.coordinatorNamespace.getOrCreateRuntime(vaultId);
+			await coordinator.ready;
 			session = await coordinator.socketConnectionService.prepareSocketSession(
-				readSyncTokenFromRequest(request),
+				token,
 				vaultId,
 			);
 			coordinator.socketConnectionService.assertSessionAccess(session);
 		} catch (error) {
-			socket.once("finish", () => socket.destroy());
-			if (error instanceof VaultAccessError && error.code === "sync_paused") {
-				socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n" +
-					JSON.stringify({ error: error.code, message: error.message }));
-			} else {
-				socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+			const mapped = syncAccessPublicError(error);
+			if (mapped) {
+				writeHttpError(socket, mapped.status, {
+					error: mapped.code,
+					message: mapped.message,
+				});
+				return;
 			}
-			return;
+			if (error instanceof SharingError) {
+				writeHttpError(socket, error.status, {
+					error: error.code,
+					message: error.message,
+				});
+				return;
+			}
+			throw error;
 		}
 
 		if (closing) {

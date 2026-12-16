@@ -1,5 +1,6 @@
 export { JoseSyncTokenCodec } from "./access/codec";
 export { mapSyncAccessApplicationError } from "./access/error-mapper";
+export { syncAccessPublicError } from "./access/errors";
 export {
 	createRequestTokenVerifier,
 	readSyncTokenFromRequest,
@@ -8,7 +9,7 @@ export {
 export { registerSyncAccessRoutes } from "./access/routes";
 export { IssueSyncTokenService, VerifySyncTokenService } from "./access/service";
 export { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL } from "./access/token";
-export type { IssueSyncToken, SyncTokenClaims } from "./access/token";
+export type { IssueSyncToken, SyncTokenClaims, VerifySyncToken } from "./access/token";
 export { DEFAULT_SYNC_TOKEN_TTL_SECONDS, SOCKET_AUTH_SECONDS } from "./access/token-policy";
 export { createCoordinatorApi, type CoordinatorApi } from "./coordinator-api";
 export { CoordinatorClient } from "./coordinator-client";
