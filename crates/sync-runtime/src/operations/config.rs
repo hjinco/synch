@@ -128,33 +128,33 @@ async fn restore<V: Vault>(
     check: &impl Fn() -> Result<(), Error<V>>,
 ) -> Result<bool, Error<V>> {
     let watch = state.watch();
-    let Some(mut remote) = vault
-        .query(read::remote(id.into()))
-        .await?
-        .map(EntryRow::from)
-    else {
+    // Read every side together. A legacy write cannot replace a v3 base,
+    // even when the remote and local sides are both legacy.
+    let Some(snapshot) = vault.query(read::state(id.into())).await? else {
+        return Ok(false);
+    };
+    if snapshot.has_v3() || snapshot.dirty.is_some() {
+        return Ok(false);
+    }
+    let Some(mut remote) = snapshot.remote.map(EntryRow::from) else {
         return Ok(false);
     };
     let Some(path) = remote.path.as_deref() else {
         return Ok(false);
     };
-    if !allowed(vault.rules()?.as_ref(), path)
-        || vault.query(read::dirty(id.into())).await?.is_some()
-    {
+    if !allowed(vault.rules()?.as_ref(), path) {
         return Ok(false);
     }
-    let local = vault.query(read::local(id.into())).await?;
-    let missing = local.as_ref().is_some_and(|r| r.deleted);
+    let local = snapshot.local.as_ref();
+    let missing = local.is_some_and(|r| r.deleted);
     if automatic && (!missing || remote.deleted) {
         return Ok(false);
     }
-    if local.is_some()
-        && let Some(current) = vault.query(read::entry(id.into())).await?
-        && missing == remote.deleted
-        && current.revision == remote.revision
-        && current.blob_id == remote.blob_id
-        && current.hash == remote.hash
-    {
+    if local.is_some_and(|current| {
+        current.entry_id == remote.entry_id
+            && current.deleted == remote.deleted
+            && current.content_fields() == remote.content_fields()
+    }) {
         return Ok(false);
     }
     let content = if remote.deleted {
@@ -174,7 +174,15 @@ async fn restore<V: Vault>(
         })
         .resolve(vault.owners())
         .await?;
-    if !allowed(vault.rules()?.as_ref(), path) {
+    // Discovery locks competing owners too. A stale remote tombstone or
+    // replacement must not touch a new owner's local file.
+    if vault
+        .owners()
+        .owner(path)
+        .await?
+        .is_some_and(|owner| owner != id)
+        || !allowed(vault.rules()?.as_ref(), path)
+    {
         return Ok(false);
     }
     remote.local_mtime = None;

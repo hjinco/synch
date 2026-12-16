@@ -445,12 +445,18 @@ fn delete_verification_watches_the_other_owners_exact_spelling_until_send() {
 }
 
 #[test]
-fn replacement_authenticates_new_ids_and_does_not_retarget_a_newer_local_blob() {
-    for same in [true, false] {
+fn replacement_authenticates_new_ids_and_only_retargets_the_same_live_object() {
+    for (owner, blob, deleted, same) in [
+        ("a", "blob-a", false, true),
+        ("a", "newer", false, false),
+        ("a", "blob-a", true, false),
+        ("other", "blob-a", false, false),
+    ] {
         let mut v = Vault::pending();
-        if !same {
-            v.local.as_mut().unwrap().blob_id = Some("newer".into());
-        }
+        let local = v.local.as_mut().unwrap();
+        local.entry_id = owner.into();
+        local.blob_id = Some(blob.into());
+        local.deleted = deleted;
         assert_eq!(
             run(v.work(0).repair(
                 &input(Operation::Upsert),

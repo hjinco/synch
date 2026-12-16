@@ -184,3 +184,79 @@ fn fresh_content_binds_the_journal_reference_and_checks_revision_before_encrypti
     }
     assert!(io.seals.borrow().is_empty());
 }
+
+#[test]
+fn file_bytes_stored_objects_and_revision_snapshots_have_distinct_identities() {
+    let id = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    let other = "00000000-0000-4000-8000-000000000002".parse().unwrap();
+    let make = |reference, content_key, metadata_key| Row {
+        v3: Some(Box::new(RevisionInfo {
+            metadata_key_version: std::num::NonZeroU32::new(metadata_key).unwrap(),
+            content_ref: Some(reference),
+            content_key_version: std::num::NonZeroU32::new(content_key),
+            length: Some(2 << 20),
+        })),
+        blob_id: None,
+        hash: Some("ab".repeat(32)),
+        ..row("entry", "note.md", Some(7))
+    };
+    let original = make(ContentRef::Block(id), 2, 3);
+    let hash = original.hash.as_deref().unwrap();
+    let rotated = make(ContentRef::Block(id), 2, 4);
+    assert!(original.same_replica(&rotated));
+    assert_ne!(original.snapshot(), rotated.snapshot());
+    let local = Row {
+        revision: None,
+        path: Some("NOTE.md".into()),
+        ..original.clone()
+    };
+    assert!(original.same_replica(&local));
+    assert!(local.snapshot().is_none());
+    let mut truncated = original.clone();
+    truncated.v3.as_mut().unwrap().length = Some(33);
+    for different in [
+        truncated,
+        make(ContentRef::Manifest(id), 2, 3),
+        make(ContentRef::WholeV2(id), 2, 3),
+        make(ContentRef::Block(other), 2, 3),
+        make(ContentRef::Block(id), 5, 3),
+        Row {
+            v3: None,
+            blob_id: Some(id.to_string()),
+            ..original.clone()
+        },
+    ] {
+        assert!(different.matches_hash(hash));
+        assert!(!original.same_replica(&different));
+        assert_ne!(original.snapshot(), different.snapshot());
+    }
+    let mut incomplete = original.clone();
+    incomplete.v3.as_mut().unwrap().length = None;
+    assert!(!incomplete.same_replica(&incomplete));
+    let mut no_hash = original.clone();
+    no_hash.hash = None;
+    assert!(!no_hash.same_replica(&no_hash));
+    // A migrated v2 reference may have neither a digest nor a known length.
+    let mut legacy = make(ContentRef::WholeV2(id), 2, 3);
+    legacy.hash = None;
+    legacy.v3.as_mut().unwrap().length = None;
+    assert!(legacy.same_replica(&legacy.clone()));
+    assert!(legacy.legacy_identity().is_none());
+    assert_eq!(reusable_reference(Some(&original), None, hash), None);
+}
+
+#[test]
+fn tombstones_and_incomplete_legacy_rows_cannot_prove_a_live_file() {
+    let mut file = row("note", "note.md", Some(5));
+    let mut deleted = file.clone();
+    deleted.deleted = true;
+    assert!(!deleted.matches_hash("same"));
+    assert!(!deleted.same_replica(&file));
+    assert!(deleted.legacy_identity().is_none());
+    file.hash = Some(String::new());
+    assert!(!file.matches_hash(""));
+    assert!(file.legacy_identity().is_none());
+    file.hash = None;
+    assert!(file.same_replica(&file.clone()));
+    assert!(file.legacy_identity().is_none());
+}

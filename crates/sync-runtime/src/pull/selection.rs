@@ -202,9 +202,7 @@ pub(super) async fn needs_replay<I: Planning + QueryStore>(io: &I) -> Result<boo
             continue;
         }
         if let Some(l) = io.local(&r.entry_id).await?
-            && l.deleted == r.deleted
-            && l.blob_id == r.blob_id
-            && l.hash == r.hash
+            && l.same_replica(&r)
             && let Some(local) = l.path
             && (local == path || io.same(&local, path).await?)
         {

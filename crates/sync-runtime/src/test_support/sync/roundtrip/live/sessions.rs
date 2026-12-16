@@ -697,6 +697,46 @@ async fn queue_restore(device: &Device, owner: &str, path: &str) {
 }
 
 #[test]
+fn replaying_an_authenticated_legacy_tombstone_preserves_a_pending_config_restore() {
+    use crate::mutation::Writer;
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        let path = ".obsidian/app.json";
+        for device in [&a, &b] {
+            device.select(selection::DeviceRules::WithConfig);
+        }
+        a.publish(path, "previous").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let id = b.entry_id(path).await;
+        let old_blob = a.remote.entries.borrow()[&id].blob_id.clone().unwrap();
+        a.remove(path).await;
+        a.push().await.unwrap();
+
+        // Old senders authenticated a blob ID even for deletions. The local
+        // tombstone does not retain it as a reusable content reference.
+        let mut deletion = a.remote.entries.borrow()[&id].clone();
+        deletion.blob_id = Some(old_blob);
+        deletion.encrypted_metadata = a
+            .disk()
+            .encrypt(path, None, deletion.context())
+            .await
+            .unwrap();
+        a.remote.entries.borrow_mut().insert(id.clone(), deletion);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert!(b.disk().state(&id)["remote"]["blobId"].is_null());
+        queue_restore(&b, &id, path).await;
+        let pending = b.disk().state(&id)["dirty"].clone();
+        assert!(!pending.is_null());
+        b.vault.cursor.set(1);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.cursor(), 2);
+        assert_eq!(b.disk().state(&id)["dirty"], pending);
+        assert_eq!(b.disk().text(path).as_deref(), Some("owner"));
+        assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
+    });
+}
+
+#[test]
 fn stale_delete_waits_for_the_new_path_owner_to_publish() {
     for restore in [false, true] {
         crate::test_support::run_ready(async {

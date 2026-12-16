@@ -153,8 +153,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     };
     let rename = matches!(source, Source::Rename);
     if let Some(row) = existing.as_ref()
-        && !row.deleted
-        && row.hash.as_ref() == Some(&hash)
+        && row.matches_hash(&hash)
         && (!rename || row.path.as_deref() == Some(path))
         && io
             .query(read::dirty(id.clone()))

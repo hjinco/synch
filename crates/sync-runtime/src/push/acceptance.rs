@@ -184,9 +184,20 @@ async fn prepare_write<C: MetadataCrypto>(
         },
     };
     let previous = snapshot.and_then(|s| s.local.as_ref());
+    let newer = snapshot
+        .and_then(|s| s.dirty.as_ref())
+        .filter(|pending| pending.mutation_id != item.mutation_id);
+    // A newer edit owns the local reference even if it restored identical bytes.
     let refresh = !deleted
-        && previous
-            .is_none_or(|local| local.path.as_ref() == Some(&item.path) && local.hash == item.hash);
+        && newer.is_none()
+        && previous.is_none_or(|local| {
+            local.entry_id == item.entry_id
+                && local.path.as_ref() == Some(&item.path)
+                && item
+                    .hash
+                    .as_deref()
+                    .is_some_and(|hash| local.matches_hash(hash))
+        });
     let local = refresh.then(|| Row {
         v3: None,
         revision: None,
@@ -199,8 +210,8 @@ async fn prepare_write<C: MetadataCrypto>(
         local_mtime: previous.and_then(|l| l.local_mtime),
         local_size: previous.and_then(|l| l.local_size),
     });
-    let dirty = match snapshot.and_then(|s| s.dirty.as_ref()) {
-        Some(pending) if pending.mutation_id != item.mutation_id => {
+    let dirty = match newer {
+        Some(pending) => {
             let context = |revision| {
                 MetadataContext::for_base(
                     &pending.entry_id,
@@ -223,7 +234,7 @@ async fn prepare_write<C: MetadataCrypto>(
                 encrypted_metadata,
             })
         }
-        _ => None,
+        None => None,
     };
     Ok(Write::Update(Box::new(Update {
         entry_id: item.entry_id.clone(),

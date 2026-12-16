@@ -1,93 +1,10 @@
 use crate::Operation;
 use serde::{Deserialize, Serialize};
-use sync_content::{
-    ContentIdentity, ContentRef,
-    v3::{Id, KeyVersion, validate_content},
-};
 pub use sync_content::{Context, Metadata};
 
-/// Additional fields for a v3 revision. Keep the digest in the existing
-/// hash column. Absence means a legacy row, including old incomplete rows.
-/// A v3 tombstone still carries its metadata key version.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RevisionInfo {
-    pub metadata_key_version: KeyVersion,
-    pub content_ref: Option<ContentRef<Id>>,
-    pub content_key_version: Option<KeyVersion>,
-    pub length: Option<u64>,
-}
-
-// SQLite and Dexie use the same named fields. Serde's default struct
-// decoder also accepts positional arrays and missing nullable fields.
-impl<'de> Deserialize<'de> for RevisionInfo {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Object;
-
-        impl<'de> serde::de::Visitor<'de> for Object {
-            type Value = RevisionInfo;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a v3 revision object")
-            }
-
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> Result<Self::Value, M::Error> {
-                #[derive(Deserialize)]
-                #[serde(remote = "RevisionInfo", rename_all = "camelCase", deny_unknown_fields)]
-                struct Fields {
-                    metadata_key_version: KeyVersion,
-                    #[serde(deserialize_with = "Deserialize::deserialize")]
-                    content_ref: Option<ContentRef<Id>>,
-                    #[serde(deserialize_with = "Deserialize::deserialize")]
-                    content_key_version: Option<KeyVersion>,
-                    #[serde(deserialize_with = "Deserialize::deserialize")]
-                    length: Option<u64>,
-                }
-                Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-            }
-        }
-
-        d.deserialize_map(Object)
-    }
-}
-
-impl RevisionInfo {
-    // A missing column is legacy. An explicitly present field must hold
-    // a real object, including for tombstones.
-    pub(crate) fn present<'de, D: serde::Deserializer<'de>>(
-        d: D,
-    ) -> Result<Option<Box<Self>>, D::Error> {
-        Box::<Self>::deserialize(d).map(Some)
-    }
-
-    pub(crate) fn validate(
-        &self,
-        blob_id: Option<&str>,
-        hash: Option<&str>,
-        deleted: bool,
-    ) -> Result<(), &'static str> {
-        if blob_id.is_some() || deleted != self.content_ref.is_none() {
-            return Err("Ambiguous v3 content reference");
-        }
-        if hash.is_some_and(|h| {
-            h.len() != 64
-                || !h
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        }) {
-            return Err("Invalid v3 file digest");
-        }
-        validate_content(
-            self.content_ref,
-            self.content_key_version,
-            self.length,
-            hash.is_some(),
-        )
-    }
-}
+mod identity;
+pub use identity::RevisionInfo;
+pub(crate) use identity::{ContentFields, RevisionSnapshot};
 
 #[derive(Deserialize, Clone, Copy, Debug)]
 pub struct Stat {
@@ -265,15 +182,6 @@ impl From<Prepared> for Update {
             require_base_blob: edit.require_base_blob,
             ..Default::default()
         }
-    }
-}
-
-impl Row {
-    pub(crate) fn identity(&self) -> Option<ContentIdentity<'_>> {
-        if self.deleted || self.v3.is_some() {
-            return None;
-        }
-        ContentIdentity::whole_v2(self.blob_id.as_deref(), self.hash.as_deref()).ok()
     }
 }
 

@@ -12,7 +12,7 @@ pub(super) fn reusable_reference<'a>(
 ) -> Option<ContentRef<&'a str>> {
     previous
         .or(base)
-        .and_then(Row::identity)
+        .and_then(Row::legacy_identity)
         .filter(|content| content.hash() == hash)
         .map(ContentIdentity::reference)
 }

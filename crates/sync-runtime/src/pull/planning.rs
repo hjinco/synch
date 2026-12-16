@@ -6,13 +6,6 @@ use super::{
 };
 use std::collections::HashSet;
 
-fn matches_remote(row: &Row, metadata: &Metadata, blob: Option<&str>, deleted: bool) -> bool {
-    row.path.as_ref() == Some(&metadata.path)
-        && row.hash == metadata.hash
-        && row.blob_id.as_deref() == blob
-        && row.deleted == deleted
-}
-
 impl<I: Planning> PullService<'_, I> {
     async fn committed(&self, item: &Entry) -> Result<bool, I::Error> {
         let io = self.io;
@@ -23,14 +16,10 @@ impl<I: Planning> PullService<'_, I> {
         {
             return Ok(false);
         }
-        Ok(io.remote(item.id()).await?.is_some_and(|r| {
-            matches_remote(
-                &r,
-                &item.metadata,
-                item.state.blob_id.as_deref(),
-                item.state.deleted,
-            )
-        }))
+        Ok(io
+            .remote(item.id())
+            .await?
+            .is_some_and(|r| r.snapshot() == Some(item.snapshot())))
     }
 
     pub(super) async fn plan(
@@ -112,26 +101,6 @@ impl<I: Planning> PullService<'_, I> {
             }
         }
         Ok((batches, deferred))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn committed_content_must_match_the_blob_and_deletion_state() {
-        let metadata = Metadata {
-            path: "note".into(),
-            hash: Some("h".into()),
-        };
-        let owner = Row {
-            path: Some(metadata.path.clone()),
-            hash: metadata.hash.clone(),
-            ..Row::default()
-        };
-        assert!(matches_remote(&owner, &metadata, None, false));
-        assert!(!matches_remote(&owner, &metadata, Some("other"), false));
-        assert!(!matches_remote(&owner, &metadata, None, true));
     }
 }
 

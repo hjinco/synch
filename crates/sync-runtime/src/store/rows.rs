@@ -210,6 +210,16 @@ impl From<StateRow> for StateInput {
     }
 }
 
+impl EntryRow {
+    pub(crate) fn content_fields(&self) -> crate::mutation::ContentFields<'_> {
+        crate::mutation::ContentFields {
+            v3: self.v3.as_deref(),
+            blob_id: self.blob_id.as_deref(),
+            hash: self.hash.as_deref(),
+        }
+    }
+}
+
 impl From<EntryRow> for Row {
     fn from(row: EntryRow) -> Self {
         Self {

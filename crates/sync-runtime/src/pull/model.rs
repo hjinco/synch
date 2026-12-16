@@ -69,6 +69,20 @@ impl Entry {
     pub fn key(&self) -> String {
         format!("{}:{}", self.id(), self.state.revision)
     }
+    pub(super) fn snapshot(&self) -> crate::mutation::RevisionSnapshot<'_> {
+        use crate::mutation::{ContentFields, RevisionSnapshot};
+        RevisionSnapshot::new(
+            self.id(),
+            self.state.revision,
+            Some(&self.metadata.path),
+            self.state.deleted,
+            ContentFields {
+                v3: None,
+                blob_id: self.state.blob_id.as_deref(),
+                hash: self.metadata.hash.as_deref(),
+            },
+        )
+    }
     pub fn revision_content(&self) -> Result<RevisionContent<'_>, String> {
         let s = &self.state;
         // Preserve v2 metadata authentication even if a legacy tombstone

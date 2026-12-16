@@ -476,7 +476,7 @@ impl<
                 .store
                 .local(id)
                 .await?
-                .filter(|r| r.blob_id == mutation.blob_id && r.hash == mutation.hash);
+                .filter(|r| r.entry_id == *id && r.legacy_identity() == Some(identity));
             if let Some(row) = &mut local {
                 row.blob_id = Some(blob_id.clone());
             }

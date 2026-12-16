@@ -249,16 +249,16 @@ impl Plan {
 
 impl Entry {
     fn remote(&self, path: Option<String>) -> Remote {
-        let s = &self.state;
+        let snapshot = self.snapshot();
         Remote {
-            v3: None,
-            entry_id: self.id().into(),
+            v3: snapshot.content.v3.cloned().map(Box::new),
+            entry_id: snapshot.entry_id.into(),
             path,
-            revision: s.revision,
-            blob_id: if s.deleted { None } else { s.blob_id.clone() },
-            hash: self.metadata.hash.clone(),
-            deleted: s.deleted,
-            updated_at: s.updated_at,
+            revision: snapshot.revision,
+            blob_id: snapshot.content.blob_id.map(str::to_owned),
+            hash: snapshot.content.hash.map(str::to_owned),
+            deleted: snapshot.deleted,
+            updated_at: self.state.updated_at,
         }
     }
 }

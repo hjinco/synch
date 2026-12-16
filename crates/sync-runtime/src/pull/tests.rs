@@ -289,6 +289,65 @@ fn incomplete_live_content_is_rejected_and_legacy_deletes_have_no_identity() {
 }
 
 #[test]
+fn committed_snapshot_requires_the_same_owner_revision_path_and_content() {
+    let mut item = plan("note", "note.md").item;
+    let remote = owner("note", "note.md");
+    assert_eq!(Some(item.snapshot()), remote.snapshot());
+    for stale in [
+        Row {
+            entry_id: "other".into(),
+            ..remote.clone()
+        },
+        Row {
+            revision: None,
+            ..remote.clone()
+        },
+        Row {
+            revision: Some(1),
+            ..remote.clone()
+        },
+        Row {
+            path: None,
+            ..remote.clone()
+        },
+        Row {
+            deleted: true,
+            ..remote.clone()
+        },
+        Row {
+            blob_id: None,
+            ..remote.clone()
+        },
+        Row {
+            hash: Some("old".into()),
+            ..remote.clone()
+        },
+    ] {
+        assert_ne!(Some(item.snapshot()), stale.snapshot());
+    }
+    // Some historical tombstones authenticated a blob ID even though it
+    // cannot authorize content reuse.
+    item.state.deleted = true;
+    item.metadata.hash = None;
+    let deleted = Row {
+        deleted: true,
+        hash: None,
+        ..remote
+    };
+    assert_eq!(item.state.context().blob_id, deleted.blob_id.as_deref());
+    assert!(item.state.context().blob_id.is_some());
+    assert_eq!(item.snapshot().content.blob_id, None);
+    assert_eq!(Some(item.snapshot()), deleted.snapshot());
+    let stored = Row {
+        blob_id: None,
+        ..deleted
+    };
+    assert_eq!(Some(item.snapshot()), stored.snapshot());
+    item.state.blob_id = None;
+    assert_eq!(Some(item.snapshot()), stored.snapshot());
+}
+
+#[test]
 fn reuse_requires_matching_clean_local_and_remote_versions() {
     let mut p = plan("note", "note.md");
     let version = owner("note", "note.md");
@@ -303,8 +362,12 @@ fn reuse_requires_matching_clean_local_and_remote_versions() {
     });
     assert_eq!(p.content_for(false), Content::Reuse);
     assert_eq!(p.content_for(true), Content::Download);
-    let changes: [fn(&mut StoredEntry); 7] = [
-        |s: &mut StoredEntry| s.dirty = Some(pending()),
+    let changes: &[fn(&mut StoredEntry)] = &[
+        |s| s.dirty = Some(pending()),
+        |s| s.remote.as_mut().unwrap().entry_id = "different".into(),
+        |s| s.local.as_mut().unwrap().entry_id = "different".into(),
+        |s| s.remote.as_mut().unwrap().path = Some("renamed".into()),
+        |s| s.local.as_mut().unwrap().deleted = true,
         |s| s.remote.as_mut().unwrap().revision = Some(1),
         |s| s.local.as_mut().unwrap().hash = Some("old".into()),
         |s| s.remote.as_mut().unwrap().blob_id = Some("other".into()),

@@ -67,16 +67,14 @@ impl Plan {
         let (Some(remote), Some(local)) = (&stored.remote, &stored.local) else {
             return Content::Download;
         };
-        let state = &self.item.state;
-        let Ok(RevisionContent::Present(identity)) = self.item.revision_content() else {
+        let Ok(RevisionContent::Present(_)) = self.item.revision_content() else {
             return Content::Download;
         };
         if path == self.item.metadata.path
             && stored.dirty.is_none()
-            && remote.revision == Some(state.revision)
-            && [remote, local]
-                .iter()
-                .all(|v| v.path.as_deref() == Some(path) && v.identity() == Some(identity))
+            && remote.snapshot() == Some(self.item.snapshot())
+            && local.path.as_deref() == Some(path)
+            && local.same_replica(remote)
         {
             Content::Reuse
         } else {
