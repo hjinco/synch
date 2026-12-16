@@ -8,7 +8,7 @@ mod content;
 mod install;
 pub mod staging;
 pub use content::{VaultContent, merge_working_bytes};
-pub(crate) use install::ContentInstaller;
+pub(crate) use install::{Buffered, ContentInstaller};
 pub use install::{Publish, StagedWrite};
 
 pub enum Expected<'a, B, T> {
@@ -38,11 +38,7 @@ pub trait Writer {
     where
         Self: Sized,
     {
-        Ok(install::Buffered {
-            writer: self,
-            path,
-            content,
-        })
+        Ok(buffered_download(self, path, content))
     }
     async fn binary(&self, path: &str, bytes: &Self::Bytes) -> Result<(), Self::Error>;
     async fn text(&self, path: &str, text: &Self::Text) -> Result<(), Self::Error>;
@@ -61,6 +57,20 @@ pub trait Writer {
         expected: &Expected<'_, Self::Bytes, Self::Text>,
         text: &Self::Text,
     ) -> Result<Option<bool>, Self::Error>;
+}
+
+pub(crate) fn buffered_download<'a, W: Writer>(
+    writer: &'a W,
+    path: &'a str,
+    content: &'a crate::blob::VerifiedContent<W::Bytes>,
+) -> impl StagedWrite<Error = W::Error> + 'a {
+    Buffered {
+        content,
+        create: async move |bytes: &'a W::Bytes, operation: &str| {
+            create_download(writer, path, bytes, operation).await
+        },
+        overwrite: async move |bytes: &'a W::Bytes| write(writer, path, bytes).await,
+    }
 }
 
 pub fn writable<W: Writer>(io: &W, path: &str) -> Result<(), W::Error> {

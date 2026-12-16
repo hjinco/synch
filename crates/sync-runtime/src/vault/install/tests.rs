@@ -105,6 +105,34 @@ impl VaultContent for Local<'_> {
 }
 
 #[test]
+fn binary_install_preserves_edits_made_while_staging_including_markdown_fallback() {
+    use futures_util::FutureExt;
+
+    let writer = MemoryWriter::default();
+    let local = Local(&writer);
+    let budget = ByteBudget::new(None, str::to_owned).unwrap();
+    let content = verified(&[0xff]);
+    let expected = digest(b"original");
+    for path in ["note.md", "attachment.bin"] {
+        let grant = run(budget.request(512.)).unwrap();
+        run(writer.binary(path, &b"original".to_vec())).unwrap();
+        writer.staging.close();
+        let installer = ContentInstaller {
+            writer: &writer,
+            path,
+            content: &content,
+        };
+        let mut install = std::pin::pin!(installer.replace_if_unchanged(&local, &grant, &expected));
+        assert!(install.as_mut().now_or_never().is_none());
+        assert_eq!(writer.files.borrow()[path], b"original");
+        run(writer.binary(path, &b"editor".to_vec())).unwrap();
+        writer.staging.open();
+        assert_eq!(run(install), Ok(false));
+        assert_eq!(writer.files.borrow()[path], b"editor");
+    }
+}
+
+#[test]
 fn replacement_rechecks_the_local_hash_and_respects_a_declined_write() {
     let writer = MemoryWriter::default();
     let local = Local(&writer);

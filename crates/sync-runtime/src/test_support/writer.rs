@@ -12,6 +12,7 @@ pub(crate) struct MemoryWriter {
     pub(crate) text_writes: Cell<usize>,
     pub(crate) conditional: Cell<bool>,
     pub(crate) race: Cell<bool>,
+    pub(crate) staging: super::Gate,
 }
 
 impl Writer for MemoryWriter {
@@ -36,6 +37,15 @@ impl Writer for MemoryWriter {
     }
     async fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         Ok(self.files.borrow()[path].clone())
+    }
+    async fn stage_verified<'a>(
+        &'a self,
+        path: &'a str,
+        content: &'a crate::blob::VerifiedContent<Self::Bytes>,
+    ) -> Result<impl crate::vault::StagedWrite<Error = String> + 'a, String> {
+        let staged = crate::vault::buffered_download(self, path, content);
+        self.staging.wait().await;
+        Ok(staged)
     }
     async fn binary(&self, path: &str, bytes: &Vec<u8>) -> Result<(), String> {
         self.files.borrow_mut().insert(path.into(), bytes.clone());

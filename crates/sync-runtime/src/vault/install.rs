@@ -1,7 +1,7 @@
 //! Install verified downloads while the caller holds the application locks.
 //! Creating a file needs no local snapshot. Replacement rechecks the local
 //! file using the same reservation as the download.
-use super::{Expected, VaultContent, Writer, can_replace_text, create_download, replace, write};
+use super::{Expected, VaultContent, Writer, can_replace_text, replace};
 use crate::{blob::VerifiedContent, rules};
 
 pub enum Publish<'a> {
@@ -19,22 +19,26 @@ pub trait StagedWrite {
     async fn publish(self, mode: Publish<'_>) -> Result<bool, Self::Error>;
 }
 
-pub(super) struct Buffered<'a, W: Writer> {
-    pub writer: &'a W,
-    pub path: &'a str,
-    pub content: &'a VerifiedContent<W::Bytes>,
+/// A whole-buffer host can defer both write primitives until installation.
+/// Keep the verified bytes borrowed and execute only the selected primitive.
+pub(crate) struct Buffered<'a, B, C, W> {
+    pub content: &'a VerifiedContent<B>,
+    pub create: C,
+    pub overwrite: W,
 }
 
-impl<W: Writer> StagedWrite for Buffered<'_, W> {
-    type Error = W::Error;
-    async fn publish(self, mode: Publish<'_>) -> Result<bool, W::Error> {
+impl<'a, B, C, W, E> StagedWrite for Buffered<'a, B, C, W>
+where
+    C: AsyncFnOnce(&'a B, &str) -> Result<bool, E>,
+    W: AsyncFnOnce(&'a B) -> Result<(), E>,
+{
+    type Error = E;
+    async fn publish(self, mode: Publish<'_>) -> Result<bool, E> {
         let bytes = self.content.bytes();
         match mode {
-            Publish::Create(operation) => {
-                create_download(self.writer, self.path, bytes, operation).await
-            }
+            Publish::Create(operation) => (self.create)(bytes, operation).await,
             Publish::Overwrite => {
-                write(self.writer, self.path, bytes).await?;
+                (self.overwrite)(bytes).await?;
                 Ok(true)
             }
         }
@@ -78,10 +82,9 @@ impl<W: Writer> ContentInstaller<'_, W> {
             if can_replace_text(local, self.path, &current, bytes)? {
                 return replace(self.writer, self.path, Expected::Bytes(&current), bytes).await;
             }
-            // The fallback may copy the replacement while staging it. Release
-            // the old whole-file buffer before handing off to the host.
+            // Release the old buffer before staging a binary replacement.
+            // An editor can change the destination during that await.
             drop(current);
-            return self.write_replica().await;
         }
         let staged = self.writer.stage_verified(self.path, self.content).await?;
         if local.hash_file(self.path, reservation).await? != expected_hash {

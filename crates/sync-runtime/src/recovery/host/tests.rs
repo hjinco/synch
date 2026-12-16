@@ -439,10 +439,10 @@ async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<bool, E
             },
             path,
             previous: None,
-            content: &content,
             transfer: &(),
             ciphertext: Some(&ciphertext),
         },
+        &content,
         InstallPlan {
             expected: replace.then_some(expected.as_str()),
             pending: None,
@@ -468,6 +468,22 @@ fn an_edit_during_journal_persistence_cancels_the_unwritten_download() {
     assert_eq!(run(installing), Ok(false));
     assert_eq!(host.text("note.md").as_deref(), Some("independent edit"));
     assert!(host.journals.borrow().is_empty());
+}
+
+#[test]
+fn a_new_file_claimed_during_journaling_is_never_overwritten() {
+    let host = Fake::new(&[]);
+    host.journal_saved.close();
+    let mut installing = std::pin::pin!(install_async(&host, "photo.png", false));
+    assert!(installing.as_mut().now_or_never().is_none());
+    assert!(host.journals.borrow().contains_key("note"));
+    assert!(host.files.borrow().is_empty());
+    host.write_bytes("photo.png", b"local").unwrap();
+    host.journal_saved.open();
+    assert_eq!(run(installing), Ok(false));
+    assert_eq!(host.text("photo.png").as_deref(), Some("local"));
+    assert!(host.journals.borrow().is_empty());
+    assert!(!host.logged().iter().any(|e| e == "write photo.png"));
 }
 
 #[test]

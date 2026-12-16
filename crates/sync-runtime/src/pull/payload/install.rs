@@ -26,10 +26,10 @@ impl<H: Host> Payload<H> {
                 revision: &blob.revision,
                 path: &blob.path,
                 previous: blob.previous.as_ref(),
-                content: &blob.content,
                 transfer: &blob.transfer,
                 ciphertext: blob.ciphertext.as_ref(),
             },
+            &blob.content,
             recovery::InstallPlan {
                 expected: plan.expected_hash,
                 pending: plan.pending_mutation_id,
