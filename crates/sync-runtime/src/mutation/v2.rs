@@ -1,7 +1,37 @@
 //! Resolve the reference before binding it to authenticated metadata.
 //! A reference selected here carries no proof of server publication.
-use super::{Context, Edit, Operation, Pending, Row, Writer};
+use super::{Context, Edit, Operation, Pending, Prepared, Row, Writer};
 use sync_content::{ContentIdentity, ContentRef};
+
+/// The physical spelling can differ from the authenticated remote path.
+pub async fn prepare<W: Writer>(
+    io: &W,
+    id: &str,
+    path: &str,
+    base: Option<&Row>,
+    edit: Edit<'_>,
+    require_base_blob: Option<bool>,
+) -> Result<Prepared, W::Error> {
+    if base.is_some_and(|r| r.v3.is_some())
+        || matches!(&edit, Edit::Upsert { previous: Some(row), .. } if row.v3.is_some())
+    {
+        return Err(W::invalid(
+            "Cannot prepare a legacy edit over a v3 revision",
+        ));
+    }
+    let content = edit.resolve_content(base, || io.uuid())?;
+    let mutation_id = io.uuid()?;
+    let revision = base.and_then(|row| row.revision).unwrap_or(0);
+    let pending = content.seal(io, id, path, revision).await?;
+    Ok(Prepared::from_pending(
+        edit,
+        base,
+        mutation_id,
+        pending,
+        io.now(),
+        require_base_blob,
+    ))
+}
 
 /// A local edit supersedes the remote base, even if the bytes changed back.
 /// Keeping its ID does not imply the server already has the content.

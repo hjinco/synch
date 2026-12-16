@@ -1,36 +1,9 @@
-//! Commit request serialization and decoding of current and legacy acknowledgements.
-use super::{MAX_SAFE_INTEGER, Publication, Request, ServerRejection};
-use crate::Operation;
-use serde::{Deserialize, Serialize};
+//! Match acknowledgements by mutation and entry before applying any effect.
+use super::{Published, ServerRejection};
+use crate::MAX_SAFE_INTEGER;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
-
-/// The complete server-visible projection of a queued mutation. The path and
-/// content hash travel inside the authenticated metadata envelope.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WireMutation<'a> {
-    mutation_id: &'a str,
-    entry_id: &'a str,
-    op: Operation,
-    base_revision: u64,
-    blob_id: Option<&'a str>,
-    encrypted_metadata: &'a str,
-}
-
-impl Publication {
-    pub(in crate::push) fn wire<'a>(&'a self, encrypted_metadata: &'a str) -> WireMutation<'a> {
-        let request = self.request();
-        WireMutation {
-            mutation_id: &request.mutation_id,
-            entry_id: &request.entry_id,
-            op: request.mutation.op,
-            base_revision: request.mutation.base_revision,
-            blob_id: request.mutation.blob_id.as_deref(),
-            encrypted_metadata,
-        }
-    }
-}
 
 #[derive(Deserialize)]
 pub struct BatchReply {
@@ -133,10 +106,16 @@ impl Outcome {
                     code: code.as_str().ok_or("Invalid push commit result.")?.into(),
                     message: message.as_str().unwrap_or_default().into(),
                 };
+                let received = revision(&received_base_revision, &details["receivedBaseRevision"]);
+                // Reversed stale revisions can discard a pending deletion.
+                // Only the submitted base can authorize a conflict repair.
+                if error.code == "stale_revision" && received.is_some_and(|n| n != base) {
+                    return Err("Push rejection belongs to another base revision.");
+                }
                 Ok(Decision::Rejected {
                     error,
                     expected: revision(&expected_base_revision, &details["expectedBaseRevision"]),
-                    received: revision(&received_base_revision, &details["receivedBaseRevision"]),
+                    received,
                 })
             }
             Outcome::Invalid => Err("Invalid push commit result."),
@@ -146,7 +125,10 @@ impl Outcome {
 
 /// Match by mutation ID, then check the entry and base revision against the
 /// original submission. Only a complete batch yields decisions, in request order.
-pub(super) fn validate(batch: &[Request], results: Vec<Reply>) -> Result<Vec<Decision>, String> {
+pub(super) fn validate(
+    batch: &[&impl Published],
+    results: Vec<Reply>,
+) -> Result<Vec<Decision>, String> {
     let mut by_id = HashMap::with_capacity(results.len());
     for result in results {
         if by_id
@@ -157,14 +139,15 @@ pub(super) fn validate(batch: &[Request], results: Vec<Reply>) -> Result<Vec<Dec
         }
     }
     let mut decisions = Vec::with_capacity(batch.len());
-    for item in batch {
+    for publication in batch {
+        let item = publication.key();
         let (entry_id, outcome) = by_id
-            .remove(&item.mutation_id)
+            .remove(item.mutation_id)
             .ok_or_else(|| format!("Commit batch did not include {}.", item.mutation_id))?;
         if entry_id != item.entry_id {
             return Err("Push commit result belongs to another entry.".into());
         }
-        decisions.push(outcome.for_base(item.mutation.base_revision)?);
+        decisions.push(outcome.for_base(item.base_revision)?);
     }
     if !by_id.is_empty() {
         return Err("Unexpected push commit result.".into());

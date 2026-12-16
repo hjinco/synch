@@ -1,4 +1,4 @@
-//! Shared push drain. Hosts supply storage, transport, timers and notifications.
+//! Adapt native and Wasm whole-file hosts to the shared push queue.
 use super::{
     Candidate,
     acceptance::{self, Acknowledgement, ApplyError},
@@ -7,10 +7,12 @@ use super::{
     commit,
     payload::{self, ContentHost as _, Host as _, Upload as Content},
     ports::{MetadataContext, MetadataCrypto},
-    prepare,
     service::*,
     storage::{Backend, BatchStore},
-    uploads::{PendingPut, Verified},
+    v2::{
+        self, Open, Staged, WholeFile, prepare,
+        uploads::{PendingPut, Verified},
+    },
     workspace::*,
 };
 use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
@@ -49,7 +51,7 @@ pub(crate) struct Session<'a, T> {
     pub state: crate::coordinator::Coordinator,
     pub store: T,
     pub vault: String,
-    pub uploads: &'a super::uploads::Uploads,
+    pub uploads: &'a v2::uploads::Uploads,
 }
 struct Drain<'a, H: Host, R, T> {
     session: Session<'a, T>,
@@ -154,7 +156,7 @@ pub trait Host: Sized {
     async fn send(&self, payload: Self::Payload) -> Result<Vec<commit::Reply>, Self::Error>;
 }
 struct File<U: payload::Host> {
-    request: commit::Request,
+    request: v2::Request,
     encrypted_metadata: String,
     input: OnceCell<prepare::Input>,
     /// The plaintext size known before reading, from a stat or the entry.
@@ -170,10 +172,10 @@ impl<U: payload::Host> File<U> {
             entry_id: row.entry_id.clone(),
             blocked: row.status == Some(store::Status::Blocked),
         };
-        let request = commit::Request {
+        let request = v2::Request {
             mutation_id: row.mutation_id,
             entry_id: row.entry_id,
-            mutation: super::Mutation {
+            mutation: v2::Mutation {
                 op: row.op,
                 base_revision: row.base_revision,
                 blob_id: row.blob_id,
@@ -215,7 +217,7 @@ impl<U: payload::Host> File<U> {
     }
 }
 
-impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
+impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> FileIo
     for Drain<'_, H, R, T>
 {
     type File = Item<H>;
@@ -247,6 +249,20 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
     fn mutation_id(&self, file: &Item<H>) -> String {
         file.request.mutation_id.clone()
     }
+    fn failed(&self, file: &Item<H>, reason: &str) -> Result<(), H::Error> {
+        self.host
+            .event(file.op(), file.path(), FileSyncFailed { reason })
+    }
+    fn release(&self, file: &Item<H>) {
+        if let Some(upload) = file.upload.borrow_mut().take() {
+            upload.release();
+        }
+    }
+}
+
+impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
+    for Drain<'_, H, R, T>
+{
     async fn open(&self, file: &Item<H>) -> Result<Open, H::Error> {
         self.host.event(file.op(), file.path(), FileSyncStarted)?;
         self.workspace()
@@ -354,15 +370,6 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Upload
             )
             .await
     }
-    fn failed(&self, file: &Item<H>, reason: &str) -> Result<(), H::Error> {
-        self.host
-            .event(file.op(), file.path(), FileSyncFailed { reason })
-    }
-    fn release(&self, file: &Item<H>) {
-        if let Some(upload) = file.upload.borrow_mut().take() {
-            upload.release();
-        }
-    }
 }
 
 impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> QueueIo
@@ -424,7 +431,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
     type Verification = Dispatch;
     async fn verify(
         &self,
-        files: &[Submission<'_, Item<H>>],
+        files: &[Submission<'_, Self>],
     ) -> Result<(Vec<Option<Deferral>>, Dispatch), H::Error> {
         // Start every checkpoint together and drain them all before returning
         // the first error in manifest order.
@@ -444,7 +451,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
     }
     async fn send(
         &self,
-        files: &[Submission<'_, Item<H>>],
+        files: &[Submission<'_, Self>],
         dispatch: Dispatch,
     ) -> Result<Vec<commit::Reply>, H::Error> {
         let mut mutations = Vec::with_capacity(files.len());

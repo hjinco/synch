@@ -185,62 +185,52 @@ impl From<Prepared> for Update {
     }
 }
 
-mod content;
-pub(crate) use content::ContentPlan;
+mod v2;
+pub(crate) use v2::ContentPlan;
+pub use v2::prepare;
 
-/// The physical spelling can differ from the authenticated remote path.
-pub async fn prepare<W: Writer>(
-    io: &W,
-    id: &str,
-    path: &str,
-    base: Option<&Row>,
-    edit: Edit<'_>,
-    require_base_blob: Option<bool>,
-) -> Result<Prepared, W::Error> {
-    if base.is_some_and(|r| r.v3.is_some())
-        || matches!(&edit, Edit::Upsert { previous: Some(row), .. } if row.v3.is_some())
-    {
-        return Err(W::invalid(
-            "Cannot prepare a legacy edit over a v3 revision",
-        ));
+impl Prepared {
+    fn from_pending(
+        edit: Edit<'_>,
+        base: Option<&Row>,
+        mutation_id: String,
+        pending: Pending,
+        now: f64,
+        require_base_blob: Option<bool>,
+    ) -> Self {
+        let (local_path, stat) = match edit {
+            Edit::Delete => (None, None),
+            Edit::Upsert {
+                local_path, stat, ..
+            } => (Some(local_path.to_owned()), stat),
+        };
+        let local = Row {
+            entry_id: pending.entry_id.clone(),
+            path: local_path,
+            revision: None,
+            deleted: pending.op == Operation::Delete,
+            v3: pending.v3.clone(),
+            blob_id: pending.blob_id.clone(),
+            hash: pending.hash.clone(),
+            updated_at: now,
+            local_mtime: stat.map(|s| s.mtime),
+            local_size: stat.map(|s| s.size),
+        };
+        let dirty = Dirty {
+            pending,
+            mutation_id,
+            created_at: now,
+            base_v3: base.and_then(|r| r.v3.clone()),
+            base_blob_id: base.and_then(|r| r.blob_id.clone()),
+            base_hash: base.and_then(|r| r.hash.clone()),
+            blocked: None,
+        };
+        Self {
+            local,
+            dirty,
+            require_base_blob,
+        }
     }
-    let content = edit.resolve_content(base, || io.uuid())?;
-    let mutation_id = io.uuid()?;
-    let revision = base.and_then(|row| row.revision).unwrap_or(0);
-    let pending = content.seal(io, id, path, revision).await?;
-    let now = io.now();
-    let (local_path, stat) = match edit {
-        Edit::Delete => (None, None),
-        Edit::Upsert {
-            local_path, stat, ..
-        } => (Some(local_path.to_owned()), stat),
-    };
-    let local = Row {
-        entry_id: pending.entry_id.clone(),
-        path: local_path,
-        revision: None,
-        deleted: pending.op == Operation::Delete,
-        v3: pending.v3.clone(),
-        blob_id: pending.blob_id.clone(),
-        hash: pending.hash.clone(),
-        updated_at: now,
-        local_mtime: stat.map(|s| s.mtime),
-        local_size: stat.map(|s| s.size),
-    };
-    let dirty = Dirty {
-        pending,
-        mutation_id,
-        created_at: now,
-        base_v3: base.and_then(|r| r.v3.clone()),
-        base_blob_id: base.and_then(|r| r.blob_id.clone()),
-        base_hash: base.and_then(|r| r.hash.clone()),
-        blocked: None,
-    };
-    Ok(Prepared {
-        local,
-        dirty,
-        require_base_blob,
-    })
 }
 
 #[cfg(test)]

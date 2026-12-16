@@ -3,9 +3,9 @@ use crate::{
     local_fixture::{Log, row},
     test_support::run_immediate as run,
 };
-use content::{Content, reusable_reference};
 use serde_json::json;
 use sync_content::ContentRef;
+use v2::{Content, reusable_reference};
 
 #[test]
 fn only_the_latest_live_identity_can_be_kept_on_edit() {

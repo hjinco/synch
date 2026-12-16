@@ -125,7 +125,7 @@ impl Driver {
 
     pub fn match_results(
         &mut self,
-        requests: Vec<commit::Request>,
+        requests: &[&impl commit::Published],
         replies: Vec<commit::Reply>,
     ) -> Result<commit::Effects, String> {
         if self.phase != Phase::Commit || self.receipt.is_some() {

@@ -1,11 +1,16 @@
 use super::*;
+use crate::blob::StoredBytes;
 use crate::{
     push::{
+        blocked::UploadBlock,
         payload::{
             self,
             fixture::{Fake, sha},
         },
-        uploads::{Uploads, Verified},
+        v2::{
+            Open, Staged, WholeFile, prepare,
+            uploads::{PendingPut, ReadyContent, Uploads, Verified},
+        },
         workspace::UploadResult,
     },
     test_support::Gate,
@@ -122,7 +127,7 @@ impl<'a> Vault<'a> {
         result
     }
 }
-impl Upload for Vault<'_> {
+impl FileIo for Vault<'_> {
     type File = usize;
     type Error = String;
     fn invalid(message: &str) -> String {
@@ -134,6 +139,20 @@ impl Upload for Vault<'_> {
     fn mutation_id(&self, id: &usize) -> String {
         id.to_string()
     }
+    fn failed(&self, id: &usize, reason: &str) -> Result<(), String> {
+        self.errors.borrow_mut().push((*id, reason.into()));
+        Ok(())
+    }
+    fn release(&self, id: &usize) {
+        assert!(self.owned.borrow_mut().remove(id));
+        if let Some(upload) = self.staged.borrow_mut().remove(id) {
+            upload.release();
+        }
+        self.released.borrow_mut().push(*id);
+    }
+}
+
+impl WholeFile for Vault<'_> {
     async fn open(&self, id: &usize) -> Result<Open, String> {
         assert!(self.owned.borrow_mut().insert(*id));
         self.peak
@@ -211,7 +230,7 @@ impl Upload for Vault<'_> {
                 base_revision: self.base_revisions.get(id).copied().unwrap_or(0),
                 reference: sync_content::ContentRef::WholeV2(plan.identity.blob_id().into()),
                 hash: plan.identity.hash().into(),
-                proof: crate::push::uploads::PublicationProof::Uploaded,
+                proof: crate::push::v2::uploads::PublicationProof::Uploaded,
             })
         })
     }
@@ -226,17 +245,6 @@ impl Upload for Vault<'_> {
                 other => panic!("Unexpected PUT result: {other:?}"),
             },
         )
-    }
-    fn failed(&self, id: &usize, reason: &str) -> Result<(), String> {
-        self.errors.borrow_mut().push((*id, reason.into()));
-        Ok(())
-    }
-    fn release(&self, id: &usize) {
-        assert!(self.owned.borrow_mut().remove(id));
-        if let Some(upload) = self.staged.borrow_mut().remove(id) {
-            upload.release();
-        }
-        self.released.borrow_mut().push(*id);
     }
 }
 impl QueueIo for Vault<'_> {
@@ -315,7 +323,7 @@ impl Commit for Vault<'_> {
     type Verification = ();
     async fn verify(
         &self,
-        files: &[Submission<'_, usize>],
+        files: &[Submission<'_, Self>],
     ) -> Result<(Vec<Option<Deferral>>, ()), String> {
         Ok((
             files
@@ -327,7 +335,7 @@ impl Commit for Vault<'_> {
             (),
         ))
     }
-    async fn send(&self, batch: &[Submission<'_, usize>], _: ()) -> Result<Vec<Reply>, String> {
+    async fn send(&self, batch: &[Submission<'_, Self>], _: ()) -> Result<Vec<Reply>, String> {
         let files: Vec<_> = batch
             .iter()
             .map(|submission| {

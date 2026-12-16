@@ -6,11 +6,9 @@ pub use sync_content::upload::Host as ContentHost;
 use sync_content::upload::{self, Mode, Prepared, V2FileLimit};
 use sync_platform::Bytes;
 
-use super::{
-    uploads::{PublicationProof, ReadyContent, Transfer},
-    workspace::UploadResult,
-};
+use super::uploads::{PublicationProof, ReadyContent, Transfer};
 use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
+use crate::push::workspace::UploadResult;
 pub use crate::transfer::Uploaded;
 
 #[allow(async_fn_in_trait)]
@@ -39,7 +37,7 @@ pub trait Host: ContentHost + sync_content::ports::Read {
 }
 
 /// What one upload needs to know about its mutation.
-pub(super) struct Request<'a> {
+pub(in crate::push) struct Request<'a> {
     pub path: &'a str,
     pub identity: sync_content::ContentIdentity<'a>,
     pub metadata: &'a str,
@@ -49,7 +47,7 @@ pub(super) struct Request<'a> {
 }
 
 /// One file's upload. It holds the reservation until released.
-pub(super) struct Upload<H: Host> {
+pub(in crate::push) struct Upload<H: Host> {
     host: H,
     path: String,
     blob_id: String,
@@ -85,9 +83,9 @@ impl<H: Host> Upload<H> {
 
     /// Called on successful staging. Bind the result to the bytes this
     /// transfer verified, independently of the pending database row.
-    pub(super) fn ready(
+    pub(in crate::push) fn ready(
         &self,
-        request: &super::commit::Request,
+        request: &super::Request,
         proof: PublicationProof,
     ) -> ReadyContent {
         ReadyContent {
@@ -190,6 +188,6 @@ impl<H: Host> Transfer for Upload<H> {
 }
 
 #[cfg(test)]
-pub(super) mod fixture;
+pub(in crate::push) mod fixture;
 #[cfg(test)]
 mod tests;

@@ -5,15 +5,12 @@ pub use super::run::{PushResult, Stale, StopReason};
 use super::{
     Candidate, Completion,
     admission::Admission,
-    blocked::{Reason, UploadBlock},
-    commit::{Action, Publication, Reply, ServerRejection},
+    blocked::Reason,
+    commit::{Action, Published, Reply, ServerRejection},
     driver::{Driver, Step},
-    prepare,
     progress::Progress,
     queue::Dispatch,
-    uploads::{PendingPut, ReadyContent},
 };
-use crate::blob::StoredBytes;
 use futures_util::{
     FutureExt, StreamExt,
     future::{Either, LocalBoxFuture, select},
@@ -21,35 +18,23 @@ use futures_util::{
 };
 use std::{cell::RefCell, collections::HashMap, future::poll_fn, task::Poll};
 
-pub enum Open {
-    Deferred,
-    Retry,
-    Inspect(prepare::Input),
-}
-
-pub enum Staged {
+pub(super) enum Work<I: Upload> {
+    Prepared(I::Pending),
+    // An unpolled preparation has no file resources to release.
+    Unopened,
     Cancelled,
-    Pending(PendingPut),
-    Ready(ReadyContent),
-    Retry,
-    Quota,
-    /// The replacement mutation was already saved with its block reason.
-    Blocked(Reason),
-    /// The original mutation still needs to be marked under its entry lock.
-    TooLarge {
-        stored_bytes: StoredBytes,
-    },
+    Complete(Outcome<I::Publication>),
 }
 
-enum Outcome {
-    Ready(Publication),
+pub(super) enum Outcome<P> {
+    Ready(P),
     Retry,
     Deferred,
     Blocked(Reason),
     Quota,
 }
 
-impl Outcome {
+impl<P> Outcome<P> {
     fn completion(&self) -> Completion {
         match self {
             Self::Ready(_) => Completion::Ready,
@@ -68,42 +53,51 @@ struct Page<F> {
 
 // These futures borrow per-run resources and need no Send bound on Wasm.
 #[allow(async_fn_in_trait)]
-pub trait Upload {
+pub(super) trait FileIo {
     type File: Clone;
     type Error;
     fn invalid(message: &str) -> Self::Error;
     async fn authenticate(&self, file: &Self::File) -> Result<(), Self::Error>;
     fn mutation_id(&self, file: &Self::File) -> String;
-    async fn open(&self, file: &Self::File) -> Result<Open, Self::Error>;
-    async fn size(&self, file: &Self::File) -> Result<Option<StoredBytes>, Self::Error>;
-    async fn block(&self, file: &Self::File, block: UploadBlock) -> Result<(), Self::Error>;
-    async fn prepare(
-        &self,
-        file: &Self::File,
-        plan: prepare::UploadPlan<'_>,
-        admission: &Admission,
-    ) -> Result<Staged, Self::Error>;
-    async fn upload(&self, file: &Self::File, put: PendingPut) -> Result<Staged, Self::Error>;
     fn failed(&self, file: &Self::File, reason: &str) -> Result<(), Self::Error>;
     fn release(&self, file: &Self::File);
 }
 
+/// The queue owns task lifetimes and transfer slots. A protocol owns the
+/// work deferred to a slot and the proof required to submit a mutation.
+#[allow(async_fn_in_trait)]
+pub(super) trait Upload: FileIo + Sized {
+    type Pending;
+    type Publication: Published;
+    async fn stage(
+        &self,
+        id: &str,
+        file: &Self::File,
+        admission: &Admission,
+    ) -> Result<Work<Self>, Self::Error>;
+    async fn transfer(
+        &self,
+        file: &Self::File,
+        pending: Self::Pending,
+    ) -> Result<Work<Self>, Self::Error>;
+}
+
 /// A prepared file travels with the exact request used to match its reply.
-pub struct Submission<'a, F> {
-    pub file: &'a F,
-    pub(super) publication: &'a Publication,
+pub(super) struct Submission<'a, I: Upload> {
+    pub file: &'a I::File,
+    pub publication: &'a I::Publication,
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Commit: Upload {
+pub(super) trait Commit: Upload {
     type Verification;
     async fn verify(
         &self,
-        files: &[Submission<'_, Self::File>],
+        files: &[Submission<'_, Self>],
     ) -> Result<(Vec<Option<Deferral>>, Self::Verification), Self::Error>;
     async fn send(
         &self,
-        files: &[Submission<'_, Self::File>],
+        files: &[Submission<'_, Self>],
         verification: Self::Verification,
     ) -> Result<Vec<Reply>, Self::Error>;
     fn forget(&self, id: &str) -> Result<(), Self::Error>;
@@ -120,7 +114,7 @@ pub trait Commit: Upload {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait QueueIo: Upload {
+pub(super) trait QueueIo: Upload {
     fn interrupted(&self) -> Result<bool, Self::Error>;
     fn memory_waiting(&self) -> Result<bool, Self::Error>;
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
@@ -186,14 +180,14 @@ async fn read<I: QueueIo>(
 }
 
 mod batch;
-use batch::{Batch, Pending, Work, commit};
+use batch::{Batch, commit};
 
 type Job<'a, I> = LocalBoxFuture<
     'a,
     (
         String,
-        <I as Upload>::File,
-        Result<Work, <I as Upload>::Error>,
+        <I as FileIo>::File,
+        Result<Work<I>, <I as FileIo>::Error>,
     ),
 >;
 
@@ -203,8 +197,8 @@ struct Workers<'a, I: QueueIo> {
     admission: &'a Admission,
     run: &'a RefCell<Driver>,
     waiting: HashMap<String, I::File>,
-    prepared: HashMap<String, (I::File, Pending)>,
-    ready: HashMap<String, (I::File, Outcome)>,
+    prepared: HashMap<String, (I::File, I::Pending)>,
+    ready: HashMap<String, (I::File, Outcome<I::Publication>)>,
     jobs: FuturesUnordered<Job<'a, I>>,
     timer: Option<LocalBoxFuture<'a, ()>>,
     expired: bool,
@@ -228,7 +222,7 @@ impl<'a, I: QueueIo> Workers<'a, I> {
             match action {
                 Dispatch::Upload(id) => self.jobs.push(
                     async move {
-                        let result = batch::upload(io, run, &file, pending).await;
+                        let result = batch::upload(io, run, &id, &file, pending).await;
                         (id, file, result)
                     }
                     .boxed_local(),
@@ -344,7 +338,7 @@ impl<'a, I: QueueIo> Workers<'a, I> {
     }
 }
 
-pub struct PushService {
+pub(super) struct PushService {
     driver: Driver,
 }
 impl PushService {
@@ -430,7 +424,7 @@ impl PushService {
                             let d = run.borrow();
                             (d.ids(), d.prefix())
                         };
-                        let mut batch: Batch<I::File> = vec![];
+                        let mut batch: Batch<I> = vec![];
                         for id in ids {
                             let (file, outcome) = workers
                                 .ready

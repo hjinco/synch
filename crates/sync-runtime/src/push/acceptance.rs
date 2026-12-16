@@ -28,7 +28,11 @@ pub struct Acknowledgement {
 }
 
 impl Acknowledgement {
-    pub fn new(input: &super::prepare::Input, accepted_revision: u64, accepted_at: u64) -> Self {
+    pub fn new(
+        input: &super::v2::prepare::Input,
+        accepted_revision: u64,
+        accepted_at: u64,
+    ) -> Self {
         let request = &input.request;
         let mutation = &request.mutation;
         Self {

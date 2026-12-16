@@ -545,7 +545,7 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
             self,
             fixture::{fake, sha},
         },
-        uploads::Uploads,
+        v2::uploads::Uploads,
     };
     for body in [b"other".as_slice(), b"longer replacement"] {
         let v = Vault::pending();

@@ -239,7 +239,7 @@ fn invalid_identity_and_crypto_failure_never_write_or_retry() {
 
 #[test]
 fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() {
-    use crate::push::prepare::{Action, UploadPlan, inspect};
+    use crate::push::v2::prepare::{Action, UploadPlan, inspect};
 
     for (original, path, retain_ciphertext) in
         [("a.md", "moved.md", true), ("a.mp4", "moved.mp4", false)]

@@ -108,7 +108,7 @@ fn a_retry_reuses_retained_ciphertext_but_still_verifies_the_file() {
 #[test]
 fn cached_uploads_verify_the_live_digest_and_reject_same_size_edits() {
     let mut host = fake(b"note");
-    let uploads = crate::push::uploads::Uploads::default();
+    let uploads = crate::push::v2::uploads::Uploads::default();
     let stage = |host: &Fake| {
         let up = upload(host, &sha(b"note"), None, 0);
         let result = run(uploads.stage(&up, "vault", "blob", false, true));
@@ -165,7 +165,7 @@ fn rejected_uploads_map_to_quota_and_size_results() {
 #[test]
 fn retry_after_eviction_rebuilds_a_decryptable_base_without_uploading_again() {
     let host = fake(b"note");
-    let uploads = crate::push::uploads::Uploads::default();
+    let uploads = crate::push::v2::uploads::Uploads::default();
     let stage = || {
         let up = upload(&host, &sha(b"note"), None, 0);
         assert_eq!(
@@ -192,7 +192,7 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
     let host = fake(b"note");
     let hash = sha(b"note");
     for retain in [false, true] {
-        let uploads = crate::push::uploads::Uploads::default();
+        let uploads = crate::push::v2::uploads::Uploads::default();
         let up = upload(&host, &hash, None, 0);
         assert_eq!(
             run(uploads.stage(&up, "vault", "blob", true, retain)),
@@ -203,7 +203,7 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
     }
     let edited = fake(b"edit");
     let up = upload(&edited, &hash, None, 0);
-    let uploads = crate::push::uploads::Uploads::default();
+    let uploads = crate::push::v2::uploads::Uploads::default();
     assert_eq!(
         run(uploads.stage(&up, "vault", "blob", true, true)),
         Ok(UploadResult::Changed {
@@ -218,7 +218,7 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
 #[test]
 fn staged_retries_check_the_current_encrypted_size_limit() {
     let host = fake(b"body");
-    let uploads = crate::push::uploads::Uploads::default();
+    let uploads = crate::push::v2::uploads::Uploads::default();
     let size = encrypted_blob_size(4) as u64;
     let stage = |limit| {
         let up = upload(&host, &sha(b"body"), None, limit);

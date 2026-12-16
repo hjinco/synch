@@ -1,63 +1,31 @@
-use super::{Mutation, Rejection, RejectionInput, rejection};
-use crate::{
-    Operation,
-    push::run::{Accepted, PushRun, Rejected},
-};
-use serde::{Deserialize, Serialize};
+use super::run::{Accepted, PushRun, Rejected};
+use crate::Operation;
+use serde::Serialize;
 use std::collections::VecDeque;
 
-use super::uploads::{PublicationProof, ReadyContent};
-use crate::MAX_SAFE_INTEGER;
-use sync_content::ContentRef;
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Request {
-    pub(super) mutation_id: String,
-    pub(super) entry_id: String,
-    #[serde(flatten)]
-    pub(super) mutation: Mutation,
-}
-
-/// Only this checked request can be serialized for publication. Whole v2
-/// consumes the proof locally and sends the original authenticated fields.
-pub(super) struct Publication(Box<Request>);
-
-impl Publication {
-    pub(super) fn new(
-        request: Box<Request>,
-        ready: Option<ReadyContent>,
-    ) -> Result<Self, &'static str> {
-        let mutation = &request.mutation;
-        match (mutation.op, ready) {
-            (Operation::Delete, None) if mutation.blob_id.is_none() && mutation.hash.is_none() => {}
-            (Operation::Upsert, Some(content)) => {
-                let ContentRef::WholeV2(id) = &content.reference else {
-                    return Err("Cannot publish a v3 root through a legacy commit.");
-                };
-                if request.mutation_id != content.mutation_id
-                    || request.entry_id != content.entry_id
-                    || mutation.base_revision != content.base_revision
-                    || mutation.blob_id.as_ref() != Some(id)
-                    || mutation.hash.as_ref() != Some(&content.hash)
-                    || mutation.references_base()
-                        != (content.proof == PublicationProof::CommittedBase)
-                {
-                    return Err("Staged content does not match the pending mutation.");
-                }
-            }
-            _ => return Err("Invalid content for push operation."),
-        }
-        Ok(Self(request))
-    }
-
-    pub(super) fn request(&self) -> &Request {
-        &self.0
-    }
-}
-
 mod wire;
-pub use wire::{BatchReply, Reply, WireMutation};
+pub use super::v2::WireMutation;
+pub use wire::{BatchReply, Reply};
+
+/// Match acknowledgements without copying the original request. Only a
+/// publication that passed its protocol checks can supply a key.
+pub(super) struct Key<'a> {
+    pub mutation_id: &'a str,
+    pub entry_id: &'a str,
+    pub base_revision: u64,
+    pub op: Operation,
+}
+
+pub(super) struct Rejection<'a> {
+    pub action: Action,
+    pub forget: Option<&'a str>,
+}
+
+pub(super) trait Published {
+    fn key(&self) -> Key<'_>;
+    fn forget_on_accept(&self) -> Option<&str>;
+    fn reject(&self, code: &str, expected: Option<u64>, received: Option<u64>) -> Rejection<'_>;
+}
 
 #[derive(Debug, Default)]
 pub struct ServerRejection {
@@ -87,7 +55,7 @@ pub(super) struct RepairEffect {
     pub action: Action,
 }
 
-#[derive(Serialize, Clone, Copy)]
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Action {
     Stale,
@@ -156,24 +124,26 @@ impl Receipt {
 
 /// Validate the entire reply before the host releases any staged blob or
 /// changes local state. Return indices in request order, even on replay.
-pub(super) fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt, String> {
-    let decisions = wire::validate(&batch, results)?;
+pub(super) fn match_results(
+    batch: &[&impl Published],
+    results: Vec<Reply>,
+) -> Result<Receipt, String> {
+    let decisions = wire::validate(batch, results)?;
     let mut receipt = Receipt::default();
-    for (item, decision) in batch.into_iter().zip(decisions) {
-        let deleted = item.mutation.op == Operation::Delete;
-        let base_revision = item.mutation.base_revision;
-        let blob_id = item.mutation.blob_id.clone();
+    for (publication, decision) in batch.iter().zip(decisions) {
+        let item = publication.key();
+        let deleted = item.op == Operation::Delete;
         let position = receipt.effects.revisions.len();
         match decision {
             wire::Decision::Accepted { revision, cursor } => {
                 receipt.effects.revisions.push(Some(revision));
                 receipt.accepted.push(Accepted {
-                    entry_id: item.entry_id,
+                    entry_id: item.entry_id.to_owned(),
                     cursor,
                     deleted,
                 });
-                if !deleted {
-                    receipt.effects.forget.extend(blob_id);
+                if let Some(id) = publication.forget_on_accept() {
+                    receipt.effects.forget.push(id.to_owned());
                 }
             }
             wire::Decision::Rejected {
@@ -181,22 +151,11 @@ pub(super) fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<
                 expected,
                 received,
             } => {
-                let rejection = rejection(RejectionInput {
-                    mutation: item.mutation,
-                    code: error.code.clone(),
-                    expected,
-                    received,
-                });
-                if matches!(rejection, Rejection::ReplaceBase | Rejection::ForgetAndFail) {
-                    receipt.effects.forget.extend(blob_id);
+                let Rejection { action, forget } =
+                    publication.reject(&error.code, expected, received);
+                if let Some(id) = forget {
+                    receipt.effects.forget.push(id.to_owned());
                 }
-                let action = match rejection {
-                    Rejection::Stale => Action::Stale,
-                    Rejection::Conflict if deleted => Action::Clear,
-                    Rejection::Conflict => Action::Copy,
-                    Rejection::ReplaceBase => Action::Replace,
-                    Rejection::ForgetAndFail | Rejection::Fail => Action::Fail,
-                };
                 receipt.effects.revisions.push(None);
                 receipt.effects.repairs.push(RepairEffect {
                     index: position,
@@ -205,8 +164,8 @@ pub(super) fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<
                 });
                 receipt.repairs.push_back(Repair {
                     action,
-                    entry_id: item.entry_id,
-                    base_revision,
+                    entry_id: item.entry_id.to_owned(),
+                    base_revision: item.base_revision,
                 });
             }
         }

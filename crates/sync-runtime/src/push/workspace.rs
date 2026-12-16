@@ -2,9 +2,9 @@
 //! retain an entry lock while reserving upload memory or waiting on the server.
 use super::{
     blocked::{Reason, UploadBlock},
-    commit::{Action, Request, ServerRejection},
-    prepare::Input,
-    service::{Deferral, Open, Staged},
+    commit::{Action, ServerRejection},
+    service::Deferral,
+    v2::{Open, Request, Staged, prepare::Input},
 };
 use crate::blob::{StoredBytes, WholeV2Sizes};
 use crate::{

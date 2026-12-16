@@ -1,22 +1,8 @@
 use super::{
-    Action, Admission, Commit, Deferral, Driver, Open, Outcome, Progress, Publication, QueueIo,
-    Staged, Submission, Upload, UploadBlock, prepare,
+    Action, Admission, Commit, Deferral, Driver, Outcome, Progress, Published, QueueIo, Submission,
+    Upload, Work,
 };
-use crate::push::{commit::Request, uploads::PendingPut};
 use std::cell::RefCell;
-
-pub(super) struct Pending {
-    request: Box<Request>,
-    put: PendingPut,
-}
-
-pub(super) enum Work {
-    Prepared(Pending),
-    // An unpolled preparation has no file resources to release.
-    Unopened,
-    Cancelled,
-    Complete(Outcome),
-}
 
 pub(super) async fn prepare<I: Upload>(
     io: &I,
@@ -24,7 +10,7 @@ pub(super) async fn prepare<I: Upload>(
     file: &I::File,
     progress: &Progress,
     admission: &Admission,
-) -> Result<Work, I::Error> {
+) -> Result<Work<I>, I::Error> {
     if admission.stopped() {
         return Ok(Work::Unopened);
     }
@@ -35,92 +21,41 @@ pub(super) async fn prepare<I: Upload>(
     progress
         .register(io.mutation_id(file))
         .map_err(I::invalid)?;
-    let input = match io.open(file).await? {
-        Open::Deferred => return Ok(Work::Complete(Outcome::Deferred)),
-        Open::Retry => return Ok(Work::Complete(Outcome::Retry)),
-        Open::Inspect(input) => input,
-    };
-    if admission.stopped() {
-        return Ok(Work::Cancelled);
-    }
-    if input.request.entry_id != id {
-        return Err(I::invalid("Push entry changed during preparation"));
-    }
-    let outcome = match prepare::inspect(&input).map_err(|e| I::invalid(&e))? {
-        prepare::Action::Delete => {
-            Outcome::Ready(Publication::new(input.request, None).map_err(I::invalid)?)
-        }
-        prepare::Action::Block(block) => {
-            io.block(file, block).await?;
-            Outcome::Blocked(block.reason())
-        }
-        prepare::Action::Upload(plan) => {
-            let size = io.size(file).await?;
-            if admission.stopped() {
-                return Ok(Work::Cancelled);
-            }
-            let staged = match size {
-                Some(stored_bytes) => Staged::TooLarge { stored_bytes },
-                None => io.prepare(file, plan, admission).await?,
-            };
-            return staged_work(io, file, input.request, staged).await;
-        }
-    };
-    Ok(Work::Complete(outcome))
+    io.stage(id, file, admission).await
 }
 
 pub(super) async fn upload<I: QueueIo>(
     io: &I,
     run: &RefCell<Driver>,
+    id: &str,
     file: &I::File,
-    pending: Pending,
-) -> Result<Work, I::Error> {
+    pending: I::Pending,
+) -> Result<Work<I>, I::Error> {
     let interrupt = io.interrupted()?;
     if !run
         .borrow_mut()
-        .begin_upload(&pending.request.entry_id, interrupt)
+        .begin_upload(id, interrupt)
         .map_err(I::invalid)?
     {
         return Ok(Work::Cancelled);
     }
-    let staged = io.upload(file, pending.put).await?;
-    staged_work(io, file, pending.request, staged).await
+    io.transfer(file, pending).await
 }
 
-async fn staged_work<I: Upload>(
-    io: &I,
-    file: &I::File,
-    request: Box<Request>,
-    staged: Staged,
-) -> Result<Work, I::Error> {
-    Ok(Work::Complete(match staged {
-        Staged::Cancelled => return Ok(Work::Cancelled),
-        Staged::Pending(put) => return Ok(Work::Prepared(Pending { request, put })),
-        Staged::Ready(content) => {
-            Outcome::Ready(Publication::new(request, Some(content)).map_err(I::invalid)?)
-        }
-        Staged::Retry => Outcome::Retry,
-        Staged::Quota => Outcome::Quota,
-        Staged::Blocked(reason) => Outcome::Blocked(reason),
-        Staged::TooLarge { stored_bytes } => {
-            let block = UploadBlock::FileTooLarge { stored_bytes };
-            io.block(file, block).await?;
-            Outcome::Blocked(block.reason())
-        }
-    }))
-}
-
-pub(super) type Batch<F> = Vec<(F, Outcome)>;
+pub(super) type Batch<I> = Vec<(
+    <I as super::FileIo>::File,
+    Outcome<<I as Upload>::Publication>,
+)>;
 
 pub(super) async fn commit<I: Commit>(
     io: &I,
     driver: &RefCell<Driver>,
-    batch: &[(I::File, Outcome)],
+    batch: &[(I::File, Outcome<I::Publication>)],
     restored: &mut Vec<I::File>,
     progress: &Progress,
 ) -> Result<(), I::Error> {
     let complete = |file: &I::File| progress.complete(io.mutation_id(file)).map_err(I::invalid);
-    let mut entries = vec![];
+    let mut entries: Vec<Submission<'_, I>> = vec![];
     for (file, outcome) in batch {
         let reason = match outcome {
             Outcome::Ready(publication) => {
@@ -151,7 +86,7 @@ pub(super) async fn commit<I: Commit>(
             if let Some(reason) = check {
                 driver
                     .borrow_mut()
-                    .defer(publication.request().entry_id.clone(), reason);
+                    .defer(publication.key().entry_id.to_owned(), reason);
                 let message = match reason {
                     Deferral::Restored => {
                         restored.push(file.clone());
@@ -172,13 +107,13 @@ pub(super) async fn commit<I: Commit>(
             return Ok(None);
         }
         let replies = io.send(&entries, verification).await?;
-        let requests = entries
+        let requests: Vec<_> = entries
             .iter()
-            .map(|submission| submission.publication.request().clone())
+            .map(|submission| submission.publication)
             .collect();
         driver
             .borrow_mut()
-            .match_results(requests, replies)
+            .match_results(&requests, replies)
             .map(Some)
             .map_err(|e| I::invalid(&e))
     }

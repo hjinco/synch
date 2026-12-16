@@ -169,7 +169,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 pub struct SyncRuntime<S: Socket, T> {
     pub(crate) session: super::Session<S::Error>,
     pub(crate) core: Operations,
-    uploads: crate::push::uploads::Uploads,
+    uploads: crate::push::Uploads,
     pub(crate) links: Connections<S>,
     pub(crate) activities: RefCell<super::activity::Activities>,
     rules: RefCell<Option<(String, Rc<FileSelection>)>>,

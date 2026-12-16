@@ -1,6 +1,6 @@
 //! A failed commit may leave the encrypted blob on the server. Keep only
 //! its identity here. The content runtime owns the evictable ciphertext.
-use super::workspace::UploadResult;
+use crate::push::workspace::UploadResult;
 use std::{cell::RefCell, collections::HashSet};
 use sync_content::ContentRef;
 
@@ -18,7 +18,7 @@ pub(crate) struct ReadyContent {
     pub base_revision: u64,
     pub reference: ContentRef<String>,
     pub hash: String,
-    pub(super) proof: PublicationProof,
+    pub(in crate::push) proof: PublicationProof,
 }
 
 #[allow(async_fn_in_trait)]
@@ -39,7 +39,7 @@ pub(crate) struct PendingPut {
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) enum Verified {
+pub(in crate::push) enum Verified {
     Reuse(PublicationProof),
     Put(PendingPut),
 }
@@ -52,7 +52,7 @@ impl Uploads {
         self.0.borrow_mut().remove(&(vault.into(), blob.into()));
     }
 
-    pub(super) async fn prepare<T: Transfer>(
+    pub(in crate::push) async fn prepare<T: Transfer>(
         &self,
         transfer: &T,
         vault: &str,
@@ -79,7 +79,7 @@ impl Uploads {
         }))
     }
 
-    pub(super) async fn upload<T: Transfer>(
+    pub(in crate::push) async fn upload<T: Transfer>(
         &self,
         transfer: &T,
         put: PendingPut,

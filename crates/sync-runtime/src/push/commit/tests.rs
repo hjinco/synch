@@ -1,25 +1,86 @@
 use super::*;
 use serde_json::{Value, from_value, json};
 
-fn request(id: &str) -> Value {
-    json!({"mutationId":id,"entryId":id,"op":"upsert","baseRevision":3,
-        "hash":"h","baseHash":"h","blobId":id,"baseBlobId":id})
-}
+use crate::{
+    MAX_SAFE_INTEGER,
+    push::v2::tests::{publication, request},
+};
 
 fn accepted(id: &str, cursor: u64) -> Value {
     json!({"mutationId":id,"entryId":id,"status":"accepted","revision":4,"cursor":cursor})
 }
 
 fn receipt(ids: &[&str], results: Vec<Value>) -> Result<Receipt, String> {
+    let batch = ids
+        .iter()
+        .map(|id| publication(request(id)))
+        .collect::<Vec<_>>();
     match_results(
-        ids.iter()
-            .map(|id| from_value(request(id)).unwrap())
-            .collect(),
+        &batch.iter().collect::<Vec<_>>(),
         results
             .into_iter()
             .map(|v| from_value(v).unwrap())
             .collect(),
     )
+}
+
+#[test]
+fn protocol_effects_wait_for_the_entire_batch_to_validate() {
+    use std::cell::Cell;
+
+    // No blob ID or whole-file proof is needed by the receipt matcher.
+    struct Item<'a>(&'a str, &'a Cell<usize>);
+    impl Published for Item<'_> {
+        fn key(&self) -> Key<'_> {
+            Key {
+                entry_id: self.0,
+                mutation_id: self.0,
+                base_revision: 3,
+                op: Operation::Upsert,
+            }
+        }
+
+        fn forget_on_accept(&self) -> Option<&str> {
+            self.1.set(self.1.get() + 1);
+            None
+        }
+
+        fn reject(&self, _: &str, _: Option<u64>, _: Option<u64>) -> Rejection<'_> {
+            self.1.set(self.1.get() + 1);
+            Rejection {
+                action: Action::Fail,
+                forget: None,
+            }
+        }
+    }
+
+    let applied = Cell::new(0);
+    let batch = [&Item("first", &applied), &Item("last", &applied)];
+    let responses = |revision| {
+        from_value(json!([
+            {"mutationId":"first","entryId":"first","status":"rejected","code":"retry"},
+            {"mutationId":"last","entryId":"last","status":"accepted","cursor":10,"revision":revision}
+        ])).unwrap()
+    };
+    assert!(match_results(&batch, responses(5)).is_err());
+    // A valid acceptance followed by a rejection for a different base
+    // must not evict the first upload or initiate a conflict repair.
+    for rejected in [
+        json!({"mutationId":"last","entryId":"last","status":"rejected","code":"stale_revision",
+            "expectedBaseRevision":2,"receivedBaseRevision":4}),
+        json!({"mutationId":"last","entryId":"last","status":"rejected","code":"stale_revision",
+            "details":{"expectedBaseRevision":2,"receivedBaseRevision":4}}),
+    ] {
+        let mixed = from_value(json!([accepted("first", 9), rejected])).unwrap();
+        assert!(match_results(&batch, mixed).is_err());
+    }
+    assert_eq!(applied.get(), 0);
+    let mut receipt = match_results(&batch, responses(4)).unwrap();
+    let effects = receipt.take_effects();
+    assert_eq!(applied.get(), 2);
+    assert!(effects.forget.is_empty());
+    assert_eq!(effects.revisions, [None, Some(4)]);
+    assert_eq!(effects.repairs[0].action, Action::Fail);
 }
 
 #[test]
@@ -41,7 +102,7 @@ fn rejects_ambiguous_or_unsafe_batches_before_returning_any_effect() {
     reply["revision"] = json!(MAX_SAFE_INTEGER + 1);
     assert!(
         match_results(
-            from_value(json!([request])).unwrap(),
+            &[&publication(request)],
             from_value(json!([reply])).unwrap()
         )
         .is_err()
@@ -75,7 +136,7 @@ fn reordered_replies_match_the_original_entry_and_base_revision() {
     reply["entryId"] = json!("file-1");
     reply["revision"] = json!(1);
 
-    let batch = from_value::<Vec<Request>>(json!([first, request("b")])).unwrap();
+    let batch = [&publication(first), &publication(request("b"))];
     let replies = from_value(json!([accepted("b", 11), reply])).unwrap();
     let decisions = wire::validate(&batch, replies).unwrap();
     assert!(matches!(
@@ -183,99 +244,4 @@ fn malformed_top_level_revisions_cannot_trigger_a_copy_from_nested_details() {
             Action::Fail
         ));
     }
-}
-
-#[test]
-fn only_matching_staged_content_can_be_published() {
-    let queued = || from_value::<Box<Request>>(request("a")).unwrap();
-    let ready = || ReadyContent {
-        mutation_id: "a".into(),
-        entry_id: "a".into(),
-        base_revision: 3,
-        reference: ContentRef::WholeV2("a".into()),
-        hash: "h".into(),
-        proof: PublicationProof::CommittedBase,
-    };
-    let publication = Publication::new(queued(), Some(ready())).unwrap();
-    assert_eq!(
-        serde_json::to_value(publication.wire("sealed")).unwrap(),
-        json!({
-            "mutationId":"a", "entryId":"a", "op":"upsert", "baseRevision":3,
-            "blobId":"a", "encryptedMetadata":"sealed"
-        })
-    );
-    assert!(Publication::new(queued(), None).is_err());
-    for stale in [
-        ReadyContent {
-            reference: ContentRef::Block("a".into()),
-            ..ready()
-        },
-        ReadyContent {
-            reference: ContentRef::Manifest("a".into()),
-            ..ready()
-        },
-        ReadyContent {
-            entry_id: "other".into(),
-            ..ready()
-        },
-        ReadyContent {
-            base_revision: 2,
-            ..ready()
-        },
-        ReadyContent {
-            mutation_id: "other".into(),
-            ..ready()
-        },
-        ReadyContent {
-            reference: ContentRef::WholeV2("other".into()),
-            ..ready()
-        },
-        ReadyContent {
-            hash: "other".into(),
-            ..ready()
-        },
-        ReadyContent {
-            proof: PublicationProof::Uploaded,
-            ..ready()
-        },
-    ] {
-        assert!(Publication::new(queued(), Some(stale)).is_err());
-    }
-    let mut new_file = queued();
-    new_file.mutation.base_revision = 0;
-    assert!(
-        Publication::new(
-            new_file.clone(),
-            Some(ReadyContent {
-                base_revision: 0,
-                ..ready()
-            })
-        )
-        .is_err()
-    );
-    assert!(
-        Publication::new(
-            new_file,
-            Some(ReadyContent {
-                base_revision: 0,
-                proof: PublicationProof::Uploaded,
-                ..ready()
-            })
-        )
-        .is_ok()
-    );
-    let mut delete = queued();
-    delete.mutation.op = Operation::Delete;
-    delete.mutation.hash = None;
-    assert!(Publication::new(delete.clone(), None).is_err());
-    delete.mutation.blob_id = None;
-    delete.mutation.hash = Some("unexpected".into());
-    assert!(Publication::new(delete.clone(), None).is_err());
-    delete.mutation.hash = None;
-    assert!(Publication::new(delete.clone(), Some(ready())).is_err());
-    let delete = Publication::new(delete, None).unwrap();
-    assert_eq!(
-        serde_json::to_value(delete.wire("sealed")).unwrap()["blobId"],
-        Value::Null
-    );
 }

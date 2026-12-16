@@ -33,8 +33,9 @@ fn priority_owner_blocks_regular_work_until_local_apply_and_checkpoint_follows_p
     assert_eq!(d.advance(false, true, false).unwrap(), Step::Commit);
     assert_eq!(d.ids(), ["a"]);
     d.match_results(
-        from_value(json!([{"mutationId":"m","entryId":"a","op":"delete","baseRevision":4}]))
-            .unwrap(),
+        &[&crate::push::v2::tests::publication(json!({
+            "mutationId":"m","entryId":"a","op":"delete","baseRevision":4
+        }))],
         from_value(
             json!([{"mutationId":"m","entryId":"a","status":"accepted","revision":5,"cursor":end}]),
         )
