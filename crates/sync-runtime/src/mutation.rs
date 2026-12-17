@@ -2,6 +2,18 @@ use crate::Operation;
 use serde::{Deserialize, Serialize};
 pub use sync_content::{Context, Metadata};
 
+pub(crate) fn parse_digest(hash: &str) -> Result<[u8; 32], &'static str> {
+    const INVALID: &str = "Invalid SHA-256 digest";
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(INVALID);
+    }
+    let mut sha256 = [0; 32];
+    for (i, b) in sha256.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).map_err(|_| INVALID)?;
+    }
+    Ok(sha256)
+}
+
 mod identity;
 pub use identity::RevisionInfo;
 pub(crate) use identity::{ContentFields, RevisionSnapshot};
@@ -149,6 +161,13 @@ pub trait Writer {
     fn invalid(message: &str) -> Self::Error;
     fn uuid(&self) -> Result<String, Self::Error>;
     fn now(&self) -> f64;
+    async fn seal_draft(
+        &self,
+        _revision: sync_content::v3::Revision,
+        _metadata: &sync_content::v3::Metadata,
+    ) -> Result<String, Self::Error> {
+        Err(Self::invalid("V3 local drafts unavailable"))
+    }
     async fn encrypt(
         &self,
         path: &str,
@@ -185,6 +204,7 @@ impl From<Prepared> for Update {
     }
 }
 
+mod draft;
 mod v2;
 pub(crate) use v2::ContentPlan;
 
@@ -204,15 +224,20 @@ impl EditIntent<'_> {
         io: &W,
         require_base_blob: Option<bool>,
     ) -> Result<Prepared, W::Error> {
-        // Keep the existing on-disk representation until a new writer is
-        // available. Dispatch separately checks what the session can send.
-        let content = v2::plan(io, &self)?;
-        let mutation_id = io.uuid()?;
         let base = self.base;
         let revision = base.and_then(|r| r.revision).unwrap_or(0);
-        let pending = content
-            .seal(io, self.entry_id, self.remote_path, revision)
-            .await?;
+        let (mutation_id, pending) = if base.is_some_and(|r| r.v3.is_some()) {
+            let pending = self.draft(io, revision).await?;
+            (io.uuid()?, pending)
+        } else {
+            let content = v2::plan(io, &self)?;
+            (
+                io.uuid()?,
+                content
+                    .seal(io, self.entry_id, self.remote_path, revision)
+                    .await?,
+            )
+        };
         let now = io.now();
         let (local_path, stat) = match self.edit {
             Edit::Delete => (None, None),

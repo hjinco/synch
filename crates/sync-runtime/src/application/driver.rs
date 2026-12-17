@@ -1,6 +1,13 @@
 //! The scheduler chooses the connection, pull mode and generation. Hosts open
 //! the platform I/O for the attachment captured by the runtime.
-use super::{SyncRuntime, activity};
+use super::{
+    SyncRuntime, activity,
+    blocks::{
+        self,
+        session::{Drain, drain},
+    },
+};
+use crate::realtime::SyncProtocol;
 use crate::{
     SessionStore,
     operations::{Attachment, FileOperation, PullMode, ScanHost},
@@ -54,12 +61,15 @@ pub trait TransferHost: Host {
     async fn quota_exceeded(&self) -> Result<(), Self::Error>;
     fn stale_revision(&self) -> Self::Error;
 
-    async fn pull_session(&self, socket: &Self::Socket, mode: PullMode) -> Result<(), Self::Error> {
+    async fn pull_session(&self, socket: &Self::Socket, mode: PullMode) -> Result<(), Self::Error>
+    where
+        Self: blocks::Session,
+    {
         pull_attached(self, socket, self.runtime().attachment()?, mode).await
     }
 }
 
-async fn pull_attached<H: TransferHost + ?Sized>(
+async fn pull_attached<H: blocks::Session + ?Sized>(
     host: &H,
     socket: &H::Socket,
     attachment: Attachment<H::Store>,
@@ -68,6 +78,11 @@ async fn pull_attached<H: TransferHost + ?Sized>(
     let engine = host.runtime();
     engine
         .activity(host.progress(), activity::Kind::Pull, async |id| {
+            if socket.negotiated()?.protocol == SyncProtocol::V3 {
+                return Box::pin(drain(host, socket, &attachment, id, Drain::Pull(mode)))
+                    .await
+                    .map(drop);
+            }
             engine
                 .pull::<_, H::Workspace, _>(&host.files(), attachment, mode, |store, policy| {
                     host.pull_workspace(store, policy, socket, id)
@@ -84,7 +99,7 @@ pub struct TransferSession<S, T> {
     attachment: Attachment<T>,
 }
 
-impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver for H {
+impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver for H {
     type Session = TransferSession<H::Socket, H::Store>;
     fn observe_realtime_errors(&self) -> impl Fn(&<H as Host>::Error) -> bool {
         self.runtime().links.observe_errors()
@@ -136,13 +151,27 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
         let engine = self.runtime();
         engine
             .activity(self.progress(), activity::Kind::Push, async |id| {
+                let protocol = socket.negotiated()?.protocol;
+                if protocol == SyncProtocol::V3 {
+                    return Box::pin(drain(
+                        self,
+                        socket,
+                        &session.attachment,
+                        id,
+                        Drain::Push {
+                            generation: run,
+                            priority,
+                        },
+                    ))
+                    .await;
+                }
                 let (max_file_size_bytes, workers) = self.upload_limits(socket);
                 engine
                     .push(
                         &self.files(),
                         session.attachment.clone(),
                         adapter::Batch {
-                            protocol: socket.negotiated()?.protocol,
+                            protocol,
                             max_file_size_bytes,
                             report: &|snapshot| {
                                 engine.report_progress(self.progress(), id, snapshot)

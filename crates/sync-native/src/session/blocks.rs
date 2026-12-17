@@ -39,6 +39,22 @@ impl blocks::Host for Direct {
     fn invalid(message: &str) -> Error {
         invalid(message)
     }
+    async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
+        Ok(serde_json::from_value(
+            self.socket
+                .request(
+                    sync_runtime::realtime::Request::States,
+                    serde_json::to_value(request)?,
+                )
+                .await?,
+        )?)
+    }
+    fn server_code(error: &Error) -> Option<String> {
+        match error {
+            Error::Remote { code, .. } => Some(code.clone()),
+            _ => None,
+        }
+    }
     fn transfer_missing(error: &Self::Error) -> bool {
         matches!(error, Error::Remote{status:Some(404),code,realtime:false,..} if code=="upload_not_found")
     }

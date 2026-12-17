@@ -5,6 +5,36 @@ use crate::Operation;
 use sync_content::v3::{EncryptedRevision, Id};
 
 impl StateRow {
+    // Only a fully installed base or an unsent draft can accept an edit.
+    // Never discard an ambiguous transfer or interrupted installation.
+    pub(crate) fn editable_v3(&self) -> bool {
+        let (Some(local), Some(remote)) = (&self.local, &self.remote) else {
+            return false;
+        };
+        self.base.v3.is_some()
+            && !self.base.deleted
+            && !remote.deleted
+            && !local.deleted
+            && self.base.revision == remote.revision
+            && self.base.v3 == remote.v3
+            && self.base.hash == remote.hash
+            && self.base.path == remote.path
+            && local.path == remote.path
+            && match &self.dirty {
+                None => local.v3 == remote.v3 && local.hash == remote.hash,
+                Some(p) => {
+                    p.queued_block
+                        && p.blocked.is_none()
+                        && p.op == Operation::Upsert
+                        && p.v3.is_some()
+                        && p.v3 == local.v3
+                        && p.hash == local.hash
+                        && p.base_revision == self.base.revision
+                        && p.base_v3 == self.base.v3
+                }
+            }
+    }
+
     pub(crate) fn has_v3(&self) -> bool {
         self.base.v3.is_some()
             || self.remote.as_ref().is_some_and(|r| r.v3.is_some())
@@ -182,6 +212,9 @@ impl Mutation {
 
 impl Reconcile {
     pub(super) fn validate_v3_entry(&self, old: Option<&Record>) -> Result<(), Invalid> {
+        if self.queue_block && !old.is_some_and(|r| r.state().editable_v3()) {
+            return Err(Invalid("Cannot overwrite an unresolved v3 transfer".into()));
+        }
         if self.delete_entry {
             // The entry may have changed since the legacy scan selected it.
             if old.is_some_and(Record::has_v3) {

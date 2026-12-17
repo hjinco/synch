@@ -40,7 +40,7 @@ pub(crate) fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> 
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::platform::Primitives, extends = crate::crypto::KeySource)]
+    #[wasm_bindgen(extends = crate::platform::Primitives, extends = crate::crypto::KeySource, extends = crate::blob::BlobFetch)]
     #[derive(Clone)]
     pub type Host;
     pub type Listing;
@@ -118,6 +118,24 @@ impl<P> Writer for Io<P> {
     }
     fn now(&self) -> f64 {
         self.host.now()
+    }
+    async fn seal_draft(
+        &self,
+        revision: sync_content::v3::Revision,
+        metadata: &sync_content::v3::Metadata,
+    ) -> Result<String, JsValue> {
+        let blobs: &crate::blob::BlobFetch = self.host.as_ref();
+        let vault = blobs
+            .vault_id("upload")
+            .await?
+            .parse()
+            .map_err(Self::invalid)?;
+        self.cipher()?
+            .inner()
+            .v3(vault, sync_content::v3::KeyVersion::MIN)
+            .seal_revision(revision, metadata)
+            .await
+            .map_err(crate::crypto_host::error)
     }
     async fn encrypt(
         &self,

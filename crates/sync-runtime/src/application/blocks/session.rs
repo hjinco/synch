@@ -1,5 +1,5 @@
-//! Run one operation against the connected socket and its current attachment.
-//! Page selection and durable cursor advancement belong to the caller.
+//! Single operations and scheduled drains share block hosts. Only the queue
+//! selects pages and advances the durable cursor.
 use super::{Host, Id, KeyVersion, Remote, SyncProtocol};
 use crate::{
     application::TransferHost,
@@ -70,6 +70,77 @@ impl<H: crate::operations::FileHost> FileOperation<H> {
             self.upload(path)
         } else {
             self.check("block download")
+        }
+    }
+}
+
+use super::queue::Queue;
+use crate::{
+    operations::{Attachment, PullMode},
+    push::adapter::Policy,
+    scheduler::PushResult,
+};
+
+pub(in crate::application) enum Drain {
+    Pull(PullMode),
+    Push {
+        generation: u64,
+        priority: Vec<String>,
+    },
+}
+
+// Both directions use the original attachment, including across scan, replay,
+// token refresh and progress callbacks. Do not reopen the latest live socket.
+pub(in crate::application) async fn drain<R: Session + ?Sized>(
+    run: &R,
+    socket: &R::Socket,
+    bound: &Attachment<R::Store>,
+    activity: u64,
+    work: Drain,
+) -> Result<PushResult, R::Error> {
+    let engine = run.runtime();
+    let files = run.files();
+    let upload = matches!(work, Drain::Push { .. });
+    let phase = if upload { "push" } else { "pull" };
+    socket.require_protocol(SyncProtocol::V3)?;
+    engine
+        .core
+        .ensure_transfer_scan(&files, &bound.watch, phase)
+        .await?;
+    let policy = bound.file_operation(&files, phase)?;
+    let check = || {
+        policy.check(phase)?;
+        socket.require_protocol(SyncProtocol::V3)
+    };
+    files.replay_files(bound).await?;
+    check()?;
+    let (vault, host) = run
+        .open_block(socket.clone(), policy.clone(), upload)
+        .await?;
+    check()?;
+    // The current key provider exposes only the original vault key.
+    let queue = Queue {
+        blocks: bound.blocks(host, vault, KeyVersion::MIN),
+        store: &bound.store,
+        check: &check,
+        report: &|progress| engine.report_progress(run.progress(), activity, progress),
+    };
+    match work {
+        Drain::Push {
+            generation,
+            priority,
+        } => {
+            queue
+                .push(priority, || policy.should_yield(generation))
+                .await
+        }
+        Drain::Pull(mode) => {
+            let ids = match mode {
+                PullMode::Recover(ids) => Some(ids),
+                PullMode::Scheduled | PullMode::History => None,
+            };
+            queue.pull(ids).await?;
+            Ok(PushResult::default())
         }
     }
 }

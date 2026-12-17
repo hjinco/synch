@@ -40,7 +40,7 @@ impl Files {
         }
         Ok(())
     }
-    fn remove(&mut self, path: &str) -> bool {
+    pub(super) fn remove(&mut self, path: &str) -> bool {
         if let Some(i) = self.indices.remove(path) {
             self.order[i] = None;
             true

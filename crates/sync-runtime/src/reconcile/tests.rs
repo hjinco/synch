@@ -655,3 +655,59 @@ fn legacy_selection_preserves_a_v3_local_only_entry_on_a_missing_path() {
     assert!(result.is_err());
     assert!(v.log.updates.borrow().is_empty());
 }
+
+fn installed_v3() -> Entry {
+    let mut installed = entry("a", "installed.md", 1);
+    installed.base_is_v3 = true;
+    for row in installed.local.iter_mut().chain(&mut installed.remote) {
+        row.blob_id = None;
+        row.v3 = Some(
+            serde_json::from_value(serde_json::json!({
+                "metadataKeyVersion":1,"contentKeyVersion":1,"length":5,
+                "contentRef":{"rootKind":"block","rootId":"00000000-0000-4000-8000-00000000000c"}
+            }))
+            .unwrap(),
+        );
+    }
+    installed
+}
+
+#[test]
+fn missing_or_renamed_v3_files_preserve_identity_and_allow_other_edits() {
+    for files in [vec!["new.md"], vec!["renamed.md", "new.md"]] {
+        let mut installed = installed_v3();
+        if files.len() == 1 {
+            for row in installed.local.iter_mut().chain(&mut installed.remote) {
+                row.hash = Some("deleted".into());
+            }
+        }
+        let v = vault(&files, vec![installed]);
+        let summary = run(&v);
+        assert!(summary.queued_deletes.is_empty());
+        assert_eq!(summary.files_queued_for_upsert, 1);
+        let updates = v.log.updates.borrow();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["local"]["path"], "new.md");
+    }
+}
+
+#[test]
+fn installed_and_interrupted_v3_rows_do_not_block_unrelated_scan_work() {
+    let installed = installed_v3();
+    let mut interrupted = installed.clone();
+    interrupted.entry_id = "b".into();
+    interrupted.local = None;
+    interrupted.base_is_v3 = false;
+    let remote = interrupted.remote.as_mut().unwrap();
+    remote.entry_id = "b".into();
+    remote.path = Some("pending.md".into());
+    let v = vault(
+        &["installed.md", "pending.md", "new.md"],
+        vec![installed, interrupted],
+    );
+    let summary = run(&v);
+    assert_eq!(summary.files_queued_for_upsert, 1);
+    assert!(summary.queued_deletes.is_empty());
+    assert_eq!(*v.reads.borrow(), [2]);
+    assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "new.md");
+}

@@ -1,7 +1,9 @@
 //! One content operation at a time. The caller selects an entry and a
 //! vault key. Neither an upload receipt nor an installation advances a cursor.
 mod download;
-mod session;
+mod queue;
+pub use queue::Page;
+pub(super) mod session;
 pub use session::{Session, Task};
 pub mod manifest;
 mod upload;
@@ -40,6 +42,8 @@ pub trait Host: Clone + 'static {
     type Writer: Writer<Bytes = Self::Bytes, Error = Self::Error>;
 
     fn invalid(message: &str) -> Self::Error;
+    async fn list(&self, request: &crate::pull::Request) -> Result<Page, Self::Error>;
+    fn server_code(error: &Self::Error) -> Option<String>;
     fn transfer_missing(error: &Self::Error) -> bool;
     fn transfer_closed(error: &Self::Error) -> bool;
     fn cache(&self) -> Result<Cache<Self::Bytes, Self::Error>, Self::Error>;
@@ -273,4 +277,4 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

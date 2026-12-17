@@ -60,6 +60,7 @@ impl Host for Device {
             return Err("offline".into());
         }
         let socket = replica::Server::at_cursor(self.remote.cursor.get());
+        socket.v3.set(self.live.blocks.borrow().is_some());
         self.live.last_socket.replace(Some(socket.clone()));
         Ok(socket)
     }

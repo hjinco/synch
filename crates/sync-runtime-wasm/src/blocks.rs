@@ -98,6 +98,21 @@ impl blocks::Host for Direct {
     fn invalid(message: &str) -> JsValue {
         invalid(message)
     }
+    async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
+        let response = self
+            .socket
+            .request(
+                sync_runtime::realtime::Request::States,
+                crate::local::encode(request)?,
+            )
+            .await?;
+        crate::local::decode(response)
+    }
+    fn server_code(error: &JsValue) -> Option<String> {
+        js_sys::Reflect::get(error, &"code".into())
+            .ok()?
+            .as_string()
+    }
     fn transfer_missing(error: &Self::Error) -> bool {
         transfer_error(error, 404., "upload_not_found")
     }

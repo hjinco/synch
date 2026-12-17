@@ -27,12 +27,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         base: u64,
         expected: FileDigest,
     ) -> Result<u64, H::Error> {
+        self.push_checked(entry, path, base, expected, None).await
+    }
+
+    pub(super) async fn push_checked(
+        &self,
+        entry: Id,
+        path: &str,
+        base: u64,
+        expected: FileDigest,
+        verified: Option<&StateRow>,
+    ) -> Result<u64, H::Error> {
         self.admit(path, true).await?;
         if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
             return Err(H::invalid("Invalid upload edit"));
         }
         let _slot = self.host.budget().request_bounded(SLOT).await?;
         let old = self.snapshot(entry, path).await?;
+        if verified.is_some() && old.as_ref() != verified {
+            return Err(H::invalid("Queued edit changed during authorization"));
+        }
+        // Only the queue can supply an authenticated legacy intent whose
+        // current server base has been checked. Keep it in the CAS snapshot.
+        let migrate = verified
+            .and_then(|s| s.dirty.as_ref())
+            .is_some_and(|p| p.v3.is_none());
         if old.as_ref().map_or(0, |s| s.base.revision) != base
             || old
                 .as_ref()
@@ -43,7 +62,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Stale block edit base"));
         }
         if expected.length > sync_content::v3::MAX_BLOCK as u64 {
-            return self.push_manifest(entry, path, base, expected, old).await;
+            return self
+                .push_manifest(entry, path, base, expected, old, migrate)
+                .await;
         }
         let mut snapshot = old;
         let mut retry = false;
@@ -53,7 +74,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let Some(file) = partition::direct_digest(&source).map_err(H::invalid)? else {
                 drop(source);
                 return self
-                    .push_manifest(entry, path, base, expected, snapshot)
+                    .push_manifest(entry, path, base, expected, snapshot, migrate)
                     .await;
             };
             if file != expected {
@@ -71,7 +92,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     base,
                     file,
                     &source,
-                    if retry { None } else { snapshot.as_ref() },
+                    if retry || migrate {
+                        None
+                    } else {
+                        snapshot.as_ref()
+                    },
                 )
                 .await?;
             drop(source);

@@ -1,0 +1,178 @@
+//! Scheduled transfers are bound to the socket, rules and store that admitted
+//! the drain. One operation owns a block slot at a time.
+use super::*;
+use crate::{
+    Progress,
+    checkpoint::PushCheckpoint,
+    pull::{After, Request},
+    scheduler::{PushResult, Stale, StopReason},
+};
+use serde::Deserialize;
+use std::collections::HashSet;
+
+mod intent;
+mod pull;
+mod push;
+const PAGE: usize = 100;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    #[serde(deserialize_with = "crate::safe_integer")]
+    target_cursor: u64,
+    next_after: Option<After>,
+    has_more: bool,
+    entries: Vec<Listed>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed {
+    #[serde(deserialize_with = "crate::safe_integer")]
+    updated_seq: u64,
+    entry_id: Id,
+    revision: u64,
+    deleted: bool,
+    content_ref: Option<ContentRef<Id>>,
+    root_cipher_bytes: Option<u64>,
+    encrypted_metadata: String,
+    updated_at: f64,
+}
+
+impl Listed {
+    fn live(self) -> Option<Remote> {
+        Some(Remote {
+            entry_id: self.entry_id,
+            revision: self.revision,
+            deleted: self.deleted,
+            content_ref: self.content_ref?,
+            root_cipher_bytes: self.root_cipher_bytes?,
+            encrypted_metadata: self.encrypted_metadata,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+impl Page {
+    fn validate(&self, request: &Request, floor: u64) -> Result<(), &'static str> {
+        let invalid = "Invalid v3 entry snapshot";
+        if self.target_cursor < floor
+            || request
+                .target_cursor
+                .is_some_and(|t| t != self.target_cursor)
+            || self.entries.len() > request.limit
+            || self.has_more != self.next_after.is_some()
+            || self.has_more && self.entries.len() != request.limit
+        {
+            return Err(invalid);
+        }
+        let mut seen = HashSet::new();
+        let mut previous = request
+            .after
+            .as_ref()
+            .map(|a| (a.updated_seq, a.entry_id.clone()));
+        for item in &self.entries {
+            let id = item.entry_id.to_string();
+            let key = (item.updated_seq, id.clone());
+            if item.deleted != item.content_ref.is_none()
+                || item.deleted != item.root_cipher_bytes.is_none()
+                || item.updated_seq <= request.since_cursor
+                || item.updated_seq > self.target_cursor
+                || previous.as_ref().is_some_and(|p| *p >= key)
+                || !seen.insert(item.entry_id)
+                || request
+                    .entry_ids
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&id))
+            {
+                return Err(invalid);
+            }
+            previous = Some(key);
+        }
+        if let Some(next) = &self.next_after
+            && previous != Some((next.updated_seq, next.entry_id.clone()))
+        {
+            return Err(invalid);
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Queue<'a, H: Host, T, S> {
+    pub blocks: Blocks<'a, H, T>,
+    pub store: &'a S,
+    pub check: &'a dyn Fn() -> Result<(), H::Error>,
+    pub report: &'a dyn Fn(Progress) -> Result<(), H::Error>,
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
+    Queue<'_, H, T, S>
+{
+    fn check(&self) -> Result<(), H::Error> {
+        self.blocks.host.budget().check()?;
+        (self.check)()
+    }
+
+    async fn list(&self, request: &Request, floor: u64) -> Result<Page, H::Error> {
+        self.check()?;
+        let page = self.blocks.host.list(request).await?;
+        self.check()?;
+        page.validate(request, floor).map_err(H::invalid)?;
+        Ok(page)
+    }
+
+    async fn checkpoint(&self, from: u64, to: u64) -> Result<(), H::Error> {
+        self.check()?;
+        if to > from {
+            self.store.checkpoint(to).await?;
+            self.check()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn continuation_must_match_the_last_entry_and_keep_the_original_snapshot() {
+        let item = |n: u64| {
+            json!({
+                "entryId":format!("00000000-0000-4000-8000-{n:012}"),
+                "updatedSeq":n,"revision":1,"updatedAt":9,"deleted":false,"rootCipherBytes":45,
+                "contentRef":{"rootKind":"block","rootId":"00000000-0000-4000-8000-000000000012"},
+                "encryptedMetadata":"unopened"
+            })
+        };
+        let mut request = Request {
+            since_cursor: 3,
+            target_cursor: None,
+            after: None,
+            limit: 2,
+            entry_ids: None,
+        };
+        let mut page: Page = serde_json::from_value(json!({
+            "targetCursor":8,"hasMore":true,"entries":[item(4),item(6)],
+            "nextAfter":{"entryId":item(6)["entryId"],"updatedSeq":6}
+        }))
+        .unwrap();
+        assert!(page.validate(&request, 3).is_ok());
+        page.next_after.as_mut().unwrap().updated_seq = 5;
+        assert!(page.validate(&request, 3).is_err());
+        page.next_after.as_mut().unwrap().updated_seq = 6;
+        request.after = page.next_after.take();
+        request.target_cursor = Some(page.target_cursor);
+        let mut following: Page = serde_json::from_value(
+            json!({"targetCursor":8,"hasMore":false,"entries":[item(7),item(8)]}),
+        )
+        .unwrap();
+        assert!(following.validate(&request, 3).is_ok());
+        following.target_cursor = 9;
+        assert!(following.validate(&request, 3).is_err());
+        following.target_cursor = 8;
+        following.entries[0] = serde_json::from_value(item(6)).unwrap();
+        assert!(following.validate(&request, 3).is_err());
+    }
+}

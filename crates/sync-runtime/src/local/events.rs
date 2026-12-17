@@ -102,12 +102,13 @@ pub(super) async fn record<E: Events>(
     Ok(queued)
 }
 
-// The remote alone can be legacy or absent while a v3 edit is pending.
-// Keep the entire entry intact until its writer is available.
-async fn legacy_base<E: Events>(io: &E, id: &str) -> Result<Option<Row>, E::Error> {
+async fn edit_base<E: Events>(io: &E, id: &str) -> Result<Option<Row>, E::Error> {
     let state = io.query(read::state(id.into())).await?;
-    if state.as_ref().is_some_and(crate::store::StateRow::has_v3) {
-        return Err(E::invalid("Cannot record a legacy event over v3 state"));
+    if state
+        .as_ref()
+        .is_some_and(|s| s.has_v3() && !s.editable_v3())
+    {
+        return Err(E::invalid("Unresolved v3 revision"));
     }
     Ok(state.and_then(|s| s.remote).map(Into::into))
 }
@@ -123,7 +124,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
             let Some(id) = id else {
                 return Ok(Recording::Ignore);
             };
-            let base = legacy_base(io, &id).await?;
+            let base = edit_base(io, &id).await?;
             if !server_backed(base.as_ref()) {
                 return Ok(Recording::Local(Op::Delete(id)));
             }
@@ -152,7 +153,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     };
     let (id, base) = match owner_id {
         Some(id) => {
-            let base = legacy_base(io, &id).await?;
+            let base = edit_base(io, &id).await?;
             (id, base)
         }
         None => (io.uuid()?, None),

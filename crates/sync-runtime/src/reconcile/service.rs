@@ -151,6 +151,70 @@ async fn hashes<S: Scan>(
     failure.map_or(Ok(results), Err)
 }
 
+// Keep transfer journals out of legacy missing-file, exclusion and rename
+// handling. A completed installation can be scanned like any other file.
+// Read the complete snapshot only for pending v3 rows: the compact native
+// listing intentionally omits the internal never-dispatched marker.
+async fn protect_transfers<S: Scan>(
+    io: &S,
+    mut entries: Vec<Entry>,
+    files: &mut owners::Files,
+) -> Result<Vec<Entry>, S::Error> {
+    let mut kept = 0;
+    for i in 0..entries.len() {
+        let e = &mut entries[i];
+        if e.base_is_v3
+            || e.remote.as_ref().is_some_and(|r| r.v3.is_some())
+            || e.local.as_ref().is_some_and(|r| r.v3.is_some())
+            || e.dirty.as_ref().is_some_and(|r| r.v3.is_some())
+        {
+            let installed = e.base_is_v3
+                && e.dirty.is_none()
+                && e.local
+                    .as_ref()
+                    .zip(e.remote.as_ref())
+                    .is_some_and(|(l, r)| {
+                        !l.deleted
+                            && !r.deleted
+                            && l.v3.is_some()
+                            && l.v3 == r.v3
+                            && l.path == r.path
+                            && l.hash == r.hash
+                    });
+            if !installed {
+                if e.local.is_some() && e.remote.is_none() && e.dirty.is_none() {
+                    return Err(S::Local::invalid("Unresolved local v3 file"));
+                }
+                if e.dirty.is_some()
+                    && io
+                        .local()
+                        .query(read::state(e.entry_id.clone()))
+                        .await?
+                        .is_some_and(|s| s.editable_v3())
+                {
+                    // An unsent draft is already represented by its local side.
+                    // Exclusion rules must never clear its pending mutation.
+                    e.dirty = None;
+                } else {
+                    for path in e
+                        .local
+                        .iter()
+                        .chain(&e.remote)
+                        .filter_map(|r| r.path.as_deref())
+                    {
+                        files.remove(path);
+                    }
+                    continue;
+                }
+            }
+        }
+        entries.swap(kept, i);
+        kept += 1;
+    }
+    entries.truncate(kept);
+    Ok(entries)
+}
+
 pub(crate) async fn attempt<S: Scan>(
     io: &S,
     rules: &impl ScanRules<S::Error>,
@@ -180,17 +244,8 @@ pub(crate) async fn attempt<S: Scan>(
     check()?;
     let entries = io.entries().await?;
     check()?;
-    // A missing file can trigger deletion even if only the edit base is v3.
-    if entries.iter().any(|e| {
-        e.base_is_v3
-            || e.remote.as_ref().is_some_and(|r| r.v3.is_some())
-            || e.local.as_ref().is_some_and(|r| r.v3.is_some())
-            || e.dirty.as_ref().is_some_and(|r| r.v3.is_some())
-    }) {
-        return Err(S::Local::invalid(
-            "Cannot reconcile v3 state with a legacy scan",
-        ));
-    }
+    let entries = protect_transfers(io, entries, &mut files).await?;
+    check()?;
     let mut changes = Changes::default();
     let entries = selection::select(
         io,
@@ -259,6 +314,13 @@ pub(crate) async fn attempt<S: Scan>(
         } else {
             None
         };
+        // A v3 draft can only replace content at the installed path. Keep
+        // both sides of a rename out of the legacy create/delete planner.
+        if renamed.is_some_and(|e| e.base_is_v3)
+            || existing.is_some_and(|r| r.v3.is_some() && r.path.as_ref() != Some(path))
+        {
+            continue;
+        }
         let previous = existing.or_else(|| renamed?.local.as_ref());
         let base = renamed.and_then(|e| e.remote.as_ref()).or(current);
         let target = match local::alias(io.local(), path, existing, base).await? {
@@ -298,7 +360,7 @@ pub(crate) async fn attempt<S: Scan>(
         summary.files_queued_for_upsert += 1;
     }
     for i in owners.missing {
-        if reused.contains(&i) {
+        if entries[i].base_is_v3 || reused.contains(&i) {
             continue;
         }
         let e = &entries[i];

@@ -1,0 +1,471 @@
+use super::*;
+use crate::{
+    mutation::{self, Edit, EditIntent},
+    scheduler::StopReason,
+};
+
+impl SessionStore for Client {
+    type Error = String;
+    fn missing() -> String {
+        "store missing".into()
+    }
+    fn changed() -> String {
+        "store changed".into()
+    }
+    fn tables(&self) -> &impl Tables<Error: Into<String>> {
+        &self.0.tables
+    }
+    fn deferred(&self) -> bool {
+        true
+    }
+    async fn cursor(&self) -> Result<u64, String> {
+        Ok(self.0.cursor.get())
+    }
+    async fn checkpoint(&self, cursor: u64) -> Result<(), String> {
+        assert!(cursor > self.0.cursor.get());
+        self.0.cursor.set(cursor);
+        Ok(())
+    }
+    async fn marked(&self, ids: &[String]) -> Result<Vec<bool>, String> {
+        Ok(vec![self.0.marked.get(); ids.len()])
+    }
+}
+
+struct Local<'a>(&'a Client);
+impl mutation::Writer for Local<'_> {
+    type Error = String;
+    fn invalid(s: &str) -> String {
+        s.into()
+    }
+    fn uuid(&self) -> Result<String, String> {
+        Ok(self.0.uuid()?.to_string())
+    }
+    fn now(&self) -> f64 {
+        self.0.now()
+    }
+    async fn encrypt(
+        &self,
+        path: &str,
+        hash: Option<&str>,
+        ctx: mutation::Context<'_>,
+    ) -> Result<String, String> {
+        self.0
+            .cipher()
+            .encrypt_metadata(
+                &mutation::Metadata {
+                    path: path.into(),
+                    hash: hash.map(str::to_string),
+                },
+                &ctx,
+            )
+            .await
+            .map_err(|e| e.into_host(str::to_string))
+    }
+    async fn seal_draft(&self, revision: Revision, metadata: &Metadata) -> Result<String, String> {
+        self.0
+            .cipher()
+            .v3(id(1), KeyVersion::MIN)
+            .seal_revision(revision, metadata)
+            .await
+            .map_err(|e| e.into_host(str::to_string))
+    }
+}
+
+impl Client {
+    fn queue(&self) -> queue::Queue<'_, Self, Memory, Self> {
+        queue::Queue {
+            blocks: self.blocks(),
+            store: self,
+            check: &|| Ok(()),
+            report: &|_| Ok(()),
+        }
+    }
+    fn edit(&self, bytes: &[u8]) {
+        self.write(bytes);
+        let key = id(2).to_string();
+        let old = self.0.tables.get(&key);
+        let previous = old.as_ref().and_then(|r| r.local());
+        let base = old.as_ref().and_then(|r| r.remote()).map(Row::from);
+        let hash = digest(&FileDigest::of(bytes).sha256);
+        let update = block_on(
+            EditIntent {
+                entry_id: &key,
+                remote_path: PATH,
+                base: base.as_ref(),
+                edit: Edit::Upsert {
+                    local_path: PATH,
+                    hash: &hash,
+                    previous: previous.as_ref(),
+                    stat: Some(mutation::Stat {
+                        size: bytes.len() as f64,
+                        mtime: 34.,
+                    }),
+                },
+            }
+            .prepare(&Local(self), None),
+        )
+        .unwrap()
+        .into();
+        assert!(block_on(store::run(&self.0.tables, Op::reconcile([&update]))).unwrap());
+    }
+    pub(crate) fn scheduled_reader() -> Self {
+        let server = Rc::default();
+        let a = Self::new(&server);
+        a.push(0, b"from scheduler").unwrap();
+        server.page(33, true);
+        Self::new(&server)
+    }
+    pub(crate) fn received(&self) -> Vec<u8> {
+        self.writer().files.borrow()[PATH].clone()
+    }
+}
+
+impl Server {
+    fn page(&self, target: u64, include: bool) {
+        let entries = if include {
+            let mut v = serde_json::to_value(self.remote()).unwrap();
+            v["updatedSeq"] = json!(target);
+            vec![v]
+        } else {
+            vec![]
+        };
+        self.pages.borrow_mut().push_back(
+            json!({"targetCursor":target,"hasMore":false,"nextAfter":null,"entries":entries}),
+        );
+    }
+}
+
+#[test]
+fn offline_create_then_edit_across_root_kinds_and_restart() {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    a.edit(b"offline");
+    let legacy = a.state().dirty.unwrap();
+    assert!(legacy.v3.is_none());
+    a.0.cursor.set(32);
+    server.page(32, false);
+    let result = block_on(a.queue().push(vec![id(2).to_string(); 2], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert_eq!(a.0.cursor.get(), 33);
+    assert!(!result.should_pull_after_push);
+    assert_eq!(server.requests.borrow()[0]["entryIds"], json!([id(2)]));
+    assert_ne!(server.commit.borrow()["mutationId"], legacy.mutation_id);
+    assert!(a.state().editable_v3());
+    let reader = Client::new(&server);
+    reader.writer().compare_bytes.set(true);
+    server.page(33, true);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), b"offline");
+    assert_eq!(reader.0.cursor.get(), 33);
+    // Keep the replacement valid UTF-8 for the buffered plugin writer.
+    let large: Vec<u8> = manifests::sample()
+        .into_iter()
+        .cycle()
+        .take(8 << 20)
+        .map(|b| b' ' + b % 95)
+        .collect();
+    a.edit(&large);
+    let pending = a.state().dirty.unwrap();
+    assert!(pending.queued_block);
+    let resumed = Client::new(&server);
+    a.0.tables.reopen_into(&resumed.0.tables);
+    resumed.0.next.set(400);
+    resumed.write(&large);
+    let result = block_on(resumed.queue().push(vec![], || false)).unwrap();
+    assert!(result.should_pull_after_push);
+    assert_eq!(resumed.0.cursor.get(), 0);
+    assert_ne!(server.commit.borrow()["mutationId"], pending.mutation_id);
+    assert_eq!(server.commit.borrow()["entryId"], json!(id(2)));
+    assert_eq!(server.commit.borrow()["baseRevision"], 1);
+    assert_eq!(server.commit.borrow()["contentRef"]["rootKind"], "manifest");
+    server.page(34, true);
+    block_on(reader.queue().pull(Some(vec![id(2).to_string()]))).unwrap();
+    assert_eq!(reader.received(), large);
+    assert_eq!(reader.0.cursor.get(), 33);
+    server.page(34, true);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.0.cursor.get(), 34);
+    assert_eq!(reader.state().base, resumed.state().base);
+}
+
+#[test]
+fn deferred_or_interrupted_work_stays_pending_and_ambiguous_v2_never_sends() {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    a.edit(b"my note");
+    let before = a.state();
+    a.0.marked.set(true);
+    let result = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 0);
+    a.0.marked.set(false);
+    assert!(block_on(a.queue().push(vec![], || true)).unwrap().has_more);
+    assert!(server.requests.borrow().is_empty());
+    Client::new(&server).push(0, b"someone else").unwrap();
+    server.page(33, true);
+    assert!(block_on(a.queue().push(vec![], || false)).is_err());
+    assert_eq!(server.puts.get(), 1);
+    assert_eq!(a.state(), before);
+    assert_eq!(a.received(), b"my note");
+}
+
+#[test]
+fn queued_rejection_preserves_journal_and_reports_quota_or_stale() {
+    for code in ["quota_exceeded", "stale_revision"] {
+        let server = Rc::default();
+        let a = Client::new(&server);
+        a.edit(b"note");
+        server.page(0, false);
+        server.reject_once.set(Some(code));
+        let result = block_on(a.queue().push(vec![], || false)).unwrap();
+        assert!(
+            a.state()
+                .dirty
+                .is_some_and(|p| p.v3.is_some() && !p.queued_block)
+        );
+        assert_eq!(a.0.cursor.get(), 0);
+        assert_eq!(result.mutations_pushed, 0);
+        if code == "stale_revision" {
+            assert_eq!(result.stale_mutations[0].entry_id, id(2).to_string());
+            assert!(result.should_pull_after_push);
+        } else {
+            assert_eq!(result.stop_reason, Some(StopReason::StorageQuotaExceeded));
+        }
+    }
+}
+
+#[test]
+fn interrupted_upload_restarts_from_the_v3_journal() {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    a.edit(b"retry");
+    server.page(0, false);
+    server.lose_put.set(true);
+    assert!(block_on(a.queue().push(vec![], || false)).is_err());
+    assert!(!a.state().editable_v3());
+    let b = Client::new(&server);
+    a.0.tables.reopen_into(&b.0.tables);
+    b.write(b"retry");
+    let result = block_on(b.queue().push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert_eq!(server.puts.get(), 1);
+    assert_eq!(server.requests.borrow().len(), 1);
+    assert!(b.state().dirty.is_none());
+}
+
+#[test]
+fn invalid_snapshot_or_changed_attachment_cannot_advance_the_cursor() {
+    for field in [
+        "targetCursor",
+        "updatedSeq",
+        "nextAfter",
+        "attachment",
+        "entryIds",
+        "cipher",
+    ] {
+        let b = Client::scheduled_reader();
+        b.0.cursor.set(32);
+        let mut pages = b.0.server.pages.borrow_mut();
+        let page = pages.front_mut().unwrap();
+        let mut ids = None;
+        match field {
+            "targetCursor" => page[field] = json!(31),
+            "updatedSeq" => page["entries"][0][field] = json!(34),
+            "nextAfter" => page[field] = json!({"entryId":id(2),"updatedSeq":33}),
+            "entryIds" => ids = Some(vec![id(3).to_string()]),
+            "cipher" => b.0.server.body.borrow_mut()[2] ^= 1,
+            _ => {}
+        }
+        drop(pages);
+        let mut q = b.queue();
+        let check = || {
+            if field == "attachment" && !b.0.server.requests.borrow().is_empty() {
+                Err("detached".into())
+            } else {
+                Ok(())
+            }
+        };
+        q.check = &check;
+        assert!(block_on(q.pull(ids)).is_err(), "{field}");
+        assert_eq!(b.0.cursor.get(), 32);
+        assert!(b.writer().files.borrow().is_empty());
+    }
+}
+
+#[test]
+fn failed_binary_replacement_preserves_original_and_cursor() {
+    let server = Rc::default();
+    let sender = Client::new(&server);
+    sender.push(0, b"kept").unwrap();
+    let reader = Client::new(&server);
+    reader.writer().compare_bytes.set(true);
+    server.page(33, true);
+    block_on(reader.queue().pull(None)).unwrap();
+    sender.push(1, &manifests::sample()).unwrap();
+    server.page(34, true);
+    assert_eq!(
+        block_on(reader.queue().pull(None)),
+        Err("Binary replacement unavailable".into())
+    );
+    assert_eq!(reader.received(), b"kept");
+    assert_eq!(reader.state().remote.unwrap().revision, 2);
+    assert_eq!(reader.state().base.revision, 1);
+    assert_eq!(reader.0.cursor.get(), 33);
+}
+
+#[test]
+fn legacy_base_requires_exact_authenticated_server_content() {
+    for changed in [true, false] {
+        let server = Rc::default();
+        let a = Client::new(&server);
+        let key = id(2).to_string();
+        let blob = id(100).to_string();
+        let hash = digest(&FileDigest::of(b"before").sha256);
+        let remote = RemoteRow {
+            entry_id: key.clone(),
+            path: Some(PATH.into()),
+            revision: 3,
+            hash: Some(hash.clone()),
+            blob_id: Some(blob.clone()),
+            v3: None,
+            deleted: false,
+            updated_at: 8.,
+        };
+        let mut next = installed(remote);
+        next.base.blob_id = Some(blob.clone());
+        block_on(a.blocks().persist(None, next)).unwrap();
+        a.edit(b"local edit");
+        let before = a.state();
+        let envelope = block_on(a.cipher().encrypt_metadata(
+            &mutation::Metadata {
+                path: PATH.into(),
+                hash: Some(if changed { "aa".repeat(32) } else { hash }),
+            },
+            &mutation::Context {
+                entry_id: &key,
+                revision: 3,
+                op: Operation::Upsert,
+                blob_id: Some(&blob),
+            },
+        ))
+        .unwrap();
+        server.pages.borrow_mut().push_back(json!({"targetCursor":32,"hasMore":false,"entries":[{
+            "entryId":key,"updatedSeq":31,"updatedAt":8,"deleted":false,"revision":3,"encryptedMetadata":envelope,
+            "contentRef":{"rootId":blob,"rootKind":"whole"},"rootCipherBytes":50
+        }]}));
+        let result = block_on(a.queue().push(vec![], || false));
+        if changed {
+            assert!(result.is_err());
+            assert_eq!(a.state(), before);
+            assert_eq!(server.puts.get(), 0);
+        } else {
+            assert_eq!(result.unwrap().mutations_pushed, 1);
+            assert_eq!(a.state().base.revision, 4);
+            assert!(a.state().base.v3.is_some());
+        }
+    }
+}
+
+#[test]
+fn an_old_echo_cannot_erase_an_edit_after_a_lost_upload_response() {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    a.push(0, b"first").unwrap();
+    server.page(33, true);
+    a.edit(b"second");
+    server.lose_put.set(true);
+    assert!(block_on(a.queue().push(vec![], || false)).is_err());
+    let pending = a.state();
+    block_on(a.queue().pull(None)).unwrap();
+    assert_eq!(a.state(), pending);
+    assert_eq!(a.received(), b"second");
+    assert_eq!(a.0.cursor.get(), 33);
+    assert_eq!(server.gets.get(), 0);
+}
+
+fn tombstone(seq: u64) -> serde_json::Value {
+    json!({
+        "entryId":id(3), "updatedSeq":seq, "revision":2, "updatedAt":8,
+        "deleted":true, "contentRef":null, "rootCipherBytes":null,
+        "encryptedMetadata":"unopened"
+    })
+}
+
+#[test]
+fn mixed_pages_install_blocks_without_checkpointing_past_deferred_entries() {
+    let reader = Client::scheduled_reader();
+    let server = &reader.0.server;
+    let mut pages = server.pages.borrow_mut();
+    let page = pages.front_mut().unwrap();
+    let block = page["entries"][0].take();
+    let whole = json!({
+        "entryId":id(4), "updatedSeq":32, "revision":1, "updatedAt":8,
+        "deleted":false, "contentRef":{"rootKind":"whole","rootId":id(5)},
+        "rootCipherBytes":50, "encryptedMetadata":"unopened"
+    });
+    page["entries"] = json!([tombstone(31), whole, block]);
+    let replay = page.clone();
+    pages.push_back(replay);
+    drop(pages);
+    for _ in 0..2 {
+        block_on(reader.queue().pull(None)).unwrap();
+        assert_eq!(reader.received(), b"from scheduler");
+        assert_eq!(reader.0.cursor.get(), 30);
+    }
+    assert_eq!(server.requests.borrow()[1]["sinceCursor"], 30);
+    assert_eq!(server.gets.get(), 1);
+}
+
+#[test]
+fn a_deleted_server_entry_is_not_an_available_legacy_create_id() {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    a.edit(b"local");
+    let before = a.state();
+    let mut deleted = tombstone(31);
+    deleted["entryId"] = json!(id(2));
+    server.pages.borrow_mut().push_back(json!({
+        "targetCursor":31, "hasMore":false, "entries":[deleted]
+    }));
+    assert!(block_on(a.queue().push(vec![], || false)).is_err());
+    assert_eq!(a.state(), before);
+    assert_eq!(server.puts.get(), 0);
+}
+
+#[test]
+fn a_deferred_page_keeps_its_cursor_when_the_next_page_installs() {
+    let reader = Client::scheduled_reader();
+    let server = &reader.0.server;
+    let entries: Vec<_> = (10..110)
+        .map(|n| {
+            let mut row = tombstone(31);
+            row["entryId"] = json!(id(n));
+            row
+        })
+        .collect();
+    server.pages.borrow_mut().push_front(json!({
+        "targetCursor":33, "hasMore":true, "entries":entries,
+        "nextAfter":{"updatedSeq":31,"entryId":id(109)}
+    }));
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), b"from scheduler");
+    assert_eq!(reader.0.cursor.get(), 30);
+    assert_eq!(server.requests.borrow()[1]["targetCursor"], 33);
+}
+
+#[test]
+fn incomplete_live_roots_and_tombstones_with_content_reject_the_page() {
+    for field in ["rootCipherBytes", "contentRef", "deleted"] {
+        let reader = Client::scheduled_reader();
+        let mut pages = reader.0.server.pages.borrow_mut();
+        let entry = &mut pages.front_mut().unwrap()["entries"][0];
+        entry[field] = if field == "deleted" {
+            json!(true)
+        } else {
+            json!(null)
+        };
+        drop(pages);
+        assert!(block_on(reader.queue().pull(None)).is_err());
+        assert_eq!(reader.0.cursor.get(), 0);
+        assert!(reader.writer().files.borrow().is_empty());
+    }
+}

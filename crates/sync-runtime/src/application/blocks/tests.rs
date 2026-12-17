@@ -20,6 +20,8 @@ fn id(n: u32) -> Id {
 
 #[derive(Default)]
 struct Server {
+    requests: RefCell<Vec<Value>>,
+    pages: RefCell<std::collections::VecDeque<Value>>,
     manifest: manifests::Storage,
     body: RefCell<Vec<u8>>,
     status: RefCell<Value>,
@@ -53,6 +55,8 @@ impl Server {
 }
 
 struct Device {
+    cursor: Cell<u64>,
+    marked: Cell<bool>,
     server: Rc<Server>,
     writer: MemoryWriter,
     budget: ByteBudget<Vec<u8>, String>,
@@ -66,7 +70,7 @@ struct Device {
 }
 
 #[derive(Clone)]
-struct Client(Rc<Device>);
+pub(crate) struct Client(Rc<Device>);
 impl Client {
     fn new(server: &Rc<Server>) -> Self {
         let writer = MemoryWriter::default();
@@ -74,6 +78,8 @@ impl Client {
         let budget = ByteBudget::bounded(64 << 20, str::to_owned).unwrap();
         Self(Rc::new(Device {
             server: server.clone(),
+            cursor: Cell::default(),
+            marked: Cell::default(),
             writer,
             cache: Rc::new(budget.create_cache(1024).unwrap()),
             budget,
@@ -118,6 +124,24 @@ impl Host for Client {
     type Http = Self;
     fn invalid(message: &str) -> String {
         message.into()
+    }
+    async fn list(&self, request: &crate::pull::Request) -> Result<Page, String> {
+        self.0
+            .server
+            .requests
+            .borrow_mut()
+            .push(serde_json::to_value(request).unwrap());
+        let value = self
+            .0
+            .server
+            .pages
+            .borrow_mut()
+            .pop_front()
+            .expect("missing v3 page");
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+    fn server_code(error: &String) -> Option<String> {
+        Some(error.clone())
     }
     fn transfer_missing(error: &String) -> bool {
         error == "upload_not_found"
@@ -584,3 +608,5 @@ fn expired_receipts_and_unsupported_creation_remain_pending() {
     assert_eq!(b.state().base.revision, 0);
     assert!(b.state().remote.is_some());
 }
+
+mod scheduled;

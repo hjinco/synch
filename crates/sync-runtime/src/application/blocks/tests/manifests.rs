@@ -237,7 +237,7 @@ impl Storage {
     }
 }
 
-fn sample() -> Vec<u8> {
+pub(super) fn sample() -> Vec<u8> {
     let mut x = 0x13579bdfu32;
     (0..4_764_300)
         .map(|_| {

@@ -17,6 +17,9 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub struct Reconcile {
+    // Only an internal local edit can be known never to have been dispatched.
+    #[serde(skip)]
+    pub(in crate::store) queue_block: bool,
     pub entry_id: String,
     #[serde(default)]
     pub local: Option<Row>,
@@ -38,6 +41,10 @@ pub struct Reconcile {
 impl From<&Update> for Reconcile {
     fn from(update: &Update) -> Self {
         Self {
+            queue_block: update
+                .dirty
+                .as_ref()
+                .is_some_and(|d| d.pending.v3.is_some()),
             entry_id: update.entry_id.clone(),
             local: update.local.clone(),
             dirty: update.dirty.as_ref().map(|d| Some(Mutation::from(d))),
@@ -123,7 +130,15 @@ impl Reconcile {
                 match pending {
                     PendingChange::Keep => {}
                     PendingChange::Clear => record.clear_pending(),
-                    PendingChange::Set { mutation, .. } => record.set_pending(mutation),
+                    PendingChange::Set { mutation, .. } => {
+                        record.set_pending(mutation);
+                        if self.queue_block {
+                            record.extra.insert(
+                                super::Record::QUEUED_BLOCK.into(),
+                                mutation.mutation_id.clone().into(),
+                            );
+                        }
+                    }
                 }
                 if let Some(local) = local {
                     record.set_local(local);

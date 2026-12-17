@@ -22,8 +22,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         base: u64,
         expected: FileDigest,
         old: Option<StateRow>,
+        migrate: bool,
     ) -> Result<u64, H::Error> {
-        let prior = old.as_ref().and_then(|s| s.dirty.as_ref());
+        let prior = old
+            .as_ref()
+            .filter(|_| !migrate)
+            .and_then(|s| s.dirty.as_ref());
         if prior.is_some_and(|p| {
             p.op != Operation::Upsert
                 || p.blocked.is_some()
@@ -253,15 +257,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return source.plan(scope, None).await;
         };
         let invalid = || H::invalid("Invalid previous file digest");
-        let hash = base
-            .hash
-            .as_deref()
-            .filter(|s| s.len() == 64 && s.is_ascii())
-            .ok_or_else(invalid)?;
-        let mut sha256 = [0; 32];
-        for (i, b) in sha256.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).map_err(|_| invalid())?;
-        }
+        let sha256 = crate::mutation::parse_digest(base.hash.as_deref().ok_or_else(invalid)?)
+            .map_err(H::invalid)?;
         let length = info.length.ok_or_else(invalid)?;
         if let ContentRef::Block(id) = reference {
             return source

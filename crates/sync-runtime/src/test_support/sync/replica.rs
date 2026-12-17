@@ -15,6 +15,7 @@ type Engine = SyncRuntime<Rc<Server>, Rc<Vault>>;
 
 #[derive(Default)]
 pub(crate) struct Server {
+    pub(super) v3: Cell<bool>,
     cursor: Cell<u64>,
     pub(super) opened: RefCell<Vec<u64>>,
     pub(super) watching_storage: Cell<bool>,
@@ -58,7 +59,11 @@ impl Socket for Rc<Server> {
                 api_version: None,
                 presence: false,
             },
-            protocol: SyncProtocol::V2,
+            protocol: if self.v3.get() {
+                SyncProtocol::V3
+            } else {
+                SyncProtocol::V2
+            },
         })
     }
     fn storage(&self, enabled: bool) -> Result<()> {

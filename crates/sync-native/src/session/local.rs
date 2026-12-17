@@ -67,6 +67,18 @@ impl<S> Writer for LocalIo<S> {
     fn now(&self) -> f64 {
         self.run.now()
     }
+    async fn seal_draft(
+        &self,
+        revision: sync_content::v3::Revision,
+        metadata: &sync_content::v3::Metadata,
+    ) -> Result<String> {
+        let vault = self.access.vault.parse().map_err(invalid)?;
+        self.cipher
+            .v3(vault, sync_content::v3::KeyVersion::MIN)
+            .seal_revision(revision, metadata)
+            .await
+            .map_err(cipher_error)
+    }
     async fn encrypt(
         &self,
         path: &str,

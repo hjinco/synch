@@ -17,6 +17,7 @@ const COMMIT_FAILED: &str = "commit failed";
 
 #[derive(Default)]
 pub(super) struct Network {
+    blocks: RefCell<Option<crate::application::blocks::tests::Client>>,
     pub(super) limit: Cell<Option<u64>>,
     fail_credentials: Cell<Option<&'static str>>,
     fail_pull: Cell<Option<&'static str>>,
@@ -449,6 +450,45 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
         assert!(!a.engine.has_pending_mutations().await.unwrap());
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("retry me"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+impl crate::application::blocks::Session for Device {
+    async fn open_block(
+        &self,
+        _: Rc<replica::Server>,
+        _: operations::FileOperation<&Device>,
+        _: bool,
+    ) -> Result<(
+        sync_content::v3::Id,
+        impl crate::application::blocks::Host<Error = String>,
+    )> {
+        let host = self
+            .live
+            .blocks
+            .borrow()
+            .clone()
+            .ok_or("unexpected v3 operation")?;
+        Ok((
+            "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+            host,
+        ))
+    }
+}
+
+#[test]
+fn negotiated_session_drains_block_queue_and_persists_pull_cursor() {
+    async {
+        let (a, _) = pair();
+        let reader = crate::application::blocks::tests::Client::scheduled_reader();
+        a.live.blocks.replace(Some(reader.clone()));
+        a.engine.start(&a).await.unwrap();
+        assert!(a.engine.core.scheduler.sync_now(&a).await.unwrap());
+        assert_eq!(reader.received(), b"from scheduler");
+        assert_eq!(a.cursor(), 33);
+        assert!(a.live.events.borrow().iter().any(|e| e == "push"));
     }
     .now_or_never()
     .unwrap()

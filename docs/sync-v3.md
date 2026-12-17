@@ -32,10 +32,21 @@ of file size and work per change independently of vault size.
 
 ## 2. Engine integration
 
-Connect [v3 uploads](../crates/sync-runtime/src/application/blocks/upload.rs)
-and [block and manifest downloads](../crates/sync-runtime/src/application/blocks/download.rs)
-to the plugin and CLI sync queues. Preserve the entry ID across root changes
-and give conflict copies new identities.
+Extend the [scheduled v3 queue](../crates/sync-runtime/src/application/blocks/queue.rs)
+beyond creates and same-path edits. Handle renames, tombstones, conflict
+copies, merges, managed configuration and pull-only replicas. Give conflict
+copies new entry IDs. Reconcile stale edits and process independent entries
+when a revision cannot be installed. Replay deferred files when rules change.
+
+Add installation support for legacy whole-file revisions. Scheduled pulls
+currently defer these and tombstones by holding the cursor before the first
+unsupported sequence. Later block and manifest revisions can still install.
+Scans preserve missing v3 entries and same-content rename candidates until
+the queue can publish those operations.
+
+Allow the plugin to seal [local drafts](../crates/sync-runtime/src/mutation/draft.rs)
+offline without refreshing its sync token. Select the active key version
+from the vault keyring before enabling rotation.
 
 Journal the operation ID, source identity, base revision, key versions
 and partition version before scanning. Persist the plan and declaration
@@ -311,8 +322,8 @@ Exercise disk exhaustion on the same volume and across mounted directories.
 
 ### Interruption and installation
 
-Connect the pending remote revision to the sync scheduler. On restart,
-retry incomplete downloads from the beginning with fresh authorization.
+Recover pending installs that fall outside the next incremental
+[listing](../crates/sync-runtime/src/application/blocks/queue/pull.rs).
 Reconcile revisions that are no longer available. Retry individual failed
 block GETs only under a valid lease.
 
@@ -481,7 +492,7 @@ confirmed outcome before retiring the old record.
 | Pending v2 work | Action |
 | --- | --- |
 | Interrupted install or merge | Recover the original operation first. Preserve both versions if recovery cannot safely finish. |
-| Local content change known to be uncommitted | Verify the live source and plan a fresh v3 mutation and transfer. Leave unused v2 staging to server cleanup. |
+| Local content change known to be uncommitted | Extend the [base check](../crates/sync-runtime/src/application/blocks/queue/intent.rs) to pending edits without a recorded size. Leave unused v2 staging to server cleanup. |
 | Unsent rename, deletion or restore | Recheck the base and any restore source, then use the [v3 commit rules](#v3-write-paths). |
 | Blocked solely by `file_too_large` | [Recheck the current edit](#7-quota-and-accounting). Preserve unrelated blocks and exclusions. |
 | Commit may have reached the server | Resolve its outcome before replacing the mutation or uploading bytes. Keep unresolved work pending. |

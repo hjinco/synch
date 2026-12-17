@@ -5,6 +5,7 @@ use sync_content::v3::{EncryptedRevision, MAX_INDEX_CIPHER, OVERHEAD};
 /// The public fields of a live list_entry_states revision. Legacy projections
 /// may also be present, but never select the decoder or object route.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Remote {
     pub entry_id: Id,
@@ -118,7 +119,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             });
             if replay
                 && state.base.revision == remote.revision
-                && state.dirty.as_ref().is_some_and(|p| p.queued_block)
+                && state.base.v3 == row.v3
+                && state.base.hash == row.hash
+                && state.dirty.as_ref().is_some_and(|p| {
+                    p.base_revision == row.revision
+                        && p.base_v3 == row.v3
+                        && p.base_hash == row.hash
+                })
             {
                 return Ok(());
             }
