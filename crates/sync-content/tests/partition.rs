@@ -2,7 +2,7 @@ use sync_content::{
     stream::SequentialSource,
     v3::{
         FileDigest, MAX_BLOCK, MAX_FILE,
-        partition::{Partitioner, scan},
+        partition::{Partitioner, scan, single_block},
     },
 };
 
@@ -87,6 +87,10 @@ fn v1_reference_fragmentation_restart_and_prefix_insertion() {
         })
         .collect();
     verify(&bytes, &LENGTHS);
+    let mut direct = bytes[..LENGTHS[0]].to_vec();
+    assert_eq!(single_block(&direct), Ok(FileDigest::of(&direct)));
+    direct.push(bytes[LENGTHS[0]]);
+    assert_eq!(single_block(&direct), Err("Manifest required"));
 
     let mut worker = Partitioner::default();
     let mut remaining = bytes.as_slice();
@@ -127,6 +131,9 @@ fn empty_short_full_and_overflow_windows() {
     let bytes = vec![0; MAX_BLOCK + 1];
     verify(&bytes[..MAX_BLOCK], &[MAX_BLOCK]);
     verify(&bytes, &[MAX_BLOCK, 1]);
+    assert_eq!(single_block(&bytes), Err("Manifest required"));
+    let full = bytes[..MAX_BLOCK].to_vec();
+    assert_eq!(single_block(&full), Ok(FileDigest::of(&full)));
 }
 
 #[test]

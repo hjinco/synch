@@ -62,6 +62,8 @@ export interface SyncVaultAccess extends FileStats, SyncVaultWriter, SyncVaultPa
   /** A text-only host may decode different source bytes to the same string. */
   canCompareTextForWrite?(expected: string | Uint8Array, path: string): boolean;
   writeTextIfUnchanged?(path: string, expected: string | Uint8Array, replacement: string): Promise<boolean>;
+  /** Enforce maxBytes while reading. Reject a changed source or unconfirmed EOF. */
+  readBlock?(path: string, maxBytes: number): Promise<Uint8Array>;
   readBytes(path: string): Promise<Uint8Array>;
   getFileSize(path: string): Promise<number>;
 }

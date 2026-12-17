@@ -12,6 +12,7 @@ pub(crate) struct MemoryWriter {
     pub(crate) text_writes: Cell<usize>,
     pub(crate) conditional: Cell<bool>,
     pub(crate) race: Cell<bool>,
+    pub(crate) compare_bytes: Cell<bool>,
     pub(crate) staging: super::Gate,
 }
 
@@ -85,10 +86,20 @@ impl Writer for MemoryWriter {
     }
     async fn replace(
         &self,
-        _: &str,
-        _: &Expected<'_, Vec<u8>, String>,
-        _: &String,
+        path: &str,
+        expected: &Expected<'_, Vec<u8>, String>,
+        text: &String,
     ) -> Result<Option<bool>, String> {
-        Ok(self.conditional.get().then_some(false))
+        if !self.conditional.get() {
+            return Ok(None);
+        }
+        if self.compare_bytes.get()
+            && let Expected::Bytes(bytes) = expected
+            && self.files.borrow().get(path) == Some(*bytes)
+        {
+            self.text(path, text).await?;
+            return Ok(Some(true));
+        }
+        Ok(Some(false))
     }
 }

@@ -238,6 +238,8 @@ pub fn count<'a>(records: impl IntoIterator<Item = &'a Record>) -> Progress {
 }
 
 impl Record {
+    pub(super) const QUEUED_BLOCK: &'static str = "queuedBlockMutationId";
+
     pub fn empty(entry_id: String) -> Self {
         Self {
             entry_id,
@@ -311,6 +313,7 @@ impl Record {
     }
 
     pub(super) fn clear_pending(&mut self) {
+        self.extra.remove(Self::QUEUED_BLOCK);
         self.dirty = false;
         self.pending_mutation_id = None;
         self.pending_op = None;

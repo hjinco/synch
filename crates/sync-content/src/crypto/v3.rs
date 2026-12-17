@@ -11,7 +11,6 @@ use crate::{
 use base64::Engine;
 use minicbor::bytes::ByteArray;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use sync_platform::{AES_GCM_TAG_BYTES, Bytes, Crypto};
 
 const METADATA_VERSION: u8 = 2;
@@ -29,7 +28,7 @@ struct Envelope {
 }
 
 /// The exact public fields authenticated by the metadata envelope.
-/// Only the sealing cipher can construct this pair.
+/// Only sealing or authenticating the exact wire revision can construct this pair.
 pub struct SealedRevision {
     revision: Revision,
     wire: String,
@@ -242,6 +241,24 @@ impl<C: Crypto> VaultCipher<'_, C> {
         Ok(wire)
     }
 
+    /// Recover the exact journaled wire bytes for receipt replay. Never
+    /// reseal a mutation while its outcome may be unknown.
+    pub async fn reopen_for_commit(
+        &self,
+        revision: Revision,
+        wire: &str,
+    ) -> Result<(SealedRevision, Metadata), Error<C::Error>> {
+        let envelope = EncryptedRevision::parse(wire).map_err(format)?;
+        let metadata = self.open_revision(revision, &envelope).await?;
+        Ok((
+            SealedRevision {
+                revision,
+                wire: wire.to_owned(),
+            },
+            metadata,
+        ))
+    }
+
     pub async fn open_revision(
         &self,
         revision: Revision,
@@ -443,14 +460,7 @@ fn verify_block(block: Block, plain: &impl Bytes) -> Result<(), &'static str> {
     if plain.len() > MAX_BLOCK || plain.len() != block.length as usize {
         return Err("Wrong block length");
     }
-    let mut hash = Sha256::new();
-    let mut scratch = [0u8; 16 * 1024];
-    for offset in (0..plain.len()).step_by(scratch.len()) {
-        let n = scratch.len().min(plain.len() - offset);
-        plain.read(offset, &mut scratch[..n]);
-        hash.update(&scratch[..n]);
-    }
-    if hash.finalize().as_slice() != block.sha256 {
+    if FileDigest::from_buffer(plain).sha256 != block.sha256 {
         return Err("Wrong block digest");
     }
     Ok(())

@@ -96,6 +96,20 @@ pub struct FileDigest {
 }
 
 impl FileDigest {
+    pub fn from_buffer(bytes: &impl sync_platform::Bytes) -> Self {
+        let mut hash = Sha256::new();
+        let mut scratch = [0u8; 16 * 1024];
+        for offset in (0..bytes.len()).step_by(scratch.len()) {
+            let n = scratch.len().min(bytes.len() - offset);
+            bytes.read(offset, &mut scratch[..n]);
+            hash.update(&scratch[..n]);
+        }
+        Self {
+            length: bytes.len() as u64,
+            sha256: hash.finalize().into(),
+        }
+    }
+
     pub fn of(bytes: &[u8]) -> Self {
         Self {
             length: bytes.len() as u64,

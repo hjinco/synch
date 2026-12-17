@@ -1,0 +1,136 @@
+use crate::{
+    blob::{BlobClient, BlobFetch},
+    connection::Socket,
+    crypto::{self, CryptoHost, JsBytes, SyncCipher},
+    platform::Primitives,
+    push::PushHost,
+    scheduler::Run,
+    vault::Writer,
+};
+use std::rc::Rc;
+use sync_content::v3::Id;
+use sync_runtime::{
+    application::blocks,
+    crypto::Cipher,
+    memory::ByteBudget,
+    operations::FileOperation,
+    push::{
+        commit::{BatchReply, ServerRejection},
+        workspace::Files,
+    },
+    realtime::{NegotiatedSession, V3Mutation},
+    scheduler::connection::Socket as _,
+};
+use wasm_bindgen::JsValue;
+
+type Result<T> = std::result::Result<T, JsValue>;
+
+#[derive(Clone)]
+struct Direct {
+    policy: FileOperation<Run>,
+    socket: Socket,
+    cipher: SyncCipher,
+    writer: Rc<Writer>,
+    http: Rc<BlobClient>,
+}
+
+fn invalid(message: &str) -> JsValue {
+    js_sys::Error::new(message).into()
+}
+
+impl blocks::Session for Run {
+    async fn open_block(
+        &self,
+        socket: Socket,
+        policy: FileOperation<Run>,
+        upload: bool,
+    ) -> Result<(Id, impl blocks::Host<Error = JsValue>)> {
+        let io: &PushHost = self.vault.as_ref();
+        let blobs: &BlobFetch = io.as_ref();
+        let vault = blobs
+            .vault_id(if upload { "upload" } else { "download" })
+            .await?
+            .parse()
+            .map_err(invalid)?;
+        policy.check("block transfer")?;
+        let local: &crate::local::Host = self.vault.as_ref();
+        let primitives: &Primitives = self.vault.as_ref();
+        Ok((
+            vault,
+            Direct {
+                policy,
+                socket,
+                cipher: crypto::open_cipher(local)?,
+                writer: Rc::new(primitives.writer()),
+                http: Rc::new(blobs.blobs()),
+            },
+        ))
+    }
+}
+
+impl Direct {
+    fn primitives(&self) -> &Primitives {
+        self.policy.host.vault.as_ref()
+    }
+}
+
+impl blocks::Host for Direct {
+    type Error = JsValue;
+    type Crypto = CryptoHost;
+    type Bytes = JsBytes;
+    type Writer = Writer;
+    type Http = BlobClient;
+    fn invalid(message: &str) -> JsValue {
+        invalid(message)
+    }
+    fn transfer_missing(error: &Self::Error) -> bool {
+        let get = |name: &str| js_sys::Reflect::get(error, &name.into()).ok();
+        get("status").and_then(|s| s.as_f64()) == Some(404.)
+            && get("code").and_then(|s| s.as_string()).as_deref() == Some("upload_not_found")
+    }
+    fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
+        self.policy.host.live.retry_cache()
+    }
+    fn rejected(&self, error: ServerRejection) -> JsValue {
+        let io: &PushHost = self.policy.host.vault.as_ref();
+        io.rejected(&error)
+    }
+    fn uuid(&self) -> Result<Id> {
+        self.primitives().uuid()?.parse().map_err(invalid)
+    }
+    fn now(&self) -> f64 {
+        self.primitives().now()
+    }
+    fn http(&self) -> &BlobClient {
+        &self.http
+    }
+    fn writer(&self) -> &Writer {
+        &self.writer
+    }
+    fn budget(&self) -> &ByteBudget<JsBytes, JsValue> {
+        &self.policy.host.live.budget
+    }
+    fn cipher(&self) -> &Cipher<CryptoHost> {
+        self.cipher.inner()
+    }
+    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
+        self.policy.check_block(path, upload)?;
+        self.socket.negotiated()
+    }
+    fn comparable(&self, path: &str, bytes: &JsBytes) -> Result<bool> {
+        let files: &crate::platform::VaultFiles = self.policy.host.vault.as_ref();
+        files.comparable(&bytes.0, path)
+    }
+    async fn allowed(&self, path: &str) -> Result<bool> {
+        Ok(
+            !self.policy.excluded(path).await?.excluded()
+                && !self.primitives().hidden(path).await?,
+        )
+    }
+    async fn source(&self, path: &str) -> Result<JsBytes> {
+        self.writer.read_block(path).await
+    }
+    async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply> {
+        self.socket.commit_v3(mutation).await
+    }
+}

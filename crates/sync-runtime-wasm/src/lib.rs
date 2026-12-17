@@ -5,6 +5,7 @@
 mod app;
 mod application;
 mod blob;
+mod blocks;
 mod config;
 mod connection;
 mod coordinator;

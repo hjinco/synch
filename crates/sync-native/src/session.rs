@@ -1,4 +1,5 @@
 //! A single native vault session drives the same application runtime as Wasm.
+mod blocks;
 mod content;
 mod lifecycle;
 mod local;

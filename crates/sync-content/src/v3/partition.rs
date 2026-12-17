@@ -134,6 +134,29 @@ impl Partitioner {
     }
 }
 
+/// The direct writer must still run FastCDC. Even a file smaller than the
+/// maximum window may need a manifest. Empty input is a direct block.
+pub fn single_block(bytes: &impl sync_platform::Bytes) -> Result<FileDigest, &'static str> {
+    if bytes.len() <= MIN_BLOCK {
+        return Ok(FileDigest::from_buffer(bytes));
+    }
+    if bytes.len() > MAX_BLOCK {
+        return Err("Manifest required");
+    }
+    let mut partitioner = Partitioner::default();
+    let mut scratch = [0; 16 * 1024];
+    for offset in (0..bytes.len()).step_by(scratch.len()) {
+        let n = scratch.len().min(bytes.len() - offset);
+        bytes.read(offset, &mut scratch[..n]);
+        partitioner.push(&mut &scratch[..n])?;
+    }
+    let summary = partitioner.finish(|_| Ok(()), |e| e)?;
+    if summary.cuts > 1 {
+        return Err("Manifest required");
+    }
+    Ok(summary.file)
+}
+
 /// Drive the same partitioner from a synchronous snapshot. The callback
 /// stages provisional records only. Discard the plan if this returns Err.
 pub fn scan<S: SequentialSource>(

@@ -3,6 +3,12 @@ use sync_runtime::scheduler::connection;
 use wasm_bindgen::prelude::*;
 
 impl RealtimeSession {
+    pub(crate) async fn commit_v3(
+        &self,
+        item: sync_runtime::realtime::V3Mutation<'_>,
+    ) -> Result<sync_runtime::push::commit::BatchReply, JsValue> {
+        crate::local::decode(self.0.commit_v3(&[item]).await?)
+    }
     pub(crate) fn file_limit(&self) -> u64 {
         self.0.file_limit()
     }

@@ -6,6 +6,7 @@ use crate::{
 };
 use std::cell::Cell;
 pub mod activity;
+pub mod blocks;
 mod transfers;
 pub use transfers::{Downloads, UploadContent};
 mod driver;

@@ -70,6 +70,21 @@ pub(super) enum Decision {
 }
 
 impl Reply {
+    pub(crate) fn single(
+        self,
+        entry: &str,
+        mutation: &str,
+        base: u64,
+    ) -> Result<Result<u64, ServerRejection>, &'static str> {
+        if self.entry_id != entry || self.mutation_id != mutation {
+            return Err("Mismatched block acknowledgement");
+        }
+        match self.outcome.for_base(base)? {
+            Decision::Accepted { cursor, .. } => Ok(Ok(cursor)),
+            Decision::Rejected { error, .. } => Ok(Err(error)),
+        }
+    }
+
     /// Entry identified by a successful wire acknowledgement, before local application.
     pub fn acknowledgement(&self) -> Option<(&str, u64)> {
         match &self.outcome {

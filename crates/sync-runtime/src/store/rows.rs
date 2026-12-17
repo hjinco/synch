@@ -70,6 +70,9 @@ pub struct EntryRow {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Deserialize))]
 pub struct PendingRow {
+    /// A local edit queued behind an acknowledgement, never dispatched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued_block: bool,
     pub mutation_id: String,
     pub entry_id: String,
     pub op: Operation,
@@ -290,6 +293,8 @@ impl Record {
         }
         let status = self.pending_status?;
         Some(PendingRow {
+            queued_block: self.extra.get(Record::QUEUED_BLOCK).and_then(Value::as_str)
+                == self.pending_mutation_id.as_deref(),
             mutation_id: self.pending_mutation_id.clone()?,
             entry_id: self.entry_id.clone(),
             op: self.pending_op?,

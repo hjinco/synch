@@ -1,0 +1,241 @@
+//! One direct-root operation at a time. The caller selects an entry and a
+//! vault key. Neither an upload receipt nor an installation advances a cursor.
+mod download;
+mod session;
+pub use session::{Session, Task};
+mod upload;
+use crate::{
+    Operation, SessionStore,
+    coordinator::{Coordinator, Resources},
+    memory::ByteBudget,
+    mutation::{RevisionInfo, Row},
+    operations::Attachment,
+    push::commit::{BatchReply, ServerRejection},
+    realtime::{NegotiatedSession, SyncProtocol, V3Mutation},
+    rules,
+    store::{self, BaseRow, Lookup, Op, PushWrite, RemoteRow, StateInput, StateRow, Tables},
+    transport::v3::{self as http, Reply},
+    vault::{self, Writer},
+};
+pub use download::Remote;
+use std::fmt::Write as _;
+use sync_content::{
+    ContentRef,
+    crypto::Cipher,
+    v3::{Block, FileDigest, Id, KeyVersion, Metadata, Revision},
+};
+use sync_platform::{Bytes, Crypto};
+
+const SLOT: u64 = 36 * 1024 * 1024;
+
+pub type Cache<B, E> = std::rc::Rc<crate::memory::RetryCache<B, E>>;
+
+#[allow(async_fn_in_trait)]
+pub trait Host: Clone + 'static {
+    type Error: Clone;
+    type Bytes: Bytes + Clone;
+    type Crypto: Crypto<Bytes = Self::Bytes, Error = Self::Error>;
+    type Http: http::Host<Bytes = Self::Bytes, Error = Self::Error>;
+    type Writer: Writer<Bytes = Self::Bytes, Error = Self::Error>;
+
+    fn invalid(message: &str) -> Self::Error;
+    fn transfer_missing(error: &Self::Error) -> bool;
+    fn cache(&self) -> Result<Cache<Self::Bytes, Self::Error>, Self::Error>;
+    fn rejected(&self, error: ServerRejection) -> Self::Error;
+    fn uuid(&self) -> Result<Id, Self::Error>;
+    fn now(&self) -> f64;
+    fn http(&self) -> &Self::Http;
+    fn writer(&self) -> &Self::Writer;
+    fn budget(&self) -> &ByteBudget<Self::Bytes, Self::Error>;
+    fn cipher(&self) -> &Cipher<Self::Crypto>;
+    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession, Self::Error>;
+    /// Byte-preserving comparison is required for conditional text updates.
+    fn comparable(&self, _path: &str, _current: &Self::Bytes) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+    async fn allowed(&self, path: &str) -> Result<bool, Self::Error>;
+    /// A stable, EOF-checked snapshot with a hard MAX_BLOCK bound.
+    async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+    async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply, Self::Error>;
+}
+
+pub struct Blocks<'a, H, T> {
+    host: H,
+    vault: Id,
+    version: KeyVersion,
+    tables: &'a T,
+    coordinator: &'a Coordinator,
+}
+
+impl<S: SessionStore> Attachment<S> {
+    pub fn blocks<H: Host<Error = S::Error>>(
+        &self,
+        host: H,
+        vault: Id,
+        version: KeyVersion,
+    ) -> Blocks<'_, H, impl Tables<Error: Into<S::Error>>> {
+        Blocks {
+            host,
+            vault,
+            version,
+            tables: self.store.tables(),
+            coordinator: &self.state,
+        }
+    }
+}
+
+fn digest(bytes: &[u8; 32]) -> String {
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        write!(hex, "{b:02x}").unwrap();
+    }
+    hex
+}
+
+struct File {
+    revision: Revision,
+    block: Block,
+    path: String,
+    version: KeyVersion,
+}
+
+impl File {
+    fn metadata(&self) -> Metadata {
+        Metadata {
+            path: self.path.clone(),
+            content_key_version: Some(self.version),
+            length: Some(self.block.length.into()),
+            sha256: Some(self.block.sha256),
+        }
+    }
+    fn row(&self, now: f64) -> RemoteRow {
+        RemoteRow {
+            entry_id: self.revision.entry_id.to_string(),
+            revision: self.revision.revision,
+            path: Some(self.path.clone()),
+            deleted: false,
+            blob_id: None,
+            hash: Some(digest(&self.block.sha256)),
+            updated_at: now,
+            v3: Some(Box::new(RevisionInfo {
+                metadata_key_version: self.version,
+                content_key_version: Some(self.version),
+                content_ref: self.revision.content_ref,
+                length: Some(self.block.length.into()),
+            })),
+        }
+    }
+    fn resources(&self) -> Resources {
+        Resources {
+            entries: vec![self.revision.entry_id.to_string()],
+            paths: vec![self.path.clone()],
+        }
+    }
+}
+
+fn installed(row: RemoteRow) -> StateInput {
+    let mut local = Row::from(row.clone());
+    local.revision = None;
+    StateInput {
+        entry_id: row.entry_id.clone(),
+        base: BaseRow {
+            entry_id: row.entry_id.clone(),
+            revision: row.revision,
+            path: row.path.clone(),
+            hash: row.hash.clone(),
+            v3: row.v3.clone(),
+            blob_id: None,
+            deleted: false,
+        },
+        local: Some(local),
+        remote: Some(row),
+        dirty: None,
+    }
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    fn check(&self, path: &str, upload: bool) -> Result<(), H::Error> {
+        if !rules::portable(path) || rules::normalize(path) != path {
+            return Err(H::invalid("Invalid block path"));
+        }
+        vault::writable(self.host.writer(), path)?;
+        self.host.budget().check()?;
+        if self.host.session(path, upload)?.protocol != SyncProtocol::V3 {
+            return Err(H::invalid("Expected v3 block session"));
+        }
+        Ok(())
+    }
+
+    async fn admit(&self, path: &str, upload: bool) -> Result<(), H::Error> {
+        self.check(path, upload)?;
+        if !self.host.allowed(path).await? {
+            return Err(H::invalid("Excluded block path"));
+        }
+        self.check(path, upload)
+    }
+
+    async fn send(
+        &self,
+        path: &str,
+        upload: bool,
+        request: http::Request,
+        body: Option<&H::Bytes>,
+    ) -> Result<Reply<H::Bytes>, H::Error> {
+        let host = self.host.clone();
+        let path = path.to_owned();
+        request
+            .send(self.host.http(), body, move || {
+                host.budget().check()?;
+                host.session(&path, upload)
+            })
+            .await
+    }
+
+    async fn snapshot(&self, id: Id, path: &str) -> Result<Option<StateRow>, H::Error> {
+        let entry = id.to_string();
+        let mut rows = store::read_checked(
+            self.tables,
+            &[
+                Lookup::Id(entry.clone()),
+                Lookup::LocalPath(path.into()),
+                Lookup::RemotePath(path.into()),
+            ],
+        )
+        .await
+        .map_err(Into::into)?
+        .into_iter();
+        let record = rows.next().and_then(|mut matches| matches.pop());
+        if rows.flatten().any(|r| r.entry_id != entry)
+            || record.as_ref().is_some_and(|r| {
+                r.dirty && !r.has_pending()
+                    || [
+                        r.local_path.as_deref(),
+                        r.remote_path.as_deref(),
+                        r.base_path.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|p| p != path)
+            })
+        {
+            return Err(H::invalid("Block path ownership changed"));
+        }
+        Ok(record.map(|r| r.state()))
+    }
+
+    async fn persist(&self, expected: Option<StateRow>, next: StateInput) -> Result<(), H::Error> {
+        self.write_block(PushWrite::observed(expected, next, false))
+            .await
+    }
+
+    async fn write_block(&self, write: PushWrite) -> Result<(), H::Error> {
+        let op = Op::CommitPush(vec![write]);
+        if !store::run(self.tables, op).await.map_err(Into::into)? {
+            return Err(H::invalid("Block snapshot changed"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

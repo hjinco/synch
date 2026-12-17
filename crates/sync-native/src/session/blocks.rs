@@ -1,0 +1,103 @@
+use super::*;
+use connection::Socket as _;
+use sync_content::{
+    stream::{SequentialSource, read_chunks},
+    v3::{Id, MAX_BLOCK},
+};
+use sync_runtime::{
+    application::blocks,
+    push::commit::{BatchReply, ServerRejection},
+    realtime::{NegotiatedSession, V3Mutation},
+};
+
+#[derive(Clone)]
+struct Direct {
+    policy: Policy,
+    socket: Socket,
+}
+
+impl blocks::Session for Run {
+    async fn open_block(
+        &self,
+        socket: Socket,
+        policy: Policy,
+        _: bool,
+    ) -> Result<(Id, impl blocks::Host<Error = Error>)> {
+        let vault = self.access.vault.parse().map_err(invalid)?;
+        Ok((vault, Direct { policy, socket }))
+    }
+}
+
+impl blocks::Host for Direct {
+    type Error = Error;
+    type Crypto = Crypto;
+    type Bytes = Vec<u8>;
+    type Writer = Vault;
+    type Http = Access;
+
+    fn invalid(message: &str) -> Error {
+        invalid(message)
+    }
+    fn transfer_missing(error: &Self::Error) -> bool {
+        matches!(error, Error::Remote{status:Some(404),code,realtime:false,..} if code=="upload_not_found")
+    }
+    fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
+        self.policy.host.live.retry_cache()
+    }
+    fn rejected(&self, error: ServerRejection) -> Error {
+        Error::Remote {
+            code: error.code,
+            message: error.message,
+            realtime: true,
+            status: None,
+        }
+    }
+    fn uuid(&self) -> Result<Id> {
+        Id::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(invalid)
+    }
+    fn now(&self) -> f64 {
+        local::now()
+    }
+    fn http(&self) -> &Access {
+        &self.policy.host.access
+    }
+    fn writer(&self) -> &Vault {
+        &self.policy.host.vault
+    }
+    fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
+        &self.policy.host.live.budget
+    }
+    fn cipher(&self) -> &Cipher<Crypto> {
+        &self.policy.host.cipher
+    }
+    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
+        self.policy.check_block(path, upload)?;
+        self.socket.negotiated()
+    }
+    async fn allowed(&self, path: &str) -> Result<bool> {
+        Ok(!self.policy.excluded(path).await?.excluded() && !self.writer().excluded(path)?)
+    }
+    async fn source(&self, path: &str) -> Result<Vec<u8>> {
+        let vault = self.writer().clone();
+        let path = path.to_owned();
+        blocking_read(move |check| {
+            let mut source = vault.source(&path, None)?;
+            if source.length() > MAX_BLOCK as u64 {
+                return Err(invalid("Manifest required"));
+            }
+            let mut bytes = Vec::with_capacity(source.length() as usize);
+            read_chunks(&mut source, &mut [0; 16 * 1024], |chunk| {
+                check()?;
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            Ok(bytes)
+        })
+        .await
+    }
+    async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply> {
+        Ok(serde_json::from_value(
+            self.socket.commit_v3(&[mutation]).await?,
+        )?)
+    }
+}

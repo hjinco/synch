@@ -1,0 +1,221 @@
+use super::*;
+use serde::Deserialize;
+use sync_content::v3::{EncryptedRevision, OVERHEAD};
+
+/// The public fields of a live list_entry_states revision. Legacy projections
+/// may also be present, but never select the decoder or object route.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Remote {
+    pub entry_id: Id,
+    pub revision: u64,
+    pub deleted: bool,
+    pub content_ref: ContentRef<Id>,
+    pub root_cipher_bytes: u64,
+    pub encrypted_metadata: String,
+    pub updated_at: f64,
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    async fn authenticate(&self, remote: &Remote) -> Result<File, H::Error> {
+        let ContentRef::Block(id) = remote.content_ref else {
+            return Err(H::invalid("Expected a block root"));
+        };
+        if remote.deleted || !crate::is_safe_size(remote.updated_at) {
+            return Err(H::invalid("Invalid direct revision"));
+        }
+        let revision = Revision {
+            entry_id: remote.entry_id,
+            revision: remote.revision,
+            op: Operation::Upsert,
+            content_ref: Some(remote.content_ref),
+        };
+        let envelope = EncryptedRevision::parse(&remote.encrypted_metadata).map_err(H::invalid)?;
+        let meta = self
+            .host
+            .cipher()
+            .v3(self.vault, self.version)
+            .open_revision(revision, &envelope)
+            .await
+            .map_err(|e| e.into_host(H::invalid))?;
+        let file = meta
+            .file()
+            .ok_or_else(|| H::invalid("Missing authenticated digest"))?;
+        if meta.content_key_version != Some(self.version)
+            || remote.root_cipher_bytes != file.length + OVERHEAD as u64
+        {
+            return Err(H::invalid("Incompatible direct block key or size"));
+        }
+        Ok(File {
+            revision,
+            block: Block {
+                id,
+                length: file.length as u32,
+                sha256: file.sha256,
+            },
+            path: meta.path,
+            version: self.version,
+        })
+    }
+
+    async fn fetch(
+        &self,
+        remote: &Remote,
+        target: &File,
+    ) -> Result<crate::blob::VerifiedContent<H::Bytes>, H::Error> {
+        let path = &target.path;
+        let request = http::direct(
+            remote.content_ref,
+            remote.entry_id,
+            remote.revision,
+            remote.root_cipher_bytes as usize,
+        )
+        .map_err(H::invalid)?;
+        let Reply::Ciphertext(bytes) = self.send(path, false, request, None).await? else {
+            return Err(H::invalid("Expected block ciphertext"));
+        };
+        let content = self
+            .host
+            .cipher()
+            .v3(self.vault, self.version)
+            .open_direct(target.block, &bytes)
+            .await
+            .map_err(|e| e.into_host(H::invalid))?;
+        Ok(content)
+    }
+
+    /// The remote side records an interrupted install. Leave the original
+    /// base and local ownership unchanged until conditional publication.
+    pub async fn install(&self, remote: &Remote) -> Result<(), H::Error> {
+        let target = self.authenticate(remote).await?;
+        let path = &target.path;
+        self.admit(path, false).await?;
+        let row = target.row(remote.updated_at);
+        let resources = target.resources();
+        let _slot = self.host.budget().request_bounded(SLOT).await?;
+        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.check(path, false)?;
+        let old = self.snapshot(remote.entry_id, path).await?;
+        let replay = old
+            .as_ref()
+            .and_then(|s| s.remote.as_ref())
+            .is_some_and(|stored| {
+                // A push acknowledgement has no server timestamp.
+                let mut incoming = row.clone();
+                incoming.updated_at = stored.updated_at;
+                stored == &incoming
+            });
+        if let Some(state) = &old {
+            if state.base.revision > remote.revision
+                || (!replay
+                    && state
+                        .remote
+                        .as_ref()
+                        .is_some_and(|r| r.revision >= remote.revision))
+            {
+                return Err(H::invalid("Conflicting local block revision"));
+            }
+            let matches_local = state.local.as_ref().is_some_and(|l| {
+                !l.deleted && l.path == row.path && l.v3 == row.v3 && l.hash == row.hash
+            });
+            if replay
+                && state.base.revision == remote.revision
+                && state.dirty.as_ref().is_some_and(|p| p.queued_block)
+            {
+                return Ok(());
+            }
+            if let Some(pending) = &state.dirty {
+                // A lost commit response can be resolved by the exact authenticated
+                // revision, even after the server has removed the transfer.
+                if !matches_local
+                    || pending.blocked.is_some()
+                    || pending.base_revision != remote.revision - 1
+                    || pending.op != Operation::Upsert
+                    || pending.v3 != row.v3
+                    || pending.hash != row.hash
+                    || pending.encrypted_metadata != remote.encrypted_metadata
+                    || pending.queued_block
+                {
+                    return Err(H::invalid("Conflicting pending edit"));
+                }
+                return self.acknowledge(old.unwrap(), &target, row, false).await;
+            }
+            if replay && state.base.revision == remote.revision && matches_local {
+                return Ok(());
+            }
+        }
+        drop(guard);
+        let content = self.fetch(remote, &target).await?;
+        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.admit(path, false).await?;
+        if self.snapshot(remote.entry_id, path).await? != old {
+            return Err(H::invalid("Changed block destination"));
+        }
+        self.publish(path, old, row, replay, content).await
+    }
+
+    async fn publish(
+        &self,
+        path: &str,
+        old: Option<StateRow>,
+        row: RemoteRow,
+        replay: bool,
+        content: crate::blob::VerifiedContent<H::Bytes>,
+    ) -> Result<(), H::Error> {
+        let writer = self.host.writer();
+        let expected = old.as_ref().and_then(|s| s.local.as_ref());
+        let mut intent = old
+            .clone()
+            .unwrap_or_else(|| store::Record::empty(row.entry_id.clone()).state());
+        intent.remote = Some(row.clone());
+        let mut already_installed = false;
+        let mut previous = None;
+        if writer.exists(path).await? {
+            if !replay && expected.is_none() {
+                return Err(H::invalid("Occupied download path"));
+            }
+            let current = self.host.source(path).await?;
+            let hash = digest(&FileDigest::from_buffer(&current).sha256);
+            if replay && row.hash.as_ref() == Some(&hash) {
+                already_installed = true;
+            } else if rules::auto_merge(path)
+                && self.host.comparable(path, &current)?
+                && expected.is_some_and(|l| {
+                    !l.deleted
+                        && l.path.as_ref() == row.path.as_ref()
+                        && l.hash.as_ref() == Some(&hash)
+                        && intent.base.hash == l.hash
+                        && !intent.base.deleted
+                })
+            {
+                previous = Some(current);
+            } else {
+                return Err(H::invalid("Unresolved block replacement"));
+            }
+        } else if expected.is_some() {
+            return Err(H::invalid("Local file was removed"));
+        }
+        self.admit(path, false).await?;
+        self.persist(old, intent.clone().into()).await?;
+        if !already_installed {
+            vault::parents(writer, path).await?;
+            self.admit(path, false).await?;
+            let result = if let Some(current) = previous {
+                let text = H::Writer::decode(content.bytes())
+                    .ok_or_else(|| H::invalid("Binary replacement unavailable"))?;
+                writer
+                    .replace(path, &vault::Expected::Bytes(&current), &text)
+                    .await?
+            } else {
+                writer
+                    .create(path, content.bytes(), &self.host.uuid()?.to_string())
+                    .await?
+            };
+            if result != Some(true) {
+                return Err(H::invalid("Conditional block installation declined"));
+            }
+        }
+        self.admit(path, false).await?;
+        self.persist(Some(intent), installed(row)).await
+    }
+}

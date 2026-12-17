@@ -20,6 +20,8 @@ extern "C" {
     async fn exists(this: &Writer, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn mkdir(this: &Writer, path: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, getter, js_name = readBlock)]
+    fn block_reader(this: &Writer) -> Result<Option<Function>, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readBytes)]
     async fn read(this: &Writer, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = writeBinary)]
@@ -40,6 +42,21 @@ extern "C" {
     fn new(label: &str, options: &Object) -> Result<TextDecoder, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn decode(this: &TextDecoder, bytes: &Uint8Array) -> Result<JsString, JsValue>;
+}
+
+impl Writer {
+    pub(crate) async fn read_block(&self, path: &str) -> Result<JsBytes, JsValue> {
+        let read = self
+            .block_reader()?
+            .ok_or_else(|| Error::new("Bounded file reads unavailable"))?;
+        let limit = sync_content::v3::MAX_BLOCK as u32;
+        let value = read.call2(self, &path.into(), &limit.into())?;
+        let buffer = bytes(JsFuture::from(Promise::resolve(&value)).await?)?;
+        if buffer.0.length() > limit {
+            return Err(Error::new("Block exceeds read limit").into());
+        }
+        Ok(buffer)
+    }
 }
 
 impl vault::Writer for Writer {

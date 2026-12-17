@@ -8,6 +8,8 @@ use serde_json::Value;
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PushWrite {
+    #[serde(skip)]
+    queue_block: bool,
     /// The snapshot the write was prepared from, or `null` for a new entry.
     #[serde(deserialize_with = "Expected::from_host")]
     expected: Expected,
@@ -58,10 +60,16 @@ impl Expected {
 impl PushWrite {
     pub(crate) fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
         Self {
+            queue_block: false,
             expected: Expected::Observed(expected.map(Box::new)),
             next,
             blob,
         }
+    }
+
+    pub(crate) fn queue_block(mut self) -> Self {
+        self.queue_block = true;
+        self
     }
 
     // The expected snapshot is checked inside the transaction. An unchanged
@@ -114,6 +122,21 @@ pub(super) fn apply(
                 ));
             }
             record.extra.clone_from(&current.extra);
+        }
+        // Both native and JS stores preserve extra fields. Bind this marker to
+        // one mutation so unrelated writes can never mark a later upload unsent.
+        if write.queue_block {
+            let id = record
+                .pending_mutation_id
+                .as_ref()
+                .ok_or_else(|| Invalid("Missing queued block".into()))?;
+            record
+                .extra
+                .insert(Record::QUEUED_BLOCK.into(), Value::String(id.clone()));
+        } else if record.pending_mutation_id.as_ref()
+            != current.and_then(|r| r.pending_mutation_id.as_ref())
+        {
+            record.extra.remove(Record::QUEUED_BLOCK);
         }
         draft.set(&write.next.entry_id, Some(record));
         if write.blob {

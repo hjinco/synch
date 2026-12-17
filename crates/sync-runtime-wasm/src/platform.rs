@@ -13,6 +13,7 @@ extern "C" {
     // wasm-bindgen extends provides typed views without JS wrappers or copies.
     #[wasm_bindgen(
         extends = Primitives,
+        extends = VaultFiles,
         extends = crate::local::Host,
         extends = crate::pull::Host,
         extends = crate::push::PushHost,

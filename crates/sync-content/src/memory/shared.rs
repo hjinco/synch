@@ -69,6 +69,14 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         }
     }
 
+    /// Reject oversized operations even on a budget shared with v2 readers.
+    pub async fn request_bounded(&self, bytes: u64) -> Result<ContentReservation<B, E>, E> {
+        if bytes as f64 > self.inner.borrow().limit {
+            return Err((self.invalid)("Operation exceeds the shared memory limit"));
+        }
+        self.request(bytes as f64).await
+    }
+
     pub fn request(
         &self,
         bytes: f64,
@@ -218,6 +226,15 @@ mod tests {
 
     fn budget() -> ByteBudget<Vec<u8>, String> {
         ByteBudget::new(Some(8.), str::to_owned).unwrap()
+    }
+
+    #[test]
+    fn bounded_requests_cannot_take_an_oversized_exclusive_v2_slot() {
+        let shared = budget();
+        assert!(shared.request_bounded(9).now_or_never().unwrap().is_err());
+        assert_eq!(shared.pending(), 0);
+        assert!(shared.request_bounded(8).now_or_never().unwrap().is_ok());
+        assert!(shared.request(9.).now_or_never().unwrap().is_ok());
     }
 
     #[test]

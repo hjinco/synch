@@ -30,6 +30,17 @@ pub struct Verified<B> {
 /// successful digest check on an authenticated envelope.
 pub struct VerifiedContent<B>(B);
 
+impl<C: Crypto> crate::v3::VaultCipher<'_, C> {
+    /// Bind a direct download to the digest authenticated by its revision.
+    pub async fn open_direct(
+        &self,
+        block: crate::v3::Block,
+        sealed: &C::Bytes,
+    ) -> Result<VerifiedContent<C::Bytes>, crate::crypto::Error<C::Error>> {
+        self.open_block(block, sealed).await.map(VerifiedContent)
+    }
+}
+
 impl<B> VerifiedContent<B> {
     pub fn bytes(&self) -> &B {
         &self.0
