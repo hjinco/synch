@@ -96,10 +96,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .seal_for_commit(target.revision, &target.metadata())
             .await
             .map_err(|e| e.into_host(H::invalid))?;
-        let resources = target.resources();
+        let resources = target.edit_resources(old.as_ref());
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
-        if self.snapshot(entry, path).await? != old {
+        if self.edit_snapshot(entry, path, old.as_ref()).await? != old {
             return Err(H::invalid("Manifest edit changed"));
         }
         source.check().await?;
@@ -202,11 +202,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         fresh: bool,
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
         let path = &target.path;
-        let resources = target.resources();
+        let resources = target.edit_resources(Some(pending));
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
         if self
-            .snapshot(target.revision.entry_id, path)
+            .edit_snapshot(target.revision.entry_id, path, Some(pending))
             .await?
             .as_ref()
             != Some(pending)

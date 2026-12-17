@@ -63,9 +63,25 @@ pub trait Host: Clone + 'static {
     /// A stable, EOF-checked snapshot with a hard MAX_BLOCK bound.
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
     async fn local_hash(&self, path: &str) -> Result<String, Self::Error> {
-        Ok(digest(
-            &FileDigest::from_buffer(&self.source(path).await?).sha256,
-        ))
+        Ok(self.local_digest(path).await?.0)
+    }
+    async fn local_digest(&self, path: &str) -> Result<(String, u64), Self::Error> {
+        let file = FileDigest::from_buffer(&self.source(path).await?);
+        Ok((digest(&file.sha256), file.length))
+    }
+    /// Move verified bytes without overwriting another file. A missing target
+    /// selects recoverable local trash. Hosts without exclusive moves defer.
+    fn supports_move(&self) -> bool {
+        false
+    }
+    async fn move_checked(
+        &self,
+        _from: &str,
+        _to: Option<&str>,
+        _hash: &str,
+        _revision: Revision,
+    ) -> Result<bool, Self::Error> {
+        Ok(false)
     }
     async fn begin_download(
         &self,
@@ -183,9 +199,9 @@ fn installed(row: RemoteRow) -> StateInput {
             hash: row.hash.clone(),
             v3: row.v3.clone(),
             blob_id: None,
-            deleted: false,
+            deleted: row.deleted,
         },
-        local: Some(local),
+        local: (!row.deleted).then_some(local),
         remote: Some(row),
         dirty: None,
     }
@@ -231,30 +247,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     }
 
     async fn snapshot(&self, id: Id, path: &str) -> Result<Option<StateRow>, H::Error> {
+        self.owned(id, &[path]).await
+    }
+
+    async fn owned(&self, id: Id, paths: &[&str]) -> Result<Option<StateRow>, H::Error> {
         let entry = id.to_string();
-        let mut rows = store::read_checked(
-            self.tables,
-            &[
-                Lookup::Id(entry.clone()),
+        let mut lookups = vec![Lookup::Id(entry.clone())];
+        for &path in paths {
+            lookups.extend([
                 Lookup::LocalPath(path.into()),
                 Lookup::RemotePath(path.into()),
-            ],
-        )
-        .await
-        .map_err(Into::into)?
-        .into_iter();
+            ]);
+        }
+        let mut rows = store::read_checked(self.tables, &lookups)
+            .await
+            .map_err(Into::into)?
+            .into_iter();
         let record = rows.next().and_then(|mut matches| matches.pop());
         if rows.flatten().any(|r| r.entry_id != entry)
             || record.as_ref().is_some_and(|r| {
                 r.dirty && !r.has_pending()
                     || [
                         r.local_path.as_deref(),
-                        r.remote_path.as_deref(),
+                        r.remote_path.as_deref().filter(|_| !r.remote_deleted),
                         r.base_path.as_deref(),
                     ]
                     .into_iter()
                     .flatten()
-                    .any(|p| p != path)
+                    .any(|p| !paths.contains(&p))
             })
         {
             return Err(H::invalid("Block path ownership changed"));

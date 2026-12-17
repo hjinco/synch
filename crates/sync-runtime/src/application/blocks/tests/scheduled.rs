@@ -123,7 +123,15 @@ impl Client {
 impl Server {
     fn page(&self, target: u64, include: bool) {
         let entries = if include {
-            let mut v = serde_json::to_value(self.remote()).unwrap();
+            let mut v = if self.commit.borrow()["contentRef"].is_null() {
+                let mut v = self.commit.borrow().clone();
+                v["deleted"] = json!(true);
+                v["updatedAt"] = json!(910);
+                v["revision"] = json!(v["baseRevision"].as_u64().unwrap() + 1);
+                v
+            } else {
+                serde_json::to_value(self.remote()).unwrap()
+            };
             v["updatedSeq"] = json!(target);
             vec![v]
         } else {
@@ -469,3 +477,6 @@ fn incomplete_live_roots_and_tombstones_with_content_reject_the_page() {
         assert!(reader.writer().files.borrow().is_empty());
     }
 }
+
+mod changes;
+mod scan;

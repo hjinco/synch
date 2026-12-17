@@ -2,6 +2,8 @@
 
 ## Added
 
+- On v3 vaults, Synch can upload local renames and deletions without reuploading unchanged files. Remote changes that require moving a local file remain pending in Obsidian.
+
 ## Changed
 
 ## Fixed

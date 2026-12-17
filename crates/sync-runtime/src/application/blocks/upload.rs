@@ -43,7 +43,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Invalid upload edit"));
         }
         let _slot = self.host.budget().request_bounded(SLOT).await?;
-        let old = self.snapshot(entry, path).await?;
+        let old = self.edit_snapshot(entry, path, verified).await?;
         if verified.is_some() && old.as_ref() != verified {
             return Err(H::invalid("Queued edit changed during authorization"));
         }
@@ -100,10 +100,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 )
                 .await?;
             drop(source);
-            let resources = target.resources();
+            let resources = target.edit_resources(snapshot.as_ref());
             let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
             self.admit(path, true).await?;
-            if self.snapshot(entry, path).await? != snapshot {
+            if self.edit_snapshot(entry, path, snapshot.as_ref()).await? != snapshot {
                 return Err(H::invalid("Block edit changed"));
             }
             let fresh = body.is_some();
@@ -121,7 +121,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let state = self.upload(&target, transfer, &sealed, body).await?;
             let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
             self.admit(path, true).await?;
-            if self.snapshot(entry, path).await?.as_ref() != Some(&pending) {
+            if self
+                .edit_snapshot(entry, path, Some(&pending))
+                .await?
+                .as_ref()
+                != Some(&pending)
+            {
                 return Err(H::invalid("Block edit changed"));
             }
             if FileDigest::from_buffer(&self.host.source(path).await?) != expected {
@@ -160,8 +165,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         mutation: Id,
         sealed: &SealedRevision,
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
-        let item =
-            V3Mutation::new(mutation, sealed, V3Proof::Transfer(mutation)).map_err(H::invalid)?;
+        self.commit_with_proof(mutation, sealed, V3Proof::Transfer(mutation))
+            .await
+    }
+
+    pub(super) async fn commit_with_proof(
+        &self,
+        mutation: Id,
+        sealed: &SealedRevision,
+        proof: V3Proof,
+    ) -> Result<Result<u64, ServerRejection>, H::Error> {
+        let item = V3Mutation::new(mutation, sealed, proof).map_err(H::invalid)?;
         let batch = self.host.commit(item).await?;
         let [reply] = batch
             .results
@@ -185,11 +199,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<(), H::Error> {
         let path = &target.path;
         self.send(path, true, transfer.cancel(), None).await?;
-        let resources = target.resources();
+        let resources = target.edit_resources(Some(pending));
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
         if self
-            .snapshot(target.revision.entry_id, path)
+            .edit_snapshot(target.revision.entry_id, path, Some(pending))
             .await?
             .as_ref()
             == Some(pending)
@@ -400,7 +414,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
     }
 
-    fn set_edit(&self, input: &mut StateInput, file: &File, id: Id, sealed: &SealedRevision) {
+    pub(super) fn set_edit(
+        &self,
+        input: &mut StateInput,
+        file: &File,
+        id: Id,
+        sealed: &SealedRevision,
+    ) {
         let row = file.row(self.host.now());
         let mut local = Row::from(row.clone());
         local.revision = None;
@@ -437,14 +457,52 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .unwrap_or_else(|| Record::empty(file.revision.entry_id.to_string()).state())
             .into();
         self.set_edit(&mut input, file, id, sealed);
+        let base = input.base.path.clone();
         self.persist(old, input).await?;
-        self.snapshot(file.revision.entry_id, &file.path)
-            .await?
-            .filter(|s| {
-                s.dirty
-                    .as_ref()
-                    .is_some_and(|p| p.mutation_id == id.to_string())
-            })
-            .ok_or_else(|| H::invalid("Missing block journal"))
+        self.owned(
+            file.revision.entry_id,
+            &[&file.path, base.as_deref().unwrap_or(&file.path)],
+        )
+        .await?
+        .filter(|s| {
+            s.dirty
+                .as_ref()
+                .is_some_and(|p| p.mutation_id == id.to_string())
+        })
+        .ok_or_else(|| H::invalid("Missing block journal"))
+    }
+}
+
+impl File {
+    pub(super) fn edit_resources(&self, state: Option<&StateRow>) -> Resources {
+        let mut resources = self.resources();
+        if let Some(base) = state
+            .and_then(|s| s.base.path.as_ref())
+            .filter(|p| **p != self.path)
+        {
+            resources.paths.push(base.clone());
+        }
+        resources
+    }
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(super) async fn edit_snapshot(
+        &self,
+        entry: Id,
+        path: &str,
+        expected: Option<&StateRow>,
+    ) -> Result<Option<StateRow>, H::Error> {
+        let Some(base) = expected
+            .and_then(|s| s.base.path.as_deref())
+            .filter(|&p| p != path)
+        else {
+            return self.snapshot(entry, path).await;
+        };
+        self.admit(base, true).await?;
+        if self.host.writer().exists(base).await? {
+            return Err(H::invalid("Rename source reappeared"));
+        }
+        self.owned(entry, &[base, path]).await
     }
 }

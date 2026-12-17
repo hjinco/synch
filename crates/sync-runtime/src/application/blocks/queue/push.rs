@@ -67,6 +67,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     },
                 };
                 checkpoint.acknowledge(seq);
+                result.files_deleted += usize::from(p.op == Operation::Delete);
                 progress.completed_entries += 1;
                 (self.report)(progress)?;
                 // An edit during acknowledgement may have queued another revision.
@@ -86,7 +87,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         result.cursor = checkpoint.highest();
         result.should_pull_after_push |= checkpoint.needs_pull();
         result.mutations_pushed = progress.completed_entries;
-        result.files_created_or_updated = progress.completed_entries;
+        result.files_created_or_updated = progress.completed_entries - result.files_deleted;
         progress.total_known = !result.has_more;
         (self.report)(progress)?;
         Ok(result)

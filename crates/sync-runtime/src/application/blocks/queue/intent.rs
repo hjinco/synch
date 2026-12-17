@@ -60,10 +60,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let invalid = || H::invalid("Unresolved v3 queued edit");
         let blocks = &self.blocks;
         let local = state.local.as_ref().ok_or_else(invalid)?;
-        let path = local.path.as_deref().ok_or_else(invalid)?;
         let entry = pending.entry_id.parse().map_err(H::invalid)?;
-        if local.deleted
-            || pending.op != Operation::Upsert
+        if local.deleted != (pending.op == Operation::Delete)
             || local.hash != pending.hash
             || local.v3 != pending.v3
             || local.blob_id != pending.blob_id
@@ -74,6 +72,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             return Err(invalid());
         }
+        if let Some(info) = &pending.v3
+            && (local.deleted
+                || pending
+                    .base_v3
+                    .as_ref()
+                    .is_some_and(|b| info.content_ref == b.content_ref))
+        {
+            return self.metadata_only(state, pending, entry, info).await;
+        }
+        let path = local
+            .path
+            .as_deref()
+            .filter(|_| !local.deleted)
+            .ok_or_else(invalid)?;
         blocks.admit(path, true).await?;
         let length = if let Some(info) = &pending.v3 {
             if pending.queued_block {

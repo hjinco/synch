@@ -41,10 +41,12 @@ pub struct Reconcile {
 impl From<&Update> for Reconcile {
     fn from(update: &Update) -> Self {
         Self {
-            queue_block: update
-                .dirty
-                .as_ref()
-                .is_some_and(|d| d.pending.v3.is_some()),
+            queue_block: update.delete_entry
+                && update.local.as_ref().is_some_and(|l| l.v3.is_some())
+                || update
+                    .dirty
+                    .as_ref()
+                    .is_some_and(|d| d.pending.v3.is_some()),
             entry_id: update.entry_id.clone(),
             local: update.local.clone(),
             dirty: update.dirty.as_ref().map(|d| Some(Mutation::from(d))),

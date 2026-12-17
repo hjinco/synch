@@ -10,7 +10,9 @@ use crate::{
 use serde::Deserialize;
 use std::collections::HashSet;
 
+mod changes;
 mod intent;
+mod metadata;
 mod pull;
 mod push;
 const PAGE: usize = 100;

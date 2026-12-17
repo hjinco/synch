@@ -226,18 +226,24 @@ impl EditIntent<'_> {
     ) -> Result<Prepared, W::Error> {
         let base = self.base;
         let revision = base.and_then(|r| r.revision).unwrap_or(0);
-        let (mutation_id, pending) = if base.is_some_and(|r| r.v3.is_some()) {
-            let pending = self.draft(io, revision).await?;
-            (io.uuid()?, pending)
-        } else {
-            let content = v2::plan(io, &self)?;
-            (
-                io.uuid()?,
-                content
-                    .seal(io, self.entry_id, self.remote_path, revision)
-                    .await?,
-            )
+        // An unsent create has a v3 local row but no remote base.
+        let previous = match &self.edit {
+            Edit::Upsert { previous, .. } => *previous,
+            Edit::Delete => None,
         };
+        let (mutation_id, pending) =
+            if let Some(origin) = base.or(previous).filter(|r| r.v3.is_some()) {
+                let pending = self.draft(io, origin, revision).await?;
+                (io.uuid()?, pending)
+            } else {
+                let content = v2::plan(io, &self)?;
+                (
+                    io.uuid()?,
+                    content
+                        .seal(io, self.entry_id, self.remote_path, revision)
+                        .await?,
+                )
+            };
         let now = io.now();
         let (local_path, stat) = match self.edit {
             Edit::Delete => (None, None),

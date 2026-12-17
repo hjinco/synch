@@ -60,13 +60,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 self.check()?;
                 // Keep the first unsupported sequence in the next incremental
                 // listing, even when subsequent pages install successfully.
-                if item.deleted || matches!(item.content_ref, Some(ContentRef::WholeV2(_))) {
-                    deferred.get_or_insert(item.updated_seq);
+                let seq = item.updated_seq;
+                if !self.apply(item).await? {
+                    deferred.get_or_insert(seq);
                     continue;
                 }
-                let remote = item.live().ok_or_else(|| H::invalid("Missing live root"))?;
                 progress.total_entries += 1;
-                self.blocks.install(&remote).await?;
                 progress.completed_entries += 1;
                 (self.report)(*progress)?;
             }

@@ -34,6 +34,7 @@ struct Server {
     open: Cell<bool>,
     status_error: Cell<Option<&'static str>>,
     edit_on_commit: Cell<bool>,
+    save_on_commit: Cell<Option<&'static str>>,
     cancelled: Cell<bool>,
     cancel_error: Cell<bool>,
     reject_once: Cell<Option<&'static str>>,
@@ -193,6 +194,29 @@ impl Host for Client {
     async fn source(&self, path: &str) -> Result<Vec<u8>, String> {
         self.writer().read(path).await
     }
+    fn supports_move(&self) -> bool {
+        self.writer().conditional.get()
+    }
+    async fn move_checked(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        _: Revision,
+    ) -> Result<bool, String> {
+        let mut files = self.writer().files.borrow_mut();
+        let dest = to.unwrap_or(".trash/deleted");
+        let matches = |bytes: &Vec<u8>| digest(&FileDigest::of(bytes).sha256) == hash;
+        if !files.contains_key(from) {
+            return Ok(files.get(dest).is_some_and(matches));
+        }
+        if files.contains_key(dest) || !matches(&files[from]) {
+            return Ok(false);
+        }
+        let bytes = files.remove(from).unwrap();
+        files.insert(dest.into(), bytes);
+        Ok(true)
+    }
     async fn begin_download(
         &self,
         _path: &str,
@@ -212,11 +236,15 @@ impl Host for Client {
         let s = &self.0.server;
         let m = serde_json::to_value(item).unwrap();
         assert!(!m.to_string().contains(PATH));
-        assert_eq!(m["mutationId"], m["transferId"]);
-        assert_eq!(
-            m["contentRef"]["rootId"],
-            s.status.borrow()["root"]["blobId"]
-        );
+        if m.get("transferId").is_some() {
+            assert_eq!(m["mutationId"], m["transferId"]);
+            assert_eq!(
+                m["contentRef"]["rootId"],
+                s.status.borrow()["root"]["blobId"]
+            );
+        } else {
+            assert!(m.get("versionId").is_none());
+        }
         let revision = m["baseRevision"].as_u64().unwrap() + 1;
         if let Some(code) = s.reject_once.take() {
             let reply = json!({"status":"rejected","entryId":m["entryId"],"mutationId":m["mutationId"],"code":code});
@@ -225,6 +253,12 @@ impl Host for Client {
         let ack = json!({"status":"accepted","entryId":m["entryId"],"mutationId":m["mutationId"],
         "revision":if s.wrong_ack.get(){revision+1}else{revision},"cursor":33});
         s.commit.replace(m);
+        if let Some(path) = s.save_on_commit.take() {
+            self.writer()
+                .files
+                .borrow_mut()
+                .insert(path.into(), b"saved".to_vec());
+        }
         if s.edit_on_commit.get() {
             self.write(b"late edit");
         }
@@ -259,7 +293,8 @@ impl http::Host for Client {
                 let bytes = body.unwrap();
                 let h = r.headers();
                 let transfer = &h["x-synch-mutation-id"];
-                assert_eq!(self.state().dirty.unwrap().mutation_id, *transfer);
+                let state = self.0.tables.get(&h["x-synch-entry-id"]).unwrap().state();
+                assert_eq!(state.dirty.unwrap().mutation_id, *transfer);
                 assert_eq!(r.path(), format!("/v1/sync/transfers/{transfer}"));
                 assert_eq!(
                     h["x-synch-cipher-sha256"],

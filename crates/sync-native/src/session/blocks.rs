@@ -115,10 +115,26 @@ impl blocks::Host for Direct {
         })
         .await
     }
-    async fn local_hash(&self, path: &str) -> Result<String> {
+    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
         let vault = self.writer().clone();
         let path = path.to_owned();
-        blocking_read(move |check| Ok(vault.digest(&path, None, check)?.0)).await
+        blocking_read(move |check| vault.digest(&path, None, check)).await
+    }
+    fn supports_move(&self) -> bool {
+        true
+    }
+    async fn move_checked(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        revision: sync_content::v3::Revision,
+    ) -> Result<bool> {
+        let vault = self.writer().clone();
+        let from = from.to_owned();
+        let to = to.map(str::to_owned);
+        let hash = hash.to_owned();
+        blocking(move || vault.move_checked(&from, to.as_deref(), &hash, revision)).await
     }
     async fn begin_download(
         &self,

@@ -91,6 +91,45 @@ impl Publication<'_> {
 }
 
 impl Vault {
+    // Keep deleted bytes in the vault trash. A write through an open
+    // descriptor after the move must remain recoverable.
+    pub(crate) fn move_checked(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        revision: sync_content::v3::Revision,
+    ) -> Result<bool> {
+        let source = self.target(from)?;
+        let destination = match to {
+            Some(path) => self.target(path)?,
+            None => {
+                let dir = self.path(".trash")?;
+                if !dir.try_exists()? {
+                    crate::app_data::private_dir(&dir)?;
+                    sync_dir(&self.root)?;
+                }
+                self.path(&format!(
+                    ".trash/synch-{}-{}",
+                    revision.entry_id, revision.revision
+                ))?
+            }
+        };
+        if !regular_file(&source)? {
+            return Ok(!source.try_exists()?
+                && regular_file(&destination)?
+                && source::captured_hash(&destination)? == hash);
+        }
+        if !moves::move_if_absent(&source, &destination)? {
+            return Ok(false);
+        }
+        if !regular_file(&destination)? || source::captured_hash(&destination)? != hash {
+            moves::move_if_absent(&destination, &source)?;
+            return Ok(false);
+        }
+        Ok(!source.try_exists()?)
+    }
+
     /// Called with the vault lock held before any scan can observe a missing
     /// source. A crash after installing the replacement can leave both
     /// names behind. A later editor save always wins the destination.
@@ -495,6 +534,49 @@ mod tests {
     fn hash(data: &[u8]) -> String {
         format!("{:x}", Sha256::digest(data))
     }
+    #[test]
+    fn checked_move_preserves_collisions_late_saves_and_deleted_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let v = Vault::new(temp.path(), temp.path()).unwrap();
+        let revision = sync_content::v3::Revision {
+            entry_id: "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+            revision: 2,
+            op: sync_content::Operation::Delete,
+            content_ref: None,
+        };
+        let from = temp.path().join("note.md");
+        let to = temp.path().join("other.md");
+        fs::write(&from, b"original").unwrap();
+        fs::write(&to, b"occupied").unwrap();
+        let expected = hash(b"original");
+        let rename = |digest: &str| {
+            v.move_checked("note.md", Some("other.md"), digest, revision)
+                .unwrap()
+        };
+        assert!(!rename(&expected));
+        assert_eq!(fs::read(&to).unwrap(), b"occupied");
+        fs::remove_file(&to).unwrap();
+        assert!(!rename(&hash(b"previous")));
+        assert_eq!(fs::read(&from).unwrap(), b"original");
+        assert!(rename(&expected));
+        assert!(rename(&expected));
+        for _ in 0..2 {
+            assert!(
+                v.move_checked("other.md", None, &expected, revision)
+                    .unwrap()
+            );
+        }
+        assert!(!to.exists());
+        assert_eq!(
+            fs::read(
+                temp.path()
+                    .join(format!(".trash/synch-{}-2", revision.entry_id))
+            )
+            .unwrap(),
+            b"original"
+        );
+    }
+
     fn staged(vault: &Vault, path: &str, captured: &[u8], expected: &[u8]) -> PathBuf {
         let op = vault
             .path(".synch/merges-v1")

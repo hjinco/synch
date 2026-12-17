@@ -69,6 +69,13 @@ impl<T: Logged> Writer for T {
         self.log().next.set(n);
         Ok(format!("id-{n}"))
     }
+    async fn seal_draft(
+        &self,
+        _: sync_content::v3::Revision,
+        _: &sync_content::v3::Metadata,
+    ) -> Result<String> {
+        Ok("sealed-v3".into())
+    }
     async fn encrypt(
         &self,
         path: &str,

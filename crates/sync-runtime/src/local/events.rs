@@ -51,7 +51,15 @@ async fn deleted<E: Events>(io: &E, path: &str) -> Result<Option<Row>, E::Error>
         .filter(|p| p.op == Operation::Delete)
     {
         if pending.v3.is_some() {
-            return Err(E::invalid("Cannot read a v3 deletion as legacy metadata"));
+            if let Some(state) = io.query(read::state(pending.entry_id)).await?
+                && state.base.path.as_deref() == Some(path)
+            {
+                if !state.editable_v3() {
+                    return Err(E::invalid("Unresolved v3 deletion"));
+                }
+                return Ok(state.local);
+            }
+            continue;
         }
         if io.decrypt(&pending).await? == path {
             return io.query(read::local(pending.entry_id)).await;

@@ -168,6 +168,15 @@ async fn protect_transfers<S: Scan>(
             || e.local.as_ref().is_some_and(|r| r.v3.is_some())
             || e.dirty.as_ref().is_some_and(|r| r.v3.is_some())
         {
+            // An installed tombstone owns no local path. A new file at
+            // the same spelling will receive its own identity.
+            if e.base_is_v3
+                && e.local.is_none()
+                && e.dirty.is_none()
+                && e.remote.as_ref().is_some_and(|r| r.deleted)
+            {
+                continue;
+            }
             let installed = e.base_is_v3
                 && e.dirty.is_none()
                 && e.local
@@ -185,21 +194,41 @@ async fn protect_transfers<S: Scan>(
                 if e.local.is_some() && e.remote.is_none() && e.dirty.is_none() {
                     return Err(S::Local::invalid("Unresolved local v3 file"));
                 }
-                if e.dirty.is_some()
-                    && io
-                        .local()
-                        .query(read::state(e.entry_id.clone()))
-                        .await?
-                        .is_some_and(|s| s.editable_v3())
-                {
+                let pending = if e.dirty.is_some() {
+                    io.local().query(read::state(e.entry_id.clone())).await?
+                } else {
+                    None
+                };
+                if pending.as_ref().is_some_and(|s| s.editable_v3()) {
                     // An unsent draft is already represented by its local side.
                     // Exclusion rules must never clear its pending mutation.
+                    if e.local.as_ref().is_some_and(|r| r.deleted) {
+                        // Keep an unsent deletion unless the file reappeared.
+                        if !e
+                            .remote
+                            .as_ref()
+                            .and_then(|r| r.path.as_deref())
+                            .is_some_and(|p| files.contains(p))
+                        {
+                            continue;
+                        }
+                        e.local = None;
+                    }
                     e.dirty = None;
                 } else {
+                    if let Some(state) = pending
+                        && state
+                            .remote
+                            .as_ref()
+                            .is_some_and(|r| r.revision > state.base.revision)
+                        && let Some(path) = state.conflict_path()
+                    {
+                        files.remove(&path);
+                    }
                     for path in e
                         .local
                         .iter()
-                        .chain(&e.remote)
+                        .chain(e.remote.iter().filter(|r| !r.deleted))
                         .filter_map(|r| r.path.as_deref())
                     {
                         files.remove(path);
@@ -314,11 +343,7 @@ pub(crate) async fn attempt<S: Scan>(
         } else {
             None
         };
-        // A v3 draft can only replace content at the installed path. Keep
-        // both sides of a rename out of the legacy create/delete planner.
-        if renamed.is_some_and(|e| e.base_is_v3)
-            || existing.is_some_and(|r| r.v3.is_some() && r.path.as_ref() != Some(path))
-        {
+        if existing.is_some_and(|r| r.v3.is_some() && r.path.as_ref() != Some(path)) {
             continue;
         }
         let previous = existing.or_else(|| renamed?.local.as_ref());
@@ -343,7 +368,7 @@ pub(crate) async fn attempt<S: Scan>(
         let edit = Edit::Upsert {
             local_path: path,
             hash: &hash,
-            previous,
+            previous: previous.or_else(|| base.filter(|b| b.v3.is_some())),
             stat: Some(file.stat),
         };
         changes.push(
@@ -360,7 +385,7 @@ pub(crate) async fn attempt<S: Scan>(
         summary.files_queued_for_upsert += 1;
     }
     for i in owners.missing {
-        if entries[i].base_is_v3 || reused.contains(&i) {
+        if reused.contains(&i) {
             continue;
         }
         let e = &entries[i];
@@ -381,6 +406,14 @@ pub(crate) async fn attempt<S: Scan>(
             update.local.updated_at = now;
             changes.push(update.into());
             summary.queued_deletes.push(path.to_owned());
+        } else if let Some(local) = e.local.as_ref().filter(|l| l.v3.is_some()) {
+            // Only cancel the unsent create observed by this scan.
+            changes.push(Update {
+                entry_id: e.entry_id.clone(),
+                local: Some(local.clone()),
+                delete_entry: true,
+                ..Default::default()
+            });
         } else {
             changes.clear_pending(e);
         }

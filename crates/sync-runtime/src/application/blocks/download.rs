@@ -18,7 +18,7 @@ pub struct Remote {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    async fn authenticate(&self, remote: &Remote) -> Result<File, H::Error> {
+    pub(super) async fn authenticate(&self, remote: &Remote) -> Result<File, H::Error> {
         if remote.deleted || !crate::is_safe_size(remote.updated_at) {
             return Err(H::invalid("Invalid file revision"));
         }
@@ -87,6 +87,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     /// base and local ownership unchanged until conditional publication.
     pub async fn install(&self, remote: &Remote) -> Result<(), H::Error> {
         let target = self.authenticate(remote).await?;
+        self.install_authenticated(remote, target).await
+    }
+
+    pub(super) async fn install_authenticated(
+        &self,
+        remote: &Remote,
+        target: File,
+    ) -> Result<(), H::Error> {
         let path = &target.path;
         self.admit(path, false).await?;
         let row = target.row(remote.updated_at);

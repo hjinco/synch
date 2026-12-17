@@ -33,16 +33,19 @@ of file size and work per change independently of vault size.
 ## 2. Engine integration
 
 Extend the [scheduled v3 queue](../crates/sync-runtime/src/application/blocks/queue.rs)
-beyond creates and same-path edits. Handle renames, tombstones, conflict
-copies, merges, managed configuration and pull-only replicas. Give conflict
-copies new entry IDs. Reconcile stale edits and process independent entries
-when a revision cannot be installed. Replay deferred files when rules change.
+to merges, managed configuration and pull-only replicas. Handle concurrent
+renames, renames combined with remote content changes and conflicts with
+local saves that have not yet been recorded. Honor the device conflict
+policy and reconcile stale edits before retrying them.
 
-Add installation support for legacy whole-file revisions. Scheduled pulls
-currently defer these and tombstones by holding the cursor before the first
-unsupported sequence. Later block and manifest revisions can still install.
-Scans preserve missing v3 entries and same-content rename candidates until
-the queue can publish those operations.
+Add an exclusive move and recoverable deletion primitive to the Obsidian
+adapter. Until then, [remote changes](../crates/sync-runtime/src/application/blocks/queue/changes.rs)
+that require moving a local file stay deferred on that host. Define retention
+and cleanup for the CLI's recovered files in `.trash`.
+
+Install legacy whole-file revisions and authenticate legacy tombstones.
+Process independent entries when a revision cannot be installed and replay
+deferred files when rules change.
 
 Allow the plugin to seal [local drafts](../crates/sync-runtime/src/mutation/draft.rs)
 offline without refreshing its sync token. Select the active key version
@@ -327,9 +330,12 @@ Recover pending installs that fall outside the next incremental
 Reconcile revisions that are no longer available. Retry individual failed
 block GETs only under a valid lease.
 
-Integrate related renames and conflict copies with the [installation journal](../crates/sync-runtime/src/recovery/host/install.rs)
+Recover interrupted moves and conflict copies when the server has already
+advanced beyond the revision recorded in the entry. Integrate them with the
+[installation journal](../crates/sync-runtime/src/recovery/host/install.rs)
 and [crash recovery](../crates/sync-runtime/src/recovery/host/replay.rs).
-Verify that replay preserves concurrent edits without duplicate conflict copies.
+Exercise saves through open file handles and scans between the move and the
+entry transaction on actual devices.
 
 ## 10. Scaling metadata independently of bytes
 

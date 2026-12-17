@@ -122,6 +122,25 @@ pub struct StateRow {
     pub dirty: Option<PendingRow>,
 }
 
+impl StateRow {
+    // A replay and an intervening scan must agree on the same file name
+    // even when the final entry transaction has not committed.
+    pub(crate) fn conflict_path(&self) -> Option<String> {
+        let path = self.local.as_ref()?.path.as_deref()?;
+        let mutation = self
+            .dirty
+            .as_ref()?
+            .mutation_id
+            .parse::<sync_content::v3::Id>()
+            .ok()?;
+        let (stem, ext) = path
+            .rsplit_once('.')
+            .filter(|(_, e)| !e.contains('/'))
+            .map_or((path, String::new()), |(s, e)| (s, format!(".{e}")));
+        Some(format!("{stem} (conflict {mutation}){ext}"))
+    }
+}
+
 /// A snapshot written back as a whole record.
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]

@@ -1,0 +1,336 @@
+use super::*;
+const MOVED: &str = "folder/moved.md";
+impl Client {
+    fn change(&self, destination: Option<(&str, &[u8])>) {
+        let old = self.state();
+        let previous = old.local.unwrap();
+        let base = old.remote.map(Row::from).unwrap();
+        let path = previous.path.as_deref().unwrap();
+        self.writer().files.borrow_mut().remove(path);
+        let hash;
+        let edit = if let Some((to, bytes)) = destination {
+            self.writer()
+                .files
+                .borrow_mut()
+                .insert(to.into(), bytes.to_vec());
+            hash = digest(&FileDigest::of(bytes).sha256);
+            Edit::Upsert {
+                local_path: to,
+                hash: &hash,
+                previous: Some(&previous),
+                stat: Some(mutation::Stat {
+                    mtime: 45.,
+                    size: bytes.len() as f64,
+                }),
+            }
+        } else {
+            Edit::Delete
+        };
+        let update = block_on(
+            EditIntent {
+                entry_id: &old.entry_id,
+                remote_path: destination.map_or(path, |x| x.0),
+                base: Some(&base),
+                edit,
+            }
+            .prepare(&Local(self), None),
+        )
+        .unwrap()
+        .into();
+        assert!(block_on(store::run(&self.0.tables, Op::reconcile([&update]))).unwrap());
+    }
+}
+
+#[test]
+fn rename_then_delete_commits_only_metadata() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    a.push(0, b"one").unwrap();
+    let root = s.commit.borrow()["contentRef"].clone();
+    a.change(Some((MOVED, b"one")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(a.state().base.path.as_deref(), Some(MOVED));
+    assert_eq!(s.commit.borrow()["contentRef"], root);
+    assert!(!s.commit.borrow().to_string().contains(MOVED));
+    assert!(s.commit.borrow().get("transferId").is_none());
+    a.change(None);
+    let result = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(
+        (result.files_deleted, result.files_created_or_updated),
+        (1, 0)
+    );
+    assert!(s.commit.borrow()["contentRef"].is_null());
+    assert!(s.commit.borrow().get("transferId").is_none());
+    assert_eq!(s.puts.get(), 1);
+    assert!(a.state().base.deleted);
+    assert!(a.state().local.is_none());
+}
+
+#[test]
+fn changed_rename_uploads_and_late_recreation_blocks_delete() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    a.push(0, b"one").unwrap();
+    let root = s.commit.borrow()["contentRef"].clone();
+    a.change(Some((MOVED, b"two")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_ne!(s.commit.borrow()["contentRef"], root);
+    assert_eq!(s.puts.get(), 2);
+    a.change(None);
+    a.writer()
+        .files
+        .borrow_mut()
+        .insert(MOVED.into(), b"new".to_vec());
+    assert!(block_on(a.queue().push(vec![], || false)).is_err());
+    assert!(a.state().dirty.unwrap().queued_block);
+    assert_eq!(a.state().base.revision, 2);
+}
+
+#[test]
+fn metadata_retries_reuse_the_dispatched_mutation() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    a.push(0, b"one").unwrap();
+    a.change(None);
+    s.wrong_ack.set(true);
+    assert!(block_on(a.queue().push(vec![], || false)).is_err());
+    let first = s.commit.take();
+    assert!(!a.state().dirty.unwrap().queued_block);
+    s.wrong_ack.set(false);
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(*s.commit.borrow(), first);
+}
+
+pub(super) fn pair() -> (Client, Client) {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    let b = Client::new(&server);
+    a.push(0, b"initial").unwrap();
+    b.0.next.set(300);
+    server.page(33, true);
+    block_on(b.queue().pull(None)).unwrap();
+    (a, b)
+}
+
+#[test]
+fn remote_metadata_moves_are_no_clobber_and_replay_without_download() {
+    let (a, b) = pair();
+    let server = &a.0.server;
+    a.change(Some((MOVED, b"initial")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    b.writer()
+        .files
+        .borrow_mut()
+        .insert(MOVED.into(), b"other".to_vec());
+    server.page(34, true);
+    block_on(b.queue().pull(None)).unwrap();
+    assert_eq!(b.0.cursor.get(), 33);
+    assert_eq!(b.received(), b"initial");
+    assert_eq!(
+        b.writer().files.borrow_mut().remove(MOVED).unwrap(),
+        b"other"
+    );
+    b.writer().conditional.set(false);
+    server.page(34, true);
+    block_on(b.queue().pull(None)).unwrap();
+    assert_eq!(b.0.cursor.get(), 33);
+    b.writer().conditional.set(true);
+    server.page(34, true);
+    b.0.tables
+        .faults
+        .fail(crate::test_support::faults::Point::BeforeEntryCommit, 2);
+    assert!(block_on(b.queue().pull(None)).is_err());
+    assert_eq!(b.writer().files.borrow()[MOVED], b"initial");
+    assert_eq!(b.state().base.revision, 1);
+    server.page(34, true);
+    block_on(b.queue().pull(None)).unwrap();
+    assert_eq!(b.state().base.path.as_deref(), Some(MOVED));
+    a.change(None);
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    server.page(35, true);
+    block_on(b.queue().pull(None)).unwrap();
+    assert!(!b.writer().files.borrow().contains_key(MOVED));
+    assert!(b.state().base.deleted);
+    assert_eq!(b.0.cursor.get(), 35);
+    assert_eq!(server.gets.get(), 1);
+}
+
+#[test]
+fn competing_edit_is_published_once_under_a_fresh_identity_after_interruption() {
+    for delete in [true, false] {
+        let (a, b) = pair();
+        let server = &a.0.server;
+        b.edit(b"my changes");
+        if delete {
+            a.change(None);
+            block_on(a.queue().push(vec![], || false)).unwrap();
+        } else {
+            a.push(1, b"their changes").unwrap();
+        }
+        server.page(34, true);
+        b.0.tables
+            .faults
+            .fail(crate::test_support::faults::Point::BeforeEntryCommit, 2);
+        assert!(block_on(b.queue().pull(None)).is_err());
+        assert_eq!(b.0.cursor.get(), 33);
+        let restarted = Client::new(server);
+        b.0.tables.reopen_into(&restarted.0.tables);
+        restarted.writer().files.replace(b.writer().files.take());
+        restarted.0.next.set(500);
+        server.page(34, true);
+        block_on(restarted.queue().pull(None)).unwrap();
+        assert!(restarted.state().dirty.is_none());
+        assert_eq!(restarted.state().base.deleted, delete);
+        if !delete {
+            assert_eq!(restarted.received(), b"their changes");
+        }
+        let copies = restarted
+            .writer()
+            .files
+            .borrow()
+            .iter()
+            .filter(|(p, _)| p.contains("(conflict "))
+            .map(|(_, v)| v.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(copies, vec![b"my changes".to_vec()]);
+        let result = block_on(restarted.queue().push(vec![], || false)).unwrap();
+        assert_eq!(result.mutations_pushed, 1);
+        assert_ne!(server.commit.borrow()["entryId"], json!(id(2)));
+        assert_eq!(server.commit.borrow()["baseRevision"], 0);
+        assert!(server.commit.borrow().get("transferId").is_some());
+    }
+}
+
+#[test]
+fn deletion_requires_an_authenticated_revision_and_unchanged_source() {
+    let (a, b) = pair();
+    let server = &a.0.server;
+    a.change(None);
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    server.page(34, true);
+    server.pages.borrow_mut()[0]["entries"][0]["revision"] = json!(3);
+    assert!(block_on(b.queue().pull(None)).is_err());
+    assert_eq!(b.received(), b"initial");
+    b.write(b"unrecorded");
+    server.page(34, true);
+    block_on(b.queue().pull(None)).unwrap();
+    assert_eq!(b.received(), b"unrecorded");
+    assert_eq!(b.0.cursor.get(), 33);
+    assert_eq!(b.state().base.revision, 1);
+}
+
+#[test]
+fn an_authenticated_echo_resolves_lost_metadata_acknowledgements() {
+    for rename in [true, false] {
+        let (a, _) = pair();
+        let server = &a.0.server;
+        a.change(rename.then_some((MOVED, b"initial".as_slice())));
+        server.wrong_ack.set(true);
+        assert!(block_on(a.queue().push(vec![], || false)).is_err());
+        assert!(a.state().dirty.is_some());
+        server.page(34, true);
+        block_on(a.queue().pull(None)).unwrap();
+        assert!(a.state().dirty.is_none());
+        assert_eq!(a.state().base.deleted, !rename);
+        assert_eq!(a.state().base.revision, 2);
+        assert_eq!(server.gets.get(), 1);
+    }
+}
+
+#[test]
+fn a_rename_cannot_publish_a_changed_destination_or_recreated_source() {
+    for path in [PATH, MOVED] {
+        let (a, _) = pair();
+        a.change(Some((MOVED, b"initial")));
+        a.writer()
+            .files
+            .borrow_mut()
+            .insert(path.into(), b"editor".to_vec());
+        let before = a.state();
+        assert!(block_on(a.queue().push(vec![], || false)).is_err());
+        assert_eq!(a.state(), before);
+        assert_eq!(a.writer().files.borrow()[path], b"editor");
+    }
+}
+
+#[test]
+fn a_manifest_rename_does_not_open_another_transfer() {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    let large = manifests::sample();
+    a.push(0, &large).unwrap();
+    let root = server.commit.borrow()["contentRef"].clone();
+    assert_eq!(root["rootKind"], "manifest");
+    a.change(Some((MOVED, &large)));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(server.commit.borrow()["contentRef"], root);
+    assert!(server.commit.borrow().get("transferId").is_none());
+    assert_eq!(a.state().base.path.as_deref(), Some(MOVED));
+}
+
+#[test]
+fn saves_during_metadata_commits_survive_receipts_and_authenticated_echoes() {
+    for lost in [false, true] {
+        for rename in [false, true] {
+            let (a, _) = pair();
+            let server = &a.0.server;
+            let path = if rename { MOVED } else { PATH };
+            a.change(rename.then_some((MOVED, b"initial".as_slice())));
+            server.save_on_commit.set(Some(path));
+            server.wrong_ack.set(lost);
+            let result = block_on(a.queue().push(vec![], || false));
+            if lost {
+                assert!(result.is_err());
+                server.wrong_ack.set(false);
+                server.page(34, true);
+                block_on(a.queue().pull(None)).unwrap();
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(a.writer().files.borrow()[path], b"saved");
+            assert_eq!(a.state().base.deleted, !rename);
+            block_on(a.queue().push(vec![], || false)).unwrap();
+            let commit = server.commit.borrow();
+            assert_eq!(commit["entryId"] == json!(id(2)), rename);
+            assert_eq!(commit["baseRevision"], if rename { 2 } else { 0 });
+            let local = block_on(store::local_at(&a.0.tables, path))
+                .unwrap()
+                .unwrap();
+            assert_eq!(local.hash, Some(digest(&FileDigest::of(b"saved").sha256)));
+        }
+    }
+}
+
+#[test]
+fn unseen_rename_before_delete_only_trashes_the_installed_file() {
+    let (a, b) = pair();
+    a.change(Some((MOVED, b"initial")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    a.change(None);
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    b.writer()
+        .files
+        .borrow_mut()
+        .insert(MOVED.into(), b"unrelated".to_vec());
+    super::scan::scan(&b);
+    let unrelated = block_on(store::local_at(&b.0.tables, MOVED))
+        .unwrap()
+        .unwrap();
+    let server = &a.0.server;
+    b.0.tables
+        .faults
+        .fail(crate::test_support::faults::Point::BeforeEntryCommit, 2);
+    server.page(35, true);
+    assert!(block_on(b.queue().pull(None)).is_err());
+    server.page(35, true);
+    block_on(b.queue().pull(None)).unwrap();
+    assert!(!b.writer().files.borrow().contains_key(PATH));
+    assert_eq!(b.writer().files.borrow()[MOVED], b"unrelated");
+    assert_eq!(
+        block_on(store::local_at(&b.0.tables, MOVED)).unwrap(),
+        Some(unrelated)
+    );
+    assert!(b.state().base.deleted);
+    assert_eq!(b.state().base.path.as_deref(), Some(MOVED));
+    assert_eq!(b.0.cursor.get(), 35);
+}

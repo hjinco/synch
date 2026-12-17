@@ -104,6 +104,9 @@ impl Scan for Vault {
         if handle == 1 && self.fail_second {
             return Err("read failed");
         }
+        if file.path == "v3-renamed.md" {
+            return Ok("aa".repeat(32));
+        }
         let config_handles = self.files.len()..self.files.len() + self.config.len();
         Ok(if config_handles.contains(&handle) {
             "config"
@@ -674,20 +677,27 @@ fn installed_v3() -> Entry {
 
 #[test]
 fn missing_or_renamed_v3_files_preserve_identity_and_allow_other_edits() {
-    for files in [vec!["new.md"], vec!["renamed.md", "new.md"]] {
+    for renamed in [false, true] {
         let mut installed = installed_v3();
-        if files.len() == 1 {
-            for row in installed.local.iter_mut().chain(&mut installed.remote) {
-                row.hash = Some("deleted".into());
-            }
+        installed.entry_id = "00000000-0000-4000-8000-00000000000a".into();
+        for row in installed.local.iter_mut().chain(&mut installed.remote) {
+            row.entry_id = installed.entry_id.clone();
+            row.hash = Some("aa".repeat(32));
+        }
+        let mut files = vec!["new.md"];
+        if renamed {
+            files.push("v3-renamed.md");
         }
         let v = vault(&files, vec![installed]);
         let summary = run(&v);
-        assert!(summary.queued_deletes.is_empty());
-        assert_eq!(summary.files_queued_for_upsert, 1);
+        assert_eq!(summary.queued_deletes.len(), usize::from(!renamed));
+        assert_eq!(summary.files_queued_for_upsert, 1 + usize::from(renamed));
         let updates = v.log.updates.borrow();
-        assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0]["local"]["path"], "new.md");
+        assert_eq!(updates.len(), 2);
+        assert!(updates.iter().any(|u| u["local"]["path"] == "new.md"));
+        assert!(updates.iter().any(|u| u["local"]["entryId"]
+            == "00000000-0000-4000-8000-00000000000a"
+            && u["local"]["deleted"] == !renamed));
     }
 }
 

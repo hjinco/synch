@@ -8,31 +8,48 @@ impl StateRow {
     // Only a fully installed base or an unsent draft can accept an edit.
     // Never discard an ambiguous transfer or interrupted installation.
     pub(crate) fn editable_v3(&self) -> bool {
-        let (Some(local), Some(remote)) = (&self.local, &self.remote) else {
+        let Some(local) = &self.local else {
+            return false;
+        };
+        if let Some(p) = &self.dirty {
+            if !p.queued_block
+                || p.blocked.is_some()
+                || (p.op == Operation::Delete) != local.deleted
+                || local.deleted != local.path.is_none()
+                || p.base_hash != self.base.hash
+                || p.v3.is_none()
+                || p.v3 != local.v3
+                || p.hash != local.hash
+                || p.base_revision != self.base.revision
+                || p.base_v3 != self.base.v3
+            {
+                return false;
+            }
+            // A fresh conflict copy has no remote identity to preserve yet.
+            if self.base.revision == 0 {
+                return !local.deleted
+                    && self.remote.is_none()
+                    && self.base.v3.is_none()
+                    && self.base.hash.is_none()
+                    && self.base.blob_id.is_none()
+                    && p.base_blob_id.is_none();
+            }
+        }
+        let Some(remote) = &self.remote else {
             return false;
         };
         self.base.v3.is_some()
             && !self.base.deleted
             && !remote.deleted
-            && !local.deleted
             && self.base.revision == remote.revision
             && self.base.v3 == remote.v3
             && self.base.hash == remote.hash
             && self.base.path == remote.path
-            && local.path == remote.path
-            && match &self.dirty {
-                None => local.v3 == remote.v3 && local.hash == remote.hash,
-                Some(p) => {
-                    p.queued_block
-                        && p.blocked.is_none()
-                        && p.op == Operation::Upsert
-                        && p.v3.is_some()
-                        && p.v3 == local.v3
-                        && p.hash == local.hash
-                        && p.base_revision == self.base.revision
-                        && p.base_v3 == self.base.v3
-                }
-            }
+            && (self.dirty.is_some()
+                || !local.deleted
+                    && local.path == remote.path
+                    && local.v3 == remote.v3
+                    && local.hash == remote.hash)
     }
 
     pub(crate) fn has_v3(&self) -> bool {
@@ -217,7 +234,10 @@ impl Reconcile {
         }
         if self.delete_entry {
             // The entry may have changed since the legacy scan selected it.
-            if old.is_some_and(Record::has_v3) {
+            if let Some(record) = old.filter(|r| r.has_v3()) {
+                if self.queue_block && record.base_revision == 0 && self.local == record.local() {
+                    return Ok(());
+                }
                 return Err(Invalid("Cannot delete v3 state with a legacy scan".into()));
             }
             return Ok(());
