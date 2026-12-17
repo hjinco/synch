@@ -1,0 +1,270 @@
+//! The file handle and both scratch indexes live on blocking workers.
+//! No vault file bytes are persisted by this pass.
+use super::*;
+use rusqlite::{Connection, params};
+use std::sync::{Arc, Mutex};
+use sync_content::{
+    stream::{RangeSource, SequentialSource, read_chunks},
+    v3::{
+        FileDigest, Id, Page,
+        plan::{self, Origin, Previous, Scope},
+    },
+};
+use sync_runtime::application::blocks::manifest::{PagePlan, Source};
+
+struct Scratch(Connection);
+impl Scratch {
+    fn open() -> Result<Self> {
+        let db = Connection::open("")?;
+        db.execute_batch("PRAGMA cache_size=-1024;
+          CREATE TABLE pages(id BLOB PRIMARY KEY, records BLOB NOT NULL, origins BLOB) WITHOUT ROWID;
+          CREATE TABLE owners(block BLOB PRIMARY KEY,page BLOB NOT NULL) WITHOUT ROWID;
+          CREATE INDEX by_page ON owners(page);
+          BEGIN;")?;
+        Ok(Self(db))
+    }
+    fn remember(&self, id: Id, page: &Page) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO pages(id,records) VALUES(?,?)",
+            params![id.bytes(), page.encode()],
+        )?;
+        Ok(())
+    }
+    fn page(&self, id: Id) -> Result<PagePlan> {
+        let (bytes, flags): (Vec<u8>, Vec<u8>) = self.0.query_row(
+            "SELECT records,origins FROM pages WHERE id=?",
+            [id.bytes()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let page = Page::decode(&bytes)?;
+        let origins = flags
+            .into_iter()
+            .map(|v| match v {
+                0 => Ok(Origin::Verified),
+                1 => Ok(Origin::Fresh),
+                2 => Ok(Origin::Repeated),
+                _ => Err(invalid("Invalid plan origin")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT block FROM owners WHERE page=?")?;
+        let mut creates = std::collections::BTreeSet::new();
+        for row in stmt.query_map([id.bytes()], |r| r.get::<_, [u8; 16]>(0))? {
+            creates.insert(Id::from_bytes(row?)?);
+        }
+        Ok(PagePlan {
+            page,
+            origins,
+            creates,
+        })
+    }
+}
+impl plan::Host for &Scratch {
+    type Error = Error;
+    fn fresh_id(&mut self) -> Result<Id> {
+        Ok(Id::from_bytes(*uuid::Uuid::new_v4().as_bytes())?)
+    }
+    async fn load_page(&mut self, id: Id) -> Result<Page> {
+        let bytes: Vec<u8> =
+            self.0
+                .query_row("SELECT records FROM pages WHERE id=?", [id.bytes()], |r| {
+                    r.get(0)
+                })?;
+        Ok(Page::decode(&bytes)?)
+    }
+    async fn stage_page(&mut self, planned: plan::PlannedPage) -> Result<()> {
+        let id = planned.descriptor.id;
+        if planned.origin == Origin::Fresh {
+            self.remember(id, &planned.page)?;
+        }
+        let flags: Vec<u8> = planned
+            .blocks
+            .iter()
+            .map(|o| match o {
+                Origin::Verified => 0,
+                Origin::Fresh => 1,
+                Origin::Repeated => 2,
+            })
+            .collect();
+        self.0.execute(
+            "UPDATE pages SET origins=? WHERE id=?",
+            params![flags, id.bytes()],
+        )?;
+        // Declaration order follows page IDs, independently of scan order.
+        let mut insert = self.0.prepare_cached(
+            "INSERT INTO owners VALUES(?,?)
+             ON CONFLICT(block) DO UPDATE SET page=min(page,excluded.page)",
+        )?;
+        for (b, o) in planned.page.records().iter().zip(planned.blocks) {
+            if o != Origin::Verified {
+                insert.execute(params![b.id.bytes(), id.bytes()])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Snapshot(Arc<Mutex<(crate::vault::Source, Scratch)>>);
+pub(super) async fn open(
+    vault: Vault,
+    path: String,
+    expected: FileDigest,
+) -> Result<impl Source<Error = Error, Bytes = Vec<u8>>> {
+    blocking(move || {
+        let file = vault.open_source(&path, None)?;
+        if file.length() != expected.length {
+            return Err(Error::StaleLocal);
+        }
+        file.check_identity()?;
+        Ok(Snapshot(Arc::new(Mutex::new((file, Scratch::open()?)))))
+    })
+    .await
+}
+impl Snapshot {
+    async fn with<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut crate::vault::Source, &Scratch, &dyn Fn() -> Result<()>) -> Result<T>
+        + Send
+        + 'static,
+    ) -> Result<T> {
+        let state = self.0.clone();
+        blocking_read(move |check| {
+            let mut locked = state
+                .lock()
+                .map_err(|_| invalid("Interrupted upload plan"))?;
+            let (file, scratch) = &mut *locked;
+            check()?;
+            work(file, scratch, check)
+        })
+        .await
+    }
+}
+impl Source for Snapshot {
+    type Error = Error;
+    type Bytes = Vec<u8>;
+    async fn remember(&mut self, id: Id, page: Page) -> Result<()> {
+        self.with(move |_, db, _| db.remember(id, &page)).await
+    }
+    async fn plan(&mut self, scope: Scope, previous: Option<Previous<'_>>) -> Result<plan::Root> {
+        let (block, manifest) = match previous {
+            Some(Previous::Block(b)) => (Some(b), None),
+            Some(Previous::Manifest(id, m)) => (None, Some((id, m.clone()))),
+            None => (None, None),
+        };
+        self.with(move |file, db, check| {
+            let previous = block
+                .map(Previous::Block)
+                .or_else(|| manifest.as_ref().map(|(id, m)| Previous::Manifest(*id, m)));
+            use futures_executor::block_on;
+            let mut scan = block_on(plan::Scan::new(
+                scope,
+                crate::store::PlanIndex::open()?,
+                db,
+                previous.map(|p| (scope, p)),
+                file.length(),
+            ))?;
+            read_chunks(file, &mut [0; 64 * 1024], |chunk| {
+                check()?;
+                block_on(scan.push(chunk))
+            })?;
+            Ok(block_on(scan.finish())?.0)
+        })
+        .await
+    }
+    async fn page(&self, id: Id) -> Result<PagePlan> {
+        self.with(move |_, db, _| db.page(id)).await
+    }
+    async fn read(&self, offset: u64, length: u32) -> Result<Vec<u8>> {
+        self.with(move |file, _, _| {
+            if length as usize > sync_content::v3::MAX_BLOCK {
+                return Err(invalid("Invalid block length"));
+            }
+            let mut bytes = vec![0; length as usize];
+            file.read_range(offset, &mut bytes)?;
+            Ok(bytes)
+        })
+        .await
+    }
+    async fn check(&self) -> Result<()> {
+        self.with(|file, _, _| file.check_identity()).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plan::{Host, PlannedPage};
+    use std::fs;
+    use sync_content::v3::{Block, KeyVersion, MAX_BLOCK, Members};
+
+    fn id(n: u8) -> Id {
+        format!("00000000-0000-4000-8000-{n:012}").parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn native_pass_spans_windows_and_detects_a_replaced_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.bin");
+        let data = vec![0; MAX_BLOCK + 1];
+        fs::write(&path, &data).unwrap();
+        let vault = Vault::new(dir.path(), dir.path()).unwrap();
+        let expected = FileDigest::of(&data);
+        let mut snapshot = open(vault, "data.bin".into(), expected).await.unwrap();
+        let scope = Scope {
+            vault: id(1),
+            entry: id(2),
+            key_version: KeyVersion::MIN,
+        };
+        let plan = snapshot.plan(scope, None).await.unwrap();
+        assert_eq!(plan.file(), expected);
+        let plan::Root::Manifest { manifest, .. } = plan else {
+            panic!()
+        };
+        let Members::Blocks(blocks) = manifest.members() else {
+            panic!()
+        };
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(snapshot.read(MAX_BLOCK as u64, 1).await.unwrap(), [0]);
+        fs::rename(&path, dir.path().join("previous.bin")).unwrap();
+        fs::write(&path, &data).unwrap();
+        assert_eq!(snapshot.check().await, Err(Error::StaleLocal));
+        assert_eq!(snapshot.read(0, 1).await, Err(Error::StaleLocal));
+    }
+
+    #[tokio::test]
+    async fn lowest_page_declares_a_shared_block_even_if_scanned_last() {
+        let db = Scratch::open().unwrap();
+        let mut host = &db;
+        let block = Block {
+            id: id(1),
+            length: 1 << 20,
+            sha256: [9; 32],
+        };
+        let page = Page::new(vec![block, block]).unwrap();
+        for (n, origin) in [(3, Origin::Fresh), (2, Origin::Repeated)] {
+            host.stage_page(PlannedPage {
+                descriptor: page.descriptor(id(n), 0, 0),
+                origin: Origin::Fresh,
+                page: page.clone(),
+                blocks: vec![origin, Origin::Repeated],
+            })
+            .await
+            .unwrap();
+        }
+        assert!(db.page(id(3)).unwrap().creates.is_empty());
+        assert_eq!(
+            db.page(id(2))
+                .unwrap()
+                .creates
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [block.id]
+        );
+        assert_eq!(
+            db.page(id(3)).unwrap().origins,
+            [Origin::Fresh, Origin::Repeated]
+        );
+        assert_eq!(host.load_page(id(2)).await.unwrap(), page);
+    }
+}

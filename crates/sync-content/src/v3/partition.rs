@@ -137,11 +137,18 @@ impl Partitioner {
 /// The direct writer must still run FastCDC. Even a file smaller than the
 /// maximum window may need a manifest. Empty input is a direct block.
 pub fn single_block(bytes: &impl sync_platform::Bytes) -> Result<FileDigest, &'static str> {
+    direct_digest(bytes)?.ok_or("Manifest required")
+}
+
+/// A bounded snapshot can still contain multiple FastCDC cuts.
+pub fn direct_digest(
+    bytes: &impl sync_platform::Bytes,
+) -> Result<Option<FileDigest>, &'static str> {
     if bytes.len() <= MIN_BLOCK {
-        return Ok(FileDigest::from_buffer(bytes));
+        return Ok(Some(FileDigest::from_buffer(bytes)));
     }
     if bytes.len() > MAX_BLOCK {
-        return Err("Manifest required");
+        return Ok(None);
     }
     let mut partitioner = Partitioner::default();
     let mut scratch = [0; 16 * 1024];
@@ -151,10 +158,7 @@ pub fn single_block(bytes: &impl sync_platform::Bytes) -> Result<FileDigest, &'s
         partitioner.push(&mut &scratch[..n])?;
     }
     let summary = partitioner.finish(|_| Ok(()), |e| e)?;
-    if summary.cuts > 1 {
-        return Err("Manifest required");
-    }
-    Ok(summary.file)
+    Ok((summary.cuts <= 1).then_some(summary.file))
 }
 
 /// Drive the same partitioner from a synchronous snapshot. The callback

@@ -32,11 +32,10 @@ of file size and work per change independently of vault size.
 
 ## 2. Engine integration
 
-Connect the [direct block operations](../crates/sync-runtime/src/application/blocks.rs)
-and [content planner](../crates/sync-content/src/v3/plan.rs) to the plugin
-and CLI sync queues. Use stable, bounded reads for edits, merges and conflict
-copies. Preserve the entry ID across root
-changes and give conflict copies new identities.
+Connect [v3 uploads](../crates/sync-runtime/src/application/blocks/upload.rs)
+and [direct downloads](../crates/sync-runtime/src/application/blocks/download.rs)
+to the plugin and CLI sync queues. Preserve the entry ID across root changes
+and give conflict copies new identities.
 
 Journal the operation ID, source identity, base revision, key versions
 and partition version before scanning. Persist the plan and declaration
@@ -66,9 +65,10 @@ directly without opening a transfer.
 
 ### Page format and compatibility
 
-Feed the [planner](../crates/sync-content/src/v3/plan.rs) verified records
-from the previous revision. Persist its block and [page reuse](sync-block-reuse.md#page-reuse)
-decisions across retries. Use the disk-backed indexes for large plans.
+Persist [block and page reuse](sync-block-reuse.md#page-reuse) decisions
+across restarts. The [native scratch index](../crates/sync-native/src/session/manifest.rs)
+lasts only for the current upload.
+
 Resume at a committed block boundary only after revalidating the source.
 Defer unknown format versions without touching the installed file.
 
@@ -105,8 +105,8 @@ buffers across scans, events, hashing, crypto, transport, installs and retries.
 | Concurrent large blocks across both directions | Start at 2, cap at 3 | 1 |
 | Lookahead descriptors without bytes | 8 | 2 |
 
-Extend the [36 MiB direct block reservation](../crates/sync-runtime/src/application/blocks.rs)
-to manifest transfers. Include the reusable 8 MiB window and EOF probe.
+Measure peak memory against the [36 MiB upload reservation](../crates/sync-runtime/src/application/blocks.rs).
+Include the reusable 8 MiB window, EOF probe and scratch database caches.
 Charge any extra read-ahead separately. For small notes, start with a
 bounded read of up to 1 MiB plus one byte. At confirmed EOF up to the
 minimum cut size, use the sole block directly. Reserve for the actual
@@ -178,22 +178,19 @@ boundaries.
 **Reusable block root.** When the planner selects a verified existing
 block, use the bodyless `reuseRoot` request and commit once sealed.
 
-**Manifest root.** During the first sequential pass, persist block offsets,
-lengths, hashes, distinct IDs, declaration order, exact root size and file
-digest. Journal `transferId` before opening the transfer with a bodyless PUT.
-Follow the [declaration journal](#client-declaration-journal).
-
-During a second sequential pass, check source identity, block lengths and
-hashes against the plan. Upload only missing blocks before their new pages.
-Include the declaring `pageId` for paged blocks. Upload the manifest last
-and call `POST /transfers/{t}/seal`. Revalidate the source before commit.
-Cancel the unpublished plan if the source changes.
+**Manifest root.** Provide stable, bounded streaming reads in the plugin
+for both passes of the [manifest upload](../crates/sync-runtime/src/application/blocks/manifest.rs).
+The [buffered source](../crates/sync-runtime/src/application/blocks/manifest/source.rs)
+requires a bounded host reader and supports only files up to 8 MiB with
+an inline or direct base. Add disk-backed page staging for larger plans.
 
 ### Upload retry and commit
 
-Extend [direct upload recovery](../crates/sync-runtime/src/application/blocks/upload.rs)
-to manifest transfers. Resolve uncertain PUTs from server state before
-resending identical ciphertext. Bound the cache of unacknowledged bytes.
+Extend [manifest recovery](../crates/sync-runtime/src/application/blocks/manifest.rs)
+with a durable [declaration journal](#client-declaration-journal). A restart
+can recover a completed root or replay a commit. An incomplete upload
+currently requires cancellation and a fresh plan. Preserve edits that
+arrive during commit and reconcile the accepted revision before replanning.
 
 If ciphertext is lost, resolve any ambiguous commit before restarting an
 unpublished plan with a new mutation ID and fresh IDs for newly encrypted
@@ -234,16 +231,10 @@ its logical length when known. Manifest size cannot predict assembled size.
 
 ### Client declaration journal
 
-Sort distinct child IDs under each parent independently. Number batches
-from zero with 256 children except for the final remainder. Submit all root
-batches first, then new pages in ascending page ID order. For a block shared
-by several new pages, assign creation to the lowest page ID. The other pages
-can reference the same reservation before confirmation. A reused page has
-no child declarations in this transfer.
-
-Journal the exact IDs, kinds, lengths, creation intent and new page counts
-for replay. Keep each status cursor scoped to its transfer and parent.
-Use the returned missing IDs to resume after a lost response.
+Persist the [declarations](../crates/sync-runtime/src/application/blocks/manifest/transfer.rs)
+before dispatch. Journal exact IDs, kinds, lengths, creation intent and new
+page counts. Keep each status cursor scoped to its transfer and parent.
+Use the returned missing IDs to resume after a restart.
 
 ### History
 

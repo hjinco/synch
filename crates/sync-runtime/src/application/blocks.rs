@@ -1,8 +1,9 @@
-//! One direct-root operation at a time. The caller selects an entry and a
+//! One content operation at a time. The caller selects an entry and a
 //! vault key. Neither an upload receipt nor an installation advances a cursor.
 mod download;
 mod session;
 pub use session::{Session, Task};
+pub mod manifest;
 mod upload;
 use crate::{
     Operation, SessionStore,
@@ -40,6 +41,7 @@ pub trait Host: Clone + 'static {
 
     fn invalid(message: &str) -> Self::Error;
     fn transfer_missing(error: &Self::Error) -> bool;
+    fn transfer_closed(error: &Self::Error) -> bool;
     fn cache(&self) -> Result<Cache<Self::Bytes, Self::Error>, Self::Error>;
     fn rejected(&self, error: ServerRejection) -> Self::Error;
     fn uuid(&self) -> Result<Id, Self::Error>;
@@ -56,6 +58,11 @@ pub trait Host: Clone + 'static {
     async fn allowed(&self, path: &str) -> Result<bool, Self::Error>;
     /// A stable, EOF-checked snapshot with a hard MAX_BLOCK bound.
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+    async fn manifest_source(
+        &self,
+        path: &str,
+        expected: FileDigest,
+    ) -> Result<impl manifest::Source<Error = Self::Error, Bytes = Self::Bytes>, Self::Error>;
     async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply, Self::Error>;
 }
 
@@ -94,18 +101,32 @@ fn digest(bytes: &[u8; 32]) -> String {
 
 struct File {
     revision: Revision,
-    block: Block,
+    file: FileDigest,
     path: String,
     version: KeyVersion,
 }
 
 impl File {
+    fn direct(&self) -> Result<Block, &'static str> {
+        let Some(ContentRef::Block(id)) = self.revision.content_ref else {
+            return Err("Expected a direct block");
+        };
+        Ok(Block {
+            id,
+            length: self
+                .file
+                .length
+                .try_into()
+                .map_err(|_| "Invalid direct length")?,
+            sha256: self.file.sha256,
+        })
+    }
     fn metadata(&self) -> Metadata {
         Metadata {
             path: self.path.clone(),
             content_key_version: Some(self.version),
-            length: Some(self.block.length.into()),
-            sha256: Some(self.block.sha256),
+            length: Some(self.file.length),
+            sha256: Some(self.file.sha256),
         }
     }
     fn row(&self, now: f64) -> RemoteRow {
@@ -115,13 +136,13 @@ impl File {
             path: Some(self.path.clone()),
             deleted: false,
             blob_id: None,
-            hash: Some(digest(&self.block.sha256)),
+            hash: Some(digest(&self.file.sha256)),
             updated_at: now,
             v3: Some(Box::new(RevisionInfo {
                 metadata_key_version: self.version,
                 content_key_version: Some(self.version),
                 content_ref: self.revision.content_ref,
-                length: Some(self.block.length.into()),
+                length: Some(self.file.length),
             })),
         }
     }
@@ -178,12 +199,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         &self,
         path: &str,
         upload: bool,
-        request: http::Request,
+        request: impl std::borrow::Borrow<http::Request>,
         body: Option<&H::Bytes>,
     ) -> Result<Reply<H::Bytes>, H::Error> {
         let host = self.host.clone();
         let path = path.to_owned();
         request
+            .borrow()
             .send(self.host.http(), body, move || {
                 host.budget().check()?;
                 host.session(&path, upload)

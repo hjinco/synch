@@ -18,7 +18,7 @@ pub struct Remote {
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     async fn authenticate(&self, remote: &Remote) -> Result<File, H::Error> {
-        let ContentRef::Block(id) = remote.content_ref else {
+        let ContentRef::Block(_) = remote.content_ref else {
             return Err(H::invalid("Expected a block root"));
         };
         if remote.deleted || !crate::is_safe_size(remote.updated_at) {
@@ -48,11 +48,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         Ok(File {
             revision,
-            block: Block {
-                id,
-                length: file.length as u32,
-                sha256: file.sha256,
-            },
+            file,
             path: meta.path,
             version: self.version,
         })
@@ -78,7 +74,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .host
             .cipher()
             .v3(self.vault, self.version)
-            .open_direct(target.block, &bytes)
+            .open_direct(target.direct().map_err(H::invalid)?, &bytes)
             .await
             .map_err(|e| e.into_host(H::invalid))?;
         Ok(content)

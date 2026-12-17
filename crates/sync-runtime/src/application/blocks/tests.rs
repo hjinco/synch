@@ -1,4 +1,5 @@
 use super::*;
+mod manifests;
 use crate::{
     realtime::{Capabilities, Deployment},
     store::fixture::{Memory, block_on},
@@ -19,6 +20,7 @@ fn id(n: u32) -> Id {
 
 #[derive(Default)]
 struct Server {
+    manifest: manifests::Storage,
     body: RefCell<Vec<u8>>,
     status: RefCell<Value>,
     commit: RefCell<Value>,
@@ -116,6 +118,9 @@ impl Host for Client {
     fn transfer_missing(error: &String) -> bool {
         error == "upload_not_found"
     }
+    fn transfer_closed(error: &String) -> bool {
+        error == "upload_closed"
+    }
     fn cache(&self) -> Result<Rc<crate::memory::RetryCache<Vec<u8>, String>>, String> {
         Ok(self.0.cache.clone())
     }
@@ -160,6 +165,14 @@ impl Host for Client {
     async fn source(&self, path: &str) -> Result<Vec<u8>, String> {
         self.writer().read(path).await
     }
+    async fn manifest_source(
+        &self,
+        path: &str,
+        expected: sync_content::v3::FileDigest,
+    ) -> std::result::Result<impl manifest::Source<Error = String, Bytes = Self::Bytes>, String>
+    {
+        manifests::Snapshot::open(self.clone(), path, expected).await
+    }
     async fn commit(&self, item: V3Mutation<'_>) -> Result<BatchReply, String> {
         let s = &self.0.server;
         let m = serde_json::to_value(item).unwrap();
@@ -198,6 +211,14 @@ impl http::Host for Client {
         check()?;
         let s = &self.0.server;
         assert!(!serde_json::to_string(r).unwrap().contains(PATH));
+        if r.headers()
+            .get("x-synch-root-kind")
+            .is_some_and(|k| k == "manifest")
+            || s.status.borrow()["root"]["kind"] == "manifest"
+                && !r.headers().contains_key("x-synch-root-kind")
+        {
+            return s.manifest.execute(self, r, body);
+        }
         match r.method() {
             "PUT" => {
                 let bytes = body.unwrap();

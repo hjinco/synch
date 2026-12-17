@@ -1,5 +1,6 @@
 mod conditional;
 mod source;
+pub(crate) use source::Source;
 mod staging;
 use crate::Error;
 use chrono::{Datelike, Local, Timelike};

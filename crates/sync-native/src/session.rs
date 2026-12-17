@@ -3,6 +3,7 @@ mod blocks;
 mod content;
 mod lifecycle;
 mod local;
+mod manifest;
 mod pull;
 mod push;
 mod recovery;

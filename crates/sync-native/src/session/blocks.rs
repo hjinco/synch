@@ -41,6 +41,9 @@ impl blocks::Host for Direct {
     fn transfer_missing(error: &Self::Error) -> bool {
         matches!(error, Error::Remote{status:Some(404),code,realtime:false,..} if code=="upload_not_found")
     }
+    fn transfer_closed(error: &Self::Error) -> bool {
+        matches!(error, Error::Remote{status:Some(409),code,realtime:false,..} if code=="upload_closed")
+    }
     fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
         self.policy.host.live.retry_cache()
     }
@@ -94,6 +97,13 @@ impl blocks::Host for Direct {
             Ok(bytes)
         })
         .await
+    }
+    async fn manifest_source(
+        &self,
+        path: &str,
+        expected: sync_content::v3::FileDigest,
+    ) -> Result<impl blocks::manifest::Source<Error = Error, Bytes = Self::Bytes>> {
+        manifest::open(self.writer().clone(), path.to_owned(), expected).await
     }
     async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply> {
         Ok(serde_json::from_value(

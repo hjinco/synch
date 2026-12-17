@@ -74,6 +74,12 @@ impl Direct {
     }
 }
 
+fn transfer_error(error: &JsValue, status: f64, code: &str) -> bool {
+    let get = |name: &str| js_sys::Reflect::get(error, &name.into()).ok();
+    get("status").and_then(|s| s.as_f64()) == Some(status)
+        && get("code").and_then(|s| s.as_string()).as_deref() == Some(code)
+}
+
 impl blocks::Host for Direct {
     type Error = JsValue;
     type Crypto = CryptoHost;
@@ -84,9 +90,10 @@ impl blocks::Host for Direct {
         invalid(message)
     }
     fn transfer_missing(error: &Self::Error) -> bool {
-        let get = |name: &str| js_sys::Reflect::get(error, &name.into()).ok();
-        get("status").and_then(|s| s.as_f64()) == Some(404.)
-            && get("code").and_then(|s| s.as_string()).as_deref() == Some("upload_not_found")
+        transfer_error(error, 404., "upload_not_found")
+    }
+    fn transfer_closed(error: &Self::Error) -> bool {
+        transfer_error(error, 409., "upload_closed")
     }
     fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
         self.policy.host.live.retry_cache()
@@ -129,6 +136,13 @@ impl blocks::Host for Direct {
     }
     async fn source(&self, path: &str) -> Result<JsBytes> {
         self.writer.read_block(path).await
+    }
+    async fn manifest_source(
+        &self,
+        path: &str,
+        expected: sync_content::v3::FileDigest,
+    ) -> Result<impl blocks::manifest::Source<Error = JsValue, Bytes = Self::Bytes>> {
+        blocks::manifest::Buffered::open(self.clone(), path, expected).await
     }
     async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply> {
         self.socket.commit_v3(mutation).await

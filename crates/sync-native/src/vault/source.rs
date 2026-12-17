@@ -86,14 +86,14 @@ pub(super) fn captured_hash(path: &Path) -> Result<String> {
     Capture::open(path)?.hash(path)
 }
 
-struct Source<'a> {
-    vault: &'a Vault,
-    path: &'a str,
+pub(crate) struct Source {
+    vault: Vault,
+    path: String,
     file: same_file::Handle,
     before: fs::Metadata,
 }
 
-impl SequentialSource for Source<'_> {
+impl SequentialSource for Source {
     type Error = Error;
     fn length(&self) -> u64 {
         self.before.len()
@@ -103,7 +103,7 @@ impl SequentialSource for Source<'_> {
         if after.len() != self.before.len() || after.modified()? != self.before.modified()? {
             return Err(Error::StaleLocal);
         }
-        check_identity(&self.file, self.vault.target(self.path)?)
+        check_identity(&self.file, self.vault.target(&self.path)?)
     }
     fn read_next(&mut self, buffer: &mut [u8]) -> Result<usize> {
         if buffer.is_empty() {
@@ -119,7 +119,7 @@ impl SequentialSource for Source<'_> {
     }
 }
 
-impl RangeSource for Source<'_> {
+impl RangeSource for Source {
     fn read_range(&mut self, offset: u64, buffer: &mut [u8]) -> Result<()> {
         if offset
             .checked_add(buffer.len() as u64)
@@ -143,7 +143,7 @@ impl RangeSource for Source<'_> {
 }
 
 impl Vault {
-    fn open_source<'a>(&'a self, path: &'a str, expected: Option<Stat>) -> Result<Source<'a>> {
+    pub(crate) fn open_source(&self, path: &str, expected: Option<Stat>) -> Result<Source> {
         let (file, before) = open_regular(self.target(path)?)?;
         if before.len() > sync_platform::MAX_SAFE_INTEGER {
             return Err(Error::Local("Invalid source length".into()));
@@ -156,8 +156,8 @@ impl Vault {
             check_identity(&file, self.target(path)?)?;
         }
         Ok(Source {
-            vault: self,
-            path,
+            vault: self.clone(),
+            path: path.into(),
             file,
             before,
         })

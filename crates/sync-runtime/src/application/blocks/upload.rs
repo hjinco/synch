@@ -28,8 +28,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         expected: FileDigest,
     ) -> Result<u64, H::Error> {
         self.admit(path, true).await?;
-        if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_BLOCK as u64 {
-            return Err(H::invalid("Invalid direct edit"));
+        if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
+            return Err(H::invalid("Invalid upload edit"));
         }
         let _slot = self.host.budget().request_bounded(SLOT).await?;
         let old = self.snapshot(entry, path).await?;
@@ -42,12 +42,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Err(H::invalid("Stale block edit base"));
         }
+        if expected.length > sync_content::v3::MAX_BLOCK as u64 {
+            return self.push_manifest(entry, path, base, expected, old).await;
+        }
         let mut snapshot = old;
         let mut retry = false;
         loop {
             self.check(path, true)?;
             let source = self.host.source(path).await?;
-            let file = partition::single_block(&source).map_err(H::invalid)?;
+            let Some(file) = partition::direct_digest(&source).map_err(H::invalid)? else {
+                drop(source);
+                return self
+                    .push_manifest(entry, path, base, expected, snapshot)
+                    .await;
+            };
             if file != expected {
                 return Err(H::invalid("Block source changed"));
             }
@@ -83,7 +91,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
 
             let transfer = http::Upload {
                 transfer: mutation,
-                root: target.block.id,
+                root: target.direct().map_err(H::invalid)?.id,
             };
             let state = self.upload(&target, transfer, &sealed, body).await?;
             let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
@@ -99,18 +107,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 return Err(H::invalid("Block source changed before commit"));
             }
             self.admit(path, true).await?;
-            let item = V3Mutation::new(mutation, &sealed, V3Proof::Transfer(mutation))
-                .map_err(H::invalid)?;
             drop(guard);
-            let batch = self.host.commit(item).await?;
-            let [reply] = batch
-                .results
-                .try_into()
-                .map_err(|_| H::invalid("Invalid block commit batch"))?;
-            let cursor = match reply
-                .single(&entry.to_string(), &mutation.to_string(), base)
-                .map_err(H::invalid)?
-            {
+            let cursor = match self.commit_transfer(mutation, &sealed).await? {
                 Ok(cursor) => cursor,
                 // The server checks receipts and the edit base before checking
                 // the transfer. Only this exact rejection permits new IDs.
@@ -132,7 +130,29 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
     }
 
-    async fn cancel_fresh(
+    pub(super) async fn commit_transfer(
+        &self,
+        mutation: Id,
+        sealed: &SealedRevision,
+    ) -> Result<Result<u64, ServerRejection>, H::Error> {
+        let item =
+            V3Mutation::new(mutation, sealed, V3Proof::Transfer(mutation)).map_err(H::invalid)?;
+        let batch = self.host.commit(item).await?;
+        let [reply] = batch
+            .results
+            .try_into()
+            .map_err(|_| H::invalid("Invalid transfer commit batch"))?;
+        let revision = sealed.revision();
+        reply
+            .single(
+                &revision.entry_id.to_string(),
+                &mutation.to_string(),
+                revision.revision - 1,
+            )
+            .map_err(H::invalid)
+    }
+
+    pub(super) async fn cancel_fresh(
         &self,
         target: &File,
         transfer: http::Upload,
@@ -172,7 +192,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let path = &target.path;
         let current = self.host.source(path).await?;
         let mut next = installed(row);
-        if FileDigest::from_buffer(&current).sha256 == target.block.sha256 {
+        if FileDigest::from_buffer(&current).sha256 == target.file.sha256 {
             self.check(path, upload)?;
             return self.persist(Some(snapshot), next).await;
         }
@@ -205,11 +225,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 op: Operation::Upsert,
                 content_ref: Some(ContentRef::Block(root)),
             },
-            block: Block {
-                id: root,
-                length: file.length as u32,
-                sha256: file.sha256,
-            },
+            file,
             path: path.into(),
             version: self.version,
         }
@@ -270,7 +286,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .await
                 .map_err(|e| e.into_host(H::invalid))?;
             let encrypted = cipher
-                .seal_block(target.block, source)
+                .seal_block(target.direct().map_err(H::invalid)?, source)
                 .await
                 .map_err(|e| e.into_host(H::invalid))?;
             (sealed, Some(encrypted))
@@ -298,7 +314,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             status["transferId"] == transfer.transfer.to_string()
                 && status["root"]["kind"] == "block"
                 && status["root"]["blobId"] == root
-                && status["root"]["sizeBytes"] == u64::from(target.block.length) + OVERHEAD as u64
+                && status["root"]["sizeBytes"] == target.file.length + OVERHEAD as u64
         };
         let live = |status: &serde_json::Value| {
             status["phase"] == "sealed" && status["root"]["state"] == "live"
@@ -384,7 +400,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         });
     }
 
-    async fn journal(
+    pub(super) async fn journal(
         &self,
         file: &File,
         old: Option<StateRow>,
