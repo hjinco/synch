@@ -6,7 +6,10 @@ use crate::{
     operations::{Attachment, FileOperation, PullMode, ScanHost},
     pull,
     push::adapter,
-    scheduler::{self, Control, PushResult, connection::Host},
+    scheduler::{
+        self, Control, PushResult,
+        connection::{Host, Socket},
+    },
     store,
 };
 use std::{borrow::Borrow, rc::Rc};
@@ -83,6 +86,9 @@ pub struct TransferSession<S, T> {
 
 impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver for H {
     type Session = TransferSession<H::Socket, H::Store>;
+    fn observe_realtime_errors(&self) -> impl Fn(&<H as Host>::Error) -> bool {
+        self.runtime().links.observe_errors()
+    }
     async fn connect(&self) -> Result<Option<Self::Session>, Self::Error> {
         let engine = self.runtime();
         let watch = engine.core.scheduler.watch_store();
@@ -136,9 +142,8 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
                         &self.files(),
                         session.attachment.clone(),
                         adapter::Batch {
-                            file_limit: sync_content::upload::V2FileLimit::from_policy(
-                                max_file_size_bytes,
-                            ),
+                            protocol: socket.negotiated()?.protocol,
+                            max_file_size_bytes,
                             report: &|snapshot| {
                                 engine.report_progress(self.progress(), id, snapshot)
                             },
@@ -146,7 +151,11 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
                             workers,
                             generation: Some(run),
                         },
-                        async || self.upload_vault().await,
+                        async || {
+                            // Scan and replay can suspend after selecting the batch.
+                            socket.negotiated()?;
+                            self.upload_vault().await
+                        },
                         |store, policy, vault| {
                             self.open_upload(
                                 socket,

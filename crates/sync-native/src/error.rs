@@ -5,7 +5,7 @@ use sync_runtime::{
     store::Invalid,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Error {
     Local(String),
     Connection(String),

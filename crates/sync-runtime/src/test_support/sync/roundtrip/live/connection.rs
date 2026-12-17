@@ -99,6 +99,7 @@ impl Host for Device {
             &self.engine.coordinator().unwrap(),
             self.disk(),
             self.disk().tables(),
+            crate::realtime::SyncProtocol::V2,
             self.live.limit.get().unwrap_or(1_000_000),
             changes,
         )

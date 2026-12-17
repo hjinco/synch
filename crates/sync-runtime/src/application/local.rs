@@ -12,17 +12,18 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         &self,
         host: &impl Runtime<Error = S::Error>,
         ids: Option<Vec<String>>,
-        open: impl FnOnce(T) -> V,
+        open: impl FnOnce(T, crate::scheduler::StoreWatch) -> V,
     ) -> Result<usize, S::Error> {
         let attachment = self.attachment()?;
         let check = || attachment.watch.check(|| host.store_changed("local work"));
-        let vault = open(attachment.store);
+        let vault = open(attachment.store, attachment.watch.clone());
         config::apply(&attachment.state, &vault, ids, check).await
     }
 
     pub async fn unblock<O: coordinator::Store<Error = S::Error>>(
         &self,
         progress: &impl activity::Host<T, Error = S::Error>,
+        socket: &S,
         changes: &blocked::Changes,
         prepare: impl FnOnce(&T) -> (O, u64),
     ) -> Result<(), S::Error> {
@@ -35,6 +36,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 &attachment.state,
                 &owners,
                 attachment.store.tables(),
+                socket.negotiated()?.protocol,
                 limit,
                 changes,
             )

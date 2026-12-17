@@ -112,6 +112,9 @@ impl PullPlatform for Session {
     type Store = SyncStore;
     type Content = content::JsHost;
     type Target = execute::Io;
+    fn socket(&self) -> &Socket {
+        &self.socket
+    }
     fn options(&self) -> Options {
         Options {
             capture_replacements: self.host.capture_replacements(),
@@ -135,13 +138,14 @@ impl PullPlatform for Session {
         self.cipher()?.open(envelope, context).await
     }
     fn content(&self, files: &PullFiles<Run>, vault: String) -> Result<Self::Content, JsValue> {
-        Ok(content::open(
+        content::open(
             self.host.clone().into(),
             self.cipher()?,
             files.store.clone(),
             vault,
             files.policy.clone(),
-        ))
+            &self.socket,
+        )
     }
     async fn recover(
         &self,

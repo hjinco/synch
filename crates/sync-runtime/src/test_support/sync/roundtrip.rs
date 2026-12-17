@@ -349,9 +349,8 @@ impl Device {
                 &self,
                 self.engine.attachment()?,
                 adapter::Batch {
-                    file_limit: sync_content::upload::V2FileLimit::from_policy(
-                        self.live.limit.get().unwrap_or(1_000_000),
-                    ),
+                    protocol: crate::realtime::SyncProtocol::V2,
+                    max_file_size_bytes: self.live.limit.get().unwrap_or(1_000_000),
                     report: &|progress| {
                         if let Some(log) = &self.upload_log {
                             log.progress.borrow_mut().push(progress);

@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::run_immediate as run;
 use crate::{blob::Fetch, crypto::Cipher};
+use crate::{realtime::ReadSource, scheduler::StoreWatch};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sync_content::ports;
@@ -171,7 +172,7 @@ impl Reader for PreviewVault {
 impl PreviewHost for PreviewVault {
     type Fetch = Remote;
     type Text = String;
-    fn fetch(&self) -> Result<Remote, String> {
+    fn fetch(&self, _: StoreWatch, _: ReadSource) -> Result<Remote, String> {
         let cipher = Cipher::new(MappedCrypto::default(), Zeroizing::new(vec![9; 32]));
         let blob = run(cipher.encrypt_blob(&self.body.to_vec(), "blob"))
             .map_err(|e| e.into_host(str::to_owned))?;
@@ -187,9 +188,12 @@ impl PreviewHost for PreviewVault {
 }
 impl PreviewVault {
     fn version(&self) -> Version {
-        let hash = run(self.fetch().unwrap().hash(self.body.to_vec()))
+        let hash = run(self
+            .fetch(scope().store, ReadSource::Standalone)
             .unwrap()
-            .0;
+            .hash(self.body.to_vec()))
+        .unwrap()
+        .0;
         sealed_with_hash(&self.vault, "a", &hash)
     }
 }
@@ -261,7 +265,14 @@ fn deleted_preview_uses_the_authenticated_path_and_hash_after_tied_pages() {
         *host.cursors.borrow(),
         [None, Some("z".into()), Some("y".into())]
     );
-    let result = run(scope().preview(&vault, "a", found, "fallback".into())).unwrap();
+    let result = run(scope().preview(
+        &vault,
+        ReadSource::Standalone,
+        "a",
+        found,
+        "fallback".into(),
+    ))
+    .unwrap();
     assert_eq!(result.path, "기록/note.md");
     assert_eq!(result.reason.as_deref(), Some("manual"));
     assert_eq!(result.captured_at, Some(10.));
@@ -298,7 +309,9 @@ fn unavailable_previews_keep_the_fallback_and_any_known_version_details() {
         }),
     ] {
         let known = v.is_some();
-        let result = run(scope().preview(&vault, "a", v, "fallback.md".into())).unwrap();
+        let result =
+            run(scope().preview(&vault, ReadSource::Standalone, "a", v, "fallback.md".into()))
+                .unwrap();
         assert_eq!(result.path, "fallback.md");
         assert_eq!(result.reason.as_deref(), known.then_some("manual"));
         assert_eq!(result.captured_at, known.then_some(10.));

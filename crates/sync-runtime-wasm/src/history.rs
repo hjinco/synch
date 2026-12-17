@@ -123,6 +123,10 @@ impl Errors for Session {
 }
 
 impl Transport for Session {
+    fn protocol(&self) -> Result<sync_runtime::realtime::SyncProtocol, JsValue> {
+        use sync_runtime::scheduler::connection::Socket as _;
+        Ok(self.socket.negotiated()?.protocol)
+    }
     type Value = JsValue;
     async fn request(
         &self,
@@ -172,14 +176,18 @@ impl PreviewHost for Io {
     type Fetch = crate::blob::JsFetch;
     type Text = JsValue;
 
-    fn fetch(&self) -> Result<Self::Fetch, JsValue> {
-        let js = crate::blob::BlobFetch::from(self.host.clone());
-        Ok(crate::blob::JsFetch {
-            transfers: self.run.live.transfers.clone(),
-            cipher: self.cipher()?,
-            authorization: js.authorize("download")?,
-            js,
-        })
+    fn fetch(
+        &self,
+        store: sync_runtime::scheduler::StoreWatch,
+        source: sync_runtime::realtime::ReadSource,
+    ) -> Result<Self::Fetch, JsValue> {
+        crate::blob::JsFetch::new(
+            &self.run,
+            store,
+            source,
+            self.host.clone().into(),
+            self.cipher()?,
+        )
     }
     fn text(&self, bytes: &crate::crypto::JsBytes) -> Result<Option<JsValue>, JsValue> {
         let text = self.host.text(&bytes.0)?;

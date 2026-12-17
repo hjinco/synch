@@ -206,7 +206,7 @@ impl connection::Host for Run {
         changes: &sync_runtime::push::blocked::Changes,
     ) -> Result<(), JsValue> {
         self.engine
-            .unblock(&self.app, changes, |store| {
+            .unblock(&self.app, socket, changes, |store| {
                 (self.io.owners(store), socket.file_limit())
             })
             .await

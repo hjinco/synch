@@ -83,7 +83,14 @@ fn new_bytes_are_bound_to_the_final_reference_and_remote_spelling_before_persist
             size: 6.,
         }),
     };
-    let prepared = run(prepare(&io, "e", "NOTE.md", Some(&base), edit, Some(true))).unwrap();
+    let prepared = run(EditIntent {
+        entry_id: "e",
+        remote_path: "NOTE.md",
+        base: Some(&base),
+        edit,
+    }
+    .prepare(&io, Some(true)))
+    .unwrap();
     assert_eq!(
         io.seals.borrow().as_slice(),
         [json!(["NOTE.md", "edited", {
@@ -111,14 +118,13 @@ fn new_bytes_are_bound_to_the_final_reference_and_remote_spelling_before_persist
 fn deletes_seal_the_next_revision_without_carrying_forward_file_content() {
     let io = Log::default();
     let base = row("e", "gone.md", Some(2));
-    let prepared = run(prepare(
-        &io,
-        "e",
-        "gone.md",
-        Some(&base),
-        Edit::Delete,
-        None,
-    ))
+    let prepared = run(EditIntent {
+        entry_id: "e",
+        remote_path: "gone.md",
+        base: Some(&base),
+        edit: Edit::Delete,
+    }
+    .prepare(&io, None))
     .unwrap();
     assert_eq!(
         io.seals.borrow().as_slice(),
@@ -140,7 +146,16 @@ fn deletes_seal_the_next_revision_without_carrying_forward_file_content() {
 fn resolution_never_yields_a_prepared_change_if_metadata_cannot_be_sealed() {
     let io = Log::default();
     let base = row("e", "a", Some(u64::MAX));
-    assert!(run(prepare(&io, "e", "a", Some(&base), Edit::Delete, None)).is_err());
+    assert!(
+        run(EditIntent {
+            entry_id: "e",
+            remote_path: "a",
+            base: Some(&base),
+            edit: Edit::Delete
+        }
+        .prepare(&io, None))
+        .is_err()
+    );
     io.fail.set(true);
     let edit = Edit::Upsert {
         local_path: "a",
@@ -149,7 +164,13 @@ fn resolution_never_yields_a_prepared_change_if_metadata_cannot_be_sealed() {
         stat: None,
     };
     assert!(matches!(
-        run(prepare(&io, "e", "a", None, edit, None)),
+        run(EditIntent {
+            entry_id: "e",
+            remote_path: "a",
+            base: None,
+            edit
+        }
+        .prepare(&io, None)),
         Err("locked")
     ));
     assert!(io.seals.borrow().is_empty());
@@ -180,7 +201,16 @@ fn fresh_content_binds_the_journal_reference_and_checks_revision_before_encrypti
         let plan = ContentPlan::fresh("new", || io.uuid()).unwrap();
         assert!(run(plan.seal(&io, "entry", "a", base_revision)).is_err());
         let base = row("entry", "a", Some(base_revision));
-        assert!(run(prepare(&io, "entry", "a", Some(&base), Edit::Delete, None)).is_err());
+        assert!(
+            run(EditIntent {
+                entry_id: "entry",
+                remote_path: "a",
+                base: Some(&base),
+                edit: Edit::Delete
+            }
+            .prepare(&io, None))
+            .is_err()
+        );
     }
     assert!(io.seals.borrow().is_empty());
 }
@@ -259,4 +289,35 @@ fn tombstones_and_incomplete_legacy_rows_cannot_prove_a_live_file() {
     file.hash = None;
     assert!(file.same_replica(&file.clone()));
     assert!(file.legacy_identity().is_none());
+}
+
+#[test]
+fn an_offline_intent_can_capture_v3_state_but_the_legacy_writer_cannot_reseal_it() {
+    let io = Log::default();
+    let mut row = row("entry", "note.md", Some(5));
+    row.v3 = Some(Box::new(RevisionInfo {
+        metadata_key_version: std::num::NonZeroU32::new(1).unwrap(),
+        content_ref: None,
+        content_key_version: None,
+        length: None,
+    }));
+    row.deleted = true;
+    row.blob_id = None;
+    row.hash = None;
+    for (base, previous) in [(Some(&row), None), (None, Some(&row))] {
+        let intent = EditIntent {
+            entry_id: "entry",
+            remote_path: "note.md",
+            base,
+            edit: Edit::Upsert {
+                local_path: "NOTE.md",
+                hash: "offline",
+                previous,
+                stat: None,
+            },
+        };
+        assert!(run(intent.prepare(&io, None)).is_err());
+    }
+    assert!(io.seals.borrow().is_empty());
+    assert_eq!(io.uuid().unwrap(), "id-1");
 }

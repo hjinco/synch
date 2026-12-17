@@ -673,19 +673,18 @@ async fn queue_restore(device: &Device, owner: &str, path: &str) {
         serde_json::from_value(device.disk().state(owner)["remote"].clone()).unwrap();
     assert!(base.deleted);
     device.disk().put(path, "owner");
-    let edit = mutation::prepare(
-        &device.disk(),
-        owner,
-        path,
-        Some(&base),
-        mutation::Edit::Upsert {
+    let edit = mutation::EditIntent {
+        entry_id: owner,
+        remote_path: path,
+        base: Some(&base),
+        edit: mutation::Edit::Upsert {
             local_path: path,
             hash: &disk::hash(b"owner"),
             previous: None,
             stat: None,
         },
-        None,
-    )
+    }
+    .prepare(&device.disk(), None)
     .await
     .unwrap();
     let update = mutation::Update::from(edit);

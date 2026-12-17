@@ -1,10 +1,13 @@
 //! Verified blob downloads on JavaScript primitives.
 
-use crate::operations::Store;
 use crate::platform::{Files, bytes, get, hashed, wait};
+use crate::{operations::Store, platform::Transfer, transfer::Downloads};
 use js_sys::{Error, Promise, Reflect};
 use sync_content::ports;
-use sync_runtime::{blob::Fetch, crypto::Cipher};
+use sync_runtime::{
+    blob::Fetch, crypto::Cipher, realtime::ReadSource, scheduler::StoreWatch,
+    transport::DownloadRequest,
+};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -30,11 +33,31 @@ extern "C" {
         this: &BlobClient,
         vault: &str,
         blob_id: &str,
-        check: Option<&js_sys::Function>,
+        check: &js_sys::Function,
     ) -> Result<Promise, JsValue>;
 }
 
 impl BlobFetch {
+    pub(crate) async fn read(
+        &self,
+        downloads: &Downloads,
+        vault: &str,
+        id: &str,
+        log: Transfer,
+    ) -> Result<JsBytes, JsValue> {
+        let js = self.blobs();
+        downloads
+            .download(vault, id, log, async move |request, check| {
+                let check = Closure::wrap(check);
+                match request {
+                    DownloadRequest::V2Blob { vault, id } => {
+                        bytes(wait(js.download(&vault, &id, check.as_ref().unchecked_ref())).await?)
+                    }
+                }
+            })
+            .await
+    }
+
     pub(crate) async fn vault_id(&self, direction: &str) -> Result<String, JsValue> {
         wait(self.authorize(direction))
             .await?
@@ -91,10 +114,29 @@ pub(crate) fn remote_blob(
 }
 
 pub(crate) struct JsFetch {
-    pub transfers: crate::transfer::BlobTransfers,
-    pub js: BlobFetch,
-    pub authorization: Promise,
-    pub cipher: SyncCipher,
+    downloads: Downloads,
+    js: BlobFetch,
+    authorization: Promise,
+    cipher: SyncCipher,
+}
+
+impl JsFetch {
+    pub(crate) fn new(
+        run: &crate::scheduler::Run,
+        store: StoreWatch,
+        source: ReadSource,
+        js: BlobFetch,
+        cipher: SyncCipher,
+    ) -> Result<Self, JsValue> {
+        Ok(Self {
+            downloads: run
+                .engine
+                .auxiliary_downloads(&run.live.transfers, store, source)?,
+            authorization: js.authorize("download")?,
+            js,
+            cipher,
+        })
+    }
 }
 
 impl ports::Hash for JsFetch {
@@ -118,12 +160,8 @@ impl Fetch for JsFetch {
             .await?
             .as_string()
             .ok_or_else(|| Error::new("Missing download vault"))?;
-        let js = self.js.blobs();
-        let id = blob_id.to_owned();
-        self.transfers
-            .download(Default::default(), async move {
-                bytes(wait(js.download(&vault, &id, None)).await?)
-            })
+        self.js
+            .read(&self.downloads, &vault, blob_id, Transfer::default())
             .await
     }
 }

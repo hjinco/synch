@@ -4,7 +4,7 @@ use serde_json::Value;
 use sync_runtime::{
     FileStatus, Operation,
     application::{TransferHost, Upload, pull::PullWorkspace},
-    push::{adapter, commit, workspace::Files},
+    push::{adapter, commit, v2, workspace::Files},
     realtime::Request,
     vault,
 };
@@ -110,11 +110,11 @@ impl adapter::Host for Push {
     fn stalled(&self) -> Error {
         invalid("Push stalled while files were changing")
     }
-    fn encode(&self, rows: &[commit::WireMutation<'_>]) -> Result<Value> {
+    fn encode_v2(&self, rows: &[v2::WireMutation<'_>]) -> Result<Value> {
         Ok(serde_json::to_value(rows)?)
     }
-    async fn send(&self, p: Value) -> Result<Vec<commit::Reply>> {
-        let reply = self.socket.request(Request::CommitMany, p).await?;
+    async fn send(&self, request: Request, p: Value) -> Result<Vec<commit::Reply>> {
+        let reply = self.socket.request(request, p).await?;
         let results = serde_json::from_value::<commit::BatchReply>(reply)?.results;
         if let Some(observer) = &self.policy.host.observer {
             for result in &results {
@@ -171,7 +171,9 @@ impl TransferHost for Run {
         socket: &'a Socket,
         u: Upload<Store, Run>,
     ) -> Result<impl adapter::Host<Error = Error> + 'a> {
-        let context = self.live.upload_content(u.vault, u.policy.clone())?;
+        let context = self
+            .live
+            .upload_content(socket, u.vault, u.policy.clone())?;
         Ok(Push {
             uploads: Io {
                 run: self.clone(),

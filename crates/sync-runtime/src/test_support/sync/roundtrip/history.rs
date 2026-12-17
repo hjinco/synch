@@ -107,6 +107,9 @@ impl Remote {
 }
 
 impl h::Transport for &Device {
+    fn protocol(&self) -> std::result::Result<crate::realtime::SyncProtocol, String> {
+        Ok(crate::realtime::SyncProtocol::V2)
+    }
     type Value = Value;
     fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
         serde_json::from_value(value).map_err(|e| e.to_string())
@@ -116,7 +119,7 @@ impl h::Transport for &Device {
         kind: crate::realtime::Request,
         payload: &(impl serde::Serialize + ?Sized),
     ) -> Result<Value> {
-        use crate::realtime::Request as Method;
+        use crate::realtime::{Request as Method, V2Request};
         let row = json!(payload);
         let reply = match kind {
             Method::Versions => {
@@ -126,11 +129,11 @@ impl h::Transport for &Device {
                     row["limit"].as_u64().unwrap()
                 )));
             }
-            Method::Restore => match self.remote.restore(row) {
+            Method::V2(V2Request::Restore) => match self.remote.restore(row) {
                 h::Reply::Accepted(reply) => json!(reply),
                 h::Reply::Rejected { message, .. } => return Err(message),
             },
-            Method::RestoreMany => {
+            Method::V2(V2Request::RestoreMany) => {
                 self.remote
                     .restore_requests
                     .set(self.remote.restore_requests.get() + 1);

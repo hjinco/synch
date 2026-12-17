@@ -59,14 +59,13 @@ async fn rebase<I: JournalWrite>(
         },
         None => Edit::Delete,
     };
-    let update = mutation::prepare(
-        io,
-        &base.entry_id,
-        path,
-        Some(base),
+    let update = mutation::EditIntent {
+        entry_id: &base.entry_id,
+        remote_path: path,
+        base: Some(base),
         edit,
-        Some(hash.is_some() && rules::auto_merge(path)),
-    )
+    }
+    .prepare(io, Some(hash.is_some() && rules::auto_merge(path)))
     .await?;
     io.save_update(update.into()).await
 }

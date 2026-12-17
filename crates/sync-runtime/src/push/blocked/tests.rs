@@ -1,4 +1,5 @@
 use super::*;
+use crate::{coordinator::Resources, realtime::SyncProtocol};
 use crate::{local_fixture::EmptyOwners, store::fixture::*};
 use futures_util::FutureExt;
 use serde_json::{Value, json};
@@ -30,6 +31,7 @@ fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
         &state,
         &EmptyOwners,
         &store,
+        SyncProtocol::V2,
         100,
         &changes,
     ))
@@ -63,6 +65,7 @@ fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
         &state,
         &EmptyOwners,
         &store,
+        SyncProtocol::V2,
         0,
         &changes,
     ))
@@ -73,6 +76,7 @@ fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
         &state,
         &EmptyOwners,
         &store,
+        SyncProtocol::V2,
         0,
         &changes,
     ))
@@ -118,6 +122,7 @@ fn rechecks_the_current_mutation_after_waiting_for_the_entry_lock() {
             &state,
             &EmptyOwners,
             &store,
+            SyncProtocol::V2,
             100,
             &changes
         ));
@@ -230,6 +235,7 @@ fn a_later_store_failure_preserves_the_release_and_its_notification() {
         &state,
         &EmptyOwners,
         &store,
+        SyncProtocol::V2,
         20,
         &changes
     ));
@@ -280,6 +286,7 @@ fn legacy_warnings_and_retries_keep_mixed_and_v3_rows_intact() {
         &Coordinator::default(),
         &EmptyOwners,
         &store,
+        SyncProtocol::V2,
         10,
         &changes,
     ))

@@ -28,6 +28,9 @@ impl PullPlatform for Pull {
     type Store = Store;
     type Content = Download;
     type Target = Target;
+    fn socket(&self) -> &Socket {
+        &self.socket
+    }
     fn options(&self) -> Options {
         Options {
             capture_replacements: true,
@@ -58,7 +61,13 @@ impl PullPlatform for Pull {
     }
     fn content(&self, f: &PullFiles<Run>, vault: String) -> Result<Download> {
         Ok(Io {
-            context: self.run.live.blob_transfers(vault, f.policy.clone()),
+            context: content::DownloadContext {
+                vault,
+                downloads: self
+                    .run
+                    .live
+                    .pull_downloads(&self.socket, f.policy.clone())?,
+            },
             run: self.run.clone(),
         })
     }

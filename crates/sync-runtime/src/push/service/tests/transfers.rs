@@ -1,5 +1,5 @@
 use super::*;
-use crate::push::payload::fixture::fake;
+use crate::push::v2::payload::fixture::fake;
 
 #[test]
 fn slow_uploads_bound_concurrency_but_do_not_delay_ready_commits() {

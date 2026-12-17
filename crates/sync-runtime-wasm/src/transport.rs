@@ -37,7 +37,7 @@ pub fn socket_url(base: &JsString, vault: &JsString) -> Result<String, JsValue> 
 
 #[wasm_bindgen(js_name = blobPath)]
 pub fn blob_path(vault: &JsString, blob: &JsString) -> Result<String, JsValue> {
-    Ok(transport::blob_path(
+    Ok(transport::v2::blob_path(
         &identifier(vault)?,
         &identifier(blob)?,
     ))
@@ -58,7 +58,7 @@ pub fn blob_error(
         "download" => Direction::Download,
         _ => return Err(js_sys::TypeError::new("Invalid blob transfer direction").into()),
     };
-    encode(&transport::blob_error(
+    encode(&transport::v2::blob_error(
         direction,
         status,
         error.as_deref(),

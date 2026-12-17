@@ -89,6 +89,7 @@ pub trait PullPlatform: Sized {
     type Run: SessionFiles<Store = Self::Store> + Connection<Error = Self::Error>;
     type Content: payload::Host<Error = Self::Error>;
     type Target: Apply<Error = Self::Error, Content = Self::Content>;
+    fn socket(&self) -> &<Self::Run as Connection>::Socket;
     fn options(&self) -> Options;
     async fn authorize(&self) -> Result<String, Self::Error>;
     async fn list(&self, request: &Request) -> Result<Page, Self::Error>;
@@ -226,6 +227,8 @@ impl<P: PullPlatform> ContentSource for PullWorkspace<P> {
 }
 impl<P: PullPlatform> Listing for PullWorkspace<P> {
     async fn authorize(&self) -> Result<(), P::Error> {
+        // Recovery may have suspended while the original session closed.
+        self.io.socket().negotiated()?;
         self.content.authorize(self.io.authorize().await?)
     }
     async fn list(&self, request: &Request) -> Result<Page, P::Error> {

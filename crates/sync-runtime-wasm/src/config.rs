@@ -26,8 +26,8 @@ struct Adapter {
     runtime: crate::scheduler::Run,
 
     store: crate::operations::Store,
-    authorization: std::cell::OnceCell<js_sys::Promise>,
-    cipher: crate::crypto::OperationCipher,
+    watch: sync_runtime::scheduler::StoreWatch,
+    fetch: std::cell::OnceCell<crate::blob::JsFetch>,
     io: Io,
     owners: Owners,
 }
@@ -53,22 +53,21 @@ impl Vault for Adapter {
             row.entry_id, row.revision
         );
 
-        let cipher = self.cipher.get(|| crate::crypto::open_cipher(&self.io))?;
-        let js = crate::blob::BlobFetch::from(self.io.clone());
-        let authorization = match self.authorization.get() {
-            Some(token) => token.clone(),
+        // All files in one restore use the same authorization and route.
+        let fetch = match self.fetch.get() {
+            Some(fetch) => fetch,
             None => {
-                let token = js.authorize("download")?;
-                self.authorization.get_or_init(|| token).clone()
+                let fetch = crate::blob::JsFetch::new(
+                    &self.runtime,
+                    self.watch.clone(),
+                    sync_runtime::realtime::ReadSource::Standalone,
+                    self.io.clone().into(),
+                    crate::crypto::open_cipher(&self.io)?,
+                )?;
+                self.fetch.get_or_init(|| fetch)
             }
         };
-        let fetch = crate::blob::JsFetch {
-            transfers: self.runtime.live.transfers.clone(),
-            js,
-            authorization,
-            cipher,
-        };
-        sync_runtime::blob::download(&fetch, blob, row.hash.as_deref(), &mismatch, true).await
+        sync_runtime::blob::download(fetch, blob, row.hash.as_deref(), &mismatch, true).await
     }
     fn event_gate(&self) -> Result<&sync_runtime::local::events::EventGate, JsValue> {
         Ok(self.runtime.engine.event_gate())
@@ -101,13 +100,13 @@ pub(crate) async fn restore(
 ) -> Result<usize, JsValue> {
     runtime
         .engine
-        .restore_config(runtime, ids, |store| Adapter {
+        .restore_config(runtime, ids, |store, watch| Adapter {
             runtime: runtime.clone(),
             owners: runtime.io.owners(&store),
             store,
             io,
-            cipher: Default::default(),
-            authorization: Default::default(),
+            watch,
+            fetch: Default::default(),
         })
         .await
 }

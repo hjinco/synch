@@ -1,9 +1,18 @@
 use super::*;
-use crate::blob::LogicalBytes;
 use crate::local_fixture::{Log, Logged, Result, row};
 use crate::test_support::run_immediate as run;
+use crate::{
+    blob::{LogicalBytes, StoredBytes, WholeV2Sizes},
+    local::Stat,
+    push::{
+        blocked::UploadBlock,
+        commit::Action,
+        v2::{Staged, admission::UploadResult, prepare::Input},
+    },
+};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
+use sync_content::upload::V2FileLimit;
 
 fn input(op: Operation) -> Input {
     serde_json::from_value(
@@ -44,7 +53,7 @@ impl Vault {
             ..Default::default()
         }
     }
-    fn work(&self, limit: u64) -> Workspace<'_, Self, Self, Self, Self, Self> {
+    fn work(&self, limit: u64) -> Workspace<'_, Self, Self, Self, Self, Self, V2FileLimit> {
         Workspace {
             policy: self,
             writer: self,
@@ -52,7 +61,7 @@ impl Vault {
             owners: self,
             store: self,
             files: self,
-            file_limit: V2FileLimit::from_policy(limit),
+            limits: V2FileLimit::from_policy(limit),
         }
     }
     fn assert_locked(&self) {
@@ -541,7 +550,7 @@ fn conflict_copy_must_succeed_before_clearing_the_edit_or_notifying() {
 #[test]
 fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
     use crate::push::{
-        payload::{
+        v2::payload::{
             self,
             fixture::{fake, sha},
         },

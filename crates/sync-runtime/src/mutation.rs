@@ -187,18 +187,34 @@ impl From<Prepared> for Update {
 
 mod v2;
 pub(crate) use v2::ContentPlan;
-pub use v2::prepare;
 
-impl Prepared {
-    fn from_pending(
-        edit: Edit<'_>,
-        base: Option<&Row>,
-        mutation_id: String,
-        pending: Pending,
-        now: f64,
+/// The edit observed under the entry lock. Its physical spelling may differ
+/// from the path authenticated for the remote revision. No network session
+/// or server-side publication is needed to record an offline edit.
+pub struct EditIntent<'a> {
+    pub entry_id: &'a str,
+    pub remote_path: &'a str,
+    pub base: Option<&'a Row>,
+    pub edit: Edit<'a>,
+}
+
+impl EditIntent<'_> {
+    pub async fn prepare<W: Writer>(
+        self,
+        io: &W,
         require_base_blob: Option<bool>,
-    ) -> Self {
-        let (local_path, stat) = match edit {
+    ) -> Result<Prepared, W::Error> {
+        // Keep the existing on-disk representation until a new writer is
+        // available. Dispatch separately checks what the session can send.
+        let content = v2::plan(io, &self)?;
+        let mutation_id = io.uuid()?;
+        let base = self.base;
+        let revision = base.and_then(|r| r.revision).unwrap_or(0);
+        let pending = content
+            .seal(io, self.entry_id, self.remote_path, revision)
+            .await?;
+        let now = io.now();
+        let (local_path, stat) = match self.edit {
             Edit::Delete => (None, None),
             Edit::Upsert {
                 local_path, stat, ..
@@ -225,11 +241,11 @@ impl Prepared {
             base_hash: base.and_then(|r| r.hash.clone()),
             blocked: None,
         };
-        Self {
+        Ok(Prepared {
             local,
             dirty,
             require_base_blob,
-        }
+        })
     }
 }
 

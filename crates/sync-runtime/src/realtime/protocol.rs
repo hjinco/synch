@@ -1,3 +1,6 @@
+mod v2;
+pub use v2::V2Request;
+
 use super::Fault;
 use serde_json::Value;
 
@@ -10,11 +13,9 @@ pub enum Request {
     States,
     Versions,
     Deleted,
-    Restore,
-    RestoreMany,
     Purge,
     Detach,
-    CommitMany,
+    V2(V2Request),
     Heartbeat,
 }
 
@@ -33,17 +34,26 @@ pub struct Contract {
     pub output: &'static [&'static str],
 }
 
+fn spec(
+    send: &'static str,
+    input: Input,
+    expect: &'static str,
+    operation: &'static str,
+    output: &'static [&'static str],
+) -> Contract {
+    Contract {
+        send,
+        input,
+        expect,
+        operation,
+        output,
+    }
+}
+
 impl Request {
     pub fn contract(self) -> Contract {
         use Input::*;
         use Request::*;
-        let spec = |send, input, expect, operation, output| Contract {
-            send,
-            input,
-            expect,
-            operation,
-            output,
-        };
         match self {
             Hello => spec(
                 "hello",
@@ -80,33 +90,6 @@ impl Request {
                 "list deleted entries",
                 &["entries", "hasMore", "nextBefore"],
             ),
-            Restore => spec(
-                "restore_entry_version",
-                Fields(&[
-                    "entryId",
-                    "versionId",
-                    "baseRevision",
-                    "op",
-                    "blobId",
-                    "encryptedMetadata",
-                ]),
-                "entry_version_restored",
-                "restore entry version",
-                &[
-                    "entryId",
-                    "restoredFromVersionId",
-                    "restoredFromRevision",
-                    "cursor",
-                    "revision",
-                ],
-            ),
-            RestoreMany => spec(
-                "restore_entry_versions",
-                Wrap("restores"),
-                "entry_versions_restored",
-                "restore entry versions",
-                &["cursor", "results"],
-            ),
             Purge => spec(
                 "purge_deleted_entries",
                 Wrap("entries"),
@@ -121,13 +104,7 @@ impl Request {
                 "local vault detach",
                 &[],
             ),
-            CommitMany => spec(
-                "commit_mutations",
-                Wrap("mutations"),
-                "commit_mutations_committed",
-                "commit batch",
-                &["cursor", "results"],
-            ),
+            V2(request) => request.contract(),
             Heartbeat => spec("heartbeat", Fields(&[]), "heartbeat_ack", "heartbeat", &[]),
         }
     }
@@ -179,6 +156,16 @@ pub fn close_error(code: u16, reason: &str) -> Option<Fault> {
         code: code.into(),
         message: message.into(),
     })
+}
+
+/// Only attach these access errors when the server actually sent a
+/// corresponding session_error. An unpaired close keeps its usual handling.
+pub(super) fn paired_access_error(code: u16, reason: &str) -> Option<&'static str> {
+    match (code, reason) {
+        (4401, "missing socket session") | (4403, "vault access denied") => Some("unauthorized"),
+        (1013, "vault access temporarily unavailable") => Some("access_unavailable"),
+        _ => None,
+    }
 }
 
 pub enum Subscription {

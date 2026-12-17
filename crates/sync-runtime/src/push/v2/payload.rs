@@ -8,7 +8,7 @@ use sync_platform::Bytes;
 
 use super::uploads::{PublicationProof, ReadyContent, Transfer};
 use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
-use crate::push::workspace::UploadResult;
+use crate::push::v2::admission::UploadResult;
 pub use crate::transfer::Uploaded;
 
 #[allow(async_fn_in_trait)]

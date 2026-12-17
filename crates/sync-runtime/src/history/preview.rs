@@ -1,5 +1,6 @@
 use super::*;
 use crate::blob::{self, Fetch};
+use crate::{realtime::ReadSource, scheduler::StoreWatch};
 use sync_content::ports;
 use sync_platform::Bytes;
 
@@ -7,7 +8,7 @@ pub trait PreviewHost: Reader {
     type Fetch: Fetch<Error = Self::Error>;
     type Text;
 
-    fn fetch(&self) -> Result<Self::Fetch, Self::Error>;
+    fn fetch(&self, store: StoreWatch, source: ReadSource) -> Result<Self::Fetch, Self::Error>;
     fn text(
         &self,
         bytes: &<Self::Fetch as ports::Hash>::Bytes,
@@ -39,8 +40,14 @@ impl<E> History<E> {
         version: Version,
     ) -> Result<Output<H>, E> {
         let entry = active(self.during(local.entry(&path)).await?).map_err(L::invalid)?;
-        self.preview(host, &entry.entry_id, Some(version), path)
-            .await
+        self.preview(
+            host,
+            ReadSource::Standalone,
+            &entry.entry_id,
+            Some(version),
+            path,
+        )
+        .await
     }
 
     pub async fn preview_deleted<H: PreviewHost<Error = E>>(
@@ -50,15 +57,19 @@ impl<E> History<E> {
         id: &str,
         fallback: String,
     ) -> Result<Output<H>, E> {
-        let version = self
-            .session(sessions, async |session| self.latest(&session, id).await)
+        let (source, version) = self
+            .session(sessions, async |session| {
+                let source = ReadSource::Session(session.protocol()?);
+                Ok((source, self.latest(&session, id).await?))
+            })
             .await?;
-        self.preview(host, id, version, fallback).await
+        self.preview(host, source, id, version, fallback).await
     }
 
     pub(super) async fn preview<H: PreviewHost<Error = E>>(
         &self,
         host: &H,
+        source: ReadSource,
         id: &str,
         version: Option<Version>,
         fallback: String,
@@ -69,7 +80,7 @@ impl<E> History<E> {
             let metadata = self
                 .during(host.decrypt(&v.encrypted_metadata, v.context(id)))
                 .await?;
-            let fetch = host.fetch()?;
+            let fetch = host.fetch(self.store.clone(), source)?;
             let bytes = self
                 .during(blob::download(
                     &fetch,

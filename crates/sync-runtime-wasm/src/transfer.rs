@@ -42,7 +42,7 @@ impl PushHost {
 
 #[derive(Clone)]
 pub(crate) struct Browser;
-pub(crate) type BlobTransfers = transfer::Driver<Browser>;
+pub(crate) type Downloads = sync_runtime::application::Downloads<Browser>;
 
 impl sync_platform::Executor for Browser {
     fn now(&self) -> f64 {

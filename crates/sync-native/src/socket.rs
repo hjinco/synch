@@ -309,8 +309,8 @@ impl connection::Socket for Socket {
     fn close(&self) -> Result<()> {
         self.0.close()
     }
-    fn supports_presence(&self) -> bool {
-        self.0.supports_presence()
+    fn negotiated(&self) -> Result<sync_runtime::realtime::NegotiatedSession> {
+        self.0.negotiated()
     }
     fn storage(&self, watch: bool) -> Result<()> {
         self.0.subscribe(if watch {

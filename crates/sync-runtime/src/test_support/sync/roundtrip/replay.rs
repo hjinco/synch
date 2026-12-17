@@ -6,7 +6,7 @@ use crate::{
 };
 
 #[derive(Clone)]
-struct Host(Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>>);
+pub(super) struct Host(pub(super) Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>>);
 
 impl Runtime for Host {
     type Error = String;

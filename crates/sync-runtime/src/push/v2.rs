@@ -7,8 +7,11 @@ use serde::Deserialize;
 use sync_content::{ContentIdentity, ContentRef, MissingContent};
 use uploads::{PublicationProof, ReadyContent};
 
+pub(super) mod adapter;
+pub(super) mod admission;
 pub mod payload;
 pub(super) mod prepare;
+mod repair;
 mod stage;
 pub(super) mod uploads;
 mod wire;
@@ -91,15 +94,20 @@ impl Publication {
     }
 }
 
+impl Request {
+    pub(super) fn key(&self) -> Key<'_> {
+        Key {
+            mutation_id: &self.mutation_id,
+            entry_id: &self.entry_id,
+            base_revision: self.mutation.base_revision,
+            op: self.mutation.op,
+        }
+    }
+}
+
 impl Published for Publication {
     fn key(&self) -> Key<'_> {
-        let request = self.request();
-        Key {
-            mutation_id: &request.mutation_id,
-            entry_id: &request.entry_id,
-            base_revision: request.mutation.base_revision,
-            op: request.mutation.op,
-        }
+        self.request().key()
     }
 
     fn forget_on_accept(&self) -> Option<&str> {

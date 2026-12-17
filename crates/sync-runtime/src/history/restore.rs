@@ -1,47 +1,23 @@
-use super::*;
+mod v2;
+#[cfg(test)]
+pub(crate) use v2::{Confirmation, Reply};
 
-const RESTORE: &str = "Restore results do not match the submitted entries.";
-const CONFIRM: &str = "Restore confirmation does not match the requested version.";
+use super::*;
+use crate::realtime::SyncProtocol;
+
+type ConfirmationResult = Result<usize, &'static str>;
+
 const PURGE: &str = "Purge results do not match the submitted entries.";
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Payload {
+// Local preparation is shared. Each protocol explicitly chooses wire fields.
+pub(super) struct Prepared {
     entry_id: String,
     version_id: String,
     base_revision: u64,
     op: Operation,
     blob_id: Option<String>,
     encrypted_metadata: String,
-}
-pub(super) struct Prepared {
-    payload: Payload,
     source_revision: u64,
-}
-
-#[cfg_attr(test, derive(Serialize))]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Confirmation {
-    pub entry_id: String,
-    pub restored_from_version_id: String,
-    pub restored_from_revision: u64,
-    pub revision: u64,
-}
-#[cfg_attr(test, derive(Serialize))]
-#[derive(Deserialize)]
-#[serde(
-    tag = "status",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-pub enum Reply {
-    Accepted(Confirmation),
-    Rejected {
-        entry_id: String,
-        version_id: String,
-        message: String,
-    },
 }
 
 #[cfg_attr(test, derive(Serialize))]
@@ -127,14 +103,12 @@ async fn prepare<I: Prepare>(io: &I, entry: Entry, version: Version) -> Result<P
         .await?;
     Ok(Prepared {
         source_revision: version.source_revision,
-        payload: Payload {
-            entry_id: entry.entry_id,
-            version_id: version.version_id,
-            base_revision: entry.revision,
-            op: version.op,
-            blob_id: version.blob_id,
-            encrypted_metadata,
-        },
+        entry_id: entry.entry_id,
+        version_id: version.version_id,
+        base_revision: entry.revision,
+        op: version.op,
+        blob_id: version.blob_id,
+        encrypted_metadata,
     })
 }
 
@@ -152,26 +126,11 @@ impl<E> History<E> {
         }
         self.during(prepare(io, entry, version)).await
     }
-}
 
-impl Prepared {
-    fn verify(&self, reply: &Confirmation) -> Result<(), &'static str> {
-        if reply.entry_id != self.payload.entry_id
-            || reply.restored_from_version_id != self.payload.version_id
-            || reply.restored_from_revision != self.source_revision
-            || Some(reply.revision) != self.payload.base_revision.checked_add(1)
-        {
-            return Err(CONFIRM);
-        }
-        Ok(())
-    }
-}
-
-impl<E> History<E> {
     async fn finish<I: Recovery<Error = E>>(
         &self,
         io: &I,
-        confirmed: Result<usize, &'static str>,
+        confirmed: ConfirmationResult,
     ) -> Result<usize, E> {
         match confirmed {
             Ok(count) => {
@@ -200,55 +159,12 @@ impl<E> History<E> {
         io: &I,
         prepared: Prepared,
     ) -> Result<(), E> {
-        let reply = self
-            .request(io, Request::Restore, &prepared.payload, |value| {
-                Ok(I::decode(value).ok())
-            })
-            .await?;
-        self.finish(
-            io,
-            reply
-                .as_ref()
-                .ok_or(CONFIRM)
-                .and_then(|r| prepared.verify(r))
-                .map(|()| 1),
-        )
-        .await
-        .map(drop)
+        let confirmed = match io.protocol()? {
+            SyncProtocol::V2 => v2::restore(self, io, &prepared).await?,
+        };
+        self.finish(io, confirmed).await.map(drop)
     }
-}
 
-fn confirmed(
-    prepared: &[Prepared],
-    replies: Option<Vec<Reply>>,
-    failures: &mut Vec<Failure>,
-) -> Result<usize, &'static str> {
-    let replies = replies
-        .filter(|r| r.len() == prepared.len())
-        .ok_or(RESTORE)?;
-    let mut count = 0;
-    for (request, reply) in prepared.iter().zip(replies) {
-        match reply {
-            Reply::Accepted(reply) => {
-                request.verify(&reply)?;
-                count += 1;
-            }
-            Reply::Rejected {
-                entry_id,
-                version_id,
-                message,
-            } if entry_id == request.payload.entry_id
-                && version_id == request.payload.version_id =>
-            {
-                failures.push(Failure { entry_id, message })
-            }
-            _ => return Err(RESTORE),
-        }
-    }
-    Ok(count)
-}
-
-impl<E> History<E> {
     pub(super) async fn restore_deleted<I: Transport<Error = E> + Recovery>(
         &self,
         local: &impl Prepare<Error = E>,
@@ -277,10 +193,10 @@ impl<E> History<E> {
         let restored = if prepared.is_empty() {
             0
         } else {
-            let payloads: Vec<_> = prepared.iter().map(|p| &p.payload).collect();
-            let replies = self.batch(io, Request::RestoreMany, &payloads).await?;
-            self.finish(io, confirmed(&prepared, replies, &mut failures))
-                .await?
+            let confirmed = match io.protocol()? {
+                SyncProtocol::V2 => v2::restore_many(self, io, &prepared, &mut failures).await?,
+            };
+            self.finish(io, confirmed).await?
         };
         Ok(Restored { restored, failures })
     }

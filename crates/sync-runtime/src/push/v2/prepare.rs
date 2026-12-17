@@ -1,3 +1,4 @@
+use crate::push::acceptance::Acknowledgement;
 use crate::push::blocked::UploadBlock;
 use crate::{Operation, rules};
 use serde::Deserialize;
@@ -10,6 +11,15 @@ pub struct Input {
     pub(in crate::push) request: Box<super::Request>,
     pub(in crate::push) path: String,
     pub(in crate::push) metadata_hash: Option<String>,
+}
+
+impl crate::push::workspace::CheckedFile for Input {
+    fn key(&self) -> crate::push::commit::Key<'_> {
+        self.request.key()
+    }
+    fn path(&self) -> &str {
+        &self.path
+    }
 }
 
 impl Input {
@@ -87,4 +97,30 @@ pub(in crate::push) fn inspect(input: &Input) -> Result<Action<'_>, String> {
         reuse_base: mutation.references_base(),
         retain_ciphertext: rules::auto_merge(&input.path),
     }))
+}
+
+impl Input {
+    pub(in crate::push) fn acknowledgement(
+        &self,
+        accepted_revision: u64,
+        accepted_at: u64,
+    ) -> Acknowledgement {
+        let request = &self.request;
+        let mutation = &request.mutation;
+        Acknowledgement {
+            entry_id: request.entry_id.clone(),
+            mutation_id: request.mutation_id.clone(),
+            op: mutation.op,
+            hash: mutation.hash.clone(),
+            path: self.path.clone(),
+            accepted_revision,
+            accepted_at,
+            remote_blob_id: if mutation.op == Operation::Delete {
+                None
+            } else {
+                mutation.blob_id.clone()
+            },
+            local_hash: mutation.hash.clone(),
+        }
+    }
 }

@@ -2,9 +2,11 @@ pub const REPAIR_MESSAGE: &str = "vault sync is temporarily paused for repair";
 
 mod capabilities;
 pub mod channel;
+mod compatibility;
 mod protocol;
 mod version;
 pub use capabilities::{Capabilities, Deployment};
+pub use compatibility::{NegotiatedSession, ReadSource, SyncProtocol};
 pub use protocol::*;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -86,11 +88,10 @@ pub struct Session<T> {
     next: u64,
     next_request: u64,
     pending: HashMap<String, Pending<T>>,
-    reported: Option<String>,
     renewal_ms: Option<u32>,
     pub cursor: u64,
     deployment: Deployment,
-    capabilities: Option<Capabilities>,
+    negotiated: Option<NegotiatedSession>,
     pub policy: Policy,
     pub storage: Storage,
 }
@@ -106,22 +107,21 @@ impl<T> Session<T> {
             next: 0,
             next_request: 0,
             pending: HashMap::new(),
-            reported: None,
             renewal_ms: None,
             cursor: 0,
             deployment,
-            capabilities: None,
+            negotiated: None,
             policy: Policy::default(),
             storage: Storage::default(),
         }
     }
 
     pub fn capabilities(&self) -> Option<Capabilities> {
-        self.capabilities
+        self.negotiated.map(|s| s.capabilities)
     }
 
     pub fn supports_presence(&self) -> bool {
-        self.capabilities.is_some_and(|c| c.presence)
+        self.capabilities().is_some_and(|c| c.presence)
     }
 
     pub fn begin(&mut self, request: Request, token: T) -> Option<Ticket> {
@@ -161,7 +161,7 @@ impl<T> Session<T> {
             .map(|p| p.request)
     }
     fn disconnect(&mut self) -> Vec<T> {
-        self.capabilities = None;
+        self.negotiated = None;
         self.drain()
     }
 
@@ -187,9 +187,6 @@ impl<T> Session<T> {
         })
     }
 
-    pub fn report_close(&self, error: &Fault) -> bool {
-        matches!(error, Fault::Server { code, .. } if Some(code) != self.reported.as_ref())
-    }
     fn storage(&mut self, body: &Value, policy_changed: bool) -> Result<(), Fault> {
         let policy = if policy_changed {
             let p = &body["policy"];
@@ -218,13 +215,16 @@ impl<T> Session<T> {
         Some(delay.clamp(5_000, 14 * 60_000) as u32)
     }
     fn hello(&mut self, body: &Value) -> Result<(), Fault> {
-        let capabilities = Capabilities::negotiate(self.deployment, body)?;
+        if self.negotiated.is_some() {
+            return Err(Fault::invalid("sync websocket already completed hello"));
+        }
+        let session = NegotiatedSession::select(Capabilities::from_hello(self.deployment, body))?;
         let cursor = integer(&body["cursor"])
             .ok_or_else(|| Fault::invalid("sync websocket returned invalid cursor"))?;
         self.storage(body, true)?;
         self.renewal_ms = Self::renewal_delay(body);
         self.cursor = cursor;
-        self.capabilities = Some(capabilities);
+        self.negotiated = Some(session);
         Ok(())
     }
     // Decode control bodies lazily. Ordinary replies only need the envelope:
@@ -266,9 +266,6 @@ impl<T> Session<T> {
             }
             "session_error" => {
                 let error = Fault::server(&body());
-                if let Fault::Server { code, .. } = &error {
-                    self.reported = Some(code.clone());
-                }
                 return SessionError(self.drain(), error);
             }
             _ => (),

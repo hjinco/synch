@@ -10,11 +10,7 @@ use crate::push::{
     service::{FileIo, Outcome, Upload, Work},
 };
 
-pub(in crate::push) enum Open {
-    Deferred,
-    Retry,
-    Inspect(prepare::Input),
-}
+pub(in crate::push) type Open = crate::push::workspace::Open<prepare::Input>;
 
 pub(in crate::push) enum Staged {
     Cancelled,

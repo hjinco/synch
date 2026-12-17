@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 #[allow(async_fn_in_trait)]
 pub trait Transport: Errors {
     type Value;
+    fn protocol(&self) -> Result<crate::realtime::SyncProtocol, Self::Error>;
     async fn request(
         &self,
         kind: Request,

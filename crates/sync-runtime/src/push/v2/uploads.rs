@@ -1,6 +1,6 @@
 //! A failed commit may leave the encrypted blob on the server. Keep only
 //! its identity here. The content runtime owns the evictable ciphertext.
-use crate::push::workspace::UploadResult;
+use crate::push::v2::admission::UploadResult;
 use std::{cell::RefCell, collections::HashSet};
 use sync_content::ContentRef;
 
@@ -22,7 +22,7 @@ pub(crate) struct ReadyContent {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Transfer {
+pub(in crate::push) trait Transfer {
     type Error;
     fn cached(&self, vault: &str) -> bool;
     async fn verify(&self, encrypt: bool) -> Result<UploadResult, Self::Error>;

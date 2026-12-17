@@ -1,5 +1,5 @@
 use super::*;
-use push::payload::{ContentHost, Host, Uploaded};
+use push::v2::payload::{ContentHost, Host, Uploaded};
 use sync_content::ports;
 
 #[derive(Clone, Copy, Default)]
@@ -218,12 +218,18 @@ impl<'a> adapter::Host for Session<'a> {
         "stalled".into()
     }
     type Payload = Vec<Value>;
-    fn encode(&self, rows: &[push::commit::WireMutation<'_>]) -> Result<Vec<Value>> {
+    fn encode_v2(&self, rows: &[push::v2::WireMutation<'_>]) -> Result<Vec<Value>> {
         rows.iter()
             .map(|row| serde_json::to_value(row).map_err(|e| e.to_string()))
             .collect()
     }
-    async fn send(&self, rows: Vec<Value>) -> Result<Vec<push::commit::Reply>> {
+    async fn send(
+        &self,
+        request: crate::realtime::Request,
+        rows: Vec<Value>,
+    ) -> Result<Vec<push::commit::Reply>> {
+        use crate::realtime::{Request, V2Request};
+        assert_eq!(request, Request::V2(V2Request::CommitMany));
         if self
             .live
             .as_ref()

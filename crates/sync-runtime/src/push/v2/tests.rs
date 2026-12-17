@@ -172,14 +172,15 @@ fn keeping_a_local_content_id_only_skips_upload_for_the_committed_base() {
             previous,
             stat: None,
         };
-        let prepared = run_immediate(mutation::prepare(
-            &io,
-            "e",
-            "renamed.md",
-            Some(&base),
-            edit,
-            None,
-        ))
+        let prepared = run_immediate(
+            mutation::EditIntent {
+                entry_id: "e",
+                remote_path: "renamed.md",
+                base: Some(&base),
+                edit,
+            }
+            .prepare(&io, None),
+        )
         .unwrap();
         assert_eq!(prepared.dirty.mutation_id, "id-1");
         assert_eq!(prepared.local.blob_id.as_deref(), Some(expected_id));

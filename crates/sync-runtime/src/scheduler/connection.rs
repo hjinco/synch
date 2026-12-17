@@ -5,12 +5,13 @@ pub use listener::{Listener, ListenerHost, ListenerState};
 mod isolated;
 mod subscriptions;
 use super::{Clock, Event, Timer, errors, lifecycle};
+use crate::realtime::NegotiatedSession;
 use crate::scheduler::{Scheduler, StoreWatch, queue::SerialQueue};
 pub use isolated::{Events, Isolated, IsolatedSessions};
 pub(crate) use isolated::{check_session, isolated};
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 pub use subscriptions::Change;
 use subscriptions::Subscriptions;
@@ -18,11 +19,14 @@ use subscriptions::Subscriptions;
 const MISMATCH: &str = "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.";
 
 pub trait Socket: Clone {
-    type Error: Clone;
+    type Error: Clone + PartialEq;
     type Selection;
     fn cursor(&self) -> Result<u64, Self::Error>;
     fn close(&self) -> Result<(), Self::Error>;
-    fn supports_presence(&self) -> bool;
+    fn negotiated(&self) -> Result<NegotiatedSession, Self::Error>;
+    fn supports_presence(&self) -> bool {
+        self.negotiated().is_ok_and(|s| s.capabilities.presence)
+    }
     fn storage(&self, watch: bool) -> Result<(), Self::Error>;
     fn watch(&self, ids: Option<&[String]>) -> Result<(), Self::Error>;
     fn publish(&self, update: Option<(&str, &Self::Selection)>) -> Result<(), Self::Error>;
@@ -79,6 +83,7 @@ pub(crate) struct Connections<S: Socket> {
     session: RefCell<Option<BoundSocket<S>>>,
     attempt: RefCell<Option<Rc<Attempt<S::Error>>>>,
     watches: Subscriptions,
+    surfaced: RefCell<Weak<RefCell<Vec<S::Error>>>>,
 }
 impl<S: Socket> Default for Connections<S> {
     fn default() -> Self {
@@ -87,11 +92,33 @@ impl<S: Socket> Default for Connections<S> {
             session: RefCell::default(),
             attempt: RefCell::default(),
             watches: Subscriptions::default(),
+            surfaced: RefCell::default(),
         }
     }
 }
 
 impl<S: Socket> Connections<S> {
+    /// A handshake can overlap a drain. Each observes only the faults
+    /// surfaced since it started. Cancellation drops the observation and
+    /// the last caller releases the host errors, even across a reconnect.
+    pub(crate) fn observe_errors(&self) -> impl Fn(&S::Error) -> bool {
+        let active = self.surfaced.borrow().upgrade();
+        let surfaced = active.unwrap_or_else(|| {
+            let errors = Rc::new(RefCell::new(Vec::new()));
+            self.surfaced.replace(Rc::downgrade(&errors));
+            errors
+        });
+        let start = surfaced.borrow().len();
+        move |error| surfaced.borrow()[start..].contains(error)
+    }
+
+    fn record_surface(&self, error: &S::Error) {
+        let observer = self.surfaced.borrow().upgrade();
+        if let Some(observer) = observer {
+            observer.borrow_mut().push(error.clone());
+        }
+    }
+
     pub fn session(&self) -> Option<S> {
         self.session
             .borrow()
@@ -194,9 +221,12 @@ impl<S: Socket> Connections<S> {
                 let _barrier = attempt.done.reserve();
                 self.attempt.replace(Some(attempt.clone()));
                 let _clear = ClearAttempt(self);
+                // Handshake and policy initialization can hold a full scan.
+                // Keep that state off the stack of every history and sync
+                // caller, allocating only when we actually open a socket.
                 let result = ops
                     .sockets
-                    .submit(|| self.connect(ops, io, run, epoch, store.clone()))
+                    .submit(|| Box::pin(self.connect(ops, io, run, epoch, store.clone())))
                     .await;
                 if let Err(error) = result {
                     attempt.error.replace(Some(error.clone()));
@@ -225,6 +255,7 @@ impl<S: Socket> Connections<S> {
         if !current() {
             return Ok(());
         }
+        let already_surfaced = self.observe_errors();
         let result = async {
             let check = || store.check(connection_changed::<H>);
             check()?;
@@ -253,6 +284,10 @@ impl<S: Socket> Connections<S> {
             }
             if !current() {
                 return socket.close();
+            }
+            if let Err(error) = socket.negotiated() {
+                socket.close()?;
+                return Err(error);
             }
             self.session.replace(Some(BoundSocket {
                 socket: socket.clone(),
@@ -297,7 +332,7 @@ impl<S: Socket> Connections<S> {
                 io.surface(&connection_changed::<H>())?;
             } else if let Some(stop) = errors::terminal(kind.as_ref()) {
                 return errors::stop_for(io, &error, stop);
-            } else {
+            } else if !already_surfaced(&error) {
                 errors::respond(io, &error, errors::report(kind))?;
             }
             Self::schedule_retry(ops, io, run)?;

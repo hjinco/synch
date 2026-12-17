@@ -285,14 +285,13 @@ pub(crate) async fn attempt<S: Scan>(
             stat: Some(file.stat),
         };
         changes.push(
-            mutation::prepare(
-                io.local(),
-                &id,
-                &target,
+            mutation::EditIntent {
+                entry_id: &id,
+                remote_path: &target,
                 base,
                 edit,
-                Some(requires_base(path, base)),
-            )
+            }
+            .prepare(io.local(), Some(requires_base(path, base)))
             .await?
             .into(),
         );
@@ -309,14 +308,13 @@ pub(crate) async fn attempt<S: Scan>(
                 .as_ref()
                 .and_then(|r| r.path.as_deref())
                 .ok_or_else(|| S::Local::invalid("Missing local deletion path"))?;
-            let mut update = mutation::prepare(
-                io.local(),
-                &e.entry_id,
-                path,
-                e.remote.as_ref(),
-                Edit::Delete,
-                None,
-            )
+            let mut update = mutation::EditIntent {
+                entry_id: &e.entry_id,
+                remote_path: path,
+                base: e.remote.as_ref(),
+                edit: Edit::Delete,
+            }
+            .prepare(io.local(), None)
             .await?;
             update.local.updated_at = now;
             changes.push(update.into());

@@ -6,7 +6,7 @@ use sync_runtime::diagnostics::files::FileStatus;
 
 use sync_runtime::local::Stat;
 
-use sync_runtime::push::commit;
+use sync_runtime::push::{commit, v2};
 use sync_runtime::realtime::Request as SocketRequest;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -117,14 +117,15 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
         self.io.stalled()
     }
     type Payload = JsValue;
-    fn encode(&self, rows: &[commit::WireMutation<'_>]) -> Result<JsValue, JsValue> {
+    fn encode_v2(&self, rows: &[v2::WireMutation<'_>]) -> Result<JsValue, JsValue> {
         encode(&rows)
     }
-    async fn send(&self, payload: JsValue) -> Result<Vec<commit::Reply>, JsValue> {
-        let reply = self
-            .socket
-            .request(SocketRequest::CommitMany, payload)
-            .await?;
+    async fn send(
+        &self,
+        request: SocketRequest,
+        payload: JsValue,
+    ) -> Result<Vec<commit::Reply>, JsValue> {
+        let reply = self.socket.request(request, payload).await?;
         Ok(decode::<commit::BatchReply>(&reply)?.results)
     }
 
@@ -163,7 +164,7 @@ impl Io {
             store.clone().into(),
             &runtime.live.budget,
         );
-        let context = runtime.live.upload_content(vault, policy)?;
+        let context = runtime.live.upload_content(socket, vault, policy)?;
         let uploads = JsUploads {
             js: self.clone(),
             cipher: writer.cipher()?,

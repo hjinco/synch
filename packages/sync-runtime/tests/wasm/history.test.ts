@@ -131,7 +131,8 @@ describe("Version history", () => {
     const bytes = new Uint8Array([0xff, 0xd8, 0xff]);
     const version = await createEntryVersion({ path: "Images/photo.png", bytes });
     const blobClient = await encryptedBlobs({ "blob-old": bytes });
-    const service = await createService(store, { blobClient });
+    const open = vi.fn();
+    const service = await createService(store, { blobClient, open });
     await expect(service.previewEntryVersionForPath("Images/photo.png", version)).resolves.toEqual({
       status: "image",
       path: "Images/photo.png",
@@ -140,6 +141,7 @@ describe("Version history", () => {
       mimeType: "image/jpeg",
       bytes,
     });
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("rejects invalid UTF-16 before a path can resolve to a different file in WASM", async ({ store }) => {
@@ -159,14 +161,26 @@ describe("Version history", () => {
     const listEntryVersions = vi.fn()
       .mockResolvedValueOnce({ entryId: "entry-deleted", versions: [deletedVersion], hasMore: true, nextBefore: cursor })
       .mockResolvedValueOnce({ entryId: "entry-deleted", versions: [version], hasMore: false, nextBefore: null });
+    const close = vi.fn();
+    const session = testSession({ listEntryVersions, close });
+    const open = vi.fn(async () => session);
+    const blobs = await encryptedBlobs({ "blob-old": body });
     const service = await createService(store, {
-      blobClient: await encryptedBlobs({ "blob-old": body }),
-      session: testSession({ listEntryVersions }),
+      blobClient: {
+        async downloadBlob(vault, id, check) {
+          expect(close).toHaveBeenCalledOnce();
+          expect(check).toBeTypeOf("function");
+          check?.();
+          return blobs.downloadBlob(vault, id);
+        },
+      },
+      open,
     });
 
     await expect(service.previewDeletedEntry("entry-deleted", path)).resolves.toEqual({
       status: "text", path, text: body, reason: version.reason, capturedAt: version.capturedAt,
     });
+    expect(open).toHaveBeenCalledOnce();
     expect(listEntryVersions).toHaveBeenNthCalledWith(1, expect.objectContaining({ before: null }));
     expect(listEntryVersions).toHaveBeenNthCalledWith(2, expect.objectContaining({ before: cursor }));
   });

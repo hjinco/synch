@@ -271,12 +271,44 @@ describe("SyncRealtimeClient connection health", () => {
     expect(socket.closed).toBe(true);
   });
 
+  it("reports a session error during hello once and retries the connection", async () => {
+    vi.useFakeTimers();
+    const store = createTestSyncStore();
+    const errors = vi.fn();
+    const sockets: MockWebSocket[] = [];
+    const runtime = createSyncEngine(testPlatform({
+      onSyncError: errors,
+      createWebSocket() {
+        const socket = new MockWebSocket();
+        sockets.push(socket);
+        socket.onSend = frame => {
+          if (frame.type === "hello") socket.emitMessage({ type: "session_error", code: "hello_failed", message: "try again" });
+        };
+        queueMicrotask(() => socket.emit("open", undefined));
+        return socket;
+      },
+    }));
+    try {
+      await runtime.attachVault(store, "vault-1");
+      await runtime.startAutoSync();
+      expect(errors).toHaveBeenCalledOnce();
+      expect(errors.mock.calls[0]![0]).toMatchObject({ code: "hello_failed" });
+      await vi.advanceTimersByTimeAsync(3200);
+      expect(sockets.length).toBeGreaterThan(1);
+      expect(errors).toHaveBeenCalledTimes(sockets.length);
+    } finally {
+      await runtime.dispose();
+      await store.close();
+    }
+  });
+
   it("reports local vault replacement from the websocket close code", async () => {
     const errors: Error[] = [];
     const { socket, session } = await openRealtimeSession({
       callbacks: {
         onError(error) {
           errors.push(error);
+          if (errors.length === 1) session.setStorageStatusWatching(true);
         },
       },
     });

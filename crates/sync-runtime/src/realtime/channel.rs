@@ -1,8 +1,8 @@
 //! Request lifetimes and socket shutdown. A host call can synchronously deliver
 //! another frame or close the socket, so never borrow session state across it.
 use super::{
-    Capabilities, Deployment, Event, Fault, Notification, Policy, Request, Session, Storage,
-    Subscription, Ticket, close_error,
+    Capabilities, Deployment, Event, Fault, NegotiatedSession, Notification, Policy, Request,
+    Session, Storage, Subscription, SyncProtocol, Ticket, close_error,
 };
 use crate::reply::Reply;
 use serde_json::Value;
@@ -65,10 +65,18 @@ impl<H: Host> Pending<H> {
     }
 }
 
+struct SessionFault<E> {
+    code: String,
+    error: E,
+    notifying: bool,
+}
+
 pub struct Channel<H: Host> {
     state: RefCell<Session<Pending<H>>>,
-    // Release the host on close. Keep the original failure for an opening hello.
+    // Keep the original failure for pending and queued work after close.
     socket: RefCell<Result<Rc<H>, H::Error>>,
+    // A session_error may be followed by a close with the same cause.
+    reported: RefCell<Option<SessionFault<H::Error>>>,
     errors: H::Errors,
 }
 
@@ -77,11 +85,21 @@ impl<H: Host> Channel<H> {
         Self {
             state: RefCell::new(Session::new(deployment)),
             socket: RefCell::new(Ok(Rc::new(host))),
+            reported: RefCell::default(),
             errors,
         }
     }
     pub fn capabilities(&self) -> Option<Capabilities> {
         self.state.borrow().capabilities()
+    }
+    pub fn negotiated(&self) -> Result<NegotiatedSession, H::Error> {
+        if let Some(session) = self.state.borrow().negotiated {
+            return Ok(session);
+        }
+        // A queued transfer can outlive its socket. Preserve terminal faults
+        // (e.g. update_required) instead of treating them as retryable.
+        self.live()?;
+        Err(self.connection("sync websocket has no negotiated session"))
     }
     pub fn file_limit(&self) -> u64 {
         self.policy().max_file_size_bytes
@@ -105,8 +123,7 @@ impl<H: Host> Channel<H> {
         self.connection("sync websocket closed before the request completed")
     }
     fn live(&self) -> Result<Rc<H>, H::Error> {
-        let socket = self.socket.borrow().clone();
-        socket.map_err(|_| self.connection("sync websocket is not connected"))
+        self.socket.borrow().clone()
     }
     pub async fn open(
         &self,
@@ -122,7 +139,7 @@ impl<H: Host> Channel<H> {
                     }));
             }
             self.request(Request::Hello, hello).await?;
-            let host = self.socket.borrow().clone()?;
+            let host = self.live()?;
             host.start()?;
             let delay = self.state.borrow().renewal_ms;
             if let Some(delay) = delay {
@@ -148,6 +165,7 @@ impl<H: Host> Channel<H> {
         let Ok(host) = self.socket.replace(Err(error.clone())) else {
             unreachable!()
         };
+        self.reported.take();
         let pending = self.state.borrow_mut().disconnect();
         host.detach();
         let cancelled = Pending::reject_all(pending, error);
@@ -162,17 +180,34 @@ impl<H: Host> Channel<H> {
         })
     }
     pub fn close(&self) -> Result<(), H::Error> {
-        self.finish(&self.closed_error(), |host| {
+        // A terminal session_error stops automatic sync synchronously,
+        // before the server's close frame can arrive. A later manual close
+        // must not inherit an earlier recoverable session error.
+        let active = self
+            .reported
+            .borrow()
+            .as_ref()
+            .filter(|fault| fault.notifying)
+            .map(|fault| fault.error.clone());
+        let error = active.unwrap_or_else(|| self.closed_error());
+        self.finish(&error, |host| {
             host.disconnect();
             Ok(())
         })
     }
     pub fn disconnected(&self, code: u16, reason: &str) -> Result<(), H::Error> {
         let fault = close_error(code, reason);
-        let report = fault
-            .as_ref()
-            .is_some_and(|e| self.state.borrow().report_close(e));
-        let fault = fault.map(|e| H::fault(&self.errors, e));
+        let expected = match &fault {
+            Some(Fault::Server { code, .. }) => Some(code.as_str()),
+            _ => super::protocol::paired_access_error(code, reason),
+        };
+        let reported = self
+            .reported
+            .take()
+            .filter(|fault| Some(fault.code.as_str()) == expected)
+            .map(|fault| fault.error);
+        let report = reported.is_none() && fault.is_some();
+        let fault = reported.or_else(|| fault.map(|e| H::fault(&self.errors, e)));
         let error = fault.clone().unwrap_or_else(|| self.closed_error());
         self.finish(&error, |host| {
             let reported = if report { host.error(&error) } else { Ok(()) };
@@ -216,11 +251,13 @@ impl<H: Host> Channel<H> {
         input: &H::Body,
         reply: Option<Response<H>>,
     ) -> Result<(), H::Error> {
-        let host = if request == Request::Hello {
-            self.socket.borrow().clone()?
-        } else {
-            self.live()?
-        };
+        if matches!(request, Request::V2(_)) && self.negotiated()?.protocol != SyncProtocol::V2 {
+            return Err(H::fault(
+                &self.errors,
+                Fault::invalid("Request does not match the negotiated sync protocol"),
+            ));
+        }
+        let host = self.live()?;
         let heartbeat = request == Request::Heartbeat;
         let Some(ticket) = self.state.borrow_mut().begin(
             request,
@@ -271,7 +308,12 @@ impl<H: Host> Channel<H> {
         let Some(frame) = self.state.borrow().subscription(action) else {
             return Ok(());
         };
-        if let Err(error) = self.live()?.subscribe(&frame) {
+        // A watch can change from inside the close notification. The
+        // connection manager will restore it when a new socket opens.
+        let host = self
+            .live()
+            .map_err(|_| self.connection("sync websocket is not connected"))?;
+        if let Err(error) = host.subscribe(&frame) {
             self.failed(error.clone(), false)?;
             return Err(error);
         }
@@ -301,9 +343,22 @@ impl<H: Host> Channel<H> {
             Event::Ignore => Ok(()),
             Event::Error(e) => host.error(&H::fault(&self.errors, e)),
             Event::SessionError(pending, e) => {
+                let code = match &e {
+                    Fault::Server { code, .. } => Some(code.clone()),
+                    Fault::Invalid(_) => None,
+                };
                 let error = H::fault(&self.errors, e);
+                self.reported.replace(code.map(|code| SessionFault {
+                    code,
+                    error: error.clone(),
+                    notifying: true,
+                }));
                 let cancelled = Pending::reject_all(pending, &error);
-                host.error(&error).and(cancelled)
+                let reported = host.error(&error);
+                if let Some(fault) = self.reported.borrow_mut().as_mut() {
+                    fault.notifying = false;
+                }
+                reported.and(cancelled)
             }
             Event::Notify(event) => host.notify(event),
             Event::Renewal(p, delay) => {

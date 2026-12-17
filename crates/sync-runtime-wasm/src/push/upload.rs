@@ -5,7 +5,7 @@ use crate::platform::*;
 use js_sys::{Error, Promise, Uint8Array};
 use sync_runtime::{
     crypto::Cipher,
-    push::payload::{ContentHost, Host, Uploaded},
+    push::v2::payload::{ContentHost, Host, Uploaded},
 };
 use wasm_bindgen::{JsCast, prelude::*};
 
@@ -24,11 +24,7 @@ extern "C" {
 
 }
 
-type Uploads = sync_runtime::application::UploadContent<
-    crate::scheduler::Run,
-    crate::transfer::Browser,
-    JsBytes,
->;
+type Uploads = sync_runtime::application::UploadContent<crate::transfer::Browser, JsBytes>;
 pub(super) type JsUploads = Platform<Io, Uploads>;
 
 impl ContentHost for JsUploads {
@@ -58,7 +54,6 @@ impl Host for JsUploads {
     ) -> Result<Uploaded, JsValue> {
         let js = self.js.clone();
         self.context
-            .transfers
             .upload(
                 blob_id,
                 path,

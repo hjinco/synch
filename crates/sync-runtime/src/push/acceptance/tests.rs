@@ -287,7 +287,7 @@ fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() 
                 retain_ciphertext,
             })
         );
-        let accepted = Acknowledgement::new(&rename, 5, 13);
+        let accepted = rename.acknowledgement(5, 13);
         let store = Store {
             snapshots: vec![moved],
             ..Default::default()

@@ -55,6 +55,9 @@ impl<H: ListenerHost> Listener<H> {
         } else if let Some(run) = self.active() {
             let response = errors::realtime(run.classify(error)?);
             if self.active().is_some() {
+                if matches!(response, errors::Response::Surface) {
+                    run.listener_state().connections.record_surface(error);
+                }
                 errors::respond(run, error, response)?;
             }
         }

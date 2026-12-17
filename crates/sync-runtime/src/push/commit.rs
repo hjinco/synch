@@ -4,11 +4,11 @@ use serde::Serialize;
 use std::collections::VecDeque;
 
 mod wire;
-pub use super::v2::WireMutation;
 pub use wire::{BatchReply, Reply};
 
-/// Match acknowledgements without copying the original request. Only a
-/// publication that passed its protocol checks can supply a key.
+/// Borrow the identity used for both local checks and reply matching.
+/// Only a verified publication can enter a commit batch.
+#[derive(Clone, Copy)]
 pub(super) struct Key<'a> {
     pub mutation_id: &'a str,
     pub entry_id: &'a str,

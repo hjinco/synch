@@ -147,20 +147,20 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let io = watch.call(changed, || {
             open(attachment.store.clone(), policy.clone(), vault.clone())
         })?;
-        crate::push::adapter::drain(
-            io,
-            cursor,
-            batch,
-            crate::push::adapter::Session {
-                state: attachment.state,
-                store: attachment.store,
-                vault,
-                uploads: &self.uploads,
-            },
-            policy,
-            async || queue_scan(host.clone())?.await.map(drop),
-        )
-        .await
+        self.uploads
+            .drain(
+                io,
+                cursor,
+                batch,
+                crate::push::adapter::Session {
+                    state: attachment.state,
+                    store: attachment.store,
+                    vault,
+                },
+                policy,
+                async || queue_scan(host.clone())?.await.map(drop),
+            )
+            .await
     }
 }
 
@@ -169,7 +169,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 pub struct SyncRuntime<S: Socket, T> {
     pub(crate) session: super::Session<S::Error>,
     pub(crate) core: Operations,
-    uploads: crate::push::Uploads,
+    uploads: crate::push::adapter::Uploads,
     pub(crate) links: Connections<S>,
     pub(crate) activities: RefCell<super::activity::Activities>,
     rules: RefCell<Option<(String, Rc<FileSelection>)>>,

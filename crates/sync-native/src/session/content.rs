@@ -5,7 +5,7 @@ use sync_runtime::vault::VaultContent;
 use sync_runtime::{
     memory::{ContentReservation, RetryCache},
     pull::payload::{self, Cached},
-    push::payload as push,
+    push::v2::payload as push,
 };
 
 #[derive(Clone)]
@@ -64,8 +64,12 @@ impl<C> VaultContent for Io<C> {
         Ok(self.run.vault.can_replace(path) && std::str::from_utf8(text).is_ok())
     }
 }
-pub type Download = Io<application::BlobTransfers<Run, LocalTasks<Error>>>;
-pub type Upload = Io<application::UploadContent<Run, LocalTasks<Error>, Vec<u8>>>;
+pub struct DownloadContext {
+    pub(super) vault: String,
+    pub(super) downloads: application::Downloads<LocalTasks<Error>>,
+}
+pub type Download = Io<DownloadContext>;
+pub type Upload = Io<application::UploadContent<LocalTasks<Error>, Vec<u8>>>;
 impl payload::Host for Download {
     type Crypto = Crypto;
     fn invalid(s: &str) -> Error {
@@ -87,7 +91,9 @@ impl payload::Host for Download {
     async fn download(&self, id: &str, _: &()) -> Result<Vec<u8>> {
         let access = self.run.access.clone();
         self.context
-            .download(id, (), async move |vault, id, check| {
+            .downloads
+            .download(&self.context.vault, id, (), async move |request, check| {
+                let sync_runtime::transport::DownloadRequest::V2Blob { vault, id } = request;
                 if vault != access.vault {
                     return Err(invalid("Vault changed during download"));
                 }
@@ -148,7 +154,6 @@ impl push::Host for Upload {
         let vault_fs = self.run.vault.clone();
         let path_check = path.to_owned();
         self.context
-            .transfers
             .upload(
                 id,
                 path,

@@ -44,7 +44,9 @@ fn capabilities_are_bound_to_the_local_endpoint_and_the_validated_hello() {
         ack["deployment"] = json!("official_cloud");
         ack["apiVersion"] = json!("2026.03.12.10");
         assert_eq!(receive(&mut s, &ack), Event::Reply(1, Ok(Request::Hello)));
-        let initial = s.capabilities().unwrap();
+        let negotiated = s.negotiated.unwrap();
+        assert_eq!(negotiated.protocol, SyncProtocol::V2);
+        let initial = negotiated.capabilities;
         assert_eq!(initial.deployment, deployment);
         assert_eq!(initial.api_version, ApiVersion::parse("2026.03.12.10"));
         assert!(initial.presence);
@@ -59,7 +61,7 @@ fn capabilities_are_bound_to_the_local_endpoint_and_the_validated_hello() {
             Event::Notify(Notification::Policy(..))
         ));
         assert_eq!(s.policy.max_file_size_bytes, 42);
-        assert_eq!(s.capabilities(), Some(initial));
+        assert_eq!(s.negotiated, Some(negotiated));
     }
 }
 
@@ -78,6 +80,7 @@ fn missing_or_invalid_legacy_releases_remain_unconfirmed() {
         ack["apiVersion"] = version;
         assert_eq!(receive(&mut s, &ack), Event::Reply(1, Ok(Request::Hello)));
         assert_eq!(s.capabilities().unwrap().api_version, None);
+        assert_eq!(s.negotiated.unwrap().protocol, SyncProtocol::V2);
     }
 }
 
@@ -85,7 +88,7 @@ fn missing_or_invalid_legacy_releases_remain_unconfirmed() {
 fn interleaved_push_and_reversed_replies_do_not_decode_bulk_payloads() {
     let mut s = connected();
     let frames = frames();
-    let commit = s.begin(Request::CommitMany, 2).unwrap();
+    let commit = s.begin(Request::V2(V2Request::CommitMany), 2).unwrap();
     let list = s.begin(Request::States, 3).unwrap();
     assert_eq!(commit.id, frames["commit"]["requestId"]);
     assert_eq!(
@@ -106,7 +109,7 @@ fn interleaved_push_and_reversed_replies_do_not_decode_bulk_payloads() {
         s.receive("commit_mutations_committed", Some(&commit.id), || panic!(
             "copied batch"
         )),
-        Event::Reply(2, Ok(Request::CommitMany))
+        Event::Reply(2, Ok(Request::V2(V2Request::CommitMany)))
     );
     assert!(s.drain().is_empty());
 }
@@ -149,7 +152,7 @@ fn old_heartbeat_timer_cannot_expire_a_reused_wire_id() {
 }
 
 #[test]
-fn session_error_drains_in_send_order_and_only_suppresses_the_same_close_reason() {
+fn session_error_drains_in_send_order() {
     let mut s = connected();
     s.begin(Request::States, 2).unwrap();
     s.begin(Request::Heartbeat, 3).unwrap();
@@ -163,8 +166,6 @@ fn session_error_drains_in_send_order_and_only_suppresses_the_same_close_reason(
         Event::SessionError(vec![2, 3, 4], fault)
     );
     assert!(s.drain().is_empty());
-    assert!(!s.report_close(&close_error(4409, "another message").unwrap()));
-    assert!(s.report_close(&close_error(1013, "shared sync paused").unwrap()));
     for code in [1013, 4403] {
         assert!(paused(code, "sync paused for vault repair"));
         assert!(!paused(code, "unrelated"));
@@ -270,8 +271,8 @@ fn presence_requires_negotiation_and_valid_positions_and_caps_unique_ids() {
 #[test]
 fn failed_restore_leaves_concurrent_batch_pending() {
     let mut s = connected();
-    let single = s.begin(Request::Restore, 2).unwrap();
-    let batch = s.begin(Request::RestoreMany, 3).unwrap();
+    let single = s.begin(Request::V2(V2Request::Restore), 2).unwrap();
+    let batch = s.begin(Request::V2(V2Request::RestoreMany), 3).unwrap();
     assert!(matches!(
         s.receive("entry_restore_failed", Some(&single.id), || json!({"code":"not_found","message":"missing"})),
         Event::Reply(2, Err(Fault::Server { code, .. })) if code == "not_found"
@@ -280,7 +281,7 @@ fn failed_restore_leaves_concurrent_batch_pending() {
         s.receive("entry_versions_restored", Some(&batch.id), || panic!(
             "copied batch"
         )),
-        Event::Reply(3, Ok(Request::RestoreMany))
+        Event::Reply(3, Ok(Request::V2(V2Request::RestoreMany)))
     );
 }
 
@@ -328,4 +329,19 @@ fn handshake_uses_the_shared_server_protocol() {
         format!("{}{}", SOCKET.auth_prefix, f["token"].as_str().unwrap()),
         f["protocols"][1]
     );
+}
+
+#[test]
+fn a_second_hello_cannot_replace_the_negotiated_protocol_or_policy() {
+    let mut s = connected();
+    let initial = s.negotiated.unwrap();
+    assert_eq!(initial.protocol, SyncProtocol::V2);
+    let policy = s.policy;
+    let mut ack = frames()["helloAck"].take();
+    ack["requestId"] = json!(s.begin(Request::Hello, 2).unwrap().id);
+    ack["apiVersion"] = json!("2026.12.15");
+    ack["policy"]["maxFileSizeBytes"] = json!(0);
+    assert!(matches!(receive(&mut s, &ack), Event::Reply(2, Err(_))));
+    assert_eq!(s.negotiated, Some(initial));
+    assert_eq!(s.policy, policy);
 }

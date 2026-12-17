@@ -17,8 +17,8 @@ impl connection::Socket for RealtimeSession {
     fn cursor(&self) -> Result<u64, JsValue> {
         Ok(self.0.cursor())
     }
-    fn supports_presence(&self) -> bool {
-        self.0.supports_presence()
+    fn negotiated(&self) -> Result<sync_runtime::realtime::NegotiatedSession, JsValue> {
+        self.0.negotiated()
     }
     fn close(&self) -> Result<(), JsValue> {
         self.close()

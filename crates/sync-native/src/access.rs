@@ -129,7 +129,7 @@ impl Access {
         bytes: Option<&[u8]>,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Response> {
-        let url = format!("{}{}", self.base, transport::blob_path(&self.vault, id));
+        let url = format!("{}{}", self.base, transport::v2::blob_path(&self.vault, id));
         for attempt in 0..2 {
             let token = self.token().await?;
             check()?;

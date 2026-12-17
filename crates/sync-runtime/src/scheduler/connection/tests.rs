@@ -24,6 +24,7 @@ struct Device {
     unblocked: Cell<bool>,
     unsupported: Cell<bool>,
 
+    missing_hello: Cell<bool>,
     fail_open: Cell<bool>,
     sessions: IsolatedSessions<Rc<Device>>,
     events: RefCell<Option<Rc<Events<Rc<Device>>>>>,
@@ -55,8 +56,19 @@ impl Socket for Rc<Device> {
         self.record("close");
         Ok(())
     }
-    fn supports_presence(&self) -> bool {
-        !self.unsupported.get()
+    fn negotiated(&self) -> Result<crate::realtime::NegotiatedSession> {
+        use crate::realtime::{Capabilities, Deployment, NegotiatedSession, SyncProtocol};
+        if self.missing_hello.get() {
+            return Err("closed");
+        }
+        Ok(NegotiatedSession {
+            capabilities: Capabilities {
+                deployment: Deployment::SelfHosted,
+                api_version: None,
+                presence: !self.unsupported.get(),
+            },
+            protocol: SyncProtocol::V2,
+        })
     }
     fn storage(&self, watch: bool) -> Result {
         self.send(if watch { "storage" } else { "unwatch storage" })
@@ -641,6 +653,31 @@ fn listening_device() -> Rc<Device> {
 }
 
 #[test]
+fn surfaced_socket_faults_are_scoped_to_one_drain() {
+    let io = listening_device();
+    let listener = io.listener();
+    let observed = io.links.observe_errors();
+    listener.error(&"replaced").unwrap();
+    assert!(observed(&"replaced"));
+    assert!(!observed(&"disk error"));
+    listener.error(&"closed").unwrap();
+    assert!(!observed(&"closed"));
+    let handshake = io.links.observe_errors();
+    assert!(!handshake(&"replaced"));
+    listener.error(&"second fault").unwrap();
+    assert!(handshake(&"second fault"));
+    assert!(observed(&"replaced"));
+    assert!(observed(&"second fault"));
+    drop(handshake);
+    drop(observed);
+    let next = io.links.observe_errors();
+    assert!(!next(&"replaced"));
+    listener.error(&"replaced").unwrap();
+    assert!(next(&"replaced"));
+    assert_eq!(io.take(), ["replaced", "second fault", "replaced"]);
+}
+
+#[test]
 fn error_classification_cannot_stop_a_replacement_connection() {
     let io = listening_device();
     io.replace_on.set(Some("classify"));
@@ -979,4 +1016,29 @@ fn a_failed_subscription_cannot_pause_the_vault_replaced_by_classification() {
     io.fail_send.set(Some("paused"));
     io.links.change(&io, Change::Storage(true)).unwrap();
     assert!(!io.stopped.get());
+}
+
+#[test]
+fn unnegotiated_sockets_cannot_serve_shared_or_isolated_work() {
+    let (ops, links, io) = setup();
+    io.missing_hello.set(true);
+    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+    assert!(links.session().is_none());
+    let log = io.take();
+    assert!(log.iter().any(|e| e == "close"));
+    assert!(!log.iter().any(|e| e == "ready"));
+    for replica in [true, false] {
+        assert_eq!(
+            isolated(
+                &io,
+                &ops.watch_store(),
+                async || Ok(0),
+                replica,
+                async |_| -> Result { panic!("unnegotiated session used") }
+            )
+            .now_or_never(),
+            Some(Err("closed"))
+        );
+        assert_eq!(io.take(), ["token", "open", "close"]);
+    }
 }

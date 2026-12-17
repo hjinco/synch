@@ -127,9 +127,15 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
             if !server_backed(base.as_ref()) {
                 return Ok(Recording::Local(Op::Delete(id)));
             }
-            let update = mutation::prepare(io, &id, path, base.as_ref(), Edit::Delete, None)
-                .await?
-                .into();
+            let update = mutation::EditIntent {
+                entry_id: &id,
+                remote_path: path,
+                base: base.as_ref(),
+                edit: Edit::Delete,
+            }
+            .prepare(io, None)
+            .await?
+            .into();
             return Ok(Recording::Queue(Op::reconcile([&update])));
         }
         Event::Write {
@@ -186,14 +192,13 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
         previous: existing.as_ref(),
         stat,
     };
-    let update = mutation::prepare(
-        io,
-        &id,
-        &target,
-        base.as_ref(),
+    let update = mutation::EditIntent {
+        entry_id: &id,
+        remote_path: &target,
+        base: base.as_ref(),
         edit,
-        Some(require_base_blob),
-    )
+    }
+    .prepare(io, Some(require_base_blob))
     .await?
     .into();
     Ok(Recording::Queue(Op::reconcile([&update])))

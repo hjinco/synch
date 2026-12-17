@@ -1,4 +1,4 @@
-use super::{ApiVersion, Fault, MIN_SUPPORTED_API_VERSION, version};
+use super::ApiVersion;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,16 +38,12 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    pub(super) fn negotiate(deployment: Deployment, hello: &Value) -> Result<Self, Fault> {
-        let api_version = hello["apiVersion"].as_str().and_then(ApiVersion::parse);
-        if let Some(minimum) = MIN_SUPPORTED_API_VERSION {
-            version::check(api_version, minimum)?;
-        }
-        Ok(Self {
+    pub(super) fn from_hello(deployment: Deployment, hello: &Value) -> Self {
+        Self {
             deployment,
-            api_version,
+            api_version: hello["apiVersion"].as_str().and_then(ApiVersion::parse),
             presence: hello["presenceSupported"] == true,
-        })
+        }
     }
 }
 

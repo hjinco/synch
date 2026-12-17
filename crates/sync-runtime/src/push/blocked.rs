@@ -2,13 +2,13 @@ use super::ports::{MetadataContext, MetadataReader};
 pub use crate::mutation::BlockedReason as Reason;
 use crate::{
     Operation,
-    coordinator::{self, Coordinator, Resources},
+    coordinator::{self, Coordinator},
     rules,
-    store::{self, Invalid, Mutation, Op, Tables, read},
+    store::{self, Invalid, Mutation, Tables, read},
 };
 use serde::Serialize;
 use std::collections::HashMap;
-use sync_content::{blob::StoredBytes, upload::V2FileLimit};
+use sync_content::blob::StoredBytes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadBlock {
@@ -146,12 +146,11 @@ impl Changes {
     }
 }
 
-/// A policy update can wait behind a local edit. Recheck the mutation under
-/// the same entry lock used by push before making it eligible for upload.
-pub async fn unblock<S: Tables, O: coordinator::Store, E>(
+pub(crate) async fn unblock<S: Tables, O: coordinator::Store, E>(
     state: &Coordinator,
     owners: &O,
     store: &S,
+    protocol: crate::realtime::SyncProtocol,
     max_file_size_bytes: u64,
     changes: &Changes,
 ) -> Result<(), E>
@@ -159,60 +158,11 @@ where
     S::Error: Into<E>,
     O::Error: Into<E>,
 {
-    let file_limit = V2FileLimit::from_policy(max_file_size_bytes);
-    let rows = store::query(store, read::blocked(Reason::FileTooLarge))
-        .await
-        .map_err(Into::into)?;
-
-    for expected in rows.into_iter().map(Mutation::from) {
-        if expected.v3.is_some()
-            || expected.base_v3.is_some()
-            || !file_limit.allows_retry(expected.blocked_encrypted_size_bytes.map(StoredBytes))
-        {
-            continue;
+    match protocol {
+        crate::realtime::SyncProtocol::V2 => {
+            super::v2::admission::unblock(state, owners, store, max_file_size_bytes, changes).await
         }
-        let id = expected.entry_id;
-        let _guard = state
-            .request(
-                Resources {
-                    entries: vec![id.clone()],
-                    paths: vec![],
-                },
-                None,
-            )
-            .resolve(owners)
-            .await
-            .map_err(Into::into)?;
-        let record = store::by_id(store, id.clone()).await.map_err(Into::into)?;
-        let Some(current) = record.filter(|r| !r.has_v3()).and_then(|r| r.pending()) else {
-            continue;
-        };
-        let mut current = Mutation::from(current);
-        if current.entry_id != id
-            || current.mutation_id != expected.mutation_id
-            || current.base_revision != expected.base_revision
-            || current.status != Some(store::Status::Blocked)
-            || current.blocked_reason.as_deref() != Some(Reason::FileTooLarge.as_str())
-            || current.blocked_encrypted_size_bytes != expected.blocked_encrypted_size_bytes
-        {
-            continue;
-        }
-        current.status = Some(store::Status::Pending);
-        current.blocked_reason = None;
-        current.blocked_encrypted_size_bytes = None;
-        current.blocked_max_file_size_bytes = None;
-        store::run(
-            store,
-            Op::MarkDirty {
-                mutation: current,
-                require_base_blob: false,
-            },
-        )
-        .await
-        .map_err(Into::into)?;
-        changes.record();
     }
-    Ok(())
 }
 
 #[cfg(test)]

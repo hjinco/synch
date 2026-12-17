@@ -91,6 +91,46 @@ describe("device file selection", () => {
     }
   });
 
+  it.each([
+    [4406, "", "update_required"],
+    [4401, "missing socket session", "unauthorized"],
+    [4403, "vault access denied", "unauthorized"],
+    [1013, "vault access temporarily unavailable", "access_unavailable"],
+  ] as const)("keeps the server close reason %s when a pull-only download retries", async (code, reason, expected) => {
+    const { commit, pull, download, store, vault } = setup();
+    const peer = session(1, [await commit("note.md", "x", 1, "remote")]);
+    peer.serverCursor = 1;
+    let close: () => void;
+    const transport = peer.transport.bind(peer);
+    peer.transport = renew => {
+      const io = transport(renew);
+      return {
+        ...io,
+        async connect(socket, signal) {
+          await io.connect(socket, signal);
+          close = () => {
+            if (reason) {
+              socket.receive(JSON.stringify({ type: "session_error", code: expected, message: "server detail" }));
+            }
+            socket.disconnected(code, reason);
+          };
+        },
+      };
+    };
+    download.mockImplementationOnce(async (_vaultId, _blobId, beforeRequest) => {
+      beforeRequest!();
+      close();
+      beforeRequest!();
+      throw new Error("Retry should have stopped before sending");
+    });
+    await expect(pull().pullOnlyOnce(peer)).rejects.toMatchObject({
+      code: expected, ...(reason && { message: "server detail" }),
+    });
+    expect(download).toHaveBeenCalledOnce();
+    expect(await store.getCursor()).toBe(0);
+    expect(vault.files.has("note.md")).toBe(false);
+  });
+
   it("rejects a download retry after the same JS store is reattached", async () => {
     const { commit, pull, download, store, vault } = setup();
     const remote = await commit("note.md", "x", 1, "remote");

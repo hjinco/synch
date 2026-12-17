@@ -115,6 +115,45 @@ impl Host for Socket {
 }
 
 #[test]
+fn v2_writes_require_a_negotiated_socket_before_allocating_a_ticket() {
+    use crate::realtime::V2Request::*;
+    let (channel, trace) = setup();
+    for kind in [CommitMany, Restore, RestoreMany] {
+        assert_eq!(
+            channel
+                .request(Request::V2(kind), Value::Null)
+                .now_or_never(),
+            Some(Err("sync websocket has no negotiated session".into()))
+        );
+    }
+    assert!(trace.events.borrow().is_empty());
+    trace.immediate.set(true);
+    assert_eq!(
+        channel.open(async { Ok(None) }, Value::Null).now_or_never(),
+        Some(Ok(()))
+    );
+    for kind in [CommitMany, Restore, RestoreMany] {
+        assert!(matches!(
+            channel
+                .request(Request::V2(kind), Value::Null)
+                .now_or_never(),
+            Some(Ok(_))
+        ));
+    }
+    channel.close().unwrap();
+    assert!(channel.negotiated().is_err());
+    assert_eq!(
+        trace
+            .events
+            .borrow()
+            .iter()
+            .filter(|&&e| e == "send")
+            .count(),
+        4
+    );
+}
+
+#[test]
 fn synchronous_hello_sets_session_state_before_start() {
     let (channel, trace) = setup();
     trace.immediate.set(true);
@@ -348,6 +387,17 @@ fn terminal_closes_reject_open_and_pending_requests_with_the_same_fault() {
         trace.events.borrow_mut().clear();
         channel.disconnected(code, reason).unwrap();
         assert_eq!(pending.now_or_never(), Some(Err(fault.clone())));
+        assert_eq!(channel.negotiated(), Err(fault.clone()));
+        for method in [
+            Request::States,
+            Request::Versions,
+            Request::V2(crate::realtime::V2Request::CommitMany),
+        ] {
+            assert_eq!(
+                channel.request(method, Value::Null).now_or_never(),
+                Some(Err(fault.clone()))
+            );
+        }
         assert_eq!(
             *trace.events.borrow(),
             ["detach", "cancel", "error", "closed"]
@@ -401,5 +451,88 @@ fn request_timeout_rejects_all_waiters_and_ignores_late_deadlines() {
     assert_eq!(
         *trace.events.borrow(),
         ["detach", "cancel", "cancel", "closed", "disconnect"]
+    );
+}
+
+#[test]
+fn paired_access_closes_preserve_the_original_error_for_waiting_transfers() {
+    for (code, reason, server_code) in [
+        (4401, "missing socket session", "unauthorized"),
+        (4403, "vault access denied", "unauthorized"),
+        (
+            1013,
+            "vault access temporarily unavailable",
+            "access_unavailable",
+        ),
+        (1013, "shared sync paused", "sharing_suspended"),
+        (4409, "replaced", "local_vault_replaced"),
+    ] {
+        let (channel, trace) = setup();
+        trace.immediate.set(true);
+        channel
+            .open(async { Ok(None) }, Value::Null)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        trace.events.borrow_mut().clear();
+        let body = serde_json::json!({"code":server_code,"message":"server detail"});
+        channel
+            .receive("session_error", None, &body, || body.clone())
+            .unwrap();
+        channel.disconnected(code, reason).unwrap();
+        assert_eq!(
+            channel.negotiated(),
+            Err(Socket::fault(
+                &(),
+                Fault::Server {
+                    code: server_code.into(),
+                    message: "server detail".into(),
+                }
+            ))
+        );
+        assert_eq!(*trace.events.borrow(), ["error", "detach", "closed"]);
+    }
+}
+
+#[test]
+fn an_unrelated_session_error_does_not_replace_the_actual_close() {
+    let (channel, _) = setup();
+    let body = serde_json::json!({"code":"detach_failed","message":"retry"});
+    channel
+        .receive("session_error", None, &body, || body.clone())
+        .unwrap();
+    channel.disconnected(4403, "vault access denied").unwrap();
+    assert_eq!(channel.negotiated(), Err(channel.closed_error()));
+}
+
+#[test]
+fn a_manual_close_does_not_reuse_a_previous_session_error() {
+    let (channel, _) = setup();
+    let body = serde_json::json!({"code":"detach_failed","message":"retry"});
+    channel
+        .receive("session_error", None, &body, || body.clone())
+        .unwrap();
+    channel.close().unwrap();
+    assert_eq!(channel.negotiated(), Err(channel.closed_error()));
+}
+
+#[test]
+fn a_different_close_reason_still_reports_its_own_error() {
+    let (channel, trace) = setup();
+    let body = serde_json::json!({"code":"local_vault_replaced","message":"replaced"});
+    channel
+        .receive("session_error", None, &body, || body.clone())
+        .unwrap();
+    channel.disconnected(1013, "shared sync paused").unwrap();
+    assert_eq!(
+        channel.negotiated(),
+        Err(Socket::fault(
+            &(),
+            close_error(1013, "shared sync paused").unwrap()
+        ))
+    );
+    assert_eq!(
+        *trace.events.borrow(),
+        ["error", "detach", "error", "closed"]
     );
 }

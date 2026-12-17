@@ -3,7 +3,8 @@ use crate::blob::StoredBytes;
 use crate::{
     push::{
         blocked::UploadBlock,
-        payload::{
+        v2::admission::UploadResult,
+        v2::payload::{
             self,
             fixture::{Fake, sha},
         },
@@ -11,7 +12,6 @@ use crate::{
             Open, Staged, WholeFile, prepare,
             uploads::{PendingPut, ReadyContent, Uploads, Verified},
         },
-        workspace::UploadResult,
     },
     test_support::Gate,
 };
