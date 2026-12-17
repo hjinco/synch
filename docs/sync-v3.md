@@ -1,38 +1,15 @@
-# Synch v3 sync design
+# Synch v3 remaining work
 
-**Proposal · Updated 2026-12-16** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
-**Synch Managed switches to v3 at launch. Self-hosted servers switch when
-their operators upgrade.** For several months after launch, the plugin and
-CLI keep syncing with supported self-hosted v2 servers and
-[prompt users to upgrade](#self-hosted-upgrade-grace-period).
+**Updated 2026-12-17** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
 
-Each deployment switches all its vaults together, including idle vaults
-and vaults that have never synced. After cutover, only v3 clients can sync.
-They read existing v2 files and history [in place](#download-by-root-kind)
-and write every new or edited file in the same v3 block format.
-Partition plaintext with FastCDC 2020 using fixed 1/4/8 MiB minimum, target
-and maximum sizes. Reference the block directly when there is one cut.
-For two or more occurrences, reference a manifest that orders the blocks.
+Synch Managed switches all vaults to v3 at launch. Self-hosted servers
+switch when their operators upgrade. During the [grace period](#self-hosted-upgrade-grace-period),
+keep supported self-hosted v2 servers usable and prompt users to upgrade.
 
-| Root kind | When to use it | How to read it |
-| --- | --- | --- |
-| `block` | One block, including an authenticated zero-length block for an empty file | Decrypt the block as the file |
-| `manifest` | Two or more block occurrences | Read Manifest v1, any index pages and the blocks in order |
-| `whole` | Existing v2 ciphertext, read-only | Decode the original v2 ciphertext |
-
-Count block occurrences before deduplication.
-
-```text
-1 occurrence       block
-2–256              manifest → blocks
-257–1,048,576      manifest → pages → blocks
-```
-
-At cutover, all plans drop the per-file size limit. Vault quotas and
-format bounds still apply. A 1 TB vault is a design target. Bound active
-buffers independently of file size and bound work per change independently
-of vault size. Validate with representative files, synthetic metadata and
-accounting models.
+After cutover, read existing v2 files and history in place and write new
+content in v3. Remove per-file plan limits while enforcing vault quotas
+and format bounds. For the 1 TB target, bound active buffers independently
+of file size and work per change independently of vault size.
 
 ## 1. Lessons from drive services
 
@@ -53,41 +30,19 @@ accounting models.
   inform content-defined boundaries and adaptive transport concurrency.
   Network conditions must never change cuts during a transfer.
 
-## 2. Engine contract
+## 2. Engine integration
 
-Rust owns ordering, conflicts and retries. The shared engine uses one v3
-writer for planning, encryption, transfer and commit. It takes a stable
-source for uploads and verifies reads with the decoder for each root kind
-before installation.
+Connect the [direct block operations](../crates/sync-runtime/src/application/blocks.rs)
+and [content planner](../crates/sync-content/src/v3/plan.rs) to the plugin
+and CLI sync queues. Use stable, bounded reads for edits, merges and conflict
+copies. Preserve the entry ID across root
+changes and give conflict copies new identities.
 
-```text
-plan = mutation.prepare(edit, previous, hostCapabilities, vaultPolicy)
-ready = content.stage(source, plan, budget, cancel)
-entries.commit(plan.mutation, ready.ref, ready.proof)
-
-install = recovery.begin(path, expectedLocal, remoteRevision)
-verified = content.readVerified(remote.ref, remote.hash, install, budget, cancel)
-install.publishIfUnchanged(verified)
-```
-
-- Represent a content reference as `WholeV2(blobId)`, `Block(blockId)`
-  or `Manifest(manifestId)`. A tombstone has no content reference.
-- Journal the operation ID, source identity, base revision, local key versions
-  and partition version before scanning. Pin the resulting content reference,
-  length, digest and any manifest version before sealing revision metadata.
-  Journal the page IDs, reuse decisions and declaration batches by parent.
-  Resume with the same cuts, edges and object IDs.
-- Renames and authorized restores preserve the root and rebind metadata.
-  Recompute cuts on edits, merges and conflict copies. Growing or shrinking
-  a file can change the root kind in an ordinary edit. Preserve the entry
-  ID across these changes and retain older versions until GC.
-  Existing v2 files migrate on edit without a vault-wide rewrite.
-  Reading and scanning never trigger migration.
-- A source exposes bounded sequential reads and identity checks.
-  Only a ready result permits commit. Distinguish source
-  changes, retry deadlines, cancellation, quota, space and unsupported hosts.
-  Ignore stale completions for a different operation, content reference
-  or key version.
+Journal the operation ID, source identity, base revision, key versions
+and partition version before scanning. Persist the plan and declaration
+batches before sending them. Ignore stale completions when the operation,
+reference or key version changes. Keep source changes, retry deadlines,
+cancellation, quota, space and unsupported hosts distinguishable.
 
 ### v3 write paths
 
@@ -107,194 +62,35 @@ authorize reuse. A rename with changed bytes follows the edit path.
 For a metadata-only operation, verify the selected revision and commit
 directly without opening a transfer.
 
-## 3. Content and encryption
-
-### Root selection and block reuse
-
-Count occurrences before deduplication. A sequence `A A` needs a manifest
-with two ordered records even though it has one distinct child. Each revision
-is independently readable.
-
-```text
-revision 1    Block(A)
-revision 2    Manifest(M2) -> A B
-revision 3    Block(B)
-```
-
-If appending data preserves the cut after A, upload only B and M2. If the
-file then shrinks to exactly B, publish B directly without a storage PUT.
-Neither transition moves or re-encrypts a reused block. Appending to a
-short note usually changes the last block. For example, a 10 KiB note
-cannot become the first block of a longer sequence because every nonfinal
-block must be at least 1 MiB. Recompute cuts before matching bytes.
-
-For a block root, index the previous block from its authenticated revision.
-For a manifest root, index the verified block records. Match plaintext
-length and SHA-256 at any position. Restrict reuse to verified blocks in
-the same vault, entry and content key version. A conflict copy with a new
-entry ID needs fresh blocks and pages. Spill large indexes to disk. The
-FastCDC gear hash has no role in identity.
-
-```text
-revision 7    M7 -> A B C D
-revision 8    M8 -> A X C D
-```
-
-The writer uploads X and M8. A peer downloading revision 8 fetches
-A, X, C and D under the manifest lease, even if revision 7 is installed.
-If history retains M7, it protects B.
-An insertion can shift offsets and affect neighboring cuts.
-
-### FastCDC 2020
-
-Native Rust and Wasm use the same v3 partition rule (v1). The reference is
-[`fastcdc` 5.0.0, `v2020::FastCDC::with_level_and_seed`](https://docs.rs/fastcdc/5.0.0/fastcdc/v2020/struct.FastCDC.html#method.with_level_and_seed).
-Pin the reference Gear tables and masks using normalization Level1 and seed
-zero. Set the minimum to 1,048,576 bytes, the target to 4,194,304 bytes
-and the maximum to 8,388,608 bytes. Actual means depend on input.
-
-1. Feed plaintext fragments into one reusable 8 MiB window. Fill it or
-   confirm EOF before cutting. A short read alone does not establish EOF.
-2. Emit the first reference cut, retain the suffix and refill. At EOF drain
-   every remaining cut. Only the last block may be shorter than 1 MiB.
-   The chunker emits no empty cuts. Never flush after a failed read.
-3. If the first cut leaves a suffix or another byte follows, build a manifest.
-   If the first cut fills the 8 MiB window, probe for EOF and retain any
-   byte read for the next window. If the first cut ends at EOF, use that
-   block as the root. Only verified empty input gets a zero-length block.
-4. Resume from a committed block boundary after revalidating the source.
-   Discard speculative read-ahead and restart the hash at that boundary.
-   Require identical results across host read sizes, native Rust and Wasm.
-
-Changing cuts requires a new partition version and a compatibility rollout
-before any writer uses it. A library update must preserve the v1 vectors.
-Readers reconstruct files from authenticated lengths and IDs without running
-FastCDC. Defer unknown versions without touching the existing local file.
-Keep the rules out of vault settings, per-file parameters and handshakes.
-
-### Manifest
-
-Authenticate manifest version, vault, root ID, content key version, total length,
-block count and whole-file SHA-256. Each ordered record carries an immutable
-block ID, plaintext length and SHA-256. Inline up to 256 records. Otherwise
-store up to 1,024 records per page and include page ID, first ordinal, first byte
-offset, count and digest in the root. Cap each root and page at 128 KiB,
-with at most 1,024 pages and 1,048,576 occurrences. Use compact binary
-records with 16-byte IDs and 32-byte digests. A full page with 4-byte
-lengths takes 52 KiB before framing. The root index with 8-byte ordinals
-and offsets and 4-byte counts takes at most 68 KiB before framing.
-This covers a 1 TiB file even at the minimum cut size. HTTP declaration
-batches remain independent and contain at most 256 distinct object IDs.
-
-These are client decoding bounds for the initial manifest format. Use a
-versioned, deeper page tree before exceeding them. Never truncate a file.
-Validate page coverage, ordering, safe integer arithmetic and lengths before
-allocation. For N block records and logical length L, check
-`N ≥ 2` and `ceil(L/max) ≤ N ≤ ceil(L/min)`. Each block must contain
-1 byte to 8 MiB. Only the last block may be shorter than 1 MiB.
-Require zero pages for N ≤ 256 and `ceil(N/1024)` thereafter. Fill each
-nonfinal page completely.
-
-Repeated block IDs must agree on length and digest across all pages.
-Verify each occurrence, the sum of plaintext lengths and the whole-file
-digest. Compare direct child sets **per parent** against server membership.
-For an inline root compare distinct block IDs. For a paged root compare
-page IDs, then compare each page's distinct block IDs independently.
-Reject missing, extra or misplaced edges even if the union matches.
-Use a disk-backed index when necessary.
+## 3. Manifest integration and key handling
 
 ### Page format and compatibility
 
-Manifest v1 separates a page's ordered block records from its placement
-in a file. From the first v3 release, [reuse verified pages](sync-block-reuse.md#page-reuse)
-when their ordered records match. Create fresh pages otherwise. Use distinct
-page IDs within a manifest. Persist those IDs for retries of the same upload.
-Renames and restores keep the referenced root and its pages intact.
+Feed the [planner](../crates/sync-content/src/v3/plan.rs) verified records
+from the previous revision. Persist its block and [page reuse](sync-block-reuse.md#page-reuse)
+decisions across retries. Use the disk-backed indexes for large plans.
+Resume at a committed block boundary only after revalidating the source.
+Defer unknown format versions without touching the installed file.
 
-| Encrypted object | Authenticated data inside the object |
-| --- | --- |
-| Page | Page format version and ordered block records, including repetitions |
-| Manifest root | Ordered descriptors `(pageId, firstBlockOrdinal, firstByteOffset, recordCount, pageDigest)` |
-
-Encode the page plaintext as deterministic CBOR `[1, packedRecords]`.
-The second element is one byte string of consecutive 52-byte records.
-Each record contains a 16-byte block ID in UUID byte order, a 4-byte
-unsigned big-endian plaintext length and the 32-byte plaintext SHA-256.
-Compute `pageDigest` over the entire encoded page plaintext using SHA-256.
-Keep it in the encrypted root. Generate random page IDs independently of the digest.
-
-Each root authenticates the new order, offsets, counts and file digest.
-Verify the root before following any descriptor. Start both ordinal and
-byte offset at zero. Authenticate each page under its expected ID, verify
-its digest and require exactly `recordCount × 52` packed bytes. Check
-each descriptor against the running ordinal and offset, then advance by
-the record count and sum of block lengths. Reject gaps, overlaps, duplicate
-page IDs and inconsistent totals. Apply the final-block and final-page
-rules at the new position even when the page was valid in an earlier revision.
+During download, compare the [manifest](../crates/sync-content/src/v3/manifest.rs)
+with server membership one parent at a time. Check the root's distinct
+children and each page's distinct blocks independently. Reject misplaced
+edges even when the union matches. Verify every occurrence and the assembled
+length and SHA-256 against the authenticated revision.
 
 ### E2EE
 
-Keep v2 vectors unchanged. Derive separate keys by role, key version and immutable
-object ID using [HKDF-SHA-256](https://www.rfc-editor.org/rfc/rfc5869).
-Use [AES-256-GCM](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams)
-with a unique 96-bit nonce per encryption under each key and a 128-bit tag.
-Only retry identical ciphertext under the same ID.
+For renames and restores, use the current metadata key and preserve the
+original content key version. Keep unknown legacy lengths and digests
+unknown. Retain old keys for current files, history and recovery. Defer
+work when a required key is unavailable.
 
-| Payload | Authenticated context |
-| --- | --- |
-| Block | Format, role, vault, content key version, block ID, length and frame index zero |
-| Manifest | Format, role, vault, content key version, root ID |
-| Page | Format, role, vault, content key version, page ID |
-| Revision | Format, role, vault, entry, revision, operation, metadata key version, root kind and root ID |
-
-Use the same header, key derivation, role and authenticated context for
-every block. Keep the revision's root kind, parent ID and position out
-of the block context so references can change without changing ciphertext.
-
-Derive the page key with the distinct `page` role and immutable page ID.
-Exclude the parent root ID, ordinal and byte offset from page key derivation,
-additional authenticated data (AAD) and page bytes. The authenticated root
-binds these placement details to the page ID and digest. Reusing a page
-performs no encryption. Never re-encrypt under an existing page ID.
-
-Clients select the metadata key using the version in the envelope header
-and authenticate that header with the revision. Every v3 revision binds
-the entry to `rootKind` and `rootId`. Authenticate this pair before choosing
-a decoder. Reject any mismatch with the advertised reference. Keep the
-content key version, length and file digest inside the encrypted revision.
-
-- `block` — Authenticate the block under the root ID and verify its length
-  and SHA-256 against the revision, including for empty input.
-- `manifest` — Verify the manifest's key version, total length and file
-  digest against the revision. Authenticate each fetched ciphertext.
-  Verify each block against its authenticated record.
-- `whole` — Use the legacy decoder. Original v2 revisions retain their
-  existing authentication rules and may lack length or digest.
-
-A tombstone has a null content reference, content key version, length and digest.
-
-On rename or restore, seal the revision under the current metadata key
-while preserving the original content key version. For a legacy `whole`
-root preserve any unknown length or digest as unknown. Only `whole`
-allows such omissions on a live revision. Keep old keys available
-to authorized readers while current files, history or recovery need them.
-When editing under a new content key, encrypt all blocks and pages with fresh IDs.
-A password change that only rewraps the same key does not require new cuts
-or ciphertext. Defer operations on missing keys. Reject mismatched versions
-or failed authentication before publishing or installing the file.
-
-Check key compatibility on the client during reuse and resume. The metadata
-envelope header can reveal its key version. Keep the content key version
-out of transfer fields. Sizes, timing, opaque IDs, root kinds and reuse remain
-visible. Hierarchical membership reveals which distinct blocks are grouped
-on each page and which revisions share those groups. Keep record order,
-offsets and repetitions inside the encrypted objects. Timing may reveal
-some order. Paths and plaintext digests stay encrypted.
-Vault keys stay on devices.
-
-Specify [deterministic CBOR](https://www.rfc-editor.org/rfc/rfc8949#section-4.2.1)
-for contexts, manifests and pages. Freeze field order, byte representation, key
-derivation inputs and negative vectors across Rust and Wasm before security review.
+Recheck key compatibility on resume. After a content key change, use
+fresh IDs for all newly encrypted blocks and pages. A password change
+that only rewraps the key should leave ciphertext intact. Keep paths,
+plaintext digests and content key versions out of transfer fields.
+Review the [authenticated formats](../crates/sync-content/src/crypto/v3.rs)
+and [compatibility vectors](#encoding-vectors) before launch.
 
 ## 4. Working memory
 
@@ -309,8 +105,8 @@ buffers across scans, events, hashing, crypto, transport, installs and retries.
 | Concurrent large blocks across both directions | Start at 2, cap at 3 | 1 |
 | Lookahead descriptors without bytes | 8 | 2 |
 
-Reserve `4 × maximum block size + 4 MiB` per block, initially 36 MiB
-regardless of root kind. Include the reusable 8 MiB window and EOF probe.
+Extend the [36 MiB direct block reservation](../crates/sync-runtime/src/application/blocks.rs)
+to manifest transfers. Include the reusable 8 MiB window and EOF probe.
 Charge any extra read-ahead separately. For small notes, start with a
 bounded read of up to 1 MiB plus one byte. At confirmed EOF up to the
 minimum cut size, use the sole block directly. Reserve for the actual
@@ -358,15 +154,13 @@ and [restored session check](../apps/api/src/deploy/runtimes/cloudflare/durable-
 to close unidentified clients with `4406 update_required`. Revalidate
 open sessions before accepting further operations at cutover.
 
-Before dispatching any sync work, select the protocol from the deployment
-type and the server's `hello_ack.apiVersion`. During the
-[grace period](#self-hosted-upgrade-grace-period), use the first production
-v3 API version as the threshold for v3 writes. Defer raising the shared
-[`MIN_SUPPORTED_API_VERSION`](../crates/sync-runtime/src/realtime/version.rs)
-to that version until the grace period ends.
+Configure [RELEASE_ROLLOUT](../crates/sync-runtime/src/realtime/compatibility.rs)
+with the first production v3 API version and the supported self-hosted
+v2 minimum. Raise [MIN_SUPPORTED_API_VERSION](../crates/sync-runtime/src/realtime/version.rs)
+to the v3 minimum only after the [grace period](#self-hosted-upgrade-grace-period).
 
-Record offline edits locally and [reconcile pending v2 work](#upgrading-a-device-with-pending-work)
-before the first v3 writes. Never retry a failed v3 operation using v2.
+[Reconcile pending v2 work](#upgrading-a-device-with-pending-work) before
+the first v3 writes.
 
 ### Legacy operations at cutover
 
@@ -381,17 +175,13 @@ boundaries.
 
 ### Upload by root kind
 
-Journal `transferId` before the first request. Keep the upload fields,
-ciphertext checksum and IDs stable across retries.
+**Reusable block root.** When the planner selects a verified existing
+block, use the bodyless `reuseRoot` request and commit once sealed.
 
-**Block root.** Send the encrypted block, including the envelope for empty
-input, with `PUT /transfers/{t}`. For a verified reusable block, set
-`reuseRoot = true` and omit the body. On `sealed`, send `commit_mutations`
-immediately.
-
-**Manifest root.** Scan the source for distinct IDs, declaration order,
-exact root size and file digest. Open the transfer with a bodyless PUT
-and follow the [declaration journal](#client-declaration-journal).
+**Manifest root.** During the first sequential pass, persist block offsets,
+lengths, hashes, distinct IDs, declaration order, exact root size and file
+digest. Journal `transferId` before opening the transfer with a bodyless PUT.
+Follow the [declaration journal](#client-declaration-journal).
 
 During a second sequential pass, check source identity, block lengths and
 hashes against the plan. Upload only missing blocks before their new pages.
@@ -401,16 +191,10 @@ Cancel the unpublished plan if the source changes.
 
 ### Upload retry and commit
 
-If the block PUT response is lost, query the transfer by ID. Commit a
-sealed transfer directly. For an open transfer, let the server reconcile
-outstanding writes. Resend the original PUT with identical ciphertext
-only if the block is still missing. If an authorized lookup confirms
-no transfer and the journal shows no commit was sent, retry the original PUT.
-A generic 404 or an access error cannot establish absence. If the commit
-response is lost, replay the original mutation for receipt lookup.
+Extend [direct upload recovery](../crates/sync-runtime/src/application/blocks/upload.rs)
+to manifest transfers. Resolve uncertain PUTs from server state before
+resending identical ciphertext. Bound the cache of unacknowledged bytes.
 
-Persist block offsets, lengths and hashes incrementally. Keep unacknowledged
-ciphertext in a bounded cache. Resolve lost responses from server state first.
 If ciphertext is lost, resolve any ambiguous commit before restarting an
 unpublished plan with a new mutation ID and fresh IDs for newly encrypted
 objects. Reuse verified, confirmed blocks in the new session and create
@@ -424,11 +208,10 @@ parent. Follow the journal into unfinished new pages only. Skip confirmed
 pages and deduplicate missing block PUTs across pages. Resolve an uncertain
 page PUT before retrying it with identical bytes.
 
-Send up to 100 mutations per WebSocket `commit_mutations` request.
-Journal a stable mutation ID and the exact [v3 mutation](../apps/api/src/server/engine/domain/replication/v3-mutation.ts)
-for each item. Include `versionId` on restores, including tombstones.
-Retry with the same encrypted metadata and content reference. Preserve
-newer local edits on late acknowledgements.
+Batch up to 100 mutations per WebSocket request. Journal the exact
+[v3 mutation](../crates/sync-runtime/src/realtime/protocol/v3.rs) per item,
+including the source version ID for restores. Replay each unresolved item
+with its original ID, encrypted metadata and reference.
 
 After the 24-hour receipt window, fetch the current revision and reconcile
 with the journal before retrying. An absent receipt cannot prove failure.
@@ -436,15 +219,12 @@ Never rebase an ambiguous restore automatically.
 
 ### Download by root kind
 
-[Authenticate the revision](#e2ee) before selecting the decoder. Plan disk
-space from its file length when known. A manifest's size cannot predict the
-assembled file size.
+Authenticate the revision before dispatching reads. Plan disk space from
+its logical length when known. Manifest size cannot predict assembled size.
 
-For `GET /roots/{r}/objects/{id}`, set `r` to the revision's `contentRef.rootId`.
-
-- **Direct roots.** Request the root itself with the entry ID and revision.
-  Omit `pageId` and lease requests. Use the [v2 decoder](#legacy-reads)
-  for `whole` and the v3 block decoder for `block`.
+- **Legacy roots.** Route current and historical `whole` reads through
+  the [direct object GET](../crates/sync-runtime/src/transport/v3/download.rs)
+  with the entry ID and revision. Use the [v2 decoder](#legacy-reads).
 - **Manifests.** Acquire a device lease for the revision. Use it for the
   manifest, membership queries and descendants. Include `pageId` for paged
   block reads. Keep cursors per root and parent and verify each direct set.
@@ -465,15 +245,11 @@ Journal the exact IDs, kinds, lengths, creation intent and new page counts
 for replay. Keep each status cursor scoped to its transfer and parent.
 Use the returned missing IDs to resume after a lost response.
 
-### History and envelope limits
+### History
 
 Expose the [`before_v3` capture reason](../apps/api/src/server/engine/domain/replication/history-policy.ts)
 in plugin and CLI history. Decode each retained revision with its own
 content format, including after a restore and another conversion.
-
-Confirm the 4-byte header, 12-byte nonce and 16-byte tag with shared
-crypto vectors before enabling v3. Only an empty file may produce a
-32-byte block. Check the minimum cut size for every nonfinal occurrence.
 
 ## 7. Quota and accounting
 
@@ -481,7 +257,7 @@ At cutover, remove the per-file cap for every vault on every plan.
 Set `policy.maxFileSizeBytes` to zero in `hello_ack` and `policy_updated`,
 including after plan changes. Ignore the legacy column for reservations
 and commits. Keep the logical length encrypted. Continue to enforce vault
-quota, metadata capacity and the format bounds in section 3.
+quota, metadata capacity and the [format bounds](../crates/sync-content/src/v3.rs).
 Distinguish these failures from the v2 `file_too_large` policy.
 
 On v3 connection, [recheck blocked edits](../crates/sync-runtime/src/push/blocked.rs)
@@ -680,17 +456,14 @@ and the end date of the multi-month grace period.
 | Self-hosted server running v3 | Require v3 immediately and clear any upgrade notice | Require v3 |
 | Supported self-hosted v2 server | Continue v2 reads and writes with an upgrade notice | Pause sync with `server_update_required` and preserve local edits |
 
-Use the plugin's [deployment check](../apps/obsidian-plugin/src/config.ts)
-to identify self-hosted URLs and apply the same rules in the CLI.
 For eligible v2 servers, show a persistent, non-blocking notice in
 sync settings and a warning in the CLI. Include the required server
 version, deadline and upgrade instructions. Make clear that sync still
 works and that all devices will need v3 clients once the server upgrades.
 
-Recheck the server on reconnect. Only a confirmed compatible v2 server
-qualifies for v2 sync. A missing or invalid version, a failed connection
-or a v3 error must never select v2. Remember each deployment's v3 cutover
-across restarts and refuse a downgrade even during the grace period.
+Persist each deployment's v3 cutover across restarts. Disable the v2
+minimum for that deployment on every subsequent connection, even during
+the grace period.
 
 ### Rollout sequence
 
@@ -776,32 +549,10 @@ at every network speed.
 
 ### Encoding vectors
 
-The partition v1 test vector starts with xorshift32 state `0x13579bdf`.
-For each byte apply XOR shifts left 13, right 17 and left 5 in sequence
-with 32-bit wrapping, then emit the high byte. Generate 24 MiB plus 37
-bytes. The pinned reference produces the following block lengths in bytes.
-
-```text
-4764293 4645005 4296566 3580122 4960898 2830046 88931
-```
-
-Verify whole-input and 17,011-byte fragmented reads, restart after the
-second cut and exact reconstruction. Prepending byte `0x42` increases
-only the first length by one for this fixture. Other inputs may change
-more cuts. Test all-zero input at 8 MiB and 8 MiB plus one byte, short
-reads, a failed EOF probe and page-count overflow. Verify identical cuts
-and root kinds across native and Wasm writers. These are correctness checks.
-Measure memory and throughput on devices before launch.
-
-For the [page encoding](#page-format-and-compatibility) test vector, repeat one record 1,024
-times. Use block ID `00000000-0000-4000-8000-000000000001`, length
-8,388,608 and the raw SHA-256 of that many zero bytes. The CBOR prefix is
-`82 01 59 d0 00`. The 53,253-byte plaintext must have this `pageDigest`
-regardless of parent or position.
-
-```text
-8d19a69deef8fae08cc62bd0f270b97a1cf2565ff5bba65a47257f1f6766a8f1
-```
+Use the [partition inputs and expected cuts](../crates/sync-content/tests/partition.rs),
+[packed page digest](../packages/sync-runtime/tests/fixtures/v3.json)
+and [Wasm compatibility tests](../packages/sync-runtime/tests/compatibility/v3.test.ts)
+when validating the integrated writers on devices.
 
 ### Implementation checks
 
@@ -868,31 +619,17 @@ and Node. A physical 1 TB test vault is unnecessary.
   empty files, small notes, 8 MiB blocks and large legacy downloads.
   Verify that clients skip the upload body for reused blocks and make
   no lease requests for direct reads.
-- Verify empty input produces a 32-byte authenticated block and deletion
-  produces no root. Reject empty children and one-record manifests.
-  Test 256 and 257 occurrences of one block across the inline and paged formats.
 - Round-trip `contentRef` through upload, journal replay, history and
-  restore. Change only `rootKind` while preserving `rootId`. Verify that
-  clients reject a mismatch with the authenticated revision before decoding the root.
-- Exercise `block → manifest → block` with a preserved cut and with a
-  changed EOF cut. Verify unchanged blocks keep the same ID and ciphertext.
-  Verify the same block vector as a root and a manifest child.
-- Edit one block in a two-page manifest on native Rust and Wasm. Verify
-  that only the changed page gets a fresh ID and unchanged blocks keep
-  their IDs. Retry with stable IDs. Read both revisions, delete one and
-  read the other.
-- Reject swapped page bodies, altered descriptors, duplicate page IDs in
-  one root, invalid coverage and missing or extra block edges. Test a
-  short final page moved before a full page. Verify client checks on content key versions.
-- Swap two page-to-block edges while preserving the union of blocks.
-  Reject per-page membership mismatches.
+  restore. Exercise `block → manifest → block` with preserved and changed
+  cuts. Check that reused objects require no storage PUT.
+- Edit one block in a two-page manifest on native Rust and Wasm. Retry
+  with stable IDs, read both revisions, delete one and read the other.
+  Swap page-to-block edges in server responses while preserving their
+  union and verify that installation fails.
+- Exercise restore and GC races after key rotation. Check that new edits
+  share no blocks or pages across content key versions and that older
+  revisions remain readable.
 
-Before release, verify empty files, the first cut and exact window boundary,
-prefix insertions, repeated blocks, corruption, interrupted transfers,
-concurrent edits, restore, quota and GC races. Verify that
-clients reject mismatched revision and manifest key versions, never reuse
-blocks or pages across content key changes and can restore old content
-after rotation.
 Test mobile download on a host without bounded local reads, with separate
 cases for new and occupied paths. Measure peak RSS and note
 latency under load on real devices. Production v3 and R2 integration remain
