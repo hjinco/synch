@@ -33,7 +33,7 @@ of file size and work per change independently of vault size.
 ## 2. Engine integration
 
 Connect [v3 uploads](../crates/sync-runtime/src/application/blocks/upload.rs)
-and [direct downloads](../crates/sync-runtime/src/application/blocks/download.rs)
+and [block and manifest downloads](../crates/sync-runtime/src/application/blocks/download.rs)
 to the plugin and CLI sync queues. Preserve the entry ID across root changes
 and give conflict copies new identities.
 
@@ -71,12 +71,6 @@ lasts only for the current upload.
 
 Resume at a committed block boundary only after revalidating the source.
 Defer unknown format versions without touching the installed file.
-
-During download, compare the [manifest](../crates/sync-content/src/v3/manifest.rs)
-with server membership one parent at a time. Check the root's distinct
-children and each page's distinct blocks independently. Reject misplaced
-edges even when the union matches. Verify every occurrence and the assembled
-length and SHA-256 against the authenticated revision.
 
 ### E2EE
 
@@ -222,10 +216,10 @@ its logical length when known. Manifest size cannot predict assembled size.
 - **Legacy roots.** Route current and historical `whole` reads through
   the [direct object GET](../crates/sync-runtime/src/transport/v3/download.rs)
   with the entry ID and revision. Use the [v2 decoder](#legacy-reads).
-- **Manifests.** Acquire a device lease for the revision. Use it for the
-  manifest, membership queries and descendants. Include `pageId` for paged
-  block reads. Keep cursors per root and parent and verify each direct set.
-  Renew before expiry and release on completion, failure or cancellation.
+- **Manifests.** Route history, preview and recovery reads through the
+  [manifest reader](../crates/sync-runtime/src/application/blocks/manifest/download.rs).
+  Verify [read lease](../crates/sync-runtime/src/application/blocks/manifest/lease.rs)
+  renewal and cleanup during slow transfers and session shutdown on both servers.
 
 ## 6. Client journal and history
 
@@ -306,34 +300,25 @@ constant. Recheck orphaned keys after grace. Flag missing referenced objects for
 
 ## 9. Download and recovery
 
-Authenticate revision metadata, check bounds and free space, then write
-verified bytes to a private temporary file excluded from sync. Verify every
-block, complete length and file digest. Journal the operation, content
-reference, paths, expected local and remote versions and recovery phase.
+Extend the [Wasm staging path](../crates/sync-runtime/src/application/blocks/manifest/stage.rs)
+beyond its 8 MiB buffer limit. Provide private streaming storage, bounded
+checks for repeated IDs across pages and conditional binary replacement.
 Keep plaintext out of the sync database and retry queue.
 
-For a fresh manifest download, fetch every required block from the server.
-Keep the device lease valid through verification. Process occurrences in
-manifest order, hash the complete file and stage it privately. Never patch
-the installed file in place. A reader needs neither FastCDC nor a persistent
-block index.
+Check free space on Windows and in the plugin. The [native staging path](../crates/sync-native/src/session/blocks/download.rs)
+checks space on Unix for the private file and the installation copy.
+Exercise disk exhaustion on the same volume and across mounted directories.
 
 ### Interruption and installation
 
-If a download ends before the complete file is verified, discard only
-that attempt's partial data. Keep the pending work and the installed file
-intact. Retry from the beginning with fresh authorization. A direct GET
-gets a new server lease. For a manifest, release the old lease when possible,
-acquire a new device lease and fetch the manifest and blocks from the start.
-If the revision is no longer available, reconcile before retrying.
-An individual failed block GET can still be retried during a live transfer
-under its valid lease.
+Connect the pending remote revision to the sync scheduler. On restart,
+retry incomplete downloads from the beginning with fresh authorization.
+Reconcile revisions that are no longer available. Retry individual failed
+block GETs only under a valid lease.
 
-Integrate verified staging files with the [installation journal](../crates/sync-runtime/src/recovery/host/install.rs)
-and [crash recovery](../crates/sync-runtime/src/recovery/host/replay.rs)
-without loading the whole file. Recheck ownership, revision and local
-edits under lock before publishing. Recover related renames together and
-verify that replay preserves concurrent edits without duplicate conflict copies.
+Integrate related renames and conflict copies with the [installation journal](../crates/sync-runtime/src/recovery/host/install.rs)
+and [crash recovery](../crates/sync-runtime/src/recovery/host/replay.rs).
+Verify that replay preserves concurrent edits without duplicate conflict copies.
 
 ## 10. Scaling metadata independently of bytes
 

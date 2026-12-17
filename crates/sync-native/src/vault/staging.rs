@@ -34,6 +34,34 @@ impl Vault {
         stage_verified_chunks(stage, content, WINDOW).await
     }
 
+    /// Copy a complete private download to the destination volume. Bind
+    /// the hash check to the same temporary name that we publish.
+    pub(crate) fn create_streamed(
+        &self,
+        path: &str,
+        operation: &str,
+        source: &mut fs::File,
+        length: u64,
+        hash: &str,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<bool> {
+        use std::io::Seek;
+        source.rewind()?;
+        let mut stage = Staging::begin(self, path, length)?;
+        let written = io::copy(source, stage.tmp.as_mut().unwrap().as_file_mut())?;
+        if written != length {
+            return Err(Error::StaleLocal);
+        }
+        stage.remaining = 0;
+        let ready = stage.finish()?;
+        let tmp = ready.staging.tmp.as_ref().unwrap();
+        if source::captured_hash(tmp.path())? != hash {
+            return Err(Error::StaleLocal);
+        }
+        check()?;
+        ready.install(Publish::Create(operation))
+    }
+
     pub(super) fn stage_bytes<'a>(&'a self, path: &'a str, bytes: &[u8]) -> Result<Ready<'a>> {
         Staging::begin(self, path, bytes.len() as u64)?
             .append(bytes)?

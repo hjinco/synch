@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+sha2 = "0.10"
 chrono = { version = "0.4", default-features = false }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
@@ -19,6 +20,5 @@ sync-platform = { path = "../sync-platform" }
 
 [dev-dependencies]
 syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
-sha2 = "0.10"
 sync-native = { path = "../sync-native" }
 zeroize = "1"

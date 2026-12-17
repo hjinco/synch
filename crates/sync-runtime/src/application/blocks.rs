@@ -58,6 +58,19 @@ pub trait Host: Clone + 'static {
     async fn allowed(&self, path: &str) -> Result<bool, Self::Error>;
     /// A stable, EOF-checked snapshot with a hard MAX_BLOCK bound.
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+    async fn local_hash(&self, path: &str) -> Result<String, Self::Error> {
+        Ok(digest(
+            &FileDigest::from_buffer(&self.source(path).await?).sha256,
+        ))
+    }
+    async fn begin_download(
+        &self,
+        path: &str,
+        file: FileDigest,
+    ) -> Result<impl manifest::Stage<Self>, Self::Error>;
+    async fn finish_download(&self, _operation: Id) -> Result<(), Self::Error> {
+        Ok(())
+    }
     async fn manifest_source(
         &self,
         path: &str,

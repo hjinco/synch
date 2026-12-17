@@ -1,0 +1,247 @@
+//! Verify each parent's edges and each occurrence before publishing a file.
+//! Hold only one page of records and one plaintext block at a time.
+use super::*;
+use lease::Lease;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use sync_content::v3::PAGE_SIZE;
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(in crate::application::blocks) async fn install_manifest(
+        &self,
+        target: &File,
+        remote: &Remote,
+        old: Option<StateRow>,
+        row: RemoteRow,
+        replay: bool,
+        guard: crate::coordinator::Guard,
+    ) -> Result<(), H::Error> {
+        let path = &target.path;
+        let resources = target.resources();
+        let entry = target.revision.entry_id;
+        self.admit(path, false).await?;
+        let mut intent = old
+            .clone()
+            .unwrap_or_else(|| store::Record::empty(row.entry_id.clone()).state());
+        let expected = if self.host.writer().exists(path).await? {
+            if !replay && intent.local.is_none() {
+                return Err(H::invalid("Occupied manifest destination"));
+            }
+            let hash = self.host.local_hash(path).await?;
+            if replay && row.hash.as_ref() == Some(&hash) {
+                // A crash after publication may leave only the state write pending.
+                self.admit(path, false).await?;
+                return self.persist(old, installed(row)).await;
+            }
+            if !intent.local.as_ref().is_some_and(|local| {
+                !local.deleted
+                    && local.path == row.path
+                    && local.hash.as_ref() == Some(&hash)
+                    && !intent.base.deleted
+                    && intent.base.path == row.path
+                    && intent.base.hash == local.hash
+            }) {
+                return Err(H::invalid("Occupied or edited manifest destination"));
+            }
+            Some(hash)
+        } else {
+            if intent.local.is_some() {
+                return Err(H::invalid("Local file was removed"));
+            }
+            None
+        };
+        self.check(path, false)?;
+        if !replay {
+            intent.remote = Some(row.clone());
+            self.persist(old, intent.clone().into()).await?;
+        }
+        drop(guard);
+
+        let stage = self.host.begin_download(path, target.file).await?;
+        let root = *remote.content_ref.root_id();
+        let mut lease = Lease::new(self, path, false, root, entry, target.revision.revision)?;
+        let result = lease
+            .download(target.file, remote.root_cipher_bytes as usize, stage)
+            .await;
+        let stage = lease.finish(result).await?;
+
+        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.admit(path, false).await?;
+        if self.snapshot(entry, path).await?.as_ref() != Some(&intent) {
+            return Err(H::invalid("Changed manifest destination"));
+        }
+        if expected.is_none() {
+            vault::parents(self.host.writer(), path).await?;
+        }
+        self.admit(path, false).await?;
+        let operation = self.host.uuid()?;
+        if !stage
+            .publish(&self.host, path, expected.as_deref(), operation)
+            .await?
+        {
+            return Err(H::invalid("Conditional manifest installation declined"));
+        }
+        self.admit(path, false).await?;
+        self.persist(Some(intent), installed(row)).await?;
+        if expected.is_some() {
+            self.host.finish_download(operation).await?;
+        }
+        Ok(())
+    }
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
+    /// Each cursor belongs to a single parent. Never combine the edges of
+    /// different pages, even when they share the same block.
+    async fn members(
+        &mut self,
+        parent: Option<Id>,
+        kind: &str,
+    ) -> Result<BTreeMap<Id, usize>, H::Error> {
+        let parent_id = parent.unwrap_or(self.read.root);
+        let mut after = None;
+        let mut sizes = BTreeMap::new();
+        let invalid = || H::invalid("Invalid manifest membership");
+        for batch in 0..PAGE_SIZE.div_ceil(256) {
+            let request = self
+                .read
+                .members(parent, after.as_deref())
+                .map_err(H::invalid)?;
+            let Reply::Json(value) = self.get(request).await? else {
+                return Err(invalid());
+            };
+            let children = value["children"].as_array().ok_or_else(invalid)?;
+            if value["parentId"] != parent_id.to_string() || !(1..=256).contains(&children.len()) {
+                return Err(invalid());
+            }
+            for child in children {
+                let id = child["blobId"]
+                    .as_str()
+                    .ok_or_else(invalid)?
+                    .parse()
+                    .map_err(H::invalid)?;
+                let size = usize::try_from(child["sizeBytes"].as_u64().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
+                if child["kind"] != kind || sizes.insert(id, size).is_some() {
+                    return Err(invalid());
+                }
+            }
+            if value.get("after").is_some_and(|v| v.is_null()) {
+                return Ok(sizes);
+            }
+            let cursor = format!("{}.{parent_id}.{batch}", self.read.root);
+            if children.len() != 256 || value["after"] != cursor {
+                return Err(invalid());
+            }
+            after = Some(cursor);
+        }
+        Err(invalid())
+    }
+
+    async fn download<S: Stage<H>>(
+        &mut self,
+        file: FileDigest,
+        size: usize,
+        stage: S,
+    ) -> Result<S, H::Error> {
+        let engine = self.engine;
+        let cipher = engine.host.cipher().v3(engine.vault, engine.version);
+        let root = self.read.root;
+        let bytes = self.object(root, None, size).await?;
+        if bytes.len() != size {
+            return Err(H::invalid("Manifest ciphertext length mismatch"));
+        }
+        let opened = cipher
+            .open_manifest(root, file, &bytes)
+            .await
+            .map_err(|e| e.into_host(H::invalid))?;
+        let manifest = opened.manifest();
+        let mut output = Assembly {
+            stage,
+            hash: Sha256::new(),
+            remaining: file.length,
+        };
+        match manifest.members() {
+            Members::Blocks(records) => {
+                let members = self.members(None, "block").await?;
+                manifest
+                    .check_members(&members.keys().copied().collect::<Vec<_>>())
+                    .map_err(H::invalid)?;
+                output = self.records(output, records, &members, None).await?;
+            }
+            Members::Pages(pages) => {
+                let members = self.members(None, "page").await?;
+                manifest
+                    .check_members(&members.keys().copied().collect::<Vec<_>>())
+                    .map_err(H::invalid)?;
+                for (i, d) in pages.iter().enumerate() {
+                    let limit = members[&d.id];
+                    if !(OVERHEAD + 1..=MAX_INDEX_CIPHER).contains(&limit) {
+                        return Err(H::invalid("Invalid page size"));
+                    }
+                    let bytes = self.object(d.id, None, limit).await?;
+                    if bytes.len() != limit {
+                        return Err(H::invalid("Page ciphertext length mismatch"));
+                    }
+                    let page = cipher
+                        .open_page(&opened, i, &bytes)
+                        .await
+                        .map_err(|e| e.into_host(H::invalid))?;
+                    let children = self.members(Some(d.id), "block").await?;
+                    page.check_members(&children.keys().copied().collect::<Vec<_>>())
+                        .map_err(H::invalid)?;
+                    output.stage.index(page.records()).await?;
+                    output = self
+                        .records(output, page.records(), &children, Some(d.id))
+                        .await?;
+                }
+            }
+        }
+        if output.remaining != 0 || <[u8; 32]>::from(output.hash.finalize()) != file.sha256 {
+            return Err(H::invalid("Assembled file does not match revision"));
+        }
+        Ok(output.stage)
+    }
+
+    async fn records<S: Stage<H>>(
+        &mut self,
+        mut output: Assembly<S>,
+        records: &[Block],
+        sizes: &BTreeMap<Id, usize>,
+        page: Option<Id>,
+    ) -> Result<Assembly<S>, H::Error> {
+        let engine = self.engine;
+        let cipher = engine.host.cipher().v3(engine.vault, engine.version);
+        let mut scratch = [0u8; 16 * 1024];
+        for &block in records {
+            let limit = block.length as usize + OVERHEAD;
+            if sizes.get(&block.id) != Some(&limit) {
+                return Err(H::invalid("Incorrect block membership size"));
+            }
+            let bytes = self.object(block.id, page, limit).await?;
+            let plain = cipher
+                .open_block(block, &bytes)
+                .await
+                .map_err(|e| e.into_host(H::invalid))?;
+            drop(bytes);
+            output.remaining = output
+                .remaining
+                .checked_sub(plain.len() as u64)
+                .ok_or_else(|| H::invalid("Oversized manifest download"))?;
+            for start in (0..plain.len()).step_by(scratch.len()) {
+                let len = scratch.len().min(plain.len() - start);
+                plain.read(start, &mut scratch[..len]);
+                output.hash.update(&scratch[..len]);
+            }
+            engine.check(self.path, false)?;
+            output.stage = output.stage.append(plain).await?;
+        }
+        Ok(output)
+    }
+}
+
+struct Assembly<S> {
+    stage: S,
+    hash: Sha256,
+    remaining: u64,
+}

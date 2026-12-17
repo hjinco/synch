@@ -49,7 +49,7 @@ impl Vault {
         op: &Path,
         original: Intent,
         target_hash: &str,
-        bytes: &[u8],
+        replacement: Replacement<'_>,
         adjacent: bool,
         #[cfg(test)] before_publish: impl FnOnce(&Path),
     ) -> Result<bool> {
@@ -90,13 +90,17 @@ impl Vault {
 
             let incoming = directory.join("incoming");
             let source = directory.join("source");
-            write_new(&incoming, bytes)?;
+            let mut file = fs::File::create_new(&incoming)?;
+            (replacement.write)(&mut file)?;
+            file.sync_all()?;
+            drop(file);
             let mut verified = source::Capture::open(&incoming)?;
             if verified.hash(&incoming)? != target_hash {
                 return Err(Error::Local("Incomplete staged attachment".into()));
             }
             sync_dir(&directory)?;
             let intent = &record.original;
+            (replacement.check)()?;
             let live = self.target(&intent.path)?;
             // If exclusive moves are unavailable too, fail before capture.
             if !regular_file(&live)? || !move_if_absent(&live, &source)? {
@@ -109,6 +113,7 @@ impl Vault {
             before_publish(&incoming);
             let destination = self.target(&intent.path)?;
             verified.check(&incoming)?;
+            (replacement.check)()?;
             if !move_if_absent(&incoming, &destination)? {
                 return Ok(false);
             }
@@ -186,11 +191,43 @@ mod tests {
         vault.capture_and_install(
             path,
             &hash(b"old"),
-            b"new",
+            Replacement {
+                write: &mut |file| file.write_all(b"new"),
+                check: &|| Ok(()),
+            },
             Some((id, &hash(b"new"))),
             Some(error),
             before,
         )
+    }
+
+    #[test]
+    fn cancelled_move_restores_the_captured_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), dir.path()).unwrap();
+        let live = dir.path().join("file.bin");
+        fs::write(&live, b"old").unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let result = vault.capture_and_install(
+            "file.bin",
+            &hash(b"old"),
+            Replacement {
+                write: &mut |file| file.write_all(b"new"),
+                check: &|| {
+                    if live.exists() {
+                        Ok(())
+                    } else {
+                        Err(Error::closed())
+                    }
+                },
+            },
+            Some((&id, &hash(b"new"))),
+            Some(io::ErrorKind::Unsupported),
+            |_| {},
+        );
+        assert_eq!(result, Err(Error::closed()));
+        assert_eq!(fs::read(live).unwrap(), b"old");
+        assert!(!vault.path(&operation_name(&id).unwrap()).unwrap().exists());
     }
 
     #[test]

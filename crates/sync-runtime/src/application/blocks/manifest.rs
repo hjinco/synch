@@ -1,10 +1,14 @@
-//! Upload one manifest revision. The durable mutation covers receipt replay.
+//! Transfer one manifest revision. The durable mutation covers receipt replay.
 //! Scratch pages and unconfirmed ciphertext belong to a single attempt.
 use super::*;
 use sync_content::v3::{
     MAX_INDEX_CIPHER, Manifest, Members, OVERHEAD, Page, SealedRevision,
     plan::{self, Origin, Previous, Scope},
 };
+mod download;
+mod lease;
+mod stage;
+pub use stage::{BufferedDownload, DownloadBuffer, Stage};
 mod source;
 mod transfer;
 pub use source::{Buffered, PagePlan, Source};
@@ -271,73 +275,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 )
                 .await;
         }
-        let read = http::Read {
-            root: *reference.root_id(),
-            read: self.host.uuid()?,
-        };
-        let acquire = read
-            .acquire(scope.entry, base.revision)
-            .map_err(H::invalid)?;
-        let started = self.host.now();
-        self.send(path, true, &acquire, None).await?;
-        let result = self
-            .previous_manifest(
-                path,
-                read,
-                &acquire,
-                started,
-                FileDigest { length, sha256 },
-                source,
-            )
-            .await;
-        let release = self.send(path, true, read.release(), None).await;
-        let manifest = result?;
-        release?;
+        let mut lease = lease::Lease::new(
+            self,
+            path,
+            true,
+            *reference.root_id(),
+            scope.entry,
+            base.revision,
+        )?;
+        let result = lease.previous(FileDigest { length, sha256 }, source).await;
+        let manifest = lease.finish(result).await?;
         source
-            .plan(scope, Some(Previous::Manifest(read.root, &manifest)))
+            .plan(
+                scope,
+                Some(Previous::Manifest(*reference.root_id(), &manifest)),
+            )
             .await
-    }
-
-    async fn previous_manifest(
-        &self,
-        path: &str,
-        read: http::Read,
-        acquire: &http::Request,
-        mut started: f64,
-        file: FileDigest,
-        source: &mut impl Source<Error = H::Error>,
-    ) -> Result<Manifest, H::Error> {
-        let cipher = self.host.cipher().v3(self.vault, self.version);
-        let fetch = async |id| {
-            let request = read
-                .object(id, None, MAX_INDEX_CIPHER)
-                .map_err(H::invalid)?;
-            match self.send(path, true, request, None).await? {
-                Reply::Ciphertext(bytes) => Ok(bytes),
-                _ => Err(H::invalid("Missing manifest object")),
-            }
-        };
-        let opened = cipher
-            .open_manifest(read.root, file, &fetch(read.root).await?)
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
-        if let Members::Pages(pages) = opened.manifest().members() {
-            for (i, d) in pages.iter().enumerate() {
-                // GETs do not extend the 15-minute read lease. Measure from
-                // request dispatch so a slow response counts against the lease.
-                const RENEW_AFTER_MS: f64 = 15. * 60_000. / 2.;
-                let now = self.host.now();
-                if !(0.0..RENEW_AFTER_MS).contains(&(now - started)) {
-                    self.send(path, true, acquire, None).await?;
-                    started = now;
-                }
-                let page = cipher
-                    .open_page(&opened, i, &fetch(d.id).await?)
-                    .await
-                    .map_err(|e| e.into_host(H::invalid))?;
-                source.remember(d.id, page).await?;
-            }
-        }
-        Ok(opened.manifest().clone())
     }
 }

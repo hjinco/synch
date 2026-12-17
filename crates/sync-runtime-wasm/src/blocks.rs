@@ -80,6 +80,15 @@ fn transfer_error(error: &JsValue, status: f64, code: &str) -> bool {
         && get("code").and_then(|s| s.as_string()).as_deref() == Some(code)
 }
 
+impl blocks::manifest::DownloadBuffer for JsBytes {
+    fn allocate(length: usize) -> Self {
+        Self(js_sys::Uint8Array::new_with_length(length as u32))
+    }
+    fn copy_at(&mut self, start: usize, bytes: Self) {
+        self.0.set(&bytes.0, start as u32);
+    }
+}
+
 impl blocks::Host for Direct {
     type Error = JsValue;
     type Crypto = CryptoHost;
@@ -136,6 +145,13 @@ impl blocks::Host for Direct {
     }
     async fn source(&self, path: &str) -> Result<JsBytes> {
         self.writer.read_block(path).await
+    }
+    async fn begin_download(
+        &self,
+        _path: &str,
+        file: sync_content::v3::FileDigest,
+    ) -> Result<impl blocks::manifest::Stage<Self>> {
+        blocks::manifest::BufferedDownload::new::<Self>(file)
     }
     async fn manifest_source(
         &self,

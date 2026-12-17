@@ -1,4 +1,5 @@
 use super::*;
+mod download;
 use connection::Socket as _;
 use sync_content::{
     stream::{SequentialSource, read_chunks},
@@ -97,6 +98,22 @@ impl blocks::Host for Direct {
             Ok(bytes)
         })
         .await
+    }
+    async fn local_hash(&self, path: &str) -> Result<String> {
+        let vault = self.writer().clone();
+        let path = path.to_owned();
+        blocking_read(move |check| Ok(vault.digest(&path, None, check)?.0)).await
+    }
+    async fn begin_download(
+        &self,
+        path: &str,
+        file: sync_content::v3::FileDigest,
+    ) -> Result<impl blocks::manifest::Stage<Self>> {
+        download::open(self.writer().clone(), path.to_owned(), file).await
+    }
+    async fn finish_download(&self, operation: Id) -> Result<()> {
+        let vault = self.writer().clone();
+        blocking(move || vault.finish_replacement(&operation.to_string())).await
     }
     async fn manifest_source(
         &self,

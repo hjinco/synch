@@ -22,6 +22,11 @@ struct Intent {
     guarded: bool,
 }
 
+struct Replacement<'a> {
+    write: &'a mut dyn FnMut(&mut fs::File) -> io::Result<()>,
+    check: &'a dyn Fn() -> Result<()>,
+}
+
 fn regular_file(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(m) if m.is_file() => Ok(true),
@@ -131,7 +136,10 @@ impl Vault {
         self.capture_and_install(
             path,
             &format!("{:x}", Sha256::digest(expected)),
-            text.as_bytes(),
+            Replacement {
+                write: &mut |file| file.write_all(text.as_bytes()),
+                check: &|| Ok(()),
+            },
             None,
             #[cfg(test)]
             None,
@@ -147,10 +155,29 @@ impl Vault {
         target_hash: &str,
         bytes: &[u8],
     ) -> Result<bool> {
+        self.replace_streamed(operation, path, expected, target_hash, &|| Ok(()), |file| {
+            file.write_all(bytes)
+        })
+    }
+
+    /// The link probe can fall back to a move on a different volume.
+    /// Each invocation must write the entire verified file from byte zero.
+    pub(crate) fn replace_streamed(
+        &self,
+        operation: &str,
+        path: &str,
+        expected: &str,
+        target_hash: &str,
+        check: &dyn Fn() -> Result<()>,
+        mut write: impl FnMut(&mut fs::File) -> io::Result<()>,
+    ) -> Result<bool> {
         self.capture_and_install(
             path,
             expected,
-            bytes,
+            Replacement {
+                write: &mut write,
+                check,
+            },
             Some((operation, target_hash)),
             #[cfg(test)]
             None,
@@ -170,7 +197,7 @@ impl Vault {
         &self,
         path: &str,
         expected: &str,
-        bytes: &[u8],
+        replacement: Replacement<'_>,
         operation: Option<(&str, &str)>,
         #[cfg(test)] capability_error: Option<io::ErrorKind>,
         #[cfg(test)] before_publish: impl Fn(&Path),
@@ -238,7 +265,7 @@ impl Vault {
                 }
                 return Err(error.into());
             }
-            file.write_all(bytes)?;
+            (replacement.write)(&mut file)?;
             file.sync_all()?;
             drop(file);
             let mut verified = source::Capture::open(&pending)?;
@@ -251,6 +278,7 @@ impl Vault {
             sync_dir(&op)?;
             verified.check(&captured)?;
             verified.check(&staged)?;
+            (replacement.check)()?;
             let live = self.target(path)?;
             let capture = || {
                 #[cfg(test)]
@@ -282,6 +310,7 @@ impl Vault {
             let destination = self.target(path)?;
             verified.check(&pending)?;
             verified.check(&staged)?;
+            (replacement.check)()?;
             if !link(&staged, &destination)? {
                 return Ok(false);
             }
@@ -304,7 +333,7 @@ impl Vault {
                     &op,
                     intent,
                     hash,
-                    bytes,
+                    replacement,
                     reason == io::ErrorKind::CrossesDevices,
                     #[cfg(test)]
                     before_publish,
@@ -594,7 +623,10 @@ mod tests {
             let result = vault.capture_and_install(
                 path,
                 &hash(b"original"),
-                b"new",
+                Replacement {
+                    write: &mut |file| file.write_all(b"new"),
+                    check: &|| Ok(()),
+                },
                 Some((&id, &hash(b"new"))),
                 None,
                 |stage| {

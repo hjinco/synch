@@ -19,6 +19,13 @@ pub(super) struct Storage {
     read_delay: Cell<u64>,
     expires: Cell<u64>,
     invalid_seal: Cell<bool>,
+    requests: RefCell<Vec<Id>>,
+    reads: RefCell<Vec<String>>,
+    fail_at: Cell<usize>,
+    wrong_cursor: Cell<bool>,
+    counting: Cell<bool>,
+    edit_at: Cell<usize>,
+    cancel_at: Cell<usize>,
 }
 
 impl Storage {
@@ -35,6 +42,9 @@ impl Storage {
         let mut status = s.status.borrow_mut();
         let value = match (r.method(), parts[3], parts.get(5).copied()) {
             ("PUT", "roots", Some("reads")) => {
+                if self.lease.borrow().is_none() {
+                    self.reads.borrow_mut().push(path.to_owned());
+                }
                 if let Some(active) = self.lease.replace(Some(path.to_owned())) {
                     assert_eq!(active, path);
                     assert!(c.0.now.get() < self.expires.get());
@@ -47,8 +57,61 @@ impl Storage {
                 assert_eq!(self.lease.take().as_deref(), Some(path));
                 return Ok((204, Reply::Empty));
             }
+            ("GET", "roots", Some("members")) => {
+                let params: BTreeMap<_, _> = r
+                    .path()
+                    .split_once('?')
+                    .unwrap()
+                    .1
+                    .split('&')
+                    .map(|p| p.split_once('=').unwrap())
+                    .collect();
+                let parent: Id = params
+                    .get("parentId")
+                    .copied()
+                    .unwrap_or(parts[4])
+                    .parse()
+                    .unwrap();
+                let root = parts[4];
+                assert_eq!(
+                    self.lease.borrow().as_ref().unwrap(),
+                    &format!("/v1/sync/roots/{root}/reads/{}", params["readId"])
+                );
+                let batch = params.get("after").map_or(0, |v| {
+                    v.rsplit('.').next().unwrap().parse::<usize>().unwrap() + 1
+                });
+                let rows = self.members.borrow();
+                let records = &rows[&parent];
+                let children=records.iter().skip(batch*256).take(256)
+                    .map(|v|json!({"blobId":v["blobId"],"kind":v["kind"],"sizeBytes":v["sizeBytes"]}))
+                    .collect::<Vec<_>>();
+                let after = if self.wrong_cursor.get()
+                    && (records.len() > 256 || !self.counting.get())
+                {
+                    Some(format!("{root}.{}.{batch}", id(999)))
+                } else {
+                    (records.len() > (batch + 1) * 256).then(|| format!("{root}.{parent}.{batch}"))
+                };
+                json!({"parentId":parent,"children":children,"after":after})
+            }
             ("GET", "roots", Some("objects")) => {
-                assert!(self.lease.borrow().is_some());
+                let active = self.lease.borrow();
+                let read = active.as_ref().unwrap().rsplit('/').next().unwrap();
+                assert!(r.path().contains(&format!("?readId={read}")));
+                let object = parts[6].parse::<Id>().unwrap();
+                if object == id(201) {
+                    assert!(r.path().ends_with(&format!("&pageId={}", id_for_page())))
+                }
+                self.requests.borrow_mut().push(object);
+                if self.fail_at.get() == self.requests.borrow().len() {
+                    return Err("interrupted".into());
+                }
+                if self.cancel_at.get() == self.requests.borrow().len() {
+                    c.budget().cancel("cancelled".into());
+                }
+                if self.edit_at.get() == self.requests.borrow().len() {
+                    c.write(b"concurrent edit");
+                }
                 c.0.now.set(c.0.now.get() + self.read_delay.get());
                 if c.0.now.get() >= self.expires.get() {
                     return Err("read_expired".into());
@@ -513,4 +576,349 @@ fn replacement_upload_reuses_the_verified_base() {
         assert_eq!(*s.manifest.writes.borrow(), ["block", "manifest"]);
         assert!(s.manifest.lease.borrow().is_none());
     }
+}
+
+pub(super) enum Sink {
+    Small(manifest::BufferedDownload<Vec<u8>>),
+    Counting(usize),
+}
+impl Sink {
+    pub(super) fn open(c: &Client, file: FileDigest) -> Result<Self, String> {
+        if c.0.server.manifest.counting.get() {
+            Ok(Self::Counting(0))
+        } else {
+            Ok(Self::Small(manifest::BufferedDownload::new::<Client>(
+                file,
+            )?))
+        }
+    }
+}
+impl manifest::Stage<Client> for Sink {
+    async fn index(&mut self, records: &[Block]) -> Result<(), String> {
+        assert!(matches!(self, Self::Counting(_)));
+        assert_eq!(records.len(), COUNT);
+        Ok(())
+    }
+    async fn append(self, bytes: Vec<u8>) -> Result<Self, String> {
+        match self {
+            Self::Small(s) => Ok(Self::Small(
+                manifest::Stage::<Client>::append(s, bytes).await?,
+            )),
+            Self::Counting(n) => Ok(Self::Counting(n + bytes.len())),
+        }
+    }
+    async fn publish(
+        self,
+        host: &Client,
+        path: &str,
+        expected: Option<&str>,
+        operation: Id,
+    ) -> Result<bool, String> {
+        match self {
+            Self::Small(s) => manifest::Stage::publish(s, host, path, expected, operation).await,
+            Self::Counting(n) => {
+                assert_eq!(n, MIN_BLOCK * COUNT);
+                Err("declined after full verification".into())
+            }
+        }
+    }
+}
+
+#[test]
+fn download_restarts_from_root_and_releases_every_lease() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let b = Client::new(&s);
+    let data = sample();
+    assert_eq!(a.push(0, &data), Ok(33));
+    let remote = s.remote();
+    let store = &s.manifest;
+    store.fail_at.set(3);
+    assert_eq!(
+        block_on(b.blocks().install(&remote)),
+        Err("interrupted".into())
+    );
+    assert!(store.lease.borrow().is_none());
+    assert!(b.writer().files.borrow().is_empty());
+    assert_eq!(b.state().base.revision, 0);
+    assert_eq!(b.state().remote.unwrap().revision, 1);
+    store.read_delay.set(500_000);
+    let restarted = Client::new(&s);
+    restarted.0.next.set(1000);
+    b.0.tables.reopen_into(&restarted.0.tables);
+    block_on(restarted.blocks().install(&remote)).unwrap();
+    assert_eq!(restarted.writer().files.borrow()[PATH], data);
+    assert_eq!(restarted.state().base, a.state().base);
+    assert_ne!(store.reads.borrow()[0], store.reads.borrow()[1]);
+    assert!(store.lease.borrow().is_none());
+    assert_eq!(store.renewals.get(), 2);
+    block_on(restarted.blocks().install(&remote)).unwrap();
+    let requests = store.requests.borrow();
+    assert_eq!(requests.len(), 6);
+    assert_eq!(&requests[..3], &requests[3..]);
+    assert_eq!(restarted.budget().usage().reserved, 0.);
+}
+
+#[test]
+fn wrong_root_or_membership_or_corrupt_block_never_installs() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let b = Client::new(&s);
+    assert_eq!(a.push(0, &sample()), Ok(33));
+    let mut remote = s.remote();
+    let store = &s.manifest;
+    let root = *remote.content_ref.root_id();
+    remote.content_ref = ContentRef::Block(root);
+    assert!(block_on(b.blocks().install(&remote)).is_err());
+    assert!(store.reads.borrow().is_empty());
+    let remote = s.remote();
+    let original = store.members.borrow()[&root].clone();
+    for field in ["blobId", "sizeBytes", "kind"] {
+        store.members.borrow_mut().get_mut(&root).unwrap()[0][field] = json!(id(555));
+        assert!(block_on(b.blocks().install(&remote)).is_err());
+        assert!(store.lease.borrow().is_none());
+        store.members.borrow_mut().insert(root, original.clone());
+    }
+    store.wrong_cursor.set(true);
+    assert!(block_on(b.blocks().install(&remote)).is_err());
+    store.wrong_cursor.set(false);
+    let last: Id = original[1]["blobId"].as_str().unwrap().parse().unwrap();
+    store.objects.borrow_mut().get_mut(&last).unwrap()[20] ^= 1;
+    assert!(block_on(b.blocks().install(&remote)).is_err());
+    assert!(store.lease.borrow().is_none());
+    assert!(b.writer().files.borrow().is_empty());
+    assert_eq!(b.state().base.revision, 0);
+    assert_eq!(b.budget().usage().reserved, 0.);
+}
+
+#[test]
+fn paged_download_checks_each_parent_and_reads_repeated_occurrences() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let b = Client::new(&s);
+    let file = repeated_digest();
+    assert_eq!(block_on(a.blocks().push(id(2), PATH, 0, file)), Ok(33));
+    let remote = s.remote();
+    let store = &s.manifest;
+    assert!(block_on(b.blocks().install(&remote)).is_err());
+    assert!(store.reads.borrow().is_empty());
+    store.counting.set(true);
+    let child = store
+        .members
+        .borrow_mut()
+        .get_mut(&id_for_page())
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(block_on(b.blocks().install(&remote)).is_err());
+    assert_eq!(store.requests.borrow().len(), 2);
+    store
+        .members
+        .borrow_mut()
+        .get_mut(&id_for_page())
+        .unwrap()
+        .push(child);
+    store.requests.borrow_mut().clear();
+    // Stop after two repeated blocks to keep the test independent of file size.
+    store.fail_at.set(5);
+    assert_eq!(
+        block_on(b.blocks().install(&remote)),
+        Err("interrupted".into())
+    );
+    assert_eq!(store.requests.borrow()[2..], [id(201); 3]);
+    assert!(store.lease.borrow().is_none());
+    assert_eq!(b.state().base.revision, 0);
+}
+
+#[test]
+fn concurrent_create_or_replacement_never_overwrites_local_bytes() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let b = Client::new(&s);
+    let mut data = sample();
+    assert_eq!(a.push(0, &data), Ok(33));
+    let collision = Client::new(&s);
+    collision.writer().race.set(true);
+    assert!(block_on(collision.blocks().install(&s.remote())).is_err());
+    assert_eq!(collision.writer().files.borrow()[PATH], b"editor");
+    block_on(b.blocks().install(&s.remote())).unwrap();
+    *data.last_mut().unwrap() ^= 1;
+    assert_eq!(a.push(1, &data), Ok(33));
+    s.manifest.requests.borrow_mut().clear();
+    s.manifest.edit_at.set(2);
+    assert!(block_on(b.blocks().install(&s.remote())).is_err());
+    assert_eq!(b.writer().files.borrow()[PATH], b"concurrent edit");
+    assert_eq!(b.state().base.revision, 1);
+    assert!(s.manifest.lease.borrow().is_none());
+}
+
+#[test]
+fn individually_authenticated_blocks_cannot_hide_a_wrong_file_digest() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let b = Client::new(&s);
+    let bytes = sample();
+    assert_eq!(a.push(0, &bytes), Ok(33));
+    let mut remote = s.remote();
+    let cipher = a.cipher().v3(id(1), KeyVersion::MIN);
+    let old = *remote.content_ref.root_id();
+    let file = FileDigest::of(&bytes);
+    let original =
+        block_on(cipher.open_manifest(old, file, &s.manifest.objects.borrow()[&old])).unwrap();
+    let bad = FileDigest {
+        sha256: [0; 32],
+        ..file
+    };
+    let manifest = Manifest::new(
+        KeyVersion::MIN,
+        bad,
+        original.manifest().count(),
+        original.manifest().members().clone(),
+    )
+    .unwrap();
+    let root = id(501);
+    let body = block_on(cipher.seal_manifest(root, &manifest)).unwrap();
+    remote.content_ref = ContentRef::Manifest(root);
+    remote.root_cipher_bytes = body.len() as u64;
+    let revision = Revision {
+        entry_id: remote.entry_id,
+        revision: remote.revision,
+        op: Operation::Upsert,
+        content_ref: Some(remote.content_ref),
+    };
+    remote.encrypted_metadata = block_on(cipher.seal_revision(
+        revision,
+        &Metadata {
+            path: PATH.into(),
+            length: Some(bad.length),
+            sha256: Some(bad.sha256),
+            content_key_version: Some(KeyVersion::MIN),
+        },
+    ))
+    .unwrap();
+    s.manifest.objects.borrow_mut().insert(root, body);
+    let children = s.manifest.members.borrow()[&old].clone();
+    s.manifest.members.borrow_mut().insert(root, children);
+    assert_eq!(
+        block_on(b.blocks().install(&remote)),
+        Err("Assembled file does not match revision".into())
+    );
+    assert!(s.manifest.lease.borrow().is_none());
+    assert!(b.writer().files.borrow().is_empty());
+    assert_eq!(b.state().base.revision, 0);
+}
+
+#[test]
+fn manifest_echo_and_post_install_replay_do_not_download_twice() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let b = Client::new(&s);
+    s.wrong_ack.set(true);
+    let bytes = sample();
+    assert!(a.push(0, &bytes).is_err());
+    let remote = s.remote();
+    block_on(a.blocks().install(&remote)).unwrap();
+    assert!(a.state().dirty.is_none());
+    assert!(s.manifest.reads.borrow().is_empty());
+    s.manifest.fail_at.set(2);
+    assert!(block_on(b.blocks().install(&remote)).is_err());
+    b.write(&bytes);
+    block_on(b.blocks().install(&remote)).unwrap();
+    assert_eq!(a.state().base, b.state().base);
+    assert_eq!(s.manifest.reads.borrow().len(), 1);
+}
+
+#[test]
+fn cancelled_download_releases_lease_and_reservation() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let b = Client::new(&s);
+    assert_eq!(a.push(0, &sample()), Ok(33));
+    s.manifest.cancel_at.set(2);
+    assert_eq!(
+        block_on(b.blocks().install(&s.remote())),
+        Err("cancelled".into())
+    );
+    assert!(s.manifest.lease.borrow().is_none());
+    assert_eq!(b.budget().usage().reserved, 0.);
+    assert!(b.writer().files.borrow().is_empty());
+    assert_eq!(b.state().base.revision, 0);
+}
+
+#[test]
+fn membership_pagination_is_scoped_to_the_declaring_page() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let b = Client::new(&s);
+    let file = repeated_digest();
+    let page_id = id(800);
+    let root = id(801);
+    let records = (0..COUNT)
+        .map(|n| Block {
+            id: id(1000 + n as u32),
+            length: MIN_BLOCK as u32,
+            sha256: [1; 32],
+        })
+        .collect::<Vec<_>>();
+    let page = Page::new(records).unwrap();
+    let manifest = Manifest::new(
+        KeyVersion::MIN,
+        file,
+        COUNT as u32,
+        Members::Pages(vec![page.descriptor(page_id, 0, 0)]),
+    )
+    .unwrap();
+    let cipher = a.cipher().v3(id(1), KeyVersion::MIN);
+    let encrypted = block_on(cipher.seal_page(page_id, &page)).unwrap();
+    let manifest_bytes = block_on(cipher.seal_manifest(root, &manifest)).unwrap();
+    let revision = Revision {
+        entry_id: id(2),
+        revision: 1,
+        op: Operation::Upsert,
+        content_ref: Some(ContentRef::Manifest(root)),
+    };
+    let target = File {
+        revision,
+        file,
+        path: PATH.into(),
+        version: KeyVersion::MIN,
+    };
+    let remote = Remote {
+        entry_id: id(2),
+        revision: 1,
+        updated_at: 1.,
+        deleted: false,
+        content_ref: ContentRef::Manifest(root),
+        root_cipher_bytes: manifest_bytes.len() as u64,
+        encrypted_metadata: block_on(cipher.seal_revision(revision, &target.metadata())).unwrap(),
+    };
+    s.status.replace(json!({"root":{"kind":"manifest"}}));
+    let store = &s.manifest;
+    store.counting.set(true);
+    store.members.borrow_mut().insert(
+        root,
+        vec![json!({"blobId":page_id,"sizeBytes":encrypted.len(),"kind":"page"})],
+    );
+    let children = page
+        .records()
+        .iter()
+        .map(|r| json!({"blobId":r.id,"sizeBytes":MIN_BLOCK+32,"kind":"block"}))
+        .collect();
+    store.members.borrow_mut().insert(page_id, children);
+    store
+        .objects
+        .borrow_mut()
+        .extend([(root, manifest_bytes), (page_id, encrypted)]);
+    store.wrong_cursor.set(true);
+    // A malformed continuation must not be followed.
+    assert!(block_on(b.blocks().install(&remote)).is_err());
+    store.wrong_cursor.set(false);
+    store.requests.borrow_mut().clear();
+    store.fail_at.set(3);
+    assert_eq!(
+        block_on(b.blocks().install(&remote)),
+        Err("interrupted".into())
+    );
+    assert_eq!(*store.requests.borrow(), [root, page_id, id(1000)]);
+    assert!(store.lease.borrow().is_none());
 }

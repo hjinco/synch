@@ -1,6 +1,6 @@
 use super::*;
 use serde::Deserialize;
-use sync_content::v3::{EncryptedRevision, OVERHEAD};
+use sync_content::v3::{EncryptedRevision, MAX_INDEX_CIPHER, OVERHEAD};
 
 /// The public fields of a live list_entry_states revision. Legacy projections
 /// may also be present, but never select the decoder or object route.
@@ -18,11 +18,8 @@ pub struct Remote {
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     async fn authenticate(&self, remote: &Remote) -> Result<File, H::Error> {
-        let ContentRef::Block(_) = remote.content_ref else {
-            return Err(H::invalid("Expected a block root"));
-        };
         if remote.deleted || !crate::is_safe_size(remote.updated_at) {
-            return Err(H::invalid("Invalid direct revision"));
+            return Err(H::invalid("Invalid file revision"));
         }
         let revision = Revision {
             entry_id: remote.entry_id,
@@ -41,10 +38,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let file = meta
             .file()
             .ok_or_else(|| H::invalid("Missing authenticated digest"))?;
-        if meta.content_key_version != Some(self.version)
-            || remote.root_cipher_bytes != file.length + OVERHEAD as u64
-        {
-            return Err(H::invalid("Incompatible direct block key or size"));
+        let valid_size = match remote.content_ref {
+            ContentRef::Block(_) => remote.root_cipher_bytes == file.length + OVERHEAD as u64,
+            ContentRef::Manifest(_) => {
+                (OVERHEAD as u64 + 1..=MAX_INDEX_CIPHER as u64).contains(&remote.root_cipher_bytes)
+            }
+            ContentRef::WholeV2(_) => false,
+        };
+        if meta.content_key_version != Some(self.version) || !valid_size {
+            return Err(H::invalid("Incompatible content key or root size"));
         }
         Ok(File {
             revision,
@@ -134,11 +136,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 {
                     return Err(H::invalid("Conflicting pending edit"));
                 }
+                if matches!(remote.content_ref, ContentRef::Manifest(_)) {
+                    if !self.host.writer().exists(path).await?
+                        || Some(self.host.local_hash(path).await?) != row.hash
+                    {
+                        return Err(H::invalid("Pending manifest source changed"));
+                    }
+                    self.admit(path, false).await?;
+                    return self.persist(old, installed(row)).await;
+                }
                 return self.acknowledge(old.unwrap(), &target, row, false).await;
             }
             if replay && state.base.revision == remote.revision && matches_local {
                 return Ok(());
             }
+        }
+        if matches!(remote.content_ref, ContentRef::Manifest(_)) {
+            return self
+                .install_manifest(&target, remote, old, row, replay, guard)
+                .await;
         }
         drop(guard);
         let content = self.fetch(remote, &target).await?;

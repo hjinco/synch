@@ -41,7 +41,11 @@ impl Server {
     fn remote(&self) -> Remote {
         let mut value = self.commit.borrow().clone();
         value["revision"] = json!(value["baseRevision"].as_u64().unwrap() + 1);
-        value["rootCipherBytes"] = json!(self.body.borrow().len());
+        value["rootCipherBytes"] = if value["contentRef"]["rootKind"] == "manifest" {
+            self.status.borrow()["root"]["sizeBytes"].clone()
+        } else {
+            json!(self.body.borrow().len())
+        };
         value["updatedAt"] = json!(910);
         value["deleted"] = json!(false);
         serde_json::from_value(value).unwrap()
@@ -164,6 +168,13 @@ impl Host for Client {
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>, String> {
         self.writer().read(path).await
+    }
+    async fn begin_download(
+        &self,
+        _path: &str,
+        file: FileDigest,
+    ) -> Result<impl manifest::Stage<Self>, String> {
+        manifests::Sink::open(self, file)
     }
     async fn manifest_source(
         &self,
