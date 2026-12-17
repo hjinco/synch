@@ -1,4 +1,4 @@
 interface:
   display_name: "Obsidian Plugin Release Notes"
-  short_description: "Ensure plugin release notes before git publishing"
-  default_prompt: "Use $obsidian-plugin-release-notes before committing to main or opening a PR."
+  short_description: "Check Obsidian release notes for Rust, Wasm and plugin changes"
+  default_prompt: "Use $obsidian-plugin-release-notes to check plugin-facing Rust, Wasm and TypeScript changes before a main commit or PR update."

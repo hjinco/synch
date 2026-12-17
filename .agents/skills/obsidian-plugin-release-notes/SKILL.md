@@ -1,69 +1,48 @@
 ---
 name: obsidian-plugin-release-notes
-description: Ensure Synch Obsidian plugin release notes are checked and updated once per pull request, or before committing directly to main, when changes affect apps/obsidian-plugin, packages/sync-client, packages/sync-runtime, packages/sync-transport, root Obsidian release metadata, or the Obsidian plugin release workflow.
+description: Check and update Synch Obsidian plugin release notes before opening or updating a PR or committing directly to main. Use for plugin changes, Rust sync and vault crypto crates compiled to Wasm, TypeScript host packages, and plugin build or release changes, even when apps/obsidian-plugin is untouched.
 ---
 
 # Obsidian Plugin Release Notes
 
-## Overview
+Maintain one cumulative `apps/obsidian-plugin/release-notes/next.md` for the upcoming release. Review the whole PR once and reassess new behavior on follow-up commits. For direct commits to `main`, review the changes being committed.
 
-Use this skill in the Synch repository before publishing git work that may affect the Obsidian plugin release. The goal is to keep a single cumulative `apps/obsidian-plugin/release-notes/next.md` update accurate for each PR, or accurate before commits land directly on `main`.
+## Check what reaches Obsidian
 
-## Workflow
+1. Check `git status --short`, `git diff --name-only` and `git diff --cached --name-only`. For PRs also run `git diff --name-only origin/main...HEAD` using the actual PR base if different. Inspect the relevant diffs, including intended uncommitted changes. Keep unrelated working tree changes out of the notes.
+2. Trace changes through the plugin's production dependencies. Use `scripts/build-sync-wasm.mjs`, Cargo manifests, `apps/obsidian-plugin/package.json` and `scripts/obsidian-release/export.mjs` to verify the paths as they evolve.
 
-1. Determine whether the pending work affects the Obsidian plugin:
-   - Check `git status --short`.
-   - Check staged/uncommitted changes with `git diff --name-only` and `git diff --cached --name-only`.
-   - When preparing a PR, also compare against the base branch with `git diff --name-only origin/main...HEAD` when available.
-   - Treat these paths as plugin-release relevant: `apps/obsidian-plugin/**`, `packages/sync-client/**`, `packages/sync-runtime/**`, `packages/sync-transport/**`, root `manifest.json`, root `versions.json`, and `.github/workflows/release-obsidian-plugin.yml`.
-   - `packages/sync-client`, `packages/sync-runtime` and `packages/sync-transport` are shared with the CLI. Treat them as plugin-release relevant, then write notes only for plugin-visible sync, auth, remote vault, or vault-safety behavior. Skip notes for CLI-only or internal refactors that do not change plugin behavior.
+   | Area | Paths to review |
+   | --- | --- |
+   | Plugin and TypeScript host | `apps/obsidian-plugin`, `packages/sync-client`, `packages/sync-runtime`, `packages/sync-transport`, `packages/vault-crypto` |
+   | Rust sync engine and Wasm bridge | `crates/sync-runtime-wasm` and its dependencies `crates/sync-runtime`, `crates/sync-content`, `crates/sync-platform` |
+   | Separate vault crypto Wasm module | `crates/vault-crypto` |
+   | Build and dependencies | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `scripts/build-sync-wasm.mjs`, `.github/actions/setup-sync-wasm`, root pnpm manifests and lockfile |
+   | Distribution | Root `manifest.json`, `versions.json`, `scripts/obsidian-release`, `.github/scripts/*obsidian-release.sh`, `.github/workflows/release-obsidian-plugin.yml` |
 
-2. If no plugin-release relevant files changed, state that release notes are not required and continue the requested git or PR task.
+3. Decide whether users will see a change in sync, sign-in, remote vaults, recovery, vault safety, installation or compatibility. A Rust-only fix can affect Obsidian without any binding changes. Check target-specific code, feature flags and negotiated capabilities before claiming a feature is available. Skip native-only work in `crates/sync-native`, CLI-only changes, tests, internal refactors and build changes with no plugin-visible effect. For mixed changes, describe only the Obsidian impact.
+4. If no note is needed, briefly explain why and continue the requested git or PR task.
 
-3. If plugin-release relevant files changed, decide whether release notes are already covered for the current publishing unit.
-   - For direct commits to `main`, inspect `apps/obsidian-plugin/release-notes/next.md` before committing.
-   - For PR work, treat the whole PR as one publishing unit. Inspect the PR diff first; if `apps/obsidian-plugin/release-notes/next.md` is already changed in `origin/main...HEAD` and covers the plugin-facing changes in the PR, do not create another release-note update for additional commits in the same PR.
-   - If the PR already has an adequate release-note update, state that release notes are already covered for this PR and continue the requested git or PR task.
+## Update the cumulative notes
 
-4. If release notes are required and not already covered, inspect `apps/obsidian-plugin/release-notes/next.md` before committing directly to `main` or before opening/updating the PR.
-   - If the file does not exist, create it using the current repository release-note format.
-   - If it contains only a placeholder or does not mention the current plugin-facing changes, update it.
-   - Preserve existing human-written entries and append or refine instead of replacing them wholesale.
+Read `next.md` and check its PR and pending diffs. If the existing bullets cover all plugin-facing changes, report that coverage and continue without another note commit. Otherwise preserve existing entries and add or refine only missing details. Create the file if absent.
 
-5. When writing missing notes, summarize user-facing changes only.
-   - Prefer headings such as `## Added`, `## Changed`, and `## Fixed`.
-   - Mention Obsidian-visible behavior, including user-facing changes that land through `@synch/sync-client`, `@synch/sync-runtime` or `@synch/sync-transport`, plus release workflow changes and vault safety fixes.
-   - Avoid internal implementation details, test-only changes, and noisy file-by-file descriptions.
-   - Preserve end-to-end encryption guarantees: do not imply that plaintext vault contents, keys, or decrypted data are uploaded or exposed.
-
-6. Use the latest release as the historical baseline when the note needs a full refresh.
-   - Prefer the latest GitHub release or latest tag if already known locally.
-   - If uncertain, fetch tags or query GitHub before claiming what is latest.
-   - Compare plugin paths from the latest release to `HEAD` and condense the result into release-note bullets.
-
-7. Include the release notes file in the commit or PR when it was changed.
-   - Before `git commit` on `main`, make sure `apps/obsidian-plugin/release-notes/next.md` is staged if relevant.
-   - Before creating or updating a PR, make sure the PR diff includes one release-note update or explicitly explain why no note is needed.
-   - During follow-up commits on an existing PR, do not add or require another release-note commit when the existing PR-level note already covers the user-facing changes.
-
-## Current Release-Note Format
-
-Use this shape for `apps/obsidian-plugin/release-notes/next.md`:
+Use concise English bullets that describe what users can do or what went wrong and when. Keep end-to-end encryption guarantees accurate. Never imply that plaintext vault contents or keys are uploaded. Leave commit links, attribution, version and date to the release scripts.
 
 ```markdown
 # Next Obsidian plugin release
 
 ## Added
 
-- ...
-
 ## Changed
 
-- ...
-
 ## Fixed
-
-- ...
 ```
 
-Omit empty sections only when the existing file already uses a simpler structure. Keep bullets concise and written for plugin users.
+Place each `- ` bullet under the appropriate heading. The release workflow removes empty sections, generates `latest.md` and resets `next.md`. Leave those steps to the workflow.
+
+When committing directly to `main`, verify the intended note changes are staged. For PRs, verify the cumulative diff covers the changes before opening or updating the PR.
+
+## Refresh from a previous release
+
+For a full refresh, confirm the latest published Obsidian version from GitHub if uncertain. Fetch any missing tag or history. Exported tags point to snapshots on `release/obsidian`. Read `git show <tag>:release-source.json` and use its `commit` field as the source baseline. For older tags without that file, verify the corresponding mainline release commit from history. Check ancestry with `git merge-base --is-ancestor <commit> HEAD`, then review `git diff <commit> HEAD` across the paths above and account for pending changes.
