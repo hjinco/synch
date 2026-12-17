@@ -120,6 +120,7 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
     check()?;
     // The current key provider exposes only the original vault key.
     let queue = Queue {
+        events: engine.event_gate(),
         blocks: bound.blocks(host, vault, KeyVersion::MIN),
         store: &bound.store,
         check: &check,

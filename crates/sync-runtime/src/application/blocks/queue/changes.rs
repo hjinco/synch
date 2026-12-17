@@ -1,5 +1,5 @@
 //! A path change first records its authenticated remote revision. If the
-//! process stops after the exclusive move, retry checks the same destination.
+//! process stops after the file operation, retry checks the same destination.
 use super::*;
 use sync_content::v3::{EncryptedRevision, MAX_BLOCK};
 
@@ -169,13 +169,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 Action::Install
             });
         }
-        if !host.supports_move() || !exists && !replay {
+        if !exists && !replay {
             return Ok(Action::Defer);
         }
         let local = state
             .local
             .as_ref()
             .ok_or_else(|| H::invalid("Missing local source"))?;
+        let Some(length) = local.v3.as_ref().and_then(|v| v.length) else {
+            return Ok(Action::Defer);
+        };
+        if !host.supports_move(length) {
+            return Ok(Action::Defer);
+        }
         let hash = local
             .hash
             .clone()
@@ -192,18 +198,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             if exists && writer.exists(to).await? {
                 return Ok(Action::Defer);
             }
-            vault::parents(writer, to).await?;
         }
         let draft = if let Some((id, name)) = &copy {
             blocks.admit(name, true).await?;
             if blocks.snapshot(*id, name).await?.is_some() {
                 return Ok(Action::Defer);
             }
-            let length = local
-                .v3
-                .as_ref()
-                .and_then(|v| v.length)
-                .ok_or_else(|| H::invalid("Missing conflict length"))?;
             Some(
                 self.new_draft(
                     *id,
@@ -229,6 +229,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if let Some(to) = destination {
             blocks.admit(to, false).await?;
         }
+        // Suppress watcher echoes until the entry write completes, including
+        // the conflict copy's new identity. Cancellation drops the hold.
+        let _hold = self.events.hold(resources.paths.iter().map(String::as_str));
         if !host
             .move_checked(&source, destination, &hash, revision)
             .await?

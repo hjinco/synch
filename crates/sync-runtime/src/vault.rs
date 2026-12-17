@@ -221,9 +221,23 @@ pub async fn replace<W: Writer>(
 }
 
 pub async fn rename<W: Writer>(io: &W, from: &str, to: &str) -> Result<(), W::Error> {
+    rename_if(io, from, to, async || Ok(true)).await.map(drop)
+}
+
+// Run the caller's final snapshot check after any asynchronous preparation.
+pub(crate) async fn rename_if<W: Writer>(
+    io: &W,
+    from: &str,
+    to: &str,
+    check: impl AsyncFnOnce() -> Result<bool, W::Error>,
+) -> Result<bool, W::Error> {
     writable(io, from)?;
     parents(io, to).await?;
-    io.rename(from, to).await
+    if !check().await? {
+        return Ok(false);
+    }
+    io.rename(from, to).await?;
+    Ok(true)
 }
 
 /// A spelling change targets an existing directory entry. Creating parents
@@ -235,11 +249,19 @@ pub async fn respell<W: Writer>(io: &W, from: &str, to: &str) -> Result<(), W::E
 }
 
 pub async fn remove<W: Writer>(io: &W, path: &str) -> Result<bool, W::Error> {
+    remove_if(io, path, async || Ok(true)).await
+}
+
+pub(crate) async fn remove_if<W: Writer>(
+    io: &W,
+    path: &str,
+    check: impl AsyncFnOnce() -> Result<bool, W::Error>,
+) -> Result<bool, W::Error> {
     if path.is_empty() {
         return Ok(false);
     }
     writable(io, path)?;
-    if !io.exists(path).await? {
+    if !io.exists(path).await? || !check().await? {
         return Ok(false);
     }
     io.remove(path).await?;

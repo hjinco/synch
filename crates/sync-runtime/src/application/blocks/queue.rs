@@ -101,6 +101,7 @@ impl Page {
 }
 
 pub(super) struct Queue<'a, H: Host, T, S> {
+    pub events: &'a crate::local::events::EventGate,
     pub blocks: Blocks<'a, H, T>,
     pub store: &'a S,
     pub check: &'a dyn Fn() -> Result<(), H::Error>,

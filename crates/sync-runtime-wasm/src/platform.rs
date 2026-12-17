@@ -64,7 +64,11 @@ extern "C" {
     #[derive(Clone)]
     pub type VaultFiles;
     #[wasm_bindgen(method, catch, js_name = readAndHash)]
-    async fn read_and_hash(this: &VaultFiles, path: &str) -> Result<JsValue, JsValue>;
+    pub(crate) async fn read_and_hash(
+        this: &VaultFiles,
+        path: &str,
+        max_bytes: Option<u32>,
+    ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -159,7 +163,7 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>,
             .ok_or_else(|| Error::new("Expected a file size").into())
     }
     async fn read_and_hash(&self, path: &str) -> Result<(String, JsBytes), JsValue> {
-        hashed(self.js.read_and_hash(path).await?)
+        hashed(self.js.read_and_hash(path, None).await?)
     }
     fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
         self.js.comparable(&text.0, path)

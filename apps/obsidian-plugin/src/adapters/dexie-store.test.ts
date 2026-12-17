@@ -121,7 +121,7 @@ describe("DexieSyncStore", () => {
       contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => new Uint8Array(32),
       scanner: { listFiles: async () => [] },
     });
-    await expect(scan.reconcileOnce()).rejects.toThrow("Cannot reconcile v3 state");
+    await expect(scan.reconcileOnce()).rejects.toThrow("Unresolved local v3 file");
     expect(await getEntryStateById(store, entryId)).toEqual(before);
   });
 

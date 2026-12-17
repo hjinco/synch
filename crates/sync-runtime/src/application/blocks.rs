@@ -69,19 +69,53 @@ pub trait Host: Clone + 'static {
         let file = FileDigest::from_buffer(&self.source(path).await?);
         Ok((digest(&file.sha256), file.length))
     }
-    /// Move verified bytes without overwriting another file. A missing target
-    /// selects recoverable local trash. Hosts without exclusive moves defer.
-    fn supports_move(&self) -> bool {
+    /// Opt in only for sources the host can verify within one slot.
+    fn supports_move(&self, _length: u64) -> bool {
         false
     }
+    /// The default uses the same vault writer as v2. Native hosts may
+    /// provide stronger guarantees such as exclusive moves and local trash.
     async fn move_checked(
         &self,
-        _from: &str,
-        _to: Option<&str>,
-        _hash: &str,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
         _revision: Revision,
     ) -> Result<bool, Self::Error> {
-        Ok(false)
+        let writer = self.writer();
+        let matches = async |path: &str| {
+            Ok::<_, Self::Error>(writer.exists(path).await? && self.local_hash(path).await? == hash)
+        };
+        let check = |path: &str| {
+            self.budget().check()?;
+            Ok::<_, Self::Error>(self.session(path, false)?.protocol == SyncProtocol::V3)
+        };
+        if writer.exists(from).await? {
+            let applied = if let Some(to) = to {
+                vault::rename_if(writer, from, to, async || {
+                    Ok(matches(from).await?
+                        && !writer.exists(to).await?
+                        && check(from)?
+                        && check(to)?)
+                })
+                .await?
+            } else {
+                vault::remove_if(writer, from, async || {
+                    Ok(matches(from).await? && check(from)?)
+                })
+                .await?
+            };
+            if !applied {
+                return Ok(false);
+            }
+        }
+        // A prior attempt may have changed the disk before its state write.
+        if let Some(to) = to
+            && !matches(to).await?
+        {
+            return Ok(false);
+        }
+        Ok(!writer.exists(from).await?)
     }
     async fn begin_download(
         &self,

@@ -74,6 +74,7 @@ impl mutation::Writer for Local<'_> {
 impl Client {
     fn queue(&self) -> queue::Queue<'_, Self, Memory, Self> {
         queue::Queue {
+            events: &self.0.events,
             blocks: self.blocks(),
             store: self,
             check: &|| Ok(()),

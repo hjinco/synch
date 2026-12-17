@@ -68,6 +68,7 @@ struct Device {
     now: Cell<u64>,
     tables: Memory,
     coordinator: Coordinator,
+    events: crate::local::events::EventGate,
 }
 
 #[derive(Clone)]
@@ -90,6 +91,7 @@ impl Client {
             now: Cell::new(100),
             tables: Memory::default(),
             coordinator: Coordinator::default(),
+            events: Default::default(),
         }))
     }
     fn blocks(&self) -> Blocks<'_, Self, Memory> {
@@ -194,28 +196,8 @@ impl Host for Client {
     async fn source(&self, path: &str) -> Result<Vec<u8>, String> {
         self.writer().read(path).await
     }
-    fn supports_move(&self) -> bool {
-        self.writer().conditional.get()
-    }
-    async fn move_checked(
-        &self,
-        from: &str,
-        to: Option<&str>,
-        hash: &str,
-        _: Revision,
-    ) -> Result<bool, String> {
-        let mut files = self.writer().files.borrow_mut();
-        let dest = to.unwrap_or(".trash/deleted");
-        let matches = |bytes: &Vec<u8>| digest(&FileDigest::of(bytes).sha256) == hash;
-        if !files.contains_key(from) {
-            return Ok(files.get(dest).is_some_and(matches));
-        }
-        if files.contains_key(dest) || !matches(&files[from]) {
-            return Ok(false);
-        }
-        let bytes = files.remove(from).unwrap();
-        files.insert(dest.into(), bytes);
-        Ok(true)
+    fn supports_move(&self, length: u64) -> bool {
+        self.writer().conditional.get() && length <= sync_content::v3::MAX_BLOCK as u64
     }
     async fn begin_download(
         &self,

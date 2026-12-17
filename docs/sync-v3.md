@@ -38,10 +38,11 @@ renames, renames combined with remote content changes and conflicts with
 local saves that have not yet been recorded. Honor the device conflict
 policy and reconcile stale edits before retrying them.
 
-Add an exclusive move and recoverable deletion primitive to the Obsidian
-adapter. Until then, [remote changes](../crates/sync-runtime/src/application/blocks/queue/changes.rs)
-that require moving a local file stay deferred on that host. Define retention
-and cleanup for the CLI's recovered files in `.trash`.
+Extend Obsidian's [snapshot verification](../packages/sync-runtime/src/host/files.ts)
+beyond 8 MiB with bounded reads. Test concurrent external writes between
+the final check and the [shared vault writer](../crates/sync-runtime/src/vault.rs)
+operation on desktop and mobile. Define retention and cleanup for the
+CLI's recovered files in `.trash`.
 
 Install legacy whole-file revisions and authenticate legacy tombstones.
 Process independent entries when a revision cannot be installed and replay

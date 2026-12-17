@@ -2,13 +2,13 @@ use crate::{
     blob::{BlobClient, BlobFetch},
     connection::Socket,
     crypto::{self, CryptoHost, JsBytes, SyncCipher},
-    platform::Primitives,
+    platform::{Primitives, VaultFiles, hashed},
     push::PushHost,
     scheduler::Run,
     vault::Writer,
 };
 use std::rc::Rc;
-use sync_content::v3::Id;
+use sync_content::v3::{Id, MAX_BLOCK};
 use sync_runtime::{
     application::blocks,
     crypto::Cipher,
@@ -149,7 +149,7 @@ impl blocks::Host for Direct {
         self.socket.negotiated()
     }
     fn comparable(&self, path: &str, bytes: &JsBytes) -> Result<bool> {
-        let files: &crate::platform::VaultFiles = self.policy.host.vault.as_ref();
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
         files.comparable(&bytes.0, path)
     }
     async fn allowed(&self, path: &str) -> Result<bool> {
@@ -160,6 +160,18 @@ impl blocks::Host for Direct {
     }
     async fn source(&self, path: &str) -> Result<JsBytes> {
         self.writer.read_block(path).await
+    }
+    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let (hash, bytes) = hashed(files.read_and_hash(path, Some(MAX_BLOCK as u32)).await?)?;
+        let length = bytes.0.length();
+        if length > MAX_BLOCK as u32 {
+            return Err(invalid("File exceeds snapshot limit"));
+        }
+        Ok((hash, u64::from(length)))
+    }
+    fn supports_move(&self, length: u64) -> bool {
+        length <= MAX_BLOCK as u64
     }
     async fn begin_download(
         &self,

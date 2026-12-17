@@ -120,7 +120,7 @@ impl blocks::Host for Direct {
         let path = path.to_owned();
         blocking_read(move |check| vault.digest(&path, None, check)).await
     }
-    fn supports_move(&self) -> bool {
+    fn supports_move(&self, _length: u64) -> bool {
         true
     }
     async fn move_checked(
@@ -130,6 +130,11 @@ impl blocks::Host for Direct {
         hash: &str,
         revision: sync_content::v3::Revision,
     ) -> Result<bool> {
+        if let Some(destination) = to {
+            sync_runtime::vault::parents(self.writer(), destination).await?;
+            self.policy.check_block(destination, false)?;
+            self.policy.check_block(from, false)?;
+        }
         let vault = self.writer().clone();
         let from = from.to_owned();
         let to = to.map(str::to_owned);

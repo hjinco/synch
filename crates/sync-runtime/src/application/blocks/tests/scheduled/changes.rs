@@ -302,7 +302,7 @@ fn saves_during_metadata_commits_survive_receipts_and_authenticated_echoes() {
 }
 
 #[test]
-fn unseen_rename_before_delete_only_trashes_the_installed_file() {
+fn unseen_rename_before_delete_only_removes_the_installed_file() {
     let (a, b) = pair();
     a.change(Some((MOVED, b"initial")));
     block_on(a.queue().push(vec![], || false)).unwrap();
@@ -333,4 +333,69 @@ fn unseen_rename_before_delete_only_trashes_the_installed_file() {
     assert!(b.state().base.deleted);
     assert_eq!(b.state().base.path.as_deref(), Some(MOVED));
     assert_eq!(b.0.cursor.get(), 35);
+}
+
+#[test]
+fn vault_writer_rechecks_edits_and_collisions_after_journaling() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    for (delete, changed) in [(true, PATH), (false, PATH), (false, MOVED)] {
+        let (a, b) = pair();
+        let server = &a.0.server;
+        a.change((!delete).then_some((MOVED, b"initial".as_slice())));
+        block_on(a.queue().push(vec![], || false)).unwrap();
+        server.page(34, true);
+        let queue = b.queue();
+        b.0.tables.faults.pause(Point::EntryStored, 1);
+        let mut pull = Box::pin(queue.pull(None));
+        assert!(pull.as_mut().now_or_never().is_none());
+        b.0.tables.faults.assert_paused(Point::EntryStored);
+        b.writer()
+            .files
+            .borrow_mut()
+            .insert(changed.into(), b"editor".to_vec());
+        b.0.tables.faults.resume();
+        block_on(pull).unwrap();
+        assert_eq!(b.writer().files.borrow()[changed], b"editor");
+        if changed == MOVED {
+            assert_eq!(b.received(), b"initial");
+        } else {
+            assert!(!b.writer().files.borrow().contains_key(MOVED));
+        }
+        assert_eq!(b.state().base.revision, 1);
+        assert_eq!(b.0.cursor.get(), 33);
+        assert!(b.0.events.is_empty());
+    }
+}
+
+#[test]
+fn watcher_hold_covers_the_state_write_and_replay_verifies_the_destination() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    let (a, b) = pair();
+    let server = &a.0.server;
+    a.change(Some((MOVED, b"initial")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    server.page(34, true);
+    let queue = b.queue();
+    b.0.tables.faults.pause(Point::BeforeEntryCommit, 2);
+    let mut pull = Box::pin(queue.pull(None));
+    assert!(pull.as_mut().now_or_never().is_none());
+    b.0.tables.faults.assert_paused(Point::BeforeEntryCommit);
+    assert!(b.0.events.contains(PATH));
+    assert!(b.0.events.contains(MOVED));
+    assert!(!b.0.events.contains("unrelated.md"));
+    assert_eq!(b.writer().files.borrow()[MOVED], b"initial");
+    drop(pull);
+    b.0.tables.faults.resume();
+    assert!(b.0.events.is_empty());
+    b.writer()
+        .files
+        .borrow_mut()
+        .insert(MOVED.into(), b"changed".to_vec());
+    server.page(34, true);
+    block_on(queue.pull(None)).unwrap();
+    assert_eq!(b.writer().files.borrow()[MOVED], b"changed");
+    assert_eq!(b.state().base.revision, 1);
+    assert_eq!(b.0.cursor.get(), 33);
 }
