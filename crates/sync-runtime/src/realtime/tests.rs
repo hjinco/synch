@@ -345,3 +345,48 @@ fn a_second_hello_cannot_replace_the_negotiated_protocol_or_policy() {
     assert_eq!(s.negotiated, Some(initial));
     assert_eq!(s.policy, policy);
 }
+
+#[test]
+fn rollout_requires_a_confirmed_release_and_limits_v2_to_eligible_deployments() {
+    use Deployment::*;
+    use SyncProtocol::*;
+    let grace = Rollout {
+        first_v3: "2027.01.01.10",
+        self_hosted_v2_minimum: Some("2026.12.15"),
+    };
+    let required = Rollout {
+        self_hosted_v2_minimum: None,
+        ..grace
+    };
+    for (deployment, release, policy, expected) in [
+        (SelfHosted, json!("2026.12.15"), grace, Some(V2)),
+        (SelfHosted, json!("2026.12.14.5"), grace, None),
+        (SelfHosted, json!("2027.01.01.9"), grace, Some(V2)),
+        (SelfHosted, json!("2027.01.01.10"), grace, Some(V3)),
+        (SelfHosted, json!("2027.01.01.9"), required, None),
+        (SelfHosted, json!("2027.01.02"), required, Some(V3)),
+        (Managed, json!("2027.01.01.9"), grace, None),
+        (Managed, json!("2027.01.01.10"), grace, Some(V3)),
+        (Unknown, json!("2026.12.15"), grace, None),
+        (SelfHosted, Value::Null, grace, None),
+        (SelfHosted, json!("2027.02.29"), grace, None),
+        (SelfHosted, json!(20270101), grace, None),
+    ] {
+        let mut session = Session::new(deployment);
+        session.rollout = Some(policy);
+        session.begin(Request::Hello, 1).unwrap();
+        let mut ack = frames()["helloAck"].take();
+        ack["apiVersion"] = release;
+        let reply = receive(&mut session, &ack);
+        if expected.is_some() {
+            assert_eq!(reply, Event::Reply(1, Ok(Request::Hello)));
+        } else {
+            assert!(
+                matches!(reply, Event::Reply(1, Err(Fault::Server { code, .. })) if code == "server_update_required")
+            );
+            assert_eq!(session.cursor, 0);
+            assert_eq!(session.policy, Policy::default());
+        }
+        assert_eq!(session.negotiated.map(|s| s.protocol), expected);
+    }
+}

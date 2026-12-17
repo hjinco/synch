@@ -160,6 +160,11 @@ impl<E> History<E> {
         prepared: Prepared,
     ) -> Result<(), E> {
         let confirmed = match io.protocol()? {
+            SyncProtocol::V3 => {
+                return Err(I::invalid(
+                    "Cannot restore v3 history with a legacy request",
+                ));
+            }
             SyncProtocol::V2 => v2::restore(self, io, &prepared).await?,
         };
         self.finish(io, confirmed).await.map(drop)
@@ -194,6 +199,11 @@ impl<E> History<E> {
             0
         } else {
             let confirmed = match io.protocol()? {
+                SyncProtocol::V3 => {
+                    return Err(I::invalid(
+                        "Cannot restore v3 history with a legacy request",
+                    ));
+                }
                 SyncProtocol::V2 => v2::restore_many(self, io, &prepared, &mut failures).await?,
             };
             self.finish(io, confirmed).await?

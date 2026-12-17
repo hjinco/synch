@@ -5,7 +5,7 @@ use reqwest::{Client, Method, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, time::Duration};
-use sync_runtime::transport;
+use sync_runtime::transport::{self, v3};
 use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
@@ -31,6 +31,9 @@ fn network(e: reqwest::Error) -> Error {
 async fn rejected(response: Response) -> Error {
     let status = response.status().as_u16();
     let body = response.json::<Value>().await.unwrap_or_default();
+    remote_error(status, body)
+}
+fn remote_error(status: u16, body: Value) -> Error {
     let code = body["error"]
         .as_str()
         .unwrap_or("request_failed")
@@ -130,26 +133,40 @@ impl Access {
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Response> {
         let url = format!("{}{}", self.base, transport::v2::blob_path(&self.vault, id));
-        for attempt in 0..2 {
-            let token = self.token().await?;
-            check()?;
-            let mut request = self
-                .client
-                .request(
+        let response = self
+            .authorized(check, || {
+                let mut request = self.client.request(
                     if bytes.is_some() {
                         Method::PUT
                     } else {
                         Method::GET
                     },
                     &url,
-                )
-                .bearer_auth(token.as_str());
-            if let Some(bytes) = bytes {
-                request = request
-                    .header("content-type", "application/octet-stream")
-                    .header("x-blob-size", bytes.len())
-                    .body(bytes.to_vec());
-            }
+                );
+                if let Some(bytes) = bytes {
+                    request = request
+                        .header("content-type", "application/octet-stream")
+                        .header("x-blob-size", bytes.len())
+                        .body(bytes.to_vec());
+                }
+                request
+            })
+            .await?;
+        if !response.status().is_success() {
+            return Err(rejected(response).await);
+        }
+        Ok(response)
+    }
+
+    async fn authorized(
+        &self,
+        check: &dyn Fn() -> Result<()>,
+        build: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<Response> {
+        for attempt in 0..2 {
+            let token = self.token().await?;
+            check()?;
+            let request = build().bearer_auth(token.as_str());
             let response = request.send().await.map_err(network)?;
             if response.status() == 401 && attempt == 0 {
                 if self
@@ -161,9 +178,6 @@ impl Access {
                     self.token.take();
                 }
                 continue;
-            }
-            if !response.status().is_success() {
-                return Err(rejected(response).await);
             }
             return Ok(response);
         }
@@ -204,5 +218,77 @@ impl Access {
                     UploadFailure::Host(error)
                 }
             })
+    }
+}
+
+// A complete status page contains at most 256 child descriptors.
+const CONTROL_LIMIT: usize = 128 * 1024;
+
+async fn bounded(mut response: Response, limit: usize) -> Result<Vec<u8>> {
+    let too_large = || Error::Local("Transfer response exceeds its bound".into());
+    let length = response.content_length().unwrap_or(0);
+    if length > limit as u64 {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    while let Some(chunk) = response.chunk().await.map_err(network)? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+impl v3::Host for Access {
+    type Error = Error;
+    type Bytes = Vec<u8>;
+    fn invalid(message: &'static str) -> Error {
+        Error::Local(message.into())
+    }
+
+    async fn execute(
+        &self,
+        request: &v3::Request,
+        body: Option<&Vec<u8>>,
+        check: Box<dyn Fn() -> Result<()>>,
+    ) -> Result<(u16, v3::Reply<Vec<u8>>)> {
+        let method = Method::from_bytes(request.method().as_bytes())
+            .map_err(|_| Self::invalid("Invalid transfer method"))?;
+        let url = format!("{}{}", self.base.trim_end_matches('/'), request.path());
+        let response = self
+            .authorized(&check, || {
+                let mut builder = self.client.request(method.clone(), &url);
+                for (&key, value) in request.headers() {
+                    builder = builder.header(key, value);
+                }
+                if let Some(bytes) = body {
+                    builder.body(bytes.clone())
+                } else if let Some(json) = request.json_body() {
+                    builder.body(json.to_owned())
+                } else {
+                    builder
+                }
+            })
+            .await?;
+        let status = response.status().as_u16();
+        let reply = if !response.status().is_success() {
+            let bytes = bounded(response, CONTROL_LIMIT).await?;
+            return Err(remote_error(
+                status,
+                serde_json::from_slice(&bytes).unwrap_or_default(),
+            ));
+        } else if status == 204 {
+            v3::Reply::Empty
+        } else if let Some(limit) = request.download_limit() {
+            v3::Reply::Ciphertext(bounded(response, limit).await?)
+        } else {
+            let bytes = bounded(response, CONTROL_LIMIT).await?;
+            v3::Reply::Json(
+                serde_json::from_slice(&bytes)
+                    .map_err(|_| Self::invalid("Invalid transfer JSON"))?,
+            )
+        };
+        Ok((status, reply))
     }
 }

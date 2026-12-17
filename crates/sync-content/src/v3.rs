@@ -12,7 +12,7 @@ pub mod manifest;
 pub mod partition;
 pub mod plan;
 
-pub use crate::crypto::v3::{EncryptedRevision, OpenedManifest, VaultCipher};
+pub use crate::crypto::v3::{EncryptedRevision, OpenedManifest, SealedRevision, VaultCipher};
 pub use manifest::{Block, Manifest, Members, Page, PageDescriptor};
 
 pub type KeyVersion = NonZeroU32;

@@ -159,6 +159,8 @@ where
     O::Error: Into<E>,
 {
     match protocol {
+        // V3 must recheck the live source before lifting a legacy size block.
+        crate::realtime::SyncProtocol::V3 => Ok(()),
         crate::realtime::SyncProtocol::V2 => {
             super::v2::admission::unblock(state, owners, store, max_file_size_bytes, changes).await
         }

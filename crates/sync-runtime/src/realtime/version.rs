@@ -40,10 +40,14 @@ pub(super) fn check(actual: Option<ApiVersion>, minimum: &str) -> Result<(), Fau
     if actual.is_some_and(|v| v >= required) {
         return Ok(());
     }
-    Err(Fault::Server {
+    Err(update_required(minimum))
+}
+
+pub(super) fn update_required(minimum: &str) -> Fault {
+    Fault::Server {
         code: "server_update_required".into(),
         message: format!("Update the Synch server to {minimum} or later before syncing"),
-    })
+    }
 }
 
 #[test]

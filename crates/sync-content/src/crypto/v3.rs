@@ -28,6 +28,23 @@ struct Envelope {
     ciphertext: String,
 }
 
+/// The exact public fields authenticated by the metadata envelope.
+/// Only the sealing cipher can construct this pair.
+pub struct SealedRevision {
+    revision: Revision,
+    wire: String,
+}
+
+impl SealedRevision {
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    pub fn wire(&self) -> &str {
+        &self.wire
+    }
+}
+
 /// Only the key selector is available before authentication.
 pub struct EncryptedRevision {
     key_version: KeyVersion,
@@ -168,6 +185,15 @@ impl<C: Crypto> VaultCipher<'_, C> {
             r.content_ref.map(|c| c.root_kind()),
             r.content_ref.map(|c| c.root_id().cbor()),
         ))
+    }
+
+    pub async fn seal_for_commit(
+        &self,
+        revision: Revision,
+        metadata: &Metadata,
+    ) -> Result<SealedRevision, Error<C::Error>> {
+        let wire = self.seal_revision(revision, metadata).await?;
+        Ok(SealedRevision { revision, wire })
     }
 
     pub async fn seal_revision(

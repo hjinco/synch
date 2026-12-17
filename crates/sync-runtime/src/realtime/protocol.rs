@@ -1,5 +1,7 @@
 mod v2;
+mod v3;
 pub use v2::V2Request;
+pub use v3::{Proof as V3Proof, V3Mutation};
 
 use super::Fault;
 use serde_json::Value;
@@ -16,6 +18,7 @@ pub enum Request {
     Purge,
     Detach,
     V2(V2Request),
+    V3Commit,
     Heartbeat,
 }
 
@@ -104,6 +107,7 @@ impl Request {
                 "local vault detach",
                 &[],
             ),
+            V3Commit => commit_contract(),
             V2(request) => request.contract(),
             Heartbeat => spec("heartbeat", Fields(&[]), "heartbeat_ack", "heartbeat", &[]),
         }
@@ -186,4 +190,14 @@ pub fn presence_ids(ids: Vec<String>) -> Vec<String> {
         .take(100)
         .map(str::to_owned)
         .collect()
+}
+
+fn commit_contract() -> Contract {
+    spec(
+        "commit_mutations",
+        Input::Wrap("mutations"),
+        "commit_mutations_committed",
+        "commit batch",
+        &["cursor", "results"],
+    )
 }

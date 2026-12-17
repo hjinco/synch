@@ -17,6 +17,9 @@ impl connection::Socket for RealtimeSession {
     fn cursor(&self) -> Result<u64, JsValue> {
         Ok(self.0.cursor())
     }
+    fn protocol_error() -> Self::Error {
+        js_sys::Error::new("Unexpected sync protocol").into()
+    }
     fn negotiated(&self) -> Result<sync_runtime::realtime::NegotiatedSession, JsValue> {
         self.0.negotiated()
     }

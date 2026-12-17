@@ -1,7 +1,7 @@
 //! Wire conventions shared by native and JavaScript transports.
 pub mod v2;
+pub mod v3;
 
-use crate::realtime::SyncProtocol;
 use serde::Serialize;
 use std::fmt::Write;
 
@@ -56,17 +56,6 @@ pub fn socket_url(base: &str, vault: &str) -> Result<String, &'static str> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum DownloadRequest {
     V2Blob { vault: String, id: String },
-}
-
-impl DownloadRequest {
-    pub(crate) fn new(protocol: SyncProtocol, vault: &str, id: &str) -> Self {
-        match protocol {
-            SyncProtocol::V2 => Self::V2Blob {
-                vault: vault.into(),
-                id: id.into(),
-            },
-        }
-    }
 }
 
 #[cfg(test)]

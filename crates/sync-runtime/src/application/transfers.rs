@@ -22,7 +22,6 @@ type Check<E> = Box<dyn Fn() -> Result<(), E>>;
 #[derive(Clone)]
 pub struct Downloads<D: Host> {
     driver: Driver<D>,
-    protocol: SyncProtocol,
     check: Rc<dyn Fn() -> Result<(), D::Error>>,
 }
 
@@ -32,14 +31,13 @@ impl<S: Socket + 'static, A: Abort, D: Host<Error = S::Error>, B> LiveSession<S,
         socket: &S,
         policy: FileOperation<H>,
     ) -> Result<Downloads<D>, S::Error> {
-        let protocol = socket.negotiated()?.protocol;
+        socket.require_protocol(SyncProtocol::V2)?;
         let socket = socket.clone();
         Ok(Downloads {
             driver: self.transfers.clone(),
-            protocol,
             check: Rc::new(move || {
                 policy.check("pull")?;
-                socket.negotiated().map(drop)
+                socket.require_protocol(SyncProtocol::V2)
             }),
         })
     }
@@ -60,12 +58,15 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             ReadSource::Session(protocol) => protocol,
             ReadSource::Standalone => match self.links.session() {
                 Some(socket) => socket.negotiated()?.protocol,
-                None => SyncProtocol::standalone_read(),
+                None if crate::realtime::RELEASE_ROLLOUT.is_none() => SyncProtocol::V2,
+                None => return Err(S::protocol_error()),
             },
         };
+        if protocol != SyncProtocol::V2 {
+            return Err(S::protocol_error());
+        }
         Ok(Downloads {
             driver: driver.clone(),
-            protocol,
             check: Rc::new(move || store.check(T::changed)),
         })
     }
@@ -79,7 +80,10 @@ impl<D: Host> Downloads<D> {
         log: D::Log,
         fetch: impl AsyncFnOnce(DownloadRequest, Check<D::Error>) -> Result<B, D::Error> + 'static,
     ) -> Result<B, D::Error> {
-        let request = DownloadRequest::new(self.protocol, vault, id);
+        let request = DownloadRequest::V2Blob {
+            vault: vault.into(),
+            id: id.into(),
+        };
         let check = self.check.clone();
         self.driver
             .download(log, async move {

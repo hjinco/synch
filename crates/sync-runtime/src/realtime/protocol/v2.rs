@@ -39,13 +39,7 @@ impl V2Request {
                 "restore entry versions",
                 &["cursor", "results"],
             ),
-            CommitMany => spec(
-                "commit_mutations",
-                Wrap("mutations"),
-                "commit_mutations_committed",
-                "commit batch",
-                &["cursor", "results"],
-            ),
+            CommitMany => super::commit_contract(),
         }
     }
 }

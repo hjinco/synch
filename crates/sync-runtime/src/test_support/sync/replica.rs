@@ -44,6 +44,9 @@ impl Socket for Rc<Server> {
         self.disconnected.set(true);
         Ok(())
     }
+    fn protocol_error() -> Self::Error {
+        "Unexpected sync protocol".into()
+    }
     fn negotiated(&self) -> Result<crate::realtime::NegotiatedSession> {
         use crate::realtime::{Capabilities, Deployment, NegotiatedSession, SyncProtocol};
         if self.disconnected.get() {

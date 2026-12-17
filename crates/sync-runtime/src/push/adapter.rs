@@ -44,7 +44,7 @@ pub(crate) struct Uploads {
 }
 
 impl Uploads {
-    pub(crate) fn drain<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>>(
+    pub(crate) async fn drain<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>>(
         &self,
         host: H,
         cursor: u64,
@@ -52,11 +52,14 @@ impl Uploads {
         session: Session<T>,
         policy: R,
         rescan: impl AsyncFn() -> Result<(), H::Error>,
-    ) -> impl Future<Output = Result<PushResult, H::Error>> {
+    ) -> Result<PushResult, H::Error> {
         match batch.protocol {
             SyncProtocol::V2 => {
-                v2::adapter::drain(&self.v2, host, cursor, batch, session, policy, rescan)
+                v2::adapter::drain(&self.v2, host, cursor, batch, session, policy, rescan).await
             }
+            SyncProtocol::V3 => Err(H::Store::invalid(
+                "Cannot publish v3 edits with the legacy writer",
+            )),
         }
     }
 }

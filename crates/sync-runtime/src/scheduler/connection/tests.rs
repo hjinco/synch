@@ -56,6 +56,9 @@ impl Socket for Rc<Device> {
         self.record("close");
         Ok(())
     }
+    fn protocol_error() -> Self::Error {
+        "Unexpected sync protocol"
+    }
     fn negotiated(&self) -> Result<crate::realtime::NegotiatedSession> {
         use crate::realtime::{Capabilities, Deployment, NegotiatedSession, SyncProtocol};
         if self.missing_hello.get() {

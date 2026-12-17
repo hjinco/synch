@@ -27,6 +27,7 @@ pub trait Host {
         heartbeat: bool,
     ) -> Result<Option<Self::Cancel>, Self::Error>;
     fn cancel(cancel: Self::Cancel) -> Result<(), Self::Error>;
+    fn encode_v3(batch: &[super::V3Mutation<'_>]) -> Result<Self::Body, Self::Error>;
     fn send(&self, request: Request, id: &str, input: &Self::Body) -> Result<(), Self::Error>;
     fn subscribe(&self, frame: &Value) -> Result<(), Self::Error>;
     fn output(request: Request, body: &Self::Body) -> Result<Self::Body, Self::Error>;
@@ -88,6 +89,11 @@ impl<H: Host> Channel<H> {
             reported: RefCell::default(),
             errors,
         }
+    }
+    /// Configure this deployment before opening either kind of socket.
+    pub fn with_rollout(mut self, rollout: super::Rollout) -> Self {
+        self.state.get_mut().rollout = Some(rollout);
+        self
     }
     pub fn capabilities(&self) -> Option<Capabilities> {
         self.state.borrow().capabilities()
@@ -219,12 +225,29 @@ impl<H: Host> Channel<H> {
     }
 
     pub async fn request(&self, request: Request, input: H::Body) -> Result<H::Body, H::Error> {
-        if matches!(request, Request::Heartbeat | Request::Reauthenticate) {
+        if matches!(
+            request,
+            Request::Heartbeat | Request::Reauthenticate | Request::V3Commit
+        ) {
             return Err(H::fault(
                 &self.errors,
                 Fault::invalid("Reserved socket control request"),
             ));
         }
+        self.exchange(request, input).await
+    }
+
+    pub async fn commit_v3(&self, batch: &[super::V3Mutation<'_>]) -> Result<H::Body, H::Error> {
+        if !(1..=100).contains(&batch.len()) {
+            return Err(H::fault(
+                &self.errors,
+                Fault::invalid("Invalid commit batch size"),
+            ));
+        }
+        self.exchange(Request::V3Commit, H::encode_v3(batch)?).await
+    }
+
+    async fn exchange(&self, request: Request, input: H::Body) -> Result<H::Body, H::Error> {
         let reply = Rc::new(Reply::default());
         self.send(request, &input, Some(reply.clone()))?;
         drop(input);
@@ -251,7 +274,14 @@ impl<H: Host> Channel<H> {
         input: &H::Body,
         reply: Option<Response<H>>,
     ) -> Result<(), H::Error> {
-        if matches!(request, Request::V2(_)) && self.negotiated()?.protocol != SyncProtocol::V2 {
+        let required = match request {
+            Request::V2(_) => Some(SyncProtocol::V2),
+            Request::V3Commit => Some(SyncProtocol::V3),
+            _ => None,
+        };
+        if let Some(required) = required
+            && self.negotiated()?.protocol != required
+        {
             return Err(H::fault(
                 &self.errors,
                 Fault::invalid("Request does not match the negotiated sync protocol"),

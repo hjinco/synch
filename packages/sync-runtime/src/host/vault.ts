@@ -22,7 +22,7 @@ class PushNoProgressError extends Error {
 // selection and authorization timing. Never capture a token, key or file here.
 export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentRuntime) {
   const vault = deps.vaultAdapter;
-  const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob"> = new SyncBlobClient(deps.authorizedRequests);
+  const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob" | "transferV3"> = new SyncBlobClient(deps.authorizedRequests);
   const timers = hostTimers();
   const events = {
     record: (event: SyncDiagnosticEvent) => deps.diagnostics.record(event),

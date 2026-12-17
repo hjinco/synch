@@ -143,6 +143,11 @@ impl channel::Host for Io {
         handle.abort();
         Ok(())
     }
+    fn encode_v3(
+        batch: &[sync_runtime::realtime::V3Mutation<'_>],
+    ) -> std::result::Result<Self::Body, Self::Error> {
+        serde_json::to_value(batch).map_err(|_| Error::Local("Invalid v3 batch".into()))
+    }
     fn send(&self, request: Request, id: &str, input: &Value) -> Result<()> {
         let contract = request.contract();
         // The Workers automatic heartbeat response requires this field order.
@@ -293,6 +298,9 @@ impl Socket {
     pub async fn request(&self, kind: Request, input: Value) -> Result<Value> {
         self.0.request(kind, input).await
     }
+    pub async fn commit_v3(&self, batch: &[realtime::V3Mutation<'_>]) -> Result<Value> {
+        self.0.commit_v3(batch).await
+    }
     pub fn file_limit(&self) -> u64 {
         self.0.file_limit()
     }
@@ -308,6 +316,9 @@ impl connection::Socket for Socket {
     }
     fn close(&self) -> Result<()> {
         self.0.close()
+    }
+    fn protocol_error() -> Self::Error {
+        Error::Local("Unexpected sync protocol".into())
     }
     fn negotiated(&self) -> Result<sync_runtime::realtime::NegotiatedSession> {
         self.0.negotiated()

@@ -22,16 +22,24 @@ struct Socket {
 }
 
 fn setup() -> (Rc<Channel<Socket>>, Rc<Trace>) {
+    setup_with_policy(None)
+}
+
+fn setup_with_policy(policy: Option<crate::realtime::Rollout>) -> (Rc<Channel<Socket>>, Rc<Trace>) {
     let trace = Rc::new(Trace::default());
     let channel = Rc::new_cyclic(|weak| {
-        Channel::new(
+        let ch = Channel::new(
             Socket {
                 channel: weak.clone(),
                 trace: trace.clone(),
             },
             (),
             Deployment::SelfHosted,
-        )
+        );
+        match policy {
+            Some(rollout) => ch.with_rollout(rollout),
+            None => ch,
+        }
     });
     (channel, trace)
 }
@@ -78,6 +86,11 @@ impl Host for Socket {
             return Err("cancel failed".into());
         }
         Ok(())
+    }
+    fn encode_v3(
+        batch: &[crate::realtime::V3Mutation<'_>],
+    ) -> std::result::Result<Self::Body, Self::Error> {
+        Ok(serde_json::to_value(batch).unwrap())
     }
     fn send(&self, request: Request, id: &str, _: &Value) -> Result<(), String> {
         self.trace.record("send");
@@ -535,4 +548,138 @@ fn a_different_close_reason_still_reports_its_own_error() {
         *trace.events.borrow(),
         ["error", "detach", "error", "closed"]
     );
+}
+
+#[test]
+fn only_typed_v3_commits_can_write_on_v3_and_never_on_v2() {
+    use crate::realtime::{Rollout, V2Request, V3Mutation, V3Proof};
+    use sync_content::{
+        ContentRef, Operation,
+        crypto::Cipher,
+        v3::{EncryptedRevision, KeyVersion, Metadata, Revision},
+    };
+    use sync_native::NativeCrypto;
+    use zeroize::Zeroizing;
+    let id = |n: u8| format!("00000000-0000-4000-8000-{n:012}").parse().unwrap();
+    let revision = Revision {
+        entry_id: id(1),
+        revision: 8,
+        op: Operation::Upsert,
+        content_ref: Some(ContentRef::Block(id(2))),
+    };
+    let keys = Cipher::new(NativeCrypto, Zeroizing::new(vec![7; 32]));
+    let version = KeyVersion::new(1).unwrap();
+    let cipher = keys.v3(id(7), version);
+    let seal = |r: Revision| {
+        let fields = Metadata {
+            path: "note.md".into(),
+            content_key_version: r.content_ref.map(|_| version),
+            length: r.content_ref.map(|_| 1),
+            sha256: r.content_ref.map(|_| [1; 32]),
+        };
+        cipher.seal_for_commit(r, &fields).now_or_never().unwrap()
+    };
+    let block = seal(revision).unwrap();
+    let staged = V3Mutation::new(id(3), &block, V3Proof::Transfer(id(4))).unwrap();
+    let wire = serde_json::to_value(staged).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({
+            "mutationId":id(3),"entryId":id(1),"op":"upsert","baseRevision":7,
+            "contentRef":{"rootKind":"block","rootId":id(2)},"transferId":id(4),"encryptedMetadata":block.wire()
+        })
+    );
+    let deleted = Revision {
+        op: Operation::Delete,
+        content_ref: None,
+        ..revision
+    };
+    let tombstone = seal(deleted).unwrap();
+    let restored = V3Mutation::new(id(5), &tombstone, V3Proof::Restore(id(6))).unwrap();
+    let wire = serde_json::to_value(restored).unwrap();
+    assert_eq!(wire.get("contentRef"), Some(&Value::Null));
+    assert_eq!(wire["versionId"], id(6).to_string());
+    assert!(wire.get("transferId").is_none());
+    let envelope = EncryptedRevision::parse(wire["encryptedMetadata"].as_str().unwrap()).unwrap();
+    assert!(
+        cipher
+            .open_revision(deleted, &envelope)
+            .now_or_never()
+            .unwrap()
+            .is_ok()
+    );
+    assert!(
+        cipher
+            .open_revision(revision, &envelope)
+            .now_or_never()
+            .unwrap()
+            .is_err()
+    );
+    let legacy = seal(Revision {
+        content_ref: Some(ContentRef::WholeV2(id(2))),
+        ..revision
+    })
+    .unwrap();
+    for invalid in [&tombstone, &legacy] {
+        assert!(V3Mutation::new(id(3), invalid, V3Proof::Transfer(id(4))).is_err());
+    }
+    assert!(
+        seal(Revision {
+            revision: 0,
+            ..revision
+        })
+        .is_err()
+    );
+
+    let (v2, trace) = setup();
+    trace.immediate.set(true);
+    v2.open(async { Ok(None) }, Value::Null)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert!(v2.commit_v3(&[staged]).now_or_never().unwrap().is_err());
+
+    let (channel, trace) = setup_with_policy(Some(Rollout {
+        first_v3: "2027.01.01",
+        self_hosted_v2_minimum: None,
+    }));
+    let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
+    assert!(opening.as_mut().now_or_never().is_none());
+    let mut ack = super::super::tests::frames()["helloAck"].take();
+    ack["apiVersion"] = serde_json::json!("2027.01.01");
+    channel
+        .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
+        .unwrap();
+    opening.now_or_never().unwrap().unwrap();
+    trace.events.borrow_mut().clear();
+    trace.immediate.set(true);
+    for request in [
+        Request::V2(V2Request::CommitMany),
+        Request::V2(V2Request::Restore),
+        Request::V2(V2Request::RestoreMany),
+        Request::V3Commit,
+    ] {
+        assert!(
+            channel
+                .request(request, Value::Null)
+                .now_or_never()
+                .unwrap()
+                .is_err()
+        );
+    }
+    assert!(channel.commit_v3(&[]).now_or_never().unwrap().is_err());
+    assert!(
+        channel
+            .commit_v3(&[staged; 101])
+            .now_or_never()
+            .unwrap()
+            .is_err()
+    );
+    assert!(trace.events.borrow().is_empty());
+    channel
+        .commit_v3(&[staged, restored])
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(*trace.events.borrow(), ["arm", "send", "cancel"]);
 }

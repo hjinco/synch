@@ -6,7 +6,7 @@ mod compatibility;
 mod protocol;
 mod version;
 pub use capabilities::{Capabilities, Deployment};
-pub use compatibility::{NegotiatedSession, ReadSource, SyncProtocol};
+pub use compatibility::{NegotiatedSession, RELEASE_ROLLOUT, ReadSource, Rollout, SyncProtocol};
 pub use protocol::*;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -91,6 +91,7 @@ pub struct Session<T> {
     renewal_ms: Option<u32>,
     pub cursor: u64,
     deployment: Deployment,
+    rollout: Option<Rollout>,
     negotiated: Option<NegotiatedSession>,
     pub policy: Policy,
     pub storage: Storage,
@@ -110,6 +111,7 @@ impl<T> Session<T> {
             renewal_ms: None,
             cursor: 0,
             deployment,
+            rollout: RELEASE_ROLLOUT,
             negotiated: None,
             policy: Policy::default(),
             storage: Storage::default(),
@@ -218,7 +220,10 @@ impl<T> Session<T> {
         if self.negotiated.is_some() {
             return Err(Fault::invalid("sync websocket already completed hello"));
         }
-        let session = NegotiatedSession::select(Capabilities::from_hello(self.deployment, body))?;
+        let session = NegotiatedSession::select(
+            Capabilities::from_hello(self.deployment, body),
+            self.rollout,
+        )?;
         let cursor = integer(&body["cursor"])
             .ok_or_else(|| Fault::invalid("sync websocket returned invalid cursor"))?;
         self.storage(body, true)?;

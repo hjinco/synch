@@ -128,6 +128,11 @@ impl Host for Live {
     fn cancel(cancel: Function) -> Result<(), JsValue> {
         cancel.call0(&JsValue::UNDEFINED).map(drop)
     }
+    fn encode_v3(
+        batch: &[sync_runtime::realtime::V3Mutation<'_>],
+    ) -> std::result::Result<Self::Body, Self::Error> {
+        encode(batch)
+    }
     fn send(&self, request: Request, id: &str, input: &JsValue) -> Result<(), JsValue> {
         let frame = request_frame(request, id, input)?;
         self.io.send(&frame)

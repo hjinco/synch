@@ -29,7 +29,7 @@ impl<S: Socket<Error: 'static> + 'static, A: Abort, D: Host<Error = S::Error>, B
         vault: String,
         policy: FileOperation<H>,
     ) -> Result<UploadContent<D, B>, S::Error> {
-        let SyncProtocol::V2 = socket.negotiated()?.protocol;
+        socket.require_protocol(SyncProtocol::V2)?;
         let socket = socket.clone();
         Ok(UploadContent {
             cache: self.retry_cache()?,
@@ -37,7 +37,7 @@ impl<S: Socket<Error: 'static> + 'static, A: Abort, D: Host<Error = S::Error>, B
             vault,
             admit: Rc::new(move |path| {
                 policy.upload(path)?;
-                socket.negotiated().map(drop)
+                socket.require_protocol(SyncProtocol::V2)
             }),
         })
     }

@@ -24,6 +24,13 @@ pub trait Socket: Clone {
     fn cursor(&self) -> Result<u64, Self::Error>;
     fn close(&self) -> Result<(), Self::Error>;
     fn negotiated(&self) -> Result<NegotiatedSession, Self::Error>;
+    fn protocol_error() -> Self::Error;
+    fn require_protocol(&self, expected: crate::realtime::SyncProtocol) -> Result<(), Self::Error> {
+        if self.negotiated()?.protocol != expected {
+            return Err(Self::protocol_error());
+        }
+        Ok(())
+    }
     fn supports_presence(&self) -> bool {
         self.negotiated().is_ok_and(|s| s.capabilities.presence)
     }

@@ -165,3 +165,49 @@ impl Fetch for JsFetch {
             .await
     }
 }
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(method, catch, js_name = transferV3)]
+    async fn transfer_v3(
+        this: &BlobClient,
+        request: JsValue,
+        body: Option<js_sys::Uint8Array>,
+        check: &js_sys::Function,
+    ) -> Result<JsValue, JsValue>;
+}
+
+impl sync_runtime::transport::v3::Host for BlobClient {
+    type Error = JsValue;
+    type Bytes = JsBytes;
+    fn invalid(message: &'static str) -> JsValue {
+        Error::new(message).into()
+    }
+
+    async fn execute(
+        &self,
+        request: &sync_runtime::transport::v3::Request,
+        body: Option<&JsBytes>,
+        check: Box<dyn Fn() -> Result<(), JsValue>>,
+    ) -> Result<(u16, sync_runtime::transport::v3::Reply<JsBytes>), JsValue> {
+        use crate::local::{decode, encode};
+        use sync_runtime::transport::v3::Reply;
+        let check = Closure::wrap(check);
+        let response = self
+            .transfer_v3(
+                encode(request)?,
+                body.map(|b| b.0.clone()),
+                check.as_ref().unchecked_ref(),
+            )
+            .await?;
+        let status = decode(get(&response, "status")?)?;
+        let reply = if status == 204 {
+            Reply::Empty
+        } else if request.download_limit().is_some() {
+            Reply::Ciphertext(bytes(get(&response, "bytes")?)?)
+        } else {
+            Reply::Json(decode(get(&response, "json")?)?)
+        };
+        Ok((status, reply))
+    }
+}

@@ -109,6 +109,7 @@ export function testSessionRuntime(
     vault: {
       ...host.vault, ...vault,
       blobs: blobs ? {
+        transferV3: (...args) => blobs.transferV3 ? blobs.transferV3(...args) : unexpected(),
         uploadBlob: (...args) => blobs.uploadBlob ? blobs.uploadBlob(...args) : unexpected(),
         downloadBlob: (...args) => blobs.downloadBlob ? blobs.downloadBlob(...args) : unexpected(),
       } : host.vault.blobs,
