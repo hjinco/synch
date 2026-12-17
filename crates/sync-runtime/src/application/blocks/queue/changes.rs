@@ -1,7 +1,7 @@
 //! A path change first records its authenticated remote revision. If the
 //! process stops after the file operation, retry checks the same destination.
 use super::*;
-use sync_content::v3::{EncryptedRevision, MAX_BLOCK};
+use sync_content::v3::EncryptedRevision;
 
 enum Action {
     Install,
@@ -71,10 +71,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             Action::Done => Ok(true),
             Action::Defer => Ok(false),
-            Action::Install => {
-                blocks.install_authenticated(&remote, target).await?;
-                Ok(true)
-            }
+            Action::Install => blocks.install_authenticated(&remote, target).await,
         }
     }
 
@@ -124,7 +121,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             resources.entries.push(id.to_string());
             resources.paths.push(name.clone());
         }
-        let _slot = host.budget().request_bounded(SLOT).await?;
+        let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
+        // A conflict copy must not displace the original for a download
+        // this device cannot install.
+        if copy.is_some() && !row.deleted && !host.supports_install(length, None)? {
+            return Ok(Action::Defer);
+        }
+        let reservation = if matches!(plan, Plan::Acknowledge { .. }) {
+            host.upload_reservation(length)
+        } else {
+            Some(SLOT)
+        };
+        let _slot = host
+            .budget()
+            .request_bounded(reservation.unwrap_or(SLOT))
+            .await?;
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
         blocks.admit(&source, false).await?;
@@ -147,7 +158,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     && (p.op == Operation::Delete) == row.deleted
             })
         {
-            self.finish_metadata(state, row, revision.entry_id).await?;
+            blocks
+                .acknowledge(state, row, revision.entry_id, false)
+                .await?;
             return Ok(Action::Done);
         }
         let writer = host.writer();
@@ -157,7 +170,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 || same
                     && (source != path && exists
                         || !writer.exists(path).await?
-                        || Some(host.local_hash(path).await?) != row.hash)
+                        || reservation.is_none()
+                        || Some(host.upload_digest(path, length).await?.0) != row.hash)
             {
                 return Ok(Action::Defer);
             }
@@ -205,15 +219,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 return Ok(Action::Defer);
             }
             Some(
-                self.new_draft(
-                    *id,
-                    name,
-                    FileDigest {
-                        length,
-                        sha256: crate::mutation::parse_digest(&hash).map_err(H::invalid)?,
-                    },
-                )
-                .await?,
+                blocks
+                    .new_draft(
+                        *id,
+                        name,
+                        FileDigest {
+                            length,
+                            sha256: crate::mutation::parse_digest(&hash).map_err(H::invalid)?,
+                        },
+                    )
+                    .await?,
             )
         } else {
             None
@@ -255,56 +270,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         } else {
             Action::Done
         })
-    }
-
-    pub(super) async fn new_draft(
-        &self,
-        entry_id: Id,
-        path: &str,
-        file: FileDigest,
-    ) -> Result<PushWrite, H::Error> {
-        let mut next = store::Record::empty(entry_id.to_string()).state().into();
-        self.draft_edit(&mut next, entry_id, path, file).await?;
-        Ok(PushWrite::observed(None, next, false).queue_block())
-    }
-
-    pub(super) async fn draft_edit(
-        &self,
-        next: &mut StateInput,
-        entry_id: Id,
-        path: &str,
-        file: FileDigest,
-    ) -> Result<(), H::Error> {
-        let blocks = &self.blocks;
-        let root = blocks.host.uuid()?;
-        let target = File {
-            path: path.into(),
-            version: blocks.version,
-            file,
-            revision: Revision {
-                entry_id,
-                revision: next
-                    .base
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| H::invalid("Invalid draft revision"))?,
-                op: Operation::Upsert,
-                content_ref: Some(if file.length > MAX_BLOCK as u64 {
-                    ContentRef::Manifest(root)
-                } else {
-                    ContentRef::Block(root)
-                }),
-            },
-        };
-        let sealed = blocks
-            .host
-            .cipher()
-            .v3(blocks.vault, blocks.version)
-            .seal_for_commit(target.revision, &target.metadata())
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
-        blocks.set_edit(next, &target, blocks.host.uuid()?, &sealed);
-        Ok(())
     }
 }
 

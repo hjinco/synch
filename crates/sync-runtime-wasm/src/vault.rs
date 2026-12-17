@@ -45,6 +45,9 @@ extern "C" {
 }
 
 impl Writer {
+    pub(crate) fn has_block_reader(&self) -> Result<bool, JsValue> {
+        Ok(self.block_reader()?.is_some())
+    }
     pub(crate) async fn read_block(&self, path: &str) -> Result<JsBytes, JsValue> {
         let read = self
             .block_reader()?

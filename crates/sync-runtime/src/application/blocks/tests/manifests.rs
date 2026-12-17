@@ -29,6 +29,12 @@ pub(super) struct Storage {
 }
 
 impl Storage {
+    pub(super) fn object(&self, id: &str) -> Option<Vec<u8>> {
+        self.objects
+            .borrow()
+            .get(&id.parse::<Id>().unwrap())
+            .cloned()
+    }
     pub(super) fn execute(
         &self,
         c: &Client,
@@ -317,6 +323,7 @@ fn changed_source_or_unsealed_transfer_cannot_publish() {
         assert_eq!(a.budget().usage().reserved, 0.);
         if changed {
             assert_eq!(a.writer().files.borrow()[PATH], b"newer");
+            assert!(a.state().editable_v3());
         }
     }
 }
@@ -326,12 +333,80 @@ fn unsupported_sources_never_reserve_a_manifest() {
     let s = Rc::default();
     let a = Client::new(&s);
 
+    a.0.upload_limit.set(MAX_BLOCK as u64);
     let expected = FileDigest {
         length: MAX_BLOCK as u64 + 1,
         sha256: [0; 32],
     };
     assert!(block_on(a.blocks().push(id(2), PATH, 0, expected)).is_err());
     assert!(s.status.borrow().is_null());
+    assert_eq!(a.0.snapshot_reads.get(), 0);
+}
+
+#[test]
+fn buffered_planning_and_transfer_share_a_single_source_for_both_root_kinds() {
+    for bytes in [vec![], b"direct".to_vec(), sample(), vec![0; MAX_BLOCK + 1]] {
+        let s = Rc::default();
+        let a = Client::new(&s);
+        a.0.upload_limit.set(bytes.len() as u64);
+        assert_eq!(a.push(0, &bytes), Ok(33));
+        // One source read, then fresh verification before and after commit.
+        assert_eq!(a.0.snapshot_reads.get(), 3);
+        assert_eq!(a.budget().usage().reserved, 0.);
+        let manifest = !s.manifest.writes.borrow().is_empty();
+        assert_eq!(manifest, bytes.len() > MIN_BLOCK);
+    }
+}
+
+#[test]
+fn switching_from_manifest_to_a_verified_block_sends_no_new_ciphertext() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    let bytes = sample();
+    assert_eq!(a.push(0, &bytes), Ok(33));
+    let root = *s.remote().content_ref.root_id();
+    let cipher = a.cipher().v3(id(1), KeyVersion::MIN);
+    let opened = block_on(cipher.open_manifest(
+        root,
+        FileDigest::of(&bytes),
+        &s.manifest.objects.borrow()[&root],
+    ))
+    .unwrap();
+    let Members::Blocks(blocks) = opened.manifest().members() else {
+        panic!()
+    };
+    let first = blocks[0];
+    let data = &bytes[..first.length as usize];
+    assert_eq!(a.push(1, data), Ok(33));
+    assert_eq!(s.remote().content_ref, ContentRef::Block(first.id));
+    assert_eq!(s.puts.get(), 0);
+    assert_eq!(a.push(2, data), Ok(33));
+    assert_eq!(s.puts.get(), 0);
+    let peer = Client::new(&s);
+    block_on(peer.blocks().install(&s.remote())).unwrap();
+    assert_eq!(peer.writer().files.borrow()[PATH], data);
+}
+
+#[test]
+fn snapshot_ranges_and_live_checks_are_independent() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    a.write(b"abcd");
+    let mut source = block_on(manifest::Buffered::open(
+        a.clone(),
+        PATH,
+        FileDigest::of(b"abcd"),
+    ))
+    .unwrap();
+    a.write(b"abce");
+    assert_eq!(block_on(source.read(1, 3)).unwrap(), b"bcd");
+    assert!(block_on(source.read(u64::MAX, 1)).is_err());
+    assert!(block_on(source.read(3, 2)).is_err());
+    source.release_bytes();
+    assert!(block_on(source.read(0, 1)).is_err());
+    assert!(block_on(source.check()).is_err());
+    a.write(b"abcd");
+    block_on(source.check()).unwrap();
 }
 
 // Exercise the paged wire format without retaining a large test file.
@@ -367,13 +442,15 @@ impl Source for Snapshot {
     type Error = String;
     type Bytes = Vec<u8>;
     async fn remember(&mut self, key: Id, page: Page) -> Result<(), String> {
-        let Self::Repeated(expected, reused) = self else {
-            panic!("unexpected previous page")
-        };
-        assert_eq!(key, id_for_page());
-        assert_eq!(&page, expected);
-        *reused = true;
-        Ok(())
+        match self {
+            Self::Inline(s) => s.remember(key, page).await,
+            Self::Repeated(expected, reused) => {
+                assert_eq!(key, id_for_page());
+                assert_eq!(&page, expected);
+                *reused = true;
+                Ok(())
+            }
+        }
     }
     async fn plan(
         &mut self,
@@ -428,6 +505,11 @@ impl Source for Snapshot {
             Self::Repeated(..) => Ok(vec![0; length as usize]),
         }
     }
+    fn release_bytes(&mut self) {
+        if let Self::Inline(s) = self {
+            s.release_bytes();
+        }
+    }
     async fn check(&self) -> Result<(), String> {
         if let Self::Inline(s) = self {
             s.check().await?;
@@ -464,6 +546,20 @@ fn repeated_occurrences_send_one_block_then_page_then_root() {
     let root = block_on(cipher.open_manifest(id(202), file, &objects[&id(202)])).unwrap();
     let page = block_on(cipher.open_page(&root, 0, &objects[&id_for_page()])).unwrap();
     assert_eq!(page.records().len(), COUNT);
+}
+
+#[test]
+fn small_buffered_edit_can_reuse_a_block_from_a_paged_base() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    assert_eq!(
+        block_on(a.blocks().push(id(2), PATH, 0, repeated_digest())),
+        Ok(33)
+    );
+    assert_eq!(a.push(1, &vec![0; MIN_BLOCK]), Ok(33));
+    assert_eq!(s.remote().content_ref, ContentRef::Block(id(201)));
+    assert_eq!(s.puts.get(), 0);
+    assert!(s.manifest.lease.borrow().is_none());
 }
 
 #[test]
@@ -530,17 +626,33 @@ fn interrupted_open_upload_is_cancelled_before_replanning() {
 }
 
 #[test]
-fn save_during_manifest_commit_is_never_marked_clean() {
-    let s = Rc::default();
-    let a = Client::new(&s);
-    s.edit_on_commit.set(true);
-    assert!(a.push(0, &sample()).is_err());
-    assert_eq!(a.writer().files.borrow()[PATH], b"late edit");
-    assert_eq!(
-        a.state().dirty.unwrap().mutation_id,
-        s.commit.borrow()["mutationId"]
-    );
-    assert!(a.push(0, b"late edit").is_err());
+fn manifest_receipt_and_echo_queue_a_save_made_during_commit() {
+    for lost in [false, true] {
+        let s = Rc::default();
+        let a = Client::new(&s);
+        s.edit_on_commit.set(true);
+        s.wrong_ack.set(lost);
+        let bytes = sample();
+        assert_eq!(a.push(0, &bytes).is_err(), lost);
+        if lost {
+            block_on(a.blocks().install(&s.remote())).unwrap();
+        }
+        let state = a.state();
+        assert_eq!(state.base.revision, 1);
+        assert_eq!(
+            state.base.hash,
+            Some(digest(&FileDigest::of(&bytes).sha256))
+        );
+        let pending = state.dirty.unwrap();
+        assert!(pending.queued_block);
+        assert_eq!(pending.base_revision, 1);
+        assert_eq!(
+            pending.hash,
+            Some(digest(&FileDigest::of(b"late edit").sha256))
+        );
+        assert_ne!(pending.mutation_id, s.commit.borrow()["mutationId"]);
+        assert_eq!(a.writer().files.borrow()[PATH], b"late edit");
+    }
 }
 
 #[test]

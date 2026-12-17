@@ -1,5 +1,6 @@
 //! One content operation at a time. The caller selects an entry and a
 //! vault key. Neither an upload receipt nor an installation advances a cursor.
+mod acknowledge;
 mod download;
 mod queue;
 pub use queue::Page;
@@ -30,6 +31,13 @@ use sync_content::{
 use sync_platform::{Bytes, Crypto};
 
 const SLOT: u64 = 36 * 1024 * 1024;
+
+/// One block operation plus the JS snapshot and room for one full bridge
+/// copy. The snapshot is released before the live verification reads.
+pub fn snapshot_reservation(length: u64) -> Option<u64> {
+    u32::try_from(length).ok()?;
+    Some(SLOT + 2 * length)
+}
 
 pub type Cache<B, E> = std::rc::Rc<crate::memory::RetryCache<B, E>>;
 
@@ -62,6 +70,29 @@ pub trait Host: Clone + 'static {
     async fn allowed(&self, path: &str) -> Result<bool, Self::Error>;
     /// A stable, EOF-checked snapshot with a hard MAX_BLOCK bound.
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+    /// A stat-checked whole-file read may discover growth after allocation.
+    /// Hosts with a hard read limit can use their block reader here.
+    async fn snapshot(&self, path: &str, limit: u64) -> Result<Self::Bytes, Self::Error> {
+        let bytes = self.source(path).await?;
+        if bytes.len() as u64 > limit {
+            return Err(Self::invalid("Snapshot exceeds read limit"));
+        }
+        Ok(bytes)
+    }
+    fn deferred_snapshot(&self, _error: &Self::Error) -> bool {
+        false
+    }
+    fn upload_reservation(&self, _length: u64) -> Option<u64> {
+        Some(SLOT)
+    }
+    /// Give the host a chance to process cancellation during buffered planning.
+    async fn yield_upload(&self) -> Result<(), Self::Error> {
+        self.budget().check()
+    }
+    /// Revalidate the named file within the caller's existing reservation.
+    async fn upload_digest(&self, path: &str, _limit: u64) -> Result<(String, u64), Self::Error> {
+        self.local_digest(path).await
+    }
     async fn local_hash(&self, path: &str) -> Result<String, Self::Error> {
         Ok(self.local_digest(path).await?.0)
     }
@@ -117,6 +148,11 @@ pub trait Host: Clone + 'static {
         }
         Ok(!writer.exists(from).await?)
     }
+    /// Check the sink and the ability to verify an existing destination
+    /// before recording an installation intent.
+    fn supports_install(&self, _length: u64, _previous: Option<u64>) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
     async fn begin_download(
         &self,
         path: &str,
@@ -125,7 +161,7 @@ pub trait Host: Clone + 'static {
     async fn finish_download(&self, _operation: Id) -> Result<(), Self::Error> {
         Ok(())
     }
-    async fn manifest_source(
+    async fn upload_source(
         &self,
         path: &str,
         expected: FileDigest,

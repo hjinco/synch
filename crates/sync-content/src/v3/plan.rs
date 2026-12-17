@@ -70,6 +70,10 @@ pub struct MemoryIndex {
     files: HashMap<FileDigest, Id>,
 }
 
+impl MemoryIndex {
+    pub const CAPACITY: usize = 8192;
+}
+
 impl Index for MemoryIndex {
     type Error = &'static str;
     async fn is_empty(&mut self) -> Result<bool, Self::Error> {
@@ -88,7 +92,7 @@ impl Index for MemoryIndex {
             }
             return Err("Conflicting v3 object ID");
         }
-        if self.ids.len() >= 8192 {
+        if self.ids.len() >= Self::CAPACITY {
             return Err("Plan requires a disk index");
         }
         self.ids.insert(id, block);

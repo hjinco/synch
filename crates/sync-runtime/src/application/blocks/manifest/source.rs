@@ -1,15 +1,19 @@
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 use sync_content::v3::{
     MAX_BLOCK,
     plan::{self, MemoryIndex, Previous, Scope},
 };
 
-/// A snapshot held from before planning through acknowledgement. Implementations
-/// must reject a replacement of the named source even if its size is unchanged.
+/// One upload attempt, from the first byte through acknowledgement.
+/// Verification must observe the live path even after releasing the bytes.
 #[allow(async_fn_in_trait)]
 pub trait Source {
     type Error;
     type Bytes: Bytes;
+    fn can_index(&self, _pages: usize) -> bool {
+        true
+    }
     async fn remember(&mut self, id: Id, page: Page) -> Result<(), Self::Error>;
     async fn plan(
         &mut self,
@@ -18,6 +22,11 @@ pub trait Source {
     ) -> Result<plan::Root, Self::Error>;
     async fn page(&self, id: Id) -> Result<PagePlan, Self::Error>;
     async fn read(&self, offset: u64, length: u32) -> Result<Self::Bytes, Self::Error>;
+    /// Hosts with an open file handle can detect replacement mid-transfer.
+    async fn check_open(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn release_bytes(&mut self) {}
     async fn check(&self) -> Result<(), Self::Error>;
 }
 
@@ -25,50 +34,79 @@ pub struct PagePlan {
     pub page: Page,
     pub origins: Vec<Origin>,
     /// New blocks declared by this page (lowest page UUID wins).
-    pub creates: std::collections::BTreeSet<Id>,
+    pub creates: BTreeSet<Id>,
 }
 
-/// Hosts with just the bounded direct reader can still encounter multiple
-/// cuts in one window. Never use an unbounded whole-file read here.
+/// A host-admitted snapshot. The planner verifies its digest against the
+/// queued edit before any journal write or content transfer.
 pub struct Buffered<H: Host> {
     host: H,
     path: String,
-    bytes: H::Bytes,
+    bytes: Option<H::Bytes>,
     expected: FileDigest,
+    pages: Pages,
 }
+
 impl<H: Host> Buffered<H> {
     pub async fn open(host: H, path: &str, expected: FileDigest) -> Result<Self, H::Error> {
-        if expected.length > MAX_BLOCK as u64 {
-            return Err(H::invalid("Streaming manifest source unavailable"));
-        }
-        let bytes = host.source(path).await?;
-        if FileDigest::from_buffer(&bytes) != expected {
-            return Err(H::invalid("Manifest source changed"));
+        let bytes = host.snapshot(path, expected.length).await?;
+        if bytes.len() as u64 != expected.length {
+            return Err(H::invalid("Upload source changed"));
         }
         Ok(Self {
             host,
             path: path.into(),
-            bytes,
+            bytes: Some(bytes),
             expected,
+            pages: Pages::default(),
         })
     }
 }
 
-struct Inline<'a, H>(&'a H);
+// Scratch contains only authenticated records and planning decisions.
+// Cap prior pages independently of the new (possibly much smaller) file.
+#[derive(Default)]
+struct Pages {
+    previous: BTreeMap<Id, Page>,
+    planned: BTreeMap<Id, plan::PlannedPage>,
+    owners: BTreeMap<Id, Id>,
+}
 
-impl<H: Host> plan::Host for Inline<'_, H>
+struct Planner<'a, H> {
+    host: &'a H,
+    pages: &'a mut Pages,
+}
+
+impl<H: Host> plan::Host for Planner<'_, H>
 where
     H::Error: From<&'static str>,
 {
     type Error = H::Error;
     fn fresh_id(&mut self) -> Result<Id, H::Error> {
-        self.0.uuid()
+        self.host.uuid()
     }
-    async fn load_page(&mut self, _: Id) -> Result<Page, H::Error> {
-        Err(H::invalid("Expected inline base"))
+    async fn load_page(&mut self, id: Id) -> Result<Page, H::Error> {
+        self.pages
+            .previous
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| H::invalid("Missing base page"))
     }
-    async fn stage_page(&mut self, _: plan::PlannedPage) -> Result<(), H::Error> {
-        Err(H::invalid("Expected inline plan"))
+    async fn stage_page(&mut self, page: plan::PlannedPage) -> Result<(), H::Error> {
+        let id = page.descriptor.id;
+        for (block, origin) in page.page.records().iter().zip(&page.blocks) {
+            if *origin != Origin::Verified {
+                self.pages
+                    .owners
+                    .entry(block.id)
+                    .and_modify(|owner| *owner = id.min(*owner))
+                    .or_insert(id);
+            }
+        }
+        if self.pages.planned.insert(id, page).is_some() {
+            return Err(H::invalid("Duplicate planned page"));
+        }
+        Ok(())
     }
 }
 
@@ -78,48 +116,95 @@ where
 {
     type Error = H::Error;
     type Bytes = H::Bytes;
-    async fn remember(&mut self, _: Id, _: Page) -> Result<(), H::Error> {
-        Err(H::invalid("Paged base requires streaming support"))
+    fn can_index(&self, pages: usize) -> bool {
+        // Leave half of MemoryIndex for the new plan.
+        pages <= MemoryIndex::CAPACITY / 2 / sync_content::v3::PAGE_SIZE
+    }
+    async fn remember(&mut self, id: Id, page: Page) -> Result<(), H::Error> {
+        if !self.can_index(self.pages.previous.len() + 1)
+            || self.pages.previous.insert(id, page).is_some()
+        {
+            return Err(H::invalid("Invalid or oversized page index"));
+        }
+        Ok(())
     }
     async fn plan(
         &mut self,
         scope: Scope,
         previous: Option<Previous<'_>>,
     ) -> Result<plan::Root, H::Error> {
+        let bytes = self
+            .bytes
+            .as_ref()
+            .ok_or_else(|| H::invalid("Released snapshot"))?;
         let mut scan = plan::Scan::new(
             scope,
             MemoryIndex::default(),
-            Inline(&self.host),
+            Planner {
+                host: &self.host,
+                pages: &mut self.pages,
+            },
             previous.map(|p| (scope, p)),
             self.expected.length,
         )
         .await?;
         let mut scratch = [0; 16384];
-        for offset in (0..self.bytes.len()).step_by(scratch.len()) {
-            let n = scratch.len().min(self.bytes.len() - offset);
-            self.bytes.read(offset, &mut scratch[..n]);
+        for offset in (0..bytes.len()).step_by(scratch.len()) {
+            if offset > 0 && offset % (1024 * 1024) == 0 {
+                self.host.yield_upload().await?;
+            }
+            let n = scratch.len().min(bytes.len() - offset);
+            bytes.read(offset, &mut scratch[..n]);
             scan.push(&scratch[..n]).await?;
         }
-        self.check().await?;
-        Ok(scan.finish().await?.0)
+        let (root, _) = scan.finish().await?;
+        self.pages.previous.clear();
+        Ok(root)
     }
-    async fn page(&self, _: Id) -> Result<PagePlan, H::Error> {
-        Err(H::invalid("Expected inline plan"))
+    async fn page(&self, id: Id) -> Result<PagePlan, H::Error> {
+        let page = self
+            .pages
+            .planned
+            .get(&id)
+            .ok_or_else(|| H::invalid("Missing planned page"))?;
+        Ok(PagePlan {
+            page: page.page.clone(),
+            origins: page.blocks.clone(),
+            creates: page
+                .page
+                .records()
+                .iter()
+                .filter_map(|block| {
+                    (self.pages.owners.get(&block.id) == Some(&id)).then_some(block.id)
+                })
+                .collect(),
+        })
     }
     async fn read(&self, offset: u64, length: u32) -> Result<H::Bytes, H::Error> {
-        if offset
-            .checked_add(length.into())
-            .is_none_or(|n| n > self.expected.length)
+        if length as usize > MAX_BLOCK
+            || offset
+                .checked_add(length.into())
+                .is_none_or(|n| n > self.expected.length)
         {
             return Err(H::invalid("Invalid block range"));
         }
-        let mut bytes = vec![0; length as usize];
-        self.bytes.read(offset as usize, &mut bytes);
-        Ok(H::Bytes::from_vec(bytes))
+        let source = self
+            .bytes
+            .as_ref()
+            .ok_or_else(|| H::invalid("Released snapshot"))?;
+        Ok(source.copy_range(offset as usize, length as usize))
+    }
+    fn release_bytes(&mut self) {
+        self.bytes = None;
+        self.pages = Pages::default();
     }
     async fn check(&self) -> Result<(), H::Error> {
-        if FileDigest::from_buffer(&self.host.source(&self.path).await?) != self.expected {
-            return Err(H::invalid("Manifest source changed"));
+        let (hash, length) = self
+            .host
+            .upload_digest(&self.path, self.expected.length)
+            .await?;
+        if length != self.expected.length || hash != digest(&self.expected.sha256) {
+            return Err(H::invalid("Upload source changed"));
         }
         Ok(())
     }

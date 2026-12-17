@@ -152,7 +152,7 @@ impl blocks::Host for Direct {
         let vault = self.writer().clone();
         blocking(move || vault.finish_replacement(&operation.to_string())).await
     }
-    async fn manifest_source(
+    async fn upload_source(
         &self,
         path: &str,
         expected: sync_content::v3::FileDigest,

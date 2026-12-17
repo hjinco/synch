@@ -201,6 +201,10 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         }
     }
 
+    pub fn active_protocol(&self) -> Option<crate::realtime::SyncProtocol> {
+        Some(self.links.session()?.negotiated().ok()?.protocol)
+    }
+
     pub fn store(&self) -> Option<T>
     where
         T: Clone,

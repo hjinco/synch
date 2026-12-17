@@ -161,17 +161,49 @@ impl blocks::Host for Direct {
     async fn source(&self, path: &str) -> Result<JsBytes> {
         self.writer.read_block(path).await
     }
-    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
+    fn deferred_snapshot(&self, error: &JsValue) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
-        let (hash, bytes) = hashed(files.read_and_hash(path, Some(MAX_BLOCK as u32)).await?)?;
+        files.deferred_snapshot(error)
+    }
+    fn upload_reservation(&self, length: u64) -> Option<u64> {
+        blocks::snapshot_reservation(length).filter(|&n| self.budget().fits(n))
+    }
+    async fn yield_upload(&self) -> Result<()> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        files.yield_upload().await?;
+        self.budget().check()
+    }
+    async fn snapshot(&self, path: &str, limit: u64) -> Result<JsBytes> {
+        let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let bytes = crate::platform::bytes(files.read_snapshot(path, limit).await?)?;
+        if bytes.0.length() > limit {
+            return Err(invalid("File exceeds snapshot limit"));
+        }
+        Ok(bytes)
+    }
+    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
+        self.upload_digest(path, MAX_BLOCK as u64).await
+    }
+    async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64)> {
+        let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let (hash, bytes) = hashed(files.read_and_hash(path, Some(limit)).await?)?;
         let length = bytes.0.length();
-        if length > MAX_BLOCK as u32 {
+        if length > limit {
             return Err(invalid("File exceeds snapshot limit"));
         }
         Ok((hash, u64::from(length)))
     }
     fn supports_move(&self, length: u64) -> bool {
         length <= MAX_BLOCK as u64
+    }
+    fn supports_install(&self, length: u64, previous: Option<u64>) -> Result<bool> {
+        Ok(length <= MAX_BLOCK as u64
+            && match previous {
+                Some(old) => old <= MAX_BLOCK as u64 && self.writer.has_block_reader()?,
+                None => true,
+            })
     }
     async fn begin_download(
         &self,
@@ -180,7 +212,7 @@ impl blocks::Host for Direct {
     ) -> Result<impl blocks::manifest::Stage<Self>> {
         blocks::manifest::BufferedDownload::new::<Self>(file)
     }
-    async fn manifest_source(
+    async fn upload_source(
         &self,
         path: &str,
         expected: sync_content::v3::FileDigest,

@@ -87,19 +87,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     /// base and local ownership unchanged until conditional publication.
     pub async fn install(&self, remote: &Remote) -> Result<(), H::Error> {
         let target = self.authenticate(remote).await?;
-        self.install_authenticated(remote, target).await
+        if !self.install_authenticated(remote, target).await? {
+            return Err(H::invalid("File installation unavailable"));
+        }
+        Ok(())
     }
 
     pub(super) async fn install_authenticated(
         &self,
         remote: &Remote,
         target: File,
-    ) -> Result<(), H::Error> {
+    ) -> Result<bool, H::Error> {
         let path = &target.path;
         self.admit(path, false).await?;
         let row = target.row(remote.updated_at);
         let resources = target.resources();
-        let _slot = self.host.budget().request_bounded(SLOT).await?;
+        // An authenticated echo may need to verify an entire pending upload.
+        let reservation = self.host.upload_reservation(target.file.length);
+        let _slot = self
+            .host
+            .budget()
+            .request_bounded(reservation.unwrap_or(SLOT))
+            .await?;
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check(path, false)?;
         let old = self.snapshot(remote.entry_id, path).await?;
@@ -135,7 +144,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                         && p.base_hash == row.hash
                 })
             {
-                return Ok(());
+                return Ok(true);
             }
             if let Some(pending) = &state.dirty {
                 // A lost commit response can be resolved by the exact authenticated
@@ -151,25 +160,26 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 {
                     return Err(H::invalid("Conflicting pending edit"));
                 }
-                if matches!(remote.content_ref, ContentRef::Manifest(_)) {
-                    if !self.host.writer().exists(path).await?
-                        || Some(self.host.local_hash(path).await?) != row.hash
-                    {
-                        return Err(H::invalid("Pending manifest source changed"));
-                    }
-                    self.admit(path, false).await?;
-                    return self.persist(old, installed(row)).await;
-                }
-                return self.acknowledge(old.unwrap(), &target, row, false).await;
+                self.acknowledge(old.unwrap(), row, remote.entry_id, false)
+                    .await?;
+                return Ok(true);
             }
             if replay && state.base.revision == remote.revision && matches_local {
-                return Ok(());
+                return Ok(true);
             }
         }
+        // Acknowledging our own revision needs no download sink.
+        let previous = old
+            .as_ref()
+            .and_then(|s| s.local.as_ref())
+            .map(|local| local.v3.as_ref().and_then(|v| v.length).unwrap_or(u64::MAX));
+        if !self.host.supports_install(target.file.length, previous)? {
+            return Ok(false);
+        }
         if matches!(remote.content_ref, ContentRef::Manifest(_)) {
-            return self
-                .install_manifest(&target, remote, old, row, replay, guard)
-                .await;
+            self.install_manifest(&target, remote, old, row, replay, guard)
+                .await?;
+            return Ok(true);
         }
         drop(guard);
         let content = self.fetch(remote, &target).await?;
@@ -178,7 +188,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.snapshot(remote.entry_id, path).await? != old {
             return Err(H::invalid("Changed block destination"));
         }
-        self.publish(path, old, row, replay, content).await
+        self.publish(path, old, row, replay, content).await?;
+        Ok(true)
     }
 
     async fn publish(

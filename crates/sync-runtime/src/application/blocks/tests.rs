@@ -34,6 +34,7 @@ struct Server {
     open: Cell<bool>,
     status_error: Cell<Option<&'static str>>,
     edit_on_commit: Cell<bool>,
+    grow_on_commit: Cell<bool>,
     save_on_commit: Cell<Option<&'static str>>,
     cancelled: Cell<bool>,
     cancel_error: Cell<bool>,
@@ -58,6 +59,8 @@ impl Server {
 struct Device {
     cursor: Cell<u64>,
     marked: Cell<bool>,
+    snapshot_reads: Cell<usize>,
+    upload_limit: Cell<u64>,
     server: Rc<Server>,
     writer: MemoryWriter,
     budget: ByteBudget<Vec<u8>, String>,
@@ -82,6 +85,8 @@ impl Client {
             server: server.clone(),
             cursor: Cell::default(),
             marked: Cell::default(),
+            snapshot_reads: Cell::default(),
+            upload_limit: Cell::new(u64::MAX),
             writer,
             cache: Rc::new(budget.create_cache(1024).unwrap()),
             budget,
@@ -194,10 +199,42 @@ impl Host for Client {
         Ok(true)
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>, String> {
-        self.writer().read(path).await
+        let bytes = self.writer().read(path).await?;
+        if bytes.len() as u64 > self.0.upload_limit.get() {
+            return Err("Snapshot grew".into());
+        }
+        Ok(bytes)
+    }
+    fn deferred_snapshot(&self, error: &String) -> bool {
+        error == "Snapshot grew"
+    }
+    fn upload_reservation(&self, length: u64) -> Option<u64> {
+        if length > self.0.upload_limit.get() {
+            return None;
+        }
+        if self.0.upload_limit.get() == u64::MAX {
+            return Some(SLOT);
+        }
+        snapshot_reservation(length).filter(|&n| self.budget().fits(n))
+    }
+    async fn snapshot(&self, path: &str, limit: u64) -> Result<Vec<u8>, String> {
+        self.0.snapshot_reads.set(self.0.snapshot_reads.get() + 1);
+        let files = self.writer().files.borrow();
+        let bytes = files.get(path).ok_or("Missing snapshot")?;
+        if bytes.len() as u64 > limit {
+            return Err("Snapshot grew".into());
+        }
+        Ok(bytes.clone())
+    }
+    async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64), String> {
+        let file = FileDigest::from_buffer(&self.snapshot(path, limit).await?);
+        Ok((digest(&file.sha256), file.length))
     }
     fn supports_move(&self, length: u64) -> bool {
         self.writer().conditional.get() && length <= sync_content::v3::MAX_BLOCK as u64
+    }
+    fn supports_install(&self, length: u64, _: Option<u64>) -> Result<bool, String> {
+        Ok(self.0.upload_limit.get() == u64::MAX || length <= sync_content::v3::MAX_BLOCK as u64)
     }
     async fn begin_download(
         &self,
@@ -206,7 +243,7 @@ impl Host for Client {
     ) -> Result<impl manifest::Stage<Self>, String> {
         manifests::Sink::open(self, file)
     }
-    async fn manifest_source(
+    async fn upload_source(
         &self,
         path: &str,
         expected: sync_content::v3::FileDigest,
@@ -241,6 +278,9 @@ impl Host for Client {
                 .borrow_mut()
                 .insert(path.into(), b"saved".to_vec());
         }
+        if s.grow_on_commit.take() {
+            self.write(&vec![7; sync_content::v3::MAX_BLOCK + 1]);
+        }
         if s.edit_on_commit.get() {
             self.write(b"late edit");
         }
@@ -272,20 +312,28 @@ impl http::Host for Client {
         }
         match r.method() {
             "PUT" => {
-                let bytes = body.unwrap();
                 let h = r.headers();
                 let transfer = &h["x-synch-mutation-id"];
                 let state = self.0.tables.get(&h["x-synch-entry-id"]).unwrap().state();
                 assert_eq!(state.dirty.unwrap().mutation_id, *transfer);
                 assert_eq!(r.path(), format!("/v1/sync/transfers/{transfer}"));
-                assert_eq!(
-                    h["x-synch-cipher-sha256"],
-                    digest(&FileDigest::from_buffer(bytes).sha256)
-                );
-                s.puts.set(s.puts.get() + 1);
-                s.body.replace(bytes.clone());
+                if let Some(bytes) = body {
+                    assert_eq!(h["x-synch-reuse-root"], "false");
+                    assert_eq!(
+                        h["x-synch-cipher-sha256"],
+                        digest(&FileDigest::from_buffer(bytes).sha256)
+                    );
+                    s.puts.set(s.puts.get() + 1);
+                    s.body.replace(bytes.clone());
+                } else {
+                    assert_eq!(h["x-synch-reuse-root"], "true");
+                    assert!(!h.contains_key("x-synch-cipher-sha256"));
+                    if let Some(bytes) = s.manifest.object(&h["x-synch-root-id"]) {
+                        s.body.replace(bytes);
+                    }
+                }
                 s.status.replace(json!({"transferId":transfer,"phase":"sealed",
-                    "root":{"kind":"block","blobId":h["x-synch-root-id"],"sizeBytes":bytes.len(),"state":"live"}}));
+                    "root":{"kind":"block","blobId":h["x-synch-root-id"],"sizeBytes":s.body.borrow().len(),"state":"live"}}));
                 if s.lose_put.get() {
                     return Err("lost".into());
                 }
@@ -369,7 +417,7 @@ fn changed_source_and_unsealed_transfer_never_commit() {
         assert!(a.push(0, b"note").is_err());
         assert!(server.commit.borrow().is_null());
         assert_eq!(server.cancelled.get(), edit);
-        assert_eq!(a.state().dirty.is_none(), edit);
+        assert_eq!(a.state().editable_v3(), edit);
         if edit {
             server.edit_on_put.set(false);
             assert_eq!(a.push(0, b"edited"), Ok(33));
@@ -627,3 +675,14 @@ fn expired_receipts_and_unsupported_creation_remain_pending() {
 }
 
 mod scheduled;
+
+#[test]
+fn buffered_admission_counts_both_live_copies_against_one_budget() {
+    let a = Client::new(&Rc::default());
+    a.0.upload_limit.set(u32::MAX as u64);
+    assert_eq!(a.upload_reservation(0), Some(SLOT));
+    let max = (64 * 1024 * 1024 - SLOT) / 2;
+    assert_eq!(a.upload_reservation(max), Some(64 << 20));
+    assert_eq!(a.upload_reservation(max + 1), None);
+    assert_eq!(snapshot_reservation(u64::MAX), None);
+}

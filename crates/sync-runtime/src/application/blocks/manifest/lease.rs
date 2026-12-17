@@ -90,7 +90,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
         &mut self,
         file: FileDigest,
         source: &mut impl Source<Error = H::Error>,
-    ) -> Result<Manifest, H::Error> {
+    ) -> Result<Option<Manifest>, H::Error> {
         let engine = self.engine;
         let cipher = engine.host.cipher().v3(engine.vault, engine.version);
         let root = self.read.root;
@@ -100,6 +100,10 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
             .await
             .map_err(|e| e.into_host(H::invalid))?;
         if let Members::Pages(pages) = opened.manifest().members() {
+            // Reuse is optional. A small edit can replace a very large base.
+            if !source.can_index(pages.len()) {
+                return Ok(None);
+            }
             for (i, d) in pages.iter().enumerate() {
                 let bytes = self.object(d.id, None, MAX_INDEX_CIPHER).await?;
                 let page = cipher
@@ -109,6 +113,6 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
                 source.remember(d.id, page).await?;
             }
         }
-        Ok(opened.manifest().clone())
+        Ok(Some(opened.manifest().clone()))
     }
 }

@@ -25,6 +25,13 @@ pub trait Bytes: Sized {
     }
     /// Copies `out.len()` bytes starting at `offset`. Panics past the end.
     fn read(&self, offset: usize, out: &mut [u8]);
+    /// Return independent bytes. Transferring the result to another worker
+    /// must leave the source usable for subsequent ranges.
+    fn copy_range(&self, offset: usize, length: usize) -> Self {
+        let mut bytes = vec![0; length];
+        self.read(offset, &mut bytes);
+        Self::from_vec(bytes)
+    }
     fn from_vec(bytes: Vec<u8>) -> Self;
     /// Copies the whole buffer. Use only for small values such as metadata.
     fn to_vec(&self) -> Vec<u8>;

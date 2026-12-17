@@ -6,6 +6,8 @@
 
 ## Changed
 
+- On v3 vaults, Synch can upload files larger than 8 MiB when they fit the device’s memory budget. Synch reuses unchanged blocks and keeps syncing notes when an attachment is too large to upload or download.
+
 ## Fixed
 
 - Fixed duplicate error notifications when Synch failed to connect to the server.

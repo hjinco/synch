@@ -357,7 +357,7 @@ impl<
                 }
             }
         }
-        self.source.check().await?;
+        self.source.check_open().await?;
         let bytes = cipher
             .seal_manifest(self.upload.root, self.manifest)
             .await

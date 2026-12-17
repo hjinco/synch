@@ -50,6 +50,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 (self.report)(progress)?;
                 let seq = match self.publish(&state, p, bases.get(&p.entry_id)).await {
                     Ok(seq) => seq,
+                    // The live file may have outgrown its queued size.
+                    Err(e) if self.blocks.host.deferred_snapshot(&e) => None,
                     Err(e) => match H::server_code(&e).as_deref() {
                         Some("stale_revision") => {
                             result.stale_mutations.push(Stale {
@@ -65,6 +67,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                         }
                         _ => return Err(e),
                     },
+                };
+                let Some(seq) = seq else {
+                    progress.total_entries -= 1;
+                    continue;
                 };
                 checkpoint.acknowledge(seq);
                 result.files_deleted += usize::from(p.op == Operation::Delete);
@@ -128,11 +134,35 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if marked.len() != ids.len() {
             return Err(H::invalid("Incomplete v3 deferred lookup"));
         }
-        let edits: Vec<_> = edits
-            .into_iter()
-            .zip(marked)
-            .filter_map(|(state, marked)| (!marked).then_some(state))
-            .collect();
-        Ok(Some(edits))
+        let mut ready = Vec::new();
+        for (state, marked) in edits.into_iter().zip(marked) {
+            if marked {
+                continue;
+            }
+            let pending = state.dirty.as_ref().unwrap();
+            if pending.op == Operation::Upsert {
+                let length = if let Some(info) = &pending.v3 {
+                    info.length
+                        .ok_or_else(|| H::invalid("Missing upload length"))?
+                } else {
+                    let Some(size) = state
+                        .local
+                        .as_ref()
+                        .and_then(|l| l.local_size)
+                        .filter(|n| crate::is_safe_size(*n))
+                    else {
+                        continue;
+                    };
+                    size as u64
+                };
+                // Leave the original intent in the store. The skip set lets
+                // this drain continue to later pages without retrying it.
+                if self.blocks.host.upload_reservation(length).is_none() {
+                    continue;
+                }
+            }
+            ready.push(state);
+        }
+        Ok(Some(ready))
     }
 }

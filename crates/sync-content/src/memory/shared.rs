@@ -17,6 +17,11 @@ pub struct ByteBudget<B, E> {
 }
 
 impl<B: Bytes + Clone, E> ByteBudget<B, E> {
+    /// Whether a bounded reservation can ever fit, even with v2 admission.
+    pub fn fits(&self, bytes: u64) -> bool {
+        bytes as f64 <= self.inner.borrow().limit
+    }
+
     pub fn pending(&self) -> usize {
         self.inner.borrow().pending()
     }
@@ -71,7 +76,7 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
 
     /// Reject oversized operations even on a budget shared with v2 readers.
     pub async fn request_bounded(&self, bytes: u64) -> Result<ContentReservation<B, E>, E> {
-        if bytes as f64 > self.inner.borrow().limit {
+        if !self.fits(bytes) {
             return Err((self.invalid)("Operation exceeds the shared memory limit"));
         }
         self.request(bytes as f64).await

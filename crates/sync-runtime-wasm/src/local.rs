@@ -44,6 +44,8 @@ extern "C" {
     #[derive(Clone)]
     pub type Host;
     pub type Listing;
+    #[wasm_bindgen(method, getter, js_name = canSnapshot)]
+    fn can_snapshot(this: &Listing) -> bool;
     #[wasm_bindgen(method, catch, js_name=yieldIfNeeded)]
     async fn yield_if_needed(this: &Listing) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -62,6 +64,7 @@ extern "C" {
 
 pub(crate) struct Io<P = ()> {
     budget: ByteBudget,
+    v3: bool,
     source: P,
     host: Host,
     tables: crate::store::Tables,
@@ -72,6 +75,7 @@ impl Io {
     pub(crate) fn new(host: Host, tables: crate::store::Tables, budget: &ByteBudget) -> Self {
         Self {
             budget: budget.clone(),
+            v3: false,
             source: (),
             host,
             tables,
@@ -86,14 +90,20 @@ impl Io {
     ) -> Self {
         Self {
             budget: budget.clone(),
+            v3: false,
             source: (),
             host,
             tables,
             cipher: crate::crypto::OperationCipher::ready(cipher),
         }
     }
-    pub(crate) fn with_source<T>(self, source: T) -> Io<T> {
+    pub(crate) fn with_source<T>(
+        self,
+        source: T,
+        protocol: Option<sync_runtime::realtime::SyncProtocol>,
+    ) -> Io<T> {
         Io {
+            v3: protocol == Some(sync_runtime::realtime::SyncProtocol::V3),
             budget: self.budget,
             host: self.host,
             tables: self.tables,
@@ -103,6 +113,18 @@ impl Io {
     }
 }
 impl<P> Io<P> {
+    fn can_snapshot(&self, size: f64) -> bool {
+        !self.v3
+            || (size >= 0.
+                && size.fract() == 0.
+                && sync_runtime::application::blocks::snapshot_reservation(size as u64)
+                    .is_some_and(|n| self.budget.fits(n)))
+    }
+
+    fn hash_bytes(&self, size: f64) -> f64 {
+        if self.v3 { 2. * size } else { size }
+    }
+
     pub(crate) fn cipher(&self) -> Result<SyncCipher, JsValue> {
         self.cipher.get(|| crate::crypto::open_cipher(&self.host))
     }
@@ -220,9 +242,17 @@ impl Scan for Scanner {
     fn budget(&self) -> ByteBudget {
         self.budget.clone()
     }
+    fn can_hash(&self, file: &Listed) -> bool {
+        (!self.v3 || self.source.can_snapshot()) && self.can_snapshot(file.stat.size)
+    }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         self.source
-            .hash_local(budget, file.handle, file.stat.size)
+            .hash_local(
+                budget,
+                file.handle,
+                self.hash_bytes(file.stat.size),
+                self.v3.then_some(file.stat.size),
+            )
             .await
     }
     fn stale(&self) -> JsValue {
@@ -235,9 +265,17 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name = initialSize)]
     fn initial_size(this: &EventFile) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
-    async fn hash_listed(this: &Listing, handle: usize) -> Result<JsValue, JsValue>;
+    async fn hash_listed(
+        this: &Listing,
+        handle: usize,
+        limit: Option<f64>,
+    ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashCurrent)]
-    async fn hash_current(this: &EventFile, reserved: f64) -> Result<JsValue, JsValue>;
+    async fn hash_current(
+        this: &EventFile,
+        reserved: f64,
+        snapshot: bool,
+    ) -> Result<JsValue, JsValue>;
 }
 
 fn local_hash(value: JsValue) -> Result<String, JsValue> {
@@ -255,7 +293,7 @@ pub async fn hash_local_file(
 ) -> Result<String, JsValue> {
     let budget = shared.budget();
     budget.check()?;
-    io.hash_local(&budget, 0, size).await
+    io.hash_local(&budget, 0, size, None).await
 }
 
 impl Listing {
@@ -264,11 +302,12 @@ impl Listing {
         budget: &ByteBudget,
         handle: usize,
         size: f64,
+        limit: Option<f64>,
     ) -> Result<String, JsValue> {
         read::hash_listed(
             size,
             async |bytes| budget.request(bytes).await,
-            async || local_hash(self.hash_listed(handle).await?),
+            async || local_hash(self.hash_listed(handle, limit).await?),
         )
         .await
     }
@@ -276,14 +315,17 @@ impl Listing {
 
 impl Observer for Io<EventFile> {
     type Reservation = (f64, ContentReservation);
+    fn can_read(&self, minimum: f64) -> bool {
+        self.can_snapshot(self.source.initial_size()) && self.can_snapshot(minimum)
+    }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, JsValue> {
         let size = self.source.initial_size().max(minimum);
-        Ok((size, self.budget.request(size).await?))
+        Ok((size, self.budget.request(self.hash_bytes(size)).await?))
     }
     async fn read_file(
         &self,
         reservation: &Self::Reservation,
     ) -> Result<events::FileRead, JsValue> {
-        decode(self.source.hash_current(reservation.0).await?)
+        decode(self.source.hash_current(reservation.0, self.v3).await?)
     }
 }

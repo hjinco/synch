@@ -110,6 +110,10 @@ pub trait Scan {
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, Self::Error>;
     type Budget;
     fn budget(&self) -> Self::Budget;
+    /// A deferred file still occupies its path. It must never look deleted.
+    fn can_hash(&self, _file: &Listed) -> bool {
+        true
+    }
     async fn hash(&self, budget: &Self::Budget, file: &Listed) -> Result<String, Self::Error>;
 }
 
@@ -290,14 +294,22 @@ pub(crate) async fn attempt<S: Scan>(
     check()?;
     let mut summary = Summary::default();
     let mut requested = vec![];
+    let mut possible_rename = false;
     for file in files.ordered() {
         summary.files_scanned += 1;
-        let (existing, _) = owners.rows(&entries, &file.path);
+        let (existing, current) = owners.rows(&entries, &file.path);
         if !owners.pending_delete(&entries, &file.path)
             && existing
                 .and_then(|r| r.cached_hash(&file.path, file.stat))
                 .is_some()
         {
+            continue;
+        }
+        if !io.can_hash(&file) {
+            // A new, unreadable path could be a rename of a missing owner.
+            if existing.is_none() && current.is_none() {
+                possible_rename = true;
+            }
             continue;
         }
         requested.push(file);
@@ -385,7 +397,9 @@ pub(crate) async fn attempt<S: Scan>(
         summary.files_queued_for_upsert += 1;
     }
     for i in owners.missing {
-        if reused.contains(&i) {
+        // A rename may also change the length. Until unowned paths can
+        // be inspected, absence alone is insufficient evidence of deletion.
+        if possible_rename || reused.contains(&i) {
             continue;
         }
         let e = &entries[i];

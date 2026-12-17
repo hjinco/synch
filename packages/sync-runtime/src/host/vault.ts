@@ -8,7 +8,7 @@ import { rejection } from "../transport/realtime/contracts";
 import { SyncBlobClient, SyncBlobUploadError } from "../transport/transfer/blob-client";
 import { fileReads, vaultFiles } from "./files";
 import { splitJournal } from "../store/journal";
-import { openEvent, listing, type ChangedFile } from "./local";
+import { createScanYield, openEvent, listing, type ChangedFile } from "./local";
 import type { SyncEngineDeps } from "./platform";
 
 class PushNoProgressError extends Error {
@@ -35,6 +35,7 @@ export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentR
     uuid: () => crypto.randomUUID(),
     now: () => Date.now(),
     ...fileReads(vault, contentRuntime, vault, lookupFile),
+    yieldUpload: createScanYield(),
     ...vaultFiles(vault),
     splitJournal,
     ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),

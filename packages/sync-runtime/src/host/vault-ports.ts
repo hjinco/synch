@@ -7,7 +7,9 @@ export interface FileSnapshot extends LocalFileStat {
   ctime?: number;
 }
 
-interface FileStats {
+interface FileReads {
+  /** Enforce maxBytes while reading. Reject a changed source or unconfirmed EOF. */
+  readBlock?(path: string, maxBytes: number): Promise<Uint8Array>;
   statFile?(path: string): Promise<FileSnapshot | null>;
 }
 
@@ -36,7 +38,7 @@ export interface SyncVaultPathAliases {
   areSameFilePaths?(first: string, second: string): Promise<boolean>;
 }
 
-export interface SyncVaultScanner extends FileStats, SyncVaultPathExclusions, SyncVaultPathAliases {
+export interface SyncVaultScanner extends FileReads, SyncVaultPathExclusions, SyncVaultPathAliases {
   listFiles(): Promise<SyncVaultFile[]>;
   /** Return the spelling stored on disk. Throw if absence or spelling is uncertain. */
   lookupFile?(path: string): Promise<SyncVaultFile | null>;
@@ -44,7 +46,7 @@ export interface SyncVaultScanner extends FileStats, SyncVaultPathExclusions, Sy
   resolvePath?(path: string): Promise<string>;
 }
 
-export interface SyncVaultAccess extends FileStats, SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {
+export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {
   /** Count all siblings, including hidden or excluded files, before renaming a parent. */
   isOnlyChild?(path: string): Promise<boolean>;
   /** Content writes leave either the previous or the complete new file on disk. */
@@ -62,8 +64,6 @@ export interface SyncVaultAccess extends FileStats, SyncVaultWriter, SyncVaultPa
   /** A text-only host may decode different source bytes to the same string. */
   canCompareTextForWrite?(expected: string | Uint8Array, path: string): boolean;
   writeTextIfUnchanged?(path: string, expected: string | Uint8Array, replacement: string): Promise<boolean>;
-  /** Enforce maxBytes while reading. Reject a changed source or unconfirmed EOF. */
-  readBlock?(path: string, maxBytes: number): Promise<Uint8Array>;
   readBytes(path: string): Promise<Uint8Array>;
   getFileSize(path: string): Promise<number>;
 }

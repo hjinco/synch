@@ -49,6 +49,10 @@ impl Bytes for JsBytes {
             .subarray(offset as u32, (offset + out.len()) as u32)
             .copy_to(out);
     }
+    fn copy_range(&self, offset: usize, length: usize) -> Self {
+        // Keep block copies out of Wasm linear memory.
+        Self(self.0.slice(offset as u32, (offset + length) as u32))
+    }
     fn from_vec(bytes: Vec<u8>) -> Self {
         Self(Uint8Array::from(bytes.as_slice()))
     }

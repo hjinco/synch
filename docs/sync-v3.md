@@ -8,8 +8,9 @@ keep supported self-hosted v2 servers usable and prompt users to upgrade.
 
 After cutover, read existing v2 files and history in place and write new
 content in v3. Remove per-file plan limits while enforcing vault quotas
-and format bounds. For the 1 TB target, bound active buffers independently
-of file size and work per change independently of vault size.
+and format bounds. For the 1 TB vault target, keep work per change
+independent of vault size. The CLI streams large files. Obsidian reads a
+local file in full when the operation fits the device's memory budget.
 
 ## 1. Lessons from drive services
 
@@ -38,12 +39,6 @@ renames, renames combined with remote content changes and conflicts with
 local saves that have not yet been recorded. Honor the device conflict
 policy and reconcile stale edits before retrying them.
 
-Extend Obsidian's [snapshot verification](../packages/sync-runtime/src/host/files.ts)
-beyond 8 MiB with bounded reads. Test concurrent external writes between
-the final check and the [shared vault writer](../crates/sync-runtime/src/vault.rs)
-operation on desktop and mobile. Define retention and cleanup for the
-CLI's recovered files in `.trash`.
-
 Install legacy whole-file revisions and authenticate legacy tombstones.
 Process independent entries when a revision cannot be installed and replay
 deferred files when rules change.
@@ -57,6 +52,14 @@ and partition version before scanning. Persist the plan and declaration
 batches before sending them. Ignore stale completions when the operation,
 reference or key version changes. Keep source changes, retry deadlines,
 cancellation, quota, space and unsupported hosts distinguishable.
+
+### Local file reads
+
+Extend Obsidian's [snapshot verification](../packages/sync-runtime/src/host/files.ts)
+beyond 8 MiB for remote renames, replacements and deletions. Test concurrent
+external writes between the final check and the [shared vault writer](../crates/sync-runtime/src/vault.rs)
+operation on desktop and mobile. Define retention and cleanup for the
+CLI's recovered files in `.trash`.
 
 ### v3 write paths
 
@@ -114,15 +117,12 @@ buffers across scans, events, hashing, crypto, transport, installs and retries.
 | Concurrent large blocks across both directions | Start at 2, cap at 3 | 1 |
 | Lookahead descriptors without bytes | 8 | 2 |
 
-Measure peak memory against the [36 MiB upload reservation](../crates/sync-runtime/src/application/blocks.rs).
-Include the reusable 8 MiB window, EOF probe and scratch database caches.
-Charge any extra read-ahead separately. For small notes, start with a
-bounded read of up to 1 MiB plus one byte. At confirmed EOF up to the
-minimum cut size, use the sole block directly. Reserve for the actual
-buffer bound and acquire additional capacity before growing the window.
-Three desktop slots reserve 108 MiB, leaving
-28 MiB after the notes reserve. One mobile slot leaves 20 MiB after notes.
-Apply this budget to every upload. Measure process RSS separately.
+Measure peak memory against the [36 MiB block reservation](../crates/sync-runtime/src/application/blocks.rs).
+Include the reusable 8 MiB window and scratch database caches. On streaming
+hosts, start small notes with a read of up to 1 MiB plus one byte. At
+confirmed EOF up to the minimum cut size, use the sole block directly.
+Charge the EOF probe and any read-ahead. Acquire capacity before growing
+the window. Measure process RSS separately.
 
 Acquire capacity before allocating or locking paths. Release buffers after
 the final consumer. Reduce concurrency under pressure and defer work when
@@ -132,9 +132,17 @@ previews, merges, configuration and journal replay. Preserve both versions
 when a merge cannot fit. Require enforceable bounds for unknown lengths.
 
 Charge queued ciphertext, retry retention, transport copies and the Wasm
-bridge against the same budget. Release plaintext and scratch buffers
-after encryption. Reserve space for the outgoing request before filling
-the queue.
+bridge against the same budget. Release each block's temporary plaintext
+and scratch buffers after encryption. Reserve space for the outgoing
+request before filling the queue.
+
+### Obsidian snapshots
+
+Validate the [upload reservation](../crates/sync-runtime/src/application/blocks.rs)
+of 36 MiB plus twice the file length on desktop and mobile. Measure peak
+usage across the JavaScript buffer, native bridge, Wasm and verification
+reads. A file can grow between the size check and `readBinary`. Include
+that race when setting device limits and reserving capacity for notes.
 
 ### Legacy reads
 
@@ -184,22 +192,21 @@ boundaries.
 
 ### Upload by root kind
 
-**Reusable block root.** When the planner selects a verified existing
-block, use the bodyless `reuseRoot` request and commit once sealed.
+Test [direct block reuse](../crates/sync-runtime/src/application/blocks/upload.rs)
+against the deployed API. Interrupt the bodyless request and the commit
+separately. Verify the client recovers the original receipt after the
+transfer closes.
 
-**Manifest root.** Provide stable, bounded streaming reads in the plugin
-for both passes of the [manifest upload](../crates/sync-runtime/src/application/blocks/manifest.rs).
-The [buffered source](../crates/sync-runtime/src/application/blocks/manifest/source.rs)
-requires a bounded host reader and supports only files up to 8 MiB with
-an inline or direct base. Add disk-backed page staging for larger plans.
+Extend [Obsidian block reuse](../crates/sync-runtime/src/application/blocks/manifest/source.rs)
+to previous manifests with more than four pages. Keep the index bounded
+and verify the [shared planner](../crates/sync-content/src/v3/plan.rs)
+can reuse the same blocks as the CLI without persisting plaintext.
 
 ### Upload retry and commit
 
 Extend [manifest recovery](../crates/sync-runtime/src/application/blocks/manifest.rs)
-with a durable [declaration journal](#client-declaration-journal). A restart
-can recover a completed root or replay a commit. An incomplete upload
-currently requires cancellation and a fresh plan. Preserve edits that
-arrive during commit and reconcile the accepted revision before replanning.
+with a durable [declaration journal](#client-declaration-journal) so an
+interrupted upload can resume before its root is complete.
 
 If ciphertext is lost, resolve any ambiguous commit before restarting an
 unpublished plan with a new mutation ID and fresh IDs for newly encrypted
@@ -258,7 +265,8 @@ Set `policy.maxFileSizeBytes` to zero in `hello_ack` and `policy_updated`,
 including after plan changes. Ignore the legacy column for reservations
 and commits. Keep the logical length encrypted. Continue to enforce vault
 quota, metadata capacity and the [format bounds](../crates/sync-content/src/v3.rs).
-Distinguish these failures from the v2 `file_too_large` policy.
+Distinguish these failures from the v2 `file_too_large` policy and from a
+device deferring a [local read](#obsidian-snapshots).
 
 On v3 connection, [recheck blocked edits](../crates/sync-runtime/src/push/blocked.rs)
 under the entry lock. Replan still-current edits blocked only by
@@ -396,14 +404,13 @@ edges. With 255 shared 4 MiB blocks, a new 4 KiB tail per edit and assumed
 Apply the same partition rule and block format on every device. A root
 block can reach 8 MiB. Evaluate each operation independently for the
 actual OS, Obsidian version and WebView. No companion service or native extension
-is required. A device can download a new large file even when it cannot
-upload or replace one.
+is required. Test large downloads independently of upload and replacement limits.
 
 | Operation | Required capability | If unavailable |
 | --- | --- | --- |
 | Download to a new path | Bounded staged writes and safe creation without overwriting another file | Show remote metadata and defer installation |
 | Replace an installed file | Staging plus verification of local changes and safe conditional replacement | Keep the local copy and show a pending update |
-| Upload a local file | Stable bounded reads for planning and transfer, or a proven whole-file memory bound | Keep the local edit pending |
+| Upload a local file | A whole-file snapshot and live file verification within the device budget | Keep the local edit pending |
 | Delete an installed file | Verify the installed file is unchanged and still owned by this entry | Preserve it and flag the unresolved deletion |
 
 **Download.** For a 1 GB file, verify the manifest and stream its
@@ -420,15 +427,6 @@ avoid whole-file buffering on the device, including in the native bridge.
 Test disk exhaustion, path collisions, background termination and restart.
 Do not enable a write path until these checks pass.
 
-**Upload.** FastCDC needs a stream of local plaintext before encryption.
-`readBinary` returns a whole ArrayBuffer without an offset or length. A
-prior stat cannot prevent growth. Splitting that buffer afterwards still
-costs the full allocation. Test `getResourcePath` with streaming `fetch`
-for bounded memory, repeatable reads and source identity on each supported
-combination. Do not assume Range support or fall back to unbounded reads.
-If the plugin cannot safely complete both passes for a manifest upload,
-keep the edit pending and report the unsupported operation.
-
 Continue syncing notes and other eligible files. Keep deferred operations
 pending and distinguish unsupported operations from insufficient space.
 Show status and any known size without creating placeholders or rewriting
@@ -437,6 +435,9 @@ Never interpret an unreadable local file as absent. Preserve both paths on
 an unresolved rename and retry when capabilities, revision or intent change.
 
 ## 12. Implementation and rollout
+
+Persist the deployment's v3 status so offline scans and edits can apply
+the [snapshot budget](#obsidian-snapshots) before the next connection.
 
 ### Self-hosted upgrade grace period
 
@@ -465,8 +466,8 @@ the grace period.
    transition to v3. Initialize both durable cursors from the last safe
    checkpoint. Exercise paged reconciliation, interruption, moves,
    reinclusion and pending v2 work on CLI, desktop and mobile. Verify
-   open-file identity, vault boundaries, symlink checks and Obsidian events
-   with the new streaming paths.
+   vault boundaries and symlink checks on both read paths, open-file
+   identity on the CLI and snapshot checks and events in Obsidian.
 2. **Coordinate the releases.** Make compatible clients available before
    enforcing the [release minimums](#release-checks-during-sync). Keep
    edits pending if no compatible protocol is available.
@@ -598,9 +599,12 @@ and Node. A physical 1 TB test vault is unnecessary.
   policies, reconnects and a plan change. Allow files above former caps
   within quota. Requeue only size-blocked edits. Check quota and format
   failures separately.
-- Trace both sequential passes of a manifest upload. Change the source
-  between passes and verify the stale plan cannot publish. Check cancellation,
-  a lost cancellation response and expiry with outstanding storage I/O.
+- Compare Wasm and CLI uploads of the same bytes against the same base.
+  Include a multi-cut file under 8 MiB, a larger attachment and a paged
+  manifest. Compare cuts, digests, root kind and reuse decisions.
+- Interrupt real uploads during verification, cancellation and commit.
+  Check that a concurrent save survives restart and a lost response.
+  Exercise expiry with outstanding storage I/O.
 - Edit `A B C D` to `A X C D` without shifting cuts. Upload only X and the
   new manifest. On a peer with the older file installed, fetch all four
   blocks for a fresh download. Terminate the client after two blocks.
@@ -624,10 +628,11 @@ and Node. A physical 1 TB test vault is unnecessary.
   share no blocks or pages across content key versions and that older
   revisions remain readable.
 
-Test mobile download on a host without bounded local reads, with separate
-cases for new and occupied paths. Measure peak RSS and note
-latency under load on real devices. Production v3 and R2 integration remain
-untested. The Plus vault quota remains 5 GB. A 1 TB vault requires a
+Test mobile download above the local upload limit, with separate cases for
+new and occupied paths. Measure peak RSS and note latency under load on
+real devices, including verification reads and pending attachments.
+Production v3 and R2 integration remain untested. The Plus vault quota
+remains 5 GB. A 1 TB vault requires a
 larger quota or self-hosting. Budget separately for history, metadata,
 reservations and installation space.
 

@@ -56,7 +56,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         state: &StateRow,
         pending: &PendingRow,
         remote: Option<&Remote>,
-    ) -> Result<u64, H::Error> {
+    ) -> Result<Option<u64>, H::Error> {
         let invalid = || H::invalid("Unresolved v3 queued edit");
         let blocks = &self.blocks;
         let local = state.local.as_ref().ok_or_else(invalid)?;
@@ -72,12 +72,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             return Err(invalid());
         }
+        // A bodyless reuseRoot upload can also reference the base block.
+        // Only an actual path change is a metadata-only upsert.
         if let Some(info) = &pending.v3
             && (local.deleted
-                || pending
-                    .base_v3
-                    .as_ref()
-                    .is_some_and(|b| info.content_ref == b.content_ref))
+                || local.path != state.base.path
+                    && pending
+                        .base_v3
+                        .as_ref()
+                        .is_some_and(|b| info.content_ref == b.content_ref))
         {
             return self.metadata_only(state, pending, entry, info).await;
         }
@@ -134,6 +137,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         blocks
             .push_checked(entry, path, pending.base_revision, expected, Some(state))
             .await
+            .map(Some)
     }
 
     async fn check_legacy_base(

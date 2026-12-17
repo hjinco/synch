@@ -22,6 +22,7 @@ export type LocalChangeResult = "queued" | "untracked-delete" | "ignored";
 
 type Listed = LocalFileStat & { path: string; handle: number };
 type ScanIO = LocalReader & {
+  canSnapshot: boolean;
   yieldIfNeeded(): Promise<void>;
   files(config: boolean, offset: number, count: number): Promise<Listed[]>;
   lookup(path: string): Promise<Listed | null>;
@@ -80,12 +81,12 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
       const yieldIfNeeded = createScanYield();
       // Each lookup may return a different receiver for the same spelling.
       // Keep the exact handle Rust selects until hashing completes.
-      const handles: Array<() => Promise<string>> = [];
+      const handles: Array<(limit?: number) => Promise<string>> = [];
       const describe = (file: SyncVaultFile) => {
         const snapshot = { path: wasmPath(file.path), mtime: file.mtime, size: file.size };
-        const handle = handles.push(async () => {
+        const handle = handles.push(async (limit) => {
           if (file.size !== snapshot.size || file.mtime !== snapshot.mtime) throw new SyncStateChangedError();
-          const result = await hashVaultFile(deps.contentRuntime, scanner, snapshot.path, () => file.readBytes(), snapshot);
+          const result = await hashVaultFile(deps.contentRuntime, scanner, snapshot.path, () => file.readBytes(), snapshot, limit);
           return result.hash;
         }) - 1;
         return { ...snapshot, handle };
@@ -93,6 +94,7 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
       const vaultFiles = listed.map(describe);
       const settings = config.map(describe);
       return {
+        canSnapshot: !!(scanner.statFile || scanner.readBlock),
         yieldIfNeeded,
         async files(config, offset, count) {
           await yieldIfNeeded();
@@ -102,7 +104,7 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
           const file = await scanner.lookupFile?.(path);
           return file ? describe(file) : null;
         },
-        hashListed: handle => handles[handle](),
+        hashListed: (handle, limit) => handles[handle](limit),
       };
     },
   };
@@ -111,12 +113,13 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
 export function openEvent({ contentRuntime }: SyncContentRuntimeDeps, file: ChangedFile | null) {
   return {
     initialSize: file?.stat?.size ?? 0,
-    async hashCurrent(reserved: number) {
+    async hashCurrent(reserved: number, snapshot = false) {
       if (!file) throw new Error("Missing local file reader.");
       const refresh = file.currentStat?.bind(file);
       const current = refresh ? await refresh() : file.stat;
       if (current === null) throw new SyncStateChangedError();
       const before = current && { size: current.size, mtime: current.mtime, ctime: current.ctime };
+      if (snapshot && (!refresh || !before || !Number.isSafeInteger(before.size) || before.size < 0)) return null;
       if (before && before.size > reserved) return { required: before.size };
       const bytes = await file.readBytes();
       if (refresh && bytes.length > reserved) return { required: bytes.length };

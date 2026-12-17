@@ -11,7 +11,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         pending: &PendingRow,
         entry: Id,
         info: &RevisionInfo,
-    ) -> Result<u64, H::Error> {
+    ) -> Result<Option<u64>, H::Error> {
         let invalid = || H::invalid("Invalid metadata-only edit");
         let blocks = &self.blocks;
         let base = &state.base;
@@ -64,8 +64,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if !deleted {
             resources.paths.push(path.into());
         }
-        let _slot = blocks.host.budget().request_bounded(SLOT).await?;
+        let length = info.length.unwrap_or(0);
+        let bytes = blocks.host.upload_reservation(length).ok_or_else(invalid)?;
+        let _slot = blocks.host.budget().request_bounded(bytes).await?;
         let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
+        // A file may have reappeared but been too large to scan. Leave
+        // the deletion queued for reconciliation and drain other entries.
+        if deleted && pending.queued_block {
+            blocks.admit(source, true).await?;
+            if blocks.host.writer().exists(source).await? {
+                return Ok(None);
+            }
+        }
         let verify = async |expected: &StateRow| {
             blocks.admit(source, true).await?;
             if !deleted {
@@ -74,7 +84,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             if blocks.host.writer().exists(source).await?
                 || !deleted
                     && (!blocks.host.writer().exists(path).await?
-                        || Some(blocks.host.local_hash(path).await?) != pending.hash)
+                        || Some(blocks.host.upload_digest(path, length).await?.0) != pending.hash)
                 || blocks.owned(entry, &[source, path]).await?.as_ref() != Some(expected)
             {
                 return Err(H::invalid("Local metadata edit changed"));
@@ -123,74 +133,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if blocks.owned(entry, &[source, path]).await?.as_ref() != Some(&journal) {
             return Err(H::invalid("Metadata journal changed"));
         }
-        self.finish_metadata(
-            journal,
-            RemoteRow {
-                entry_id: state.entry_id.clone(),
-                path: Some(path.into()),
-                revision: revision.revision,
-                v3: pending.v3.clone(),
-                blob_id: None,
-                hash: pending.hash.clone(),
-                deleted,
-                updated_at: blocks.host.now(),
-            },
-            entry,
-        )
-        .await?;
-        Ok(seq)
-    }
-
-    // Both a receipt and an authenticated echo establish the new base.
-    // Preserve a save made while the request was in flight in the same write.
-    pub(super) async fn finish_metadata(
-        &self,
-        journal: StateRow,
-        row: RemoteRow,
-        entry: Id,
-    ) -> Result<(), H::Error> {
-        let blocks = &self.blocks;
-        let path = row
-            .path
-            .as_deref()
-            .ok_or_else(|| H::invalid("Missing metadata path"))?;
-        if !blocks.host.writer().exists(path).await? {
-            return blocks.persist(Some(journal), installed(row)).await;
-        }
-        let (hash, length) = match blocks.host.local_digest(path).await {
-            Ok(file) => file,
-            Err(error) => {
-                // A racing save or a file beyond the host read limit must
-                // not strand the receipt. Leave the bytes for the next scan.
-                blocks.persist(Some(journal), installed(row)).await?;
-                return Err(error);
-            }
-        };
-        if row.hash.as_ref() == Some(&hash) {
-            return blocks.persist(Some(journal), installed(row)).await;
-        }
-        let file = FileDigest {
-            length,
-            sha256: crate::mutation::parse_digest(&hash).map_err(H::invalid)?,
-        };
-        let writes = if row.deleted {
-            let create = self.new_draft(blocks.host.uuid()?, path, file).await?;
-            vec![
-                PushWrite::observed(Some(journal), installed(row), false),
-                create,
-            ]
-        } else {
-            let mut next = installed(row.clone());
-            self.draft_edit(&mut next, entry, path, file).await?;
-            vec![PushWrite::observed(Some(journal), next, false).queue_block()]
-        };
-        self.check()?;
-        if !store::run(blocks.tables, Op::CommitPush(writes))
-            .await
-            .map_err(Into::into)?
-        {
-            return Err(H::invalid("Metadata journal changed"));
-        }
-        Ok(())
+        blocks
+            .acknowledge(
+                journal,
+                RemoteRow {
+                    entry_id: state.entry_id.clone(),
+                    path: Some(path.into()),
+                    revision: revision.revision,
+                    v3: pending.v3.clone(),
+                    blob_id: None,
+                    hash: pending.hash.clone(),
+                    deleted,
+                    updated_at: blocks.host.now(),
+                },
+                entry,
+                true,
+            )
+            .await?;
+        Ok(Some(seq))
     }
 }

@@ -95,8 +95,10 @@ impl EventHost for Run {
                 let source = &self.vault;
                 Ok((
                     self.io.owners(&store),
-                    Io::new(source.clone().into(), store.into(), &self.live.budget)
-                        .with_source(source.open_event(file.unwrap_or(JsValue::NULL))?),
+                    Io::new(source.clone().into(), store.into(), &self.live.budget).with_source(
+                        source.open_event(file.unwrap_or(JsValue::NULL))?,
+                        self.engine.active_protocol(),
+                    ),
                     source.check_hidden(),
                 ))
             })

@@ -61,7 +61,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 // Keep the first unsupported sequence in the next incremental
                 // listing, even when subsequent pages install successfully.
                 let seq = item.updated_seq;
-                if !self.apply(item).await? {
+                let applied = match self.apply(item).await {
+                    Err(e) if self.blocks.host.deferred_snapshot(&e) => false,
+                    result => result?,
+                };
+                if !applied {
                     deferred.get_or_insert(seq);
                     continue;
                 }

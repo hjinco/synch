@@ -17,6 +17,7 @@ struct Vault {
     disabled: HashSet<String>,
     excluded_aliases: HashSet<String>,
     fail_lookup: bool,
+    deferred: HashSet<String>,
     files: Vec<(String, f64)>,
     config: Vec<(String, f64)>,
     entries: Vec<Entry>,
@@ -86,6 +87,9 @@ impl Scan for Vault {
     }
     type Budget = ();
     fn budget(&self) {}
+    fn can_hash(&self, file: &Listed) -> bool {
+        !self.deferred.contains(&file.path)
+    }
     async fn hash(&self, _: &(), file: &Listed) -> Result<String> {
         let handle = file.handle;
         self.reads.borrow_mut().push(handle);
@@ -720,4 +724,27 @@ fn installed_and_interrupted_v3_rows_do_not_block_unrelated_scan_work() {
     assert!(summary.queued_deletes.is_empty());
     assert_eq!(*v.reads.borrow(), [2]);
     assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "new.md");
+}
+
+#[test]
+fn over_budget_files_remain_present_and_do_not_block_other_changes() {
+    let mut tracked = entry("large", "large.bin", 2);
+    tracked.local.as_mut().unwrap().hash = Some("old".into());
+    let mut missing = entry("other", "original.bin", 3);
+    let old = missing.local.as_mut().unwrap();
+    old.hash = Some("different".into());
+    // A rename may include an edit that changes the file length.
+    old.local_size = Some(4.);
+    let mut v = vault(
+        &["large.bin", "renamed.bin", "note.md"],
+        vec![tracked, missing],
+    );
+    v.deferred
+        .extend(["large.bin".into(), "renamed.bin".into()]);
+    let result = run(&v);
+    assert_eq!(result.files_scanned, 3);
+    assert_eq!(result.files_queued_for_upsert, 1);
+    assert!(result.queued_deletes.is_empty());
+    assert_eq!(*v.reads.borrow(), [2]);
+    assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "note.md");
 }

@@ -15,7 +15,7 @@ export function createBytesInFlightBudget(limit?: number): SharedBudget {
 }
 
 export interface LocalReader {
-  hashListed(handle: number): Promise<string>;
+  hashListed(handle: number, limit?: number): Promise<string>;
 }
 
 export interface SyncContentRuntimeDeps {

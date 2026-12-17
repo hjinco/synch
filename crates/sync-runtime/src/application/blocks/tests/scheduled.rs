@@ -323,7 +323,7 @@ fn failed_binary_replacement_preserves_original_and_cursor() {
 
 #[test]
 fn legacy_base_requires_exact_authenticated_server_content() {
-    for changed in [true, false] {
+    for (changed, cancelled) in [(true, false), (false, false), (false, true)] {
         let server = Rc::default();
         let a = Client::new(&server);
         let key = id(2).to_string();
@@ -361,8 +361,13 @@ fn legacy_base_requires_exact_authenticated_server_content() {
             "entryId":key,"updatedSeq":31,"updatedAt":8,"deleted":false,"revision":3,"encryptedMetadata":envelope,
             "contentRef":{"rootId":blob,"rootKind":"whole"},"rootCipherBytes":50
         }]}));
+        server.edit_on_put.set(cancelled);
         let result = block_on(a.queue().push(vec![], || false));
-        if changed {
+        if cancelled {
+            assert!(result.is_err());
+            assert!(server.cancelled.get());
+            assert_eq!(a.state(), before);
+        } else if changed {
             assert!(result.is_err());
             assert_eq!(a.state(), before);
             assert_eq!(server.puts.get(), 0);
@@ -481,3 +486,192 @@ fn incomplete_live_roots_and_tombstones_with_content_reject_the_page() {
 
 mod changes;
 mod scan;
+
+#[test]
+fn over_budget_upload_keeps_its_intent_and_can_be_retried() {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    a.edit(b"local");
+    let before = a.state();
+    a.0.upload_limit.set(4);
+    let report = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(report.mutations_pushed, 0);
+    assert!(!report.has_more);
+    assert_eq!(a.state(), before);
+    assert_eq!(a.0.snapshot_reads.get(), 0);
+    assert!(server.requests.borrow().is_empty());
+    a.0.upload_limit.set(5);
+    server.page(32, false);
+    assert_eq!(
+        block_on(a.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        1
+    );
+}
+
+#[test]
+fn lost_reused_block_reply_resumes_as_a_transfer_on_the_same_path() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    a.push(0, b"same").unwrap();
+    s.lose_put.set(true);
+    assert!(a.push(1, b"same").is_err());
+    let before = a.state().dirty.unwrap();
+    assert_eq!(before.v3, before.base_v3);
+    s.lose_put.set(false);
+    let report = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(report.mutations_pushed, 1);
+    assert_eq!(s.commit.borrow()["transferId"], before.mutation_id);
+    assert_eq!(s.puts.get(), 1);
+    assert!(a.state().dirty.is_none());
+}
+
+#[test]
+fn growth_after_queueing_preserves_the_edit_without_a_retry_loop() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    a.push(0, b"before").unwrap();
+    a.edit(b"small");
+    let before = a.state();
+    a.write(b"now too large");
+    let result = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert!(!result.has_more);
+    assert_eq!(result.mutations_pushed, 0);
+    assert_eq!(a.state(), before);
+    assert_eq!(a.received(), b"now too large");
+    assert_eq!(a.budget().usage().reserved, 0.);
+}
+
+#[test]
+fn cancelled_fresh_upload_can_be_rescanned_and_pushed() {
+    for base in [0, 1] {
+        let s = Rc::default();
+        let a = Client::new(&s);
+        if base == 1 {
+            a.push(0, b"base").unwrap();
+        }
+        s.edit_on_put.set(true);
+        assert!(a.push(base, b"edit").is_err());
+        assert!(s.cancelled.get());
+        assert!(a.state().editable_v3());
+        s.edit_on_put.set(false);
+        scan::scan(&a);
+        let report = block_on(a.queue().push(vec![], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        assert_eq!(a.state().base.revision, base + 1);
+        assert_eq!(
+            a.state().base.hash,
+            Some(digest(&FileDigest::of(b"edited").sha256))
+        );
+    }
+}
+
+#[test]
+fn late_growth_past_the_block_limit_is_editable_after_receipt_or_echo() {
+    for lost in [false, true] {
+        let s = Rc::default();
+        let a = Client::new(&s);
+        a.0.upload_limit.set(12 << 20);
+        s.grow_on_commit.set(true);
+        s.wrong_ack.set(lost);
+        assert_eq!(a.push(0, b"small").is_err(), lost);
+        if lost {
+            s.page(33, true);
+            block_on(a.queue().pull(None)).unwrap();
+        }
+        assert_eq!(a.state().base.revision, 1);
+        assert!(a.state().editable_v3());
+        assert_eq!(a.received().len(), sync_content::v3::MAX_BLOCK + 1);
+        scan::scan(&a);
+        let pending = a.state().dirty.unwrap();
+        assert_eq!(pending.base_revision, 1);
+        assert!(pending.queued_block);
+        assert!(matches!(
+            pending.v3.unwrap().content_ref,
+            Some(ContentRef::Manifest(_))
+        ));
+        s.wrong_ack.set(false);
+        assert_eq!(
+            block_on(a.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            1
+        );
+        assert_eq!(a.state().base.revision, 2);
+    }
+}
+
+#[test]
+fn unsupported_manifest_installation_does_not_journal_or_block_a_later_note() {
+    let reader = Client::scheduled_reader();
+    reader.0.upload_limit.set(12 << 20);
+    let revision = Revision {
+        entry_id: id(3),
+        revision: 1,
+        op: Operation::Upsert,
+        content_ref: Some(ContentRef::Manifest(id(4))),
+    };
+    let metadata = Metadata {
+        path: "large.bin".into(),
+        content_key_version: Some(KeyVersion::MIN),
+        length: Some(sync_content::v3::MAX_BLOCK as u64 + 1),
+        sha256: Some([7; 32]),
+    };
+    let envelope = block_on(
+        reader
+            .cipher()
+            .v3(id(1), KeyVersion::MIN)
+            .seal_revision(revision, &metadata),
+    )
+    .unwrap();
+    let large = json!({
+        "entryId":id(3), "updatedSeq":32, "revision":1, "updatedAt":8,
+        "deleted":false, "contentRef":{"rootKind":"manifest","rootId":id(4)},
+        "rootCipherBytes":64, "encryptedMetadata":envelope
+    });
+    let server = &reader.0.server;
+    server.pages.borrow_mut()[0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, large);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), b"from scheduler");
+    assert_eq!(reader.0.cursor.get(), 31);
+    assert!(reader.0.tables.get(&id(3).to_string()).is_none());
+    assert_eq!(server.gets.get(), 1);
+}
+
+#[test]
+fn closed_reused_block_replays_the_original_receipt_without_a_put() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    a.push(0, b"same").unwrap();
+    s.wrong_ack.set(true);
+    assert!(a.push(1, b"same").is_err());
+    let original = s.commit.take();
+    s.wrong_ack.set(false);
+    s.status_error.set(Some("upload_closed"));
+    let result = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert_eq!(*s.commit.borrow(), original);
+    assert_eq!(s.puts.get(), 1);
+    assert_eq!(a.state().base.revision, 2);
+}
+
+#[test]
+fn a_legacy_edit_with_unknown_length_waits_without_probing_the_server() {
+    let s = Rc::default();
+    let a = Client::new(&s);
+    a.edit(b"legacy");
+    let old = a.state();
+    let mut next: StateInput = old.clone().into();
+    next.local.as_mut().unwrap().local_size = None;
+    block_on(a.blocks().persist(Some(old), next)).unwrap();
+    let before = a.state();
+    let result = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 0);
+    assert!(!result.has_more);
+    assert!(s.requests.borrow().is_empty());
+    assert_eq!(a.state(), before);
+}

@@ -30,6 +30,7 @@ pub struct Content {
 #[serde(untagged)]
 pub enum FileRead {
     Grow { required: f64 },
+    Deferred,
     Ready(Content),
 }
 
@@ -37,6 +38,9 @@ pub enum FileRead {
 pub trait Observer: Events {
     /// Held across path admission, retries and the final entry update.
     type Reservation;
+    fn can_read(&self, _minimum: f64) -> bool {
+        true
+    }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, Self::Error>;
     async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead, Self::Error>;
 }
@@ -177,6 +181,9 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                 let mut remaining = crate::coordinator::RETRIES;
                 loop {
                     check()?;
+                    if !io.can_read(minimum) {
+                        return Ok(p.skipped());
+                    }
                     let reservation = io.reserve(minimum).await?;
                     let guard = state.request(keys.clone(), None).resolve(&store).await?;
                     if p.suppressed(gate) {
@@ -191,6 +198,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                     )
                     .await?;
                     match read {
+                        FileRead::Deferred => return Ok(p.skipped()),
                         // Drop both guards before waiting for more memory. A pull
                         // may hold the bytes while waiting for these same paths.
                         FileRead::Grow { required } => {

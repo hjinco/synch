@@ -81,7 +81,8 @@ fn changed_rename_uploads_and_late_recreation_blocks_delete() {
         .files
         .borrow_mut()
         .insert(MOVED.into(), b"new".to_vec());
-    assert!(block_on(a.queue().push(vec![], || false)).is_err());
+    let result = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(result.mutations_pushed, 0);
     assert!(a.state().dirty.unwrap().queued_block);
     assert_eq!(a.state().base.revision, 2);
 }
@@ -257,12 +258,15 @@ fn a_rename_cannot_publish_a_changed_destination_or_recreated_source() {
 fn a_manifest_rename_does_not_open_another_transfer() {
     let server = Rc::default();
     let a = Client::new(&server);
-    let large = manifests::sample();
+    let large = vec![0; sync_content::v3::MAX_BLOCK + 1];
+    a.0.upload_limit.set(12 << 20);
     a.push(0, &large).unwrap();
+    let reads = a.0.snapshot_reads.get();
     let root = server.commit.borrow()["contentRef"].clone();
     assert_eq!(root["rootKind"], "manifest");
     a.change(Some((MOVED, &large)));
     block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(a.0.snapshot_reads.get() - reads, 3);
     assert_eq!(server.commit.borrow()["contentRef"], root);
     assert!(server.commit.borrow().get("transferId").is_none());
     assert_eq!(a.state().base.path.as_deref(), Some(MOVED));
@@ -398,4 +402,32 @@ fn watcher_hold_covers_the_state_write_and_replay_verifies_the_destination() {
     assert_eq!(b.writer().files.borrow()[MOVED], b"changed");
     assert_eq!(b.state().base.revision, 1);
     assert_eq!(b.0.cursor.get(), 33);
+}
+
+#[test]
+fn deferred_local_verification_keeps_the_cursor_and_installs_a_later_note() {
+    let (sender, reader) = pair();
+    let server = &sender.0.server;
+    sender.change(Some((MOVED, b"initial")));
+    block_on(sender.queue().push(vec![], || false)).unwrap();
+    let mut rename = serde_json::to_value(server.remote()).unwrap();
+    rename["updatedSeq"] = json!(34);
+    let note = "another.md";
+    sender
+        .writer()
+        .files
+        .borrow_mut()
+        .insert(note.into(), b"ok".to_vec());
+    block_on(sender.blocks().push(id(3), note, 0, FileDigest::of(b"ok"))).unwrap();
+    server.page(35, true);
+    server.pages.borrow_mut()[0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, rename);
+    reader.0.upload_limit.set(4);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.0.cursor.get(), 33);
+    assert_eq!(reader.received(), b"initial");
+    assert_eq!(reader.writer().files.borrow()[note], b"ok");
+    assert!(!reader.writer().files.borrow().contains_key(MOVED));
 }

@@ -48,7 +48,7 @@ impl sync_runtime::operations::ScanHost for Run {
                 cipher.clone(),
                 &self.live.budget,
             )
-            .with_source(listing))
+            .with_source(listing, self.engine.active_protocol()))
         }))
     }
     fn stale_listing(&self, error: &JsValue) -> bool {

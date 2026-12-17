@@ -63,6 +63,16 @@ extern "C" {
     #[wasm_bindgen(extends = Files)]
     #[derive(Clone)]
     pub type VaultFiles;
+    #[wasm_bindgen(method, catch, js_name = yieldUpload)]
+    pub(crate) async fn yield_upload(this: &VaultFiles) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, js_name = deferredSnapshot)]
+    pub(crate) fn deferred_snapshot(this: &VaultFiles, error: &JsValue) -> bool;
+    #[wasm_bindgen(method, catch, js_name = readSnapshot)]
+    pub(crate) async fn read_snapshot(
+        this: &VaultFiles,
+        path: &str,
+        max_bytes: u32,
+    ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readAndHash)]
     pub(crate) async fn read_and_hash(
         this: &VaultFiles,

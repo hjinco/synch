@@ -17,77 +17,18 @@ use transfer::Transfer;
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn push_manifest(
         &self,
-        entry: Id,
-        path: &str,
-        base: u64,
-        expected: FileDigest,
+        target: File,
         old: Option<StateRow>,
-        migrate: bool,
+        manifest: Manifest,
+        origins: Vec<Origin>,
+        mut source: impl Source<Error = H::Error, Bytes = H::Bytes>,
     ) -> Result<u64, H::Error> {
-        let prior = old
-            .as_ref()
-            .filter(|_| !migrate)
-            .and_then(|s| s.dirty.as_ref());
-        if prior.is_some_and(|p| {
-            p.op != Operation::Upsert
-                || p.blocked.is_some()
-                || p.base_revision != base
-                || !matches!(
-                    p.v3.as_ref().and_then(|v| v.content_ref),
-                    Some(ContentRef::Manifest(_))
-                ) && !p.queued_block
-        }) {
-            return Err(H::invalid("Incompatible pending mutation"));
-        }
-        let scope = Scope {
-            vault: self.vault,
-            entry,
-            key_version: self.version,
-        };
-        let make_file = |root| File {
-            revision: Revision {
-                entry_id: entry,
-                revision: base + 1,
-                op: Operation::Upsert,
-                content_ref: Some(ContentRef::Manifest(root)),
-            },
-            file: expected,
-            path: path.into(),
-            version: self.version,
+        let path = &target.path;
+        let entry = target.revision.entry_id;
+        let Some(ContentRef::Manifest(id)) = target.revision.content_ref else {
+            return Err(H::invalid("Manifest root required"));
         };
         let cipher = self.host.cipher().v3(self.vault, self.version);
-        if let Some(p) = prior.filter(|p| !p.queued_block) {
-            let Some(ContentRef::Manifest(root)) = p.v3.as_ref().and_then(|v| v.content_ref) else {
-                return Err(H::invalid("Invalid manifest journal"));
-            };
-            let target = make_file(root);
-            let transfer = http::Upload {
-                transfer: p.mutation_id.parse().map_err(H::invalid)?,
-                root,
-            };
-            if let Some(cursor) = self
-                .recover_manifest(&target, transfer, old.as_ref().unwrap(), scope)
-                .await?
-            {
-                return Ok(cursor);
-            }
-        }
-        let mut source = self.host.manifest_source(path, expected).await?;
-        let plan = self
-            .plan_manifest(path, scope, old.as_ref(), &mut source)
-            .await?;
-        if plan.file() != expected {
-            return Err(H::invalid("Manifest source changed"));
-        }
-        let plan::Root::Manifest {
-            id,
-            manifest,
-            origins,
-        } = plan
-        else {
-            return Err(H::invalid("Direct root required"));
-        };
-        let target = make_file(id);
         let transfer = http::Upload {
             transfer: self.host.uuid()?,
             root: id,
@@ -102,24 +43,27 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.edit_snapshot(entry, path, old.as_ref()).await? != old {
             return Err(H::invalid("Manifest edit changed"));
         }
-        source.check().await?;
-        let pending = self
+        source.check_open().await?;
+        let (pending, fresh) = self
             .journal(&target, old, transfer.transfer, &sealed)
             .await?;
         drop(guard);
         let upload = Transfer::new(self, &target, transfer, &manifest, &origins, &source);
-        if let Err(error) = upload.run().await {
+        let result = upload.run().await;
+        source.release_bytes();
+        if let Err(error) = result {
             if source.check().await.is_err() {
-                self.cancel_fresh(&target, transfer, &pending).await?;
+                self.cancel_fresh(&target, transfer, &pending, fresh)
+                    .await?;
             }
             return Err(error);
         }
-        self.publish_manifest(&target, transfer, &sealed, &pending, &source, true)
+        self.publish_manifest(&target, transfer, &sealed, &pending, &source, Some(fresh))
             .await?
             .map_err(|e| self.host.rejected(e))
     }
 
-    async fn recover_manifest(
+    pub(super) async fn recover_manifest(
         &self,
         target: &File,
         transfer: http::Upload,
@@ -177,13 +121,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         // Verify the current bytes without depending on a retained base for receipt replay.
         // A rejected receipt must not leave a consumed file handle in the replacement plan.
-        let mut source = self.host.manifest_source(path, target.file).await?;
+        let mut source = self.host.upload_source(path, target.file).await?;
         let plan = source.plan(scope, None).await?;
         if plan.file() != target.file || !matches!(plan, plan::Root::Manifest { .. }) {
             return Err(H::invalid("Manifest source changed"));
         }
+        source.release_bytes();
         match self
-            .publish_manifest(target, transfer, &sealed, pending, &source, false)
+            .publish_manifest(target, transfer, &sealed, pending, &source, None)
             .await?
         {
             Ok(cursor) => Ok(Some(cursor)),
@@ -199,7 +144,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         sealed: &SealedRevision,
         pending: &StateRow,
         source: &impl Source<Error = H::Error>,
-        fresh: bool,
+        fresh: Option<upload::Fresh>,
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
         let path = &target.path;
         let resources = target.edit_resources(Some(pending));
@@ -215,8 +160,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         if let Err(e) = source.check().await {
             drop(guard);
-            if fresh {
-                self.cancel_fresh(target, transfer, pending).await?;
+            if let Some(fresh) = fresh {
+                self.cancel_fresh(target, transfer, pending, fresh).await?;
             }
             return Err(e);
         }
@@ -226,19 +171,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if accepted.is_ok() {
             let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
             self.admit(path, true).await?;
-            // A save in flight must not be marked clean. Leave the exact
-            // mutation pending for reconciliation if the source changed.
-            source.check().await?;
-            self.persist(
-                Some(pending.clone()),
-                installed(target.row(self.host.now())),
+            self.acknowledge(
+                pending.clone(),
+                target.row(self.host.now()),
+                target.revision.entry_id,
+                true,
             )
             .await?;
         }
         Ok(accepted)
     }
 
-    async fn plan_manifest(
+    pub(super) async fn plan_upload(
         &self,
         path: &str,
         scope: Scope,
@@ -285,7 +229,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         source
             .plan(
                 scope,
-                Some(Previous::Manifest(*reference.root_id(), &manifest)),
+                manifest
+                    .as_ref()
+                    .map(|m| Previous::Manifest(*reference.root_id(), m)),
             )
             .await
     }
