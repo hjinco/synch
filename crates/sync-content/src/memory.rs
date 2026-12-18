@@ -63,6 +63,24 @@ pub struct MemoryUsage {
     pub pending: usize,
 }
 
+/// Local, cumulative measurements for one shared budget. Peaks reflect
+/// simultaneous charges after eviction, including legacy overages.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AdmissionMetrics {
+    /// Reserved plus cached bytes. Retained bytes are already reserved.
+    pub peak_charged: f64,
+    pub peak_retained: f64,
+    pub peak_pending: usize,
+    /// New reservations, including those granted from the queue.
+    pub grants: u64,
+    /// Requests that entered the queue, counted once regardless of polls.
+    pub waits: u64,
+    /// Queued requests dropped or cancelled before grant.
+    pub cancellations: u64,
+    /// Ciphertext entries reclaimed under shared or per-cache pressure.
+    pub evictions: u64,
+}
+
 /// K identifies the scope in which V can be reused.
 /// Only active work may wait, and a nonempty queue never coexists with idle bytes.
 struct Budget<K, V> {
@@ -73,6 +91,7 @@ struct Budget<K, V> {
     active: usize,
     waiting: VecDeque<(f64, Slot)>,
     caches: HashMap<CacheId, Cache<K, V>>,
+    metrics: Option<Box<AdmissionMetrics>>,
     next: u64,
 }
 
@@ -86,6 +105,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             active: 0,
             waiting: VecDeque::new(),
             caches: HashMap::new(),
+            metrics: None,
             next: 0,
         })
     }
@@ -109,6 +129,23 @@ impl<K: PartialEq, V> Budget<K, V> {
     pub fn pending(&self) -> usize {
         self.waiting.len()
     }
+
+    // Only transitions that can increase the charge need to sample it.
+    // Avoid scanning the caches when measurements are disabled.
+    fn record_charge(&mut self) {
+        if self.metrics.is_none() {
+            return;
+        }
+        let charged = self.reserved();
+        let metrics = self.metrics.as_mut().unwrap();
+        metrics.peak_charged = metrics.peak_charged.max(charged);
+    }
+
+    fn record_cancellations(&mut self, count: usize) {
+        if let Some(metrics) = &mut self.metrics {
+            metrics.cancellations = metrics.cancellations.saturating_add(count as u64);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -116,3 +153,6 @@ mod budget_tests;
 
 #[cfg(test)]
 mod bounded_tests;
+
+#[cfg(test)]
+mod metrics_tests;

@@ -1,6 +1,6 @@
 //! Each runtime has its own ciphertext cache. A shared byte budget
 //! reclaims the oldest entry across all bindings before queuing active work.
-use super::Budget;
+use super::{AdmissionMetrics, Budget};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,10 +28,13 @@ impl<K, V> Cache<K, V> {
         }
     }
 
-    fn evict(&mut self) {
+    fn evict(&mut self, metrics: Option<&mut AdmissionMetrics>) {
         let (_, id) = self.order.pop_first().expect("nonempty cache");
         let entry = self.entries.remove(&id).expect("indexed entry");
         self.retained -= entry.size;
+        if let Some(metrics) = metrics {
+            metrics.evictions = metrics.evictions.saturating_add(1);
+        }
     }
 }
 
@@ -80,7 +83,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             let Some((_, cache)) = oldest else {
                 return false;
             };
-            cache.evict();
+            cache.evict(self.metrics.as_deref_mut());
         }
         true
     }
@@ -102,7 +105,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             return;
         }
         while cache.retained > capacity as u64 - size {
-            cache.evict();
+            cache.evict(self.metrics.as_deref_mut());
         }
         let order = self.next;
         self.next += 1;
@@ -117,5 +120,6 @@ impl<K: PartialEq, V> Budget<K, V> {
             },
         );
         cache.retained += size;
+        self.record_charge();
     }
 }

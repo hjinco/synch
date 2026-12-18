@@ -24,11 +24,12 @@ paths disabled and record missing device evidence explicitly. See
 Use the existing v3 paths to exercise the design **before expanding v3**.
 Keep production defaults and wire behavior stable during this phase.
 
-- [ ] **F01. Measure byte admission.** Extend [ByteBudget](../crates/sync-content/src/memory/shared.rs)
-  with opt-in high-water marks for simultaneous reserved plus cached bytes,
-  retained bytes and queue depth. Count grants, waits, cancellations and
-  evictions. Test a short peak between samples, cloned handles, cache
-  pressure and cancellation under both policies. Leave admission unchanged.
+- [x] **F01. Measure byte admission.** [ByteBudget](../crates/sync-content/src/memory/shared.rs)
+  now records opt-in peaks for simultaneous reserved plus cached bytes,
+  retained bytes and queue depth, plus grants, waits, cancellations and
+  evictions. [Admission tests](../crates/sync-content/src/memory/metrics_tests.rs)
+  cover short peaks, cloned handles, cache pressure and cancellation under
+  both policies. Verify with `cargo test --locked -p sync-content memory::`.
 - [ ] **F02. Expose local measurements.** Read one shared budget's counters from
   native and Wasm test hosts. Extend the [benchmark metrics](../benchmarks/sync/src/metrics.ts)
   with optional fields. Verify identical scripted counts, isolation between
@@ -371,11 +372,15 @@ Keep diagnostics local and opt-in. Use bounded aggregates by stage, operation
 class and host capability. Exclude paths, content, digests, keys, account,
 vault and entry identifiers. Missing observations stay unknown.
 
-For F01, update peaks at each ledger transition. For example, caching
+Call `ByteBudget::enable_metrics()` before the workload and read `metrics()`
+from any clone, even after cancellation. The first call seeds peaks from
+current usage. Counters start at zero and subsequent calls do not reset them.
+Peaks reflect ledger transitions between samples. For example, caching
 6 bytes and then admitting 8 bytes into a 10-byte budget evicts the cache
 entry. The peak is 8 bytes. Counting the two maxima separately would give
 14. A grant shared by two handles counts once, and a queued request that
 is dropped before admission counts as one wait and one cancellation.
+Only removals under cache or budget pressure count as evictions.
 
 | Signal | What to record |
 | --- | --- |

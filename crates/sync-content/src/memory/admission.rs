@@ -29,7 +29,13 @@ impl<K: PartialEq, V> Budget<K, V> {
                 retained: 0.0,
             });
         } else {
-            budget.borrow_mut().waiting.push_back((bytes, slot.clone()));
+            let mut budget = budget.borrow_mut();
+            budget.waiting.push_back((bytes, slot.clone()));
+            let pending = budget.pending();
+            if let Some(metrics) = &mut budget.metrics {
+                metrics.waits = metrics.waits.saturating_add(1);
+                metrics.peak_pending = metrics.peak_pending.max(pending);
+            }
         }
         // Own the slot before the first poll so dropping an unpolled future
         // also returns its allocation or removes it from the queue.
@@ -65,6 +71,10 @@ impl<K: PartialEq, V> Budget<K, V> {
         }
         self.active += 1;
         self.reserved += bytes;
+        self.record_charge();
+        if let Some(metrics) = &mut self.metrics {
+            metrics.grants = metrics.grants.saturating_add(1);
+        }
         true
     }
 
@@ -89,6 +99,8 @@ impl<K: PartialEq, V> Budget<K, V> {
         let wake = {
             let mut budget = budget.borrow_mut();
             budget.caches.clear();
+            let pending = budget.pending();
+            budget.record_cancellations(pending);
             budget
                 .waiting
                 .drain(..)
@@ -135,6 +147,7 @@ impl<K: PartialEq, V> Lease<K, V> {
             return Ok(false);
         }
         budget.reserved += extra;
+        budget.record_charge();
         *size = total;
         Ok(true)
     }
@@ -154,11 +167,16 @@ impl<K: PartialEq, V> Lease<K, V> {
         }
         *retained += bytes;
         budget.retained += bytes;
+        let total = budget.retained;
+        if let Some(metrics) = &mut budget.metrics {
+            metrics.peak_retained = metrics.peak_retained.max(total);
+        }
         if *retained > *size {
             // A running operation must never wait for its own buffers.
             budget.reserved += *retained - *size;
             *size = *retained;
             budget.make_room(0.0);
+            budget.record_charge();
         }
         Ok(())
     }
@@ -173,9 +191,12 @@ impl<K: PartialEq, V> Lease<K, V> {
                     budget.reserved -= size;
                     budget.retained -= retained;
                 }
-                State::Waiting(_) => budget
-                    .waiting
-                    .retain(|(_, slot)| !Rc::ptr_eq(slot, &self.slot)),
+                State::Waiting(_) => {
+                    budget
+                        .waiting
+                        .retain(|(_, slot)| !Rc::ptr_eq(slot, &self.slot));
+                    budget.record_cancellations(1);
+                }
                 State::Released => return,
             }
             budget.drain()

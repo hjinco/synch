@@ -1,6 +1,8 @@
 //! Budget clones share reservations, eviction order and cancellation.
 //! A caller chooses each ciphertext cache's capacity and lifetime.
-use super::{Budget, CacheId, Lease, MemoryUsage, Policy, Reservation, SharedBudget};
+use super::{
+    AdmissionMetrics, Budget, CacheId, Lease, MemoryUsage, Policy, Reservation, SharedBudget,
+};
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
@@ -34,6 +36,25 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
             cached: budget.cached_bytes(),
             pending: budget.pending(),
         }
+    }
+
+    /// Start once for all handles. Include current usage in the peaks and
+    /// count only events from this point forward. Repeated calls do not reset.
+    pub fn enable_metrics(&self) {
+        let mut budget = self.inner.borrow_mut();
+        if budget.metrics.is_none() {
+            budget.metrics = Some(Box::new(AdmissionMetrics {
+                peak_charged: budget.reserved(),
+                peak_retained: budget.retained,
+                peak_pending: budget.pending(),
+                ..Default::default()
+            }));
+        }
+    }
+
+    /// Measurements remain readable after cancellation.
+    pub fn metrics(&self) -> Option<AdmissionMetrics> {
+        self.inner.borrow().metrics.as_deref().copied()
     }
 }
 
