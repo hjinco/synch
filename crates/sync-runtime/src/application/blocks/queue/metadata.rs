@@ -65,7 +65,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             resources.paths.push(path.into());
         }
         let length = info.length.unwrap_or(0);
-        let bytes = blocks.host.upload_reservation(length).ok_or_else(invalid)?;
+        let Some(bytes) = blocks.host.upload_reservation(length) else {
+            return Ok(None);
+        };
         let blocks = &blocks.reserved(bytes).await?;
         let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         // A file may have reappeared but been too large to scan. Leave

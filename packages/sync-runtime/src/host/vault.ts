@@ -39,7 +39,7 @@ export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentR
     ...vaultFiles(vault),
     splitJournal,
     ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),
-    openEvent: (file: ChangedFile | null) => openEvent({ contentRuntime }, file),
+    openEvent: (file: ChangedFile | null) => openEvent({ contentRuntime, vaultAdapter: vault }, file),
     uploadEvents: events,
     downloadEvents: events,
     authorize: async (_direction: "upload" | "download") => (await deps.getSyncToken()).vaultId,

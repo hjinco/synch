@@ -5,6 +5,38 @@ use sync_content::v3::{
     plan::{self, MemoryIndex, Previous, Scope},
 };
 
+/// The adapter must be able to check the live file again after planning.
+/// An in-memory slice of a snapshot is never a range read on the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    Snapshot {
+        limit: u64,
+    },
+    /// Repeat the bounded, EOF- and identity-checked pass for missing data.
+    Sequential,
+    /// A sequential source with additional exact reads on the same handle.
+    Ranges,
+}
+
+impl Reader {
+    pub(in crate::application::blocks) fn reservation(self, length: u64) -> Option<u64> {
+        match self {
+            Self::Snapshot { limit } if length > limit => None,
+            Self::Snapshot { .. } => snapshot_reservation(length),
+            Self::Sequential | Self::Ranges => Some(SLOT),
+        }
+    }
+
+    // An existing destination or move source must fit the block slot.
+    // Streamed verification does not retain the complete file.
+    pub(in crate::application::blocks) fn verifies(self, length: u64) -> bool {
+        match self {
+            Self::Snapshot { limit } => length <= limit.min(MAX_BLOCK as u64),
+            Self::Sequential | Self::Ranges => length <= sync_content::v3::MAX_FILE,
+        }
+    }
+}
+
 /// One upload attempt, from the first byte through acknowledgement.
 /// Verification must observe the live path even after releasing the bytes.
 #[allow(async_fn_in_trait)]

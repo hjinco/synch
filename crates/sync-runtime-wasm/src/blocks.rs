@@ -71,6 +71,12 @@ impl blocks::Session for Run {
 }
 
 impl Direct {
+    fn supports(&self, operation: &str) -> bool {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        files
+            .block_access(operation)
+            .is_ok_and(|value| value == JsValue::TRUE)
+    }
     fn primitives(&self) -> &Primitives {
         self.policy.host.vault.as_ref()
     }
@@ -171,16 +177,27 @@ impl blocks::Host for Direct {
             .grant
             .as_ref()
             .ok_or_else(|| invalid("Missing block read grant"))?;
-        self.writer
-            .read_block(path, grant.hold(MAX_BLOCK as u64)?)
-            .await
+        let limit = MAX_BLOCK as u64;
+        self.snapshot(path, limit, grant.hold(limit)?).await
     }
     fn deferred_snapshot(&self, error: &JsValue) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
         files.deferred_snapshot(error)
     }
-    fn upload_reservation(&self, length: u64) -> Option<u64> {
-        blocks::snapshot_reservation(length).filter(|&n| self.budget().fits_bulk(n))
+    fn reader(&self) -> Option<blocks::manifest::Reader> {
+        self.supports("read")
+            .then_some(blocks::manifest::Reader::Snapshot {
+                limit: u32::MAX as u64,
+            })
+    }
+    fn writes(&self, _: &str) -> blocks::manifest::Writes {
+        blocks::manifest::Writes {
+            create: self.supports("create"),
+            replace_text: self.supports("replaceText"),
+            manifest: Some(blocks::manifest::Sink::Buffered),
+            rename: self.supports("rename"),
+            remove: self.supports("remove"),
+        }
     }
     async fn yield_upload(&self) -> Result<()> {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
@@ -217,16 +234,6 @@ impl blocks::Host for Direct {
             return Err(invalid("File exceeds snapshot limit"));
         }
         Ok((hash, u64::from(length)))
-    }
-    fn supports_move(&self, length: u64) -> bool {
-        length <= MAX_BLOCK as u64
-    }
-    fn supports_install(&self, length: u64, previous: Option<u64>) -> Result<bool> {
-        Ok(length <= MAX_BLOCK as u64
-            && match previous {
-                Some(old) => old <= MAX_BLOCK as u64 && self.writer.has_block_reader()?,
-                None => true,
-            })
     }
     async fn begin_download(
         &self,

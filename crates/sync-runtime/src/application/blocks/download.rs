@@ -114,12 +114,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await
     }
 
+    pub(super) fn can_install(&self, row: &RemoteRow, local: Option<&Row>) -> bool {
+        let (Some(path), Some(info)) = (row.path.as_deref(), row.v3.as_ref()) else {
+            return false;
+        };
+        let previous = local.map(|l| l.v3.as_ref().and_then(|v| v.length).unwrap_or(u64::MAX));
+        info.length.is_some_and(|length| {
+            self.host.writes(path).installs(
+                path,
+                info.content_ref,
+                length,
+                previous,
+                self.host.reader(),
+            )
+        })
+    }
+
     async fn install_reserved(&self, remote: &Remote, target: File) -> Result<bool, H::Error> {
         let path = &target.path;
         let row = target.row(remote.updated_at);
         let resources = target.resources();
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.check(path, false)?;
+        self.admit(path, false).await?;
         let old = self.snapshot(remote.entry_id, path).await?;
         let replay = old
             .as_ref()
@@ -178,17 +194,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         }
         // Acknowledging our own revision needs no download sink.
-        let previous = old
-            .as_ref()
-            .and_then(|s| s.local.as_ref())
-            .map(|local| local.v3.as_ref().and_then(|v| v.length).unwrap_or(u64::MAX));
-        if !self.host.supports_install(target.file.length, previous)? {
+        let previous = old.as_ref().and_then(|state| state.local.as_ref());
+        if !self.can_install(&row, previous) {
+            // A crash after publication only needs a verified state write.
+            // Losing the sink must not force another write or download.
+            if replay
+                && self
+                    .host
+                    .reader()
+                    .is_some_and(|r| r.verifies(target.file.length))
+                && self.host.writer().exists(path).await?
+                && Some(self.host.local_hash(path).await?) == row.hash
+            {
+                self.admit(path, false).await?;
+                self.persist(old, installed(row)).await?;
+                return Ok(true);
+            }
             return Ok(false);
         }
         if matches!(remote.content_ref, ContentRef::Manifest(_)) {
-            self.install_manifest(&target, remote, old, row, replay, guard)
-                .await?;
-            return Ok(true);
+            return self
+                .install_manifest(&target, remote, old, row, replay, guard)
+                .await;
         }
         drop(guard);
         let content = self.fetch(remote, &target).await?;
@@ -198,9 +225,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.snapshot(remote.entry_id, path).await? != old {
             return Err(H::invalid("Changed block destination"));
         }
-        self.publish(path, old, row, replay, (content, plain))
-            .await?;
-        Ok(true)
+        self.publish(path, old, row, replay, (content, plain)).await
     }
 
     async fn publish(
@@ -210,9 +235,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         row: RemoteRow,
         replay: bool,
         (content, hold): (crate::blob::VerifiedContent<H::Bytes>, Hold),
-    ) -> Result<(), H::Error> {
+    ) -> Result<bool, H::Error> {
         let writer = self.host.writer();
         let expected = old.as_ref().and_then(|s| s.local.as_ref());
+        if !self.can_install(&row, expected) {
+            return Ok(false);
+        }
         let mut intent = old
             .clone()
             .unwrap_or_else(|| store::Record::empty(row.entry_id.clone()).state());
@@ -245,10 +273,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Local file was removed"));
         }
         self.admit(path, false).await?;
+        if !already_installed && !self.can_install(&row, expected) {
+            return Ok(false);
+        }
         self.persist(old, intent.clone().into()).await?;
         if !already_installed {
             vault::parents(writer, path).await?;
             self.admit(path, false).await?;
+            if !self.can_install(&row, intent.local.as_ref()) {
+                return Ok(false);
+            }
             let result = if let Some(current) = previous {
                 let text = H::Writer::decode(content.bytes())
                     .ok_or_else(|| H::invalid("Binary replacement unavailable"))?;
@@ -265,6 +299,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         }
         self.admit(path, false).await?;
-        self.persist(Some(intent), installed(row)).await
+        self.persist(Some(intent), installed(row)).await?;
+        Ok(true)
     }
 }

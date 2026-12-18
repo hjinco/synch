@@ -147,8 +147,21 @@ impl blocks::Host for Direct {
         })
         .await
     }
-    fn supports_move(&self, _length: u64) -> bool {
-        true
+    fn reader(&self) -> Option<blocks::manifest::Reader> {
+        Some(blocks::manifest::Reader::Ranges)
+    }
+    fn writes(&self, path: &str) -> blocks::manifest::Writes {
+        let replace = self.writer().can_replace(path);
+        blocks::manifest::Writes {
+            create: true,
+            replace_text: replace,
+            manifest: Some(blocks::manifest::Sink::Private {
+                create: true,
+                replace,
+            }),
+            rename: true,
+            remove: true,
+        }
     }
     async fn move_checked(
         &self,

@@ -1,4 +1,5 @@
 use super::*;
+mod capabilities;
 mod manifests;
 use crate::{
     realtime::{Capabilities, Deployment},
@@ -63,6 +64,9 @@ struct Device {
     marked: Cell<bool>,
     snapshot_reads: Cell<usize>,
     upload_limit: Cell<u64>,
+    writes: Cell<manifest::Writes>,
+    revoke_on_read: Cell<bool>,
+    reader_unavailable: Cell<bool>,
     server: Rc<Server>,
     writer: MemoryWriter,
     budget: ByteBudget<Vec<u8>, String>,
@@ -94,6 +98,15 @@ impl Client {
             marked: Cell::default(),
             snapshot_reads: Cell::default(),
             upload_limit: Cell::new(u64::MAX),
+            revoke_on_read: Cell::default(),
+            reader_unavailable: Cell::default(),
+            writes: Cell::new(manifest::Writes {
+                create: true,
+                replace_text: true,
+                manifest: Some(manifest::Sink::Buffered),
+                rename: true,
+                remove: true,
+            }),
             writer,
             cache: Rc::new(budget.create_cache(1024).unwrap()),
             budget,
@@ -208,6 +221,9 @@ impl Host for Client {
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>, String> {
         let bytes = self.writer().read(path).await?;
+        if self.0.revoke_on_read.take() {
+            self.0.writes.set(manifest::Writes::default());
+        }
         if bytes.len() as u64 > self.0.upload_limit.get() {
             return Err("Snapshot grew".into());
         }
@@ -216,14 +232,24 @@ impl Host for Client {
     fn deferred_snapshot(&self, error: &String) -> bool {
         error == "Snapshot grew"
     }
-    fn upload_reservation(&self, length: u64) -> Option<u64> {
-        if length > self.0.upload_limit.get() {
+    fn reader(&self) -> Option<manifest::Reader> {
+        if self.0.reader_unavailable.get() {
             return None;
         }
-        if self.0.upload_limit.get() == u64::MAX {
-            return self.budget().fits_bulk(SLOT).then_some(SLOT);
+        Some(match self.0.upload_limit.get() {
+            u64::MAX => manifest::Reader::Ranges,
+            limit => manifest::Reader::Snapshot { limit },
+        })
+    }
+    fn writes(&self, _: &str) -> manifest::Writes {
+        let mut writes = self.0.writes.get();
+        if self.0.server.manifest.counting.get() {
+            writes.manifest = Some(manifest::Sink::Private {
+                create: true,
+                replace: false,
+            });
         }
-        snapshot_reservation(length).filter(|&n| self.budget().fits_bulk(n))
+        writes
     }
     async fn snapshot(
         &self,
@@ -242,12 +268,6 @@ impl Host for Client {
     async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64), String> {
         let file = FileDigest::from_buffer(&self.snapshot(path, limit, Default::default()).await?);
         Ok((digest(&file.sha256), file.length))
-    }
-    fn supports_move(&self, length: u64) -> bool {
-        self.writer().conditional.get() && length <= sync_content::v3::MAX_BLOCK as u64
-    }
-    fn supports_install(&self, length: u64, _: Option<u64>) -> Result<bool, String> {
-        Ok(self.0.upload_limit.get() == u64::MAX || length <= sync_content::v3::MAX_BLOCK as u64)
     }
     async fn begin_download(
         &self,
@@ -318,9 +338,12 @@ impl http::Host for Client {
         check()?;
         let s = &self.0.server;
         assert!(!serde_json::to_string(r).unwrap().contains(PATH));
-        if r.headers()
-            .get("x-synch-root-kind")
-            .is_some_and(|k| k == "manifest")
+        // A listing may mix leased manifest requests with direct blocks.
+        if r.path().contains("/reads/")
+            || r.path().contains("?readId=")
+            || r.headers()
+                .get("x-synch-root-kind")
+                .is_some_and(|k| k == "manifest")
             || s.status.borrow()["root"]["kind"] == "manifest"
                 && !r.headers().contains_key("x-synch-root-kind")
         {
@@ -655,6 +678,7 @@ fn interrupted_install_reopens_with_verified_bytes_and_no_second_write() {
     b.0.tables.reopen_into(&restarted.0.tables);
     restarted.write(&b.writer().files.borrow()[PATH]);
     restarted.writer().conditional.set(false);
+    restarted.0.writes.set(manifest::Writes::default());
     block_on(restarted.blocks().install(&s.remote())).unwrap();
     assert_eq!(restarted.state().base.revision, 1);
 }

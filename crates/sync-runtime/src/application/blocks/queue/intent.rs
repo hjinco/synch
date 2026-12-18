@@ -137,7 +137,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         blocks
             .push_checked(entry, path, pending.base_revision, expected, Some(state))
             .await
-            .map(Some)
     }
 
     async fn check_legacy_base(

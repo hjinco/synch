@@ -62,7 +62,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         base: u64,
         expected: FileDigest,
     ) -> Result<u64, H::Error> {
-        self.push_checked(entry, path, base, expected, None).await
+        self.push_checked(entry, path, base, expected, None)
+            .await?
+            .ok_or_else(|| {
+                if self.host.reader().is_none() {
+                    H::invalid("Upload reader unavailable")
+                } else {
+                    H::invalid("Upload exceeds the device memory budget")
+                }
+            })
     }
 
     pub(super) async fn push_checked(
@@ -72,21 +80,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         base: u64,
         expected: FileDigest,
         verified: Option<&StateRow>,
-    ) -> Result<u64, H::Error> {
+    ) -> Result<Option<u64>, H::Error> {
         self.admit(path, true).await?;
         if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
             return Err(H::invalid("Invalid upload edit"));
         }
-        let bytes = self
-            .host
-            .upload_reservation(expected.length)
-            .ok_or_else(|| H::invalid("Upload exceeds the device memory budget"))?;
+        let Some(bytes) = self.host.upload_reservation(expected.length) else {
+            return Ok(None);
+        };
         let attempt = self.reserved(bytes).await?;
+        attempt.admit(path, true).await?;
+        if attempt.host.upload_reservation(expected.length) != Some(bytes) {
+            return Ok(None);
+        }
         attempt
             .grant()?
             .hold(0)?
             .scope(attempt.push_reserved(entry, path, base, expected, verified))
             .await
+            .map(Some)
     }
 
     async fn push_reserved(

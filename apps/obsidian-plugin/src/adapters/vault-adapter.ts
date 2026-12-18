@@ -20,6 +20,26 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     private readonly connection?: () => AbortSignal | null,
   ) {}
 
+  // Desktop and mobile share the stat-checked readBinary path, even if
+  // the storage adapter also exposes desktop-specific methods.
+  get blockReader() {
+    const storage = this.plugin.app.vault.adapter;
+    return typeof storage.stat === "function" && typeof storage.readBinary === "function"
+      ? "snapshot" as const : undefined;
+  }
+
+  get blockWrites() {
+    const storage = this.plugin.app.vault.adapter;
+    return {
+      // Creation also needs to write and clean up the private copy.
+      create: typeof storage.copy === "function" && typeof storage.writeBinary === "function"
+        && typeof storage.remove === "function" && typeof storage.exists === "function",
+      replaceText: typeof storage.process === "function",
+      rename: typeof storage.rename === "function",
+      remove: typeof storage.remove === "function",
+    };
+  }
+
   asSyncableFile(file: TAbstractFile): TFile | null {
     return asSyncableFile(file, this.getSyncFileRules(), this.configDir());
   }

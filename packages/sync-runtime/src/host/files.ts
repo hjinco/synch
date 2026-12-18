@@ -20,8 +20,18 @@ export function pathAccess(vault: SyncVaultPathAliases & SyncVaultPathExclusions
 
 class DeferredSnapshotError extends Error {}
 
-type Reader = Pick<SyncVaultAccess, "readBytes" | "isExcludedPath" | "areSameFilePaths"> &
-  Partial<Pick<SyncVaultAccess, "getFileSize" | "statFile" | "readBlock">>;
+export type ReadPort = Pick<SyncVaultAccess, "blockReader" | "statFile" | "readBlock">;
+
+export function blockReader(vault: ReadPort) {
+  switch (vault.blockReader) {
+    case "snapshot": return typeof vault.statFile === "function" ? "snapshot" : undefined;
+    case "bounded": return typeof vault.readBlock === "function" ? "bounded" : undefined;
+    default: return undefined;
+  }
+}
+
+type Reader = ReadPort & Pick<SyncVaultAccess, "readBytes" | "isExcludedPath" | "areSameFilePaths"> &
+  Partial<Pick<SyncVaultAccess, "getFileSize">>;
 
 // Hashing can transfer ownership to a worker. Check the count first and
 // verify the path after the last consumer has returned the buffer.
@@ -50,11 +60,13 @@ export function hashSnapshot(
 }
 
 async function readVaultFile<T>(
-  vault: Pick<SyncVaultAccess, "statFile" | "readBlock">, path: string, read: () => Promise<Uint8Array>,
+  vault: ReadPort, path: string, read: () => Promise<Uint8Array>,
   consume: (bytes: Uint8Array) => Promise<T>, listed?: FileSnapshot, maxBytes?: number,
 ) {
-  if (maxBytes !== undefined && vault.readBlock) {
-    const bytes = await vault.readBlock(path, maxBytes);
+  const mode = maxBytes === undefined ? undefined : blockReader(vault);
+  if (maxBytes !== undefined && !mode) throw new DeferredSnapshotError("File snapshot unavailable");
+  if (maxBytes !== undefined && mode === "bounded") {
+    const bytes = await vault.readBlock!(path, maxBytes);
     if (bytes.buffer.byteLength > maxBytes) throw new Error("Block exceeds read limit");
     if (listed && bytes.length !== listed.size) throw new LocalFilesChangedError([path]);
     return consume(bytes);
@@ -75,7 +87,7 @@ async function readVaultFile<T>(
 }
 
 export function hashVaultFile(
-  runtime: SyncContentRuntime, vault: Pick<SyncVaultAccess, "statFile" | "readBlock">,
+  runtime: SyncContentRuntime, vault: ReadPort,
   path: string, read: () => Promise<Uint8Array>, listed?: FileSnapshot, maxBytes?: number,
 ) {
   return readVaultFile(vault, path, read, bytes => runtime.hashAndReturnBytes(bytes), listed, maxBytes);
@@ -109,6 +121,18 @@ export function fileReads(
 export function vaultFiles(vault: SyncVaultAccess) {
   const kind = async (path: string) => vault.statKind ? await vault.statKind(path) : await vault.exists(path) ? "file" as const : null;
   return {
+    blockAccess(operation: string) {
+      if (operation === "read") return !!blockReader(vault) && typeof vault.readBytes === "function";
+      const writes = vault.blockWrites;
+      switch (operation) {
+        case "create": return writes?.create === true && typeof vault.writeBytesIfAbsent === "function";
+        case "replaceText": return writes?.replaceText === true && typeof vault.writeTextIfUnchanged === "function"
+          && typeof vault.canCompareTextForWrite === "function";
+        case "rename": return writes?.rename === true && typeof vault.rename === "function";
+        case "remove": return writes?.remove === true && typeof vault.remove === "function";
+        default: return false;
+      }
+    },
     kind,
     folder: async (path: string) => !vault.statKind || await vault.statKind(path) === "folder",
     exists: (path: string) => vault.exists(path),

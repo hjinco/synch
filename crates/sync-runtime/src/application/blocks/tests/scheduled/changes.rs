@@ -131,11 +131,13 @@ fn remote_metadata_moves_are_no_clobber_and_replay_without_download() {
         b.writer().files.borrow_mut().remove(MOVED).unwrap(),
         b"other"
     );
-    b.writer().conditional.set(false);
+    b.0.writes
+        .update(|w| manifest::Writes { rename: false, ..w });
     server.page(34, true);
     block_on(b.queue().pull(None)).unwrap();
     assert_eq!(b.0.cursor.get(), 33);
-    b.writer().conditional.set(true);
+    b.0.writes
+        .update(|w| manifest::Writes { rename: true, ..w });
     server.page(34, true);
     b.0.tables
         .faults
@@ -143,6 +145,8 @@ fn remote_metadata_moves_are_no_clobber_and_replay_without_download() {
     assert!(block_on(b.queue().pull(None)).is_err());
     assert_eq!(b.writer().files.borrow()[MOVED], b"initial");
     assert_eq!(b.state().base.revision, 1);
+    b.0.writes
+        .update(|w| manifest::Writes { rename: false, ..w });
     server.page(34, true);
     block_on(b.queue().pull(None)).unwrap();
     assert_eq!(b.state().base.path.as_deref(), Some(MOVED));
@@ -430,4 +434,100 @@ fn deferred_local_verification_keeps_the_cursor_and_installs_a_later_note() {
     assert_eq!(reader.received(), b"initial");
     assert_eq!(reader.writer().files.borrow()[note], b"ok");
     assert!(!reader.writer().files.borrow().contains_key(MOVED));
+}
+
+#[test]
+fn missing_create_or_replace_defers_before_download_without_blocking_other_operations() {
+    let server = Rc::default();
+    let sender = Client::new(&server);
+    let reader = Client::new(&server);
+    reader.writer().compare_bytes.set(true);
+    sender.push(0, b"first").unwrap();
+    for (cursor, previous) in [(33, None), (34, Some(b"first".as_slice()))] {
+        let replace = previous.is_some();
+        reader.0.writes.set(manifest::Writes {
+            create: replace,
+            replace_text: !replace,
+            ..Default::default()
+        });
+        let before = reader.0.tables.get(&id(2).to_string()).map(|r| r.state());
+        let gets = server.gets.get();
+        server.page(cursor, true);
+        block_on(reader.queue().pull(None)).unwrap();
+        assert_eq!(server.gets.get(), gets);
+        assert_eq!(
+            reader.0.tables.get(&id(2).to_string()).map(|r| r.state()),
+            before
+        );
+        assert_eq!(
+            reader.writer().files.borrow().get(PATH).map(Vec::as_slice),
+            previous
+        );
+        assert!(reader.0.cursor.get() < cursor);
+        reader.0.writes.set(manifest::Writes {
+            create: !replace,
+            replace_text: replace,
+            ..Default::default()
+        });
+        server.page(cursor, true);
+        block_on(reader.queue().pull(None)).unwrap();
+        assert_eq!(reader.0.cursor.get(), cursor);
+        if !replace {
+            sender.push(1, b"second").unwrap();
+        }
+    }
+    assert_eq!(reader.received(), b"second");
+}
+
+#[test]
+fn losing_a_manifest_sink_mid_download_keeps_the_intent_and_allows_a_later_note() {
+    let server = Rc::default();
+    let sender = Client::new(&server);
+    let reader = Client::new(&server);
+    sender.push(0, &manifests::sample()).unwrap();
+    let mut first = serde_json::to_value(server.remote()).unwrap();
+    first["updatedSeq"] = json!(33);
+    let note = "another.md";
+    sender
+        .writer()
+        .files
+        .borrow_mut()
+        .insert(note.into(), b"ok".to_vec());
+    block_on(sender.blocks().push(id(3), note, 0, FileDigest::of(b"ok"))).unwrap();
+    server.page(34, true);
+    server.pages.borrow_mut()[0]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, first);
+    server.manifest.lose_sink.set(true);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.0.cursor.get(), 32);
+    assert_eq!(reader.state().base.revision, 0);
+    assert_eq!(reader.state().remote.unwrap().revision, 1);
+    assert!(!reader.writer().files.borrow().contains_key(PATH));
+    assert_eq!(reader.writer().files.borrow()[note], b"ok");
+    assert_eq!(reader.budget().usage().reserved, 0.);
+}
+
+#[test]
+fn losing_a_reader_in_the_admission_queue_keeps_the_edit_retryable() {
+    use futures_util::FutureExt;
+    let (client, _) = pair();
+    client.edit(b"local update");
+    let before = client.state();
+    let peer = block_on(client.budget().request_bulk(SLOT)).unwrap();
+    let queue = client.queue();
+    let mut push = Box::pin(queue.push(vec![], || false));
+    assert!(push.as_mut().now_or_never().is_none());
+    client.0.reader_unavailable.set(true);
+    drop(peer);
+    assert_eq!(block_on(push).unwrap().mutations_pushed, 0);
+    assert_eq!(client.state(), before);
+    client.0.reader_unavailable.set(false);
+    assert_eq!(
+        block_on(queue.push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        1
+    );
 }

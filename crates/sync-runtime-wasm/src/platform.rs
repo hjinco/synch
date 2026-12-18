@@ -64,6 +64,8 @@ extern "C" {
     #[wasm_bindgen(extends = Files)]
     #[derive(Clone)]
     pub type VaultFiles;
+    #[wasm_bindgen(method, catch, js_name = blockAccess)]
+    pub(crate) fn block_access(this: &VaultFiles, operation: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = yieldUpload)]
     pub(crate) async fn yield_upload(this: &VaultFiles) -> Result<(), JsValue>;
     #[wasm_bindgen(method, js_name = deferredSnapshot)]

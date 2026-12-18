@@ -8,10 +8,10 @@ use sync_content::v3::{
 mod download;
 mod lease;
 mod stage;
-pub use stage::{BufferedDownload, DownloadBuffer, Stage};
+pub use stage::{BufferedDownload, DownloadBuffer, Sink, Stage, Writes};
 mod source;
 mod transfer;
-pub use source::{Buffered, PagePlan, Source};
+pub use source::{Buffered, PagePlan, Reader, Source};
 use transfer::Transfer;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {

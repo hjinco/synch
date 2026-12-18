@@ -124,7 +124,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
         // A conflict copy must not displace the original for a download
         // this device cannot install.
-        if copy.is_some() && !row.deleted && !host.supports_install(length, None)? {
+        if copy.is_some() && !row.deleted && !blocks.can_install(&row, None) {
             return Ok(Action::Defer);
         }
         let reservation = if matches!(plan, Plan::Acknowledge { .. }) {
@@ -191,7 +191,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let Some(length) = local.v3.as_ref().and_then(|v| v.length) else {
             return Ok(Action::Defer);
         };
-        if !host.supports_move(length) {
+        let destination = copy
+            .as_ref()
+            .map(|(_, p)| p.as_str())
+            .or((!row.deleted).then_some(path));
+        let supported = || {
+            let writes = host.writes(&source);
+            let authorized = match destination {
+                // A completed rename can be verified without writing again.
+                Some(_) if !exists && replay => true,
+                Some(to) => writes.rename && host.writes(to).rename,
+                None => writes.remove,
+            };
+            authorized
+                && host.reader().is_some_and(|r| r.verifies(length))
+                && (copy.is_none() || row.deleted || blocks.can_install(&row, None))
+        };
+        if !supported() {
             return Ok(Action::Defer);
         }
         let hash = local
@@ -201,10 +217,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if exists && host.local_hash(&source).await? != hash {
             return Ok(Action::Defer);
         }
-        let destination = copy
-            .as_ref()
-            .map(|(_, p)| p.as_str())
-            .or((!row.deleted).then_some(path));
         if let Some(to) = destination {
             blocks.admit(to, false).await?;
             if exists && writer.exists(to).await? {
@@ -242,13 +254,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if let Some(to) = destination {
             blocks.admit(to, false).await?;
         }
+        if !supported() {
+            return Ok(Action::Defer);
+        }
         // Suppress watcher echoes until the entry write completes, including
         // the conflict copy's new identity. Cancellation drops the hold.
         let _hold = self.events.hold(resources.paths.iter().map(String::as_str));
-        if !host
-            .move_checked(&source, destination, &hash, revision)
-            .await?
-        {
+        let applied = match destination {
+            Some(to) if !exists && replay => {
+                writer.exists(to).await?
+                    && host.local_hash(to).await? == hash
+                    && !writer.exists(&source).await?
+            }
+            _ => {
+                host.move_checked(&source, destination, &hash, revision)
+                    .await?
+            }
+        };
+        if !applied {
             return Ok(Action::Defer);
         }
         self.check()?;

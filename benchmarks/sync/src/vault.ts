@@ -4,6 +4,7 @@ import type { SyncVaultAdapter, SyncVaultFile } from "@synch/sync-runtime/vault"
 
 /** Ordinary filesystem mutations, with no overlay or retained file contents. */
 export class FilesystemVault implements SyncVaultAdapter {
+  readonly blockReader = "snapshot";
   constructor(readonly directory: string) {}
   path(path: string) {
     const root = resolve(this.directory), result = resolve(root, path);

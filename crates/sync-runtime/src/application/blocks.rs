@@ -72,7 +72,15 @@ pub trait Host: Clone + 'static {
         Ok(true)
     }
     async fn allowed(&self, path: &str) -> Result<bool, Self::Error>;
-    /// A stable, EOF-checked snapshot with a hard MAX_BLOCK bound.
+    /// No reader or publication guarantees are inferred from the platform.
+    fn reader(&self) -> Option<manifest::Reader> {
+        None
+    }
+    fn writes(&self, _path: &str) -> manifest::Writes {
+        manifest::Writes::default()
+    }
+    /// Verify a buffered destination within MAX_BLOCK. Snapshot adapters
+    /// check size before the read and reject growth after allocation.
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
     /// A stat-checked whole-file read may discover growth after allocation.
     /// Hosts with a hard read limit can use their block reader here.
@@ -91,8 +99,10 @@ pub trait Host: Clone + 'static {
     fn deferred_snapshot(&self, _error: &Self::Error) -> bool {
         false
     }
-    fn upload_reservation(&self, _length: u64) -> Option<u64> {
-        self.budget().fits_bulk(SLOT).then_some(SLOT)
+    fn upload_reservation(&self, length: u64) -> Option<u64> {
+        self.reader()?
+            .reservation(length)
+            .filter(|&n| self.budget().fits_bulk(n))
     }
     /// Give the host a chance to process cancellation during buffered planning.
     async fn yield_upload(&self) -> Result<(), Self::Error> {
@@ -108,10 +118,6 @@ pub trait Host: Clone + 'static {
     async fn local_digest(&self, path: &str) -> Result<(String, u64), Self::Error> {
         let file = FileDigest::from_buffer(&self.source(path).await?);
         Ok((digest(&file.sha256), file.length))
-    }
-    /// Opt in only for sources the host can verify within one slot.
-    fn supports_move(&self, _length: u64) -> bool {
-        false
     }
     /// The default uses the same vault writer as v2. Native hosts may
     /// provide stronger guarantees such as exclusive moves and local trash.
@@ -136,12 +142,14 @@ pub trait Host: Clone + 'static {
                     Ok(matches(from).await?
                         && !writer.exists(to).await?
                         && check(from)?
-                        && check(to)?)
+                        && check(to)?
+                        && self.writes(from).rename
+                        && self.writes(to).rename)
                 })
                 .await?
             } else {
                 vault::remove_if(writer, from, async || {
-                    Ok(matches(from).await? && check(from)?)
+                    Ok(matches(from).await? && check(from)? && self.writes(from).remove)
                 })
                 .await?
             };
@@ -156,11 +164,6 @@ pub trait Host: Clone + 'static {
             return Ok(false);
         }
         Ok(!writer.exists(from).await?)
-    }
-    /// Check the sink and the ability to verify an existing destination
-    /// before recording an installation intent.
-    fn supports_install(&self, _length: u64, _previous: Option<u64>) -> Result<bool, Self::Error> {
-        Ok(true)
     }
     async fn begin_download(
         &self,

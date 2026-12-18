@@ -8,6 +8,9 @@ export interface FileSnapshot extends LocalFileStat {
 }
 
 interface FileReads {
+  /** Explicit choice for admitted reads. Both modes return a complete file.
+   * A bounded reader also enforces the allocation limit during growth. */
+  readonly blockReader?: "snapshot" | "bounded";
   /** Enforce maxBytes while reading. Reject a changed source or unconfirmed EOF. */
   readBlock?(path: string, maxBytes: number): Promise<Uint8Array>;
   statFile?(path: string): Promise<FileSnapshot | null>;
@@ -47,6 +50,14 @@ export interface SyncVaultScanner extends FileReads, SyncVaultPathExclusions, Sy
 }
 
 export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {
+  /** Opt in per operation. The runtime rechecks the base or source before
+   * using the conditional writer or applying a verified path change. */
+  readonly blockWrites?: {
+    readonly create?: boolean;
+    readonly replaceText?: boolean;
+    readonly rename?: boolean;
+    readonly remove?: boolean;
+  };
   /** Count all siblings, including hidden or excluded files, before renaming a parent. */
   isOnlyChild?(path: string): Promise<boolean>;
   /** Content writes leave either the previous or the complete new file on disk. */

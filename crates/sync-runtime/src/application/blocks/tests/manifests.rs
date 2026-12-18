@@ -23,7 +23,8 @@ pub(super) struct Storage {
     reads: RefCell<Vec<String>>,
     fail_at: Cell<usize>,
     wrong_cursor: Cell<bool>,
-    counting: Cell<bool>,
+    pub(super) counting: Cell<bool>,
+    pub(super) lose_sink: Cell<bool>,
     edit_at: Cell<usize>,
     cancel_at: Cell<usize>,
 }
@@ -109,6 +110,12 @@ impl Storage {
                     assert!(r.path().ends_with(&format!("&pageId={}", id_for_page())))
                 }
                 self.requests.borrow_mut().push(object);
+                if self.lose_sink.take() {
+                    c.0.writes.update(|w| manifest::Writes {
+                        manifest: None,
+                        ..w
+                    });
+                }
                 if self.fail_at.get() == self.requests.borrow().len() {
                     return Err("interrupted".into());
                 }
@@ -942,6 +949,7 @@ fn manifest_echo_and_post_install_replay_do_not_download_twice() {
     s.manifest.fail_at.set(2);
     assert!(block_on(b.blocks().install(&remote)).is_err());
     b.write(&bytes);
+    b.0.writes.set(manifest::Writes::default());
     block_on(b.blocks().install(&remote)).unwrap();
     assert_eq!(a.state().base, b.state().base);
     assert_eq!(s.manifest.reads.borrow().len(), 1);

@@ -15,7 +15,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         row: RemoteRow,
         replay: bool,
         guard: crate::coordinator::Guard,
-    ) -> Result<(), H::Error> {
+    ) -> Result<bool, H::Error> {
         let path = &target.path;
         let resources = target.resources();
         let entry = target.revision.entry_id;
@@ -31,7 +31,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             if replay && row.hash.as_ref() == Some(&hash) {
                 // A crash after publication may leave only the state write pending.
                 self.admit(path, false).await?;
-                return self.persist(old, installed(row)).await;
+                self.persist(old, installed(row)).await?;
+                return Ok(true);
             }
             if !intent.local.as_ref().is_some_and(|local| {
                 !local.deleted
@@ -51,6 +52,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             None
         };
         self.check(path, false)?;
+        if !self.can_install(&row, intent.local.as_ref()) {
+            return Ok(false);
+        }
         if !replay {
             intent.remote = Some(row.clone());
             self.persist(old, intent.clone().into()).await?;
@@ -73,15 +77,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.snapshot(entry, path).await?.as_ref() != Some(&intent) {
             return Err(H::invalid("Changed manifest destination"));
         }
+        if !self.can_install(&row, intent.local.as_ref()) {
+            return Ok(false);
+        }
         if expected.is_none() {
             vault::parents(self.host.writer(), path).await?;
+            self.admit(path, false).await?;
+            if !self.can_install(&row, None) {
+                return Ok(false);
+            }
         }
-        self.admit(path, false).await?;
         let operation = self.host.uuid()?;
         if !stage
             .publish(&self.host, path, expected.as_deref(), operation)
             .await?
         {
+            if !self.can_install(&row, intent.local.as_ref()) {
+                return Ok(false);
+            }
             return Err(H::invalid("Conditional manifest installation declined"));
         }
         self.admit(path, false).await?;
@@ -89,7 +102,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if expected.is_some() {
             self.host.finish_download(operation).await?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 

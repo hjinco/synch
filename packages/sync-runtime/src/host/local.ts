@@ -3,7 +3,7 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import { SyncStateChangedError } from "../errors";
 import type { FileSnapshot, LocalFileStat, SyncVaultFile, SyncVaultScanner } from "./vault-ports";
 import { wasmPath } from "../rules/wasm-path";
-import { hashSnapshot, hashVaultFile, pathAccess } from "./files";
+import { type ReadPort, blockReader, hashSnapshot, hashVaultFile, pathAccess } from "./files";
 
 export interface ChangedFile {
   readBytes: () => Promise<Uint8Array>;
@@ -94,7 +94,7 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
       const vaultFiles = listed.map(describe);
       const settings = config.map(describe);
       return {
-        canSnapshot: !!(scanner.statFile || scanner.readBlock),
+        canSnapshot: !!blockReader(scanner),
         yieldIfNeeded,
         async files(config, offset, count) {
           await yieldIfNeeded();
@@ -110,11 +110,16 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
   };
 }
 
-export function openEvent({ contentRuntime }: SyncContentRuntimeDeps, file: ChangedFile | null) {
+export function openEvent(
+  { contentRuntime, vaultAdapter }: SyncContentRuntimeDeps & { vaultAdapter?: ReadPort },
+  file: ChangedFile | null,
+) {
   return {
     initialSize: file?.stat?.size ?? 0,
     async hashCurrent(reserved: number, snapshot = false) {
       if (!file) throw new Error("Missing local file reader.");
+      // An event supplies a whole-file callback, never a bounded reader.
+      if (snapshot && (!vaultAdapter || blockReader(vaultAdapter) !== "snapshot")) return null;
       const refresh = file.currentStat?.bind(file);
       const current = refresh ? await refresh() : file.stat;
       if (current === null) throw new SyncStateChangedError();

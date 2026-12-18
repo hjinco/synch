@@ -10,6 +10,7 @@
 
 ## Fixed
 
+- On v3 vaults, Synch can now apply remote Markdown updates up to 8 MiB when the local note still matches the last synced version. If the storage adapter lacks a required operation, Synch leaves that file pending and continues syncing other files.
 - Fixed duplicate error notifications when Synch failed to connect to the server.
 - Queued uploads no longer try to refresh sign-in credentials after the sync connection closes.
 - If the server disconnects while Synch checks for changes after restoring a file version, Synch now shows the reason the server provided.

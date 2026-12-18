@@ -73,12 +73,15 @@ Keep production defaults and wire behavior stable during this phase.
   cover fairness, late completion and cancellation during resource release.
   [Coordinator tests](../crates/sync-runtime/src/coordinator/tests.rs) verify
   shutdown releases both active and queued path locks.
-- [ ] **F08. Describe host capabilities.** Adapt the existing
+- [x] **F08. Describe host capabilities.** The
   [source](../crates/sync-runtime/src/application/blocks/manifest/source.rs)
   and [stage](../crates/sync-runtime/src/application/blocks/manifest/stage.rs)
-  ports to the [operation matrix](#host-capabilities). Assert both plugin
-  profiles select the same snapshot reader, even with a desktop filesystem
-  adapter. Test create, replace and move support independently.
+  ports declare [per-operation capabilities](#host-capabilities).
+  [Plugin tests](../apps/obsidian-plugin/src/adapters/vault-capabilities.test.ts)
+  exercise both profiles with the same snapshot reader.
+  [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/capabilities.rs)
+  and [scheduled changes](../crates/sync-runtime/src/application/blocks/tests/scheduled/changes.rs)
+  cover independent writes, lost capabilities and replay.
 - [ ] **F09. Admit small notes by size.** Price the entire Obsidian snapshot
   and the [CLI read window](#upload) separately. Include verification and
   encryption. Check empty input, short CLI reads, exact cut boundaries,
@@ -447,8 +450,30 @@ again on resume. A platform name or the presence of a method alone is insufficie
 
 The [native source](../crates/sync-native/src/vault/source.rs) and
 [native staging](../crates/sync-native/src/vault/staging.rs) belong to the CLI.
-Test Obsidian writes separately on each adapter. Support for appending
-downloaded bytes confers no ability to read a file in ranges.
+The [CLI](../crates/sync-native/src/session/blocks.rs) supports exact ranges
+on the verified open file. A sequential-only source must repeat its
+verified pass to supply missing blocks. A private manifest stage declares
+creation and replacement independently. The CLI checks replacement support
+for the destination directory. Direct blocks use the buffered writer.
+
+The [Wasm adapter](../packages/sync-runtime/src/host/vault-ports.ts) declares
+`blockReader` and `blockWrites`. Both JS reader modes return a complete file.
+Only an explicitly selected bounded reader can use `readBlock`. Neither mode
+grants range access. The [Obsidian adapter](../apps/obsidian-plugin/src/adapters/vault-adapter.ts)
+selects a snapshot on both platforms. The runtime checks the adapter again
+before publishing a download or applying a path change.
+
+Buffered creation requires a copy to an absent destination and cleanup of
+the private copy. For a Markdown replacement, verify the installed hash
+and require a byte-preserving comparison in the conditional text writer.
+Both the incoming file and the installed base must fit the 8 MiB buffered
+limit. A verified installation or rename recovered from its journal can
+finish without repeating the write. Keep the first unresolved sequence
+pending while processing later independent entries.
+
+Obsidian checks the source digest and destination absence before a rename.
+Its adapter cannot combine those checks and a rename or deletion into one
+atomic operation. V06 covers external saves in that interval on real devices.
 
 ### Obsidian snapshots
 

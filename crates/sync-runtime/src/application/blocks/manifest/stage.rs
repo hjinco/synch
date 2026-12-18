@@ -3,6 +3,60 @@
 use super::*;
 use sync_content::v3::MAX_BLOCK;
 
+/// The manifest sink is independent of the local reader. Private stages
+/// explicitly declare which publication operations they can complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sink {
+    Buffered,
+    Private { create: bool, replace: bool },
+}
+
+/// All operations default to unavailable. The writer must still check
+/// ownership, destination absence or the exact base at publication.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Writes {
+    pub create: bool,
+    pub replace_text: bool,
+    pub manifest: Option<Sink>,
+    pub rename: bool,
+    pub remove: bool,
+}
+
+impl Writes {
+    pub(in crate::application::blocks) fn installs(
+        self,
+        path: &str,
+        reference: Option<ContentRef<Id>>,
+        length: u64,
+        previous: Option<u64>,
+        reader: Option<Reader>,
+    ) -> bool {
+        if let Some(old) = previous
+            && !reader.is_some_and(|r| r.verifies(old))
+        {
+            return false;
+        }
+        match reference {
+            Some(ContentRef::Manifest(_)) => match self.manifest {
+                Some(Sink::Private { create, replace }) => {
+                    return if previous.is_some() { replace } else { create };
+                }
+                Some(Sink::Buffered) => {}
+                None => return false,
+            },
+            Some(ContentRef::Block(_)) => {}
+            _ => return false,
+        }
+        length <= MAX_BLOCK as u64
+            && match previous {
+                None => self.create,
+                Some(old) => {
+                    old <= MAX_BLOCK as u64 && self.replace_text && rules::auto_merge(path)
+                }
+            }
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Stage<H: Host>: Sized {
     /// Check repeated IDs across pages without retaining the entire index in memory.
@@ -85,6 +139,15 @@ where
                 return Err(H::invalid("Conditional binary replacement unavailable"));
             }
             let current = host.source(path).await?;
+            let writes = host.writes(path);
+            if !writes.replace_text
+                || writes.manifest != Some(Sink::Buffered)
+                || !host
+                    .reader()
+                    .is_some_and(|r| r.verifies(current.len() as u64))
+            {
+                return Ok(false);
+            }
             if digest(&FileDigest::from_buffer(&current).sha256) != hash
                 || !host.comparable(path, &current)?
             {
@@ -93,7 +156,9 @@ where
             let text = H::Writer::decode(&bytes)
                 .ok_or_else(|| H::invalid("Binary replacement unavailable"))?;
             host.budget().check()?;
-            host.session(path, false)?;
+            if host.session(path, false)?.protocol != SyncProtocol::V3 {
+                return Err(H::invalid("Expected v3 block session"));
+            }
             writer
                 .replace_held(path, &vault::Expected::Bytes(&current), &text, self.hold)
                 .await?
