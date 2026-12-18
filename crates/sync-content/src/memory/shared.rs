@@ -27,7 +27,17 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
 
     /// Whether a bounded reservation can ever fit, even with v2 admission.
     pub fn fits(&self, bytes: u64) -> bool {
-        bytes as f64 <= self.inner.borrow().limit
+        self.inner
+            .borrow()
+            .validate_request(bytes as f64, Policy::Bounded)
+            .is_ok()
+    }
+
+    pub fn fits_bulk(&self, bytes: u64) -> bool {
+        self.inner
+            .borrow()
+            .validate_request(bytes as f64, Policy::Bulk)
+            .is_ok()
     }
 
     pub fn pending(&self) -> usize {
@@ -50,11 +60,11 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         let mut budget = self.inner.borrow_mut();
         if budget.metrics.is_none() {
             budget.metrics = Some(Box::new(AdmissionMetrics {
-                peak_charged: budget.reserved(),
                 peak_retained: budget.retained,
                 peak_pending: budget.pending(),
                 ..Default::default()
             }));
+            budget.record_charge();
         }
     }
 
@@ -65,10 +75,10 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
 }
 
 impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
-    /// Whole-file admission for v2, including oversized exclusive requests.
+    /// Compatibility budget. Only v2 requests may exceed its ceiling.
     pub fn new(limit: Option<f64>, invalid: fn(&str) -> E) -> Result<Self, E> {
         let limit = limit.unwrap_or_else(|| super::budget(None, false));
-        Self::with_policy(limit, invalid, Policy::WholeFile)
+        Self::with_policy(limit, invalid, Policy::LegacyV2)
     }
 
     /// Resolve the opt-in profile once, before publishing any budget handles.
@@ -82,7 +92,8 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         let limits = profile
             .resolve(total_memory_bytes, host, overrides)
             .map_err(invalid)?;
-        let budget = Self::bounded(limits.bytes, invalid)?;
+        // Unclassified v2 work cannot draw from the protected share.
+        let budget = Self::with_policy(limits.bytes as f64, invalid, Policy::Bulk)?;
         budget.inner.borrow_mut().fixed = Some(Box::new(limits));
         Ok(budget)
     }
@@ -117,22 +128,41 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         }
     }
 
-    /// Reject oversized operations even on a budget shared with v2 readers.
-    pub async fn request_bounded(&self, bytes: u64) -> Result<ContentReservation<B, E>, E> {
-        if !self.fits(bytes) {
-            return Err((self.invalid)("Operation exceeds the shared memory limit"));
-        }
-        self.request(bytes as f64).await
+    /// Bounded work eligible for the full ceiling, even on a v2 budget.
+    pub fn request_bounded(
+        &self,
+        bytes: u64,
+    ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
+        self.request_with(bytes as f64, Policy::Bounded)
     }
 
+    /// Bounded work that cannot consume bytes protected for notes and metadata.
+    pub fn request_bulk(
+        &self,
+        bytes: u64,
+    ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
+        self.request_with(bytes as f64, Policy::Bulk)
+    }
+
+    /// V2 admission. Fixed profiles apply the bulk limit until a job
+    /// explicitly qualifies for the protected share.
     pub fn request(
         &self,
         bytes: f64,
     ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
+        let policy = self.inner.borrow().default_policy;
+        self.request_with(bytes, policy)
+    }
+
+    fn request_with(
+        &self,
+        bytes: f64,
+        policy: Policy,
+    ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
         let invalid = self.invalid;
         let request = self
             .check()
-            .and_then(|()| Budget::request(&self.inner, bytes).map_err(invalid));
+            .and_then(|()| Budget::request(&self.inner, bytes, policy).map_err(invalid));
         let budget = self.clone();
         async move {
             let lease = request?.await.ok_or_else(|| {
@@ -215,7 +245,10 @@ impl<T, B: Bytes + Clone, E: Clone> ReadWindow<T, ContentReservation<B, E>> {
             ));
         }
         previous.release();
-        self.reservation = previous.budget.request(total as f64).await?;
+        self.reservation = previous
+            .budget
+            .request_with(total as f64, previous.lease.policy)
+            .await?;
         Ok(self)
     }
 }

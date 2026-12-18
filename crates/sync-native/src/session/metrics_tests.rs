@@ -36,16 +36,16 @@ async fn admission_matches_wasm_and_stays_local_to_the_session() -> Result<()> {
     let run = open(root.path(), &executor, "first", None).await?;
     let independent = open(root.path(), &executor, "second", None).await?;
     let budget = &run.live.budget;
-    drop(budget.request(100.).await?); // Preparation is outside the sample.
+    drop(budget.request_bounded(100).await?); // Preparation is outside the sample.
     assert_eq!(run.admission_metrics(), None);
     run.enable_admission_metrics();
     independent.enable_admission_metrics();
     let peer = run.clone();
-    let first = budget.request(7.).await?;
+    let first = budget.request_bounded(7).await?;
     peer.enable_admission_metrics();
-    let second = peer.live.budget.request(3.).await?;
-    let head = budget.request(sync_platform::MAX_SAFE_INTEGER as f64);
-    let next = budget.request(1.);
+    let second = peer.live.budget.request_bounded(3).await?;
+    let head = budget.request_bounded(512 * 1024 * 1024);
+    let next = budget.request_bounded(1);
     budget.cancel(invalid("private path.md"));
     assert!(head.await.is_err() && next.await.is_err());
     drop((first, second));
@@ -68,6 +68,7 @@ async fn opening_another_session_does_not_add_capacity_or_reset_admission() -> R
     let executor = Executor::default();
     let caps = ResourceLimits {
         bytes: 10,
+        protected_bytes: 3,
         cpu_jobs: 1,
         ..Default::default()
     };

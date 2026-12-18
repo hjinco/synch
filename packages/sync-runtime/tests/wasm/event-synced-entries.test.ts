@@ -4,6 +4,7 @@ import { describe, expect, vi } from "vitest";
 import { it } from "../support/memory/store-test";
 import { syncedEntry, testFile } from "../support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";
+import { testSessionRuntime } from "../support/platform";
 import { createRecorder } from "./event-helpers";
 import { getLocalStateByPath } from "../support/entries";
 
@@ -19,6 +20,26 @@ describe("local event synced entries", () => {
     const next = recorder.edit("note.md", encodeUtf8("next"), stat);
     await expect(failed).rejects.toBe(error);
     await expect(next).resolves.toBe(true);
+  });
+
+  it("reports oversized legacy events separately from bounded reads on the same budget", async ({ store }) => {
+    const contentRuntime = createTestContentRuntime({ maxBytesInFlight: 2 });
+    const session = testSessionRuntime({ contentRuntime });
+    const read = vi.fn(async () => new Uint8Array(3));
+    try {
+      session.enableAdmissionMetrics();
+      await expect(contentRuntime.hashFile(3, read)).rejects.toThrow("exceeds");
+      expect(read).not.toHaveBeenCalled();
+      const recorder = createRecorder(store, { contentRuntime });
+      await expect(recorder.edit("file.bin", read, { size: 3, mtime: 1 })).resolves.toBe(true);
+      expect(read).toHaveBeenCalledOnce();
+      await contentRuntime.hashFile(2, async () => new Uint8Array(2));
+      expect(session.admissionMetrics()).toMatchObject({
+        peakChargedBytes: 3, peakLegacyOverageBytes: 1, admissionGrants: 2,
+      });
+    } finally {
+      await session.dispose();
+    }
   });
 
   it("returns a stale reservation and waits for the grown file to fit before reading", async ({ store }) => {

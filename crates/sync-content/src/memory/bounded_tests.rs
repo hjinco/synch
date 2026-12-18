@@ -13,6 +13,21 @@ fn acquire(owner: &Memory, bytes: f64) -> ContentReservation<Vec<u8>, String> {
 }
 
 #[test]
+fn a_shared_ceiling_must_distinguish_one_more_bounded_byte() {
+    let max = sync_platform::MAX_SAFE_INTEGER;
+    assert!(Memory::new(Some((max + 1) as f64), str::to_owned).is_err());
+    let owner = Memory::new(Some(max as f64), str::to_owned).unwrap();
+    let _large = owner.request_bulk(max - 1).now_or_never().unwrap().unwrap();
+    let last = owner.request_bounded(1).now_or_never().unwrap().unwrap();
+    let next = owner.request_bounded(1);
+    assert_eq!(owner.usage().reserved, max as f64);
+    assert_eq!(owner.pending(), 1);
+    drop(last);
+    drop(next.now_or_never().unwrap().unwrap());
+    assert_eq!(owner.usage().reserved, (max - 1) as f64);
+}
+
+#[test]
 fn impossible_requests_never_enter_the_queue_or_evict_cache_entries() {
     assert!(Memory::bounded(1 << 53, str::to_owned).is_err());
     let owner = budget();
@@ -70,9 +85,9 @@ fn growth_reserves_capacity_before_allocating_and_charges_only_the_increment() {
 
 #[test]
 fn simultaneous_readers_release_buffers_before_queuing_for_a_larger_window() {
-    let owner = budget();
-    let first = acquire(&owner, 5.);
-    let second = acquire(&owner, 5.);
+    let owner = Memory::new(Some(10.), str::to_owned).unwrap();
+    let first = owner.request_bounded(5).now_or_never().unwrap().unwrap();
+    let second = owner.request_bounded(5).now_or_never().unwrap().unwrap();
     first.retain(5.).unwrap();
     second.retain(5.).unwrap();
     let buffer = Rc::new(vec![0; 5]);
@@ -100,6 +115,7 @@ fn simultaneous_readers_release_buffers_before_queuing_for_a_larger_window() {
     let next = b.now_or_never().unwrap().unwrap();
     assert!(next.buffers.is_none());
     next.reservation.retain(10.).unwrap();
+    assert!(next.reservation.retain(1.).is_err());
     drop(next);
     assert_eq!(
         owner.usage(),
@@ -178,4 +194,108 @@ fn dropping_a_growth_future_or_result_discards_the_buffer_before_waking_readers(
         assert_eq!(owner.pending(), 0);
         drop(peer.now_or_never().unwrap().unwrap());
     }
+}
+
+#[test]
+fn bounded_grants_on_a_v2_budget_cannot_inherit_legacy_growth() {
+    let owner = Memory::new(Some(10.), str::to_owned).unwrap();
+    owner.enable_metrics();
+    let cache = owner.create_cache(10).unwrap();
+    cache.put("vault", "a", "m", &vec![1; 6]);
+    let before = owner.metrics();
+    assert!(owner.request_bounded(11).now_or_never().unwrap().is_err());
+    assert_eq!(owner.metrics(), before);
+    assert_eq!(owner.usage().cached, 6.);
+    let held = owner.request_bounded(4).now_or_never().unwrap().unwrap();
+    held.retain(4.).unwrap();
+    assert!(held.clone().retain(1.).is_err());
+    assert_eq!(owner.usage().cached, 6.);
+    assert!(held.try_grow_to(10).unwrap());
+    held.retain(6.).unwrap();
+    assert!(held.try_grow_to(11).is_err());
+    assert_eq!(owner.usage().cached, 0.);
+    assert_eq!(owner.usage().reserved, 10.);
+    assert_eq!(owner.usage().retained, 10.);
+    assert_eq!(owner.metrics().unwrap().peak_legacy_overage, 0.);
+}
+
+#[test]
+fn switching_modes_drains_every_holder_and_rechecks_waiters_in_order() {
+    let owner = Memory::new(Some(10.), str::to_owned).unwrap();
+    let zero = acquire(&owner, 0.);
+    let legacy = acquire(&owner, 2.);
+    let strict = owner.request_bounded(1);
+    let later = owner.request(1.);
+    assert_eq!(owner.pending(), 2);
+    legacy.retain(12.).unwrap();
+    owner.enable_metrics();
+    assert_eq!(owner.metrics().unwrap().peak_legacy_overage, 2.);
+    drop(legacy);
+    assert_eq!(owner.pending(), 2);
+    drop(zero);
+    let grant = strict.now_or_never().unwrap().unwrap();
+    assert_eq!(owner.pending(), 1);
+    assert!(!grant.try_grow_to(2).unwrap());
+    assert!(grant.retain(2.).is_err());
+    drop(grant);
+    let last = later.now_or_never().unwrap().unwrap();
+    last.retain(13.).unwrap();
+    drop(last);
+    assert_eq!(owner.metrics().unwrap().peak_legacy_overage, 3.);
+    assert_eq!(owner.usage().reserved, 0.);
+}
+
+#[test]
+fn cancelling_a_mode_change_unblocks_compatible_work() {
+    let owner = Memory::new(Some(10.), str::to_owned).unwrap();
+    let _legacy = acquire(&owner, 6.);
+    let strict = owner.request_bulk(1);
+    let next = owner.request(4.);
+    assert_eq!(owner.pending(), 2);
+    drop(strict);
+    assert_eq!(owner.pending(), 0);
+    assert_eq!(owner.usage().reserved, 10.);
+    drop(next.now_or_never().unwrap().unwrap());
+}
+
+#[test]
+fn bulk_growth_and_restarts_leave_the_protected_bytes_available() {
+    let caps = ResourceLimits {
+        bytes: 10,
+        protected_bytes: 3,
+        ..Default::default()
+    };
+    let owner = Memory::fixed(
+        FixedProfile::Cli,
+        None,
+        caps,
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    assert!(owner.fits_bulk(7));
+    assert!(!owner.fits_bulk(8));
+    assert!(owner.request_bulk(8).now_or_never().unwrap().is_err());
+    // Fixed profiles charge unclassified v2 transfers and v3 slots together.
+    assert!(owner.request(8.).now_or_never().unwrap().is_err());
+    let first = acquire(&owner, 3.);
+    assert!(first.retain(4.).is_err());
+    let second = owner.request_bulk(2).now_or_never().unwrap().unwrap();
+    assert!(first.try_grow_to(5).unwrap());
+    assert!(!second.try_grow_to(3).unwrap());
+    let protected = owner.request_bounded(3).now_or_never().unwrap().unwrap();
+    assert_eq!(owner.usage().reserved, 10.);
+    let mut restart = Box::pin(second.grow_or_restart(7, ()));
+    assert!(restart.as_mut().now_or_never().is_none());
+    drop(first);
+    let window = restart.now_or_never().unwrap().unwrap();
+    assert!(window.buffers.is_none());
+    drop(protected);
+    assert!(window.reservation.try_grow_to(8).is_err());
+    let extra = owner.request_bulk(1);
+    assert_eq!(owner.pending(), 1);
+    drop(window);
+    drop(extra.now_or_never().unwrap().unwrap());
+    assert_eq!(owner.usage().reserved, 0.);
+    drop(owner.request_bulk(7).now_or_never().unwrap().unwrap());
 }

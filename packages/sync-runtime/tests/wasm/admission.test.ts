@@ -23,7 +23,7 @@ it("matches native admission counts across shared readers and isolates other ses
     releases.push(await holdFileRead(other, 3));
     const read = vi.fn(async () => new Uint8Array(1));
     const waiting = Promise.allSettled([
-      content.hashFile(Number.MAX_SAFE_INTEGER, read),
+      content.hashFile(512 * 1024 ** 2, read),
       other.hashFile(1, read),
     ]);
     await vi.waitFor(() => expect(peer.admissionMetrics()?.admissionWaits).toBe(2));

@@ -80,7 +80,11 @@ export class SyncContentRuntime {
 
   async hashFile(size: number, readBytes: () => Promise<Uint8Array>) {
     return hashLocalFile(this[runtimeBudget], {
-      hashListed: async () => (await this.hashAndReturnBytes(await readBytes())).hash,
+      hashListed: async () => {
+        const bytes = await readBytes();
+        if (bytes.byteLength > size) throw new Error("File exceeds its reservation");
+        return (await this.hashAndReturnBytes(bytes)).hash;
+      },
     }, size);
   }
 

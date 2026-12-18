@@ -59,7 +59,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .host
             .upload_reservation(expected.length)
             .ok_or_else(|| H::invalid("Upload exceeds the device memory budget"))?;
-        let _slot = self.host.budget().request_bounded(bytes).await?;
+        let _slot = self.host.budget().request_bulk(bytes).await?;
         let old = self.edit_snapshot(entry, path, verified).await?;
         if verified.is_some() && old.as_ref() != verified {
             return Err(H::invalid("Queued edit changed during authorization"));

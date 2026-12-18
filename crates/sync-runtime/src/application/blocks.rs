@@ -83,7 +83,7 @@ pub trait Host: Clone + 'static {
         false
     }
     fn upload_reservation(&self, _length: u64) -> Option<u64> {
-        Some(SLOT)
+        self.budget().fits_bulk(SLOT).then_some(SLOT)
     }
     /// Give the host a chance to process cancellation during buffered planning.
     async fn yield_upload(&self) -> Result<(), Self::Error> {

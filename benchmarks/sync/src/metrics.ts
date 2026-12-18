@@ -55,6 +55,7 @@ export class SyncMetrics {
       peakChargedBytes: admission.peakChargedBytes,
       peakRetainedBytes: admission.peakRetainedBytes,
       peakPendingAdmissions: admission.peakPendingAdmissions,
+      peakLegacyOverageBytes: admission.peakLegacyOverageBytes,
       admissionGrants: admission.admissionGrants,
       admissionWaits: admission.admissionWaits,
       admissionCancellations: admission.admissionCancellations,

@@ -20,17 +20,18 @@ impl<K: PartialEq, V> Budget<K, V> {
     pub fn request(
         budget: &SharedBudget<K, V>,
         bytes: f64,
+        policy: Policy,
     ) -> Result<impl Future<Output = Option<Rc<Lease<K, V>>>> + use<K, V>, &'static str> {
-        let bytes = budget.borrow().validate_request(bytes)?;
+        let bytes = budget.borrow().validate_request(bytes, policy)?;
         let slot = Rc::new(RefCell::new(State::Waiting(None)));
-        if budget.borrow_mut().admit(bytes) {
+        if budget.borrow_mut().admit(bytes, policy) {
             slot.replace(State::Active {
                 size: bytes,
                 retained: 0.0,
             });
         } else {
             let mut budget = budget.borrow_mut();
-            budget.waiting.push_back((bytes, slot.clone()));
+            budget.waiting.push_back((bytes, policy, slot.clone()));
             let pending = budget.pending();
             if let Some(metrics) = &mut budget.metrics {
                 metrics.waits = metrics.waits.saturating_add(1);
@@ -42,6 +43,7 @@ impl<K: PartialEq, V> Budget<K, V> {
         let lease = Rc::new(Lease {
             budget: budget.clone(),
             slot,
+            policy,
         });
         Ok(async move {
             let granted = poll_fn(|cx| match &mut *lease.slot.borrow_mut() {
@@ -57,20 +59,25 @@ impl<K: PartialEq, V> Budget<K, V> {
         })
     }
 
-    fn admit(&mut self, bytes: f64) -> bool {
+    fn admit(&mut self, bytes: f64, policy: Policy) -> bool {
         if !self.waiting.is_empty() {
             return false;
         }
-        self.allocate(bytes)
+        self.allocate(bytes, policy)
     }
 
-    fn allocate(&mut self, bytes: f64) -> bool {
-        // An oversized file must run alone, even if another holder uses zero bytes.
-        if !self.make_room(bytes) && (self.active != 0 || self.policy == Policy::Bounded) {
+    fn allocate(&mut self, bytes: f64, policy: Policy) -> bool {
+        // A legacy holder may still charge unexpected growth. Drain the old
+        // mode before switching, even when its remaining grants hold zero bytes.
+        let legacy = policy == Policy::LegacyV2;
+        if self.active != 0 && self.legacy_active != legacy {
+            return false;
+        }
+        if !self.charge(bytes, policy) {
             return false;
         }
         self.active += 1;
-        self.reserved += bytes;
+        self.legacy_active = legacy;
         self.record_charge();
         if let Some(metrics) = &mut self.metrics {
             metrics.grants = metrics.grants.saturating_add(1);
@@ -78,13 +85,27 @@ impl<K: PartialEq, V> Budget<K, V> {
         true
     }
 
+    fn charge(&mut self, bytes: f64, policy: Policy) -> bool {
+        if policy == Policy::Bulk && bytes > self.bulk_limit() - self.bulk_reserved {
+            return false;
+        }
+        if !self.make_room(bytes) && (self.active != 0 || policy != Policy::LegacyV2) {
+            return false;
+        }
+        self.reserved += bytes;
+        if policy == Policy::Bulk {
+            self.bulk_reserved += bytes;
+        }
+        true
+    }
+
     fn drain(&mut self) -> Vec<Waker> {
         let mut wake = Vec::new();
-        while let Some(&(bytes, _)) = self.waiting.front() {
-            if !self.allocate(bytes) {
+        while let Some(&(bytes, policy, _)) = self.waiting.front() {
+            if !self.allocate(bytes, policy) {
                 break;
             }
-            let (_, slot) = self.waiting.pop_front().unwrap();
+            let (_, _, slot) = self.waiting.pop_front().unwrap();
             if let State::Waiting(Some(waker)) = slot.replace(State::Active {
                 size: bytes,
                 retained: 0.0,
@@ -104,7 +125,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             budget
                 .waiting
                 .drain(..)
-                .filter_map(|(_, slot)| match slot.replace(State::Released) {
+                .filter_map(|(_, _, slot)| match slot.replace(State::Released) {
                     State::Waiting(waker) => waker,
                     _ => unreachable!("only waiting slots are queued"),
                 })
@@ -121,6 +142,7 @@ impl<K: PartialEq, V> Budget<K, V> {
 pub struct Lease<K: PartialEq, V> {
     budget: SharedBudget<K, V>,
     slot: Slot,
+    pub(super) policy: Policy,
 }
 
 impl<K: PartialEq, V> Lease<K, V> {
@@ -132,10 +154,10 @@ impl<K: PartialEq, V> Lease<K, V> {
             return Err("Content reservation was released.");
         };
         let mut budget = self.budget.borrow_mut();
-        if budget.policy != Policy::Bounded {
-            return Err("Explicit growth requires a bounded budget.");
+        if self.policy == Policy::LegacyV2 {
+            return Err("Explicit growth requires a bounded reservation.");
         }
-        let total = budget.validate_request(total as f64)?;
+        let total = budget.validate_request(total as f64, self.policy)?;
         if total <= *size {
             return Ok(true);
         }
@@ -143,10 +165,9 @@ impl<K: PartialEq, V> Lease<K, V> {
         if !budget.waiting.is_empty() || extra > budget.limit - budget.reserved {
             return Ok(false);
         }
-        if !budget.make_room(extra) {
+        if !budget.charge(extra, self.policy) {
             return Ok(false);
         }
-        budget.reserved += extra;
         budget.record_charge();
         *size = total;
         Ok(true)
@@ -162,7 +183,7 @@ impl<K: PartialEq, V> Lease<K, V> {
             return Err("Invalid retained byte count.");
         }
         let mut budget = self.budget.borrow_mut();
-        if budget.policy == Policy::Bounded && bytes > *size - *retained {
+        if self.policy != Policy::LegacyV2 && bytes > *size - *retained {
             return Err("Retained bytes exceed the bounded reservation.");
         }
         *retained += bytes;
@@ -189,12 +210,22 @@ impl<K: PartialEq, V> Lease<K, V> {
                 State::Active { size, retained } => {
                     budget.active -= 1;
                     budget.reserved -= size;
+                    if self.policy == Policy::Bulk {
+                        budget.bulk_reserved -= size;
+                    }
                     budget.retained -= retained;
+                    if budget.active == 0 {
+                        // Legacy growth can exceed the safe integer range. Never carry rounding
+                        // residue into the next group of bounded grants.
+                        budget.reserved = 0.;
+                        budget.retained = 0.;
+                        budget.legacy_active = false;
+                    }
                 }
                 State::Waiting(_) => {
                     budget
                         .waiting
-                        .retain(|(_, slot)| !Rc::ptr_eq(slot, &self.slot));
+                        .retain(|(_, _, slot)| !Rc::ptr_eq(slot, &self.slot));
                     budget.record_cancellations(1);
                 }
                 State::Released => return,

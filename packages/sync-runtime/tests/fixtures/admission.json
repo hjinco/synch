@@ -2,6 +2,7 @@
   "peakChargedBytes": 10.0,
   "peakRetainedBytes": 0.0,
   "peakPendingAdmissions": 2,
+  "peakLegacyOverageBytes": 0.0,
   "admissionGrants": 2,
   "admissionWaits": 2,
   "admissionCancellations": 2,

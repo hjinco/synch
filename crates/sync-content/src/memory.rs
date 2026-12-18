@@ -16,7 +16,7 @@ use cache::CacheId;
 /// releasing it invalidates every clone, including those held by suspended work.
 pub trait Reservation {
     type Error;
-    /// Account for additional live bytes. Whole-file operations may outgrow
+    /// Account for additional live bytes. Legacy v2 operations may outgrow
     /// their estimate. Bounded operations must acquire capacity first.
     fn retain(&self, bytes: f64) -> Result<(), Self::Error>;
     fn release(&self);
@@ -34,11 +34,12 @@ pub fn budget(total: Option<f64>, mobile: bool) -> f64 {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Policy {
-    /// v2 reads a whole file. An oversized request runs alone, and an
-    /// underestimate can be charged even after the host allocated the bytes.
-    WholeFile,
-    /// A reader can stop before allocating its next buffer.
+    /// Only v2 may run oversized work alone and charge growth after allocation.
+    LegacyV2,
+    /// A strict grant, independent of whether the host can stream the input.
     Bounded,
+    /// A strict grant that also leaves the protected allowance available.
+    Bulk,
 }
 
 impl Policy {
@@ -46,7 +47,7 @@ impl Policy {
         if !bytes.is_finite() || bytes < 0.0 {
             return Err("Byte reservations must be finite and non-negative.");
         }
-        if self == Self::Bounded
+        if self != Self::LegacyV2
             && (bytes.fract() != 0.0 || bytes > sync_platform::MAX_SAFE_INTEGER as f64)
         {
             return Err("Bounded reservations require a safe integer byte count.");
@@ -76,6 +77,9 @@ pub struct AdmissionMetrics {
     pub peak_retained: f64,
     #[serde(rename = "peakPendingAdmissions")]
     pub peak_pending: usize,
+    /// Highest excess above the ceiling during legacy v2 work.
+    #[serde(rename = "peakLegacyOverageBytes")]
+    pub peak_legacy_overage: f64,
     /// New reservations, including those granted from the queue.
     #[serde(rename = "admissionGrants")]
     pub grants: u64,
@@ -91,15 +95,17 @@ pub struct AdmissionMetrics {
 }
 
 /// K identifies the scope in which V can be reused.
-/// Only active work may wait, and a nonempty queue never coexists with idle bytes.
+/// Queued work can wait on bytes, the bulk allowance or a change of policy.
 struct Budget<K, V> {
     limit: f64,
-    policy: Policy,
+    default_policy: Policy,
+    legacy_active: bool,
+    bulk_reserved: f64,
     fixed: Option<Box<ResourceLimits>>,
     reserved: f64,
     retained: f64,
     active: usize,
-    waiting: VecDeque<(f64, Slot)>,
+    waiting: VecDeque<(f64, Policy, Slot)>,
     caches: HashMap<CacheId, Cache<K, V>>,
     metrics: Option<Box<AdmissionMetrics>>,
     next: u64,
@@ -107,9 +113,17 @@ struct Budget<K, V> {
 
 impl<K: PartialEq, V> Budget<K, V> {
     fn new(limit: f64, policy: Policy) -> Result<Self, &'static str> {
+        let limit = policy.count(limit)?;
+        // Every budget can serve bounded work. At 2^53, adding a single
+        // byte would round back to the ceiling and silently admit it.
+        if limit > sync_platform::MAX_SAFE_INTEGER as f64 {
+            return Err("The byte budget exceeds the safe integer range.");
+        }
         Ok(Self {
-            limit: policy.count(limit)?,
-            policy,
+            limit,
+            default_policy: policy,
+            legacy_active: false,
+            bulk_reserved: 0.,
             fixed: None,
             reserved: 0.0,
             retained: 0.0,
@@ -121,9 +135,18 @@ impl<K: PartialEq, V> Budget<K, V> {
         })
     }
 
-    fn validate_request(&self, bytes: f64) -> Result<f64, &'static str> {
-        let bytes = self.policy.count(bytes)?;
-        if self.policy == Policy::Bounded && bytes > self.limit {
+    fn bulk_limit(&self) -> f64 {
+        self.fixed.as_ref().map_or(self.limit, |limits| {
+            (limits.bytes - limits.protected_bytes) as f64
+        })
+    }
+
+    fn validate_request(&self, bytes: f64, policy: Policy) -> Result<f64, &'static str> {
+        let bytes = policy.count(bytes)?;
+        if policy == Policy::Bulk && bytes > self.bulk_limit() {
+            return Err("Reservation exceeds the bulk byte allowance.");
+        }
+        if policy != Policy::LegacyV2 && bytes > self.limit {
             return Err("Reservation exceeds the byte budget.");
         }
         Ok(bytes)
@@ -150,6 +173,9 @@ impl<K: PartialEq, V> Budget<K, V> {
         let charged = self.reserved();
         let metrics = self.metrics.as_mut().unwrap();
         metrics.peak_charged = metrics.peak_charged.max(charged);
+        if self.legacy_active {
+            metrics.peak_legacy_overage = metrics.peak_legacy_overage.max(charged - self.limit);
+        }
     }
 
     fn record_cancellations(&mut self, count: usize) {

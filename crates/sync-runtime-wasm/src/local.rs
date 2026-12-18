@@ -118,11 +118,20 @@ impl<P> Io<P> {
             || (size >= 0.
                 && size.fract() == 0.
                 && sync_runtime::application::blocks::snapshot_reservation(size as u64)
-                    .is_some_and(|n| self.budget.fits(n)))
+                    .is_some_and(|n| self.budget.fits_bulk(n)))
     }
 
-    fn hash_bytes(&self, size: f64) -> f64 {
-        if self.v3 { 2. * size } else { size }
+    async fn reserve_hash(
+        &self,
+        budget: &ByteBudget,
+        size: f64,
+    ) -> Result<ContentReservation, JsValue> {
+        if self.v3 {
+            // Charge the snapshot and the bridge copy before calling the host.
+            budget.request_bulk(2 * byte_count(size)?).await
+        } else {
+            budget.request(size).await
+        }
     }
 
     pub(crate) fn cipher(&self) -> Result<SyncCipher, JsValue> {
@@ -246,14 +255,19 @@ impl Scan for Scanner {
         (!self.v3 || self.source.can_snapshot()) && self.can_snapshot(file.stat.size)
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
-        self.source
-            .hash_local(
-                budget,
-                file.handle,
-                self.hash_bytes(file.stat.size),
-                self.v3.then_some(file.stat.size),
-            )
-            .await
+        let size = file.stat.size;
+        read::hash_listed(
+            size,
+            async |bytes| self.reserve_hash(budget, bytes).await,
+            async || {
+                local_hash(
+                    self.source
+                        .hash_listed(file.handle, self.v3.then_some(size))
+                        .await?,
+                )
+            },
+        )
+        .await
     }
     fn stale(&self) -> JsValue {
         self.host.stale()
@@ -284,7 +298,13 @@ fn local_hash(value: JsValue) -> Result<String, JsValue> {
         .ok_or_else(|| Error::new("Expected a local file hash").into())
 }
 
-// Single-file callers use the same admission and reader as a full scan.
+fn byte_count(size: f64) -> Result<u64, JsValue> {
+    if !(0.0..=sync_platform::MAX_SAFE_INTEGER as f64).contains(&size) || size.fract() != 0. {
+        return Err(Error::new("Expected a safe integer file size").into());
+    }
+    Ok(size as u64)
+}
+
 #[wasm_bindgen(js_name = hashLocalFile)]
 pub async fn hash_local_file(
     shared: &crate::memory::SharedBudget,
@@ -293,24 +313,8 @@ pub async fn hash_local_file(
 ) -> Result<String, JsValue> {
     let budget = shared.budget();
     budget.check()?;
-    io.hash_local(&budget, 0, size, None).await
-}
-
-impl Listing {
-    async fn hash_local(
-        &self,
-        budget: &ByteBudget,
-        handle: usize,
-        size: f64,
-        limit: Option<f64>,
-    ) -> Result<String, JsValue> {
-        read::hash_listed(
-            size,
-            async |bytes| budget.request(bytes).await,
-            async || local_hash(self.hash_listed(handle, limit).await?),
-        )
-        .await
-    }
+    let _grant = budget.request_bounded(byte_count(size)?).await?;
+    local_hash(io.hash_listed(0, Some(size)).await?)
 }
 
 impl Observer for Io<EventFile> {
@@ -320,7 +324,7 @@ impl Observer for Io<EventFile> {
     }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, JsValue> {
         let size = self.source.initial_size().max(minimum);
-        Ok((size, self.budget.request(self.hash_bytes(size)).await?))
+        Ok((size, self.reserve_hash(&self.budget, size).await?))
     }
     async fn read_file(
         &self,

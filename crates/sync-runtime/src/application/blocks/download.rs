@@ -107,7 +107,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let _slot = self
             .host
             .budget()
-            .request_bounded(reservation.unwrap_or(SLOT))
+            .request_bulk(reservation.unwrap_or(SLOT))
             .await?;
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check(path, false)?;

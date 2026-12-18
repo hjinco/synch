@@ -191,6 +191,7 @@ fn legacy_growth_counts_overages_after_reclaiming_cached_bytes() {
         budget.metrics(),
         Some(AdmissionMetrics {
             peak_charged: 12.,
+            peak_legacy_overage: 2.,
             peak_retained: 12.,
             grants: 1,
             evictions: 2,

@@ -166,7 +166,7 @@ impl blocks::Host for Direct {
         files.deferred_snapshot(error)
     }
     fn upload_reservation(&self, length: u64) -> Option<u64> {
-        blocks::snapshot_reservation(length).filter(|&n| self.budget().fits(n))
+        blocks::snapshot_reservation(length).filter(|&n| self.budget().fits_bulk(n))
     }
     async fn yield_upload(&self) -> Result<()> {
         let files: &VaultFiles = self.policy.host.vault.as_ref();

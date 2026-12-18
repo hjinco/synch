@@ -15,11 +15,11 @@ type Memory = SharedBudget<Scope, Rc<u8>>;
 const SCOPE: Scope = ("vault", "metadata");
 
 fn memory() -> Memory {
-    Rc::new(RefCell::new(Budget::new(10., Policy::WholeFile).unwrap()))
+    Rc::new(RefCell::new(Budget::new(10., Policy::LegacyV2).unwrap()))
 }
 
 fn acquire(b: &Memory, bytes: f64) -> Rc<Lease<Scope, Rc<u8>>> {
-    Budget::request(b, bytes)
+    Budget::request(b, bytes, Policy::LegacyV2)
         .unwrap()
         .now_or_never()
         .unwrap()
@@ -30,9 +30,9 @@ fn acquire(b: &Memory, bytes: f64) -> Rc<Lease<Scope, Rc<u8>>> {
 fn oversized_waiter_blocks_smaller_requests_even_with_a_zero_byte_holder() {
     let b = memory();
     let held = acquire(&b, 0.);
-    let large = Budget::request(&b, 11.).unwrap();
-    let small = Budget::request(&b, 1.).unwrap();
-    assert!(Budget::request(&b, f64::NAN).is_err());
+    let large = Budget::request(&b, 11., Policy::LegacyV2).unwrap();
+    let small = Budget::request(&b, 1., Policy::LegacyV2).unwrap();
+    assert!(Budget::request(&b, f64::NAN, Policy::LegacyV2).is_err());
     assert_eq!(b.borrow().pending(), 2);
     held.release();
     let large = large.now_or_never().unwrap().unwrap();
@@ -49,7 +49,9 @@ fn oversized_waiter_blocks_smaller_requests_even_with_a_zero_byte_holder() {
 fn release_wakes_the_fitting_prefix_and_disposal_cancels_only_waiters() {
     let b = memory();
     let held = acquire(&b, 10.);
-    let requests: Vec<_> = (0..5).map(|_| Budget::request(&b, 3.).unwrap()).collect();
+    let requests: Vec<_> = (0..5)
+        .map(|_| Budget::request(&b, 3., Policy::LegacyV2).unwrap())
+        .collect();
     held.release();
     assert_eq!(b.borrow().pending(), 2);
     Budget::cancel_pending(&b);
@@ -72,8 +74,8 @@ impl Wake for Counter {
 fn dropping_the_head_wakes_a_fitting_waiter_and_dropping_its_grant_returns_bytes() {
     let b = memory();
     let held = acquire(&b, 5.);
-    let large = Budget::request(&b, 11.).unwrap();
-    let mut small = Box::pin(Budget::request(&b, 5.).unwrap());
+    let large = Budget::request(&b, 11., Policy::LegacyV2).unwrap();
+    let mut small = Box::pin(Budget::request(&b, 5., Policy::LegacyV2).unwrap());
     let wakes = Arc::new(Counter::default());
     let waker = Waker::from(wakes.clone());
     assert!(matches!(
@@ -183,7 +185,7 @@ fn active_work_reclaims_only_the_oldest_required_entries_across_bindings() {
     assert!(b.borrow().cached(other, "blob", &SCOPE).is_none());
     assert!(b.borrow().cached(a, "blob", &SCOPE).is_some());
     assert_eq!(b.borrow().reserved(), 10.);
-    let large = Budget::request(&b, 20.).unwrap();
+    let large = Budget::request(&b, 20., Policy::LegacyV2).unwrap();
     assert_eq!(b.borrow().reserved(), 5.);
     held.release();
     let large = large.now_or_never().unwrap().unwrap();
@@ -209,7 +211,7 @@ fn replacement_obeys_both_limits_and_never_waits_or_resurrects_a_closed_cache() 
         .cache(cache, "b".into(), SCOPE, &Rc::new(4), 2);
     assert_eq!(b.borrow().pending(), 0);
     assert_eq!(b.borrow().reserved(), 9.);
-    let next = Budget::request(&b, 2.).unwrap();
+    let next = Budget::request(&b, 2., Policy::LegacyV2).unwrap();
     b.borrow_mut()
         .cache(cache, "b".into(), SCOPE, &Rc::new(5), 1);
     held.release();

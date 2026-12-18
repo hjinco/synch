@@ -134,7 +134,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         };
         let _slot = host
             .budget()
-            .request_bounded(reservation.unwrap_or(SLOT))
+            .request_bulk(reservation.unwrap_or(SLOT))
             .await?;
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;

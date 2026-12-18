@@ -33,7 +33,7 @@ Keep production defaults and wire behavior stable during this phase.
   both policies. Verify with `cargo test --locked -p sync-content memory::`.
 - [x] **F02. Expose local measurements.** The [native](../crates/sync-native/src/session/metrics_tests.rs)
   and [Wasm](../packages/sync-runtime/tests/wasm/admission.test.ts) tests
-  match the [same seven counters and peaks](../packages/sync-runtime/tests/fixtures/admission.json)
+  match the [same counters and peaks](../packages/sync-runtime/tests/fixtures/admission.json)
   and verify budget isolation. [Benchmark tests](../benchmarks/sync/src/metrics.test.ts)
   cover missing transfer measurements and [privacy](#measurements).
 - [x] **F03. Define the fixed policy.** Rust resolves the [initial limits](#initial-limits)
@@ -42,11 +42,13 @@ Keep production defaults and wire behavior stable during this phase.
   [Native](../crates/sync-native/src/session/metrics_tests.rs) and
   [Wasm](../packages/sync-runtime/tests/wasm/fixed-budget.test.ts) open
   a second session at full capacity and verify it waits for the first.
-- [ ] **F04. Separate read strategy from admission policy.** Apply the
-  [byte invariants](#byte-accounting) to bounded grants for both snapshots
-  and streams. Test exact fit, one byte over, contention with legacy work
-  and simultaneous growth. Reading a whole file must never implicitly
-  authorize an oversized grant.
+- [x] **F04. Separate read strategy from admission policy.** Each grant
+  keeps its [byte limits](#byte-accounting) across clones and restarts.
+  [Admission tests](../crates/sync-content/src/memory/bounded_tests.rs)
+  cover v2 contention, cancellation, protected capacity and simultaneous
+  growth. [Uploads](../crates/sync-runtime/src/application/blocks/tests.rs)
+  and [Wasm reads](../packages/sync-runtime/tests/host/content/bytes-in-flight.test.ts)
+  exercise exact fits and reject requests one byte over the limit.
 - [ ] **F05. Tie buffers to grants.** Account for owned capacity, temporary
   copies and cache transfers. Exercise worker handoff, failed allocation,
   late HTTP completion and shutdown. A cancelled consumer cannot return
@@ -220,8 +222,9 @@ a tiny budget but cannot exceed it. A Wasm borrower specifying a lower
 byte cap must use a budget created with that cap. Attaching it to a larger
 fixed budget fails without changing the queue.
 
-F03 enforces the total byte ceiling. The protected share, concurrency
-targets and lookahead limits are inputs to the F06 and F07 schedulers.
+F04 keeps the protected share out of bulk reservations. The queue still
+uses FIFO. F06 adds priority selection and resource permits. F07 limits
+lookahead and concurrent blocks.
 Start with one ordered writer per destination. CPU jobs include hashing,
 partitioning and crypto across workers. Reduce counts to host capacity.
 A count is an upper bound, never a promise of available bytes. Reject
@@ -270,18 +273,23 @@ the simultaneous sum. Adding independent peaks overstates usage.
    For unknown lengths, bound every read. A whole-buffer fallback also
    requires an enforceable upper bound on the complete operation.
 
-The current `request_bounded` checks request size. On a whole-file budget it
-still returns a grant with legacy retention behavior. Record the policy
-on each grant. Both protocols can share scheduling, accounting and the
-Obsidian snapshot reader. The legacy `WholeFile` policy also permits
-oversized exclusive work and growth after allocation. Isolate those
-exceptions to eligible v2 paths during the
-[grace period](sync-v3.md#self-hosted-upgrade-grace-period). Retiring them
-leaves the plugin's whole-file reader in place. When a shared
-budget changes mode, stop admissions, drain active grants and recheck queued
-work before allowing bounded operations. Report legacy overages separately.
-Never grant a v3 operation the oversized exception. Keep old journals
-readable across cutover.
+[Admission](../crates/sync-content/src/memory/admission.rs) records the
+policy on each request and grant. A bounded reader must reserve growth
+before retaining more bytes, including on a budget shared with v2.
+`request_bounded` can use the full ceiling. `request_bulk` also checks the
+combined bulk allowance. The current v3 block slots and Wasm snapshot
+hashes use the bulk allowance. On a fixed profile, unclassified v2 work
+also counts against that allowance. Standalone file hashing uses a
+bounded grant and rejects a larger result before hashing it.
+
+During the [grace period](sync-v3.md#self-hosted-upgrade-grace-period),
+only v2 compatibility grants allow oversized exclusive work or growth
+after allocation. When the head of the queue needs the other policy,
+new requests wait until all active grants drain, including zero-byte
+grants. Recheck the queue after each release or cancellation. Bounded
+and bulk grants can run together. Retiring the v2 exceptions leaves
+Obsidian's whole-file reader in place. Keep old journals readable across
+cutover.
 
 ## Scheduling and backpressure
 
@@ -447,10 +455,13 @@ Each [native](../benchmarks/sync/native-worker.rs) or [Wasm](../benchmarks/sync/
 benchmark sample enables measurements on its existing session budget just
 before transfer, after setup and scanning. The sample JSON includes
 `peakChargedBytes`, `peakRetainedBytes`, `peakPendingAdmissions`,
-`admissionGrants`, `admissionWaits`, `admissionCancellations` and
-`cacheEvictions`. Both revisions in a comparison must provide the admission
-metrics API. A missing transfer snapshot fails the sample. The peaks describe
-budget accounting and can differ from sampled process memory.
+`peakLegacyOverageBytes`, `admissionGrants`, `admissionWaits`,
+`admissionCancellations` and `cacheEvictions`. The legacy peak records
+the largest excess above the ceiling during v2 compatibility work.
+That excess is already included in `peakChargedBytes`. Both revisions
+in a comparison must provide the admission metrics API. A missing transfer
+snapshot fails the sample. The peaks describe budget accounting and can
+differ from sampled process memory.
 
 Call `ByteBudget::enable_metrics()` before the workload and read `metrics()`
 from any clone, even after cancellation. The first call seeds peaks from

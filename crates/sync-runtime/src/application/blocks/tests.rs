@@ -78,9 +78,14 @@ struct Device {
 pub(crate) struct Client(Rc<Device>);
 impl Client {
     fn new(server: &Rc<Server>) -> Self {
+        Self::with_budget(
+            server,
+            ByteBudget::bounded(64 << 20, str::to_owned).unwrap(),
+        )
+    }
+    fn with_budget(server: &Rc<Server>, budget: ByteBudget<Vec<u8>, String>) -> Self {
         let writer = MemoryWriter::default();
         writer.conditional.set(true);
-        let budget = ByteBudget::bounded(64 << 20, str::to_owned).unwrap();
         Self(Rc::new(Device {
             server: server.clone(),
             cursor: Cell::default(),
@@ -213,9 +218,9 @@ impl Host for Client {
             return None;
         }
         if self.0.upload_limit.get() == u64::MAX {
-            return Some(SLOT);
+            return self.budget().fits_bulk(SLOT).then_some(SLOT);
         }
-        snapshot_reservation(length).filter(|&n| self.budget().fits(n))
+        snapshot_reservation(length).filter(|&n| self.budget().fits_bulk(n))
     }
     async fn snapshot(&self, path: &str, limit: u64) -> Result<Vec<u8>, String> {
         self.0.snapshot_reads.set(self.0.snapshot_reads.get() + 1);
@@ -685,4 +690,55 @@ fn buffered_admission_counts_both_live_copies_against_one_budget() {
     assert_eq!(a.upload_reservation(max), Some(64 << 20));
     assert_eq!(a.upload_reservation(max + 1), None);
     assert_eq!(snapshot_reservation(u64::MAX), None);
+}
+
+#[test]
+fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
+    use crate::memory::{FixedProfile, ResourceLimits};
+    use futures_util::FutureExt;
+
+    for (read_limit, required) in [(u64::MAX, SLOT), (4, SLOT + 8)] {
+        for available in [required - 1, required] {
+            let server = Rc::<Server>::default();
+            let caps = ResourceLimits {
+                bytes: available + 1,
+                protected_bytes: 1,
+                ..Default::default()
+            };
+            let budget = ByteBudget::fixed(
+                FixedProfile::Cli,
+                None,
+                caps,
+                Default::default(),
+                str::to_owned,
+            )
+            .unwrap();
+            budget.enable_metrics();
+            let client = Client::with_budget(&server, budget.clone());
+            client.0.upload_limit.set(read_limit);
+            if available < required {
+                assert_eq!(
+                    client.push(0, b"note"),
+                    Err("Upload exceeds the device memory budget".into())
+                );
+                assert_eq!(budget.metrics().unwrap().grants, 0);
+                assert_eq!(client.0.snapshot_reads.get(), 0);
+                assert!(server.requests.borrow().is_empty());
+                continue;
+            }
+
+            // Only the protected byte is free beyond the cost of this upload.
+            let peer = block_on(budget.request_bulk(1)).unwrap();
+            client.write(b"note");
+            let blocks = client.blocks();
+            let mut push = Box::pin(blocks.push(id(2), PATH, 0, FileDigest::of(b"note")));
+            assert!(push.as_mut().now_or_never().is_none());
+            assert_eq!(budget.pending(), 1);
+            assert_eq!(client.0.snapshot_reads.get(), 0);
+            drop(peer);
+            assert_eq!(block_on(push), Ok(33));
+            assert_eq!(budget.metrics().unwrap().peak_charged, required as f64);
+            assert_eq!(budget.usage().reserved, 0.);
+        }
+    }
 }
