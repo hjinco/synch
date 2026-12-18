@@ -30,7 +30,13 @@ Upload recovery and installation recovery remain independent.
    check final length and digest, then use the existing
    [installation checks](sync-v3.md#interruption-and-installation).
 
-If prefix verification, bounded rereads or safe truncation are unavailable,
+The CLI can verify a prefix with bounded reads. Obsidian desktop and
+mobile must admit the **entire staging file**, including any uncommitted
+tail, under the [snapshot rules](sync-runtime.md#obsidian-snapshots).
+If the stage cannot fit, skip the reread and restart from the first block.
+An append API alone cannot verify a saved prefix.
+
+If prefix verification, safe rereads or safe truncation are unavailable,
 restart with fresh staging. Clean up only confirmed operation-owned files.
 Preserve concurrent edits and never append to an installed file. If installation
 already started, resolve that journal before considering a download retry.
@@ -41,7 +47,8 @@ already started, resolve that journal before considering a download retry.
   at the second occurrence of A. Compare the final bytes with a clean download.
 - Interrupt before and after persisting each checkpoint. Test a short,
   corrupted or replaced staging file, extra bytes, disk exhaustion and a
-  host that cannot safely truncate. Verify bounded memory on mobile.
+  host that cannot safely truncate. On both plugin platforms verify an
+  oversized stage triggers a fresh download without a `readBinary()` call.
 - Exercise lease and history expiry, a revoked device, a superseding revision,
   key changes and local edits. Verify no unauthorized reads, premature
   applied cursor advances, duplicate installs or lost edits.

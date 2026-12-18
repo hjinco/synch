@@ -3,14 +3,16 @@
 **Proposal · 2026-12-18** · [Synch v3](sync-v3.md).
 
 The first v3 writer reuses verified blocks and [pages](#page-reuse) on upload.
-Local block reuse on download and selective upload reads can ship later
-using the same protocol, server schema and encrypted formats. Keep the
+On the CLI, local block reuse on download and selective upload reads can
+ship later using the same protocol, server schema and encrypted formats. Keep the
 [runtime limits](sync-runtime.md#byte-accounting) and the existing rules
 for keys, ownership, retries and recovery.
 
 ## Local block reuse
 
-For a manifest download, use the installed revision as an optional source.
+On the CLI, use the installed revision as an optional source for a manifest
+download. In Obsidian, fetch the required blocks from the server. Avoid a
+whole-file read just to recover a range from the installed revision.
 Acquire the normal read lease and verify the target revision, manifest,
 pages and membership even for blocks obtained locally. An authenticated earlier block root or
 manifest for the same vault, entry and content key version can supply
@@ -37,14 +39,19 @@ of each block. Keep the single GET path for direct roots.
 
 ## Selective reads during upload
 
-Keep the [first sequential pass](sync-v3.md#upload-by-root-kind) for
-partitioning and the complete file digest. When the host provides a stable
+On both Obsidian platforms, partition the [`readBinary()` snapshot](sync-runtime.md#obsidian-snapshots)
+and take missing blocks from that buffer. The full allocation stays charged
+while any view is live. A required pre-commit check reads the live file
+again. Reuse can reduce PUTs without reducing the initial local read.
+
+On the CLI, keep the [first sequential pass](sync-v3.md#upload-by-root-kind)
+for partitioning and the complete file digest. When the host provides a stable
 snapshot and bounded random access, use the planned offsets to reread only
 missing blocks on the second pass. Verify each range against its planned
 length and SHA-256 before encryption. Revalidate the source before commit.
 Cancel and replan if its identity changes.
 
-Keep the sequential second pass for hosts without these guarantees.
+Keep the sequential second pass for CLI sources without these guarantees.
 Measure local bytes read separately from bytes uploaded. Both paths must
 reach the same cuts and upload only missing blocks.
 
@@ -125,11 +132,12 @@ layouts, using 3.48 MiB flat and 3.50 MiB hierarchical.
 
 ## Implementation checks
 
-- Compare manifest uploads from stable snapshots and sequential sources.
+- Compare manifest uploads from Obsidian snapshots and CLI sources. Assert
+  one whole read per plugin snapshot regardless of the number of missing blocks.
   Count bytes reread after planning. Change the source between passes and
   verify that the stale plan cannot publish. Check cancellation, a lost
   cancellation response and expiry with outstanding storage I/O.
-- Download `A X C D` over an installed `A B C D`. Require one block GET
+- On the CLI, download `A X C D` over an installed `A B C D`. Require one block GET
   for X plus metadata with verified local ranges. Test shifted offsets,
   repeated IDs, a corrupt range, unavailable range reads, a changed source,
   key rotation and a concurrent local edit. Verify identical output and

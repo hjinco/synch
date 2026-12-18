@@ -14,7 +14,9 @@ keep supported self-hosted v2 servers usable and prompt users to upgrade.
 After cutover, read existing v2 files and history in place and write new
 content in v3. Remove per-file plan limits while enforcing vault quotas
 and format bounds. For the 1 TB vault target, keep work per change
-independent of vault size. Select reads and writes by
+independent of vault size. Both Obsidian clients read local binary files
+through [whole-file snapshots](sync-runtime.md#obsidian-snapshots).
+The CLI supports streaming local reads. Select writes by
 [host capability](sync-runtime.md#host-capabilities).
 
 ## 1. Lessons from drive services
@@ -118,9 +120,10 @@ integration tests. Qualify each host path before changing production defaults.
 
 ### Obsidian snapshots
 
-Use the [snapshot fallback](sync-runtime.md#obsidian-snapshots) only for
-eligible operations. Include [upload compatibility](sync-runtime.md#initial-limits)
-in the device rollout decision.
+Use the same [`readBinary()` path](sync-runtime.md#obsidian-snapshots) on
+desktop and mobile for scans, uploads, verification and recovery. Keep
+Node filesystem access out of the plugin. Include [upload compatibility](sync-runtime.md#initial-limits)
+for v2 and v3 in the device rollout decision.
 
 ### Legacy reads
 
@@ -168,7 +171,8 @@ separately. Verify the client recovers the original receipt after the
 transfer closes.
 
 Extend [Obsidian block reuse](../crates/sync-runtime/src/application/blocks/manifest/source.rs)
-to previous manifests with more than four pages. Keep the index bounded
+to previous manifests with more than four pages. Use the admitted snapshot
+for all block ranges. Keep the index bounded
 and verify the [shared planner](../crates/sync-content/src/v3/plan.rs)
 can reuse the same blocks as the CLI without persisting plaintext.
 
@@ -371,7 +375,8 @@ edges. With 255 shared 4 MiB blocks, a new 4 KiB tail per edit and assumed
 ## 11. Plugin-only mobile support
 
 Apply the same partition rule and block format on every device. A root
-block can reach 8 MiB. Use the [operation matrix](sync-runtime.md#host-capabilities)
+block can reach 8 MiB. Follow the [shared plugin checks](sync-mobile.md)
+and [operation matrix](sync-runtime.md#host-capabilities)
 without requiring a companion service or native extension. Test large
 [streaming downloads](sync-runtime.md#download) independently of upload
 and replacement limits. No local chunker is needed to read v3.
@@ -422,8 +427,8 @@ the grace period.
    transition to v3. Initialize both durable cursors from the last safe
    checkpoint. Exercise paged reconciliation, interruption, moves,
    reinclusion and pending v2 work on CLI, desktop and mobile. Verify
-   vault boundaries and symlink checks on both read paths, open-file
-   identity on the CLI and snapshot checks and events in Obsidian.
+   vault boundaries and symlink handling on both clients, open-file identity
+   on the CLI, and snapshot checks and events on both Obsidian platforms.
 2. **Coordinate the releases.** Make compatible clients available before
    enforcing the [release minimums](#release-checks-during-sync). Keep
    edits pending if no compatible protocol is available.
@@ -488,9 +493,8 @@ caches and journals readable. Never upload local recovery ciphertext.
 
 The first release uses individual HTTP transfers and sequential manifest
 uploads with page reuse. Later proposals cover [client batching](sync-batching.md),
-[local block reuse and selective reads](sync-block-reuse.md#local-block-reuse),
-[resuming manifest downloads](sync-download-resume.md) and
-[mobile file selection](sync-mobile.md).
+[CLI local block reuse and selective reads](sync-block-reuse.md#local-block-reuse)
+and [resuming manifest downloads](sync-download-resume.md).
 
 Evaluate [adaptive scheduling](sync-runtime.md#phase-3-tune-from-measurements)
 after validating the fixed policy. Keep the same cuts, IDs and retry rules
@@ -556,8 +560,10 @@ and Node. A physical 1 TB test vault is unnecessary.
   within quota. Requeue only size-blocked edits. Check quota and format
   failures separately.
 - Compare Wasm and CLI uploads of the same bytes against the same base.
-  Include a multi-cut file under 8 MiB, a larger attachment and a paged
-  manifest. Compare cuts, digests, root kind and reuse decisions.
+  Include a multi-cut file under 8 MiB and a larger attachment that fits
+  the plugin budget. Compare cuts, digests, root kind and reuse decisions.
+  Exercise paged manifests with synthetic records in Wasm and verify
+  oversized local files stay pending without a read.
 - Interrupt real uploads during verification, cancellation and commit.
   Check that a concurrent save survives restart and a lost response.
   Exercise expiry with outstanding storage I/O.

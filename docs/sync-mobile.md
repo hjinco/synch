@@ -1,32 +1,41 @@
-# Mobile file selection for large uploads
+# Obsidian desktop and mobile file checks
 
-**Proposal · 2026-12-18** · Follow-up to [plugin-only mobile support](sync-v3.md#11-plugin-only-mobile-support).
+**Validation plan · 2026-12-18** · [Runtime admission](sync-runtime.md#obsidian-snapshots)
+and [plugin-only mobile support](sync-v3.md#11-plugin-only-mobile-support).
 
-The first v3 plugin keeps an edit pending when it cannot obtain safe,
-repeatable reads from Obsidian. A later release could let the user select
-the source through a file picker on supported devices. This is an upload
-option. Evaluate it as an additional [source capability](sync-runtime.md#host-capabilities).
-Download, replacement and deletion keep their existing checks.
+The same plugin reads local binary content through Obsidian's
+`Vault.readBinary(file)` or `DataAdapter.readBinary(path)` on desktop and
+mobile. This applies to v2 and v3. The earlier file picker proposal is
+retired. Keep the original vault entry and edit base pending when the
+source cannot be read safely.
 
-## Reading the selected file
+## Validation
 
-1. Bind the selection to the pending vault entry and its original edit
-   base. Verify the selected source corresponds to the intended edit.
-   A matching filename or size alone is insufficient. If the plugin cannot
-   establish that match, preserve the edit and leave the operation pending.
-2. Use [File.slice](https://developer.mozilla.org/en-US/docs/Web/API/Blob/slice)
-   to supply the [bounded upload reader](sync-runtime.md#upload) for the
-   normal [upload plan](sync-v3.md#upload-by-root-kind). Recheck the source
-   and the vault entry before commit.
-3. On interruption, revalidate any reselected file against the journal
-   before resuming. Preserve newer edits and reconcile uncertain commits
-   before replacing a plan. Cancellation leaves local files untouched.
+Run the same cases against desktop and mobile profiles. Record the OS,
+Obsidian version, adapter, WebView or Electron version, protocol and budget.
+Use a test adapter that logs call counts and byte lengths without file data
+or paths. Confirm actual memory peaks on devices.
 
-## Validation before enabling
-
-- Verify source identity, repeatable reads and peak memory on each supported
-  OS, Obsidian version and WebView. Include files larger than the memory budget.
-- Exercise cancellation, permission loss, background termination, reselection
-  of a different file with the same name and size, and edits during upload.
-- Confirm unrelated notes keep syncing when selection fails. Never interpret
-  a missing selection as a deletion or silently read an unbounded buffer.
+- **Plugin review.** Run `pnpm lint:obsidian` and inspect the plugin bundle
+  for Node filesystem imports, including lazy and desktop-only paths.
+  With a desktop adapter that exposes an absolute path, verify the plugin
+  still uses only the Obsidian binary reader. Do not offer a picker or
+  require a helper process for oversized files.
+- **Admission.** Test a file at the operation's byte limit and one byte
+  above. Include bridge and transport copies, verification and the note
+  reserve. With bounded admission, a permanent overrun must cause zero
+  reads. Temporary contention must wait and recheck the file before reading.
+- **Lifetime.** Verify one read per snapshot even with many blocks. Track
+  the backing buffer through hashing, worker transfer, encryption and
+  cancellation. A live verification must observe a fresh snapshot.
+- **Races.** Grow, truncate, replace or remove the file while queued and
+  during the read. Reject stale bytes and retain newer edits. Simulate an
+  interrupted scan and verify it cannot trigger a deletion.
+- **Installation.** Test a large new download separately from replacing,
+  moving or deleting an existing file. If an existing file, backup or
+  stage cannot be verified within budget, preserve it and defer the
+  dependent operation. Test disk exhaustion and background termination.
+- **Recovery.** Interrupt v2 and v3 transfers and restart with a changed
+  source. Reconcile uncertain commits. Check that deferred attachments do
+  not prevent unrelated notes from syncing or advance the applied cursor
+  past unresolved work.
