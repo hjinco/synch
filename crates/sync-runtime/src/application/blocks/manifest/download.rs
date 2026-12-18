@@ -57,7 +57,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         drop(guard);
 
-        let stage = self.host.begin_download(path, target.file).await?;
+        let stage = self
+            .host
+            .begin_download(self.grant()?, path, target.file)
+            .await?;
         let root = *remote.content_ref.root_id();
         let mut lease = Lease::new(self, path, false, root, entry, target.revision.revision)?;
         let result = lease
@@ -223,6 +226,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
                 .open_block(block, &bytes)
                 .await
                 .map_err(|e| e.into_host(H::invalid))?;
+            let _plain = engine.grant()?.hold(plain.capacity_bytes())?;
             drop(bytes);
             output.remaining = output
                 .remaining

@@ -28,26 +28,32 @@ impl<H: Host> Files<'_, H> {
             host: self.host,
             reservation: self.reservation.clone(),
         };
-        match stored.intent {
-            Intent::Download(intent) => {
-                download::run(files, entries, intent, stored.source, stored.target).await
-            }
-            Intent::Merge(intent) => merge::run(files, entries, intent).await,
-        }
+        self.reservation
+            .pin()?
+            .scope(async {
+                match stored.intent {
+                    Intent::Download(intent) => {
+                        download::run(files, entries, intent, stored.source, stored.target).await
+                    }
+                    Intent::Merge(intent) => merge::run(files, entries, intent).await,
+                }
+            })
+            .await
     }
 }
 
 /// A journal can carry its own ciphertext or refer to an encrypted cache
 /// entry. Neither source is trusted until the envelope and digest match.
-async fn read_verified<H: BlobIo>(
-    host: &H,
+async fn read_verified<H: Host>(
+    files: &Files<'_, H>,
     blob_id: &str,
     hash: &str,
     load: impl AsyncFnOnce(&str) -> Result<H::Bytes, H::Error>,
     mismatch: &str,
 ) -> Result<H::Bytes, H::Error> {
     let reader = blob::ContentReader {
-        host,
+        host: files.host,
+        hold: files.reservation.pin()?,
         cipher: H::cipher,
         invalid: H::invalid,
     };
@@ -60,14 +66,14 @@ async fn read_verified<H: BlobIo>(
     Ok(result.content.into_bytes())
 }
 
-async fn read_staged<H: BlobIo>(
-    host: &H,
+async fn read_staged<H: Host>(
+    files: &Files<'_, H>,
     ciphertext: H::Bytes,
     blob_id: &str,
     hash: &str,
 ) -> Result<H::Bytes, H::Error> {
     read_verified(
-        host,
+        files,
         blob_id,
         hash,
         async move |_| Ok(ciphertext),

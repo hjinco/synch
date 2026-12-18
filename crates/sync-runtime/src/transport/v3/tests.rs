@@ -187,6 +187,7 @@ impl Host for Mock {
         &self,
         _: &Request,
         _: Option<&Vec<u8>>,
+        _hold: crate::memory::Hold,
         check: Box<dyn Fn() -> Result<()>>,
     ) -> Result<(u16, Reply<Vec<u8>>)> {
         check()?;

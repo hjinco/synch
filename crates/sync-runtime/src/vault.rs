@@ -57,6 +57,25 @@ pub trait Writer {
         expected: &Expected<'_, Self::Bytes, Self::Text>,
         text: &Self::Text,
     ) -> Result<Option<bool>, Self::Error>;
+    /// Hosts with non-cancellable writes carry the hold until settlement.
+    async fn create_held(
+        &self,
+        path: &str,
+        bytes: &Self::Bytes,
+        operation: &str,
+        _hold: crate::memory::Hold,
+    ) -> Result<Option<bool>, Self::Error> {
+        self.create(path, bytes, operation).await
+    }
+    async fn replace_held(
+        &self,
+        path: &str,
+        expected: &Expected<'_, Self::Bytes, Self::Text>,
+        text: &Self::Text,
+        _hold: crate::memory::Hold,
+    ) -> Result<Option<bool>, Self::Error> {
+        self.replace(path, expected, text).await
+    }
 }
 
 pub(crate) fn buffered_download<'a, W: Writer>(

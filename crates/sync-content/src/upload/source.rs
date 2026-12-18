@@ -59,7 +59,10 @@ impl<R> ContentSource<'_, R> {
                     let sizes = WholeV2Sizes::for_upload(LogicalBytes(len as f64));
                     host.observe(transfer, sizes.logical().0);
                     let charge = match data {
-                        SourceData::Bytes(_) => sizes.upload_working_bytes().0,
+                        SourceData::Bytes(ref bytes) => {
+                            sizes.upload_working_bytes().0
+                                + bytes.capacity_bytes().saturating_sub(len) as f64
+                        }
                         SourceData::Digest { .. } => 0.,
                     };
                     reservation.retain(charge)?;
@@ -73,7 +76,7 @@ impl<R> ContentSource<'_, R> {
         let verify = async {
             match data {
                 SourceData::Bytes(bytes) => {
-                    let (hash, bytes) = host.hash(bytes).await?;
+                    let (hash, bytes) = host.hash_held(bytes, reservation.pin()?).await?;
                     Ok((hash, Some(bytes)))
                 }
                 SourceData::Digest { hash, .. } => Ok((hash, None)),

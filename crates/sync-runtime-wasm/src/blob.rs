@@ -44,15 +44,20 @@ impl BlobFetch {
         vault: &str,
         id: &str,
         log: Transfer,
+        hold: sync_runtime::memory::Hold,
     ) -> Result<JsBytes, JsValue> {
         let js = self.blobs();
         downloads
             .download(vault, id, log, async move |request, check| {
                 let check = Closure::wrap(check);
                 match request {
-                    DownloadRequest::V2Blob { vault, id } => {
-                        bytes(wait(js.download(&vault, &id, check.as_ref().unchecked_ref())).await?)
-                    }
+                    DownloadRequest::V2Blob { vault, id } => bytes(
+                        crate::platform::wait_held(
+                            js.download(&vault, &id, check.as_ref().unchecked_ref()),
+                            hold,
+                        )
+                        .await?,
+                    ),
                 }
             })
             .await
@@ -71,7 +76,9 @@ impl Store {
         &self,
         id: &str,
     ) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
-        let row = wait(self.get_blob(id)).await?;
+        let row =
+            crate::platform::wait_held(self.get_blob(id), sync_runtime::memory::Hold::current())
+                .await?;
         if row.is_null() || row.is_undefined() {
             return Ok(None);
         }
@@ -89,9 +96,12 @@ impl Store {
         bytes: &JsBytes,
         now: f64,
     ) -> Result<(), JsValue> {
-        wait(self.put_blob(remote_blob(id, hash, entry, bytes, now)?))
-            .await
-            .map(drop)
+        crate::platform::wait_held(
+            self.put_blob(remote_blob(id, hash, entry, bytes, now)?),
+            sync_runtime::memory::Hold::current(),
+        )
+        .await
+        .map(drop)
     }
 }
 
@@ -161,7 +171,13 @@ impl Fetch for JsFetch {
             .as_string()
             .ok_or_else(|| Error::new("Missing download vault"))?;
         self.js
-            .read(&self.downloads, &vault, blob_id, Transfer::default())
+            .read(
+                &self.downloads,
+                &vault,
+                blob_id,
+                Transfer::default(),
+                Default::default(),
+            )
             .await
     }
 }
@@ -169,12 +185,12 @@ impl Fetch for JsFetch {
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(method, catch, js_name = transferV3)]
-    async fn transfer_v3(
+    fn transfer_v3(
         this: &BlobClient,
         request: JsValue,
         body: Option<js_sys::Uint8Array>,
         check: &js_sys::Function,
-    ) -> Result<JsValue, JsValue>;
+    ) -> Result<Promise, JsValue>;
 }
 
 impl sync_runtime::transport::v3::Host for BlobClient {
@@ -188,18 +204,21 @@ impl sync_runtime::transport::v3::Host for BlobClient {
         &self,
         request: &sync_runtime::transport::v3::Request,
         body: Option<&JsBytes>,
+        hold: sync_runtime::memory::Hold,
         check: Box<dyn Fn() -> Result<(), JsValue>>,
     ) -> Result<(u16, sync_runtime::transport::v3::Reply<JsBytes>), JsValue> {
         use crate::local::{decode, encode};
         use sync_runtime::transport::v3::Reply;
         let check = Closure::wrap(check);
-        let response = self
-            .transfer_v3(
+        let response = crate::platform::wait_held(
+            self.transfer_v3(
                 encode(request)?,
                 body.map(|b| b.0.clone()),
                 check.as_ref().unchecked_ref(),
-            )
-            .await?;
+            ),
+            hold,
+        )
+        .await?;
         let status = decode(get(&response, "status")?)?;
         let reply = if status == 204 {
             Reply::Empty

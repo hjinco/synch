@@ -190,3 +190,30 @@ fn only_congestion_delays_the_ninth_download_until_active_work_drops_below_four(
         }
     }
 }
+
+#[test]
+fn cancelled_consumer_cannot_return_a_body_still_owned_by_the_driver() {
+    use crate::memory::{ByteBudget, Reservation};
+    let runtime = Runtime::default();
+    let driver = Driver::new(runtime.clone());
+    let budget = ByteBudget::<Vec<u8>, String>::bounded(8, str::to_owned).unwrap();
+    let grant = budget.request_bulk(8).now_or_never().unwrap().unwrap();
+    let body = grant.track(vec![1u8; 8]).unwrap();
+    let mut send = Box::pin(driver.upload(Log::default(), async move {
+        assert_eq!(body.as_slice(), [1; 8]);
+        Ok(Outcome::Transferred((), body.len()))
+    }));
+    assert!(send.as_mut().now_or_never().is_none());
+    drop(send);
+    grant.release();
+    let next = budget.request_bulk(8);
+    let mut shutdown = Box::pin(driver.close());
+    assert!(shutdown.as_mut().now_or_never().is_none());
+    assert_eq!(budget.pending(), 1);
+    assert_eq!(budget.usage().retained, 8.);
+    runtime.drain();
+    assert_eq!(shutdown.now_or_never(), Some(()));
+    drop(next.now_or_never().unwrap().unwrap());
+    assert_eq!(budget.usage().retained, 0.);
+    assert_eq!(budget.usage().reserved, 0.);
+}

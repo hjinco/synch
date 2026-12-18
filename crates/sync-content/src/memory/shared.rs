@@ -16,7 +16,7 @@ type Scope = (String, String);
 pub struct ByteBudget<B, E> {
     inner: SharedBudget<Scope, B>,
     closed: Rc<OnceCell<E>>,
-    invalid: fn(&str) -> E,
+    pub(super) invalid: fn(&str) -> E,
 }
 
 impl<B: Bytes + Clone, E> ByteBudget<B, E> {
@@ -197,8 +197,8 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
 
 #[derive(Clone)]
 pub struct ContentReservation<B, E> {
-    lease: Rc<Lease<Scope, B>>,
-    budget: ByteBudget<B, E>,
+    pub(super) lease: Rc<Lease<Scope, B>>,
+    pub(super) budget: ByteBudget<B, E>,
 }
 
 impl<B: Bytes + Clone, E: Clone> ContentReservation<B, E> {
@@ -244,7 +244,7 @@ impl<T, B: Bytes + Clone, E: Clone> ReadWindow<T, ContentReservation<B, E>> {
                 "Cannot restart a shared reservation.",
             ));
         }
-        previous.release();
+        previous.lease.release();
         self.reservation = previous
             .budget
             .request_with(total as f64, previous.lease.policy)
@@ -253,10 +253,13 @@ impl<T, B: Bytes + Clone, E: Clone> ReadWindow<T, ContentReservation<B, E>> {
     }
 }
 
-impl<B, E> Reservation for ContentReservation<B, E> {
+impl<B: 'static, E> Reservation for ContentReservation<B, E> {
     type Error = E;
     fn retain(&self, bytes: f64) -> Result<(), E> {
         self.lease.retain(bytes).map_err(self.budget.invalid)
+    }
+    fn pin(&self) -> Result<super::Hold, E> {
+        self.hold(0)
     }
     fn release(&self) {
         self.lease.release();
@@ -286,7 +289,7 @@ impl<B: Bytes + Clone, E> CiphertextCache<B, E> {
             .cloned()
     }
     pub fn put(&self, vault: &str, id: &str, metadata: &str, bytes: &B) {
-        let size = bytes.len() as u64;
+        let size = bytes.capacity_bytes();
         self.budget.inner.borrow_mut().cache(
             self.id,
             id.into(),
@@ -295,6 +298,26 @@ impl<B: Bytes + Clone, E> CiphertextCache<B, E> {
             size,
         );
     }
+    /// Transfer the allocation to an already admitted retry. No copy is
+    /// made and a mismatched scope cannot consume another vault's entry.
+    pub fn take(&self, vault: &str, id: &str, metadata: &str) -> Option<B> {
+        self.budget
+            .inner
+            .borrow_mut()
+            .take(self.id, id, &(vault.into(), metadata.into()))
+    }
+
+    pub fn put_owned(&self, vault: &str, id: &str, metadata: &str, bytes: B) {
+        let size = bytes.capacity_bytes();
+        self.budget.inner.borrow_mut().cache_with(
+            self.id,
+            id.into(),
+            (vault.into(), metadata.into()),
+            || bytes,
+            size,
+        );
+    }
+
     pub fn forget(&self, id: &str) {
         self.budget.inner.borrow_mut().forget(self.id, id);
     }

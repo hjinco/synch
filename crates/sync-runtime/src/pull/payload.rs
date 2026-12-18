@@ -12,7 +12,6 @@ use crate::{
     vault::merge_working_bytes,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use sync_content::memory::Reservation;
 use sync_platform::Crypto;
 
 /// A cached encrypted blob.
@@ -40,6 +39,7 @@ pub trait Host: crate::vault::VaultContent + sync_content::ports::Stages<Self::E
     async fn download(
         &self,
         blob_id: &str,
+        hold: crate::memory::Hold,
         transfer: &Self::Transfer,
     ) -> Result<Self::Bytes, Self::Error>;
 
@@ -102,9 +102,9 @@ pub(crate) struct Loaded<H: Host> {
 }
 
 pub struct Payload<H: Host> {
-    pub(super) reservation: H::Reservation,
     blobs: RefCell<HashMap<String, Rc<Loaded<H>>>>,
     copies: RefCell<HashMap<String, H::Bytes>>,
+    pub(super) reservation: H::Reservation,
 }
 
 impl<H: Host> Payload<H> {
@@ -151,9 +151,10 @@ impl<H: Host> Payloads<H> {
     }
 
     pub fn release(&self, slot: usize) {
-        if let Some(payload) = self.slots.borrow_mut().remove(&slot) {
-            payload.reservation.release();
-        }
+        // A suspended consumer can still own this payload. Its buffers
+        // precede the reservation in drop order.
+        let payload = self.slots.borrow_mut().remove(&slot);
+        drop(payload);
     }
 
     /// Downloads and the local files that conflict copies or merges may read.

@@ -27,6 +27,7 @@ type Result<T> = std::result::Result<T, JsValue>;
 
 #[derive(Clone)]
 struct Direct {
+    grant: Option<sync_runtime::memory::ContentReservation<JsBytes, JsValue>>,
     policy: FileOperation<Run>,
     socket: Socket,
     cipher: SyncCipher,
@@ -58,6 +59,7 @@ impl blocks::Session for Run {
         Ok((
             vault,
             Direct {
+                grant: None,
                 policy,
                 socket,
                 cipher: crypto::open_cipher(local)?,
@@ -90,6 +92,15 @@ impl blocks::manifest::DownloadBuffer for JsBytes {
 }
 
 impl blocks::Host for Direct {
+    fn for_grant(
+        &self,
+        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
+    ) -> Self {
+        Self {
+            grant: Some(grant.clone()),
+            ..self.clone()
+        }
+    }
     type Error = JsValue;
     type Crypto = CryptoHost;
     type Bytes = JsBytes;
@@ -159,7 +170,13 @@ impl blocks::Host for Direct {
         )
     }
     async fn source(&self, path: &str) -> Result<JsBytes> {
-        self.writer.read_block(path).await
+        let grant = self
+            .grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing block read grant"))?;
+        self.writer
+            .read_block(path, grant.hold(MAX_BLOCK as u64)?)
+            .await
     }
     fn deferred_snapshot(&self, error: &JsValue) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
@@ -173,10 +190,17 @@ impl blocks::Host for Direct {
         files.yield_upload().await?;
         self.budget().check()
     }
-    async fn snapshot(&self, path: &str, limit: u64) -> Result<JsBytes> {
+    async fn snapshot(
+        &self,
+        path: &str,
+        limit: u64,
+        hold: sync_runtime::memory::Hold,
+    ) -> Result<JsBytes> {
         let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
         let files: &VaultFiles = self.policy.host.vault.as_ref();
-        let bytes = crate::platform::bytes(files.read_snapshot(path, limit).await?)?;
+        let bytes = crate::platform::bytes(
+            crate::platform::wait_held(files.read_snapshot(path, limit), hold).await?,
+        )?;
         if bytes.0.length() > limit {
             return Err(invalid("File exceeds snapshot limit"));
         }
@@ -188,7 +212,14 @@ impl blocks::Host for Direct {
     async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64)> {
         let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
         let files: &VaultFiles = self.policy.host.vault.as_ref();
-        let (hash, bytes) = hashed(files.read_and_hash(path, Some(limit)).await?)?;
+        let grant = self
+            .grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing verification grant"))?;
+        let hold = grant.hold(u64::from(limit))?;
+        let (hash, bytes) = hashed(
+            crate::platform::wait_held(files.read_and_hash(path, Some(limit)), hold).await?,
+        )?;
         let length = bytes.0.length();
         if length > limit {
             return Err(invalid("File exceeds snapshot limit"));
@@ -207,17 +238,19 @@ impl blocks::Host for Direct {
     }
     async fn begin_download(
         &self,
+        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
         _path: &str,
         file: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Stage<Self>> {
-        blocks::manifest::BufferedDownload::new::<Self>(file)
+        blocks::manifest::BufferedDownload::new::<Self>(grant, file)
     }
     async fn upload_source(
         &self,
+        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Source<Error = JsValue, Bytes = Self::Bytes>> {
-        blocks::manifest::Buffered::open(self.clone(), path, expected).await
+        blocks::manifest::Buffered::open(self.clone(), grant, path, expected).await
     }
     async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply> {
         self.socket.commit_v3(mutation).await

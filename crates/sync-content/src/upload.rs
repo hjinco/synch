@@ -72,8 +72,9 @@ where
             transfer,
             "encrypt",
             async {
-                host.cipher()
-                    .encrypt_blob(&bytes, blob_id)
+                reservation
+                    .pin()?
+                    .scope(host.cipher().encrypt_blob(&bytes, blob_id))
                     .await
                     .map_err(|error| error.into_host(H::invalid))
             },

@@ -5,6 +5,7 @@ use crate::pull::{Application, AppliedFiles, Check, Conflict, DiskExpectation, R
 use crate::recovery::host::FileIo;
 use crate::store::{EntryRow, Invalid, Op, RemoteRow, Tables, query, read, run};
 use std::collections::HashMap;
+use sync_content::memory::Reservation;
 
 /// Only a guaranteed no-op before the first mutation can be retried in this window.
 #[derive(Default)]
@@ -176,10 +177,15 @@ impl WriteProgress {
                     local,
                     path,
                 } => {
-                    let installed = io
-                        .payload(entry_id)?
-                        .blob(entry_id)?
-                        .replace(&io.recovery_host(check)?, *local)
+                    let payload = io.payload(entry_id)?;
+                    let installed = payload
+                        .reservation
+                        .pin()?
+                        .scope(
+                            payload
+                                .blob(entry_id)?
+                                .replace(&io.recovery_host(check)?, *local),
+                        )
                         .await;
                     self.conditional(io, path, installed)?;
                 }
@@ -192,12 +198,17 @@ impl WriteProgress {
                 }
                 Write::Preserve { entry_id } => {
                     let payload = io.payload(entry_id)?;
-                    result.copies += u64::from(
-                        payload
-                            .blob(entry_id)?
-                            .preserve(&io.recovery_host(check)?, payload.reservation.clone())
-                            .await?,
-                    )
+                    result.copies +=
+                        u64::from(
+                            payload
+                                .reservation
+                                .pin()?
+                                .scope(payload.blob(entry_id)?.preserve(
+                                    &io.recovery_host(check)?,
+                                    payload.reservation.clone(),
+                                ))
+                                .await?,
+                        )
                 }
                 Write::CommitMerge { entry_id } => {
                     io.payload(entry_id)?

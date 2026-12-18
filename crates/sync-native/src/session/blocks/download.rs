@@ -17,6 +17,7 @@ pub(super) struct Download {
     data: File,
     expected: FileDigest,
     index: Option<PlanIndex>,
+    signal: Option<Arc<tokio::sync::oneshot::Sender<()>>>,
 }
 
 #[cfg(unix)]
@@ -62,6 +63,7 @@ pub(super) async fn open(vault: Vault, path: String, expected: FileDigest) -> Re
             data,
             expected,
             index: None,
+            signal: None,
         })
     })
     .await
@@ -106,6 +108,10 @@ async fn publish_blocking(
 }
 
 impl Download {
+    pub(super) fn hold(&mut self, tasks: &LocalTasks<Error>, hold: sync_runtime::memory::Hold) {
+        self.signal = Some(Arc::new(tasks.hold_until_drop(hold)));
+    }
+
     fn install(
         mut self,
         vault: &Vault,
@@ -143,10 +149,12 @@ impl Download {
 
 impl blocks::manifest::Stage<Direct> for Download {
     async fn index(&mut self, records: &[Block]) -> Result<()> {
+        let signal = self.signal.clone();
         let previous = self.index.take();
         let records = records.to_vec();
         self.index = Some(
             blocking(move || {
+                let _signal = signal;
                 let mut db = match previous {
                     Some(db) => db,
                     None => PlanIndex::open()?,

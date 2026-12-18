@@ -228,9 +228,10 @@ pub(super) async fn capture_source<H: FileIo + BlobIo>(
     }
     let blob_id = host.uuid()?;
     files.reservation.retain(bytes.len() as f64 * 4.0)?;
-    let sealed = host
-        .cipher()
-        .encrypt_blob(&bytes, &blob_id)
+    let sealed = files
+        .reservation
+        .pin()?
+        .scope(host.cipher().encrypt_blob(&bytes, &blob_id))
         .await
         .map_err(|error| error.into_host(H::invalid))?;
     Ok(Some(CapturedSource {

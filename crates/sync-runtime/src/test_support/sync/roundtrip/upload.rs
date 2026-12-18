@@ -69,7 +69,14 @@ impl Host for &Device {
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation> {
         self.disk().budget().request(bytes).await
     }
-    async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &Self::Transfer) -> Result<Uploaded> {
+    async fn upload(
+        &self,
+        id: &str,
+        _: &str,
+        b: Vec<u8>,
+        _hold: crate::memory::Hold,
+        _: &Self::Transfer,
+    ) -> Result<Uploaded> {
         if let Some(log) = &self.upload_log {
             log.stages.borrow_mut().push("upload".into());
         }
@@ -79,7 +86,7 @@ impl Host for &Device {
         if self.live.quota_exceeded.get() {
             return Ok(Uploaded::Quota);
         }
-        self.remote.blobs.borrow_mut().insert(id.into(), b.clone());
+        self.remote.blobs.borrow_mut().insert(id.into(), b);
         Ok(Uploaded::Ready)
     }
     fn retry_cache(&self) -> &crate::memory::RetryCache<Vec<u8>, String> {

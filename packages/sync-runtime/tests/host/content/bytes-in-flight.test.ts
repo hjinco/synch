@@ -62,6 +62,8 @@ it("bounds a whole-file read on a shared v2 budget and rejects growth before has
     }
     expect(read).not.toHaveBeenCalled();
     await expect(runtime.hashFile(1, read)).rejects.toThrow("exceeds");
+    const view = new Uint8Array(64).subarray(1, 3);
+    await expect(runtime.hashFile(2, async () => view)).rejects.toThrow("exceeds");
     expect(hash).not.toHaveBeenCalled();
     await expect(runtime.hashFile(2, read)).resolves.toEqual(expect.any(String));
     expect(hash).toHaveBeenCalledOnce();

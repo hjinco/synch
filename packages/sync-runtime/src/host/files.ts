@@ -28,9 +28,12 @@ type Reader = Pick<SyncVaultAccess, "readBytes" | "isExcludedPath" | "areSameFil
 async function withSnapshot<T>(
   bytes: Uint8Array, before: FileSnapshot,
   current: () => Promise<FileSnapshot | null>, changed: () => Error,
-  consume: (bytes: Uint8Array) => Promise<T>,
+  consume: (bytes: Uint8Array) => Promise<T>, maxBytes?: number,
 ) {
   if (bytes.length !== before.size) throw changed();
+  if (maxBytes !== undefined && bytes.buffer.byteLength > maxBytes) {
+    throw new DeferredSnapshotError("Backing buffer exceeds snapshot limit");
+  }
   const result = await consume(bytes);
   const after = await current();
   if (!after || before.size !== after.size || before.mtime !== after.mtime || before.ctime !== after.ctime) {
@@ -52,7 +55,7 @@ async function readVaultFile<T>(
 ) {
   if (maxBytes !== undefined && vault.readBlock) {
     const bytes = await vault.readBlock(path, maxBytes);
-    if (bytes.length > maxBytes) throw new Error("Block exceeds read limit");
+    if (bytes.buffer.byteLength > maxBytes) throw new Error("Block exceeds read limit");
     if (listed && bytes.length !== listed.size) throw new LocalFilesChangedError([path]);
     return consume(bytes);
   }
@@ -68,7 +71,7 @@ async function readVaultFile<T>(
     throw new DeferredSnapshotError("File exceeds snapshot limit");
   }
   const before = { size: current.size, mtime: current.mtime, ctime: current.ctime };
-  return withSnapshot(await read(), before, () => stat(path), changed, consume);
+  return withSnapshot(await read(), before, () => stat(path), changed, consume, maxBytes);
 }
 
 export function hashVaultFile(

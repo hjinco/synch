@@ -1,10 +1,12 @@
 //! Bearer tokens are scoped to one server, remote vault and local replica.
 //! Retry a 401 once and recheck the file operation after acquiring each token.
-use crate::{Error, Result};
+use crate::{Error, LocalTasks, Result};
+use bytes::Bytes;
 use reqwest::{Client, Method, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, time::Duration};
+use sync_runtime::memory::Hold;
 use sync_runtime::transport::{self, v3};
 use zeroize::Zeroizing;
 
@@ -23,6 +25,7 @@ pub struct Access {
     base: String,
     session: Zeroizing<String>,
     client: Client,
+    tasks: Option<LocalTasks<Error>>,
     token: RefCell<Option<Rc<Token>>>,
 }
 fn network(e: reqwest::Error) -> Error {
@@ -57,6 +60,7 @@ impl Access {
         session: Zeroizing<String>,
     ) -> Result<Self> {
         Ok(Self {
+            tasks: None,
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(60))
@@ -70,6 +74,33 @@ impl Access {
             token: Default::default(),
         })
     }
+    pub(crate) fn with_tasks(mut self, tasks: LocalTasks<Error>) -> Self {
+        self.tasks = Some(tasks);
+        self
+    }
+
+    fn body(&self, bytes: Vec<u8>, hold: Hold) -> Bytes {
+        let Some(tasks) = &self.tasks else {
+            // A standalone transport has no session budget.
+            return Bytes::from(bytes);
+        };
+        // reqwest may still own a clone after cancellation or a 401. Only
+        // the final network owner signals the single-threaded ledger.
+        struct Body {
+            bytes: Vec<u8>,
+            _signal: tokio::sync::oneshot::Sender<()>,
+        }
+        impl AsRef<[u8]> for Body {
+            fn as_ref(&self) -> &[u8] {
+                &self.bytes
+            }
+        }
+        Bytes::from_owner(Body {
+            bytes,
+            _signal: tasks.hold_until_drop(hold),
+        })
+    }
+
     pub fn with_cli_version(mut self, version: &'static str) -> Self {
         self.cli_version = Some(version);
         self
@@ -129,7 +160,7 @@ impl Access {
     async fn blob(
         &self,
         id: &str,
-        bytes: Option<&[u8]>,
+        bytes: Option<&Bytes>,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Response> {
         let url = format!("{}{}", self.base, transport::v2::blob_path(&self.vault, id));
@@ -147,7 +178,7 @@ impl Access {
                     request = request
                         .header("content-type", "application/octet-stream")
                         .header("x-blob-size", bytes.len())
-                        .body(bytes.to_vec());
+                        .body(bytes.clone());
                 }
                 request
             })
@@ -195,11 +226,13 @@ impl Access {
     pub async fn upload(
         &self,
         id: &str,
-        bytes: &[u8],
+        bytes: Vec<u8>,
+        hold: Hold,
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<(), sync_runtime::transfer::UploadFailure<Error>> {
         use sync_runtime::transfer::UploadFailure;
-        self.blob(id, Some(bytes), check)
+        let body = self.body(bytes, hold);
+        self.blob(id, Some(&body), check)
             .await
             .map(drop)
             .map_err(|error| {
@@ -226,13 +259,18 @@ const CONTROL_LIMIT: usize = 128 * 1024;
 
 async fn bounded(mut response: Response, limit: usize) -> Result<Vec<u8>> {
     let too_large = || Error::Local("Transfer response exceeds its bound".into());
-    let length = response.content_length().unwrap_or(0);
+    // With chunked encoding, geometric Vec growth could allocate beyond
+    // the admitted limit even for a valid final byte count.
+    let length = response.content_length().unwrap_or(limit as u64);
     if length > limit as u64 {
         return Err(too_large());
     }
-    let mut bytes = Vec::with_capacity(length as usize);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length as usize)
+        .map_err(|_| Error::Local("Cannot allocate transfer response".into()))?;
     while let Some(chunk) = response.chunk().await.map_err(network)? {
-        if chunk.len() > limit - bytes.len() {
+        if chunk.len() > length as usize - bytes.len() {
             return Err(too_large());
         }
         bytes.extend_from_slice(&chunk);
@@ -251,18 +289,20 @@ impl v3::Host for Access {
         &self,
         request: &v3::Request,
         body: Option<&Vec<u8>>,
+        hold: Hold,
         check: Box<dyn Fn() -> Result<()>>,
     ) -> Result<(u16, v3::Reply<Vec<u8>>)> {
         let method = Method::from_bytes(request.method().as_bytes())
             .map_err(|_| Self::invalid("Invalid transfer method"))?;
         let url = format!("{}{}", self.base.trim_end_matches('/'), request.path());
+        let body = body.map(|bytes| self.body(bytes.clone(), hold.clone()));
         let response = self
             .authorized(&check, || {
                 let mut builder = self.client.request(method.clone(), &url);
                 for (&key, value) in request.headers() {
                     builder = builder.header(key, value);
                 }
-                if let Some(bytes) = body {
+                if let Some(bytes) = &body {
                     builder.body(bytes.clone())
                 } else if let Some(json) = request.json_body() {
                     builder.body(json.to_owned())
@@ -290,5 +330,40 @@ impl v3::Host for Access {
             )
         };
         Ok((status, reply))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Executor;
+    use futures_util::FutureExt;
+    use sync_content::memory::{ByteBudget, Reservation};
+
+    #[test]
+    fn late_http_body_clone_keeps_its_charge_across_cancellation() {
+        let mut executor = Executor::default();
+        let tasks = executor.tasks(Error::closed, Error::congested);
+        let access = Access::new(
+            "https://server".into(),
+            "vault".into(),
+            "replica".into(),
+            Zeroizing::new("test".into()),
+        )
+        .unwrap()
+        .with_tasks(tasks);
+        let budget = ByteBudget::<Vec<u8>, String>::bounded(8, str::to_owned).unwrap();
+        let grant = executor.run(budget.request_bulk(8)).unwrap();
+        let body = access.body(vec![7; 8], grant.hold(8).unwrap());
+        let network = body.slice(0..1);
+        drop(body);
+        grant.release();
+        let mut next = Box::pin(budget.request_bulk(8));
+        assert!(next.as_mut().now_or_never().is_none());
+        assert_eq!(budget.usage().retained, 8.);
+        std::thread::spawn(move || drop(network)).join().unwrap();
+        drop(executor.run(next).unwrap());
+        assert_eq!(budget.usage().retained, 0.);
+        assert_eq!(budget.usage().reserved, 0.);
     }
 }

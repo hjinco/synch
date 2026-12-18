@@ -56,13 +56,19 @@ impl Host for JsHost {
     fn observe(&self, transfer: &Transfer, plaintext_bytes: f64) {
         transfer.observe(plaintext_bytes)
     }
-    async fn download(&self, blob_id: &str, transfer: &Transfer) -> Result<JsBytes, JsValue> {
+    async fn download(
+        &self,
+        blob_id: &str,
+        hold: sync_runtime::memory::Hold,
+        transfer: &Transfer,
+    ) -> Result<JsBytes, JsValue> {
         let js: &crate::blob::BlobFetch = self.js.as_ref();
         js.read(
             &self.context.downloads,
             &self.context.vault,
             blob_id,
             transfer.clone(),
+            hold,
         )
         .await
     }

@@ -20,8 +20,11 @@ pub trait Host: ContentHost + sync_content::ports::Read {
     async fn read_for_verification(
         &self,
         path: &str,
+        hold: crate::memory::Hold,
     ) -> Result<upload::SourceData<Self::Bytes>, Self::Error> {
-        self.read(path).await.map(upload::SourceData::Bytes)
+        self.read_held(path, hold)
+            .await
+            .map(upload::SourceData::Bytes)
     }
 
     /// Uploads the ciphertext of the file at `path`.
@@ -29,7 +32,8 @@ pub trait Host: ContentHost + sync_content::ports::Read {
         &self,
         blob_id: &str,
         path: &str,
-        bytes: &Self::Bytes,
+        bytes: Self::Bytes,
+        hold: crate::memory::Hold,
         transfer: &Self::Transfer,
     ) -> Result<Uploaded, Self::Error>;
 
@@ -54,9 +58,9 @@ pub(in crate::push) struct Upload<H: Host> {
     hash: String,
     metadata: String,
     file_limit: V2FileLimit,
-    reservation: H::Reservation,
     pub transfer: H::Transfer,
     bytes: RefCell<Option<H::Bytes>>,
+    reservation: H::Reservation,
 }
 
 impl<H: Host> Upload<H> {
@@ -131,13 +135,14 @@ impl<H: Host> Transfer for Upload<H> {
         let request = upload::Request {
             source: upload::ContentSource {
                 read: async || {
+                    let hold = self.reservation.pin()?;
                     if encrypt {
                         self.host
-                            .read(&self.path)
+                            .read_held(&self.path, hold)
                             .await
                             .map(upload::SourceData::Bytes)
                     } else {
-                        self.host.read_for_verification(&self.path).await
+                        self.host.read_for_verification(&self.path, hold).await
                     }
                 },
                 expected_hash: &self.hash,
@@ -156,22 +161,22 @@ impl<H: Host> Transfer for Upload<H> {
         }
     }
     async fn upload(&self) -> Result<UploadResult, H::Error> {
+        let hold = self.reservation.pin()?;
         let bytes = self
             .bytes
             .borrow()
             .clone()
             .ok_or_else(|| H::invalid("Upload needs a verified encrypted payload."))?;
+        let stored_bytes = StoredBytes(bytes.len() as u64);
         Ok(
             match self
                 .host
-                .upload(&self.blob_id, &self.path, &bytes, &self.transfer)
+                .upload(&self.blob_id, &self.path, bytes, hold, &self.transfer)
                 .await?
             {
                 Uploaded::Ready => UploadResult::Ready(()),
                 Uploaded::Quota => UploadResult::Quota,
-                Uploaded::TooLarge => UploadResult::TooLarge {
-                    stored_bytes: StoredBytes(bytes.len() as u64),
-                },
+                Uploaded::TooLarge => UploadResult::TooLarge { stored_bytes },
             },
         )
     }

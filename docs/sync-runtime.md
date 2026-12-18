@@ -49,10 +49,13 @@ Keep production defaults and wire behavior stable during this phase.
   growth. [Uploads](../crates/sync-runtime/src/application/blocks/tests.rs)
   and [Wasm reads](../packages/sync-runtime/tests/host/content/bytes-in-flight.test.ts)
   exercise exact fits and reject requests one byte over the limit.
-- [ ] **F05. Tie buffers to grants.** Account for owned capacity, temporary
-  copies and cache transfers. Exercise worker handoff, failed allocation,
-  late HTTP completion and shutdown. A cancelled consumer cannot return
-  capacity while the host still holds its bytes.
+- [x] **F05. Tie buffers to grants.** [Buffer tests](../crates/sync-content/src/memory/buffer_tests.rs)
+  cover spare capacity, copies, allocation failure, late results and cache
+  ownership. [Worker handoff](../packages/sync-runtime/tests/host/content/worker-pool.test.ts),
+  [queued transfers](../crates/sync-content/src/transfer/driver/tests.rs),
+  [cancelled PUTs](../crates/sync-runtime/src/application/blocks/tests.rs)
+  and [native HTTP bodies](../crates/sync-native/src/access.rs) exercise
+  cancellation and shutdown while the host still owns bytes.
 - [ ] **F06. Schedule ready work.** Add fixed CPU, disk and HTTP permits
   and [priority selection](#scheduling-and-backpressure) to the Rust runtime.
   Use a deterministic executor to prove a waiting attachment cannot block a
@@ -290,6 +293,40 @@ grants. Recheck the queue after each release or cancellation. Bounded
 and bulk grants can run together. Retiring the v2 exceptions leaves
 Obsidian's whole-file reader in place. Keep old journals readable across
 cutover.
+
+### Buffer ownership
+
+[Charged](../crates/sync-content/src/memory/buffer.rs) keeps storage and
+its charge together. Use `allocate` or `allocate_async` before creating a
+buffer, and `track` for a result produced inside a reserved window. Charge
+the capacity of a native vector or the entire backing ArrayBuffer of a
+view. Keep the logical file length for digests and wire sizes. A failed
+allocation gives back its temporary charge. Existing consumers keep theirs.
+
+A `Hold` accompanies a transfer of ownership. Clones share a charge.
+Reserve a separate charge for a real copy. Explicit release prevents
+further use of the grant. The budget only admits a replacement after
+the last hold drops. If a consumer disappears, drain the outstanding
+[worker or promise](../crates/sync-runtime-wasm/src/platform.rs) and
+discard the result. [WebCrypto](../crates/sync-runtime-wasm/src/crypto_host.rs),
+[the vault writer](../crates/sync-runtime-wasm/src/vault.rs) and journal
+writes can capture the active hold when starting a promise. Restore the previous
+hold on each return from polling so overlapping operations do not
+inherit each other’s reservations. A [native request](../crates/sync-native/src/access.rs)
+signals the local executor when its final body handle drops, including
+after an authentication retry.
+
+For [direct block uploads](../crates/sync-runtime/src/application/blocks/upload.rs),
+an interrupted PUT can move its original ciphertext into the retry cache.
+A matching retry takes ownership without copying. The cache can decline
+an insertion under pressure. Confirmation discards the ciphertext. The
+durable journal remains authoritative in every case.
+
+The v2 working-set estimates and v3 slot sizes still cover internal
+crypto and host scratch space. Retained bytes measure the charges
+tracked by the runtime. They cannot measure the host allocator or
+predict when JavaScript will collect an unreachable buffer. F09 will
+refine the operation costs for small notes.
 
 ## Scheduling and backpressure
 

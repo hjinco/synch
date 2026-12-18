@@ -123,6 +123,7 @@ export function openEvent({ contentRuntime }: SyncContentRuntimeDeps, file: Chan
       if (before && before.size > reserved) return { required: before.size };
       const bytes = await file.readBytes();
       if (refresh && bytes.length > reserved) return { required: bytes.length };
+      if (snapshot && bytes.buffer.byteLength > reserved) return null;
       const result = before && refresh
         ? await hashSnapshot(contentRuntime, bytes, before, refresh, () => new SyncStateChangedError())
         : await contentRuntime.hashAndReturnBytes(bytes);

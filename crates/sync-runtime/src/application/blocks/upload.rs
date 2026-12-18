@@ -24,8 +24,30 @@ enum UploadState {
     ReceiptLookup,
 }
 
+/// An interrupted PUT needs the exact same ciphertext for replay. Move
+/// it back into the evictable cache on failure or cancellation, and discard
+/// it on confirmation. A successful transfer never needs a cache copy.
+struct RetryBody<'a, B: Bytes + Clone, E> {
+    cache: &'a crate::memory::RetryCache<B, E>,
+    vault: &'a str,
+    root: &'a str,
+    metadata: &'a str,
+    bytes: Option<Charged<B>>,
+}
+
+impl<B: Bytes + Clone, E> Drop for RetryBody<'_, B, E> {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.bytes.take() {
+            let (bytes, hold) = buffer.into_parts();
+            drop(hold);
+            self.cache
+                .put_owned(self.vault, self.root, self.metadata, bytes);
+        }
+    }
+}
+
 enum BlockUpload<B> {
-    New(B),
+    New(Charged<B>),
     Reuse,
     Resume,
 }
@@ -59,7 +81,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .host
             .upload_reservation(expected.length)
             .ok_or_else(|| H::invalid("Upload exceeds the device memory budget"))?;
-        let _slot = self.host.budget().request_bulk(bytes).await?;
+        let attempt = self.reserved(bytes).await?;
+        attempt
+            .grant()?
+            .hold(0)?
+            .scope(attempt.push_reserved(entry, path, base, expected, verified))
+            .await
+    }
+
+    async fn push_reserved(
+        &self,
+        entry: Id,
+        path: &str,
+        base: u64,
+        expected: FileDigest,
+        verified: Option<&StateRow>,
+    ) -> Result<u64, H::Error> {
         let old = self.edit_snapshot(entry, path, verified).await?;
         if verified.is_some() && old.as_ref() != verified {
             return Err(H::invalid("Queued edit changed during authorization"));
@@ -130,7 +167,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let mut snapshot = old;
         loop {
             self.check(path, true)?;
-            let mut source = self.host.upload_source(path, expected).await?;
+            let mut source = self
+                .host
+                .upload_source(self.grant()?, path, expected)
+                .await?;
             let plan = self
                 .plan_upload(
                     path,
@@ -342,13 +382,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let body = match origin {
             Origin::Verified => BlockUpload::Reuse,
             Origin::Fresh => {
-                let bytes = source.read(0, block.length).await?;
-                BlockUpload::New(
-                    cipher
-                        .seal_block(block, &bytes)
-                        .await
-                        .map_err(|e| e.into_host(H::invalid))?,
-                )
+                let bytes = self.grant()?.track(source.read(0, block.length).await?)?;
+                let sealed = cipher
+                    .seal_block(block, &bytes)
+                    .await
+                    .map_err(|e| e.into_host(H::invalid))?;
+                BlockUpload::New(self.grant()?.track(sealed)?)
             }
             Origin::Repeated => return Err(H::invalid("Repeated direct root")),
         };
@@ -376,14 +415,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             status["phase"] == "sealed" && status["root"]["state"] == "live"
         };
         let bytes = match body {
-            BlockUpload::New(bytes) => {
-                cache.put(&vault, &root, sealed.wire(), &bytes);
-                Some(bytes)
-            }
+            BlockUpload::New(bytes) => Some(bytes),
             BlockUpload::Reuse => None,
             BlockUpload::Resume => {
                 let request = transfer.status(None, None).map_err(H::invalid)?;
-                Some(match self.send(path, true, request, None).await {
+                let original = match self.send(path, true, request, None).await {
                     Err(error) if H::transfer_closed(&error) => {
                         cache.forget(&root);
                         return Ok(UploadState::ReceiptLookup);
@@ -392,7 +428,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                         // A sealed transfer leaves the cache before commit. If the
                         // bytes are gone, only replay the original mutation for
                         // receipt lookup. Never encrypt a second body for this ID.
-                        let Some(original) = cache.get(&vault, &root, sealed.wire()) else {
+                        let Some(original) = cache.take(&vault, &root, sealed.wire()) else {
                             return Ok(UploadState::ReceiptLookup);
                         };
                         original
@@ -408,25 +444,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                             && status["root"]["state"] == "missing" =>
                     {
                         cache
-                            .get(&vault, &root, sealed.wire())
+                            .take(&vault, &root, sealed.wire())
                             .ok_or_else(|| H::invalid("Original block ciphertext unavailable"))?
                     }
                     _ => return Err(H::invalid("Unresolved block transfer")),
-                })
+                };
+                Some(self.grant()?.track(original)?)
             }
         };
+        let mut retry = RetryBody {
+            cache: &cache,
+            vault: &vault,
+            root: &root,
+            metadata: sealed.wire(),
+            bytes,
+        };
+        let bytes = retry.bytes.as_deref();
         let request = transfer
             .begin(
                 target.revision.entry_id,
                 transfer.transfer,
                 target.revision.revision - 1,
                 target.file.length as usize + OVERHEAD,
-                bytes.as_ref().map_or(http::Root::ReuseBlock, |b| {
+                bytes.map_or(http::Root::ReuseBlock, |b| {
                     http::Root::Block(FileDigest::from_buffer(b).sha256)
                 }),
             )
             .map_err(H::invalid)?;
-        match self.send(path, true, request, bytes.as_ref()).await? {
+        match self.send(path, true, request, bytes).await? {
             // A repeated PUT can also find a receipt. Still require the
             // identity-bound WebSocket acknowledgement before local success.
             Reply::Json(status)
@@ -434,7 +479,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     || (status["phase"] == "receipt"
                         && status["transferId"] == transfer.transfer.to_string()) =>
             {
-                cache.forget(&root);
+                retry.bytes = None;
                 Ok(UploadState::Sealed)
             }
             _ => Err(H::invalid("Block transfer is not sealed for this edit")),

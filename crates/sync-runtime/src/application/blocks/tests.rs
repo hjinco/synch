@@ -29,6 +29,8 @@ struct Server {
     puts: Cell<u32>,
     gets: Cell<u32>,
     lose_put: Cell<bool>,
+    stall_put: Cell<bool>,
+    late_body: RefCell<Option<(Vec<u8>, Hold)>>,
     wrong_ack: Cell<bool>,
     edit_on_put: Cell<bool>,
     open: Cell<bool>,
@@ -106,6 +108,7 @@ impl Client {
     }
     fn blocks(&self) -> Blocks<'_, Self, Memory> {
         Blocks {
+            grant: None,
             host: self.clone(),
             tables: &self.0.tables,
             coordinator: &self.0.coordinator,
@@ -222,7 +225,12 @@ impl Host for Client {
         }
         snapshot_reservation(length).filter(|&n| self.budget().fits_bulk(n))
     }
-    async fn snapshot(&self, path: &str, limit: u64) -> Result<Vec<u8>, String> {
+    async fn snapshot(
+        &self,
+        path: &str,
+        limit: u64,
+        _hold: crate::memory::Hold,
+    ) -> Result<Vec<u8>, String> {
         self.0.snapshot_reads.set(self.0.snapshot_reads.get() + 1);
         let files = self.writer().files.borrow();
         let bytes = files.get(path).ok_or("Missing snapshot")?;
@@ -232,7 +240,7 @@ impl Host for Client {
         Ok(bytes.clone())
     }
     async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64), String> {
-        let file = FileDigest::from_buffer(&self.snapshot(path, limit).await?);
+        let file = FileDigest::from_buffer(&self.snapshot(path, limit, Default::default()).await?);
         Ok((digest(&file.sha256), file.length))
     }
     fn supports_move(&self, length: u64) -> bool {
@@ -243,18 +251,20 @@ impl Host for Client {
     }
     async fn begin_download(
         &self,
+        grant: &crate::memory::ContentReservation<Self::Bytes, Self::Error>,
         _path: &str,
         file: FileDigest,
     ) -> Result<impl manifest::Stage<Self>, String> {
-        manifests::Sink::open(self, file)
+        manifests::Sink::open(self, grant, file)
     }
     async fn upload_source(
         &self,
+        grant: &crate::memory::ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: sync_content::v3::FileDigest,
     ) -> std::result::Result<impl manifest::Source<Error = String, Bytes = Self::Bytes>, String>
     {
-        manifests::Snapshot::open(self.clone(), path, expected).await
+        manifests::Snapshot::open(self.clone(), grant, path, expected).await
     }
     async fn commit(&self, item: V3Mutation<'_>) -> Result<BatchReply, String> {
         let s = &self.0.server;
@@ -302,6 +312,7 @@ impl http::Host for Client {
         &self,
         r: &http::Request,
         body: Option<&Vec<u8>>,
+        hold: Hold,
         check: Box<dyn Fn() -> Result<(), String>>,
     ) -> Result<(u16, Reply<Vec<u8>>), String> {
         check()?;
@@ -328,6 +339,10 @@ impl http::Host for Client {
                         h["x-synch-cipher-sha256"],
                         digest(&FileDigest::from_buffer(bytes).sha256)
                     );
+                    if s.stall_put.take() {
+                        s.late_body.replace(Some((bytes.clone(), hold)));
+                        return std::future::pending().await;
+                    }
                     s.puts.set(s.puts.get() + 1);
                     s.body.replace(bytes.clone());
                 } else {
@@ -741,4 +756,32 @@ fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
             assert_eq!(budget.usage().reserved, 0.);
         }
     }
+}
+
+#[test]
+fn cancelled_put_keeps_the_transport_copy_and_returns_the_original_to_cache() {
+    use futures_util::FutureExt;
+    let server = Rc::<Server>::default();
+    let client = Client::new(&server);
+    let budget = client.budget();
+    client.write(b"note");
+    server.stall_put.set(true);
+    let blocks = client.blocks();
+    let mut push = Box::pin(blocks.push(id(2), PATH, 0, FileDigest::of(b"note")));
+    assert!(push.as_mut().now_or_never().is_none());
+    let size = server.late_body.borrow().as_ref().unwrap().0.len() as f64;
+    assert_eq!(budget.usage().retained, 2. * size);
+    assert_eq!(budget.usage().cached, 0.);
+    drop(push);
+    assert_eq!(budget.usage().retained, size);
+    assert_eq!(budget.usage().cached, size);
+    assert_eq!(budget.usage().reserved, SLOT as f64);
+    let next = budget.request_bulk(SLOT);
+    assert_eq!(budget.pending(), 1);
+    drop(server.late_body.take());
+    drop(next.now_or_never().unwrap().unwrap());
+    assert_eq!(budget.usage().reserved, 0.);
+    assert_eq!(budget.usage().retained, 0.);
+    assert!(client.state().dirty.is_some());
+    assert_eq!(client.state().base.revision, 0);
 }

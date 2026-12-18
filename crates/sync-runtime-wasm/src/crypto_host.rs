@@ -44,6 +44,9 @@ impl Bytes for JsBytes {
     fn len(&self) -> usize {
         self.0.length() as usize
     }
+    fn capacity_bytes(&self) -> u64 {
+        self.0.buffer().byte_length() as u64
+    }
     fn read(&self, offset: usize, out: &mut [u8]) {
         self.0
             .subarray(offset as u32, (offset + out.len()) as u32)
@@ -67,7 +70,8 @@ fn array(bytes: &[u8]) -> Uint8Array {
 }
 
 async fn bytes(promise: Result<Promise, JsValue>) -> Result<JsBytes, JsValue> {
-    JsFuture::from(promise?)
+    sync_runtime::memory::Hold::current()
+        .until(JsFuture::from(promise?), wasm_bindgen_futures::spawn_local)
         .await?
         .dyn_into()
         .map(JsBytes)

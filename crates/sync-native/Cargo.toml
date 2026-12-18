@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+bytes = "1.9"
 sync-content = { path = "../sync-content" }
 sync-platform = { path = "../sync-platform", features = ["native-crypto"] }
 sha2 = "0.10"

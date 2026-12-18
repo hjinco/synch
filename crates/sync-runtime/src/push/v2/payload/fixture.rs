@@ -53,6 +53,9 @@ impl Reservation for &Fake {
         self.retained.borrow_mut().push(bytes);
         Ok(())
     }
+    fn pin(&self) -> Result<sync_content::memory::Hold, Self::Error> {
+        Ok(Default::default())
+    }
     fn release(&self) {
         self.record("release");
     }
@@ -101,14 +104,25 @@ impl<'a> Host for &'a Fake {
         self.reserved.borrow_mut().push(bytes);
         Ok(*self)
     }
-    async fn read_for_verification(&self, _: &str) -> Result<upload::SourceData<Vec<u8>>, String> {
+    async fn read_for_verification(
+        &self,
+        _: &str,
+        _hold: crate::memory::Hold,
+    ) -> Result<upload::SourceData<Vec<u8>>, String> {
         self.record("digest");
         Ok(upload::SourceData::Digest {
             hash: sha(&self.file),
             len: self.file.len() as u64,
         })
     }
-    async fn upload(&self, blob: &str, _: &str, _: &Vec<u8>, _: &()) -> Result<Uploaded, String> {
+    async fn upload(
+        &self,
+        blob: &str,
+        _: &str,
+        _: Vec<u8>,
+        _hold: crate::memory::Hold,
+        _: &(),
+    ) -> Result<Uploaded, String> {
         self.record(format!("upload {blob}"));
         self.attempts.set(self.attempts.get() + 1);
         self.gate.wait().await;

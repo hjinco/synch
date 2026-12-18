@@ -48,17 +48,40 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 async fn blocking_read<T: Send + 'static>(
     work: impl FnOnce(&dyn Fn() -> Result<()>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    let (reader, job) = start_read(work);
+    let result = job.await.map_err(|e| Error::Local(e.to_string()))?;
+    drop(reader);
+    result
+}
+
+async fn blocking_read_held<T: Send + 'static>(
+    tasks: &LocalTasks<Error>,
+    hold: sync_runtime::memory::Hold,
+    work: impl FnOnce(&dyn Fn() -> Result<()>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (reader, job) = start_read(work);
+    let result = hold
+        .until(job, |job| tasks.spawn(job))
+        .await
+        .map_err(|e| Error::Local(e.to_string()))?;
+    drop(reader);
+    result
+}
+
+fn start_read<T: Send + 'static>(
+    work: impl FnOnce(&dyn Fn() -> Result<()>) -> Result<T> + Send + 'static,
+) -> (std::sync::Arc<()>, tokio::task::JoinHandle<Result<T>>) {
     let reader = std::sync::Arc::new(());
     let active = std::sync::Arc::downgrade(&reader);
-    blocking(move || {
+    let job = tokio::task::spawn_blocking(move || {
         work(&|| {
             if active.strong_count() == 0 {
                 return Err(Error::closed());
             }
             Ok(())
         })
-    })
-    .await
+    });
+    (reader, job)
 }
 
 #[cfg(test)]
@@ -188,7 +211,7 @@ impl Run {
             engine: Default::default(),
             vault,
             store: store.clone(),
-            access: Rc::new(access),
+            access: Rc::new(access.with_tasks(tasks.clone())),
             cipher: Rc::new(Cipher::new(
                 MappedCrypto(|e| Error::Local(e.to_string())),
                 key,

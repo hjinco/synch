@@ -33,7 +33,12 @@ impl<H: Host> Payloads<H> {
             return Err(H::invalid("Incomplete pull merge plan"));
         };
         let host = &self.host;
-        let Some((Some(cached_hash), cached)) = host.cached(base_blob).await? else {
+        let Some((Some(cached_hash), cached)) = payload
+            .reservation
+            .pin()?
+            .scope(host.cached(base_blob))
+            .await?
+        else {
             return Ok(None);
         };
         if &cached_hash != base_hash || !host.exists(path).await? {
@@ -42,9 +47,10 @@ impl<H: Host> Payloads<H> {
         payload
             .reservation
             .retain(merge_working_bytes(cached.len() as f64).0)?;
-        let base_bytes = host
-            .cipher()
-            .decrypt_blob(&cached, base_blob)
+        let base_bytes = payload
+            .reservation
+            .pin()?
+            .scope(host.cipher().decrypt_blob(&cached, base_blob))
             .await
             .map_err(|error| error.into_host(H::invalid))?;
         let local = self.read(&payload, path).await?;
@@ -55,12 +61,14 @@ impl<H: Host> Payloads<H> {
         if std::str::from_utf8(&local_text).is_err() {
             return Err(H::invalid("Invalid UTF-8 in clean merge source"));
         }
-        let (merged_hash, merged) = host.hash(H::Bytes::from_vec(merged)).await?;
+        let (merged_hash, merged) = host
+            .hash_held(H::Bytes::from_vec(merged), payload.reservation.pin()?)
+            .await?;
         let keep_source = !host.comparable(&local, path)?;
         let prepared = if merged_hash == remote_hash && !keep_source {
             Prepared::RemoteText { source: local }
         } else {
-            let (source_hash, local) = host.hash(local).await?;
+            let (source_hash, local) = host.hash_held(local, payload.reservation.pin()?).await?;
             let intent = self
                 .intent(
                     &payload,
@@ -114,8 +122,10 @@ impl<H: Host> Payloads<H> {
             .reservation
             .retain((local.len() + merged.len()) as f64 * 4.0)?;
         let seal = async |bytes: &H::Bytes, id: &str| {
-            cipher
-                .encrypt_blob(bytes, id)
+            payload
+                .reservation
+                .pin()?
+                .scope(cipher.encrypt_blob(bytes, id))
                 .await
                 .map(|sealed| STANDARD.encode(sealed.to_vec()))
                 .map_err(|error| error.into_host(H::invalid))

@@ -65,7 +65,7 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn get(this: &JournalTable, id: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn put(this: &JournalTable, intent: JsValue) -> Result<(), JsValue>;
+    fn put(this: &JournalTable, intent: JsValue) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn remove(this: &JournalTable, id: &str) -> Result<(), JsValue>;
 
@@ -163,7 +163,12 @@ impl JournalIo<JsValue, JsBytes> for JsRecovery<'_> {
                 }
             }
         }
-        self.context.tables.journals()?.put(intent).await
+        wait_held(
+            self.context.tables.journals()?.put(intent),
+            sync_runtime::memory::Hold::current(),
+        )
+        .await
+        .map(drop)
     }
     async fn remove_journal(&self, id: &str) -> Result<(), JsValue> {
         self.context.tables.remove_journal(id).await
@@ -213,9 +218,10 @@ impl FileIo for JsRecovery<'_> {
     ) -> Result<bool, JsValue> {
         vault::writable(&Primitives::writer(self.js.as_ref()), path)?;
         boolean(
-            wait(
+            wait_held(
                 self.js
                     .replace_attachment(operation, path, expected, target, &content.bytes().0),
+                sync_runtime::memory::Hold::current(),
             )
             .await?,
         )

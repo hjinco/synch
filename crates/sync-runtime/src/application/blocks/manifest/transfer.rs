@@ -42,7 +42,7 @@ fn blocks(records: &[Block], creates: &BTreeSet<Id>) -> Vec<Child> {
     distinct.into_values().collect()
 }
 
-pub(super) struct Transfer<'a, 't, H, T, S> {
+pub(super) struct Transfer<'a, 't, H: Host, T, S> {
     engine: &'a Blocks<'t, H, T>,
     target: &'a File,
     upload: http::Upload,
@@ -250,6 +250,7 @@ impl<
     }
 
     async fn put(&self, id: Id, kind: ObjectKind, bytes: H::Bytes) -> Result<(), H::Error> {
+        let bytes = self.engine.grant()?.track(bytes)?;
         let parent = match kind {
             ObjectKind::Block { page } => page,
             _ => None,
@@ -260,7 +261,7 @@ impl<
                 id,
                 kind,
                 bytes.len(),
-                FileDigest::from_buffer(&bytes).sha256,
+                FileDigest::from_buffer(&*bytes).sha256,
             )
             .map_err(H::invalid)?;
         // Retain just this ciphertext while resolving an ambiguous PUT.
@@ -298,7 +299,10 @@ impl<
         }
         for (&block, origin) in records.iter().zip(origins) {
             self.engine.check(&self.target.path, true)?;
-            let bytes = self.source.read(offset, block.length).await?;
+            let bytes = self
+                .engine
+                .grant()?
+                .track(self.source.read(offset, block.length).await?)?;
             offset += u64::from(block.length);
             if *origin == Origin::Fresh {
                 let cipher = self
@@ -314,7 +318,7 @@ impl<
                 drop(bytes);
                 self.put(block.id, ObjectKind::Block { page }, sealed)
                     .await?;
-            } else if FileDigest::from_buffer(&bytes) != block.file() {
+            } else if FileDigest::from_buffer(&*bytes) != block.file() {
                 return Err(H::invalid("Reused block changed during upload"));
             }
         }

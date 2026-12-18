@@ -35,15 +35,19 @@ impl DownloadBuffer for Vec<u8> {
 pub struct BufferedDownload<B> {
     bytes: B,
     filled: usize,
+    hold: Hold,
 }
-impl<B: DownloadBuffer> BufferedDownload<B> {
-    pub fn new<H: Host<Bytes = B>>(file: FileDigest) -> Result<Self, H::Error> {
+impl<B: DownloadBuffer + 'static> BufferedDownload<B> {
+    pub fn new<H: Host<Bytes = B>>(grant: &Grant<H>, file: FileDigest) -> Result<Self, H::Error> {
         if file.length > MAX_BLOCK as u64 {
             return Err(H::invalid("Streaming manifest installation unavailable"));
         }
+        let buffer = grant.allocate(file.length, || Ok(B::allocate(file.length as usize)))?;
+        let (bytes, hold) = buffer.into_parts();
         Ok(Self {
-            bytes: B::allocate(file.length as usize),
+            bytes,
             filled: 0,
+            hold,
         })
     }
 }
@@ -91,10 +95,12 @@ where
             host.budget().check()?;
             host.session(path, false)?;
             writer
-                .replace(path, &vault::Expected::Bytes(&current), &text)
+                .replace_held(path, &vault::Expected::Bytes(&current), &text, self.hold)
                 .await?
         } else {
-            writer.create(path, &bytes, &operation.to_string()).await?
+            writer
+                .create_held(path, &bytes, &operation.to_string(), self.hold)
+                .await?
         };
         Ok(result == Some(true))
     }

@@ -42,14 +42,23 @@ pub struct PagePlan {
 pub struct Buffered<H: Host> {
     host: H,
     path: String,
-    bytes: Option<H::Bytes>,
+    bytes: Option<Charged<H::Bytes>>,
     expected: FileDigest,
     pages: Pages,
 }
 
 impl<H: Host> Buffered<H> {
-    pub async fn open(host: H, path: &str, expected: FileDigest) -> Result<Self, H::Error> {
-        let bytes = host.snapshot(path, expected.length).await?;
+    pub async fn open(
+        host: H,
+        grant: &Grant<H>,
+        path: &str,
+        expected: FileDigest,
+    ) -> Result<Self, H::Error> {
+        let bytes = grant
+            .allocate_async(expected.length, async |hold| {
+                host.snapshot(path, expected.length, hold).await
+            })
+            .await?;
         if bytes.len() as u64 != expected.length {
             return Err(H::invalid("Upload source changed"));
         }

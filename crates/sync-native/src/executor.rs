@@ -31,6 +31,20 @@ impl Executor {
 }
 
 impl<E> LocalTasks<E> {
+    /// The sender can cross threads, while the ledger stays local. Drop it
+    /// after the final byte owner, including on cancellation and panic.
+    pub(crate) fn hold_until_drop(
+        &self,
+        hold: sync_runtime::memory::Hold,
+    ) -> tokio::sync::oneshot::Sender<()> {
+        let (signal, finished) = tokio::sync::oneshot::channel();
+        self.spawn(async move {
+            let _ = finished.await;
+            drop(hold);
+        });
+        signal
+    }
+
     pub fn spawn(&self, task: impl Future<Output = ()> + 'static) {
         self.spawner
             .spawn_local(task)

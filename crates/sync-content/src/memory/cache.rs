@@ -21,11 +21,11 @@ pub(super) struct Cache<K, V> {
 }
 
 impl<K, V> Cache<K, V> {
-    fn remove(&mut self, id: &str) {
-        if let Some(entry) = self.entries.remove(id) {
-            self.order.remove(&entry.order);
-            self.retained -= entry.size;
-        }
+    fn remove(&mut self, id: &str) -> Option<V> {
+        let entry = self.entries.remove(id)?;
+        self.order.remove(&entry.order);
+        self.retained -= entry.size;
+        Some(entry.value)
     }
 
     fn evict(&mut self, metrics: Option<&mut AdmissionMetrics>) {
@@ -67,6 +67,11 @@ impl<K: PartialEq, V> Budget<K, V> {
         (&entry.scope == scope).then_some(&entry.value)
     }
 
+    pub fn take(&mut self, cache: CacheId, id: &str, scope: &K) -> Option<V> {
+        self.cached(cache, id, scope)?;
+        self.caches.get_mut(&cache)?.remove(id)
+    }
+
     pub fn forget(&mut self, cache: CacheId, id: &str) {
         if let Some(cache) = self.caches.get_mut(&cache) {
             cache.remove(id);
@@ -92,6 +97,17 @@ impl<K: PartialEq, V> Budget<K, V> {
     where
         V: Clone,
     {
+        self.cache_with(cache, id, scope, || value.clone(), size);
+    }
+
+    pub fn cache_with(
+        &mut self,
+        cache: CacheId,
+        id: String,
+        scope: K,
+        value: impl FnOnce() -> V,
+        size: u64,
+    ) {
         if !self.waiting.is_empty() {
             return;
         }
@@ -114,7 +130,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             id,
             Entry {
                 scope,
-                value: value.clone(),
+                value: value(),
                 size,
                 order,
             },

@@ -1,7 +1,7 @@
 //! Rust and Wasm callers join one FIFO before the executor polls their futures.
 use super::{Budget, Policy};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     future::poll_fn,
     rc::Rc,
     task::{Poll, Waker},
@@ -44,6 +44,8 @@ impl<K: PartialEq, V> Budget<K, V> {
             budget: budget.clone(),
             slot,
             policy,
+            pins: Cell::default(),
+            released: Cell::default(),
         });
         Ok(async move {
             let granted = poll_fn(|cx| match &mut *lease.slot.borrow_mut() {
@@ -143,12 +145,17 @@ pub struct Lease<K: PartialEq, V> {
     budget: SharedBudget<K, V>,
     slot: Slot,
     pub(super) policy: Policy,
+    pins: Cell<usize>,
+    released: Cell<bool>,
 }
 
 impl<K: PartialEq, V> Lease<K, V> {
     /// Grow to a total size without jumping the queue or disturbing caches
     /// when the other active grants leave too little room.
     pub fn try_grow_to(&self, total: u64) -> Result<bool, &'static str> {
+        if self.released.get() {
+            return Err("Content reservation was released.");
+        }
         let mut state = self.slot.borrow_mut();
         let State::Active { size, .. } = &mut *state else {
             return Err("Content reservation was released.");
@@ -174,6 +181,9 @@ impl<K: PartialEq, V> Lease<K, V> {
     }
 
     pub fn retain(&self, bytes: f64) -> Result<(), &'static str> {
+        if self.released.get() {
+            return Err("Content reservation was released.");
+        }
         let mut state = self.slot.borrow_mut();
         let State::Active { size, retained } = &mut *state else {
             return Err("Content reservation was released.");
@@ -202,7 +212,31 @@ impl<K: PartialEq, V> Lease<K, V> {
         Ok(())
     }
 
+    pub(super) fn pin(&self, bytes: u64) -> Result<(), &'static str> {
+        self.retain(bytes as f64)?;
+        self.pins.set(self.pins.get() + 1);
+        Ok(())
+    }
+
+    pub(super) fn unpin(&self, bytes: u64) {
+        if let State::Active { retained, .. } = &mut *self.slot.borrow_mut() {
+            *retained -= bytes as f64;
+            self.budget.borrow_mut().retained -= bytes as f64;
+        }
+        self.pins.set(self.pins.get() - 1);
+        if self.released.get() && self.pins.get() == 0 {
+            self.finish();
+        }
+    }
+
     pub fn release(&self) {
+        self.released.set(true);
+        if self.pins.get() == 0 {
+            self.finish();
+        }
+    }
+
+    fn finish(&self) {
         let state = self.slot.replace(State::Released);
         let wake = {
             let mut budget = self.budget.borrow_mut();

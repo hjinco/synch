@@ -44,11 +44,12 @@ async fn admission_matches_wasm_and_stays_local_to_the_session() -> Result<()> {
     let first = budget.request_bounded(7).await?;
     peer.enable_admission_metrics();
     let second = peer.live.budget.request_bounded(3).await?;
+    let buffers = (first.hold(7)?, second.hold(3)?);
     let head = budget.request_bounded(512 * 1024 * 1024);
     let next = budget.request_bounded(1);
     budget.cancel(invalid("private path.md"));
     assert!(head.await.is_err() && next.await.is_err());
-    drop((first, second));
+    drop((first, second, buffers));
 
     let expected: Value = serde_json::from_str(include_str!(
         "../../../../packages/sync-runtime/tests/fixtures/admission.json"

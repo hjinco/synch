@@ -14,8 +14,13 @@ pub trait VaultContent: Read {
     async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
     async fn size(&self, path: &str) -> Result<f64, Self::Error>;
     /// Hosts with file metadata must check that the file stayed stable through hashing.
-    async fn read_and_hash(&self, path: &str) -> Result<(String, Self::Bytes), Self::Error> {
-        self.hash(self.read(path).await?).await
+    async fn read_and_hash(
+        &self,
+        path: &str,
+        hold: crate::memory::Hold,
+    ) -> Result<(String, Self::Bytes), Self::Error> {
+        let bytes = self.read_held(path, hold.clone()).await?;
+        self.hash_held(bytes, hold).await
     }
 
     /// A digest-only check must observe the same stable file as a verified read.
@@ -52,7 +57,7 @@ pub trait VaultContent: Read {
         reservation: &Self::Reservation,
     ) -> Result<Self::Bytes, Self::Error> {
         reservation.retain(merge_working_bytes(size).0)?;
-        let bytes = self.read(path).await?;
+        let bytes = self.read_held(path, reservation.pin()?).await?;
         self.charge_growth(reservation, size, &bytes)?;
         Ok(bytes)
     }
@@ -64,7 +69,7 @@ pub trait VaultContent: Read {
         reservation: &Self::Reservation,
     ) -> Result<(String, Self::Bytes), Self::Error> {
         reservation.retain(merge_working_bytes(size).0)?;
-        let (hash, bytes) = self.read_and_hash(path).await?;
+        let (hash, bytes) = self.read_and_hash(path, reservation.pin()?).await?;
         self.charge_growth(reservation, size, &bytes)?;
         Ok((hash, bytes))
     }

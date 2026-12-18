@@ -26,6 +26,8 @@ pub struct VerifiedRead<B, T> {
 /// the optional decrypt stage have both admitted the read.
 pub struct ContentReader<'a, H: Hash, C: Crypto> {
     pub host: &'a H,
+    /// A host worker may keep the decrypted bytes after the reader is cancelled.
+    pub hold: crate::memory::Hold,
     pub cipher: fn(&H) -> &Cipher<C>,
     pub invalid: fn(&str) -> H::Error,
 }
@@ -68,11 +70,11 @@ impl<H: Hash, C: Crypto<Error = H::Error, Bytes = H::Bytes>> ContentReader<'_, H
             .await
         };
         let unverified = stages
-            .run_stage(transfer, "decrypt", open, |_| true)
+            .run_stage(transfer, "decrypt", self.hold.scope(open), |_| true)
             .await?;
         // Release unneeded ciphertext before allocating or transferring a hash buffer.
         let ciphertext = (request.retain_ciphertext)(encrypted);
-        let verify = unverified.verify(|bytes| self.host.hash(bytes), mismatch);
+        let verify = unverified.verify(|bytes| self.host.hash_held(bytes, self.hold), mismatch);
         let (hash, content) = stages
             .run_stage(transfer, "verify", verify, |_| true)
             .await?;

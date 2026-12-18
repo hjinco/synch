@@ -9,10 +9,28 @@ pub trait Hash {
 
     /// A worker may take the buffer. Use the returned one afterwards.
     async fn hash(&self, bytes: Self::Bytes) -> Result<(String, Self::Bytes), Self::Error>;
+
+    /// A worker that can outlive this future takes the hold with its input.
+    async fn hash_held(
+        &self,
+        bytes: Self::Bytes,
+        _hold: crate::memory::Hold,
+    ) -> Result<(String, Self::Bytes), Self::Error> {
+        self.hash(bytes).await
+    }
 }
 
 pub trait Read: Hash {
     async fn read(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+
+    /// Keep admission through a late disk or host read on cancellation.
+    async fn read_held(
+        &self,
+        path: &str,
+        _hold: crate::memory::Hold,
+    ) -> Result<Self::Bytes, Self::Error> {
+        self.read(path).await
+    }
 }
 
 pub trait Stages<E> {

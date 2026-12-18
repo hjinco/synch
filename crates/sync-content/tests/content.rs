@@ -160,6 +160,7 @@ fn tracked_reads_select_the_authenticated_id_and_return_the_same_envelope() {
     let ptr = envelope.as_ptr();
     let expected = digest(b"note");
     let reader = ContentReader {
+        hold: Default::default(),
         host: &remote,
         cipher: Remote::cipher,
         invalid: Remote::invalid,
@@ -192,6 +193,7 @@ fn failed_and_denied_reads_stop_at_their_stage_without_exposing_plaintext() {
         let mut stages = Source::new(b"");
         stages.fail = Some(failure);
         let reader = ContentReader {
+            hold: Default::default(),
             host: &remote,
             cipher: Remote::cipher,
             invalid: Remote::invalid,
@@ -284,6 +286,9 @@ impl sync_content::memory::Reservation for Source<'_> {
         self.check("memory")?;
         self.charged.set(self.charged.get() + bytes);
         Ok(())
+    }
+    fn pin(&self) -> Result<sync_content::memory::Hold, Self::Error> {
+        Ok(Default::default())
     }
     fn release(&self) {
         panic!("the caller owns the reservation")
@@ -613,6 +618,7 @@ fn whole_reader_rejects_v3_before_loading_bytes() {
     let source = remote(ID, b"note");
     for reference in [ContentRef::Block(ID), ContentRef::Manifest(ID)] {
         let reader = ContentReader {
+            hold: Default::default(),
             host: &source,
             cipher: Remote::cipher,
             invalid: Remote::invalid,
@@ -632,4 +638,60 @@ fn whole_reader_rejects_v3_before_loading_bytes() {
         );
     }
     assert_eq!(source.hashed.get(), 0);
+}
+
+#[test]
+fn cancelled_v2_verification_keeps_the_plaintext_worker_charged() {
+    use sync_content::memory::{ByteBudget, Hold, Reservation};
+
+    struct Worker {
+        cipher: Cipher<MappedCrypto>,
+        pending: RefCell<Option<(Vec<u8>, Hold)>>,
+    }
+    impl ports::Hash for Worker {
+        type Error = String;
+        type Bytes = Vec<u8>;
+        async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
+            self.hash_held(bytes, Hold::default()).await
+        }
+        async fn hash_held(&self, bytes: Vec<u8>, hold: Hold) -> Result<(String, Vec<u8>), String> {
+            self.pending.replace(Some((bytes, hold)));
+            std::future::pending().await
+        }
+    }
+
+    let Remote { cipher, blob, .. } = remote(ID, b"note");
+    let worker = Worker {
+        cipher,
+        pending: RefCell::default(),
+    };
+    let size = WholeV2Sizes::download_working_bytes(StoredBytes(blob.len() as u64)).0;
+    let budget = ByteBudget::<Vec<u8>, String>::new(Some(size), str::to_owned).unwrap();
+    let grant = run(budget.request(size)).unwrap();
+    grant.retain(size).unwrap();
+    let reader = ContentReader {
+        host: &worker,
+        hold: grant.pin().unwrap(),
+        cipher: |w| &w.cipher,
+        invalid: str::to_owned,
+    };
+    let digest = digest(b"note");
+    let read = reader.read(
+        ReadRequest {
+            reference: ContentRef::WholeV2(ID),
+            expected_hash: Some(&digest),
+            retain_ciphertext: drop,
+        },
+        async move |_| Ok(blob),
+        || panic!("worker should still be running"),
+    );
+    assert!(read.now_or_never().is_none());
+    grant.release();
+    let next = budget.request(1.);
+    assert_eq!(budget.pending(), 1);
+    assert_eq!(budget.usage().retained, size);
+    assert_eq!(worker.pending.borrow().as_ref().unwrap().0, b"note");
+    worker.pending.take();
+    drop(run(next).unwrap());
+    assert_eq!(budget.usage().reserved, 0.);
 }

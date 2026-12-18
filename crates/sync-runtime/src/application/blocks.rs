@@ -11,7 +11,7 @@ mod upload;
 use crate::{
     Operation, SessionStore,
     coordinator::{Coordinator, Resources},
-    memory::ByteBudget,
+    memory::{ByteBudget, Charged, ContentReservation, Hold},
     mutation::{RevisionInfo, Row},
     operations::Attachment,
     push::commit::{BatchReply, ServerRejection},
@@ -61,6 +61,10 @@ pub trait Host: Clone + 'static {
     fn http(&self) -> &Self::Http;
     fn writer(&self) -> &Self::Writer;
     fn budget(&self) -> &ByteBudget<Self::Bytes, Self::Error>;
+    /// Scope worker callbacks to this attempt only.
+    fn for_grant(&self, _grant: &Grant<Self>) -> Self {
+        self.clone()
+    }
     fn cipher(&self) -> &Cipher<Self::Crypto>;
     fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession, Self::Error>;
     /// Byte-preserving comparison is required for conditional text updates.
@@ -72,7 +76,12 @@ pub trait Host: Clone + 'static {
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
     /// A stat-checked whole-file read may discover growth after allocation.
     /// Hosts with a hard read limit can use their block reader here.
-    async fn snapshot(&self, path: &str, limit: u64) -> Result<Self::Bytes, Self::Error> {
+    async fn snapshot(
+        &self,
+        path: &str,
+        limit: u64,
+        _hold: crate::memory::Hold,
+    ) -> Result<Self::Bytes, Self::Error> {
         let bytes = self.source(path).await?;
         if bytes.len() as u64 > limit {
             return Err(Self::invalid("Snapshot exceeds read limit"));
@@ -155,6 +164,7 @@ pub trait Host: Clone + 'static {
     }
     async fn begin_download(
         &self,
+        grant: &crate::memory::ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         file: FileDigest,
     ) -> Result<impl manifest::Stage<Self>, Self::Error>;
@@ -163,13 +173,17 @@ pub trait Host: Clone + 'static {
     }
     async fn upload_source(
         &self,
+        grant: &crate::memory::ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: FileDigest,
     ) -> Result<impl manifest::Source<Error = Self::Error, Bytes = Self::Bytes>, Self::Error>;
     async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply, Self::Error>;
 }
 
-pub struct Blocks<'a, H, T> {
+type Grant<H> = ContentReservation<<H as Host>::Bytes, <H as Host>::Error>;
+
+pub struct Blocks<'a, H: Host, T> {
+    grant: Option<Grant<H>>,
     host: H,
     vault: Id,
     version: KeyVersion,
@@ -185,6 +199,7 @@ impl<S: SessionStore> Attachment<S> {
         version: KeyVersion,
     ) -> Blocks<'_, H, impl Tables<Error: Into<S::Error>>> {
         Blocks {
+            grant: None,
             host,
             vault,
             version,
@@ -278,6 +293,26 @@ fn installed(row: RemoteRow) -> StateInput {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    // Each concurrent attempt gets a private grant. Never install it on
+    // the shared host or make it visible to unrelated queue entries.
+    async fn reserved(&self, bytes: u64) -> Result<Self, H::Error> {
+        let grant = self.host.budget().request_bulk(bytes).await?;
+        Ok(Self {
+            host: self.host.for_grant(&grant),
+            grant: Some(grant),
+            vault: self.vault,
+            version: self.version,
+            tables: self.tables,
+            coordinator: self.coordinator,
+        })
+    }
+
+    fn grant(&self) -> Result<&Grant<H>, H::Error> {
+        self.grant
+            .as_ref()
+            .ok_or_else(|| H::invalid("Missing block reservation"))
+    }
+
     fn check(&self, path: &str, upload: bool) -> Result<(), H::Error> {
         if !rules::portable(path) || rules::normalize(path) != path {
             return Err(H::invalid("Invalid block path"));
@@ -307,9 +342,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<Reply<H::Bytes>, H::Error> {
         let host = self.host.clone();
         let path = path.to_owned();
+        let request = request.borrow();
+        // The transport can copy a PUT body or buffer a bounded GET while
+        // the caller's ciphertext remains live. Control messages have no body.
+        let hold = match body.map(Bytes::len).or(request.download_limit()) {
+            Some(size) => self.grant()?.hold(size as u64)?,
+            None => Hold::default(),
+        };
         request
-            .borrow()
-            .send(self.host.http(), body, move || {
+            .send_held(self.host.http(), body, hold, move || {
                 host.budget().check()?;
                 host.session(&path, upload)
             })

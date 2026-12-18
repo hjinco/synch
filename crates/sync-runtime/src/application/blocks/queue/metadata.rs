@@ -66,7 +66,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         let length = info.length.unwrap_or(0);
         let bytes = blocks.host.upload_reservation(length).ok_or_else(invalid)?;
-        let _slot = blocks.host.budget().request_bulk(bytes).await?;
+        let blocks = &blocks.reserved(bytes).await?;
         let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         // A file may have reappeared but been too large to scan. Leave
         // the deletion queued for reconciliation and drain other entries.

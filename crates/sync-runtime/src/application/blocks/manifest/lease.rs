@@ -2,7 +2,7 @@
 //! not renew the 15 minute lease. Count request time against its lifetime.
 use super::*;
 
-pub(super) struct Lease<'a, 't, H, T> {
+pub(super) struct Lease<'a, 't, H: Host, T> {
     pub(super) engine: &'a Blocks<'t, H, T>,
     pub(super) path: &'a str,
     upload: bool,
@@ -61,10 +61,10 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
         id: Id,
         page: Option<Id>,
         limit: usize,
-    ) -> Result<H::Bytes, H::Error> {
+    ) -> Result<Charged<H::Bytes>, H::Error> {
         let request = self.read.object(id, page, limit).map_err(H::invalid)?;
         match self.get(request).await? {
-            Reply::Ciphertext(bytes) => Ok(bytes),
+            Reply::Ciphertext(bytes) => self.engine.grant()?.track(bytes),
             _ => Err(H::invalid("Missing manifest object")),
         }
     }

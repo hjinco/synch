@@ -1,10 +1,11 @@
 pub(crate) mod change;
 
+use crate::platform::wait_held;
 use crate::{
     crypto::SyncCipher,
     memory::{ByteBudget, ContentReservation},
 };
-use js_sys::{Error, JSON};
+use js_sys::{Error, JSON, Promise};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::{
     local::{
@@ -259,12 +260,12 @@ impl Scan for Scanner {
         read::hash_listed(
             size,
             async |bytes| self.reserve_hash(budget, bytes).await,
-            async || {
-                local_hash(
-                    self.source
-                        .hash_listed(file.handle, self.v3.then_some(size))
-                        .await?,
-                )
+            async |grant| {
+                let hold = grant.hold(byte_count(size)?)?;
+                let task = self
+                    .source
+                    .hash_listed(file.handle, self.v3.then_some(size));
+                local_hash(wait_held(task, hold).await?)
             },
         )
         .await
@@ -279,17 +280,9 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name = initialSize)]
     fn initial_size(this: &EventFile) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
-    async fn hash_listed(
-        this: &Listing,
-        handle: usize,
-        limit: Option<f64>,
-    ) -> Result<JsValue, JsValue>;
+    fn hash_listed(this: &Listing, handle: usize, limit: Option<f64>) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashCurrent)]
-    async fn hash_current(
-        this: &EventFile,
-        reserved: f64,
-        snapshot: bool,
-    ) -> Result<JsValue, JsValue>;
+    fn hash_current(this: &EventFile, reserved: f64, snapshot: bool) -> Result<Promise, JsValue>;
 }
 
 fn local_hash(value: JsValue) -> Result<String, JsValue> {
@@ -313,8 +306,10 @@ pub async fn hash_local_file(
 ) -> Result<String, JsValue> {
     let budget = shared.budget();
     budget.check()?;
-    let _grant = budget.request_bounded(byte_count(size)?).await?;
-    local_hash(io.hash_listed(0, Some(size)).await?)
+    let bytes = byte_count(size)?;
+    let grant = budget.request_bounded(bytes).await?;
+    let hold = grant.hold(bytes)?;
+    local_hash(wait_held(io.hash_listed(0, Some(size)), hold).await?)
 }
 
 impl Observer for Io<EventFile> {
@@ -330,6 +325,7 @@ impl Observer for Io<EventFile> {
         &self,
         reservation: &Self::Reservation,
     ) -> Result<events::FileRead, JsValue> {
-        decode(self.source.hash_current(reservation.0, self.v3).await?)
+        let hold = reservation.1.hold(byte_count(reservation.0)?)?;
+        decode(wait_held(self.source.hash_current(reservation.0, self.v3), hold).await?)
     }
 }

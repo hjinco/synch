@@ -68,17 +68,17 @@ extern "C" {
     #[wasm_bindgen(method, js_name = deferredSnapshot)]
     pub(crate) fn deferred_snapshot(this: &VaultFiles, error: &JsValue) -> bool;
     #[wasm_bindgen(method, catch, js_name = readSnapshot)]
-    pub(crate) async fn read_snapshot(
+    pub(crate) fn read_snapshot(
         this: &VaultFiles,
         path: &str,
         max_bytes: u32,
-    ) -> Result<JsValue, JsValue>;
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readAndHash)]
-    pub(crate) async fn read_and_hash(
+    pub(crate) fn read_and_hash(
         this: &VaultFiles,
         path: &str,
         max_bytes: Option<u32>,
-    ) -> Result<JsValue, JsValue>;
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -139,14 +139,28 @@ pub struct Platform<J, T = ()> {
 
 impl<J: AsRef<Files>, T> ports::Read for Platform<J, T> {
     async fn read(&self, path: &str) -> Result<JsBytes, JsValue> {
-        bytes(wait(self.js.as_ref().read(path)).await?)
+        self.read_held(path, Default::default()).await
+    }
+    async fn read_held(
+        &self,
+        path: &str,
+        hold: sync_runtime::memory::Hold,
+    ) -> Result<JsBytes, JsValue> {
+        bytes(wait_held(self.js.as_ref().read(path), hold).await?)
     }
 }
 impl<J: AsRef<Files>, T> ports::Hash for Platform<J, T> {
     type Error = JsValue;
     type Bytes = JsBytes;
     async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
-        hashed(wait(self.js.as_ref().hash(&input.0)).await?)
+        self.hash_held(input, Default::default()).await
+    }
+    async fn hash_held(
+        &self,
+        input: JsBytes,
+        hold: sync_runtime::memory::Hold,
+    ) -> Result<(String, JsBytes), JsValue> {
+        hashed(wait_held(self.js.as_ref().hash(&input.0), hold).await?)
     }
 }
 impl<J: AsRef<Files>, T> ports::Stages<JsValue> for Platform<J, T> {
@@ -172,10 +186,24 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>,
             .as_f64()
             .ok_or_else(|| Error::new("Expected a file size").into())
     }
-    async fn read_and_hash(&self, path: &str) -> Result<(String, JsBytes), JsValue> {
-        hashed(self.js.read_and_hash(path, None).await?)
+    async fn read_and_hash(
+        &self,
+        path: &str,
+        hold: sync_runtime::memory::Hold,
+    ) -> Result<(String, JsBytes), JsValue> {
+        hashed(wait_held(self.js.read_and_hash(path, None), hold).await?)
     }
     fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
         self.js.comparable(&text.0, path)
     }
+}
+
+/// Dropping a Rust future cannot cancel a JS promise or reclaim the
+/// transferred ArrayBuffer. Only detach a waiter on the cancellation path.
+pub(crate) async fn wait_held(
+    promise: Result<Promise, JsValue>,
+    hold: sync_runtime::memory::Hold,
+) -> Result<JsValue, JsValue> {
+    hold.until(JsFuture::from(promise?), wasm_bindgen_futures::spawn_local)
+        .await
 }

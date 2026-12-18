@@ -79,6 +79,16 @@ impl Request {
         body: Option<&H::Bytes>,
         admit: impl Fn() -> Result<NegotiatedSession, H::Error> + 'static,
     ) -> Result<Reply<H::Bytes>, H::Error> {
+        self.send_held(host, body, Default::default(), admit).await
+    }
+
+    pub(crate) async fn send_held<H: Host>(
+        &self,
+        host: &H,
+        body: Option<&H::Bytes>,
+        hold: crate::memory::Hold,
+        admit: impl Fn() -> Result<NegotiatedSession, H::Error> + 'static,
+    ) -> Result<Reply<H::Bytes>, H::Error> {
         if self.upload != body.map(Bytes::len) {
             return Err(H::invalid("Unexpected transfer body"));
         }
@@ -89,7 +99,7 @@ impl Request {
             Ok(())
         };
         check()?;
-        let (status, reply) = host.execute(self, body, Box::new(check)).await?;
+        let (status, reply) = host.execute(self, body, hold, Box::new(check)).await?;
         let valid = match (status, &reply, self.download_limit) {
             (200, Reply::Ciphertext(bytes), Some(limit)) => {
                 (OVERHEAD..=limit).contains(&bytes.len())
@@ -121,6 +131,7 @@ pub trait Host {
         &self,
         request: &Request,
         body: Option<&Self::Bytes>,
+        hold: crate::memory::Hold,
         check: Box<dyn Fn() -> Result<(), Self::Error>>,
     ) -> Result<(u16, Reply<Self::Bytes>), Self::Error>;
 }

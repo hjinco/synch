@@ -144,3 +144,20 @@ it("admits a bounded scanner without statFile and skips unverifiable v3 reads", 
   expect(readBytes).not.toHaveBeenCalled();
   await expect(unbounded.hashListed(0)).resolves.toMatch(/^[a-f0-9]{64}$/);
 });
+
+it("defers bounded views that would pin an oversized backing buffer", async () => {
+  const vault = fixture();
+  const large = new Uint8Array(16);
+  const view = large.subarray(1, 4);
+  vault.readBytes.mockResolvedValue(view);
+  const runtime = createTestContentRuntime();
+  const hash = vi.spyOn(runtime, "hashAndReturnBytes");
+  const files = fileReads(vault, runtime);
+  await expect(files.readSnapshot(path, 3)).rejects.toThrow(/limit/);
+  await expect(files.readAndHash(path, 3)).rejects.toThrow(/limit/);
+  const event = openEvent({ contentRuntime: runtime }, { stat, currentStat: vault.statFile, readBytes: vault.readBytes });
+  await expect(event.hashCurrent(3, true)).resolves.toBeNull();
+  expect(hash).not.toHaveBeenCalled();
+  await expect(files.readAndHash(path)).resolves.toHaveProperty("hash");
+  expect(hash).toHaveBeenCalledOnce();
+});

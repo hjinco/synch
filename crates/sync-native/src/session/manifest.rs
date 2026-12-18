@@ -115,26 +115,37 @@ impl plan::Host for &Scratch {
 }
 
 struct Snapshot {
+    worker: Option<(LocalTasks<Error>, sync_runtime::memory::Hold)>,
     state: Arc<Mutex<(crate::vault::Source, Scratch)>>,
     expected: FileDigest,
 }
-pub(super) async fn open(
+pub(super) async fn open_held(
     vault: Vault,
     path: String,
     expected: FileDigest,
+    tasks: LocalTasks<Error>,
+    hold: sync_runtime::memory::Hold,
 ) -> Result<impl Source<Error = Error, Bytes = Vec<u8>>> {
-    blocking(move || {
+    let mut snapshot = open(vault, path, expected).await?;
+    snapshot.worker = Some((tasks, hold));
+    Ok(snapshot)
+}
+
+async fn open(vault: Vault, path: String, expected: FileDigest) -> Result<Snapshot> {
+    let file = blocking(move || {
         let file = vault.open_source(&path, None)?;
         if file.length() != expected.length {
             return Err(Error::StaleLocal);
         }
         file.check_identity()?;
-        Ok(Snapshot {
-            state: Arc::new(Mutex::new((file, Scratch::default()))),
-            expected,
-        })
+        Ok(file)
     })
-    .await
+    .await?;
+    Ok(Snapshot {
+        state: Arc::new(Mutex::new((file, Scratch::default()))),
+        expected,
+        worker: None,
+    })
 }
 impl Snapshot {
     async fn with<T: Send + 'static>(
@@ -144,15 +155,18 @@ impl Snapshot {
         + 'static,
     ) -> Result<T> {
         let state = self.state.clone();
-        blocking_read(move |check| {
+        let read = move |check: &dyn Fn() -> Result<()>| {
             let mut locked = state
                 .lock()
                 .map_err(|_| invalid("Interrupted upload plan"))?;
             let (file, scratch) = &mut *locked;
             check()?;
             work(file, scratch, check)
-        })
-        .await
+        };
+        match &self.worker {
+            Some((tasks, hold)) => blocking_read_held(tasks, hold.clone(), read).await,
+            None => blocking_read(read).await,
+        }
     }
 }
 fn scan<I: plan::Index>(

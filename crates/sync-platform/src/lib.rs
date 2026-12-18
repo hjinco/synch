@@ -20,6 +20,10 @@ pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 /// without copying them into linear memory. Copy out only small values.
 pub trait Bytes: Sized {
     fn len(&self) -> usize;
+    /// Storage pinned by this handle, including unused capacity or a parent view.
+    fn capacity_bytes(&self) -> u64 {
+        self.len() as u64
+    }
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -40,6 +44,9 @@ pub trait Bytes: Sized {
 impl Bytes for Vec<u8> {
     fn len(&self) -> usize {
         self.as_slice().len()
+    }
+    fn capacity_bytes(&self) -> u64 {
+        self.capacity() as u64
     }
     fn read(&self, offset: usize, out: &mut [u8]) {
         out.copy_from_slice(&self[offset..offset + out.len()]);

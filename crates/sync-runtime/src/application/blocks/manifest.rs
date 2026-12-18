@@ -121,7 +121,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         // Verify the current bytes without depending on a retained base for receipt replay.
         // A rejected receipt must not leave a consumed file handle in the replacement plan.
-        let mut source = self.host.upload_source(path, target.file).await?;
+        let mut source = self
+            .host
+            .upload_source(self.grant()?, path, target.file)
+            .await?;
         let plan = source.plan(scope, None).await?;
         if plan.file() != target.file || !matches!(plan, plan::Root::Manifest { .. }) {
             return Err(H::invalid("Manifest source changed"));

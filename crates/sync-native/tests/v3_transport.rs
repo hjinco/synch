@@ -34,6 +34,7 @@ async fn transfer_replays_ciphertext_only_on_auth_refresh_and_limits_direct_read
             (200, r#"{"phase":"sealed"}"#.into()),
             (200, "x".repeat(32)),
             (200, "x".repeat(33)),
+            (200, "x".repeat(35)),
             (404, r#"{"error":"upload_not_found"}"#.into()),
         ]
         .into_iter()
@@ -68,7 +69,7 @@ async fn transfer_replays_ciphertext_only_on_auth_refresh_and_limits_direct_read
                     assert!(headers.contains(&"x-synch-cipher-bytes: 32".to_string()));
                     assert_eq!(body, vec![1; 32]);
                 }
-                4 | 5 => assert_eq!(
+                4..=6 => assert_eq!(
                     line,
                     format!(
                         "GET /v1/sync/roots/{0}/objects/{0}?entryId={entry}&revision=1 HTTP/1.1",
@@ -79,6 +80,10 @@ async fn transfer_replays_ciphertext_only_on_auth_refresh_and_limits_direct_read
                     line,
                     format!("GET /v1/sync/transfers/{} HTTP/1.1", upload.transfer)
                 ),
+            }
+            if i == 6 {
+                write!(stream, "HTTP/1.1 200 Test\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n21\r\n{}\r\n2\r\nxx\r\n0\r\n\r\n", &response[..33]).unwrap();
+                continue;
             }
             write!(stream, "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",response.len()).unwrap();
         }
@@ -107,6 +112,12 @@ async fn transfer_replays_ciphertext_only_on_auth_refresh_and_limits_direct_read
         get.send(&access, None, admit).await,
         Err(Error::Local(_))
     ));
+    let chunked = direct(ContentRef::Block(upload.root), entry, 1, 35).unwrap();
+    let Reply::Ciphertext(bytes) = chunked.send(&access, None, admit).await.unwrap() else {
+        panic!("expected ciphertext");
+    };
+    assert_eq!(bytes, vec![b'x'; 35]);
+    assert_eq!(bytes.capacity(), 35);
     assert!(
         matches!(upload.status(None,None).unwrap().send(&access,None,admit).await,
         Err(Error::Remote{status:Some(404),code,..}) if code=="upload_not_found")

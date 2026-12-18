@@ -64,10 +64,10 @@ impl<H: Host> DownloadReplay<'_, H> {
             files
                 .reservation
                 .retain(WholeV2Sizes::journal_read_working_bytes(stored).0)?;
-            return read_staged(files.host, ciphertext, &blob.blob_id, &blob.hash).await;
+            return read_staged(files, ciphertext, &blob.blob_id, &blob.hash).await;
         }
         read_verified(
-            files.host,
+            files,
             &blob.blob_id,
             &blob.hash,
             async |id| {

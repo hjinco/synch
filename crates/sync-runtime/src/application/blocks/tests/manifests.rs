@@ -392,8 +392,10 @@ fn snapshot_ranges_and_live_checks_are_independent() {
     let s = Rc::default();
     let a = Client::new(&s);
     a.write(b"abcd");
+    let grant = block_on(a.budget().request_bulk(4)).unwrap();
     let mut source = block_on(manifest::Buffered::open(
         a.clone(),
+        &grant,
         PATH,
         FileDigest::of(b"abcd"),
     ))
@@ -421,6 +423,7 @@ pub(super) enum Snapshot {
 impl Snapshot {
     pub(super) async fn open(
         client: Client,
+        grant: &Grant<Client>,
         path: &str,
         expected: FileDigest,
     ) -> Result<Self, String> {
@@ -433,7 +436,7 @@ impl Snapshot {
             Ok(Self::Repeated(Page::new(vec![b; COUNT])?, false))
         } else {
             Ok(Self::Inline(
-                manifest::Buffered::open(client, path, expected).await?,
+                manifest::Buffered::open(client, grant, path, expected).await?,
             ))
         }
     }
@@ -695,12 +698,16 @@ pub(super) enum Sink {
     Counting(usize),
 }
 impl Sink {
-    pub(super) fn open(c: &Client, file: FileDigest) -> Result<Self, String> {
+    pub(super) fn open(
+        c: &Client,
+        grant: &Grant<Client>,
+        file: FileDigest,
+    ) -> Result<Self, String> {
         if c.0.server.manifest.counting.get() {
             Ok(Self::Counting(0))
         } else {
             Ok(Self::Small(manifest::BufferedDownload::new::<Client>(
-                file,
+                grant, file,
             )?))
         }
     }

@@ -49,7 +49,8 @@ impl Host for JsUploads {
         &self,
         blob_id: &str,
         path: &str,
-        bytes: &JsBytes,
+        bytes: JsBytes,
+        hold: sync_runtime::memory::Hold,
         transfer: &Transfer,
     ) -> Result<Uploaded, JsValue> {
         let js = self.js.clone();
@@ -57,16 +58,19 @@ impl Host for JsUploads {
             .upload(
                 blob_id,
                 path,
-                bytes.clone(),
+                bytes,
                 transfer.clone(),
                 async move |vault, id, bytes, check| {
                     let check = Closure::wrap(check);
-                    wait(crate::blob::BlobFetch::blobs(js.as_ref()).upload_blob(
-                        &vault,
-                        &id,
-                        &bytes.0,
-                        check.as_ref().unchecked_ref(),
-                    ))
+                    wait_held(
+                        crate::blob::BlobFetch::blobs(js.as_ref()).upload_blob(
+                            &vault,
+                            &id,
+                            &bytes.0,
+                            check.as_ref().unchecked_ref(),
+                        ),
+                        hold,
+                    )
                     .await
                     .map(drop)
                     .map_err(|error| js.upload_failure(error))

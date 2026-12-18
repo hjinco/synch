@@ -73,6 +73,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let Reply::Ciphertext(bytes) = self.send(path, false, request, None).await? else {
             return Err(H::invalid("Expected block ciphertext"));
         };
+        let bytes = self.grant()?.track(bytes)?;
         let content = self
             .host
             .cipher()
@@ -100,15 +101,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<bool, H::Error> {
         let path = &target.path;
         self.admit(path, false).await?;
+        // An authenticated echo may need to verify an entire pending upload.
+        let bytes = self
+            .host
+            .upload_reservation(target.file.length)
+            .unwrap_or(SLOT);
+        let attempt = self.reserved(bytes).await?;
+        attempt
+            .grant()?
+            .hold(0)?
+            .scope(attempt.install_reserved(remote, target))
+            .await
+    }
+
+    async fn install_reserved(&self, remote: &Remote, target: File) -> Result<bool, H::Error> {
+        let path = &target.path;
         let row = target.row(remote.updated_at);
         let resources = target.resources();
-        // An authenticated echo may need to verify an entire pending upload.
-        let reservation = self.host.upload_reservation(target.file.length);
-        let _slot = self
-            .host
-            .budget()
-            .request_bulk(reservation.unwrap_or(SLOT))
-            .await?;
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check(path, false)?;
         let old = self.snapshot(remote.entry_id, path).await?;
@@ -183,12 +192,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         drop(guard);
         let content = self.fetch(remote, &target).await?;
+        let plain = self.grant()?.hold(content.bytes().capacity_bytes())?;
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
         if self.snapshot(remote.entry_id, path).await? != old {
             return Err(H::invalid("Changed block destination"));
         }
-        self.publish(path, old, row, replay, content).await?;
+        self.publish(path, old, row, replay, (content, plain))
+            .await?;
         Ok(true)
     }
 
@@ -198,7 +209,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         old: Option<StateRow>,
         row: RemoteRow,
         replay: bool,
-        content: crate::blob::VerifiedContent<H::Bytes>,
+        (content, hold): (crate::blob::VerifiedContent<H::Bytes>, Hold),
     ) -> Result<(), H::Error> {
         let writer = self.host.writer();
         let expected = old.as_ref().and_then(|s| s.local.as_ref());
@@ -226,7 +237,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                         && !intent.base.deleted
                 })
             {
-                previous = Some(current);
+                previous = Some(self.grant()?.track(current)?);
             } else {
                 return Err(H::invalid("Unresolved block replacement"));
             }
@@ -242,11 +253,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 let text = H::Writer::decode(content.bytes())
                     .ok_or_else(|| H::invalid("Binary replacement unavailable"))?;
                 writer
-                    .replace(path, &vault::Expected::Bytes(&current), &text)
+                    .replace_held(path, &vault::Expected::Bytes(&current), &text, hold)
                     .await?
             } else {
                 writer
-                    .create(path, content.bytes(), &self.host.uuid()?.to_string())
+                    .create_held(path, content.bytes(), &self.host.uuid()?.to_string(), hold)
                     .await?
             };
             if result != Some(true) {

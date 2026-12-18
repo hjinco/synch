@@ -22,8 +22,8 @@ pub(super) async fn run<H: Host>(
     replay_merge(&io, &io.base, run).await
 }
 
-async fn read_base64<H: BlobIo>(
-    host: &H,
+async fn read_base64<H: Host>(
+    files: &Files<'_, H>,
     ciphertext: &str,
     blob_id: &str,
     hash: &str,
@@ -31,7 +31,7 @@ async fn read_base64<H: BlobIo>(
     let bytes = STANDARD
         .decode(ciphertext)
         .map_err(|_| H::invalid("Interrupted write has invalid ciphertext."))?;
-    read_staged(host, H::Bytes::from_vec(bytes), blob_id, hash).await
+    read_staged(files, H::Bytes::from_vec(bytes), blob_id, hash).await
 }
 
 pub(crate) async fn preserve_merge<H: Host>(
@@ -86,13 +86,8 @@ impl<'a, H: Host> MergeReplay<'a, H> {
             .as_ref()
             .ok_or_else(|| H::invalid("Missing staged merge"))?;
         let m = &self.journal.intent.mutation;
-        let bytes = read_base64(
-            self.files.host,
-            &staged.merged_ciphertext,
-            &m.blob_id,
-            &m.hash,
-        )
-        .await?;
+        let bytes =
+            read_base64(&self.files, &staged.merged_ciphertext, &m.blob_id, &m.hash).await?;
         let merged = (m.hash.clone(), bytes);
         *self.journal.merged.borrow_mut() = Some(merged.clone());
         Ok(merged)
@@ -157,7 +152,7 @@ impl<H: Host> MergeIo for MergeReplay<'_, H> {
             return Ok(false);
         }
         let previous = read_base64(
-            files.host,
+            files,
             &staged.source_ciphertext,
             &staged.source_blob_id,
             &intent.source_hash,

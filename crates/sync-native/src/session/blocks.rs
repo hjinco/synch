@@ -13,8 +13,18 @@ use sync_runtime::{
 
 #[derive(Clone)]
 struct Direct {
+    grant: Option<sync_runtime::memory::ContentReservation<Vec<u8>, Error>>,
     policy: Policy,
     socket: Socket,
+}
+
+impl Direct {
+    fn worker_hold(&self) -> Result<sync_runtime::memory::Hold> {
+        self.grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing worker grant"))?
+            .hold(0)
+    }
 }
 
 impl blocks::Session for Run {
@@ -25,11 +35,27 @@ impl blocks::Session for Run {
         _: bool,
     ) -> Result<(Id, impl blocks::Host<Error = Error>)> {
         let vault = self.access.vault.parse().map_err(invalid)?;
-        Ok((vault, Direct { policy, socket }))
+        Ok((
+            vault,
+            Direct {
+                grant: None,
+                policy,
+                socket,
+            },
+        ))
     }
 }
 
 impl blocks::Host for Direct {
+    fn for_grant(
+        &self,
+        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
+    ) -> Self {
+        Self {
+            grant: Some(grant.clone()),
+            ..self.clone()
+        }
+    }
     type Error = Error;
     type Crypto = Crypto;
     type Bytes = Vec<u8>;
@@ -100,7 +126,7 @@ impl blocks::Host for Direct {
     async fn source(&self, path: &str) -> Result<Vec<u8>> {
         let vault = self.writer().clone();
         let path = path.to_owned();
-        blocking_read(move |check| {
+        blocking_read_held(&self.policy.host.tasks, self.worker_hold()?, move |check| {
             let mut source = vault.source(&path, None)?;
             if source.length() > MAX_BLOCK as u64 {
                 return Err(invalid("Manifest required"));
@@ -118,7 +144,10 @@ impl blocks::Host for Direct {
     async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
         let vault = self.writer().clone();
         let path = path.to_owned();
-        blocking_read(move |check| vault.digest(&path, None, check)).await
+        blocking_read_held(&self.policy.host.tasks, self.worker_hold()?, move |check| {
+            vault.digest(&path, None, check)
+        })
+        .await
     }
     fn supports_move(&self, _length: u64) -> bool {
         true
@@ -143,10 +172,13 @@ impl blocks::Host for Direct {
     }
     async fn begin_download(
         &self,
+        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         file: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Stage<Self>> {
-        download::open(self.writer().clone(), path.to_owned(), file).await
+        let mut stage = download::open(self.writer().clone(), path.to_owned(), file).await?;
+        stage.hold(&self.policy.host.tasks, grant.hold(0)?);
+        Ok(stage)
     }
     async fn finish_download(&self, operation: Id) -> Result<()> {
         let vault = self.writer().clone();
@@ -154,10 +186,18 @@ impl blocks::Host for Direct {
     }
     async fn upload_source(
         &self,
+        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Source<Error = Error, Bytes = Self::Bytes>> {
-        manifest::open(self.writer().clone(), path.to_owned(), expected).await
+        manifest::open_held(
+            self.writer().clone(),
+            path.to_owned(),
+            expected,
+            self.policy.host.tasks.clone(),
+            grant.hold(0)?,
+        )
+        .await
     }
     async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply> {
         Ok(serde_json::from_value(

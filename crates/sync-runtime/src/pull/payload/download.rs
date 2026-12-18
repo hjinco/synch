@@ -22,10 +22,16 @@ impl<H: Host> Payloads<H> {
         let identity = ContentIdentity::whole_v2(state.blob_id.as_deref(), Some(plan.hash))
             .map_err(|_| H::invalid("Missing pull content identity"))?;
         if plan.content == Content::Adopt {
-            return self.adopt(&payload, plan, identity, check).await;
+            return payload
+                .reservation
+                .pin()?
+                .scope(self.adopt(&payload, plan, identity, check))
+                .await;
         }
-        let loaded = self
-            .download(&payload.reservation, plan, identity, check)
+        let loaded = payload
+            .reservation
+            .pin()?
+            .scope(self.download(&payload.reservation, plan, identity, check))
             .await?;
         payload
             .blobs
@@ -48,6 +54,7 @@ impl<H: Host> Payloads<H> {
         let hint = expected.map(|stored| WholeV2Sizes::plaintext_hint(stored).0);
         let transfer = host.transfer(plan.final_path, hint)?;
         let reader = blob::ContentReader {
+            hold: reservation.pin()?,
             host,
             cipher: H::cipher,
             invalid: H::invalid,
@@ -59,7 +66,7 @@ impl<H: Host> Payloads<H> {
         };
         let load = async |id: &str| {
             check("pull")?;
-            let encrypted = host.download(id, &transfer).await?;
+            let encrypted = host.download(id, reservation.pin()?, &transfer).await?;
             check("pull")?;
             let stored = StoredBytes(encrypted.len() as u64);
             if expected.is_some_and(|size| size != stored) {
@@ -141,7 +148,7 @@ impl<H: Host> Payloads<H> {
             return Ok(());
         }
         let bytes = self.read(payload, path).await?;
-        let (hash, bytes) = host.hash(bytes).await?;
+        let (hash, bytes) = host.hash_held(bytes, payload.reservation.pin()?).await?;
         if hash != identity.hash() {
             return Err(host.snapshot_changed(path));
         }

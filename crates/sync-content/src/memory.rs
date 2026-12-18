@@ -6,6 +6,8 @@ pub use fixed::{FixedProfile, ResourceLimits};
 mod admission;
 use admission::Slot;
 use admission::{Lease, SharedBudget};
+mod buffer;
+pub use buffer::{Charged, Hold};
 mod shared;
 pub use shared::{ByteBudget, CiphertextCache, ContentReservation, ReadWindow};
 mod cache;
@@ -19,6 +21,8 @@ pub trait Reservation {
     /// Account for additional live bytes. Legacy v2 operations may outgrow
     /// their estimate. Bounded operations must acquire capacity first.
     fn retain(&self, bytes: f64) -> Result<(), Self::Error>;
+    /// A detached host job must keep its own hold until it drops its bytes.
+    fn pin(&self) -> Result<Hold, Self::Error>;
     fn release(&self);
 }
 
@@ -196,3 +200,6 @@ mod fixed_tests;
 
 #[cfg(test)]
 mod metrics_tests;
+
+#[cfg(test)]
+mod buffer_tests;
