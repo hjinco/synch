@@ -208,3 +208,69 @@ fn registry_releases_idle_queues_and_prunes_unused_keys_on_attachment() {
     let _second = stores.for_store("second");
     assert_eq!(stores.0.len(), 1);
 }
+
+#[test]
+fn pipeline_shutdown_releases_active_and_queued_path_ownership() {
+    use crate::test_support::run_ready;
+    use futures_util::future::join;
+    use sync_resources::memory::{
+        ByteBudget, FixedProfile, PipelineUsage, Priority, Purpose, Stage, Work,
+    };
+
+    for already_locked in [false, true] {
+        let memory = ByteBudget::<Vec<u8>, String>::fixed(
+            FixedProfile::ObsidianMobile,
+            None,
+            Default::default(),
+            Default::default(),
+            str::to_owned,
+        )
+        .unwrap();
+        let queue = memory.stages().unwrap();
+        let owner = Coordinator::default();
+        let paths = keys(&["entry"], &["file.bin"]);
+        let previous = already_locked.then(|| lock(&owner, &paths));
+        let work = Work {
+            priority: Priority::Attachment,
+            purpose: Purpose::Other,
+            stage: Stage::Disk,
+            bytes: 16,
+        };
+        let started = Cell::new(false);
+        let operation = queue
+            .try_start(0, work, 16, async |payload| {
+                payload
+                    .stage(Stage::Disk, async |grant, _| {
+                        let _guard = owner.acquire(&paths, &[]).await.unwrap();
+                        let _body = grant.track(vec![1u8; 16])?;
+                        started.set(true);
+                        std::future::pending::<Result<(), String>>().await
+                    })
+                    .await
+            })
+            .unwrap()
+            .unwrap();
+        let queued = queue
+            .try_start(0, work, 16, async |_| -> Result<(), String> {
+                panic!("a queued descriptor cannot take path locks")
+            })
+            .unwrap()
+            .unwrap();
+        let ((active, pending), ()) = run_ready(join(join(operation, queued), async {
+            assert_eq!(started.get(), !already_locked);
+            assert_eq!(memory.usage().reserved, 32.);
+            assert_eq!(memory.pending(), 1);
+            assert_eq!(owner.0.borrow().queues.len(), 2);
+            assert!(owner.acquire(&paths, &[]).now_or_never().is_none());
+            drop(lock(&owner, &keys(&["peer"], &["note.md"])));
+            queue.close();
+        }));
+        assert!(active.is_err() && pending.is_err());
+        drop(previous);
+        assert!(owner.0.borrow().queues.is_empty() && owner.0.borrow().active.is_empty());
+        drop(lock(&owner, &paths));
+        assert_eq!(queue.pipeline_usage(), PipelineUsage::default());
+        assert_eq!(memory.pending(), 0);
+        assert_eq!(memory.usage().reserved, 0.);
+    }
+}

@@ -11,8 +11,8 @@ use sync_platform::Bytes;
 type Tickets<B> = Rc<RefCell<Vec<Weak<Lease<Scope, B>>>>>;
 
 pub struct StageQueue<B, E> {
-    budget: ByteBudget<B, E>,
-    limits: ResourceLimits,
+    pub(super) budget: ByteBudget<B, E>,
+    pub(super) limits: ResourceLimits,
     generation: Cell<Option<u64>>,
     tickets: Tickets<B>,
 }
@@ -24,16 +24,31 @@ pub struct StageGrant<B, E> {
     pub permit: Hold,
 }
 
-struct Pending<B> {
+pub(super) struct Pending<B, E> {
+    budget: ByteBudget<B, E>,
     lease: Rc<Lease<Scope, B>>,
     tickets: Tickets<B>,
 }
 
-impl<B> Drop for Pending<B> {
+impl<B, E> Drop for Pending<B, E> {
     fn drop(&mut self) {
         self.tickets
             .borrow_mut()
             .retain(|ticket| ticket.as_ptr() != Rc::as_ptr(&self.lease));
+    }
+}
+
+impl<B: Bytes + Clone, E: Clone> Pending<B, E> {
+    pub(super) async fn ready(self) -> Result<ContentReservation<B, E>, E> {
+        let ready = self.lease.ready().await;
+        self.budget.check()?;
+        if !ready {
+            return Err((self.budget.invalid)("Stage generation was cancelled."));
+        }
+        Ok(ContentReservation {
+            lease: self.lease.clone(),
+            budget: self.budget.clone(),
+        })
     }
 }
 
@@ -54,38 +69,44 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         generation: u64,
         work: Work,
     ) -> impl Future<Output = Result<StageGrant<B, E>, E>> + use<B, E> {
-        let budget = self.budget.clone();
-        let pending = self.check(generation).and_then(|()| {
-            let lease = Budget::enqueue(
-                &budget.inner,
-                work.bytes as f64,
-                work.policy(self.limits),
-                Some(work),
-            )
-            .map_err(budget.invalid)?;
-            self.tickets.borrow_mut().push(Rc::downgrade(&lease));
-            Ok(Pending {
-                lease,
-                tickets: self.tickets.clone(),
-            })
-        });
+        let request = self.submit(generation, work, false);
         async move {
-            let pending = pending?;
-            let ready = pending.lease.ready().await;
-            budget.check()?;
-            if !ready {
-                return Err((budget.invalid)("Stage generation was cancelled."));
-            }
-            let reservation = ContentReservation {
-                lease: pending.lease.clone(),
-                budget,
-            };
-            let permit = reservation.stage_permit()?;
+            let reservation = request?.expect("standalone stage").ready().await?;
+            let permit = reservation.stage_permit(Hold::default())?;
             Ok(StageGrant {
                 reservation,
                 permit,
             })
         }
+    }
+
+    pub(super) fn submit(
+        &self,
+        generation: u64,
+        work: Work,
+        payload: bool,
+    ) -> Result<Option<Pending<B, E>>, E> {
+        self.check(generation)?;
+        let budget = self.budget.clone();
+        let Some(lease) = Budget::enqueue(
+            &budget.inner,
+            work.bytes as f64,
+            work.policy(self.limits),
+            Some(work),
+            payload,
+        )
+        .map_err(budget.invalid)?
+        else {
+            return Ok(None);
+        };
+        // Admission may wake an executor that invalidates this generation.
+        self.check(generation)?;
+        self.tickets.borrow_mut().push(Rc::downgrade(&lease));
+        Ok(Some(Pending {
+            budget,
+            lease,
+            tickets: self.tickets.clone(),
+        }))
     }
 
     pub fn check(&self, generation: u64) -> Result<(), E> {
@@ -117,9 +138,6 @@ impl<B, E> StageQueue<B, E> {
 
     fn cancel_pending(&self) {
         let tickets = self.tickets.take();
-        if tickets.is_empty() {
-            return;
-        }
         let wake = {
             let mut budget = self.budget.inner.borrow_mut();
             let mut wake = tickets
@@ -127,6 +145,7 @@ impl<B, E> StageQueue<B, E> {
                 .filter_map(Weak::upgrade)
                 .filter_map(|lease| lease.reclaim(&mut budget))
                 .collect::<Vec<_>>();
+            budget.fixed.as_mut().unwrap().flow.notify_all(&mut wake);
             wake.extend(budget.drain());
             wake
         };

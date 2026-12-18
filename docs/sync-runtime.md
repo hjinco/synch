@@ -66,10 +66,13 @@ Keep production defaults and wire behavior stable during this phase.
   buffers, scheduling and transfer concurrency. Run
   `cargo test --locked -p sync-resources` independently and
   `cargo test --locked -p sync-content --test transfer` for the v2 boundary.
-- [ ] **F07. Bound the pipeline.** Limit descriptors and payloads separately
-  in `sync-resources`. Keep path ownership and file operations in `sync-runtime`.
-  Stall each stage, including an outgoing request. Verify upstream reads
-  stop, unrelated work can drain and shutdown leaves no permits or path locks.
+- [x] **F07. Bound the pipeline.** The [pipeline](../crates/sync-resources/src/memory/pipeline.rs)
+  limits waiting descriptors and live payloads separately across sessions.
+  [Stage tests](../crates/sync-resources/tests/stages/pipeline.rs) stall reads,
+  hashing and outgoing requests. [Regression tests](../crates/sync-resources/tests/stages/pipeline/regressions.rs)
+  cover fairness, late completion and cancellation during resource release.
+  [Coordinator tests](../crates/sync-runtime/src/coordinator/tests.rs) verify
+  shutdown releases both active and queued path locks.
 - [ ] **F08. Describe host capabilities.** Adapt the existing
   [source](../crates/sync-runtime/src/application/blocks/manifest/source.rs)
   and [stage](../crates/sync-runtime/src/application/blocks/manifest/stage.rs)
@@ -168,7 +171,7 @@ Production defaults follow the baseline at `21494f11`. Fixed profiles remain opt
 | Component | Existing behavior | Change needed |
 | --- | --- | --- |
 | [Device policy](../crates/sync-resources/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
-| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles select eligible stages against the same byte ledger. | Bound lookahead and route the drains through stage admission. |
+| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Route the transfer loops through the pipeline in F10. |
 | [Block admission](../crates/sync-runtime/src/application/blocks.rs) | One 36 MiB reservation on native. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Buffered installs are limited to 8 MiB with additional destination checks. | Price small jobs by live buffers and account for the full plugin snapshot. |
 | [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Each loop awaits an entry. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) has its own limit. | Yield at safe boundaries so a long transfer cannot monopolize a drain. |
 
@@ -225,6 +228,7 @@ runtime, including both transfer directions. Process RSS is measured separately.
 | Shared byte ceiling | 160 MiB | 64 MiB | 160 MiB |
 | Within that ceiling, protected for notes and metadata | 24 MiB | 8 MiB | 24 MiB |
 | Large blocks, initial / maximum | 2 / 3 | 1 / 1 | 2 / 3 |
+| Live protected payloads | 4 | 2 | 4 |
 | Pending lookahead descriptors without payloads | 8 | 2 | 8 |
 | Initial CPU jobs | 2 | 1 | 2 |
 | Initial disk reads | 2 | 1 | 2 |
@@ -247,8 +251,10 @@ byte cap must use a budget created with that cap. Attaching it to a larger
 fixed budget fails without changing the queue.
 
 The fixed scheduler shares byte and stage limits across sessions.
-Production budgets retain FIFO admission. F07 limits lookahead and
-concurrent blocks. F10 connects the transfer loops to stage admission.
+Production budgets retain FIFO admission. The pipeline uses the initial
+block count for bulk payloads and the resolved HTTP request count for
+protected payloads, including empty notes. Only the HTTP stage occupies
+an HTTP permit. F10 connects the transfer loops to this pipeline.
 Start with one ordered writer per destination. CPU jobs include hashing,
 partitioning and crypto across workers. Reduce counts to host capacity.
 A count is an upper bound, never a promise of available bytes. Reject
@@ -394,11 +400,26 @@ Admit a ready 4 MiB note operation from the protected share even if the
 second upload arrived first. Once the first block releases, give the
 waiting upload its turn. Exercise this order with a stalled transport.
 
-Acquire a stage's permits together or leave the job ready. Release CPU and
-disk permits before waiting on the network. Bound ready bodies by both count
-and bytes, including room to send the next body. When the sink stalls, stop
-producing bodies, then stop reading. Keep cancellation, lease renewal and
-cleanup runnable under load. Preserve an in-flight grant until I/O settles.
+Use [`StageQueue::try_start`](../crates/sync-resources/src/memory/pipeline.rs)
+before reading. Supply the working bytes and the additional host send copy
+separately. Their sum determines admission and whether a note fits the
+protected share. The first stage acquires its permits, payload slot and
+full byte reservation together. The send copy has a dedicated hold so the
+body cannot consume that space.
+
+Only waiting first stages count toward lookahead. A full queue can still
+admit work that can start immediately. On `None`, pause the source at the
+current entry, call `wait_for_space` with the same generation and costs,
+then retry. A wake reserves nothing. Avoid creating one waiter per file.
+An aged first stage can keep one payload slot available while waiting
+for its other resources.
+
+Release CPU and disk permits before waiting on the network. Each
+`Pipeline::stage` after the first uses the existing payload slot and bytes,
+so a ready body can drain even with full lookahead. Use standalone
+`StageQueue::request` for independent stages such as lease renewal.
+Preserve an in-flight grant until I/O settles. Recheck the generation
+after releasing resources because a woken peer can end the session.
 
 Yield between blocks or bounded scan batches. An in-flight `readBinary()`
 can occupy a disk permit and its full byte reservation until the promise

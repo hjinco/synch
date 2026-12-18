@@ -239,6 +239,11 @@ impl<T, B: Bytes + Clone, E: Clone> ReadWindow<T, ContentReservation<B, E>> {
         }
         self.buffers = None;
         let previous = &self.reservation;
+        if previous.lease.payload {
+            return Err((previous.budget.invalid)(
+                "Restart through pipeline admission.",
+            ));
+        }
         if Rc::strong_count(&previous.lease) != 1 {
             return Err((previous.budget.invalid)(
                 "Cannot restart a shared reservation.",

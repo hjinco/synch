@@ -1,7 +1,6 @@
 //! Fixed profiles select descriptors on the byte ledger itself. No work
 //! holds one resource while waiting for the rest of its stage.
-use super::{Policy, ResourceLimits, admission::Slot};
-use std::collections::VecDeque;
+use super::{Policy, ResourceLimits, admission::Slot, pipeline::Flow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Priority {
@@ -19,7 +18,7 @@ pub enum Purpose {
     Other,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Cpu,
     Disk,
@@ -49,14 +48,19 @@ impl Work {
 }
 
 pub(super) struct Waiter {
+    pub request: Descriptor,
+    pub slot: Slot,
+}
+
+pub(super) struct Descriptor {
     pub bytes: f64,
     pub policy: Policy,
-    pub slot: Slot,
     pub work: Option<Work>,
+    pub payload: bool,
     pub arrival: u64,
 }
 
-impl Waiter {
+impl Descriptor {
     fn priority(&self) -> usize {
         self.work.map_or(Priority::Attachment, |work| work.priority) as usize
     }
@@ -113,6 +117,7 @@ const ROUND: u64 = 15;
 pub(super) struct Schedule {
     pub limits: ResourceLimits,
     pub used: Permits,
+    pub flow: Flow,
     pub grants: u64,
     credits: [u8; 5],
 }
@@ -122,31 +127,50 @@ impl Schedule {
         Self {
             limits,
             used: Permits::default(),
+            flow: Flow::default(),
             grants: 0,
             credits: WEIGHTS,
         }
     }
 
-    fn aged(&self, waiter: &Waiter) -> bool {
+    fn aged(&self, waiter: &Descriptor) -> bool {
         self.grants - waiter.arrival >= ROUND
     }
 
     /// Age by actual admissions, never by polls or wall time. Once an old
     /// job needs more bytes, let existing buffers drain and continue taking
     /// small interactive jobs strictly within their protected allowance.
-    pub fn select(&self, queue: &VecDeque<Waiter>, reserved: f64, bulk: f64) -> Option<usize> {
+    pub fn select<'a>(
+        &self,
+        queue: impl Iterator<Item = &'a Descriptor>,
+        reserved: f64,
+        bulk: f64,
+    ) -> Option<usize> {
         let free = self.limits.bytes as f64 - reserved;
         let bulk_free = (self.limits.bytes - self.limits.protected_bytes) as f64 - bulk;
         let fits =
-            |w: &Waiter| w.bytes <= free && (w.policy != Policy::Bulk || w.bytes <= bulk_free);
+            |w: &Descriptor| w.bytes <= free && (w.policy != Policy::Bulk || w.bytes <= bulk_free);
         let mut available = f64::INFINITY;
         let mut protected_only = false;
         let mut preserve_pair = false;
+        let mut keep_bulk = false;
+        let mut keep_protected = false;
         let mut best = None;
-        for (index, waiter) in queue.iter().enumerate() {
+        for (index, waiter) in queue.enumerate() {
             if waiter.bytes > 0.
                 && ((protected_only && waiter.policy == Policy::Bulk) || waiter.bytes > available)
             {
+                continue;
+            }
+            // Saturation is independent of stage permits. An older reader
+            // must never block a continuation that can free a payload.
+            let preserve = if waiter.policy == Policy::Bulk {
+                &mut keep_bulk
+            } else {
+                &mut keep_protected
+            };
+            let slots = self.flow.remaining(waiter.policy, self.limits);
+            if waiter.payload && slots <= u64::from(*preserve) {
                 continue;
             }
             let cost = waiter.cost();
@@ -156,6 +180,9 @@ impl Schedule {
             let bytes_fit = fits(waiter);
             if !bytes_fit || !cost.fits(self.used, self.limits) {
                 if self.aged(waiter) {
+                    // Preserve one payload slot against alternating stage
+                    // and payload pressure, without blocking continuations.
+                    *preserve |= waiter.payload;
                     // Protect the allowance even if only the stage is busy.
                     // Otherwise competing jobs can alternate taking the
                     // bytes and the permit forever.
@@ -183,7 +210,10 @@ impl Schedule {
         best.map(|(_, _, index)| index)
     }
 
-    pub fn admit(&mut self, waiter: &Waiter) {
+    pub fn admit(&mut self, waiter: &Descriptor) {
+        if waiter.payload {
+            self.flow.acquire(waiter.policy);
+        }
         self.used.acquire(waiter.cost());
         self.grants = self.grants.saturating_add(1);
         let class = waiter.priority();

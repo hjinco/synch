@@ -18,7 +18,7 @@ trait Capacity {
 struct PinCharge<K: PartialEq, B> {
     lease: Rc<Lease<K, B>>,
     bytes: u64,
-    stage: bool,
+    stage: Option<Hold>,
 }
 
 impl<K: PartialEq, B> Capacity for PinCharge<K, B> {
@@ -29,8 +29,8 @@ impl<K: PartialEq, B> Capacity for PinCharge<K, B> {
 
 impl<K: PartialEq, B> Drop for PinCharge<K, B> {
     fn drop(&mut self) {
-        if self.stage {
-            self.lease.end_stage();
+        if let Some(payload) = self.stage.take() {
+            self.lease.end_stage(payload);
         }
         self.lease.unpin(self.bytes);
     }
@@ -133,14 +133,14 @@ impl<T> Charged<T> {
 impl<B: 'static, E> ContentReservation<B, E> {
     /// Account for a host-owned allocation or scratch space within this grant.
     pub fn hold(&self, bytes: u64) -> Result<Hold, E> {
-        self.charge(bytes, false)
+        self.charge(bytes, None)
     }
 
-    pub(super) fn stage_permit(&self) -> Result<Hold, E> {
-        self.charge(0, true)
+    pub(super) fn stage_permit(&self, payload: Hold) -> Result<Hold, E> {
+        self.charge(0, Some(payload))
     }
 
-    fn charge(&self, bytes: u64, stage: bool) -> Result<Hold, E> {
+    fn charge(&self, bytes: u64, stage: Option<Hold>) -> Result<Hold, E> {
         self.lease.pin(bytes).map_err(self.budget.invalid)?;
         Ok(Hold {
             owner: Some(Rc::new(PinCharge {
