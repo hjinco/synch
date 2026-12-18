@@ -152,9 +152,33 @@ impl Run {
         file_rules: sync_runtime::rules::FileRules,
         observer: Option<Rc<dyn SessionObserver>>,
     ) -> Result<Self> {
+        Self::open_with_budget(
+            store,
+            access,
+            key,
+            tasks,
+            file_rules,
+            observer,
+            ByteBudget::new(None, invalid)?,
+        )
+        .await
+    }
+
+    /// Borrow the caller's admission queue and limits. All other resources,
+    /// including cancellation and keys, belong to this session.
+    pub async fn open_with_budget(
+        store: Store,
+        access: Access,
+        key: Zeroizing<Vec<u8>>,
+        tasks: LocalTasks<Error>,
+        file_rules: sync_runtime::rules::FileRules,
+        observer: Option<Rc<dyn SessionObserver>>,
+        budget: ByteBudget<Vec<u8>, Error>,
+    ) -> Result<Self> {
         if key.len() != 32 {
             return Err(invalid("Invalid vault key"));
         }
+        let live = LiveSession::open(budget, tasks.clone())?;
         let mut vault = store.vault()?;
         std::sync::Arc::make_mut(&mut vault.rules).file_rules = file_rules;
         vault.recover_writes()?;
@@ -170,7 +194,7 @@ impl Run {
                 key,
             )),
             selection,
-            live: LiveSession::open(ByteBudget::new(None, invalid)?, tasks.clone())?,
+            live,
             tasks,
             terminal: Default::default(),
             last_error: Default::default(),

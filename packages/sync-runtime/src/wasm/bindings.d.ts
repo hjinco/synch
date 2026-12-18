@@ -5,6 +5,7 @@ export class SharedBudget {
     [Symbol.dispose](): void;
     dispose(reason?: Error | null): void;
     constructor(limit?: number | null);
+    readonly fixedLimits: import('../content/runtime').ResourceLimits | undefined;
     readonly limit: number | undefined;
     readonly reason: Error | undefined;
 }
@@ -77,6 +78,11 @@ export function blobPath(vault: string, blob: string): string;
 export function countEntryProgress(rows: import('../store/entry-record').EntryRecord[]): import('../store/records').SyncProgressCounts;
 
 export function createEmptyEntryRecord(entry_id: string): import('../store/entry-record').EntryRecord;
+
+/**
+ * Only the test host opts into these ceilings. Both plugin hosts use snapshots.
+ */
+export function createFixedBudget(mobile: boolean, total: number | null | undefined, host: Partial<import('../content/runtime').ResourceLimits>, overrides: Partial<import('../content/runtime').ResourceLimits>): SharedBudget;
 
 export function ensureParentDirectories(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir'>, name: string): Promise<void>;
 
@@ -158,6 +164,7 @@ export interface InitOutput {
     readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly countEntryProgress: (a: unknown) => [number, number, number];
     readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
+    readonly createFixedBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
     readonly ensureParentDirectories: (a: unknown, b: unknown) => unknown;
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
@@ -184,6 +191,7 @@ export interface InitOutput {
     readonly replaceVaultTextIfUnchanged: (a: unknown, b: unknown, c: unknown, d: unknown) => unknown;
     readonly runEntryOp: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly sharedbudget_dispose: (a: number, b: number) => void;
+    readonly sharedbudget_fixedLimits: (a: number) => [number, number, number];
     readonly sharedbudget_limit: (a: number) => [number, number];
     readonly sharedbudget_new: (a: number, b: number) => [number, number, number];
     readonly sharedbudget_reason: (a: number) => unknown;

@@ -14,6 +14,27 @@ export function createBytesInFlightBudget(limit?: number): SharedBudget {
   return new SharedBudget(limit);
 }
 
+/** A detached snapshot. The shared Rust budget owns the live limits. */
+export interface ResourceLimits {
+  readonly bytes: number;
+  readonly protectedBytes: number;
+  readonly initialBlocks: number;
+  readonly maxBlocks: number;
+  readonly lookahead: number;
+  readonly cpuJobs: number;
+  readonly diskReads: number;
+  readonly httpRequests: number;
+}
+
+// A borrower cannot resize an existing queue or safely ignore a stricter cap.
+export function checkBorrowedBudget(budget: SharedBudget, maximum?: number): void {
+  if (maximum === undefined) return;
+  const limits = budget.fixedLimits;
+  if (limits && (!Number.isSafeInteger(maximum) || maximum < limits.bytes)) {
+    throw new TypeError("The shared fixed budget requires a compatible byte limit.");
+  }
+}
+
 export interface LocalReader {
   hashListed(handle: number, limit?: number): Promise<string>;
 }
@@ -41,11 +62,12 @@ export class SyncContentRuntime {
   private readonly ownsByteBudget: boolean;
   private disposed = false;
 
-  constructor(options: SyncContentRuntimeOptions = {}) {
-    this[runtimeBudget] = options.byteBudget ?? createBytesInFlightBudget(options.maxBytesInFlight);
-    this.ownsHasher = !options.hasher;
-    this.ownsByteBudget = !options.byteBudget;
-    this.hasher = options.hasher ?? createDefaultSha256ContentHasher();
+  constructor({ byteBudget, maxBytesInFlight, hasher }: SyncContentRuntimeOptions = {}) {
+    if (byteBudget) checkBorrowedBudget(byteBudget, maxBytesInFlight);
+    this[runtimeBudget] = byteBudget ?? createBytesInFlightBudget(maxBytesInFlight);
+    this.ownsHasher = !hasher;
+    this.ownsByteBudget = !byteBudget;
+    this.hasher = hasher ?? createDefaultSha256ContentHasher();
   }
 
   async hash(bytes: Uint8Array): Promise<string> {

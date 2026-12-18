@@ -36,10 +36,12 @@ Keep production defaults and wire behavior stable during this phase.
   match the [same seven counters and peaks](../packages/sync-runtime/tests/fixtures/admission.json)
   and verify budget isolation. [Benchmark tests](../benchmarks/sync/src/metrics.test.ts)
   cover missing transfer measurements and [privacy](#measurements).
-- [ ] **F03. Define the fixed policy.** Resolve [initial limits](#initial-limits)
-  once in Rust from host capabilities and explicit overrides. Test a tiny
-  budget, unknown memory, invalid numbers and a caller-supplied shared
-  budget. Prove constructing a second consumer adds no capacity.
+- [x] **F03. Define the fixed policy.** Rust resolves the [initial limits](#initial-limits)
+  once per shared budget. [Policy tests](../crates/sync-content/src/memory/fixed_tests.rs)
+  cover small budgets, unknown RAM, invalid caps and precedence.
+  [Native](../crates/sync-native/src/session/metrics_tests.rs) and
+  [Wasm](../packages/sync-runtime/tests/wasm/fixed-budget.test.ts) open
+  a second session at full capacity and verify it waits for the first.
 - [ ] **F04. Separate read strategy from admission policy.** Apply the
   [byte invariants](#byte-accounting) to bounded grants for both snapshots
   and streams. Test exact fit, one byte over, contention with legacy work
@@ -202,6 +204,24 @@ runtime, including both transfer directions. Process RSS is measured separately.
 | Initial disk reads | 2 | 1 | 2 |
 | Initial HTTP data requests | 4 | 2 | 4 |
 
+[Fixed profiles](../crates/sync-content/src/memory/fixed.rs) are opt-in.
+Native tests pass a `ByteBudget::fixed` handle to `Run::open_with_budget`.
+Wasm tests call `createFixedBudget` from `@synch/sync-runtime/testing` and
+pass the result as `byteBudget` to each content runtime. Both paths use
+the existing bounded queue. Closing a session leaves the shared budget
+available to other consumers. Production still uses the original defaults.
+
+At creation, Rust takes the lowest of the profile, host and caller caps
+for each resource. The byte ceiling also respects the device RAM share
+(10% on mobile, 20% elsewhere). Missing or invalid RAM leaves the profile
+cap in place. Explicit caps must be positive safe integers. The initial
+block count cannot exceed the resolved maximum. Protected bytes can fill
+a tiny budget but cannot exceed it. A Wasm borrower specifying a lower
+byte cap must use a budget created with that cap. Attaching it to a larger
+fixed budget fails without changing the queue.
+
+F03 enforces the total byte ceiling. The protected share, concurrency
+targets and lookahead limits are inputs to the F06 and F07 schedulers.
 Start with one ordered writer per destination. CPU jobs include hashing,
 partitioning and crypto across workers. Reduce counts to host capacity.
 A count is an upper bound, never a promise of available bytes. Reject

@@ -1,4 +1,4 @@
-import { runtimeBudget, SyncContentRuntime } from "./content/runtime";
+import { checkBorrowedBudget, runtimeBudget, SyncContentRuntime } from "./content/runtime";
 import { SyncRealtimeClient } from "./transport/realtime/client";
 import { SyncRuntime as WasmRuntime } from "./wasm/bindings.js";
 import type { SyncEngineDeps } from "./host/platform";
@@ -35,8 +35,10 @@ export type SyncEngine = Pick<WasmRuntime,
 >;
 
 export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
-  const ownsContent = !deps.contentRuntime;
-  const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight });
+  const { contentRuntime, maxBytesInFlight } = deps;
+  if (contentRuntime) checkBorrowedBudget(contentRuntime[runtimeBudget], maxBytesInFlight);
+  const ownsContent = !contentRuntime;
+  const content = contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight });
   const client = new SyncRealtimeClient({
     create: (url, protocols) => deps.createWebSocket
       ? deps.createWebSocket(url, protocols)

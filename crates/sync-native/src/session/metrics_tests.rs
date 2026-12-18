@@ -1,27 +1,40 @@
 use super::*;
 use crate::{Executor, app_data::AppData};
 use serde_json::Value;
+use sync_runtime::memory::{FixedProfile, ResourceLimits};
+
+async fn open(
+    root: &std::path::Path,
+    executor: &Executor,
+    name: &str,
+    budget: Option<ByteBudget<Vec<u8>, Error>>,
+) -> Result<Run> {
+    let data = AppData::at(&root.join("state"))?;
+    let path = root.join(name);
+    std::fs::create_dir(&path)?;
+    let (replica, store) = data.connect(&path, "https://server", "vault")?;
+    let access = Access::new(
+        "https://server".into(),
+        "vault".into(),
+        replica.id().to_string(),
+        Zeroizing::new("token".into()),
+    )?;
+    let tasks = executor.tasks(Error::closed, Error::congested);
+    let key = Zeroizing::new(vec![0; 32]);
+    match budget {
+        Some(budget) => {
+            Run::open_with_budget(store, access, key, tasks, Default::default(), None, budget).await
+        }
+        None => Run::open(store, access, key, tasks).await,
+    }
+}
 
 #[tokio::test]
 async fn admission_matches_wasm_and_stays_local_to_the_session() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let data = AppData::at(&root.path().join("state"))?;
     let executor = Executor::default();
-    let open = async |name: &str| -> Result<Run> {
-        let path = root.path().join(name);
-        std::fs::create_dir(&path)?;
-        let (replica, store) = data.connect(&path, "https://server", "vault")?;
-        let access = Access::new(
-            "https://server".into(),
-            "vault".into(),
-            replica.id().to_string(),
-            Zeroizing::new("token".into()),
-        )?;
-        let tasks = executor.tasks(Error::closed, Error::congested);
-        Run::open(store, access, Zeroizing::new(vec![0; 32]), tasks).await
-    };
-    let run = open("first").await?;
-    let independent = open("second").await?;
+    let run = open(root.path(), &executor, "first", None).await?;
+    let independent = open(root.path(), &executor, "second", None).await?;
     let budget = &run.live.budget;
     drop(budget.request(100.).await?); // Preparation is outside the sample.
     assert_eq!(run.admission_metrics(), None);
@@ -47,4 +60,38 @@ async fn admission_matches_wasm_and_stays_local_to_the_session() -> Result<()> {
     );
     run.dispose(false).await?;
     independent.dispose(false).await
+}
+
+#[tokio::test]
+async fn opening_another_session_does_not_add_capacity_or_reset_admission() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let executor = Executor::default();
+    let caps = ResourceLimits {
+        bytes: 10,
+        cpu_jobs: 1,
+        ..Default::default()
+    };
+    let budget = ByteBudget::fixed(FixedProfile::Cli, None, caps, Default::default(), invalid)?;
+    let first = open(root.path(), &executor, "first", Some(budget.clone())).await?;
+    first.enable_admission_metrics();
+    let held = first.live.budget.request_bounded(10).await?;
+    let second = open(root.path(), &executor, "second", Some(budget.clone())).await?;
+    let cache = second.live.retry_cache()?;
+    assert_eq!(cache.budget().fixed_limits(), budget.fixed_limits());
+    assert_eq!(cache.budget().fixed_limits().unwrap().cpu_jobs, 1);
+    assert!(cache.budget().request_bounded(11).await.is_err());
+    let pending = cache.budget().request(1.);
+    assert_eq!(budget.pending(), 1);
+    assert_eq!(budget.usage().reserved, 10.);
+    drop(held);
+    drop(pending.await?);
+    first.dispose(false).await?;
+    drop(second.live.budget.request_bounded(10).await?);
+    let metrics = second.admission_metrics().unwrap();
+    assert_eq!(
+        (metrics.peak_charged, metrics.grants, metrics.waits),
+        (10., 3, 1)
+    );
+    second.dispose(false).await?;
+    budget.check()
 }

@@ -1,6 +1,8 @@
 //! Byte admission is shared by transfers, hashing, recovery and optional caches.
 use std::collections::{HashMap, VecDeque};
 
+mod fixed;
+pub use fixed::{FixedProfile, ResourceLimits};
 mod admission;
 use admission::Slot;
 use admission::{Lease, SharedBudget};
@@ -93,6 +95,7 @@ pub struct AdmissionMetrics {
 struct Budget<K, V> {
     limit: f64,
     policy: Policy,
+    fixed: Option<Box<ResourceLimits>>,
     reserved: f64,
     retained: f64,
     active: usize,
@@ -107,6 +110,7 @@ impl<K: PartialEq, V> Budget<K, V> {
         Ok(Self {
             limit: policy.count(limit)?,
             policy,
+            fixed: None,
             reserved: 0.0,
             retained: 0.0,
             active: 0,
@@ -160,6 +164,9 @@ mod budget_tests;
 
 #[cfg(test)]
 mod bounded_tests;
+
+#[cfg(test)]
+mod fixed_tests;
 
 #[cfg(test)]
 mod metrics_tests;

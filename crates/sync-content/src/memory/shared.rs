@@ -1,7 +1,8 @@
 //! Budget clones share reservations, eviction order and cancellation.
 //! A caller chooses each ciphertext cache's capacity and lifetime.
 use super::{
-    AdmissionMetrics, Budget, CacheId, Lease, MemoryUsage, Policy, Reservation, SharedBudget,
+    AdmissionMetrics, Budget, CacheId, FixedProfile, Lease, MemoryUsage, Policy, Reservation,
+    ResourceLimits, SharedBudget,
 };
 use std::{
     cell::{OnceCell, RefCell},
@@ -19,6 +20,11 @@ pub struct ByteBudget<B, E> {
 }
 
 impl<B: Bytes + Clone, E> ByteBudget<B, E> {
+    /// A snapshot of the immutable limits shared by all consumers.
+    pub fn fixed_limits(&self) -> Option<ResourceLimits> {
+        self.inner.borrow().fixed.as_deref().copied()
+    }
+
     /// Whether a bounded reservation can ever fit, even with v2 admission.
     pub fn fits(&self, bytes: u64) -> bool {
         bytes as f64 <= self.inner.borrow().limit
@@ -63,6 +69,22 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     pub fn new(limit: Option<f64>, invalid: fn(&str) -> E) -> Result<Self, E> {
         let limit = limit.unwrap_or_else(|| super::budget(None, false));
         Self::with_policy(limit, invalid, Policy::WholeFile)
+    }
+
+    /// Resolve the opt-in profile once, before publishing any budget handles.
+    pub fn fixed(
+        profile: FixedProfile,
+        total_memory_bytes: Option<f64>,
+        host: ResourceLimits,
+        overrides: ResourceLimits,
+        invalid: fn(&str) -> E,
+    ) -> Result<Self, E> {
+        let limits = profile
+            .resolve(total_memory_bytes, host, overrides)
+            .map_err(invalid)?;
+        let budget = Self::bounded(limits.bytes, invalid)?;
+        budget.inner.borrow_mut().fixed = Some(Box::new(limits));
+        Ok(budget)
     }
 
     /// All readers sharing this budget must acquire capacity before allocating.
