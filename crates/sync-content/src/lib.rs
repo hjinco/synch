@@ -9,7 +9,6 @@
 pub mod blob;
 pub mod crypto;
 mod identity;
-pub mod memory;
 pub mod ports;
 pub mod stream;
 pub mod transfer;
@@ -18,3 +17,4 @@ pub mod v3;
 
 pub use crypto::{Context, Metadata, Operation};
 pub use identity::{ContentIdentity, ContentRef, MissingContent};
+pub use sync_resources::memory;

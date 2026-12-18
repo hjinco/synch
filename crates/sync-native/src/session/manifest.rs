@@ -13,6 +13,7 @@ use sync_content::{
         plan::{self, Origin, Previous, Scope},
     },
 };
+use sync_resources::memory::Hold;
 use sync_runtime::application::blocks::manifest::{PagePlan, Source};
 
 // Small edits usually have no pages. Create the page database only when
@@ -115,7 +116,7 @@ impl plan::Host for &Scratch {
 }
 
 struct Snapshot {
-    worker: Option<(LocalTasks<Error>, sync_runtime::memory::Hold)>,
+    worker: Option<(LocalTasks<Error>, Hold)>,
     state: Arc<Mutex<(crate::vault::Source, Scratch)>>,
     expected: FileDigest,
 }
@@ -124,7 +125,7 @@ pub(super) async fn open_held(
     path: String,
     expected: FileDigest,
     tasks: LocalTasks<Error>,
-    hold: sync_runtime::memory::Hold,
+    hold: Hold,
 ) -> Result<impl Source<Error = Error, Bytes = Vec<u8>>> {
     let mut snapshot = open(vault, path, expected).await?;
     snapshot.worker = Some((tasks, hold));

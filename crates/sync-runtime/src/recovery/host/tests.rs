@@ -145,7 +145,7 @@ impl Reservation for TestReservation {
         }
         Ok(())
     }
-    fn pin(&self) -> Result<sync_content::memory::Hold, Self::Error> {
+    fn pin(&self) -> Result<sync_resources::memory::Hold, Self::Error> {
         Ok(Default::default())
     }
     fn release(&self) {

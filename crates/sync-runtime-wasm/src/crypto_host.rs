@@ -70,7 +70,7 @@ fn array(bytes: &[u8]) -> Uint8Array {
 }
 
 async fn bytes(promise: Result<Promise, JsValue>) -> Result<JsBytes, JsValue> {
-    sync_runtime::memory::Hold::current()
+    sync_resources::memory::Hold::current()
         .until(JsFuture::from(promise?), wasm_bindgen_futures::spawn_local)
         .await?
         .dyn_into()

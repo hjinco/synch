@@ -1,10 +1,10 @@
 //! Push owns the retry cache and retains verified ciphertext for merge bases.
 //! The content layer reads and verifies the live file on every attempt.
 use std::cell::RefCell;
-use sync_content::memory::Reservation;
 pub use sync_content::upload::Host as ContentHost;
 use sync_content::upload::{self, Mode, Prepared, V2FileLimit};
 use sync_platform::Bytes;
+use sync_resources::memory::Reservation;
 
 use super::uploads::{PublicationProof, ReadyContent, Transfer};
 use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};

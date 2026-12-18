@@ -12,10 +12,10 @@ use crate::{
         StoreWatch,
         connection::{Abort, Socket},
     },
-    transfer::{Driver, Host},
     transport::DownloadRequest,
 };
 use std::rc::Rc;
+use sync_resources::transfer::{Driver, Host};
 
 type Check<E> = Box<dyn Fn() -> Result<(), E>>;
 

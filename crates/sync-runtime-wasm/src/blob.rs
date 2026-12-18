@@ -4,6 +4,7 @@ use crate::platform::{Files, bytes, get, hashed, wait};
 use crate::{operations::Store, platform::Transfer, transfer::Downloads};
 use js_sys::{Error, Promise, Reflect};
 use sync_content::ports;
+use sync_resources::memory::Hold;
 use sync_runtime::{
     blob::Fetch, crypto::Cipher, realtime::ReadSource, scheduler::StoreWatch,
     transport::DownloadRequest,
@@ -44,7 +45,7 @@ impl BlobFetch {
         vault: &str,
         id: &str,
         log: Transfer,
-        hold: sync_runtime::memory::Hold,
+        hold: Hold,
     ) -> Result<JsBytes, JsValue> {
         let js = self.blobs();
         downloads
@@ -76,9 +77,7 @@ impl Store {
         &self,
         id: &str,
     ) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
-        let row =
-            crate::platform::wait_held(self.get_blob(id), sync_runtime::memory::Hold::current())
-                .await?;
+        let row = crate::platform::wait_held(self.get_blob(id), Hold::current()).await?;
         if row.is_null() || row.is_undefined() {
             return Ok(None);
         }
@@ -98,7 +97,7 @@ impl Store {
     ) -> Result<(), JsValue> {
         crate::platform::wait_held(
             self.put_blob(remote_blob(id, hash, entry, bytes, now)?),
-            sync_runtime::memory::Hold::current(),
+            Hold::current(),
         )
         .await
         .map(drop)
@@ -204,7 +203,7 @@ impl sync_runtime::transport::v3::Host for BlobClient {
         &self,
         request: &sync_runtime::transport::v3::Request,
         body: Option<&JsBytes>,
-        hold: sync_runtime::memory::Hold,
+        hold: Hold,
         check: Box<dyn Fn() -> Result<(), JsValue>>,
     ) -> Result<(u16, sync_runtime::transport::v3::Reply<JsBytes>), JsValue> {
         use crate::local::{decode, encode};

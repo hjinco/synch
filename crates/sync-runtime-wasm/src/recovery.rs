@@ -3,6 +3,7 @@
 
 use crate::platform::*;
 use js_sys::{Error, Promise};
+use sync_resources::memory::Hold;
 use sync_runtime::vault;
 use sync_runtime::{
     crypto::Cipher,
@@ -163,12 +164,9 @@ impl JournalIo<JsValue, JsBytes> for JsRecovery<'_> {
                 }
             }
         }
-        wait_held(
-            self.context.tables.journals()?.put(intent),
-            sync_runtime::memory::Hold::current(),
-        )
-        .await
-        .map(drop)
+        wait_held(self.context.tables.journals()?.put(intent), Hold::current())
+            .await
+            .map(drop)
     }
     async fn remove_journal(&self, id: &str) -> Result<(), JsValue> {
         self.context.tables.remove_journal(id).await
@@ -221,7 +219,7 @@ impl FileIo for JsRecovery<'_> {
             wait_held(
                 self.js
                     .replace_attachment(operation, path, expected, target, &content.bytes().0),
-                sync_runtime::memory::Hold::current(),
+                Hold::current(),
             )
             .await?,
         )

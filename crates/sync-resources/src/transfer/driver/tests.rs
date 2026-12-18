@@ -64,34 +64,23 @@ fn dropping_waiters_does_not_cancel_queued_or_running_work() {
 }
 
 #[test]
-fn only_server_rejections_change_upload_outcomes() {
-    use crate::transfer::{UploadFailure::*, Uploaded, v2};
+fn diagnostics_cannot_mask_a_host_error_or_typed_rejection() {
     let runtime = Runtime::default();
     let driver = Driver::new(runtime.clone());
-    let rejected = |status, code: &str| Rejected {
-        error: "server",
-        status,
-        code: code.into(),
-    };
-    for (failure, expected, success) in [
-        (rejected(409, "exists"), Ok(Uploaded::Ready), true),
-        (rejected(413, "quota_exceeded"), Ok(Uploaded::Quota), false),
-        (rejected(413, "size"), Ok(Uploaded::TooLarge), false),
-        (rejected(503, "busy"), Err("server"), false),
-        (Host("host"), Err("host"), false),
+    for (result, expected) in [
+        (Ok(Outcome::Rejected("rejected", "server")), Ok("rejected")),
+        (Err("server"), Err("server")),
+        (Err("host"), Err("host")),
     ] {
-        // A diagnostics failure cannot mask a host error or typed rejection.
         let log = Log {
-            fail_end: !success,
+            fail_end: true,
             ..Default::default()
         };
-        let mut request = std::pin::pin!(driver.upload(log.clone(), async move {
-            v2::classify_upload(123, Err(failure))
-        }));
+        let mut request = std::pin::pin!(driver.upload(log.clone(), async move { result }));
         assert!(request.as_mut().now_or_never().is_none());
         runtime.drain();
         assert_eq!(request.now_or_never(), Some(expected));
-        assert_eq!(*log.ends.borrow(), [success]);
+        assert_eq!(*log.ends.borrow(), [false]);
     }
 }
 

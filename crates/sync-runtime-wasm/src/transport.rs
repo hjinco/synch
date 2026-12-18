@@ -1,6 +1,7 @@
 use crate::local::encode;
 use js_sys::JsString;
-use sync_runtime::{transfer::Direction, transport};
+use sync_resources::transfer::Direction;
+use sync_runtime::transport;
 use wasm_bindgen::prelude::*;
 
 // Reject malformed identifiers before wasm-bindgen can replace them with U+FFFD.

@@ -3,7 +3,8 @@
 //! the store to carry them out. File bytes stay in host buffers.
 
 use crate::vault::VaultContent;
-use sync_content::{memory::Reservation, ports::Hash};
+use sync_content::ports::Hash;
+use sync_resources::memory::Reservation;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

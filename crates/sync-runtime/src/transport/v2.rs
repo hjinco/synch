@@ -1,7 +1,7 @@
 //! HTTP wire format for the v2 whole-file endpoint.
 use super::segment;
-use crate::transfer::Direction;
 use serde::Serialize;
+use sync_resources::transfer::Direction;
 
 pub fn blob_path(vault: &str, blob: &str) -> String {
     format!("/v1/vaults/{}/blobs/{}", segment(vault), segment(blob))

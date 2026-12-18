@@ -886,7 +886,7 @@ fn live_limit_change_releases_the_same_mutation_before_deferred_upload() {
 #[test]
 fn scheduler_wakes_a_push_when_all_readers_wait_for_an_unrelated_lease() {
     use futures_util::{StreamExt, stream::FuturesUnordered};
-    use sync_content::memory::Reservation as _;
+    use sync_resources::memory::Reservation as _;
 
     for stop in [false, true] {
         crate::test_support::run_ready(async {

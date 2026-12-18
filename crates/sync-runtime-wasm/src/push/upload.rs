@@ -50,7 +50,7 @@ impl Host for JsUploads {
         blob_id: &str,
         path: &str,
         bytes: JsBytes,
-        hold: sync_runtime::memory::Hold,
+        hold: sync_resources::memory::Hold,
         transfer: &Transfer,
     ) -> Result<Uploaded, JsValue> {
         let js = self.js.clone();

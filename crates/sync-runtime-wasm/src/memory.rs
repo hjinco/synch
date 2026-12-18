@@ -1,5 +1,5 @@
 use crate::{crypto::JsBytes, local::encode, operations::SyncRuntime};
-use sync_runtime::memory::{self, FixedProfile, ResourceLimits};
+use sync_resources::memory::{self, FixedProfile, ResourceLimits};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(js_name = memoryBudget)]
@@ -9,7 +9,7 @@ pub fn memory_budget(total: Option<f64>, mobile: bool) -> f64 {
 
 pub(crate) type ByteBudget = memory::ByteBudget<JsBytes, JsValue>;
 pub(crate) type ContentReservation = memory::ContentReservation<JsBytes, JsValue>;
-pub(crate) type RetryCache = memory::RetryCache<JsBytes, JsValue>;
+pub(crate) type RetryCache = memory::CiphertextCache<JsBytes, JsValue>;
 
 #[wasm_bindgen]
 impl SyncRuntime {

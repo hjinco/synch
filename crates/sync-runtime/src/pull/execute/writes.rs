@@ -5,7 +5,7 @@ use crate::pull::{Application, AppliedFiles, Check, Conflict, DiskExpectation, R
 use crate::recovery::host::FileIo;
 use crate::store::{EntryRow, Invalid, Op, RemoteRow, Tables, query, read, run};
 use std::collections::HashMap;
-use sync_content::memory::Reservation;
+use sync_resources::memory::Reservation;
 
 /// Only a guaranteed no-op before the first mutation can be retried in this window.
 #[derive(Default)]

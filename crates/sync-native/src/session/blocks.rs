@@ -1,4 +1,5 @@
 use super::*;
+use sync_resources::memory::{ContentReservation, Hold};
 mod download;
 use connection::Socket as _;
 use sync_content::{
@@ -13,13 +14,13 @@ use sync_runtime::{
 
 #[derive(Clone)]
 struct Direct {
-    grant: Option<sync_runtime::memory::ContentReservation<Vec<u8>, Error>>,
+    grant: Option<ContentReservation<Vec<u8>, Error>>,
     policy: Policy,
     socket: Socket,
 }
 
 impl Direct {
-    fn worker_hold(&self) -> Result<sync_runtime::memory::Hold> {
+    fn worker_hold(&self) -> Result<Hold> {
         self.grant
             .as_ref()
             .ok_or_else(|| invalid("Missing worker grant"))?
@@ -47,10 +48,7 @@ impl blocks::Session for Run {
 }
 
 impl blocks::Host for Direct {
-    fn for_grant(
-        &self,
-        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
-    ) -> Self {
+    fn for_grant(&self, grant: &ContentReservation<Self::Bytes, Self::Error>) -> Self {
         Self {
             grant: Some(grant.clone()),
             ..self.clone()
@@ -172,7 +170,7 @@ impl blocks::Host for Direct {
     }
     async fn begin_download(
         &self,
-        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
+        grant: &ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         file: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Stage<Self>> {
@@ -186,7 +184,7 @@ impl blocks::Host for Direct {
     }
     async fn upload_source(
         &self,
-        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
+        grant: &ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Source<Error = Error, Bytes = Self::Bytes>> {

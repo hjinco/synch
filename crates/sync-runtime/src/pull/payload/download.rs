@@ -7,8 +7,9 @@ use crate::{
     recovery::host as recovery,
 };
 use std::{cell::RefCell, rc::Rc};
-use sync_content::{ContentIdentity, memory::Reservation};
+use sync_content::ContentIdentity;
 use sync_platform::Bytes;
+use sync_resources::memory::Reservation;
 
 impl<H: Host> Payloads<H> {
     pub async fn content(

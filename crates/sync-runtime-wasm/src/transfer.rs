@@ -4,7 +4,8 @@ use crate::{
     push::PushHost,
 };
 use js_sys::Error;
-use sync_runtime::transfer::{self, UploadFailure};
+use sync_content::transfer::UploadFailure;
+use sync_resources::transfer;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

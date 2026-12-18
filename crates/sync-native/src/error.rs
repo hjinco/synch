@@ -49,7 +49,7 @@ impl Error {
         Self::Connection("Sync connection closed".into())
     }
     pub fn congested(&self) -> bool {
-        matches!(self,Self::Remote{status,..} if sync_runtime::transfer::congested(*status,None,None))
+        matches!(self,Self::Remote{status,..} if sync_resources::transfer::congested(*status,None,None))
     }
 }
 impl fmt::Display for Error {

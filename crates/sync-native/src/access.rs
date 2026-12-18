@@ -6,7 +6,7 @@ use reqwest::{Client, Method, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, time::Duration};
-use sync_runtime::memory::Hold;
+use sync_resources::memory::Hold;
 use sync_runtime::transport::{self, v3};
 use zeroize::Zeroizing;
 
@@ -338,7 +338,7 @@ mod tests {
     use super::*;
     use crate::Executor;
     use futures_util::FutureExt;
-    use sync_content::memory::{ByteBudget, Reservation};
+    use sync_resources::memory::{ByteBudget, Reservation};
 
     #[test]
     fn late_http_body_clone_keeps_its_charge_across_cancellation() {

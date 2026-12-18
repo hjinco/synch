@@ -11,8 +11,8 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::rc::Rc;
-use sync_content::memory::Reservation;
 use sync_platform::Bytes;
+use sync_resources::memory::Reservation;
 
 impl<H: Host> Payloads<H> {
     /// Three-way merges a pending text edit with the downloaded remote text.

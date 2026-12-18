@@ -1,6 +1,7 @@
 use sync_content::blob::WorkingBytes;
-use sync_content::{memory::Reservation, ports::Read};
+use sync_content::ports::Read;
 use sync_platform::Bytes;
+use sync_resources::memory::Reservation;
 
 /// Whole-buffer reads reserve room for local copies and text merging.
 /// Use the same estimate for admission, the actual read and any growth.

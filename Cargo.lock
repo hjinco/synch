@@ -1867,6 +1867,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sync-platform",
+ "sync-resources",
  "uuid",
  "zeroize",
 ]
@@ -1891,6 +1892,7 @@ dependencies = [
  "sha2",
  "sync-content",
  "sync-platform",
+ "sync-resources",
  "sync-runtime",
  "tempfile",
  "tokio",
@@ -1912,6 +1914,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync-resources"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "sync-platform",
+]
+
+[[package]]
 name = "sync-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1928,6 +1939,7 @@ dependencies = [
  "sync-content",
  "sync-native",
  "sync-platform",
+ "sync-resources",
  "zeroize",
 ]
 
@@ -1941,6 +1953,7 @@ dependencies = [
  "serde_json",
  "sync-content",
  "sync-platform",
+ "sync-resources",
  "sync-runtime",
  "wasm-bindgen",
  "wasm-bindgen-futures",

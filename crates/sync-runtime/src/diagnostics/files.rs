@@ -1,11 +1,11 @@
 //! File events shared by every host. Stage starts repeat the path and size so
 //! a bounded log remains readable after older stages have been evicted.
-use crate::transfer::Direction;
 use serde::Serialize;
 use std::{
     cell::Cell,
     sync::atomic::{AtomicU64, Ordering},
 };
+use sync_resources::transfer::Direction;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 const CHECKPOINT_BYTES: f64 = 8. * 1024. * 1024.;

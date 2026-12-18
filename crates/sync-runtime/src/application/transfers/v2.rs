@@ -5,10 +5,11 @@ use crate::{
     operations::{FileHost, FileOperation},
     realtime::SyncProtocol,
     scheduler::connection::{Abort, Socket},
-    transfer::{Driver, Host, UploadFailure, Uploaded, v2},
+    transfer::{UploadFailure, Uploaded, v2},
 };
 use std::rc::Rc;
 use sync_platform::Bytes;
+use sync_resources::transfer::{Driver, Host};
 
 type Admit<E> = Rc<dyn Fn(&str) -> Result<(), E>>;
 

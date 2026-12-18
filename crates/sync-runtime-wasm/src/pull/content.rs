@@ -59,7 +59,7 @@ impl Host for JsHost {
     async fn download(
         &self,
         blob_id: &str,
-        hold: sync_runtime::memory::Hold,
+        hold: sync_resources::memory::Hold,
         transfer: &Transfer,
     ) -> Result<JsBytes, JsValue> {
         let js: &crate::blob::BlobFetch = self.js.as_ref();

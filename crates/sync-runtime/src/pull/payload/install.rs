@@ -7,7 +7,7 @@ use crate::{
     vault,
 };
 use std::rc::Rc;
-use sync_content::memory::Reservation;
+use sync_resources::memory::Reservation;
 
 impl<H: Host> Payload<H> {
     pub(crate) async fn journal(

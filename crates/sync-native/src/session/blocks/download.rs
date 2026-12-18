@@ -108,7 +108,7 @@ async fn publish_blocking(
 }
 
 impl Download {
-    pub(super) fn hold(&mut self, tasks: &LocalTasks<Error>, hold: sync_runtime::memory::Hold) {
+    pub(super) fn hold(&mut self, tasks: &LocalTasks<Error>, hold: sync_resources::memory::Hold) {
         self.signal = Some(Arc::new(tasks.hold_until_drop(hold)));
     }
 

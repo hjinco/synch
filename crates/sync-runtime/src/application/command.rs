@@ -1,7 +1,8 @@
 //! A command consumes its session. Always finish disposal, even if scanning,
 //! reporting or transferring failed. Do not start another sync during cleanup.
 use super::{ApplicationHost, SyncResult, TransferHost};
-use crate::{operations::ScanResult, scheduler::connection::Socket, transfer};
+use crate::{operations::ScanResult, scheduler::connection::Socket};
+use sync_resources::transfer;
 
 #[allow(async_fn_in_trait)]
 pub trait CommandHost<S: Socket>: ApplicationHost<S> + TransferHost<Socket = S> {

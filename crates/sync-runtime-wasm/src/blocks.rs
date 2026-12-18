@@ -9,10 +9,10 @@ use crate::{
 };
 use std::rc::Rc;
 use sync_content::v3::{Id, MAX_BLOCK};
+use sync_resources::memory::{ByteBudget, ContentReservation, Hold};
 use sync_runtime::{
     application::blocks,
     crypto::Cipher,
-    memory::ByteBudget,
     operations::FileOperation,
     push::{
         commit::{BatchReply, ServerRejection},
@@ -27,7 +27,7 @@ type Result<T> = std::result::Result<T, JsValue>;
 
 #[derive(Clone)]
 struct Direct {
-    grant: Option<sync_runtime::memory::ContentReservation<JsBytes, JsValue>>,
+    grant: Option<ContentReservation<JsBytes, JsValue>>,
     policy: FileOperation<Run>,
     socket: Socket,
     cipher: SyncCipher,
@@ -92,10 +92,7 @@ impl blocks::manifest::DownloadBuffer for JsBytes {
 }
 
 impl blocks::Host for Direct {
-    fn for_grant(
-        &self,
-        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
-    ) -> Self {
+    fn for_grant(&self, grant: &ContentReservation<Self::Bytes, Self::Error>) -> Self {
         Self {
             grant: Some(grant.clone()),
             ..self.clone()
@@ -190,12 +187,7 @@ impl blocks::Host for Direct {
         files.yield_upload().await?;
         self.budget().check()
     }
-    async fn snapshot(
-        &self,
-        path: &str,
-        limit: u64,
-        hold: sync_runtime::memory::Hold,
-    ) -> Result<JsBytes> {
+    async fn snapshot(&self, path: &str, limit: u64, hold: Hold) -> Result<JsBytes> {
         let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
         let files: &VaultFiles = self.policy.host.vault.as_ref();
         let bytes = crate::platform::bytes(
@@ -238,7 +230,7 @@ impl blocks::Host for Direct {
     }
     async fn begin_download(
         &self,
-        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
+        grant: &ContentReservation<Self::Bytes, Self::Error>,
         _path: &str,
         file: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Stage<Self>> {
@@ -246,7 +238,7 @@ impl blocks::Host for Direct {
     }
     async fn upload_source(
         &self,
-        grant: &sync_runtime::memory::ContentReservation<Self::Bytes, Self::Error>,
+        grant: &ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         expected: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Source<Error = JsValue, Bytes = Self::Bytes>> {

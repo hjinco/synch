@@ -3,6 +3,7 @@ pub(crate) use crate::diagnostics::files::Transfer;
 use crate::{crypto::JsBytes, memory::ContentReservation};
 use js_sys::{Error, Promise, Reflect, Uint8Array};
 use sync_content::ports;
+use sync_resources::memory::Hold;
 
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
@@ -141,11 +142,7 @@ impl<J: AsRef<Files>, T> ports::Read for Platform<J, T> {
     async fn read(&self, path: &str) -> Result<JsBytes, JsValue> {
         self.read_held(path, Default::default()).await
     }
-    async fn read_held(
-        &self,
-        path: &str,
-        hold: sync_runtime::memory::Hold,
-    ) -> Result<JsBytes, JsValue> {
+    async fn read_held(&self, path: &str, hold: Hold) -> Result<JsBytes, JsValue> {
         bytes(wait_held(self.js.as_ref().read(path), hold).await?)
     }
 }
@@ -155,11 +152,7 @@ impl<J: AsRef<Files>, T> ports::Hash for Platform<J, T> {
     async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
         self.hash_held(input, Default::default()).await
     }
-    async fn hash_held(
-        &self,
-        input: JsBytes,
-        hold: sync_runtime::memory::Hold,
-    ) -> Result<(String, JsBytes), JsValue> {
+    async fn hash_held(&self, input: JsBytes, hold: Hold) -> Result<(String, JsBytes), JsValue> {
         hashed(wait_held(self.js.as_ref().hash(&input.0), hold).await?)
     }
 }
@@ -186,11 +179,7 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>,
             .as_f64()
             .ok_or_else(|| Error::new("Expected a file size").into())
     }
-    async fn read_and_hash(
-        &self,
-        path: &str,
-        hold: sync_runtime::memory::Hold,
-    ) -> Result<(String, JsBytes), JsValue> {
+    async fn read_and_hash(&self, path: &str, hold: Hold) -> Result<(String, JsBytes), JsValue> {
         hashed(wait_held(self.js.read_and_hash(path, None), hold).await?)
     }
     fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
@@ -202,7 +191,7 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>,
 /// transferred ArrayBuffer. Only detach a waiter on the cancellation path.
 pub(crate) async fn wait_held(
     promise: Result<Promise, JsValue>,
-    hold: sync_runtime::memory::Hold,
+    hold: Hold,
 ) -> Result<JsValue, JsValue> {
     hold.until(JsFuture::from(promise?), wasm_bindgen_futures::spawn_local)
         .await

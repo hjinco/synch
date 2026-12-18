@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 sync-content = { path = "../sync-content" }
 sync-platform = { path = "../sync-platform" }
+sync-resources = { path = "../sync-resources" }
 sync-runtime = { path = "../sync-runtime" }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"

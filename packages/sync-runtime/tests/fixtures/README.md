@@ -16,11 +16,13 @@ for native and Wasm. Finish a 100-byte request before enabling measurements.
 Retain 7 bytes, enable again through a peer and retain 3 more. Queue a 512 MiB
 request followed by 1 byte, then cancel both before release.
 An independent budget stays idle throughout.
+Run `cargo test --locked -p sync-resources` for byte admission, scheduling
+and transfer queues.
 
 ## Encryption
 
 Run `cargo test --locked -p sync-content` to exercise the native vectors,
-upload preparation, verified downloads and transfer queues independently.
+upload preparation, verified downloads and v2 upload response handling.
 
 [crypto.json](crypto.json) includes envelopes captured from commit
 `48f0f650`. Decode binary fields with standard Base64. Derive each 32-byte

@@ -7,7 +7,7 @@ use crate::{
     rules::path,
 };
 use js_sys::{Error, Function, JsString, Object, Promise, Reflect, Uint8Array};
-use sync_runtime::memory::Hold;
+use sync_resources::memory::Hold;
 use sync_runtime::vault::{self, Expected};
 use wasm_bindgen::prelude::*;
 

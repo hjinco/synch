@@ -422,12 +422,12 @@ impl<S: Socket, T> SyncRuntime<S, T> {
 
     pub fn shutdown<
         H: SessionHost<S>,
-        D: crate::transfer::Host,
+        D: sync_resources::transfer::Host,
         R: AsyncFnOnce() -> Result<(), S::Error>,
     >(
         self: Rc<Self>,
         host: H,
-        transfers: crate::transfer::Driver<D>,
+        transfers: sync_resources::transfer::Driver<D>,
         release: R,
     ) -> impl Future<Output = Result<(), S::Error>> + use<S, T, H, D, R> {
         self.activities.borrow_mut().invalidate();

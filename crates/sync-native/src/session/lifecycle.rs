@@ -270,7 +270,7 @@ impl ApplicationHost<Socket> for Run {
 }
 impl CommandHost<Socket> for Run {
     type Executor = LocalTasks<Error>;
-    fn transfers(&self) -> sync_runtime::transfer::Driver<Self::Executor> {
+    fn transfers(&self) -> sync_resources::transfer::Driver<Self::Executor> {
         self.live.transfers.clone()
     }
     async fn close_store(_: Store) -> Result<()> {

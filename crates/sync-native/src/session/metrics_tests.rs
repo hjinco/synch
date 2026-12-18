@@ -1,7 +1,7 @@
 use super::*;
 use crate::{Executor, app_data::AppData};
 use serde_json::Value;
-use sync_runtime::memory::{FixedProfile, ResourceLimits};
+use sync_resources::memory::{FixedProfile, ResourceLimits};
 
 async fn open(
     root: &std::path::Path,
@@ -100,7 +100,7 @@ async fn opening_another_session_does_not_add_capacity_or_reset_admission() -> R
 
 #[tokio::test]
 async fn fixed_stage_permits_are_shared_but_disposal_only_revokes_this_session() -> Result<()> {
-    use sync_runtime::memory::{Priority, Purpose, Stage, Work};
+    use sync_resources::memory::{Priority, Purpose, Stage, Work};
     let root = tempfile::tempdir()?;
     let executor = Executor::default();
     let budget = ByteBudget::fixed(

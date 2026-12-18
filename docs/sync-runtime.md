@@ -25,44 +25,49 @@ paths disabled and record missing device evidence explicitly. See
 Use the existing v3 paths to exercise the design **before expanding v3**.
 Keep production defaults and wire behavior stable during this phase.
 
-- [x] **F01. Measure byte admission.** [ByteBudget](../crates/sync-content/src/memory/shared.rs)
+- [x] **F01. Measure byte admission.** [ByteBudget](../crates/sync-resources/src/memory/shared.rs)
   now records opt-in peaks for simultaneous reserved plus cached bytes,
   retained bytes and queue depth, plus grants, waits, cancellations and
-  evictions. [Admission tests](../crates/sync-content/src/memory/metrics_tests.rs)
+  evictions. [Admission tests](../crates/sync-resources/src/memory/metrics_tests.rs)
   cover short peaks, cloned handles, cache pressure and cancellation under
-  both policies. Verify with `cargo test --locked -p sync-content memory::`.
+  both policies. Verify with `cargo test --locked -p sync-resources memory::`.
 - [x] **F02. Expose local measurements.** The [native](../crates/sync-native/src/session/metrics_tests.rs)
   and [Wasm](../packages/sync-runtime/tests/wasm/admission.test.ts) tests
   match the [same counters and peaks](../packages/sync-runtime/tests/fixtures/admission.json)
   and verify budget isolation. [Benchmark tests](../benchmarks/sync/src/metrics.test.ts)
   cover missing transfer measurements and [privacy](#measurements).
 - [x] **F03. Define the fixed policy.** Rust resolves the [initial limits](#initial-limits)
-  once per shared budget. [Policy tests](../crates/sync-content/src/memory/fixed_tests.rs)
+  once per shared budget. [Policy tests](../crates/sync-resources/src/memory/fixed_tests.rs)
   cover small budgets, unknown RAM, invalid caps and precedence.
   [Native](../crates/sync-native/src/session/metrics_tests.rs) and
   [Wasm](../packages/sync-runtime/tests/wasm/fixed-budget.test.ts) open
   a second session at full capacity and verify it waits for the first.
 - [x] **F04. Separate read strategy from admission policy.** Each grant
   keeps its [byte limits](#byte-accounting) across clones and restarts.
-  [Admission tests](../crates/sync-content/src/memory/bounded_tests.rs)
+  [Admission tests](../crates/sync-resources/src/memory/bounded_tests.rs)
   cover v2 contention, cancellation, protected capacity and simultaneous
   growth. [Uploads](../crates/sync-runtime/src/application/blocks/tests.rs)
   and [Wasm reads](../packages/sync-runtime/tests/host/content/bytes-in-flight.test.ts)
   exercise exact fits and reject requests one byte over the limit.
-- [x] **F05. Tie buffers to grants.** [Buffer tests](../crates/sync-content/src/memory/buffer_tests.rs)
+- [x] **F05. Tie buffers to grants.** [Buffer tests](../crates/sync-resources/src/memory/buffer_tests.rs)
   cover spare capacity, copies, allocation failure, late results and cache
   ownership. [Worker handoff](../packages/sync-runtime/tests/host/content/worker-pool.test.ts),
-  [queued transfers](../crates/sync-content/src/transfer/driver/tests.rs),
+  [queued transfers](../crates/sync-resources/src/transfer/driver/tests.rs),
   [cancelled PUTs](../crates/sync-runtime/src/application/blocks/tests.rs)
   and [native HTTP bodies](../crates/sync-native/src/access.rs) exercise
   cancellation and shutdown while the host still owns bytes.
 - [x] **F06. Schedule ready work.** Fixed profiles share [priority selection](#scheduling-and-backpressure)
-  and CPU, disk and HTTP permits. [Deterministic tests](../crates/sync-runtime/src/memory/tests.rs)
+  and CPU, disk and HTTP permits. [Deterministic tests](../crates/sync-resources/tests/stages/main.rs)
   cover stalled transfers, sustained edits, late workers and cancellation.
-  [Fairness tests](../crates/sync-runtime/src/memory/tests/fairness.rs) alternate
+  [Fairness tests](../crates/sync-resources/tests/stages/fairness.rs) alternate
   resource pressure. [Native sessions](../crates/sync-native/src/session/metrics_tests.rs)
-  share capacity and cancel independently. Run `cargo test --locked -p sync-runtime memory::tests`.
-- [ ] **F07. Bound the pipeline.** Limit descriptors and payloads separately.
+  share capacity and cancel independently. Run `cargo test --locked -p sync-resources --test stages`.
+  The [resource crate](../crates/sync-resources/src/lib.rs) now owns admission,
+  buffers, scheduling and transfer concurrency. Run
+  `cargo test --locked -p sync-resources` independently and
+  `cargo test --locked -p sync-content --test transfer` for the v2 boundary.
+- [ ] **F07. Bound the pipeline.** Limit descriptors and payloads separately
+  in `sync-resources`. Keep path ownership and file operations in `sync-runtime`.
   Stall each stage, including an outgoing request. Verify upstream reads
   stop, unrelated work can drain and shutdown leaves no permits or path locks.
 - [ ] **F08. Describe host capabilities.** Adapt the existing
@@ -158,22 +163,36 @@ reversible. These experiments do not gate the first v3 release.
 
 ## Current implementation
 
-Baseline at `21494f11`. The proposed profiles below have not shipped.
+Production defaults follow the baseline at `21494f11`. Fixed profiles remain opt-in.
 
 | Component | Existing behavior | Change needed |
 | --- | --- | --- |
-| [Device policy](../crates/sync-content/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
-| [Shared admission](../crates/sync-content/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles select eligible stages against the same byte ledger. | Bound lookahead and route the drains through stage admission. |
+| [Device policy](../crates/sync-resources/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
+| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles select eligible stages against the same byte ledger. | Bound lookahead and route the drains through stage admission. |
 | [Block admission](../crates/sync-runtime/src/application/blocks.rs) | One 36 MiB reservation on native. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Buffered installs are limited to 8 MiB with additional destination checks. | Price small jobs by live buffers and account for the full plugin snapshot. |
 | [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Each loop awaits an entry. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) has its own limit. | Yield at safe boundaries so a long transfer cannot monopolize a drain. |
 
 ## Runtime ownership
 
-Keep resource selection in Rust. Extend [LiveSession](../crates/sync-runtime/src/application/resources.rs)
-and the shared content budget. Callers sharing a budget must share its admission
-queue and limits. Keep cancellation and cryptographic state scoped to the
-owning session. Native and Wasm hosts execute I/O, crypto and worker jobs,
-advertise capabilities and return observations.
+[sync-resources](../crates/sync-resources/Cargo.toml) depends on
+[sync-platform](../crates/sync-platform/src/lib.rs) for host primitives.
+Content, runtime and both host crates can use it directly. Keep dependencies
+on protocol formats, session state and concrete host implementations out
+of the resource crate.
+
+| Owner | Responsibility |
+| --- | --- |
+| [sync-resources](../crates/sync-resources/src/lib.rs) | Resolve profiles, grant bytes and stage permits, track buffers and metrics, evict cached ciphertext and control transfer concurrency. |
+| [sync-content](../crates/sync-content/src/lib.rs) | Authenticate, partition and verify content. Interpret [v2 upload responses](../crates/sync-content/src/transfer/v2.rs) before reporting a transfer outcome. |
+| [sync-runtime](../crates/sync-runtime/src/application/resources.rs) | Price each operation using its content format and host capabilities. Assign priority and purpose, own session cancellation, set the retry cache cap and coordinate durable writes. |
+| Native and Wasm hosts | Execute file, network, worker and crypto operations. Carry holds until completion and report outcomes. |
+
+Callers sharing a byte budget share its admission queue and fixed stage
+limits. Each [LiveSession](../crates/sync-runtime/src/application/resources.rs)
+owns its cancellation generation and a [transfer driver](../crates/sync-resources/src/transfer/driver.rs).
+The existing [adaptive limits](../crates/sync-resources/src/transfer.rs)
+still apply separately to each driver's upload and download queues.
+Keep cryptographic state scoped to its owning session.
 
 ```text
 events, scans, push, pull, history, recovery
@@ -211,7 +230,7 @@ runtime, including both transfer directions. Process RSS is measured separately.
 | Initial disk reads | 2 | 1 | 2 |
 | Initial HTTP data requests | 4 | 2 | 4 |
 
-[Fixed profiles](../crates/sync-content/src/memory/fixed.rs) are opt-in.
+[Fixed profiles](../crates/sync-resources/src/memory/fixed.rs) are opt-in.
 Native tests pass a `ByteBudget::fixed` handle to `Run::open_with_budget`.
 Wasm tests call `createFixedBudget` from `@synch/sync-runtime/testing` and
 pass the result as `byteBudget` to each content runtime. Both paths use
@@ -268,17 +287,17 @@ the simultaneous sum. Adding independent peaks overstates usage.
    after its final consumer finishes, including late completions on abort.
 3. Reuse bounded buffers within an operation. Charge idle pooled capacity
    until reclaimed. Never share plaintext between vaults or retain it for
-   retry. Evict idle capacity and [cached ciphertext](../crates/sync-content/src/memory/cache.rs)
+   retry. Evict idle capacity and [cached ciphertext](../crates/sync-resources/src/memory/cache.rs)
    before delaying work. Keep the [8 MiB retry cap](../crates/sync-runtime/src/memory.rs)
    inside the ceiling. Dropping ciphertext must preserve recovery metadata.
 4. If growth cannot succeed immediately, drop provisional buffers, release
    the grant and requeue from a verified boundary. Use
-   [grow_or_restart](../crates/sync-content/src/memory/shared.rs) where the
+   [grow_or_restart](../crates/sync-resources/src/memory/shared.rs) where the
    reader can restart. Reserve the entire next step up front otherwise.
    For unknown lengths, bound every read. A whole-buffer fallback also
    requires an enforceable upper bound on the complete operation.
 
-[Admission](../crates/sync-content/src/memory/admission.rs) records the
+[Admission](../crates/sync-resources/src/memory/admission.rs) records the
 policy on each request and grant. A bounded reader must reserve growth
 before retaining more bytes, including on a budget shared with v2.
 `request_bounded` can use the full ceiling. `request_bulk` also checks the
@@ -298,7 +317,7 @@ cutover.
 
 ### Buffer ownership
 
-[Charged](../crates/sync-content/src/memory/buffer.rs) keeps storage and
+[Charged](../crates/sync-resources/src/memory/buffer.rs) keeps storage and
 its charge together. Use `allocate` or `allocate_async` before creating a
 buffer, and `track` for a result produced inside a reserved window. Charge
 the capacity of a native vector or the entire backing ArrayBuffer of a
@@ -333,9 +352,9 @@ refine the operation costs for small notes.
 ## Scheduling and backpressure
 
 Each fixed-profile [session](../crates/sync-runtime/src/application/resources.rs)
-owns a [stage queue](../crates/sync-content/src/memory/stages.rs) generation.
+owns a [stage queue](../crates/sync-resources/src/memory/stages.rs) generation.
 Submit the generation and a payload-free descriptor with purpose, byte cost,
-stage and priority. The [shared scheduler](../crates/sync-content/src/memory/schedule.rs)
+stage and priority. The [shared scheduler](../crates/sync-resources/src/memory/schedule.rs)
 checks bytes and permits together before claiming either. It can skip an
 unfit descriptor without submitting a second FIFO request or evicting
 cached ciphertext. A combined read and hash needs both disk and CPU.

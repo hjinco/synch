@@ -17,11 +17,11 @@ use crate::{
 use futures_util::future::{AbortHandle, Abortable};
 use recovery::RecoverySource;
 use std::{cell::RefCell, ops::Deref, rc::Rc};
+use sync_resources::memory::{AdmissionMetrics, ByteBudget};
 use sync_runtime::{
     SyncRuntime,
     application::{self, LiveSession, activity},
     crypto::Cipher,
-    memory::{AdmissionMetrics, ByteBudget},
     operations::{self, FileOperation, FileSelection},
     scheduler::{self, connection},
 };
@@ -56,7 +56,7 @@ async fn blocking_read<T: Send + 'static>(
 
 async fn blocking_read_held<T: Send + 'static>(
     tasks: &LocalTasks<Error>,
-    hold: sync_runtime::memory::Hold,
+    hold: sync_resources::memory::Hold,
     work: impl FnOnce(&dyn Fn() -> Result<()>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let (reader, job) = start_read(work);

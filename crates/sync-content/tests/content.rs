@@ -280,14 +280,14 @@ impl<'a> Source<'a> {
     }
 }
 
-impl sync_content::memory::Reservation for Source<'_> {
+impl sync_resources::memory::Reservation for Source<'_> {
     type Error = String;
     fn retain(&self, bytes: f64) -> Result<(), String> {
         self.check("memory")?;
         self.charged.set(self.charged.get() + bytes);
         Ok(())
     }
-    fn pin(&self) -> Result<sync_content::memory::Hold, Self::Error> {
+    fn pin(&self) -> Result<sync_resources::memory::Hold, Self::Error> {
         Ok(Default::default())
     }
     fn release(&self) {
@@ -516,7 +516,8 @@ fn host_failures_stop_the_pipeline_and_close_only_admitted_stages() {
 
 #[test]
 fn upload_charges_the_callers_grant_until_explicit_release() {
-    use sync_content::memory::{ByteBudget, Reservation};
+    use sync_content::memory::ByteBudget;
+    use sync_resources::memory::Reservation;
 
     let source = Source::new(b"growing");
     let hash = digest(source.body);
@@ -642,7 +643,7 @@ fn whole_reader_rejects_v3_before_loading_bytes() {
 
 #[test]
 fn cancelled_v2_verification_keeps_the_plaintext_worker_charged() {
-    use sync_content::memory::{ByteBudget, Hold, Reservation};
+    use sync_resources::memory::{ByteBudget, Hold, Reservation};
 
     struct Worker {
         cipher: Cipher<MappedCrypto>,

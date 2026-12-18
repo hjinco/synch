@@ -1,9 +1,11 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use sync_content::{memory::Reservation, ports};
+use sync_content::ports;
+use sync_resources::memory::{
+    CiphertextCache as RetryCache, ContentReservation, Hold, Reservation,
+};
 use sync_runtime::vault::VaultContent;
 use sync_runtime::{
-    memory::{ContentReservation, RetryCache},
     pull::payload::{self, Cached},
     push::v2::payload as push,
 };
@@ -18,7 +20,7 @@ impl<C> ports::Read for Io<C> {
     async fn read(&self, path: &str) -> Result<Vec<u8>> {
         self.read_held(path, Default::default()).await
     }
-    async fn read_held(&self, path: &str, hold: sync_runtime::memory::Hold) -> Result<Vec<u8>> {
+    async fn read_held(&self, path: &str, hold: Hold) -> Result<Vec<u8>> {
         let vault = self.run.vault.clone();
         let path = path.to_owned();
         blocking_read_held(&self.run.tasks, hold, move |_| vault.read_bytes(&path)).await
@@ -30,11 +32,7 @@ impl<C> ports::Hash for Io<C> {
     async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
         self.hash_held(b, Default::default()).await
     }
-    async fn hash_held(
-        &self,
-        bytes: Vec<u8>,
-        hold: sync_runtime::memory::Hold,
-    ) -> Result<(String, Vec<u8>)> {
+    async fn hash_held(&self, bytes: Vec<u8>, hold: Hold) -> Result<(String, Vec<u8>)> {
         let worker =
             tokio::task::spawn_blocking(move || (format!("{:x}", Sha256::digest(&bytes)), bytes));
         hold.until(worker, |job| self.run.tasks.spawn(job))
@@ -103,12 +101,7 @@ impl payload::Host for Download {
         Ok(())
     }
     fn observe(&self, _: &(), _: f64) {}
-    async fn download(
-        &self,
-        id: &str,
-        hold: sync_runtime::memory::Hold,
-        _: &(),
-    ) -> Result<Vec<u8>> {
+    async fn download(&self, id: &str, hold: Hold, _: &()) -> Result<Vec<u8>> {
         let access = self.run.access.clone();
         self.context
             .downloads
@@ -158,7 +151,7 @@ impl push::Host for Upload {
     async fn read_for_verification(
         &self,
         path: &str,
-        hold: sync_runtime::memory::Hold,
+        hold: Hold,
     ) -> Result<sync_content::upload::SourceData<Vec<u8>>> {
         let vault = self.run.vault.clone();
         let path = path.to_owned();
@@ -173,7 +166,7 @@ impl push::Host for Upload {
         id: &str,
         path: &str,
         bytes: Vec<u8>,
-        hold: sync_runtime::memory::Hold,
+        hold: Hold,
         _: &(),
     ) -> Result<push::Uploaded> {
         let access = self.run.access.clone();

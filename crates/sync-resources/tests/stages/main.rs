@@ -1,13 +1,45 @@
 //! Drive admission without timers, sleeps or a platform event loop.
 mod fairness;
-use super::*;
-use crate::test_support::{Gate, run_immediate, run_ready};
 use futures_util::{
     FutureExt,
     future::join,
     stream::{FuturesUnordered, StreamExt},
 };
-use sync_content::memory::Reservation;
+use sync_platform::reply::Reply;
+use sync_resources::memory::*;
+
+#[track_caller]
+fn run_immediate<T>(work: impl Future<Output = T>) -> T {
+    work.now_or_never().expect("fixture unexpectedly suspended")
+}
+
+// Poll again only when the scheduler has woken us. A missing wake fails
+// the test on the same turn instead of relying on an external timeout.
+fn run_ready<T>(work: impl Future<Output = T>) -> T {
+    use std::{
+        pin::pin,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Poll, Wake, Waker},
+    };
+    struct Ready(AtomicBool);
+    impl Wake for Ready {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let ready = Arc::new(Ready(AtomicBool::new(false)));
+    let waker = Waker::from(ready.clone());
+    let mut work = pin!(work);
+    loop {
+        if let Poll::Ready(value) = work.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return value;
+        }
+        assert!(ready.0.swap(false, Ordering::Relaxed), "no runnable tasks");
+    }
+}
 
 type Memory = ByteBudget<Vec<u8>, String>;
 const MIB: u64 = 1024 * 1024;
@@ -63,8 +95,7 @@ fn a_stalled_put_leaves_room_for_a_note_then_wakes_the_next_attachment() {
     let memory = mobile(2);
     let uploads = memory.stages().unwrap();
     let notes = memory.stages().unwrap();
-    let gate = Gate::default();
-    gate.close();
+    let gate = Reply::default();
     let put = run_immediate(uploads.request(0, bulk(Stage::Http, 36))).unwrap();
     let next = uploads.request(0, bulk(Stage::Http, 36));
     let release = async {
@@ -76,7 +107,7 @@ fn a_stalled_put_leaves_room_for_a_note_then_wakes_the_next_attachment() {
         assert_eq!(memory.pending(), 1);
         assert_eq!(memory.usage().reserved, (40 * MIB) as f64);
         drop(note);
-        gate.open();
+        gate.settle(());
     };
     let (second, _) = run_ready(join(next, join(release, note)));
     assert_eq!(memory.usage().reserved, (36 * MIB) as f64);

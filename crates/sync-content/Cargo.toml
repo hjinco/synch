@@ -14,6 +14,7 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sync-platform = { path = "../sync-platform" }
+sync-resources = { path = "../sync-resources" }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

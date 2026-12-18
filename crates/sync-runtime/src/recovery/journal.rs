@@ -1,7 +1,7 @@
 use super::ReplayOutcome;
 use super::host::{Files, Host, Intent, Stored};
 use crate::coordinator::{Coordinator, Guard, Resources, Store, retry};
-use sync_content::memory::Reservation as _;
+use sync_resources::memory::Reservation as _;
 
 /// Acquire before loading the first ciphertext. Retries reload under the same
 /// budget, and dropping a suspended replay releases it.

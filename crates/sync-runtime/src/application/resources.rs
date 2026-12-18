@@ -4,10 +4,10 @@ use crate::{
     memory::{ByteBudget, RetryCache, StageQueue},
     operations::{Attachment, FileHost, FileOperation, SessionResources},
     scheduler::connection::{Abort, Lifetimes, Socket},
-    transfer,
 };
 use std::rc::Rc;
 use sync_platform::Bytes;
+use sync_resources::transfer;
 
 /// Open the platform journal only when this task wins replay admission.
 pub trait JournalSource<H: FileHost>: 'static {
