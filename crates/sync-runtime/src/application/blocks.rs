@@ -2,6 +2,8 @@
 //! vault key. Neither an upload receipt nor an installation advances a cursor.
 mod acknowledge;
 mod download;
+mod pricing;
+pub use pricing::{snapshot_fits, upload_purpose};
 mod queue;
 pub use queue::Page;
 pub(super) mod session;
@@ -11,7 +13,7 @@ mod upload;
 use crate::{
     Operation, SessionStore,
     coordinator::{Coordinator, Resources},
-    memory::{ByteBudget, Charged, ContentReservation, Hold},
+    memory::{ByteBudget, Charged, ContentReservation, Hold, Purpose},
     mutation::{RevisionInfo, Row},
     operations::Attachment,
     push::commit::{BatchReply, ServerRejection},
@@ -31,13 +33,6 @@ use sync_content::{
 use sync_platform::{Bytes, Crypto};
 
 const SLOT: u64 = 36 * 1024 * 1024;
-
-/// One block operation plus the JS snapshot and room for one full bridge
-/// copy. The snapshot is released before the live verification reads.
-pub fn snapshot_reservation(length: u64) -> Option<u64> {
-    u32::try_from(length).ok()?;
-    Some(SLOT + 2 * length)
-}
 
 pub type Cache<B, E> = std::rc::Rc<crate::memory::RetryCache<B, E>>;
 
@@ -98,11 +93,6 @@ pub trait Host: Clone + 'static {
     }
     fn deferred_snapshot(&self, _error: &Self::Error) -> bool {
         false
-    }
-    fn upload_reservation(&self, length: u64) -> Option<u64> {
-        self.reader()?
-            .reservation(length)
-            .filter(|&n| self.budget().fits_bulk(n))
     }
     /// Give the host a chance to process cancellation during buffered planning.
     async fn yield_upload(&self) -> Result<(), Self::Error> {
@@ -298,8 +288,8 @@ fn installed(row: RemoteRow) -> StateInput {
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     // Each concurrent attempt gets a private grant. Never install it on
     // the shared host or make it visible to unrelated queue entries.
-    async fn reserved(&self, bytes: u64) -> Result<Self, H::Error> {
-        let grant = self.host.budget().request_bulk(bytes).await?;
+    async fn reserved(&self, bytes: u64, purpose: Purpose) -> Result<Self, H::Error> {
+        let grant = self.host.budget().request_for(bytes, purpose).await?;
         Ok(Self {
             host: self.host.for_grant(&grant),
             grant: Some(grant),

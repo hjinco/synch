@@ -90,13 +90,17 @@ impl EventHost for Run {
         file: Option<JsValue>,
         check: &dyn Fn() -> Result<(), JsValue>,
     ) -> Result<Outcome, JsValue> {
+        let purpose = super::upload_purpose(&path);
         attachment
             .observe(self.engine.event_gate(), path, change, check, |store| {
                 let source = &self.vault;
                 Ok((
                     self.io.owners(&store),
                     Io::new(source.clone().into(), store.into(), &self.live.budget).with_source(
-                        source.open_event(file.unwrap_or(JsValue::NULL))?,
+                        super::EventSource {
+                            file: source.open_event(file.unwrap_or(JsValue::NULL))?,
+                            purpose,
+                        },
                         self.engine.active_protocol(),
                     ),
                     source.check_hidden(),

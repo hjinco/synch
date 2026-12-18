@@ -18,16 +18,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .ok_or_else(|| H::invalid("Missing revision path"))?;
         let path = path.as_str();
         let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
-        // A block slot covers small saves. A larger snapshot must fit the
-        // reservation already held by this operation. Never wait for another
-        // reservation under the path lock.
-        let limit = length.max(MAX_BLOCK as u64);
-        if self.host.upload_reservation(length).is_none()
-            || !self.host.writer().exists(path).await?
-        {
+        let Some(cost) = self.upload_cost(path, length) else {
+            return self.persist(Some(journal), installed(row)).await;
+        };
+        if !self.host.writer().exists(path).await? {
             return self.persist(Some(journal), installed(row)).await;
         }
-        let (hash, length) = match self.host.upload_digest(path, limit).await {
+        let (hash, length) = match self.host.upload_digest(path, cost.verification_limit).await {
             Ok(file) => file,
             Err(error) => {
                 // Leave the live file untouched and editable by the next scan.

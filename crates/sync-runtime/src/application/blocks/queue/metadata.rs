@@ -65,10 +65,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             resources.paths.push(path.into());
         }
         let length = info.length.unwrap_or(0);
-        let Some(bytes) = blocks.host.upload_reservation(length) else {
+        let Some(cost) = blocks.upload_cost(path, length) else {
             return Ok(None);
         };
-        let blocks = &blocks.reserved(bytes).await?;
+        let blocks = &blocks.reserved(cost.bytes, upload_purpose(path)).await?;
         let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         // A file may have reappeared but been too large to scan. Leave
         // the deletion queued for reconciliation and drain other entries.

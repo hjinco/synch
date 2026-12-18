@@ -37,9 +37,13 @@ pub struct Work {
 
 impl Work {
     pub(super) fn policy(self, limits: ResourceLimits) -> Policy {
-        if matches!(self.purpose, Purpose::Note | Purpose::Control)
-            && self.bytes <= limits.protected_bytes
-        {
+        self.purpose.policy(self.bytes, limits)
+    }
+}
+
+impl Purpose {
+    pub(super) fn policy(self, bytes: u64, limits: ResourceLimits) -> Policy {
+        if matches!(self, Purpose::Note | Purpose::Control) && bytes <= limits.protected_bytes {
             Policy::Protected
         } else {
             Policy::Bulk

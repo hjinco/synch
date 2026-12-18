@@ -8,11 +8,13 @@ use crate::{
 use js_sys::{Error, JSON, Promise};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::{
+    application::blocks::{snapshot_fits, upload_purpose},
     local::{
         Paths,
         events::{self, Events, Observer},
         read,
     },
+    memory::Purpose,
     mutation::Metadata,
     mutation::*,
     reconcile::{FileSource, Listed, Scan},
@@ -114,22 +116,22 @@ impl Io {
     }
 }
 impl<P> Io<P> {
-    fn can_snapshot(&self, size: f64) -> bool {
+    fn can_snapshot(&self, purpose: Purpose, size: f64) -> bool {
         !self.v3
             || (size >= 0.
                 && size.fract() == 0.
-                && sync_runtime::application::blocks::snapshot_reservation(size as u64)
-                    .is_some_and(|n| self.budget.fits_bulk(n)))
+                && snapshot_fits(&self.budget, purpose, size as u64))
     }
 
     async fn reserve_hash(
         &self,
         budget: &ByteBudget,
+        purpose: Purpose,
         size: f64,
     ) -> Result<ContentReservation, JsValue> {
         if self.v3 {
             // Charge the snapshot and the bridge copy before calling the host.
-            budget.request_bulk(2 * byte_count(size)?).await
+            budget.request_for(2 * byte_count(size)?, purpose).await
         } else {
             budget.request(size).await
         }
@@ -253,13 +255,17 @@ impl Scan for Scanner {
         self.budget.clone()
     }
     fn can_hash(&self, file: &Listed) -> bool {
-        (!self.v3 || self.source.can_snapshot()) && self.can_snapshot(file.stat.size)
+        (!self.v3 || self.source.can_snapshot())
+            && self.can_snapshot(upload_purpose(&file.path), file.stat.size)
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         let size = file.stat.size;
         read::hash_listed(
             size,
-            async |bytes| self.reserve_hash(budget, bytes).await,
+            async |bytes| {
+                self.reserve_hash(budget, upload_purpose(&file.path), bytes)
+                    .await
+            },
             async |grant| {
                 let hold = grant.hold(byte_count(size)?)?;
                 let task = self
@@ -312,20 +318,30 @@ pub async fn hash_local_file(
     local_hash(wait_held(io.hash_listed(0, Some(size)), hold).await?)
 }
 
-impl Observer for Io<EventFile> {
+pub(super) struct EventSource {
+    file: EventFile,
+    purpose: Purpose,
+}
+
+impl Observer for Io<EventSource> {
     type Reservation = (f64, ContentReservation);
     fn can_read(&self, minimum: f64) -> bool {
-        self.can_snapshot(self.source.initial_size()) && self.can_snapshot(minimum)
+        self.can_snapshot(self.source.purpose, self.source.file.initial_size())
+            && self.can_snapshot(self.source.purpose, minimum)
     }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, JsValue> {
-        let size = self.source.initial_size().max(minimum);
-        Ok((size, self.reserve_hash(&self.budget, size).await?))
+        let size = self.source.file.initial_size().max(minimum);
+        Ok((
+            size,
+            self.reserve_hash(&self.budget, self.source.purpose, size)
+                .await?,
+        ))
     }
     async fn read_file(
         &self,
         reservation: &Self::Reservation,
     ) -> Result<events::FileRead, JsValue> {
         let hold = reservation.1.hold(byte_count(reservation.0)?)?;
-        decode(wait_held(self.source.hash_current(reservation.0, self.v3), hold).await?)
+        decode(wait_held(self.source.file.hash_current(reservation.0, self.v3), hold).await?)
     }
 }

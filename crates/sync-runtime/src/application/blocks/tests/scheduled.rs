@@ -568,12 +568,35 @@ fn cancelled_fresh_upload_can_be_rescanned_and_pushed() {
 }
 
 #[test]
+fn a_snapshot_that_outgrows_the_note_grant_is_rediscovered() {
+    let s = Rc::default();
+    let a = Client::with_budget(&s, pricing::mobile(8 << 20));
+    a.0.upload_limit.set(u32::MAX.into());
+    s.grow_on_commit.set(Some(4097));
+    assert_eq!(a.push(0, b"small"), Ok(33));
+    assert_eq!(a.0.digest_limit.get(), 4096);
+    assert!(a.state().editable_v3());
+    assert!(a.state().dirty.is_none());
+    assert_eq!(a.received(), vec![7; 4097]);
+    scan::scan(&a);
+    assert!(a.state().dirty.unwrap().queued_block);
+    assert_eq!(
+        block_on(a.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        1
+    );
+    assert_eq!(a.state().base.revision, 2);
+    assert_eq!(a.budget().usage().reserved, 0.);
+}
+
+#[test]
 fn late_growth_past_the_block_limit_is_editable_after_receipt_or_echo() {
     for lost in [false, true] {
         let s = Rc::default();
         let a = Client::new(&s);
         a.0.upload_limit.set(12 << 20);
-        s.grow_on_commit.set(true);
+        s.grow_on_commit.set(Some(sync_content::v3::MAX_BLOCK + 1));
         s.wrong_ack.set(lost);
         assert_eq!(a.push(0, b"small").is_err(), lost);
         if lost {

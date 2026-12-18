@@ -171,7 +171,7 @@ impl Snapshot {
     }
 }
 fn scan<I: plan::Index>(
-    file: &mut crate::vault::Source,
+    file: &mut impl SequentialSource<Error = Error>,
     db: &Scratch,
     check: &dyn Fn() -> Result<()>,
     scope: Scope,
@@ -189,7 +189,8 @@ where
         previous.map(|p| (scope, p)),
         file.length(),
     ))?;
-    read_chunks(file, &mut [0; 64 * 1024], |chunk| {
+    let mut window = vec![0; plan::read_window(file.length())];
+    read_chunks(file, &mut window, |chunk| {
         check()?;
         block_on(scan.push(chunk))
     })?;
@@ -269,6 +270,9 @@ impl Source for Snapshot {
         .await
     }
 }
+
+#[cfg(test)]
+mod windows;
 
 #[cfg(test)]
 mod tests {

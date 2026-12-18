@@ -128,11 +128,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             return Ok(Action::Defer);
         }
         let reservation = if matches!(plan, Plan::Acknowledge { .. }) {
-            host.upload_reservation(length)
+            blocks.upload_cost(path, length)
         } else {
-            Some(SLOT)
+            None
         };
-        let blocks = &blocks.reserved(reservation.unwrap_or(SLOT)).await?;
+        let (bytes, purpose) = reservation.map_or((SLOT, Purpose::Other), |cost| {
+            (cost.bytes, upload_purpose(path))
+        });
+        let blocks = &blocks.reserved(bytes, purpose).await?;
         let host = &blocks.host;
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;

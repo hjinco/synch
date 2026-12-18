@@ -157,7 +157,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 };
                 // Leave the original intent in the store. The skip set lets
                 // this drain continue to later pages without retrying it.
-                if self.blocks.host.upload_reservation(length).is_none() {
+                let path = state
+                    .local
+                    .as_ref()
+                    .and_then(|l| l.path.as_deref())
+                    .unwrap_or_default();
+                if self.blocks.upload_cost(path, length).is_none() {
                     continue;
                 }
             }

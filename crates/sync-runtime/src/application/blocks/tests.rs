@@ -1,6 +1,7 @@
 use super::*;
 mod capabilities;
 mod manifests;
+mod pricing;
 use crate::{
     realtime::{Capabilities, Deployment},
     store::fixture::{Memory, block_on},
@@ -37,7 +38,7 @@ struct Server {
     open: Cell<bool>,
     status_error: Cell<Option<&'static str>>,
     edit_on_commit: Cell<bool>,
-    grow_on_commit: Cell<bool>,
+    grow_on_commit: Cell<Option<usize>>,
     save_on_commit: Cell<Option<&'static str>>,
     cancelled: Cell<bool>,
     cancel_error: Cell<bool>,
@@ -63,6 +64,7 @@ struct Device {
     cursor: Cell<u64>,
     marked: Cell<bool>,
     snapshot_reads: Cell<usize>,
+    digest_limit: Cell<u64>,
     upload_limit: Cell<u64>,
     writes: Cell<manifest::Writes>,
     revoke_on_read: Cell<bool>,
@@ -97,6 +99,7 @@ impl Client {
             cursor: Cell::default(),
             marked: Cell::default(),
             snapshot_reads: Cell::default(),
+            digest_limit: Cell::default(),
             upload_limit: Cell::new(u64::MAX),
             revoke_on_read: Cell::default(),
             reader_unavailable: Cell::default(),
@@ -266,6 +269,7 @@ impl Host for Client {
         Ok(bytes.clone())
     }
     async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64), String> {
+        self.0.digest_limit.set(limit);
         let file = FileDigest::from_buffer(&self.snapshot(path, limit, Default::default()).await?);
         Ok((digest(&file.sha256), file.length))
     }
@@ -313,8 +317,8 @@ impl Host for Client {
                 .borrow_mut()
                 .insert(path.into(), b"saved".to_vec());
         }
-        if s.grow_on_commit.take() {
-            self.write(&vec![7; sync_content::v3::MAX_BLOCK + 1]);
+        if let Some(size) = s.grow_on_commit.take() {
+            self.write(&vec![7; size]);
         }
         if s.edit_on_commit.get() {
             self.write(b"late edit");
@@ -724,11 +728,14 @@ mod scheduled;
 fn buffered_admission_counts_both_live_copies_against_one_budget() {
     let a = Client::new(&Rc::default());
     a.0.upload_limit.set(u32::MAX as u64);
-    assert_eq!(a.upload_reservation(0), Some(SLOT));
+    assert_eq!(a.blocks().upload_cost(PATH, 0).map(|c| c.bytes), Some(SLOT));
     let max = (64 * 1024 * 1024 - SLOT) / 2;
-    assert_eq!(a.upload_reservation(max), Some(64 << 20));
-    assert_eq!(a.upload_reservation(max + 1), None);
-    assert_eq!(snapshot_reservation(u64::MAX), None);
+    assert_eq!(
+        a.blocks().upload_cost(PATH, max).map(|c| c.bytes),
+        Some(64 << 20)
+    );
+    assert_eq!(a.blocks().upload_cost(PATH, max + 1), None);
+    assert!(!snapshot_fits(a.budget(), Purpose::Note, u64::MAX));
 }
 
 #[test]
@@ -736,7 +743,11 @@ fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
     use crate::memory::{FixedProfile, ResourceLimits};
     use futures_util::FutureExt;
 
-    for (read_limit, required) in [(u64::MAX, SLOT), (4, SLOT + 8)] {
+    for (read_limit, reader) in [
+        (u64::MAX, manifest::Reader::Ranges),
+        (4, manifest::Reader::Snapshot { limit: 4 }),
+    ] {
+        let required = reader.reservation(4, true).unwrap();
         for available in [required - 1, required] {
             let server = Rc::<Server>::default();
             let caps = ResourceLimits {
@@ -776,6 +787,7 @@ fn streams_and_snapshots_respect_the_bulk_limit_before_reading() {
             assert_eq!(client.0.snapshot_reads.get(), 0);
             drop(peer);
             assert_eq!(block_on(push), Ok(33));
+            assert_eq!(client.0.digest_limit.get(), read_limit.min(4096));
             assert_eq!(budget.metrics().unwrap().peak_charged, required as f64);
             assert_eq!(budget.usage().reserved, 0.);
         }

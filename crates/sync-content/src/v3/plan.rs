@@ -3,7 +3,7 @@
 //! The host owns the lookup index and journals page decisions as they arrive.
 //! Discard all provisional state on any error.
 mod scan;
-pub use scan::Scan;
+pub use scan::{Scan, partition_window, read_window};
 
 use super::{
     Block, Digest, FileDigest, Id, KeyVersion, MAX_BLOCK, MAX_BLOCKS, MAX_INLINE, MIN_BLOCK,

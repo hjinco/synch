@@ -39,7 +39,7 @@ fn a_private_stage_grants_neither_local_ranges_nor_unconditional_publication() {
     let root = Some(ContentRef::Manifest(id(1)));
     let size = MAX_BLOCK as u64 + 1;
     let snapshot = Reader::Snapshot { limit: size };
-    assert_eq!(snapshot.reservation(size), Some(SLOT + 2 * size));
+    assert_eq!(snapshot.reservation(size, true), Some(SLOT + 2 * size));
     assert!(!snapshot.verifies(size));
     for (create, replace) in [(true, false), (false, true), (false, false)] {
         let writes = Writes {
@@ -50,7 +50,7 @@ fn a_private_stage_grants_neither_local_ranges_nor_unconditional_publication() {
         assert!(!writes.installs(PATH, root, size, Some(size), Some(snapshot)));
         assert!(!writes.installs(PATH, Some(ContentRef::Block(id(2))), 1, None, None));
         for reader in [Reader::Sequential, Reader::Ranges] {
-            assert_eq!(reader.reservation(size), Some(SLOT));
+            assert_eq!(reader.reservation(size, true), Some(SLOT));
             assert_eq!(
                 writes.installs("file.bin", root, size, Some(size), Some(reader)),
                 replace

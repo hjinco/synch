@@ -1,8 +1,8 @@
 //! Budget clones share reservations, eviction order and cancellation.
 //! A caller chooses each ciphertext cache's capacity and lifetime.
 use super::{
-    AdmissionMetrics, Budget, CacheId, FixedProfile, Lease, MemoryUsage, Policy, Reservation,
-    ResourceLimits, SharedBudget,
+    AdmissionMetrics, Budget, CacheId, FixedProfile, Lease, MemoryUsage, Policy, Purpose,
+    Reservation, ResourceLimits, SharedBudget,
 };
 use std::{
     cell::{OnceCell, RefCell},
@@ -34,9 +34,20 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     }
 
     pub fn fits_bulk(&self, bytes: u64) -> bool {
+        self.fits_for(bytes, Purpose::Other)
+    }
+
+    fn policy(&self, bytes: u64, purpose: Purpose) -> Policy {
+        self.fixed_limits()
+            .map_or(Policy::Bulk, |limits| purpose.policy(bytes, limits))
+    }
+
+    /// Preflight with the same protected allowance as a scheduled stage.
+    pub fn fits_for(&self, bytes: u64, purpose: Purpose) -> bool {
+        let policy = self.policy(bytes, purpose);
         self.inner
             .borrow()
-            .validate_request(bytes as f64, Policy::Bulk)
+            .validate_request(bytes as f64, policy)
             .is_ok()
     }
 
@@ -141,7 +152,16 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         &self,
         bytes: u64,
     ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
-        self.request_with(bytes as f64, Policy::Bulk)
+        self.request_for(bytes, Purpose::Other)
+    }
+
+    /// Byte-only admission for an operation that does not acquire stage permits.
+    pub fn request_for(
+        &self,
+        bytes: u64,
+        purpose: Purpose,
+    ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
+        self.request_with(bytes as f64, self.policy(bytes, purpose))
     }
 
     /// V2 admission. Fixed profiles apply the bulk limit until a job

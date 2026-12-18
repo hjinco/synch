@@ -19,14 +19,6 @@ pub enum Reader {
 }
 
 impl Reader {
-    pub(in crate::application::blocks) fn reservation(self, length: u64) -> Option<u64> {
-        match self {
-            Self::Snapshot { limit } if length > limit => None,
-            Self::Snapshot { .. } => snapshot_reservation(length),
-            Self::Sequential | Self::Ranges => Some(SLOT),
-        }
-    }
-
     // An existing destination or move source must fit the block slot.
     // Streamed verification does not retain the complete file.
     pub(in crate::application::blocks) fn verifies(self, length: u64) -> bool {

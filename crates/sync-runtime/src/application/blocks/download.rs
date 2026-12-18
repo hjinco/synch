@@ -101,12 +101,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<bool, H::Error> {
         let path = &target.path;
         self.admit(path, false).await?;
-        // An authenticated echo may need to verify an entire pending upload.
+        // An echo can require a whole snapshot. A replacement can also
+        // have an existing destination much larger than the new file.
         let bytes = self
             .host
-            .upload_reservation(target.file.length)
+            .reader()
+            .and_then(|reader| reader.reservation(target.file.length, false))
+            .filter(|&bytes| self.host.budget().fits_bulk(bytes))
             .unwrap_or(SLOT);
-        let attempt = self.reserved(bytes).await?;
+        let attempt = self.reserved(bytes, Purpose::Other).await?;
         attempt
             .grant()?
             .hold(0)?

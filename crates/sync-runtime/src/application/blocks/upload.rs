@@ -85,12 +85,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
             return Err(H::invalid("Invalid upload edit"));
         }
-        let Some(bytes) = self.host.upload_reservation(expected.length) else {
+        let Some(cost) = self.upload_cost(path, expected.length) else {
             return Ok(None);
         };
-        let attempt = self.reserved(bytes).await?;
+        let attempt = self.reserved(cost.bytes, upload_purpose(path)).await?;
         attempt.admit(path, true).await?;
-        if attempt.host.upload_reservation(expected.length) != Some(bytes) {
+        if attempt.upload_cost(path, expected.length) != Some(cost) {
             return Ok(None);
         }
         attempt

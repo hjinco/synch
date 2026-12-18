@@ -82,11 +82,14 @@ Keep production defaults and wire behavior stable during this phase.
   [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/capabilities.rs)
   and [scheduled changes](../crates/sync-runtime/src/application/blocks/tests/scheduled/changes.rs)
   cover independent writes, lost capabilities and replay.
-- [ ] **F09. Admit small notes by size.** Price the entire Obsidian snapshot
-  and the [CLI read window](#upload) separately. Include verification and
-  encryption. Check empty input, short CLI reads, exact cut boundaries,
-  growth and multi-cut files below 8 MiB.
-  A 4 KiB note must fit within the mobile note reserve, including copies.
+- [x] **F09. Admit small notes by size.** Fixed profiles use
+  [upload costs](../crates/sync-runtime/src/application/blocks/pricing.rs)
+  for snapshots and streaming reads. [Admission tests](../crates/sync-runtime/src/application/blocks/tests/pricing.rs)
+  commit empty and 4 KiB notes while the mobile bulk allowance is full.
+  [CLI tests](../crates/sync-native/src/session/manifest/windows.rs) cover
+  short reads, EOF, growth and a second cut below 8 MiB. A
+  [scheduled scan](../crates/sync-runtime/src/application/blocks/tests/scheduled.rs)
+  recovers a larger save during commit. Device measurements remain open.
 - [ ] **F10. Connect the scheduled drains.** Run existing direct and manifest
   operations through the scheduler under the test profiles. Measure stage
   wait and service times. Pause between blocks, run an independent note,
@@ -175,7 +178,7 @@ Production defaults follow the baseline at `21494f11`. Fixed profiles remain opt
 | --- | --- | --- |
 | [Device policy](../crates/sync-resources/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
 | [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Route the transfer loops through the pipeline in F10. |
-| [Block admission](../crates/sync-runtime/src/application/blocks.rs) | One 36 MiB reservation on native. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Buffered installs are limited to 8 MiB with additional destination checks. | Price small jobs by live buffers and account for the full plugin snapshot. |
+| [Block admission](../crates/sync-runtime/src/application/blocks.rs) | Production reserves 36 MiB per block operation. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Fixed profiles use [size-based upload costs](#byte-accounting). | Keep the full destination allowance for buffered installs until replacement and staging costs are verified. |
 | [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Each loop awaits an entry. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) has its own limit. | Yield at safe boundaries so a long transfer cannot monopolize a drain. |
 
 ## Runtime ownership
@@ -310,10 +313,26 @@ the simultaneous sum. Adding independent peaks overstates usage.
 policy on each request and grant. A bounded reader must reserve growth
 before retaining more bytes, including on a budget shared with v2.
 `request_bounded` can use the full ceiling. `request_bulk` also checks the
-combined bulk allowance. The current v3 block slots and Wasm snapshot
-hashes use the bulk allowance. On a fixed profile, unclassified v2 work
-also counts against that allowance. Standalone file hashing uses a
-bounded grant and rejects a larger result before hashing it.
+combined bulk allowance. On fixed profiles, `request_for` uses the same
+purpose and size rules as the stage scheduler. A fitting Markdown upload
+or Wasm snapshot hash can draw on protected bytes. Attachments, oversized
+notes, downloads and unclassified v2 work use bulk admission. Standalone
+file hashing uses a bounded grant and rejects a larger result before hashing it.
+
+The [fixed v3 upload estimate](../crates/sync-runtime/src/application/blocks/pricing.rs)
+reserves the largest simultaneous cost across planning, transfer and
+verification. Allow four framed block buffers for plaintext, encryption
+and transport. Keep the existing scratch allowance for crypto and a
+previous manifest’s index, even if the new file is tiny. The block cost
+stops growing at 8 MiB of plaintext. Obsidian also charges two complete
+file buffers during planning and transfer. A 4 KiB note therefore reserves
+4 MiB + 24 KiB on Obsidian and 4 MiB + 16 KiB on the CLI.
+
+Release the upload snapshot before reading the live file again. Before
+commit, require the queued digest and length. After acceptance, allow a
+fresh snapshot up to the greater of 4 KiB and the committed length, capped
+by the reader’s limit. If a save exceeds that allowance, preserve it for
+the next scan. Never wait for a larger grant while holding the path lock.
 
 During the [grace period](sync-v3.md#self-hosted-upgrade-grace-period),
 only v2 compatibility grants allow oversized exclusive work or growth
@@ -355,8 +374,7 @@ durable journal remains authoritative in every case.
 The v2 working-set estimates and v3 slot sizes still cover internal
 crypto and host scratch space. Retained bytes measure the charges
 tracked by the runtime. They cannot measure the host allocator or
-predict when JavaScript will collect an unreachable buffer. F09 will
-refine the operation costs for small notes.
+predict when JavaScript will collect an unreachable buffer.
 
 ## Scheduling and backpressure
 
@@ -519,10 +537,12 @@ and budget the encrypted body and transport copies. For v3, feed the
 partitioner from the snapshot and extract missing blocks from that same
 buffer. Block reuse saves network bytes even though the local read is whole.
 
-**CLI v3.** Start with a charged window of up to 1 MiB plus one EOF probe
+**CLI v3.** Start with a [charged window](../crates/sync-content/src/v3/plan/scan.rs)
+of up to 1 MiB plus one EOF probe
 byte on [streaming sources](../crates/sync-content/src/stream.rs). Short reads
-do not prove EOF. With verified EOF at or below the minimum cut, emit a
-direct block, including authenticated empty input. Otherwise feed every
+do not prove EOF. At or below the minimum cut, hash the fragments once.
+Emit a direct block only after verified EOF and an identity check,
+including authenticated empty input. Otherwise feed every
 byte, including the probe, through the [same partitioner](../crates/sync-content/src/v3/partition.rs).
 Count any read-ahead and the reusable 8 MiB window. Even a file under
 8 MiB can require a manifest.
