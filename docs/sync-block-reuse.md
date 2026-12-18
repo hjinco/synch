@@ -1,12 +1,12 @@
 # Client transfer optimizations
 
-**Proposal · 2026-12-15** · [Synch v3](sync-v3.md).
+**Proposal · 2026-12-18** · [Synch v3](sync-v3.md).
 
 The first v3 writer reuses verified blocks and [pages](#page-reuse) on upload.
 Local block reuse on download and selective upload reads can ship later
 using the same protocol, server schema and encrypted formats. Keep the
-[memory limits](sync-v3.md#4-working-memory) and the existing rules for
-keys, ownership, retries and recovery.
+[runtime limits](sync-runtime.md#byte-accounting) and the existing rules
+for keys, ownership, retries and recovery.
 
 ## Local block reuse
 
@@ -16,8 +16,8 @@ pages and membership even for blocks obtained locally. An authenticated earlier 
 manifest for the same vault, entry and content key version can supply
 candidate offsets. Save a bounded index of block IDs, offsets and lengths
 with the installed revision. Use it only while it matches the installed
-revision and local file identity. Skip reuse when the index or safe range
-reads are unavailable.
+revision and local file identity. Skip reuse when the index or
+[verified range reads](sync-runtime.md#host-capabilities) are unavailable.
 
 1. Walk the target records in order. For each matching ID and length, read
    the candidate range from the managed file. Verify its exact length and

@@ -1,6 +1,6 @@
 # Resuming manifest downloads
 
-**Proposal · 2026-12-14** · Client follow-up to [Synch v3](sync-v3.md).
+**Proposal · 2026-12-18** · Client follow-up to [Synch v3](sync-v3.md).
 
 The [first release](sync-v3.md#interruption-and-installation) restarts
 interrupted downloads from the beginning. A later client can retain a
@@ -22,7 +22,7 @@ Upload recovery and installation recovery remain independent.
    and authenticate the manifest, pages and membership. A checkpoint gives
    no read authority. If the revision is unavailable, reconcile the entry.
 4. Verify the staging file still belongs to this operation. Reread the
-   prefix within the [memory budget](sync-v3.md#4-working-memory). Check
+   prefix within the [runtime budget](sync-runtime.md#byte-accounting). Check
    each length and SHA-256 against the authenticated records, verify the
    offset lands on the expected boundary and rebuild the whole-file hash.
    Discard any uncommitted tail only if safe truncation is available.

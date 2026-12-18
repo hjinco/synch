@@ -1,6 +1,11 @@
 # Synch v3 remaining work
 
-**Updated 2026-12-17** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
+**Updated 2026-12-18** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
+
+**Start with the [runtime foundation TODO](sync-runtime.md#phase-1-runtime-foundation).**
+Exercise the existing v3 paths under fixed resource limits before expanding
+the client engine. Follow [Phase 2](sync-runtime.md#phase-2-integrate-v3)
+alongside the protocol, server and rollout work below.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
 switch when their operators upgrade. During the [grace period](#self-hosted-upgrade-grace-period),
@@ -9,8 +14,8 @@ keep supported self-hosted v2 servers usable and prompt users to upgrade.
 After cutover, read existing v2 files and history in place and write new
 content in v3. Remove per-file plan limits while enforcing vault quotas
 and format bounds. For the 1 TB vault target, keep work per change
-independent of vault size. The CLI streams large files. Obsidian reads a
-local file in full when the operation fits the device's memory budget.
+independent of vault size. Select reads and writes by
+[host capability](sync-runtime.md#host-capabilities).
 
 ## 1. Lessons from drive services
 
@@ -55,11 +60,11 @@ cancellation, quota, space and unsupported hosts distinguishable.
 
 ### Local file reads
 
-Extend Obsidian's [snapshot verification](../packages/sync-runtime/src/host/files.ts)
-beyond 8 MiB for remote renames, replacements and deletions. Test concurrent
-external writes between the final check and the [shared vault writer](../crates/sync-runtime/src/vault.rs)
-operation on desktop and mobile. Define retention and cleanup for the
-CLI's recovered files in `.trash`.
+Apply the [runtime verification rules](sync-runtime.md#host-capabilities)
+at the [shared vault writer](../crates/sync-runtime/src/vault.rs) boundary.
+Test external saves between the final check and a rename, replacement or
+deletion on desktop and mobile. Define retention and cleanup for the CLI's
+recovered files in `.trash`.
 
 ### v3 write paths
 
@@ -106,56 +111,21 @@ and [compatibility vectors](#encoding-vectors) before launch.
 
 ## 4. Working memory
 
-The current v2 upload estimate is plaintext plus three ciphertext lengths.
-A 1 GB file can reserve roughly 4 GB. The proposed v3 limits cover active
-buffers across scans, events, hashing, crypto, transport, installs and retries.
-
-| Initial policy | Desktop and CLI | Mobile |
-| --- | ---: | ---: |
-| Shared budget | 160 MiB | 64 MiB |
-| Reserved for notes and metadata | 24 MiB | 8 MiB |
-| Concurrent large blocks across both directions | Start at 2, cap at 3 | 1 |
-| Lookahead descriptors without bytes | 8 | 2 |
-
-Measure peak memory against the [36 MiB block reservation](../crates/sync-runtime/src/application/blocks.rs).
-Include the reusable 8 MiB window and scratch database caches. On streaming
-hosts, start small notes with a read of up to 1 MiB plus one byte. At
-confirmed EOF up to the minimum cut size, use the sole block directly.
-Charge the EOF probe and any read-ahead. Acquire capacity before growing
-the window. Measure process RSS separately.
-
-Acquire capacity before allocating or locking paths. Release buffers after
-the final consumer. Reduce concurrency under pressure and defer work when
-one block cannot fit. Avoid oversized exclusive admission. Prioritize notes
-at the next slot while ensuring attachments progress. Apply bounds to v2 reads,
-previews, merges, configuration and journal replay. Preserve both versions
-when a merge cannot fit. Require enforceable bounds for unknown lengths.
-
-Charge queued ciphertext, retry retention, transport copies and the Wasm
-bridge against the same budget. Release each block's temporary plaintext
-and scratch buffers after encryption. Reserve space for the outgoing
-request before filling the queue.
+The [runtime plan](sync-runtime.md#implementation-todo) owns client limits,
+[byte accounting](sync-runtime.md#byte-accounting), [scheduling](sync-runtime.md#scheduling-and-backpressure)
+and [validation](sync-runtime.md#validation). Use its fixed profiles for
+integration tests. Qualify each host path before changing production defaults.
 
 ### Obsidian snapshots
 
-Validate the [upload reservation](../crates/sync-runtime/src/application/blocks.rs)
-of 36 MiB plus twice the file length on desktop and mobile. Measure peak
-usage across the JavaScript buffer, native bridge, Wasm and verification
-reads. A file can grow between the size check and `readBinary`. Include
-that race when setting device limits and reserving capacity for notes.
+Use the [snapshot fallback](sync-runtime.md#obsidian-snapshots) only for
+eligible operations. Include [upload compatibility](sync-runtime.md#initial-limits)
+in the device rollout decision.
 
 ### Legacy reads
 
-The current v2 reader reserves three times the envelope size. A 90 MB
-download already exceeds the desktop budget. Before enabling v3 writes,
-provide a bounded desktop and CLI path for both current and historical v2
-objects. Stream the existing envelope through an incremental GCM decoder
-into private staging. Withhold all output from the vault, previews and
-merges until the final tag and any available file digest verify. Discard
-unauthenticated output on failure or interruption. Test the original v2
-vectors, a corrupted final tag and recovery after a crash. A host lacking
-this path may use the existing decoder only when the full operation fits.
-Otherwise report an unsupported legacy read and keep syncing other files.
+Complete [bounded legacy reads](sync-runtime.md#legacy-reads) for current
+and historical objects before enabling v3 writes.
 
 ## 5. Transfer protocol
 
@@ -323,10 +293,9 @@ constant. Recheck orphaned keys after grace. Flag missing referenced objects for
 
 ## 9. Download and recovery
 
-Extend the [Wasm staging path](../crates/sync-runtime/src/application/blocks/manifest/stage.rs)
-beyond its 8 MiB buffer limit. Provide private streaming storage, bounded
-checks for repeated IDs across pages and conditional binary replacement.
-Keep plaintext out of the sync database and retry queue.
+Apply the [streaming download rules](sync-runtime.md#download) to the
+[Wasm staging path](../crates/sync-runtime/src/application/blocks/manifest/stage.rs).
+Qualify conditional binary replacement separately from creating a new file.
 
 Check free space on Windows and in the plugin. The [native staging path](../crates/sync-native/src/session/blocks/download.rs)
 checks space on Unix for the private file and the installation copy.
@@ -402,24 +371,10 @@ edges. With 255 shared 4 MiB blocks, a new 4 KiB tail per edit and assumed
 ## 11. Plugin-only mobile support
 
 Apply the same partition rule and block format on every device. A root
-block can reach 8 MiB. Evaluate each operation independently for the
-actual OS, Obsidian version and WebView. No companion service or native extension
-is required. Test large downloads independently of upload and replacement limits.
-
-| Operation | Required capability | If unavailable |
-| --- | --- | --- |
-| Download to a new path | Bounded staged writes and safe creation without overwriting another file | Show remote metadata and defer installation |
-| Replace an installed file | Staging plus verification of local changes and safe conditional replacement | Keep the local copy and show a pending update |
-| Upload a local file | A whole-file snapshot and live file verification within the device budget | Keep the local edit pending |
-| Delete an installed file | Verify the installed file is unchanged and still owned by this entry | Preserve it and flag the unresolved deletion |
-
-**Download.** For a 1 GB file, verify the manifest and stream its
-pages. Fetch and authenticate each required block in order. Update the
-whole-file hash, append the verified bytes to a private staging file and
-release the buffers. Never concatenate the blocks in memory. Check final
-length and digest before installation under section 9. Reserve disk for the
-complete file and any backup. Restart interrupted downloads under
-[section 9](#interruption-and-installation). No local chunker is needed to read v3.
+block can reach 8 MiB. Use the [operation matrix](sync-runtime.md#host-capabilities)
+without requiring a companion service or native extension. Test large
+[streaming downloads](sync-runtime.md#download) independently of upload
+and replacement limits. No local chunker is needed to read v3.
 
 The [Obsidian API](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts)
 offers `appendBinary` since 1.12.3. Verify that appending and installing
@@ -436,8 +391,9 @@ an unresolved rename and retry when capabilities, revision or intent change.
 
 ## 12. Implementation and rollout
 
-Persist the deployment's v3 status so offline scans and edits can apply
-the [snapshot budget](#obsidian-snapshots) before the next connection.
+Persist the deployment's v3 status so offline scans and edits can select
+the [correct admission policy](sync-runtime.md#byte-accounting) before
+the next connection.
 
 ### Self-hosted upgrade grace period
 
@@ -536,8 +492,8 @@ uploads with page reuse. Later proposals cover [client batching](sync-batching.m
 [resuming manifest downloads](sync-download-resume.md) and
 [mobile file selection](sync-mobile.md).
 
-Defer adaptive concurrency to client scheduling. Keep the memory and
-concurrency ceilings in section 4 and the same cuts, IDs and retry rules
+Evaluate [adaptive scheduling](sync-runtime.md#phase-3-tune-from-measurements)
+after validating the fixed policy. Keep the same cuts, IDs and retry rules
 at every network speed.
 
 ## 13. Validation and limits
@@ -628,9 +584,9 @@ and Node. A physical 1 TB test vault is unnecessary.
   share no blocks or pages across content key versions and that older
   revisions remain readable.
 
-Test mobile download above the local upload limit, with separate cases for
-new and occupied paths. Measure peak RSS and note latency under load on
-real devices, including verification reads and pending attachments.
+Include the [runtime validation cases](sync-runtime.md#validation) in
+client release checks, including verification reads and pending attachments.
+
 Production v3 and R2 integration remain untested. The Plus vault quota
 remains 5 GB. A 1 TB vault requires a
 larger quota or self-hosting. Budget separately for history, metadata,

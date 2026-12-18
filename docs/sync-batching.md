@@ -1,6 +1,7 @@
 # Client transfer batching
 
-**Proposal · 2026-12-15** · Follow-up to [Synch v3](sync-v3.md).
+**Proposal · 2026-12-18** · [Synch v3](sync-v3.md) follow-up in
+[Phase 3 of the runtime plan](sync-runtime.md#phase-3-tune-from-measurements).
 
 Start with individual requests. When enabling batching in the plugin and
 CLI, negotiate uploads and downloads independently. Read `blockPutBatch`
@@ -32,18 +33,19 @@ keys and revision metadata.
 
 ### Scheduling
 
-Charge queued ciphertext, framing, retries, transport copies and the Wasm
-bridge against the [shared memory budget](sync-v3.md#4-working-memory).
-Reserve assembly space up front. Flush early or use a single PUT if the
-next item cannot fit. Keep enough space for the outgoing request.
+Follow the runtime's [byte accounting](sync-runtime.md#byte-accounting)
+and [backpressure rules](sync-runtime.md#scheduling-and-backpressure).
+Reserve assembly and dispatch space before filling a batch. Flush early
+or use a single PUT if the next item cannot fit.
 
-In the shared [Rust push queue](../crates/sync-runtime/src/push/queue.rs),
+In the [v3 push queue](../crates/sync-runtime/src/application/blocks/queue/push.rs),
 separate encryption completion from upload completion. Journal each plan
 and transfer ID before enqueueing its ciphertext. Release the preparation
-slot while keeping the entry owned and its bytes charged. This lets
-[12 workers](../crates/sync-runtime/src/push/run.rs) fill a 32-item batch.
-Count queued and in-flight entries as unfinished work within the existing
-100-entry ownership limit. Neither state permits commit or ends the drain.
+permit while keeping the entry owned and its bytes charged. A batch can
+then contain more items than there are workers. Apply the
+[existing 100-entry ownership limit](../crates/sync-runtime/src/push/queue.rs)
+to v3 batching. Queued and in-flight entries both count as unfinished
+work. Neither state permits commit or ends the drain.
 
 Send a lone edit or priority note immediately. During a backlog, collect
 ready items in admission order. Flush on the first count or byte limit,
@@ -143,8 +145,8 @@ Measure small direct `whole` and `block` reads against [individual GETs](sync-v3
 before enabling `POST /roots/batch`. Keep manifest reads on their device lease.
 
 Decode the [SGB1 response](../apps/api/src/server/modules/sync/v3/download-batch.ts)
-within the shared memory budget. Match each record by request index even
-when results arrive out of order. Reject duplicate or out-of-range indexes
+under the [same budget](sync-runtime.md#byte-accounting). Match each record
+by request index even when results arrive out of order. Reject duplicate or out-of-range indexes
 and authenticate complete objects against their requested revisions before
 installation. Retry incomplete items with fresh authorization. Test mixed
 successes and errors, cancellation and truncation inside a record.
