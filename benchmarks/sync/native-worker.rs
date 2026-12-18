@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 
 //! One release-mode native client per sample. The parent owns fixtures and verification.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -20,12 +20,26 @@ use sync_native::{
 };
 use sync_runtime::{
     FileStatus,
+    memory::AdmissionMetrics,
     operations::queue_scan,
     realtime::Policy,
     rules::FileRules,
     store::{self, Lookup, Op, Tables},
 };
 use zeroize::Zeroizing;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Metrics {
+    total_ms: f64,
+    scan_ms: f64,
+    files_applied: usize,
+    first_note_applied_ms: Option<f64>,
+    first_commit_ack_ms: Option<f64>,
+    first_note_commit_ack_ms: Option<f64>,
+    #[serde(flatten)]
+    admission: AdmissionMetrics,
+}
 
 #[derive(Default)]
 struct Observations {
@@ -175,6 +189,7 @@ impl Device {
     }
     async fn measure(&self) -> Result<Value> {
         let o = &self.observations;
+        self.run.enable_admission_metrics();
         let start = Instant::now();
         o.started.set(Some(start));
         if !self.run.engine.transfer_now(&self.run).await? {
@@ -184,11 +199,19 @@ impl Device {
         let cursor = self.cursor()?;
         let total = millis(start);
         o.started.set(None);
-        Ok(json!({"cursor":cursor, "metrics":{
-            "totalMs":total, "scanMs":self.scan_ms, "filesApplied":o.files.borrow().len(),
-            "firstNoteAppliedMs":o.first_note.get(), "firstCommitAckMs":o.first_ack.get(),
-            "firstNoteCommitAckMs":o.first_note_ack.get()
-        }}))
+        let metrics = Metrics {
+            total_ms: total,
+            scan_ms: self.scan_ms,
+            files_applied: o.files.borrow().len(),
+            first_note_applied_ms: o.first_note.get(),
+            first_commit_ack_ms: o.first_ack.get(),
+            first_note_commit_ack_ms: o.first_note_ack.get(),
+            admission: self
+                .run
+                .admission_metrics()
+                .ok_or_else(|| invalid("Missing admission metrics"))?,
+        };
+        Ok(json!({"cursor": cursor, "metrics": metrics}))
     }
 }
 

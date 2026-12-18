@@ -49,6 +49,8 @@ it("records an interrupted sample as failed and permits a subsequent isolated ru
   expect(failed.metrics).toBeNull();
   const passed = await runSample(root, "node", scenarios[3], false);
   expect(passed.status).toBe("passed");
+  expect(passed.metrics?.admissionGrants).toBeGreaterThan(0);
+  expect(passed.metrics?.peakChargedBytes).toBeGreaterThan(0);
 });
 
 it("kills a timed-out sync worker while leaving the owned server available for cleanup", async () => {

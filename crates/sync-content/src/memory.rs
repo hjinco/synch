@@ -65,19 +65,26 @@ pub struct MemoryUsage {
 
 /// Local, cumulative measurements for one shared budget. Peaks reflect
 /// simultaneous charges after eviction, including legacy overages.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 pub struct AdmissionMetrics {
     /// Reserved plus cached bytes. Retained bytes are already reserved.
+    #[serde(rename = "peakChargedBytes")]
     pub peak_charged: f64,
+    #[serde(rename = "peakRetainedBytes")]
     pub peak_retained: f64,
+    #[serde(rename = "peakPendingAdmissions")]
     pub peak_pending: usize,
     /// New reservations, including those granted from the queue.
+    #[serde(rename = "admissionGrants")]
     pub grants: u64,
     /// Requests that entered the queue, counted once regardless of polls.
+    #[serde(rename = "admissionWaits")]
     pub waits: u64,
     /// Queued requests dropped or cancelled before grant.
+    #[serde(rename = "admissionCancellations")]
     pub cancellations: u64,
     /// Ciphertext entries reclaimed under shared or per-cache pressure.
+    #[serde(rename = "cacheEvictions")]
     pub evictions: u64,
 }
 

@@ -9,6 +9,14 @@ Other clients can read the same UTF-8 JSON files directly.
 All keys, tokens, passwords, and nonces here are public test data.
 Replay fixed nonces only in tests. Keep archived outputs when adding formats.
 
+## Admission measurements
+
+[admission.json](admission.json) pins the complete set of local numeric fields
+for native and Wasm. Finish a 100-byte request before enabling measurements.
+Hold 7 bytes, enable again through a peer and hold 3 more. Queue a maximum
+safe integer request followed by 1 byte, then cancel both before release.
+An independent budget stays idle throughout.
+
 ## Encryption
 
 Run `cargo test --locked -p sync-content` to exercise the native vectors,

@@ -1,4 +1,4 @@
-use crate::crypto::JsBytes;
+use crate::{crypto::JsBytes, local::encode, operations::SyncRuntime};
 use sync_runtime::memory;
 use wasm_bindgen::prelude::*;
 
@@ -10,6 +10,26 @@ pub fn memory_budget(total: Option<f64>, mobile: bool) -> f64 {
 pub(crate) type ByteBudget = memory::ByteBudget<JsBytes, JsValue>;
 pub(crate) type ContentReservation = memory::ContentReservation<JsBytes, JsValue>;
 pub(crate) type RetryCache = memory::RetryCache<JsBytes, JsValue>;
+
+#[wasm_bindgen]
+impl SyncRuntime {
+    #[wasm_bindgen(js_name = enableAdmissionMetrics)]
+    pub fn enable_admission_metrics(&self) -> Result<(), JsValue> {
+        self.run()?.live.budget.enable_metrics();
+        Ok(())
+    }
+
+    #[wasm_bindgen(
+        js_name = admissionMetrics,
+        unchecked_return_type = "import('../engine').AdmissionMetrics | undefined"
+    )]
+    pub fn admission_metrics(&self) -> Result<JsValue, JsValue> {
+        match self.run()?.live.budget.metrics() {
+            Some(metrics) => encode(&metrics),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+}
 
 #[wasm_bindgen]
 pub struct SharedBudget {

@@ -4,8 +4,20 @@ import { SyncRuntime as WasmRuntime } from "./wasm/bindings.js";
 import type { SyncEngineDeps } from "./host/platform";
 import { createRuntimeHost } from "./host/index";
 
+/** Local aggregates from the engine's shared byte budget. */
+export interface AdmissionMetrics {
+  peakChargedBytes: number;
+  peakRetainedBytes: number;
+  peakPendingAdmissions: number;
+  admissionGrants: number;
+  admissionWaits: number;
+  admissionCancellations: number;
+  cacheEvictions: number;
+}
+
 // Keep wasm-bindgen memory management out of the operations used by SyncRuntime.
 export type SyncEngine = Pick<WasmRuntime,
+  | "enableAdmissionMetrics" | "admissionMetrics"
   | "startScheduledSync" | "resumeScheduledSync" | "syncFiles" | "stopSession" | "disposeSession" | "drain"
   | "updateDeviceFileRules" | "reconcileAfterFileRuleChange" | "startWatching" | "requestReconcile" | "stopWatching"
   | "syncOnce" | "hasStore" | "attachVault" | "closeStore" | "dispose"

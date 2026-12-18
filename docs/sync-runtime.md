@@ -31,10 +31,11 @@ Keep production defaults and wire behavior stable during this phase.
   evictions. [Admission tests](../crates/sync-content/src/memory/metrics_tests.rs)
   cover short peaks, cloned handles, cache pressure and cancellation under
   both policies. Verify with `cargo test --locked -p sync-content memory::`.
-- [ ] **F02. Expose local measurements.** Read one shared budget's counters from
-  native and Wasm test hosts. Extend the [benchmark metrics](../benchmarks/sync/src/metrics.ts)
-  with optional fields. Verify identical scripted counts, isolation between
-  budgets, absent values on older hosts and the [privacy rules](#measurements).
+- [x] **F02. Expose local measurements.** The [native](../crates/sync-native/src/session/metrics_tests.rs)
+  and [Wasm](../packages/sync-runtime/tests/wasm/admission.test.ts) tests
+  match the [same seven counters and peaks](../packages/sync-runtime/tests/fixtures/admission.json)
+  and verify budget isolation. [Benchmark tests](../benchmarks/sync/src/metrics.test.ts)
+  cover missing transfer measurements and [privacy](#measurements).
 - [ ] **F03. Define the fixed policy.** Resolve [initial limits](#initial-limits)
   once in Rust from host capabilities and explicit overrides. Test a tiny
   budget, unknown memory, invalid numbers and a caller-supplied shared
@@ -421,6 +422,15 @@ work. Any local plugin reread still follows the [snapshot rules](#obsidian-snaps
 Keep diagnostics local and opt-in. Use bounded aggregates by stage, operation
 class and host capability. Exclude paths, content, digests, keys, account,
 vault and entry identifiers. Missing observations stay unknown.
+
+Each [native](../benchmarks/sync/native-worker.rs) or [Wasm](../benchmarks/sync/src/metrics.ts)
+benchmark sample enables measurements on its existing session budget just
+before transfer, after setup and scanning. The sample JSON includes
+`peakChargedBytes`, `peakRetainedBytes`, `peakPendingAdmissions`,
+`admissionGrants`, `admissionWaits`, `admissionCancellations` and
+`cacheEvictions`. Both revisions in a comparison must provide the admission
+metrics API. A missing transfer snapshot fails the sample. The peaks describe
+budget accounting and can differ from sampled process memory.
 
 Call `ByteBudget::enable_metrics()` before the workload and read `metrics()`
 from any clone, even after cancellation. The first call seeds peaks from

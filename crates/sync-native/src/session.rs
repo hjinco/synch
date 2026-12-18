@@ -4,6 +4,8 @@ mod content;
 mod lifecycle;
 mod local;
 mod manifest;
+#[cfg(test)]
+mod metrics_tests;
 mod pull;
 mod push;
 mod recovery;
@@ -19,7 +21,7 @@ use sync_runtime::{
     SyncRuntime,
     application::{self, LiveSession, activity},
     crypto::Cipher,
-    memory::ByteBudget,
+    memory::{AdmissionMetrics, ByteBudget},
     operations::{self, FileOperation, FileSelection},
     scheduler::{self, connection},
 };
@@ -124,6 +126,15 @@ impl Deref for Run {
     }
 }
 impl Run {
+    /// Opt in once per shared budget, immediately before the measured work.
+    pub fn enable_admission_metrics(&self) {
+        self.live.budget.enable_metrics();
+    }
+
+    pub fn admission_metrics(&self) -> Option<AdmissionMetrics> {
+        self.live.budget.metrics()
+    }
+
     pub async fn open(
         store: Store,
         access: Access,

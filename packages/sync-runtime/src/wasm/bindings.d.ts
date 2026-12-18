@@ -12,6 +12,7 @@ export class SharedBudget {
 export class SyncRuntime {
     free(): void;
     [Symbol.dispose](): void;
+    admissionMetrics(): import('../engine').AdmissionMetrics | undefined;
     attachVault(store: import('../store/ports').SyncStore, remote: string, options?: { signal?: AbortSignal; reconciled?: boolean } | null): Promise<string>;
     clearPresence(): void;
     closeStore(): Promise<void>;
@@ -19,6 +20,7 @@ export class SyncRuntime {
     disposeSession(drain: boolean): Promise<void>;
     dispose(): Promise<void>;
     drain(): Promise<void>;
+    enableAdmissionMetrics(): void;
     getEntryIdForPath(path: string): Promise<string | null>;
     getPathForEntryId(id: string): Promise<string | null>;
     hasInFlightSyncWork(): boolean;
@@ -190,6 +192,7 @@ export interface InitOutput {
     readonly socketDefaults: () => [number, number, number];
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
     readonly syncPercent: (a: number, b: number, c: number) => [number, number];
+    readonly syncruntime_admissionMetrics: (a: number) => [number, number, number];
     readonly syncruntime_attachVault: (a: number, b: unknown, c: unknown, d: number) => unknown;
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;
@@ -197,6 +200,7 @@ export interface InitOutput {
     readonly syncruntime_dispose: (a: number) => [number, number, number];
     readonly syncruntime_disposeSession: (a: number, b: number) => [number, number, number];
     readonly syncruntime_drain: (a: number) => unknown;
+    readonly syncruntime_enableAdmissionMetrics: (a: number) => [number, number];
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_hasInFlightSyncWork: (a: number) => number;

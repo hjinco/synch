@@ -173,10 +173,10 @@ export class Device {
   async measure(profile: Scenario) {
     this.profile = profile;
     this.bandwidth = profile.bandwidth ? new SharedBandwidth(profile.bandwidth) : undefined;
+    this.metrics.startTransfer(this.runtime);
     this.measuring = true;
-    this.metrics.start();
     try { await this.sync(); }
-    finally { this.metrics.stop(); this.measuring = false; }
+    finally { this.measuring = false; this.metrics.stop(); }
     const scan = this.scan.snapshot();
     return { ...this.metrics.snapshot(),
       scanPeakRssBytes: scan.peakSampledRssBytes, scanPeakArrayBuffersBytes: scan.peakArrayBuffersBytes,

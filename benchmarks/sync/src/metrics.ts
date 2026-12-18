@@ -1,5 +1,12 @@
+import type { SyncEngine } from "@synch/sync-runtime/testing";
+
+type AdmissionHost = Pick<SyncEngine, "enableAdmissionMetrics" | "admissionMetrics">;
+type AdmissionMetrics = NonNullable<ReturnType<SyncEngine["admissionMetrics"]>>;
+
 /** Per-run observations. No file contents or identifiers are included in reports. */
 export class SyncMetrics {
+  private admissionHost?: AdmissionHost;
+  private admission?: AdmissionMetrics;
   private startedAt = 0;
   private totalMs = 0;
   private firstCommitAckMs: number | null = null;
@@ -20,6 +27,12 @@ export class SyncMetrics {
     private readonly rss: () => number = () => process.memoryUsage.rss(),
   ) {}
 
+  startTransfer(host: AdmissionHost): void {
+    host.enableAdmissionMetrics();
+    this.admissionHost = host;
+    this.start();
+  }
+
   start(): void {
     this.startedAt = this.now();
     this.initialRssBytes = this.rss();
@@ -32,6 +45,21 @@ export class SyncMetrics {
     this.totalMs = this.elapsed();
     clearInterval(this.sampler);
     this.sampleMemory();
+    const host = this.admissionHost;
+    if (!host) return;
+    this.admissionHost = undefined;
+    const admission = host.admissionMetrics();
+    if (!admission) throw new Error("Missing admission metrics");
+    // Keep only the measured values, even if the host reuses its result object.
+    this.admission = {
+      peakChargedBytes: admission.peakChargedBytes,
+      peakRetainedBytes: admission.peakRetainedBytes,
+      peakPendingAdmissions: admission.peakPendingAdmissions,
+      admissionGrants: admission.admissionGrants,
+      admissionWaits: admission.admissionWaits,
+      admissionCancellations: admission.admissionCancellations,
+      cacheEvictions: admission.cacheEvictions,
+    };
   }
 
   uploadStarted(bytes: number): void {
@@ -63,6 +91,7 @@ export class SyncMetrics {
       .filter(([path]) => path.endsWith(".md"))
       .map(([, time]) => time);
     return {
+      ...this.admission,
       totalMs: this.totalMs,
       firstNoteCommitAckMs: this.firstNoteCommitAckMs,
       firstCommitAckMs: this.firstCommitAckMs,
