@@ -97,3 +97,43 @@ async fn opening_another_session_does_not_add_capacity_or_reset_admission() -> R
     second.dispose(false).await?;
     budget.check()
 }
+
+#[tokio::test]
+async fn fixed_stage_permits_are_shared_but_disposal_only_revokes_this_session() -> Result<()> {
+    use sync_runtime::memory::{Priority, Purpose, Stage, Work};
+    let root = tempfile::tempdir()?;
+    let executor = Executor::default();
+    let budget = ByteBudget::fixed(
+        FixedProfile::Cli,
+        None,
+        ResourceLimits {
+            cpu_jobs: 1,
+            ..Default::default()
+        },
+        Default::default(),
+        invalid,
+    )?;
+    let first = open(root.path(), &executor, "first", Some(budget.clone())).await?;
+    let second = open(root.path(), &executor, "second", Some(budget.clone())).await?;
+    let a = first.live.stages.as_ref().unwrap();
+    let b = second.live.stages.as_ref().unwrap();
+    let work = Work {
+        priority: Priority::Attachment,
+        purpose: Purpose::Other,
+        stage: Stage::Cpu,
+        bytes: 10,
+    };
+    let active = b.request(0, work).await?;
+    let stale = a.request(0, work);
+    let peer = b.request(0, work);
+    assert_eq!(budget.pending(), 2);
+    first.clone().dispose(false).await?;
+    assert_eq!(a.generation(), None);
+    assert_eq!(budget.pending(), 1);
+    assert!(stale.await.is_err());
+    drop(active);
+    assert_eq!(budget.pending(), 0);
+    drop(peer.await?);
+    assert_eq!(budget.usage().reserved, 0.);
+    second.dispose(false).await
+}

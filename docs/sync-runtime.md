@@ -56,10 +56,12 @@ Keep production defaults and wire behavior stable during this phase.
   [cancelled PUTs](../crates/sync-runtime/src/application/blocks/tests.rs)
   and [native HTTP bodies](../crates/sync-native/src/access.rs) exercise
   cancellation and shutdown while the host still owns bytes.
-- [ ] **F06. Schedule ready work.** Add fixed CPU, disk and HTTP permits
-  and [priority selection](#scheduling-and-backpressure) to the Rust runtime.
-  Use a deterministic executor to prove a waiting attachment cannot block a
-  fitting note, sustained edits cannot starve it and cancellation frees waiters.
+- [x] **F06. Schedule ready work.** Fixed profiles share [priority selection](#scheduling-and-backpressure)
+  and CPU, disk and HTTP permits. [Deterministic tests](../crates/sync-runtime/src/memory/tests.rs)
+  cover stalled transfers, sustained edits, late workers and cancellation.
+  [Fairness tests](../crates/sync-runtime/src/memory/tests/fairness.rs) alternate
+  resource pressure. [Native sessions](../crates/sync-native/src/session/metrics_tests.rs)
+  share capacity and cancel independently. Run `cargo test --locked -p sync-runtime memory::tests`.
 - [ ] **F07. Bound the pipeline.** Limit descriptors and payloads separately.
   Stall each stage, including an outgoing request. Verify upstream reads
   stop, unrelated work can drain and shutdown leaves no permits or path locks.
@@ -161,7 +163,7 @@ Baseline at `21494f11`. The proposed profiles below have not shipped.
 | Component | Existing behavior | Change needed |
 | --- | --- | --- |
 | [Device policy](../crates/sync-content/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
-| [Shared admission](../crates/sync-content/src/memory/admission.rs) | FIFO reservations, cache eviction, legacy exclusive requests and post-allocation growth. Strict [growth and restart](../crates/sync-content/src/memory/bounded_tests.rs) already exist for bounded budgets. | Make bounded grants enforceable alongside legacy callers and select ready work before it queues. |
+| [Shared admission](../crates/sync-content/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles select eligible stages against the same byte ledger. | Bound lookahead and route the drains through stage admission. |
 | [Block admission](../crates/sync-runtime/src/application/blocks.rs) | One 36 MiB reservation on native. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Buffered installs are limited to 8 MiB with additional destination checks. | Price small jobs by live buffers and account for the full plugin snapshot. |
 | [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Each loop awaits an entry. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) has its own limit. | Yield at safe boundaries so a long transfer cannot monopolize a drain. |
 
@@ -225,9 +227,9 @@ a tiny budget but cannot exceed it. A Wasm borrower specifying a lower
 byte cap must use a budget created with that cap. Attaching it to a larger
 fixed budget fails without changing the queue.
 
-F04 keeps the protected share out of bulk reservations. The queue still
-uses FIFO. F06 adds priority selection and resource permits. F07 limits
-lookahead and concurrent blocks.
+The fixed scheduler shares byte and stage limits across sessions.
+Production budgets retain FIFO admission. F07 limits lookahead and
+concurrent blocks. F10 connects the transfer loops to stage admission.
 Start with one ordered writer per destination. CPU jobs include hashing,
 partitioning and crypto across workers. Reduce counts to host capacity.
 A count is an upper bound, never a promise of available bytes. Reject
@@ -330,10 +332,13 @@ refine the operation costs for small notes.
 
 ## Scheduling and backpressure
 
-Queue a descriptor with cost, stage, priority, age and operation generation.
-Keep payloads out of lookahead. Select eligible work before submitting a
-byte request. Give the scheduler a nonblocking way to acquire capacity so
-an unfit attachment cannot block the protected reserve in a second FIFO.
+Each fixed-profile [session](../crates/sync-runtime/src/application/resources.rs)
+owns a [stage queue](../crates/sync-content/src/memory/stages.rs) generation.
+Submit the generation and a payload-free descriptor with purpose, byte cost,
+stage and priority. The [shared scheduler](../crates/sync-content/src/memory/schedule.rs)
+checks bytes and permits together before claiming either. It can skip an
+unfit descriptor without submitting a second FIFO request or evicting
+cached ciphertext. A combined read and hash needs both disk and CPU.
 
 | Order at equal age | Work |
 | --- | --- |
@@ -343,13 +348,27 @@ an unfit attachment cannot block the protected reserve in a second FIFO.
 | P3 | Multi-block bulk transfers |
 | P4 | Background traversal and verification |
 
-Use weighted fair scheduling with aging and FIFO ties. Eligibility for
-protected bytes depends on payload size and purpose, independently of
-priority. For an aging bulk request that fits within the bulk allowance,
-hold back new work using that allowance until the request can start.
-Keep the protected share available. When multiple HTTP slots exist,
-leave one available for notes and control traffic under bulk load. With a
-single slot, reconsider ready work at the next bounded completion.
+The initial weights for P0 through P4 are 5, 4, 3, 2 and 1 admissions.
+Prefer the highest eligible class with credit, in arrival order within each
+class. Refill credits when no eligible class has any left. After 15 other
+admissions a waiting job takes precedence as soon as it fits. Count grants
+across sessions, independent of poll order or elapsed wall time.
+
+While an aged bulk job waits for bytes or a permit, hold back new work
+using the bulk allowance. Small notes and control traffic can still use
+the protected share. A job must fit that share to qualify, including any
+growth. Reclassify a larger job before retrying. A user action alone cannot
+claim protected bytes. When multiple HTTP slots exist, keep one available
+for notes and control traffic under bulk load. With one slot, reconsider
+all eligible work at the next completion.
+
+A stage grant has a byte reservation and a separate permit. Move the
+reservation with the payload. Request zero additional bytes for a stage
+already covered by that reservation. Clone the permit into an outstanding
+host call and release it after completion. Stopping a session invalidates
+its generation and revokes queued and unclaimed stages. Shutdown closes
+that session’s queue. An active host call retains its resources until it
+settles. Recheck the generation before using its result.
 
 For example, on mobile one 36 MiB reservation can be active while another waits.
 Admit a ready 4 MiB note operation from the protected share even if the

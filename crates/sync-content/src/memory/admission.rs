@@ -1,5 +1,5 @@
-//! Rust and Wasm callers join one FIFO before the executor polls their futures.
-use super::{Budget, Policy};
+//! Queue before the first poll. Only fixed profiles select work out of order.
+use super::{Budget, Policy, Stage, Waiter, Work, schedule::Permits};
 use std::{
     cell::{Cell, RefCell},
     future::poll_fn,
@@ -22,50 +22,64 @@ impl<K: PartialEq, V> Budget<K, V> {
         bytes: f64,
         policy: Policy,
     ) -> Result<impl Future<Output = Option<Rc<Lease<K, V>>>> + use<K, V>, &'static str> {
-        let bytes = budget.borrow().validate_request(bytes, policy)?;
+        let lease = Self::enqueue(budget, bytes, policy, None)?;
+        Ok(async move { lease.ready().await.then_some(lease) })
+    }
+
+    pub(super) fn enqueue(
+        budget: &SharedBudget<K, V>,
+        bytes: f64,
+        policy: Policy,
+        work: Option<Work>,
+    ) -> Result<Rc<Lease<K, V>>, &'static str> {
+        let mut ledger = budget.borrow_mut();
+        let bytes = ledger.validate_request(bytes, policy)?;
         let slot = Rc::new(RefCell::new(State::Waiting(None)));
-        if budget.borrow_mut().admit(bytes, policy) {
+        let wake = if ledger.fixed.is_none()
+            && ledger.waiting.is_empty()
+            && ledger.allocate(bytes, policy)
+        {
+            // Keep the uncontended production path out of the descriptor queue.
             slot.replace(State::Active {
                 size: bytes,
-                retained: 0.0,
+                retained: 0.,
             });
+            Vec::new()
         } else {
-            let mut budget = budget.borrow_mut();
-            budget.waiting.push_back((bytes, policy, slot.clone()));
-            let pending = budget.pending();
-            if let Some(metrics) = &mut budget.metrics {
+            let arrival = ledger.fixed.as_ref().map_or(0, |schedule| schedule.grants);
+            ledger.waiting.push_back(Waiter {
+                bytes,
+                policy,
+                slot: slot.clone(),
+                work,
+                arrival,
+            });
+            if ledger.fixed.is_some() {
+                ledger.drain()
+            } else {
+                Vec::new()
+            }
+        };
+        if matches!(*slot.borrow(), State::Waiting(_)) {
+            let pending = ledger.pending();
+            if let Some(metrics) = &mut ledger.metrics {
                 metrics.waits = metrics.waits.saturating_add(1);
                 metrics.peak_pending = metrics.peak_pending.max(pending);
             }
         }
-        // Own the slot before the first poll so dropping an unpolled future
-        // also returns its allocation or removes it from the queue.
+        drop(ledger);
         let lease = Rc::new(Lease {
             budget: budget.clone(),
             slot,
             policy,
+            stage: Cell::new(work.map(|w| w.stage)),
             pins: Cell::default(),
             released: Cell::default(),
         });
-        Ok(async move {
-            let granted = poll_fn(|cx| match &mut *lease.slot.borrow_mut() {
-                State::Waiting(waker) => {
-                    *waker = Some(cx.waker().clone());
-                    Poll::Pending
-                }
-                State::Active { .. } => Poll::Ready(true),
-                State::Released => Poll::Ready(false),
-            })
-            .await;
-            granted.then_some(lease)
-        })
-    }
-
-    fn admit(&mut self, bytes: f64, policy: Policy) -> bool {
-        if !self.waiting.is_empty() {
-            return false;
+        for waker in wake {
+            waker.wake();
         }
-        self.allocate(bytes, policy)
+        Ok(lease)
     }
 
     fn allocate(&mut self, bytes: f64, policy: Policy) -> bool {
@@ -101,13 +115,27 @@ impl<K: PartialEq, V> Budget<K, V> {
         true
     }
 
-    fn drain(&mut self) -> Vec<Waker> {
+    pub(super) fn drain(&mut self) -> Vec<Waker> {
         let mut wake = Vec::new();
-        while let Some(&(bytes, policy, _)) = self.waiting.front() {
-            if !self.allocate(bytes, policy) {
+        while !self.waiting.is_empty() {
+            let index = if let Some(schedule) = &self.fixed {
+                let Some(index) = schedule.select(&self.waiting, self.reserved, self.bulk_reserved)
+                else {
+                    break;
+                };
+                index
+            } else {
+                0
+            };
+            let request = &self.waiting[index];
+            if !self.allocate(request.bytes, request.policy) {
                 break;
             }
-            let (_, _, slot) = self.waiting.pop_front().unwrap();
+            let waiter = self.waiting.remove(index).unwrap();
+            if let Some(schedule) = &mut self.fixed {
+                schedule.admit(&waiter);
+            }
+            let Waiter { slot, bytes, .. } = waiter;
             if let State::Waiting(Some(waker)) = slot.replace(State::Active {
                 size: bytes,
                 retained: 0.0,
@@ -127,7 +155,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             budget
                 .waiting
                 .drain(..)
-                .filter_map(|(_, _, slot)| match slot.replace(State::Released) {
+                .filter_map(|w| match w.slot.replace(State::Released) {
                     State::Waiting(waker) => waker,
                     _ => unreachable!("only waiting slots are queued"),
                 })
@@ -145,11 +173,24 @@ pub struct Lease<K: PartialEq, V> {
     budget: SharedBudget<K, V>,
     slot: Slot,
     pub(super) policy: Policy,
+    stage: Cell<Option<Stage>>,
     pins: Cell<usize>,
     released: Cell<bool>,
 }
 
 impl<K: PartialEq, V> Lease<K, V> {
+    pub(super) async fn ready(&self) -> bool {
+        poll_fn(|cx| match &mut *self.slot.borrow_mut() {
+            State::Waiting(waker) => {
+                *waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+            State::Active { .. } => Poll::Ready(true),
+            State::Released => Poll::Ready(false),
+        })
+        .await
+    }
+
     /// Grow to a total size without jumping the queue or disturbing caches
     /// when the other active grants leave too little room.
     pub fn try_grow_to(&self, total: u64) -> Result<bool, &'static str> {
@@ -236,34 +277,65 @@ impl<K: PartialEq, V> Lease<K, V> {
         }
     }
 
-    fn finish(&self) {
-        let state = self.slot.replace(State::Released);
+    fn return_permits(&self, budget: &mut Budget<K, V>) {
+        if let Some(stage) = self.stage.take() {
+            let cost = Permits::for_stage(Some(stage), self.policy);
+            budget.fixed.as_mut().unwrap().used.release(cost);
+        }
+    }
+
+    pub(super) fn end_stage(self: &Rc<Self>) {
+        // If this is also the last buffer owner, release bytes and slots
+        // together. Choosing work between the two would see a false shortage.
+        if Rc::strong_count(self) == 1 || (self.released.get() && self.pins.get() == 1) {
+            return;
+        }
         let wake = {
             let mut budget = self.budget.borrow_mut();
-            match state {
-                State::Active { size, retained } => {
-                    budget.active -= 1;
-                    budget.reserved -= size;
-                    if self.policy == Policy::Bulk {
-                        budget.bulk_reserved -= size;
-                    }
-                    budget.retained -= retained;
-                    if budget.active == 0 {
-                        // Legacy growth can exceed the safe integer range. Never carry rounding
-                        // residue into the next group of bounded grants.
-                        budget.reserved = 0.;
-                        budget.retained = 0.;
-                        budget.legacy_active = false;
-                    }
+            self.return_permits(&mut budget);
+            budget.drain()
+        };
+        for waker in wake {
+            waker.wake();
+        }
+    }
+
+    /// Revoke an unclaimed grant or remove a waiter. The caller drains
+    /// once after revoking the entire session generation.
+    pub(super) fn reclaim(&self, budget: &mut Budget<K, V>) -> Option<Waker> {
+        match self.slot.replace(State::Released) {
+            State::Active { size, retained } => {
+                self.return_permits(budget);
+                budget.active -= 1;
+                budget.reserved -= size;
+                if self.policy == Policy::Bulk {
+                    budget.bulk_reserved -= size;
                 }
-                State::Waiting(_) => {
-                    budget
-                        .waiting
-                        .retain(|(_, _, slot)| !Rc::ptr_eq(slot, &self.slot));
-                    budget.record_cancellations(1);
+                budget.retained -= retained;
+                if budget.active == 0 {
+                    // Legacy overages may have accumulated rounding residue.
+                    budget.reserved = 0.;
+                    budget.retained = 0.;
+                    budget.legacy_active = false;
                 }
-                State::Released => return,
+                None
             }
+            State::Waiting(waker) => {
+                budget.waiting.retain(|w| !Rc::ptr_eq(&w.slot, &self.slot));
+                budget.record_cancellations(1);
+                waker
+            }
+            State::Released => None,
+        }
+    }
+
+    fn finish(&self) {
+        if matches!(*self.slot.borrow(), State::Released) {
+            return;
+        }
+        let wake = {
+            let mut budget = self.budget.borrow_mut();
+            self.reclaim(&mut budget);
             budget.drain()
         };
         // Publish every grant and end the borrow before waking a reentrant executor.

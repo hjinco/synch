@@ -1,0 +1,195 @@
+//! Fixed profiles select descriptors on the byte ledger itself. No work
+//! holds one resource while waiting for the rest of its stage.
+use super::{Policy, ResourceLimits, admission::Slot};
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    Interactive,
+    Note,
+    Attachment,
+    Bulk,
+    Background,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Purpose {
+    Note,
+    Control,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Stage {
+    Cpu,
+    Disk,
+    ReadAndHash,
+    Http,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Work {
+    pub priority: Priority,
+    pub purpose: Purpose,
+    pub stage: Stage,
+    /// Incremental cost. Use zero for a stage carrying an existing grant.
+    pub bytes: u64,
+}
+
+impl Work {
+    pub(super) fn policy(self, limits: ResourceLimits) -> Policy {
+        if matches!(self.purpose, Purpose::Note | Purpose::Control)
+            && self.bytes <= limits.protected_bytes
+        {
+            Policy::Protected
+        } else {
+            Policy::Bulk
+        }
+    }
+}
+
+pub(super) struct Waiter {
+    pub bytes: f64,
+    pub policy: Policy,
+    pub slot: Slot,
+    pub work: Option<Work>,
+    pub arrival: u64,
+}
+
+impl Waiter {
+    fn priority(&self) -> usize {
+        self.work.map_or(Priority::Attachment, |work| work.priority) as usize
+    }
+
+    fn cost(&self) -> Permits {
+        Permits::for_stage(self.work.map(|w| w.stage), self.policy)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Permits {
+    cpu: u64,
+    disk: u64,
+    http: u64,
+    bulk_http: u64,
+}
+
+impl Permits {
+    pub fn for_stage(stage: Option<Stage>, policy: Policy) -> Self {
+        let http = matches!(stage, Some(Stage::Http));
+        Self {
+            cpu: matches!(stage, Some(Stage::Cpu | Stage::ReadAndHash)) as u64,
+            disk: matches!(stage, Some(Stage::Disk | Stage::ReadAndHash)) as u64,
+            http: http as u64,
+            bulk_http: (http && policy == Policy::Bulk) as u64,
+        }
+    }
+
+    fn fits(self, used: Self, limits: ResourceLimits) -> bool {
+        used.cpu + self.cpu <= limits.cpu_jobs
+            && used.disk + self.disk <= limits.disk_reads
+            && used.http + self.http <= limits.http_requests
+            && used.bulk_http + self.bulk_http <= (limits.http_requests - 1).max(1)
+    }
+
+    pub fn acquire(&mut self, cost: Self) {
+        self.cpu += cost.cpu;
+        self.disk += cost.disk;
+        self.http += cost.http;
+        self.bulk_http += cost.bulk_http;
+    }
+
+    pub fn release(&mut self, cost: Self) {
+        self.cpu -= cost.cpu;
+        self.disk -= cost.disk;
+        self.http -= cost.http;
+        self.bulk_http -= cost.bulk_http;
+    }
+}
+
+const WEIGHTS: [u8; 5] = [5, 4, 3, 2, 1];
+const ROUND: u64 = 15;
+
+pub(super) struct Schedule {
+    pub limits: ResourceLimits,
+    pub used: Permits,
+    pub grants: u64,
+    credits: [u8; 5],
+}
+
+impl Schedule {
+    pub fn new(limits: ResourceLimits) -> Self {
+        Self {
+            limits,
+            used: Permits::default(),
+            grants: 0,
+            credits: WEIGHTS,
+        }
+    }
+
+    fn aged(&self, waiter: &Waiter) -> bool {
+        self.grants - waiter.arrival >= ROUND
+    }
+
+    /// Age by actual admissions, never by polls or wall time. Once an old
+    /// job needs more bytes, let existing buffers drain and continue taking
+    /// small interactive jobs strictly within their protected allowance.
+    pub fn select(&self, queue: &VecDeque<Waiter>, reserved: f64, bulk: f64) -> Option<usize> {
+        let free = self.limits.bytes as f64 - reserved;
+        let bulk_free = (self.limits.bytes - self.limits.protected_bytes) as f64 - bulk;
+        let fits =
+            |w: &Waiter| w.bytes <= free && (w.policy != Policy::Bulk || w.bytes <= bulk_free);
+        let mut available = f64::INFINITY;
+        let mut protected_only = false;
+        let mut preserve_pair = false;
+        let mut best = None;
+        for (index, waiter) in queue.iter().enumerate() {
+            if waiter.bytes > 0.
+                && ((protected_only && waiter.policy == Policy::Bulk) || waiter.bytes > available)
+            {
+                continue;
+            }
+            let cost = waiter.cost();
+            if preserve_pair && (cost.cpu != 0 || cost.disk != 0) {
+                continue;
+            }
+            let bytes_fit = fits(waiter);
+            if !bytes_fit || !cost.fits(self.used, self.limits) {
+                if self.aged(waiter) {
+                    // Protect the allowance even if only the stage is busy.
+                    // Otherwise competing jobs can alternate taking the
+                    // bytes and the permit forever.
+                    if waiter.bytes > 0. {
+                        if waiter.policy == Policy::Bulk {
+                            protected_only = true;
+                            available = available
+                                .min(self.limits.protected_bytes as f64 - (reserved - bulk));
+                        } else {
+                            available = available.min(free - waiter.bytes);
+                        }
+                    }
+                    // Once its bytes fit, let both resources drain together.
+                    preserve_pair |= bytes_fit && cost.cpu != 0 && cost.disk != 0;
+                }
+                continue;
+            }
+            if self.aged(waiter) {
+                return Some(index);
+            }
+            let class = waiter.priority();
+            let rank = (self.credits[class] == 0, class, index);
+            best = Some(best.map_or(rank, |old| rank.min(old)));
+        }
+        best.map(|(_, _, index)| index)
+    }
+
+    pub fn admit(&mut self, waiter: &Waiter) {
+        self.used.acquire(waiter.cost());
+        self.grants = self.grants.saturating_add(1);
+        let class = waiter.priority();
+        if self.credits[class] == 0 {
+            self.credits = WEIGHTS;
+        }
+        self.credits[class] -= 1;
+    }
+}

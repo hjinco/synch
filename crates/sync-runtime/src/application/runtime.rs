@@ -41,6 +41,8 @@ pub trait SessionHost<S: Socket>:
     Host<Socket = S, Error = S::Error> + scheduler::Runtime<Error = S::Error>
 {
     type Abort: Abort;
+    fn invalidate_stages(&self) {}
+    fn close_stages(&self) {}
     fn lifetimes(&self) -> &Lifetimes<S, Self::Abort>;
 }
 
@@ -403,6 +405,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     pub fn stop<H: SessionHost<S>>(&self, host: &H, all: bool) -> Result<(), S::Error> {
         self.session.invalidate();
         self.core.scheduler.stop_sync();
+        host.invalidate_stages();
         if all {
             host.lifetimes().cancel_history();
         }
@@ -433,6 +436,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             move || {
                 // Admission is closed before any rejection or socket callback
                 // can reenter. Cancel sockets immediately, even with active I/O.
+                host.close_stages();
                 let drained = transfers.close();
                 host.lifetimes().cancel_replica();
                 let stopped = runtime.stop(&host, true);

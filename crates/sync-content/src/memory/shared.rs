@@ -10,11 +10,11 @@ use std::{
 };
 use sync_platform::Bytes;
 
-type Scope = (String, String);
+pub(super) type Scope = (String, String);
 
 #[derive(Clone)]
 pub struct ByteBudget<B, E> {
-    inner: SharedBudget<Scope, B>,
+    pub(super) inner: SharedBudget<Scope, B>,
     closed: Rc<OnceCell<E>>,
     pub(super) invalid: fn(&str) -> E,
 }
@@ -22,7 +22,7 @@ pub struct ByteBudget<B, E> {
 impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     /// A snapshot of the immutable limits shared by all consumers.
     pub fn fixed_limits(&self) -> Option<ResourceLimits> {
-        self.inner.borrow().fixed.as_deref().copied()
+        self.inner.borrow().fixed.as_ref().map(|s| s.limits)
     }
 
     /// Whether a bounded reservation can ever fit, even with v2 admission.
@@ -94,7 +94,7 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
             .map_err(invalid)?;
         // Unclassified v2 work cannot draw from the protected share.
         let budget = Self::with_policy(limits.bytes as f64, invalid, Policy::Bulk)?;
-        budget.inner.borrow_mut().fixed = Some(Box::new(limits));
+        budget.inner.borrow_mut().fixed = Some(Box::new(super::Schedule::new(limits)));
         Ok(budget)
     }
 

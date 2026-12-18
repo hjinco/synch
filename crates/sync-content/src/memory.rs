@@ -3,8 +3,12 @@ use std::collections::{HashMap, VecDeque};
 
 mod fixed;
 pub use fixed::{FixedProfile, ResourceLimits};
+mod schedule;
+pub use schedule::{Priority, Purpose, Stage, Work};
+use schedule::{Schedule, Waiter};
+mod stages;
+pub use stages::{StageGrant, StageQueue};
 mod admission;
-use admission::Slot;
 use admission::{Lease, SharedBudget};
 mod buffer;
 pub use buffer::{Charged, Hold};
@@ -42,6 +46,8 @@ enum Policy {
     LegacyV2,
     /// A strict grant, independent of whether the host can stream the input.
     Bounded,
+    /// A scheduled note or control job must remain small across growth.
+    Protected,
     /// A strict grant that also leaves the protected allowance available.
     Bulk,
 }
@@ -105,11 +111,11 @@ struct Budget<K, V> {
     default_policy: Policy,
     legacy_active: bool,
     bulk_reserved: f64,
-    fixed: Option<Box<ResourceLimits>>,
+    fixed: Option<Box<Schedule>>,
     reserved: f64,
     retained: f64,
     active: usize,
-    waiting: VecDeque<(f64, Policy, Slot)>,
+    waiting: VecDeque<Waiter>,
     caches: HashMap<CacheId, Cache<K, V>>,
     metrics: Option<Box<AdmissionMetrics>>,
     next: u64,
@@ -140,13 +146,16 @@ impl<K: PartialEq, V> Budget<K, V> {
     }
 
     fn bulk_limit(&self) -> f64 {
-        self.fixed.as_ref().map_or(self.limit, |limits| {
-            (limits.bytes - limits.protected_bytes) as f64
+        self.fixed.as_ref().map_or(self.limit, |fixed| {
+            (fixed.limits.bytes - fixed.limits.protected_bytes) as f64
         })
     }
 
     fn validate_request(&self, bytes: f64, policy: Policy) -> Result<f64, &'static str> {
         let bytes = policy.count(bytes)?;
+        if policy == Policy::Protected && bytes > self.limit - self.bulk_limit() {
+            return Err("Reclassify work exceeding the protected byte allowance.");
+        }
         if policy == Policy::Bulk && bytes > self.bulk_limit() {
             return Err("Reservation exceeds the bulk byte allowance.");
         }

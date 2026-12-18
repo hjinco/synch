@@ -13,6 +13,16 @@ use tokio::sync::watch::Receiver;
 
 impl SessionHost<Socket> for Run {
     type Abort = Cancellation;
+    fn invalidate_stages(&self) {
+        if let Some(queue) = &self.live.stages {
+            queue.invalidate();
+        }
+    }
+    fn close_stages(&self) {
+        if let Some(queue) = &self.live.stages {
+            queue.close();
+        }
+    }
     fn lifetimes(&self) -> &connection::Lifetimes<Socket, Cancellation> {
         &self.live.connections
     }

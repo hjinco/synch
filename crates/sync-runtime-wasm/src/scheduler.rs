@@ -82,6 +82,16 @@ impl Run {
 
 impl sync_runtime::SessionHost<Socket> for Run {
     type Abort = crate::connection::AbortController;
+    fn invalidate_stages(&self) {
+        if let Some(queue) = &self.live.stages {
+            queue.invalidate();
+        }
+    }
+    fn close_stages(&self) {
+        if let Some(queue) = &self.live.stages {
+            queue.close();
+        }
+    }
     fn lifetimes(&self) -> &crate::connection::Lifetimes {
         &self.live.connections
     }
