@@ -79,6 +79,25 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         }
     }
 
+    /// Include completed attempts, including errors. Ignore clock reversals.
+    pub fn record_stage(&self, stage: super::Stage, wait_ms: f64, service_ms: f64) {
+        use super::Stage;
+        let mut budget = self.inner.borrow_mut();
+        let Some(metrics) = budget.metrics.as_mut() else {
+            return;
+        };
+        let times = metrics.stage_timings.get_or_insert_default();
+        let sample = match stage {
+            Stage::Cpu => &mut times.cpu,
+            Stage::Disk => &mut times.disk,
+            Stage::ReadAndHash => &mut times.read_and_hash,
+            Stage::Http => &mut times.http,
+        };
+        sample.calls += 1;
+        sample.wait_ms += wait_ms.max(0.);
+        sample.service_ms += service_ms.max(0.);
+    }
+
     /// Measurements remain readable after cancellation.
     pub fn metrics(&self) -> Option<AdmissionMetrics> {
         self.inner.borrow().metrics.as_deref().copied()

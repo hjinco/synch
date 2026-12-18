@@ -12,7 +12,7 @@ enum Action {
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
-    pub(super) async fn apply(&self, item: Listed) -> Result<bool, H::Error> {
+    pub(super) async fn apply_metadata(&self, item: Listed) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
         if item.deleted {
             let Ok(envelope) = EncryptedRevision::parse(&item.encrypted_metadata) else {
@@ -29,12 +29,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 content_ref: None,
             };
             let meta = blocks
-                .host
-                .cipher()
-                .v3(blocks.vault, blocks.version)
-                .open_revision(revision, &envelope)
-                .await
-                .map_err(|e| e.into_host(H::invalid))?;
+                .crypto(
+                    blocks
+                        .host
+                        .cipher()
+                        .v3(blocks.vault, blocks.version)
+                        .open_revision(revision, &envelope),
+                )
+                .await?;
             let row = RemoteRow {
                 entry_id: item.entry_id.to_string(),
                 path: Some(meta.path),
@@ -59,8 +61,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if matches!(item.content_ref, Some(ContentRef::WholeV2(_))) {
             return Ok(false);
         }
-        let remote = item.live().ok_or_else(|| H::invalid("Missing live root"))?;
-        let target = blocks.authenticate(&remote).await?;
+        Err(H::invalid("Missing live root"))
+    }
+
+    pub(super) async fn apply_file(&self, remote: Remote, target: File) -> Result<bool, H::Error> {
+        let blocks = &self.blocks;
         match self
             .resolve(
                 target.revision,
@@ -135,7 +140,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let (bytes, purpose) = reservation.map_or((SLOT, Purpose::Other), |cost| {
             (cost.bytes, upload_purpose(path))
         });
-        let blocks = &blocks.reserved(bytes, purpose).await?;
+        let blocks = &blocks
+            .reserved(
+                path,
+                bytes,
+                purpose,
+                stages::OperationKind::Metadata { upload: false },
+            )
+            .await?;
         let host = &blocks.host;
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
@@ -172,7 +184,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     && (source != path && exists
                         || !writer.exists(path).await?
                         || reservation.is_none()
-                        || Some(host.upload_digest(path, length).await?.0) != row.hash)
+                        || Some(
+                            blocks
+                                .stage(ResourceStage::ReadAndHash, host.upload_digest(path, length))
+                                .await?
+                                .0,
+                        ) != row.hash)
             {
                 return Ok(Action::Defer);
             }
@@ -217,7 +234,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .hash
             .clone()
             .ok_or_else(|| H::invalid("Missing local digest"))?;
-        if exists && host.local_hash(&source).await? != hash {
+        if exists
+            && blocks
+                .stage(ResourceStage::ReadAndHash, host.local_hash(&source))
+                .await?
+                != hash
+        {
             return Ok(Action::Defer);
         }
         if let Some(to) = destination {
@@ -266,11 +288,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let applied = match destination {
             Some(to) if !exists && replay => {
                 writer.exists(to).await?
-                    && host.local_hash(to).await? == hash
+                    && blocks
+                        .stage(ResourceStage::ReadAndHash, host.local_hash(to))
+                        .await?
+                        == hash
                     && !writer.exists(&source).await?
             }
             _ => {
-                host.move_checked(&source, destination, &hash, revision)
+                blocks
+                    .stage(ResourceStage::ReadAndHash, async {
+                        blocks.admit(&source, false).await?;
+                        if let Some(to) = destination {
+                            blocks.admit(to, false).await?;
+                        }
+                        if !supported() {
+                            return Ok(false);
+                        }
+                        host.move_checked(&source, destination, &hash, revision)
+                            .await
+                    })
                     .await?
             }
         };

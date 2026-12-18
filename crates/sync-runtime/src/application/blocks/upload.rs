@@ -62,7 +62,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         base: u64,
         expected: FileDigest,
     ) -> Result<u64, H::Error> {
-        self.push_checked(entry, path, base, expected, None)
+        self.guarded(self.push_checked(entry, path, base, expected, None, true))
             .await?
             .ok_or_else(|| {
                 if self.host.reader().is_none() {
@@ -80,6 +80,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         base: u64,
         expected: FileDigest,
         verified: Option<&StateRow>,
+        interactive: bool,
     ) -> Result<Option<u64>, H::Error> {
         self.admit(path, true).await?;
         if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
@@ -88,7 +89,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let Some(cost) = self.upload_cost(path, expected.length) else {
             return Ok(None);
         };
-        let attempt = self.reserved(cost.bytes, upload_purpose(path)).await?;
+        let attempt = self
+            .reserved(
+                path,
+                cost.bytes,
+                upload_purpose(path),
+                stages::OperationKind::Upload {
+                    length: expected.length,
+                    interactive,
+                },
+            )
+            .await?;
         attempt.admit(path, true).await?;
         if attempt.upload_cost(path, expected.length) != Some(cost) {
             return Ok(None);
@@ -96,7 +107,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         attempt
             .grant()?
             .hold(0)?
-            .scope(attempt.push_reserved(entry, path, base, expected, verified))
+            .scope(Box::pin(
+                attempt.push_reserved(entry, path, base, expected, verified),
+            ))
             .await
             .map(Some)
     }
@@ -180,8 +193,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         loop {
             self.check(path, true)?;
             let mut source = self
-                .host
-                .upload_source(self.grant()?, path, expected)
+                .stage(
+                    ResourceStage::Disk,
+                    self.host.upload_source(self.grant()?, path, expected),
+                )
                 .await?;
             let plan = self
                 .plan_upload(
@@ -266,7 +281,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Err(H::invalid("Block edit changed"));
         }
-        if let Err(error) = source.check().await {
+        if let Err(error) = self.stage(ResourceStage::ReadAndHash, source.check()).await {
             drop(guard);
             if let Some(fresh) = fresh {
                 self.cancel_fresh(&target, transfer, &pending, fresh)
@@ -308,7 +323,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         proof: V3Proof,
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
         let item = V3Mutation::new(mutation, sealed, proof).map_err(H::invalid)?;
+        self.check_generation()?;
         let batch = self.host.commit(item).await?;
+        self.check_generation()?;
         let [reply] = batch
             .results
             .try_into()
@@ -372,10 +389,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 return Err(H::invalid("Reconcile the pending block revision"));
             }
             target.revision.content_ref = Some(ContentRef::Block(id));
-            let (sealed, opened) = cipher
-                .reopen_for_commit(target.revision, &p.encrypted_metadata)
-                .await
-                .map_err(|e| e.into_host(H::invalid))?;
+            let (sealed, opened) = self
+                .crypto(cipher.reopen_for_commit(target.revision, &p.encrypted_metadata))
+                .await?;
             let row = target.row(p.created_at);
             if opened != target.metadata() || p.v3 != row.v3 || p.hash != row.hash {
                 return Err(H::invalid("Pending block no longer matches the source"));
@@ -386,19 +402,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 BlockUpload::Resume,
             ));
         }
-        let sealed = cipher
-            .seal_for_commit(target.revision, &target.metadata())
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+        let sealed = self
+            .crypto(cipher.seal_for_commit(target.revision, &target.metadata()))
+            .await?;
         let block = target.direct().map_err(H::invalid)?;
         let body = match origin {
             Origin::Verified => BlockUpload::Reuse,
             Origin::Fresh => {
-                let bytes = self.grant()?.track(source.read(0, block.length).await?)?;
-                let sealed = cipher
-                    .seal_block(block, &bytes)
-                    .await
-                    .map_err(|e| e.into_host(H::invalid))?;
+                let bytes = self.grant()?.track(
+                    self.stage(ResourceStage::Disk, source.read(0, block.length))
+                        .await?,
+                )?;
+                let sealed = self.crypto(cipher.seal_block(block, &bytes)).await?;
                 BlockUpload::New(self.grant()?.track(sealed)?)
             }
             Origin::Repeated => return Err(H::invalid("Repeated direct root")),
@@ -472,15 +487,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             bytes,
         };
         let bytes = retry.bytes.as_deref();
+        let root_kind = match bytes {
+            Some(b) => http::Root::Block(
+                self.stage(ResourceStage::Cpu, async {
+                    Ok(FileDigest::from_buffer(b).sha256)
+                })
+                .await?,
+            ),
+            None => http::Root::ReuseBlock,
+        };
         let request = transfer
             .begin(
                 target.revision.entry_id,
                 transfer.transfer,
                 target.revision.revision - 1,
                 target.file.length as usize + OVERHEAD,
-                bytes.map_or(http::Root::ReuseBlock, |b| {
-                    http::Root::Block(FileDigest::from_buffer(b).sha256)
-                }),
+                root_kind,
             )
             .map_err(H::invalid)?;
         match self.send(path, true, request, bytes).await? {

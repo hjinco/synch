@@ -99,7 +99,8 @@ pub struct Pipeline<'a, B, E> {
     queue: &'a StageQueue<B, E>,
     generation: u64,
     work: Work,
-    first: Option<Hold>,
+    first: Cell<Option<Hold>>,
+    running: Cell<bool>,
     reservation: ContentReservation<B, E>,
     send: Hold,
 }
@@ -170,6 +171,68 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         .await
     }
 
+    /// Guard a whole drain, including time spent outside stage callbacks
+    /// (for example, waiting on path ownership or a store transaction).
+    pub async fn guard<T>(
+        &self,
+        generation: u64,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        self.check(generation)?;
+        let signal = self.flow().cancellation.listen();
+        let result = {
+            let mut run = pin!(work);
+            poll_fn(|cx| {
+                self.check(generation)?;
+                signal.set(Some(cx.waker().clone()));
+                let result = run.as_mut().poll(cx);
+                self.check(generation)?;
+                result
+            })
+            .await
+        };
+        self.check(generation)?;
+        result
+    }
+
+    async fn admitted(
+        &self,
+        generation: u64,
+        work: Work,
+        send_bytes: u64,
+        start: super::stages::Pending<B, E>,
+    ) -> Result<Pipeline<'_, B, E>, E> {
+        let reservation = start.ready().await?;
+        self.check(generation)?;
+        let send = reservation.hold(send_bytes)?;
+        Ok(Pipeline {
+            queue: self,
+            generation,
+            work,
+            first: Cell::new(Some(reservation.stage_permit(send.clone())?)),
+            running: Cell::new(false),
+            reservation,
+            send,
+        })
+    }
+
+    /// For a multi-step operation already inside `guard`. Keep one
+    /// descriptor at the producer until it fits the shared lookahead.
+    pub async fn start(
+        &self,
+        generation: u64,
+        work: Work,
+        send_bytes: u64,
+    ) -> Result<Pipeline<'_, B, E>, E> {
+        let priced = self.price(work, send_bytes)?;
+        loop {
+            if let Some(start) = self.submit(generation, priced, true)? {
+                return self.admitted(generation, priced, send_bytes, start).await;
+            }
+            self.wait_for_space(generation, work, send_bytes).await?;
+        }
+    }
+
     /// Submit the first stage with a payload-free callback. The work price
     /// excludes the additional host send copy. None means backpressure:
     /// keep the source cursor in place and retry after capacity returns.
@@ -185,32 +248,8 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
             return Ok(None);
         };
         Ok(Some(async move {
-            let reservation = start.ready().await?;
-            let send = reservation.hold(send_bytes)?;
-            let mut pipeline = Pipeline {
-                queue: self,
-                generation,
-                work,
-                first: Some(reservation.stage_permit(send.clone())?),
-                reservation,
-                send,
-            };
-            // Cancellation must also wake a consumer stalled outside the
-            // scheduler (including a path lock or a host operation).
-            let signal = self.flow().cancellation.listen();
-            let result = {
-                let mut run = pin!(process(&mut pipeline));
-                poll_fn(|cx| {
-                    self.check(generation)?;
-                    signal.set(Some(cx.waker().clone()));
-                    let result = run.as_mut().poll(cx);
-                    self.check(generation)?;
-                    result
-                })
-                .await
-            };
-            // Releasing the payload can synchronously wake a peer that
-            // stops this session. Check after all local guards have dropped.
+            let mut pipeline = self.admitted(generation, work, send_bytes, start).await?;
+            let result = self.guard(generation, process(&mut pipeline)).await;
             drop(pipeline);
             self.check(generation)?;
             result
@@ -218,15 +257,30 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
     }
 }
 
+struct Running<'a>(&'a Cell<bool>);
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
+    pub fn reservation(&self) -> &ContentReservation<B, E> {
+        &self.reservation
+    }
+
     /// Run one stage at a time. A detached host must keep the supplied
     /// hold until completion. The next stage never waits for more bytes.
     pub async fn stage<T>(
-        &mut self,
+        &self,
         stage: Stage,
         run: impl AsyncFnOnce(&ContentReservation<B, E>, Hold) -> Result<T, E>,
     ) -> Result<T, E> {
         self.queue.check(self.generation)?;
+        if self.running.replace(true) {
+            return Err((self.queue.budget.invalid)("Overlapping pipeline stages."));
+        }
+        let _running = Running(&self.running);
         let permit = if let Some(permit) = self.first.take() {
             if stage != self.work.stage {
                 return Err((self.queue.budget.invalid)(

@@ -10,16 +10,16 @@ use sync_content::v3::{
 pub(super) struct Storage {
     objects: RefCell<BTreeMap<Id, Vec<u8>>>,
     members: RefCell<BTreeMap<Id, Vec<Value>>>,
-    writes: RefCell<Vec<String>>,
+    pub(super) writes: RefCell<Vec<String>>,
     lost: RefCell<Option<Vec<u8>>>,
     lose_seal: Cell<bool>,
     interrupt: Cell<bool>,
-    lease: RefCell<Option<String>>,
-    renewals: Cell<usize>,
+    pub(super) lease: RefCell<Option<String>>,
+    pub(super) renewals: Cell<usize>,
     read_delay: Cell<u64>,
     expires: Cell<u64>,
     invalid_seal: Cell<bool>,
-    requests: RefCell<Vec<Id>>,
+    pub(super) requests: RefCell<Vec<Id>>,
     reads: RefCell<Vec<String>>,
     fail_at: Cell<usize>,
     wrong_cursor: Cell<bool>,
@@ -957,19 +957,25 @@ fn manifest_echo_and_post_install_replay_do_not_download_twice() {
 
 #[test]
 fn cancelled_download_releases_lease_and_reservation() {
-    let s = Rc::default();
-    let a = Client::new(&s);
-    let b = Client::new(&s);
-    assert_eq!(a.push(0, &sample()), Ok(33));
-    s.manifest.cancel_at.set(2);
-    assert_eq!(
-        block_on(b.blocks().install(&s.remote())),
-        Err("cancelled".into())
-    );
-    assert!(s.manifest.lease.borrow().is_none());
-    assert_eq!(b.budget().usage().reserved, 0.);
-    assert!(b.writer().files.borrow().is_empty());
-    assert_eq!(b.state().base.revision, 0);
+    for fixed in [false, true] {
+        let s = Rc::default();
+        let a = Client::new(&s);
+        let b = if fixed {
+            Client::with_budget(&s, pricing::mobile(64 << 20))
+        } else {
+            Client::new(&s)
+        };
+        assert_eq!(a.push(0, &sample()), Ok(33));
+        s.manifest.cancel_at.set(2);
+        assert_eq!(
+            block_on(b.blocks().install(&s.remote())),
+            Err("cancelled".into())
+        );
+        assert!(s.manifest.lease.borrow().is_none());
+        assert_eq!(b.budget().usage().reserved, 0.);
+        assert!(b.writer().files.borrow().is_empty());
+        assert_eq!(b.state().base.revision, 0);
+    }
 }
 
 #[test]

@@ -33,17 +33,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             transfer: self.host.uuid()?,
             root: id,
         };
-        let sealed = cipher
-            .seal_for_commit(target.revision, &target.metadata())
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+        let sealed = self
+            .crypto(cipher.seal_for_commit(target.revision, &target.metadata()))
+            .await?;
         let resources = target.edit_resources(old.as_ref());
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;
         if self.edit_snapshot(entry, path, old.as_ref()).await? != old {
             return Err(H::invalid("Manifest edit changed"));
         }
-        source.check_open().await?;
+        self.stage(ResourceStage::Disk, source.check_open()).await?;
         let (pending, fresh) = self
             .journal(&target, old, transfer.transfer, &sealed)
             .await?;
@@ -52,7 +51,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let result = upload.run().await;
         source.release_bytes();
         if let Err(error) = result {
-            if source.check().await.is_err() {
+            if self
+                .stage(ResourceStage::ReadAndHash, source.check())
+                .await
+                .is_err()
+            {
                 self.cancel_fresh(&target, transfer, &pending, fresh)
                     .await?;
             }
@@ -76,10 +79,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .as_ref()
             .ok_or_else(|| H::invalid("Missing manifest journal"))?;
         let cipher = self.host.cipher().v3(self.vault, self.version);
-        let (sealed, meta) = cipher
-            .reopen_for_commit(target.revision, &p.encrypted_metadata)
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+        let (sealed, meta) = self
+            .crypto(cipher.reopen_for_commit(target.revision, &p.encrypted_metadata))
+            .await?;
         let row = target.row(p.created_at);
         if meta != target.metadata()
             || p.hash != row.hash
@@ -122,10 +124,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // Verify the current bytes without depending on a retained base for receipt replay.
         // A rejected receipt must not leave a consumed file handle in the replacement plan.
         let mut source = self
-            .host
-            .upload_source(self.grant()?, path, target.file)
+            .stage(
+                ResourceStage::Disk,
+                self.host.upload_source(self.grant()?, path, target.file),
+            )
             .await?;
-        let plan = source.plan(scope, None).await?;
+        let plan = self
+            .stage(ResourceStage::ReadAndHash, source.plan(scope, None))
+            .await?;
         if plan.file() != target.file || !matches!(plan, plan::Root::Manifest { .. }) {
             return Err(H::invalid("Manifest source changed"));
         }
@@ -161,7 +167,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Err(H::invalid("Manifest edit changed"));
         }
-        if let Err(e) = source.check().await {
+        if let Err(e) = self.stage(ResourceStage::ReadAndHash, source.check()).await {
             drop(guard);
             if let Some(fresh) = fresh {
                 self.cancel_fresh(target, transfer, pending, fresh).await?;
@@ -196,26 +202,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             b.v3.as_ref()
                 .is_some_and(|v| v.content_key_version == Some(self.version))
         }) else {
-            return source.plan(scope, None).await;
+            return self
+                .stage(ResourceStage::ReadAndHash, source.plan(scope, None))
+                .await;
         };
         let info = base.v3.as_ref().unwrap();
         let Some(reference @ (ContentRef::Block(_) | ContentRef::Manifest(_))) = info.content_ref
         else {
-            return source.plan(scope, None).await;
+            return self
+                .stage(ResourceStage::ReadAndHash, source.plan(scope, None))
+                .await;
         };
         let invalid = || H::invalid("Invalid previous file digest");
         let sha256 = crate::mutation::parse_digest(base.hash.as_deref().ok_or_else(invalid)?)
             .map_err(H::invalid)?;
         let length = info.length.ok_or_else(invalid)?;
         if let ContentRef::Block(id) = reference {
-            return source
-                .plan(
-                    scope,
-                    Some(Previous::Block(Block {
-                        id,
-                        length: length.try_into().map_err(|_| invalid())?,
-                        sha256,
-                    })),
+            return self
+                .stage(
+                    ResourceStage::ReadAndHash,
+                    source.plan(
+                        scope,
+                        Some(Previous::Block(Block {
+                            id,
+                            length: length.try_into().map_err(|_| invalid())?,
+                            sha256,
+                        })),
+                    ),
                 )
                 .await;
         }
@@ -229,13 +242,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         )?;
         let result = lease.previous(FileDigest { length, sha256 }, source).await;
         let manifest = lease.finish(result).await?;
-        source
-            .plan(
+        self.stage(
+            ResourceStage::ReadAndHash,
+            source.plan(
                 scope,
                 manifest
                     .as_ref()
                     .map(|m| Previous::Manifest(*reference.root_id(), m)),
-            )
-            .await
+            ),
+        )
+        .await
     }
 }

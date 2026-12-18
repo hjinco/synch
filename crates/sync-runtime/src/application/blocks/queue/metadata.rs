@@ -44,12 +44,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             content_ref: info.content_ref,
         };
         let (sealed, metadata) = blocks
-            .host
-            .cipher()
-            .v3(blocks.vault, blocks.version)
-            .reopen_for_commit(revision, &pending.encrypted_metadata)
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+            .crypto(
+                blocks
+                    .host
+                    .cipher()
+                    .v3(blocks.vault, blocks.version)
+                    .reopen_for_commit(revision, &pending.encrypted_metadata),
+            )
+            .await?;
         if metadata.path != path
             || metadata.length != info.length
             || metadata.sha256.as_ref().map(digest) != pending.hash
@@ -68,7 +70,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let Some(cost) = blocks.upload_cost(path, length) else {
             return Ok(None);
         };
-        let blocks = &blocks.reserved(cost.bytes, upload_purpose(path)).await?;
+        let blocks = &blocks
+            .reserved(
+                path,
+                cost.bytes,
+                Purpose::Control,
+                stages::OperationKind::Metadata { upload: true },
+            )
+            .await?;
         let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         // A file may have reappeared but been too large to scan. Leave
         // the deletion queued for reconciliation and drain other entries.
@@ -86,7 +95,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             if blocks.host.writer().exists(source).await?
                 || !deleted
                     && (!blocks.host.writer().exists(path).await?
-                        || Some(blocks.host.upload_digest(path, length).await?.0) != pending.hash)
+                        || Some(
+                            blocks
+                                .stage(
+                                    ResourceStage::ReadAndHash,
+                                    blocks.host.upload_digest(path, length),
+                                )
+                                .await?
+                                .0,
+                        ) != pending.hash)
                 || blocks.owned(entry, &[source, path]).await?.as_ref() != Some(expected)
             {
                 return Err(H::invalid("Local metadata edit changed"));

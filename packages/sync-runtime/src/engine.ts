@@ -14,6 +14,11 @@ export interface AdmissionMetrics {
   admissionWaits: number;
   admissionCancellations: number;
   cacheEvictions: number;
+  stageTimings?: Record<"cpu" | "disk" | "readAndHash" | "http", {
+    calls: number;
+    waitMs: number;
+    serviceMs: number;
+  }>;
 }
 
 // Keep wasm-bindgen memory management out of the operations used by SyncRuntime.

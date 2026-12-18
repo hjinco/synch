@@ -1,0 +1,214 @@
+use super::*;
+use crate::{memory::Stage, test_support::run_ready};
+use futures_util::FutureExt;
+
+const NOTE: &str = "notes/independent.md";
+
+fn mobile(server: &Rc<Server>) -> Client {
+    let client = Client::with_budget(server, pricing::mobile(64 << 20));
+    client.0.upload_limit.set(u32::MAX.into());
+    client.budget().enable_metrics();
+    client
+}
+
+fn idle(client: &Client) {
+    assert_eq!(
+        client.stages().unwrap().pipeline_usage(),
+        Default::default()
+    );
+    let usage = client.budget().usage();
+    assert_eq!((usage.reserved, usage.retained, usage.pending), (0., 0., 0));
+}
+
+fn work(stage: Stage) -> Work {
+    Work {
+        stage,
+        bytes: 0,
+        priority: Priority::Bulk,
+        purpose: Purpose::Other,
+    }
+}
+
+#[test]
+fn a_note_commits_between_manifest_blocks_in_the_same_push() {
+    let server = Rc::default();
+    let client = mobile(&server);
+    client.0.cursor.set(32);
+    client.edit(&manifests::sample());
+    client.edit_at(id(3), NOTE, b"note");
+    server.page(32, false);
+    server.http_ms.set(7);
+    let queue = client.queue();
+    let mut push = Box::pin(queue.push(vec![id(2).to_string(), id(3).to_string()], || false));
+    let stages = client.stages().unwrap();
+    let disk = block_on(stages.request(0, work(Stage::Disk))).unwrap();
+    assert!(push.as_mut().now_or_never().is_none());
+    assert_eq!(client.0.snapshot_reads.get(), 0);
+    client.0.now.update(|now| now + 11);
+    drop(disk);
+    let result = run_ready(push).unwrap();
+    assert_eq!(result.mutations_pushed, 2);
+    assert_eq!(*server.commits.borrow(), [json!(id(3)), json!(id(2))]);
+    assert_eq!(server.blocks_at_note.get(), 1);
+    assert_eq!(client.0.cursor.get(), 33);
+    let timing = client.budget().metrics().unwrap().stage_timings.unwrap();
+    assert!(timing.disk.wait_ms >= 11.);
+    assert!(timing.read_and_hash.calls >= 2);
+    assert!(timing.cpu.calls >= 2);
+    assert!(timing.http.calls >= 6);
+    assert_eq!(timing.http.service_ms, timing.http.calls as f64 * 7.);
+    idle(&client);
+}
+
+#[test]
+fn a_new_note_installs_between_manifest_blocks_without_closing_a_gap() {
+    for defer in [false, true] {
+        let server = Rc::default();
+        let sender = Client::new(&server);
+        sender.push(0, &manifests::sample()).unwrap();
+        let mut first = serde_json::to_value(server.remote()).unwrap();
+        first["updatedSeq"] = json!(33);
+        sender.write_at(NOTE, b"ok");
+        block_on(sender.blocks().push(id(3), NOTE, 0, FileDigest::of(b"ok"))).unwrap();
+        server.page(34, true);
+        server.pages.borrow_mut()[0]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, first);
+        server.manifest.lose_sink.set(defer);
+        let reader = mobile(&server);
+        run_ready(reader.queue().pull(None)).unwrap();
+        assert_eq!(reader.writer().files.borrow()[NOTE], b"ok");
+        // One GET for the root, one for the first block.
+        assert_eq!(server.blocks_at_note.get(), 2);
+        assert_eq!(reader.0.cursor.get(), if defer { 32 } else { 34 });
+        assert_eq!(reader.writer().files.borrow().contains_key(PATH), !defer);
+        idle(&reader);
+    }
+}
+
+#[test]
+fn stale_put_completion_never_commits_or_advances_the_cursor() {
+    let server = Rc::default();
+    let client = mobile(&server);
+    client.0.cursor.set(32);
+    client.edit(b"note");
+    server.page(32, false);
+    server.invalidate_put.set(true);
+    let result = run_ready(client.queue().push(vec![], || false));
+    assert!(matches!(result, Err(e) if e.contains("generation")));
+    assert_eq!(server.puts.get(), 1);
+    assert!(server.commits.borrow().is_empty());
+    assert_eq!(client.0.cursor.get(), 32);
+    assert!(client.state().dirty.is_some());
+    idle(&client);
+}
+
+#[test]
+fn cancellation_keeps_a_detached_put_charged_until_the_host_finishes() {
+    let server = Rc::default();
+    let client = mobile(&server);
+    client.edit(b"note");
+    server.page(0, false);
+    server.stall_put.set(true);
+    let queue = client.queue();
+    let stages = client.stages().unwrap();
+    let mut push = Box::pin(queue.push(vec![], || false));
+    assert!(push.as_mut().now_or_never().is_none());
+    assert!(server.late_body.borrow().is_some());
+    let free = block_on(stages.request(0, work(Stage::ReadAndHash))).unwrap();
+    drop(free);
+    stages.invalidate();
+    assert!(run_ready(push).is_err());
+    assert_eq!(stages.pipeline_usage().protected, 1);
+    assert!(client.budget().usage().retained > 0.);
+    assert!(server.commits.borrow().is_empty());
+    assert_eq!(client.0.cursor.get(), 0);
+    drop(server.late_body.take());
+    idle(&client);
+}
+
+#[test]
+fn an_old_pull_cannot_install_or_checkpoint_after_a_block_boundary() {
+    let server = Rc::default();
+    Client::new(&server).push(0, &manifests::sample()).unwrap();
+    server.page(33, true);
+    let client = mobile(&server);
+    let queue = client.queue();
+    let mut pull = Box::pin(queue.pull(None));
+    assert!(pull.as_mut().now_or_never().is_none());
+    client.stages().unwrap().invalidate();
+    assert!(run_ready(pull).is_err());
+    assert_eq!(client.0.cursor.get(), 0);
+    assert!(client.writer().files.borrow().is_empty());
+    assert!(server.manifest.lease.borrow().is_none());
+    idle(&client);
+}
+
+#[test]
+fn a_soft_stop_does_not_dispatch_unpolled_siblings() {
+    for reason in ["quota_exceeded", "stale_revision"] {
+        let server = Rc::default();
+        let client = mobile(&server);
+        client.edit(b"first");
+        client.edit_at(id(3), NOTE, b"second");
+        server.page(0, false);
+        server.reject_once.set(Some(reason));
+        let result = run_ready(
+            client
+                .queue()
+                .push(vec![id(2).to_string(), id(3).to_string()], || false),
+        )
+        .unwrap();
+        assert_eq!(result.mutations_pushed, 0);
+        assert_eq!(server.puts.get(), 1);
+        assert_eq!(*server.commits.borrow(), [json!(id(2))]);
+        assert_eq!(client.0.cursor.get(), 0);
+        assert!(
+            client
+                .0
+                .tables
+                .get(&id(3).to_string())
+                .unwrap()
+                .has_pending()
+        );
+        idle(&client);
+    }
+}
+
+#[test]
+fn repeated_slow_renewal_releases_the_lease_without_reading() {
+    let server = Rc::default();
+    Client::new(&server).push(0, &manifests::sample()).unwrap();
+    server.page(33, true);
+    server.http_ms.set(500_000);
+    let client = mobile(&server);
+    let result = run_ready(client.queue().pull(None));
+    assert!(matches!(result, Err(e) if e.contains("renewal took too long")));
+    assert_eq!(server.manifest.renewals.get(), 1);
+    assert!(server.manifest.requests.borrow().is_empty());
+    assert!(server.manifest.lease.borrow().is_none());
+    assert_eq!(client.0.cursor.get(), 0);
+    idle(&client);
+}
+
+#[test]
+fn a_lease_can_renew_while_waiting_for_the_bulk_http_slot() {
+    let server = Rc::default();
+    Client::new(&server).push(0, &manifests::sample()).unwrap();
+    server.page(33, true);
+    let client = mobile(&server);
+    let queue = client.queue();
+    let mut pull = Box::pin(queue.pull(None));
+    let busy = block_on(client.stages().unwrap().request(0, work(Stage::Http))).unwrap();
+    assert!(pull.as_mut().now_or_never().is_none());
+    assert!(server.manifest.lease.borrow().is_some());
+    assert!(server.manifest.requests.borrow().is_empty());
+    client.0.now.update(|now| now + 500_000);
+    drop(busy);
+    run_ready(pull).unwrap();
+    assert_eq!(server.manifest.renewals.get(), 1);
+    assert!(server.manifest.lease.borrow().is_none());
+    assert_eq!(client.0.cursor.get(), 33);
+    idle(&client);
+}

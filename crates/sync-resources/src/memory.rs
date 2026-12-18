@@ -78,6 +78,24 @@ pub struct MemoryUsage {
     pub pending: usize,
 }
 
+/// Aggregate elapsed milliseconds. No file, session or vault identifiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageTiming {
+    pub calls: u64,
+    pub wait_ms: f64,
+    pub service_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageTimings {
+    pub cpu: StageTiming,
+    pub disk: StageTiming,
+    pub read_and_hash: StageTiming,
+    pub http: StageTiming,
+}
+
 /// Local, cumulative measurements for one shared budget. Peaks reflect
 /// simultaneous charges after eviction, including legacy overages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
@@ -104,6 +122,8 @@ pub struct AdmissionMetrics {
     /// Ciphertext entries reclaimed under shared or per-cache pressure.
     #[serde(rename = "cacheEvictions")]
     pub evictions: u64,
+    #[serde(rename = "stageTimings", skip_serializing_if = "Option::is_none")]
+    pub stage_timings: Option<StageTimings>,
 }
 
 /// K identifies the scope in which V can be reused.

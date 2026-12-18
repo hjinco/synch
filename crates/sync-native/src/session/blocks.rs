@@ -108,6 +108,12 @@ impl blocks::Host for Direct {
     fn writer(&self) -> &Vault {
         &self.policy.host.vault
     }
+    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
+        self.policy.host.tasks.spawn(task)
+    }
+    fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
+        self.policy.host.live.stages.as_ref()
+    }
     fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
         &self.policy.host.live.budget
     }
@@ -187,9 +193,14 @@ impl blocks::Host for Direct {
         path: &str,
         file: sync_content::v3::FileDigest,
     ) -> Result<impl blocks::manifest::Stage<Self>> {
-        let mut stage = download::open(self.writer().clone(), path.to_owned(), file).await?;
-        stage.hold(&self.policy.host.tasks, grant.hold(0)?);
-        Ok(stage)
+        download::open_held(
+            self.writer().clone(),
+            path.to_owned(),
+            file,
+            self.policy.host.tasks.clone(),
+            grant.hold(0)?,
+        )
+        .await
     }
     async fn finish_download(&self, operation: Id) -> Result<()> {
         let vault = self.writer().clone();

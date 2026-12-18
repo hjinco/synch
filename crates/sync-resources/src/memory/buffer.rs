@@ -39,15 +39,16 @@ impl<K: PartialEq, B> Drop for PinCharge<K, B> {
 type Cleanup = Pin<Box<dyn Future<Output = ()>>>;
 
 struct Pending<F: Future + Unpin + 'static, S: FnOnce(Cleanup)> {
-    job: Option<(F, Hold, S)>,
+    job: Option<(F, Hold, Hold, S)>,
 }
 
 impl<F: Future + Unpin + 'static, S: FnOnce(Cleanup)> Drop for Pending<F, S> {
     fn drop(&mut self) {
-        if let Some((job, hold, spawn)) = self.job.take() {
+        if let Some((job, hold, permit, spawn)) = self.job.take() {
             spawn(Box::pin(async move {
                 drop(job.await);
                 drop(hold);
+                drop(permit);
             }));
         }
     }
@@ -101,7 +102,8 @@ impl Hold {
     {
         // The host may already be running before the first poll.
         let mut pending = Pending {
-            job: Some((job, self, spawn)),
+            // A worker can own a long-lived payload and a shorter stage permit.
+            job: Some((job, self, Self::current(), spawn)),
         };
         async move {
             let result = (&mut pending.job.as_mut().unwrap().0).await;

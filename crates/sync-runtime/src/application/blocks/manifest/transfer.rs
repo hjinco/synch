@@ -96,7 +96,10 @@ impl<
 
     async fn page(&self, index: usize) -> Result<PagePlan, H::Error> {
         let descriptor = self.manifest.descriptor(index).map_err(H::invalid)?;
-        let plan = self.source.page(descriptor.id).await?;
+        let plan = self
+            .engine
+            .stage(ResourceStage::Disk, self.source.page(descriptor.id))
+            .await?;
         self.manifest
             .check_page(index, &plan.page)
             .map_err(H::invalid)?;
@@ -261,7 +264,11 @@ impl<
                 id,
                 kind,
                 bytes.len(),
-                FileDigest::from_buffer(&*bytes).sha256,
+                self.engine
+                    .stage(ResourceStage::Cpu, async {
+                        Ok(FileDigest::from_buffer(&*bytes).sha256)
+                    })
+                    .await?,
             )
             .map_err(H::invalid)?;
         // Retain just this ciphertext while resolving an ambiguous PUT.
@@ -298,11 +305,15 @@ impl<
             return Err(H::invalid("Invalid manifest origins"));
         }
         for (&block, origin) in records.iter().zip(origins) {
+            if offset != 0 {
+                self.engine.boundary(&self.target.path, true).await?;
+            }
             self.engine.check(&self.target.path, true)?;
-            let bytes = self
-                .engine
-                .grant()?
-                .track(self.source.read(offset, block.length).await?)?;
+            let bytes = self.engine.grant()?.track(
+                self.engine
+                    .stage(ResourceStage::Disk, self.source.read(offset, block.length))
+                    .await?,
+            )?;
             offset += u64::from(block.length);
             if *origin == Origin::Fresh {
                 let cipher = self
@@ -311,14 +322,18 @@ impl<
                     .cipher()
                     .v3(self.engine.vault, self.engine.version);
                 // seal_block checks the planned length and SHA-256 before encryption.
-                let sealed = cipher
-                    .seal_block(block, &bytes)
-                    .await
-                    .map_err(|e| e.into_host(H::invalid))?;
+                let sealed = self.engine.crypto(cipher.seal_block(block, &bytes)).await?;
                 drop(bytes);
                 self.put(block.id, ObjectKind::Block { page }, sealed)
                     .await?;
-            } else if FileDigest::from_buffer(&*bytes) != block.file() {
+            } else if self
+                .engine
+                .stage(ResourceStage::Cpu, async {
+                    Ok(FileDigest::from_buffer(&*bytes))
+                })
+                .await?
+                != block.file()
+            {
                 return Err(H::invalid("Reused block changed during upload"));
             }
         }
@@ -352,20 +367,22 @@ impl<
                     )
                     .await?;
                     if self.origins[i] == Origin::Fresh {
-                        let bytes = cipher
-                            .seal_page(d.id, &plan.page)
-                            .await
-                            .map_err(|e| e.into_host(H::invalid))?;
+                        let bytes = self
+                            .engine
+                            .crypto(cipher.seal_page(d.id, &plan.page))
+                            .await?;
                         self.put(d.id, ObjectKind::Page, bytes).await?;
                     }
                 }
             }
         }
-        self.source.check_open().await?;
-        let bytes = cipher
-            .seal_manifest(self.upload.root, self.manifest)
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+        self.engine
+            .stage(ResourceStage::Disk, self.source.check_open())
+            .await?;
+        let bytes = self
+            .engine
+            .crypto(cipher.seal_manifest(self.upload.root, self.manifest))
+            .await?;
         self.put(self.upload.root, ObjectKind::Manifest, bytes)
             .await?;
         let status = self.control(self.upload.seal()).await?;

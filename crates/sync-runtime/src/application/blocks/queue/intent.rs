@@ -56,6 +56,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         state: &StateRow,
         pending: &PendingRow,
         remote: Option<&Remote>,
+        interactive: bool,
     ) -> Result<Option<u64>, H::Error> {
         let invalid = || H::invalid("Unresolved v3 queued edit");
         let blocks = &self.blocks;
@@ -102,12 +103,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     sync_content::v3::EncryptedRevision::parse(&pending.encrypted_metadata)
                         .map_err(H::invalid)?;
                 let draft = blocks
-                    .host
-                    .cipher()
-                    .v3(blocks.vault, blocks.version)
-                    .open_revision(revision, &envelope)
-                    .await
-                    .map_err(|e| e.into_host(H::invalid))?;
+                    .crypto(
+                        blocks
+                            .host
+                            .cipher()
+                            .v3(blocks.vault, blocks.version)
+                            .open_revision(revision, &envelope),
+                    )
+                    .await?;
                 if draft.path != path
                     || draft.length != info.length
                     || info.metadata_key_version != blocks.version
@@ -135,7 +138,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         };
         self.check()?;
         blocks
-            .push_checked(entry, path, pending.base_revision, expected, Some(state))
+            .push_checked(
+                entry,
+                path,
+                pending.base_revision,
+                expected,
+                Some(state),
+                interactive,
+            )
             .await
     }
 
@@ -149,13 +159,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let invalid = || H::invalid("Reconcile pending legacy upload");
         let legacy = crate::mutation::Pending::from(pending.clone());
         let cipher = self.blocks.host.cipher();
-        let meta = cipher
-            .decrypt_metadata(
+        let meta = self
+            .blocks
+            .crypto(cipher.decrypt_metadata(
                 &legacy.encrypted_metadata,
                 &legacy.context().ok_or_else(invalid)?,
-            )
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+            ))
+            .await?;
         if meta.path != path
             || meta.hash != pending.hash
             || pending.base_v3.is_some()
@@ -196,10 +206,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             revision: remote.revision,
             blob_id: Some(&blob),
         };
-        let base = cipher
-            .decrypt_metadata(&remote.encrypted_metadata, &context)
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+        let base = self
+            .blocks
+            .crypto(cipher.decrypt_metadata(&remote.encrypted_metadata, &context))
+            .await?;
         if base.path != path || base.hash != state.base.hash {
             return Err(invalid());
         }

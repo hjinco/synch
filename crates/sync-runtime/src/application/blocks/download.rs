@@ -30,12 +30,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         let envelope = EncryptedRevision::parse(&remote.encrypted_metadata).map_err(H::invalid)?;
         let meta = self
-            .host
-            .cipher()
-            .v3(self.vault, self.version)
-            .open_revision(revision, &envelope)
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+            .crypto(
+                self.host
+                    .cipher()
+                    .v3(self.vault, self.version)
+                    .open_revision(revision, &envelope),
+            )
+            .await?;
         let file = meta
             .file()
             .ok_or_else(|| H::invalid("Missing authenticated digest"))?;
@@ -75,18 +76,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         let bytes = self.grant()?.track(bytes)?;
         let content = self
-            .host
-            .cipher()
-            .v3(self.vault, self.version)
-            .open_direct(target.direct().map_err(H::invalid)?, &bytes)
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+            .crypto(
+                self.host
+                    .cipher()
+                    .v3(self.vault, self.version)
+                    .open_direct(target.direct().map_err(H::invalid)?, &bytes),
+            )
+            .await?;
         Ok(content)
     }
 
     /// The remote side records an interrupted install. Leave the original
     /// base and local ownership unchanged until conditional publication.
     pub async fn install(&self, remote: &Remote) -> Result<(), H::Error> {
+        self.guarded(self.install_inner(remote)).await
+    }
+
+    async fn install_inner(&self, remote: &Remote) -> Result<(), H::Error> {
         let target = self.authenticate(remote).await?;
         if !self.install_authenticated(remote, target).await? {
             return Err(H::invalid("File installation unavailable"));
@@ -101,19 +107,52 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<bool, H::Error> {
         let path = &target.path;
         self.admit(path, false).await?;
-        // An echo can require a whole snapshot. A replacement can also
-        // have an existing destination much larger than the new file.
-        let bytes = self
-            .host
-            .reader()
-            .and_then(|reader| reader.reservation(target.file.length, false))
-            .filter(|&bytes| self.host.budget().fits_bulk(bytes))
-            .unwrap_or(SLOT);
-        let attempt = self.reserved(bytes, Purpose::Other).await?;
+        // Only an unowned direct create has no previous contents to
+        // verify. Under the path lock it must still be a create.
+        let length = target.file.length;
+        let new_note = self.host.stages().is_some()
+            && rules::auto_merge(path)
+            && matches!(remote.content_ref, ContentRef::Block(_))
+            && length <= sync_content::v3::MIN_BLOCK as u64
+            && store::by_id(self.tables, remote.entry_id.to_string())
+                .await
+                .map_err(Into::into)?
+                .is_none();
+        let (bytes, purpose) = if new_note {
+            // Include full buffer copies even for a streaming host.
+            let reader = manifest::Reader::Snapshot {
+                limit: u32::MAX.into(),
+            };
+            (
+                reader
+                    .reservation(length, true)
+                    .ok_or_else(|| H::invalid("Invalid direct length"))?,
+                Purpose::Note,
+            )
+        } else {
+            // Echoes and replacements can have a much larger existing file.
+            let bytes = self
+                .host
+                .reader()
+                .and_then(|reader| reader.reservation(length, false))
+                .filter(|&bytes| self.host.budget().fits_bulk(bytes))
+                .unwrap_or(SLOT);
+            (bytes, Purpose::Other)
+        };
+        let attempt = self
+            .reserved(
+                path,
+                bytes,
+                purpose,
+                stages::OperationKind::Download {
+                    manifest: matches!(remote.content_ref, ContentRef::Manifest(_)),
+                },
+            )
+            .await?;
         attempt
             .grant()?
             .hold(0)?
-            .scope(attempt.install_reserved(remote, target))
+            .scope(Box::pin(attempt.install_reserved(remote, target, new_note)))
             .await
     }
 
@@ -133,13 +172,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         })
     }
 
-    async fn install_reserved(&self, remote: &Remote, target: File) -> Result<bool, H::Error> {
+    async fn install_reserved(
+        &self,
+        remote: &Remote,
+        target: File,
+        create_only: bool,
+    ) -> Result<bool, H::Error> {
         let path = &target.path;
         let row = target.row(remote.updated_at);
         let resources = target.resources();
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
         let old = self.snapshot(remote.entry_id, path).await?;
+        if create_only && old.is_some() {
+            return Ok(false);
+        }
         let replay = old
             .as_ref()
             .and_then(|s| s.remote.as_ref())
@@ -207,7 +254,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .reader()
                     .is_some_and(|r| r.verifies(target.file.length))
                 && self.host.writer().exists(path).await?
-                && Some(self.host.local_hash(path).await?) == row.hash
+                && Some(
+                    self.stage(ResourceStage::ReadAndHash, self.host.local_hash(path))
+                        .await?,
+                ) == row.hash
             {
                 self.admit(path, false).await?;
                 self.persist(old, installed(row)).await?;
@@ -228,7 +278,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.snapshot(remote.entry_id, path).await? != old {
             return Err(H::invalid("Changed block destination"));
         }
-        self.publish(path, old, row, replay, (content, plain)).await
+        self.stage(
+            ResourceStage::ReadAndHash,
+            self.publish(path, old, row, replay, (content, plain)),
+        )
+        .await
     }
 
     async fn publish(

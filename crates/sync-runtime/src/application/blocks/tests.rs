@@ -32,6 +32,11 @@ struct Server {
     gets: Cell<u32>,
     lose_put: Cell<bool>,
     stall_put: Cell<bool>,
+    invalidate_put: Cell<bool>,
+    http_ms: Cell<u64>,
+    blocks_at_note: Cell<usize>,
+    commits: RefCell<Vec<Value>>,
+    manifest_status: RefCell<Option<Value>>,
     late_body: RefCell<Option<(Vec<u8>, Hold)>>,
     wrong_ack: Cell<bool>,
     edit_on_put: Cell<bool>,
@@ -72,6 +77,7 @@ struct Device {
     server: Rc<Server>,
     writer: MemoryWriter,
     budget: ByteBudget<Vec<u8>, String>,
+    stages: Option<StageQueue<Vec<u8>, String>>,
     cipher: Cipher<MappedCrypto>,
     cache: Rc<crate::memory::RetryCache<Vec<u8>, String>>,
     next: Cell<u32>,
@@ -111,6 +117,7 @@ impl Client {
                 remove: true,
             }),
             writer,
+            stages: budget.stages(),
             cache: Rc::new(budget.create_cache(1024).unwrap()),
             budget,
             cipher: Cipher::new(MappedCrypto::default(), Zeroizing::new(vec![1; 32])),
@@ -125,6 +132,8 @@ impl Client {
     fn blocks(&self) -> Blocks<'_, Self, Memory> {
         Blocks {
             grant: None,
+            generation: self.stages().and_then(StageQueue::generation),
+            pipeline: None,
             host: self.clone(),
             tables: &self.0.tables,
             coordinator: &self.0.coordinator,
@@ -133,15 +142,18 @@ impl Client {
         }
     }
     fn write(&self, bytes: &[u8]) {
+        self.write_at(PATH, bytes);
+    }
+    fn write_at(&self, path: &str, bytes: &[u8]) {
         self.0
             .writer
             .files
             .borrow_mut()
-            .insert(PATH.into(), bytes.to_vec());
+            .insert(path.into(), bytes.to_vec());
     }
     fn push(&self, base: u64, bytes: &[u8]) -> Result<u64, String> {
         self.write(bytes);
-        block_on(self.blocks().push(id(2), PATH, base, FileDigest::of(bytes)))
+        crate::test_support::run_ready(self.blocks().push(id(2), PATH, base, FileDigest::of(bytes)))
     }
     fn state(&self) -> StateRow {
         self.0.tables.get(&id(2).to_string()).unwrap().state()
@@ -198,6 +210,12 @@ impl Host for Client {
     }
     fn http(&self) -> &Self {
         self
+    }
+    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
+        block_on(task)
+    }
+    fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
+        self.0.stages.as_ref()
     }
     fn budget(&self) -> &ByteBudget<Vec<u8>, String> {
         &self.0.budget
@@ -293,6 +311,7 @@ impl Host for Client {
     async fn commit(&self, item: V3Mutation<'_>) -> Result<BatchReply, String> {
         let s = &self.0.server;
         let m = serde_json::to_value(item).unwrap();
+        s.commits.borrow_mut().push(m["entryId"].clone());
         assert!(!m.to_string().contains(PATH));
         if m.get("transferId").is_some() {
             assert_eq!(m["mutationId"], m["transferId"]);
@@ -311,6 +330,9 @@ impl Host for Client {
         let ack = json!({"status":"accepted","entryId":m["entryId"],"mutationId":m["mutationId"],
         "revision":if s.wrong_ack.get(){revision+1}else{revision},"cursor":33});
         s.commit.replace(m);
+        if let Some(status) = s.manifest_status.take() {
+            s.status.replace(status);
+        }
         if let Some(path) = s.save_on_commit.take() {
             self.writer()
                 .files
@@ -342,6 +364,7 @@ impl http::Host for Client {
         check()?;
         let s = &self.0.server;
         assert!(!serde_json::to_string(r).unwrap().contains(PATH));
+        self.0.now.update(|now| now + s.http_ms.get());
         // A listing may mix leased manifest requests with direct blocks.
         if r.path().contains("/reads/")
             || r.path().contains("?readId=")
@@ -361,6 +384,15 @@ impl http::Host for Client {
                 assert_eq!(state.dirty.unwrap().mutation_id, *transfer);
                 assert_eq!(r.path(), format!("/v1/sync/transfers/{transfer}"));
                 if let Some(bytes) = body {
+                    if s.invalidate_put.take() {
+                        self.stages().unwrap().invalidate();
+                    }
+                    if s.status.borrow()["root"]["kind"] == "manifest"
+                        && s.status.borrow()["phase"] == "open"
+                    {
+                        s.blocks_at_note.set(s.manifest.writes.borrow().len());
+                        s.manifest_status.replace(Some(s.status.take()));
+                    }
                     assert_eq!(h["x-synch-reuse-root"], "false");
                     assert_eq!(
                         h["x-synch-cipher-sha256"],
@@ -394,6 +426,7 @@ impl http::Host for Client {
                 }
             }
             "GET" if r.download_limit().is_some() => {
+                s.blocks_at_note.set(s.manifest.requests.borrow().len());
                 s.gets.set(s.gets.get() + 1);
                 return Ok((200, Reply::Ciphertext(s.body.borrow().clone())));
             }

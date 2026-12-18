@@ -24,7 +24,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !self.host.writer().exists(path).await? {
             return self.persist(Some(journal), installed(row)).await;
         }
-        let (hash, length) = match self.host.upload_digest(path, cost.verification_limit).await {
+        let (hash, length) = match self
+            .stage(
+                ResourceStage::ReadAndHash,
+                self.host.upload_digest(path, cost.verification_limit),
+            )
+            .await
+        {
             Ok(file) => file,
             Err(error) => {
                 // Leave the live file untouched and editable by the next scan.
@@ -105,12 +111,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             },
         };
         let sealed = self
-            .host
-            .cipher()
-            .v3(self.vault, self.version)
-            .seal_for_commit(target.revision, &target.metadata())
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+            .crypto(
+                self.host
+                    .cipher()
+                    .v3(self.vault, self.version)
+                    .seal_for_commit(target.revision, &target.metadata()),
+            )
+            .await?;
         self.set_edit(next, &target, self.host.uuid()?, &sealed);
         Ok(())
     }

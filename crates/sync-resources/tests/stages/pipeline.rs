@@ -27,6 +27,23 @@ fn drained(memory: &Memory, queue: &Queue) {
 }
 
 #[test]
+fn cancelling_a_stage_allows_the_same_pipeline_to_resume() {
+    let memory = mobile(2);
+    let queue = memory.stages().unwrap();
+    let job = run_immediate(queue.start(0, upload(), 3)).unwrap();
+    let mut busy = Box::pin(job.stage(Stage::Disk, async |_, _| {
+        pending::<Result<(), String>>().await
+    }));
+    assert!(busy.as_mut().now_or_never().is_none());
+    let overlap = run_immediate(job.stage(Stage::Cpu, async |_, _| Ok(())));
+    assert_eq!(overlap.unwrap_err(), "Overlapping pipeline stages.");
+    drop(busy);
+    run_immediate(job.stage(Stage::Cpu, async |_, _| Ok(()))).unwrap();
+    drop(job);
+    drained(&memory, &queue);
+}
+
+#[test]
 fn stalls_bound_reads_and_leave_the_protected_lane_runnable() {
     for stall in [Stage::Disk, Stage::Cpu, Stage::Http] {
         let memory = mobile(2);

@@ -3,6 +3,7 @@
 mod acknowledge;
 mod download;
 mod pricing;
+mod stages;
 pub use pricing::{snapshot_fits, upload_purpose};
 mod queue;
 pub use queue::Page;
@@ -13,7 +14,10 @@ mod upload;
 use crate::{
     Operation, SessionStore,
     coordinator::{Coordinator, Resources},
-    memory::{ByteBudget, Charged, ContentReservation, Hold, Purpose},
+    memory::{
+        ByteBudget, Charged, ContentReservation, Hold, Priority, Purpose, Stage as ResourceStage,
+        StageQueue, Work,
+    },
     mutation::{RevisionInfo, Row},
     operations::Attachment,
     push::commit::{BatchReply, ServerRejection},
@@ -56,6 +60,10 @@ pub trait Host: Clone + 'static {
     fn http(&self) -> &Self::Http;
     fn writer(&self) -> &Self::Writer;
     fn budget(&self) -> &ByteBudget<Self::Bytes, Self::Error>;
+    fn stages(&self) -> Option<&StageQueue<Self::Bytes, Self::Error>>;
+    /// Finish best-effort release of an acquired server read lease when
+    /// a cancelled drain can no longer poll its own cleanup.
+    fn cleanup(&self, task: impl Future<Output = ()> + 'static);
     /// Scope worker callbacks to this attempt only.
     fn for_grant(&self, _grant: &Grant<Self>) -> Self {
         self.clone()
@@ -177,6 +185,8 @@ type Grant<H> = ContentReservation<<H as Host>::Bytes, <H as Host>::Error>;
 
 pub struct Blocks<'a, H: Host, T> {
     grant: Option<Grant<H>>,
+    generation: Option<u64>,
+    pipeline: Option<sync_resources::memory::Pipeline<'a, H::Bytes, H::Error>>,
     host: H,
     vault: Id,
     version: KeyVersion,
@@ -193,6 +203,8 @@ impl<S: SessionStore> Attachment<S> {
     ) -> Blocks<'_, H, impl Tables<Error: Into<S::Error>>> {
         Blocks {
             grant: None,
+            generation: host.stages().and_then(StageQueue::generation),
+            pipeline: None,
             host,
             vault,
             version,
@@ -286,20 +298,6 @@ fn installed(row: RemoteRow) -> StateInput {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    // Each concurrent attempt gets a private grant. Never install it on
-    // the shared host or make it visible to unrelated queue entries.
-    async fn reserved(&self, bytes: u64, purpose: Purpose) -> Result<Self, H::Error> {
-        let grant = self.host.budget().request_for(bytes, purpose).await?;
-        Ok(Self {
-            host: self.host.for_grant(&grant),
-            grant: Some(grant),
-            vault: self.vault,
-            version: self.version,
-            tables: self.tables,
-            coordinator: self.coordinator,
-        })
-    }
-
     fn grant(&self) -> Result<&Grant<H>, H::Error> {
         self.grant
             .as_ref()
@@ -311,7 +309,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Invalid block path"));
         }
         vault::writable(self.host.writer(), path)?;
-        self.host.budget().check()?;
+        self.check_generation()?;
         if self.host.session(path, upload)?.protocol != SyncProtocol::V3 {
             return Err(H::invalid("Expected v3 block session"));
         }
@@ -333,18 +331,37 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         request: impl std::borrow::Borrow<http::Request>,
         body: Option<&H::Bytes>,
     ) -> Result<Reply<H::Bytes>, H::Error> {
+        self.stage(
+            ResourceStage::Http,
+            self.execute(path, upload, request.borrow(), body),
+        )
+        .await
+    }
+
+    async fn execute(
+        &self,
+        path: &str,
+        upload: bool,
+        request: &http::Request,
+        body: Option<&H::Bytes>,
+    ) -> Result<Reply<H::Bytes>, H::Error> {
         let host = self.host.clone();
         let path = path.to_owned();
-        let request = request.borrow();
-        // The transport can copy a PUT body or buffer a bounded GET while
-        // the caller's ciphertext remains live. Control messages have no body.
-        let hold = match body.map(Bytes::len).or(request.download_limit()) {
-            Some(size) => self.grant()?.hold(size as u64)?,
-            None => Hold::default(),
+        let generation = self.generation;
+        // A scheduled PUT already owns the transport copy. Give the
+        // transport the permit too, including across detached retries.
+        let hold = match (self.pipeline.is_some(), body, request.download_limit()) {
+            (true, Some(_), _) => Hold::current(),
+            (_, Some(bytes), _) => self.grant()?.hold(bytes.len() as u64)?,
+            (_, _, Some(limit)) => self.grant()?.hold(limit as u64)?,
+            _ => Hold::current(),
         };
         request
             .send_held(self.host.http(), body, hold, move || {
                 host.budget().check()?;
+                if let Some(queue) = host.stages() {
+                    queue.check(generation.ok_or_else(|| H::invalid("Closed block session"))?)?;
+                }
                 host.session(&path, upload)
             })
             .await
@@ -392,6 +409,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     }
 
     async fn write_block(&self, write: PushWrite) -> Result<(), H::Error> {
+        self.check_generation()?;
         let op = Op::CommitPush(vec![write]);
         if !store::run(self.tables, op).await.map_err(Into::into)? {
             return Err(H::invalid("Block snapshot changed"));

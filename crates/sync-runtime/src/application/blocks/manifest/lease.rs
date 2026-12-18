@@ -34,26 +34,51 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
         })
     }
 
-    pub async fn renew(&mut self) -> Result<(), H::Error> {
+    fn current(&self) -> bool {
         const RENEW_AFTER_MS: f64 = 15. * 60_000. / 2.;
-        let now = self.engine.host.now();
-        if !self
-            .started
-            .is_some_and(|start| (0.0..RENEW_AFTER_MS).contains(&(now - start)))
-        {
-            self.engine
-                .send(self.path, self.upload, &self.acquire, None)
+        self.started
+            .is_some_and(|start| (0.0..RENEW_AFTER_MS).contains(&(self.engine.host.now() - start)))
+    }
+
+    pub async fn renew(&mut self) -> Result<(), H::Error> {
+        if !self.current() {
+            let engine = self.engine;
+            engine
+                .control(ResourceStage::Http, async {
+                    self.started = Some(engine.host.now());
+                    engine
+                        .execute(self.path, self.upload, &self.acquire, None)
+                        .await?;
+                    Ok(())
+                })
                 .await?;
-            self.started = Some(now);
         }
         Ok(())
     }
 
     pub async fn get(&mut self, request: http::Request) -> Result<Reply<H::Bytes>, H::Error> {
-        self.renew().await?;
-        self.engine
-            .send(self.path, self.upload, request, None)
-            .await
+        // Queueing for a bulk slot can consume the remaining lease. Return
+        // that permit before requesting an independent renewal. Retry
+        // once so a stalled acquisition cannot cause endless renewals.
+        for _ in 0..2 {
+            self.renew().await?;
+            let reply = self
+                .engine
+                .stage(ResourceStage::Http, async {
+                    if self.engine.pipeline.is_some() && !self.current() {
+                        return Ok(None);
+                    }
+                    self.engine
+                        .execute(self.path, self.upload, &request, None)
+                        .await
+                        .map(Some)
+                })
+                .await?;
+            if let Some(reply) = reply {
+                return Ok(reply);
+            }
+        }
+        Err(H::invalid("Read lease renewal took too long"))
     }
 
     pub async fn object(
@@ -69,20 +94,28 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
         }
     }
 
-    pub async fn finish<R>(self, result: Result<R, H::Error>) -> Result<R, H::Error> {
-        // Attempt cleanup even if the transfer budget was cancelled or
-        // the acquire reply was lost. Never switch to another protocol.
-        let host = self.engine.host.clone();
-        let path = self.path.to_owned();
-        let release = self
-            .read
-            .release()
-            .send(self.engine.host.http(), None, move || {
-                host.session(&path, self.upload)
-            })
+    pub async fn finish<R>(mut self, result: Result<R, H::Error>) -> Result<R, H::Error> {
+        let engine = self.engine;
+        let release = async {
+            let result = release_read(
+                engine.host.clone(),
+                self.path.to_owned(),
+                self.upload,
+                self.read,
+            )
             .await;
+            self.started = None;
+            result
+        };
+        // A cancelled budget cannot admit new stages. Release this exact
+        // read ID using the original session even on a lost acquire reply.
+        let released = if engine.pipeline.is_some() && engine.check_generation().is_ok() {
+            engine.control(ResourceStage::Http, release).await
+        } else {
+            release.await
+        };
         let value = result?;
-        release?;
+        released?;
         Ok(value)
     }
 
@@ -95,10 +128,9 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
         let cipher = engine.host.cipher().v3(engine.vault, engine.version);
         let root = self.read.root;
         let bytes = self.object(root, None, MAX_INDEX_CIPHER).await?;
-        let opened = cipher
-            .open_manifest(root, file, &bytes)
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+        let opened = engine
+            .crypto(cipher.open_manifest(root, file, &bytes))
+            .await?;
         if let Members::Pages(pages) = opened.manifest().members() {
             // Reuse is optional. A small edit can replace a very large base.
             if !source.can_index(pages.len()) {
@@ -106,13 +138,43 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
             }
             for (i, d) in pages.iter().enumerate() {
                 let bytes = self.object(d.id, None, MAX_INDEX_CIPHER).await?;
-                let page = cipher
-                    .open_page(&opened, i, &bytes)
-                    .await
-                    .map_err(|e| e.into_host(H::invalid))?;
-                source.remember(d.id, page).await?;
+                let page = engine.crypto(cipher.open_page(&opened, i, &bytes)).await?;
+                engine
+                    .stage(ResourceStage::Disk, source.remember(d.id, page))
+                    .await?;
             }
         }
         Ok(Some(opened.manifest().clone()))
+    }
+}
+
+async fn release_read<H: Host>(
+    host: H,
+    path: String,
+    upload: bool,
+    read: http::Read,
+) -> Result<(), H::Error> {
+    let check = host.clone();
+    read.release()
+        .send_held(host.http(), None, Hold::current(), move || {
+            check.session(&path, upload)
+        })
+        .await?;
+    Ok(())
+}
+
+impl<H: Host, T> Drop for Lease<'_, '_, H, T> {
+    fn drop(&mut self) {
+        if self.started.is_some() && self.engine.pipeline.is_some() {
+            let release = release_read(
+                self.engine.host.clone(),
+                self.path.to_owned(),
+                self.upload,
+                self.read,
+            );
+            self.engine.host.cleanup(async move {
+                let _ = release.await;
+            });
+        }
     }
 }

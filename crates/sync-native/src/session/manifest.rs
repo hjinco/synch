@@ -127,26 +127,31 @@ pub(super) async fn open_held(
     tasks: LocalTasks<Error>,
     hold: Hold,
 ) -> Result<impl Source<Error = Error, Bytes = Vec<u8>>> {
-    let mut snapshot = open(vault, path, expected).await?;
+    let file = blocking_read_held(&tasks, hold.clone(), move |check| {
+        check()?;
+        open(vault, path, expected)
+    })
+    .await?;
+    let mut snapshot = snapshot(file, expected);
     snapshot.worker = Some((tasks, hold));
     Ok(snapshot)
 }
 
-async fn open(vault: Vault, path: String, expected: FileDigest) -> Result<Snapshot> {
-    let file = blocking(move || {
-        let file = vault.open_source(&path, None)?;
-        if file.length() != expected.length {
-            return Err(Error::StaleLocal);
-        }
-        file.check_identity()?;
-        Ok(file)
-    })
-    .await?;
-    Ok(Snapshot {
+fn open(vault: Vault, path: String, expected: FileDigest) -> Result<crate::vault::Source> {
+    let file = vault.open_source(&path, None)?;
+    if file.length() != expected.length {
+        return Err(Error::StaleLocal);
+    }
+    file.check_identity()?;
+    Ok(file)
+}
+
+fn snapshot(file: crate::vault::Source, expected: FileDigest) -> Snapshot {
+    Snapshot {
         state: Arc::new(Mutex::new((file, Scratch::default()))),
         expected,
         worker: None,
-    })
+    }
 }
 impl Snapshot {
     async fn with<T: Send + 'static>(
@@ -280,6 +285,10 @@ mod tests {
     use plan::{Host, PlannedPage};
     use std::fs;
     use sync_content::v3::{Block, KeyVersion, MAX_BLOCK, Members};
+
+    async fn open(vault: Vault, path: String, expected: FileDigest) -> Result<Snapshot> {
+        Ok(snapshot(super::open(vault, path, expected)?, expected))
+    }
 
     fn id(n: u8) -> Id {
         format!("00000000-0000-4000-8000-{n:012}").parse().unwrap()

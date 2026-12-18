@@ -111,8 +111,20 @@ pub(super) struct Queue<'a, H: Host, T, S> {
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
+    // Only fan out bounded, independent content work. A rename, deletion
+    // or conflict can affect multiple paths and remains an ordering barrier.
+    fn width(&self) -> usize {
+        self.blocks
+            .host
+            .budget()
+            .fixed_limits()
+            .map_or(1, |limits| {
+                (limits.initial_blocks + limits.lookahead).min(PAGE as u64) as usize
+            })
+    }
+
     fn check(&self) -> Result<(), H::Error> {
-        self.blocks.host.budget().check()?;
+        self.blocks.check_generation()?;
         (self.check)()
     }
 
@@ -131,6 +143,28 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             self.check()?;
         }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Paths(Vec<String>);
+
+impl Paths {
+    fn add(&mut self, path: &str) -> bool {
+        let key = rules::path_alias_key(path);
+        let overlaps = |a: &str, b: &str| {
+            a.strip_prefix(b)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+        };
+        if self
+            .0
+            .iter()
+            .any(|p| overlaps(p, &key) || overlaps(&key, p))
+        {
+            return false;
+        }
+        self.0.push(key);
+        true
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::{StreamExt, stream};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
@@ -7,6 +8,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         &self,
         ids: Option<Vec<String>>,
     ) -> Result<(), H::Error> {
+        self.blocks.guarded(self.pull_inner(ids)).await
+    }
+
+    async fn pull_inner(&self, ids: Option<Vec<String>>) -> Result<(), H::Error> {
         self.check()?;
         let cursor = self.store.cursor().await?;
         let mut target = None;
@@ -34,6 +39,45 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         (self.report)(progress)
     }
 
+    fn applied(
+        &self,
+        seq: u64,
+        result: Result<bool, H::Error>,
+        deferred: &mut Option<u64>,
+        progress: &mut Progress,
+    ) -> Result<(), H::Error> {
+        self.check()?;
+        let applied = match result {
+            Err(e) if self.blocks.host.deferred_snapshot(&e) => false,
+            result => result?,
+        };
+        if !applied {
+            // Completions can arrive out of order. Keep the earliest gap.
+            *deferred = Some(deferred.map_or(seq, |first| first.min(seq)));
+            return Ok(());
+        }
+        progress.total_entries += 1;
+        progress.completed_entries += 1;
+        (self.report)(*progress)
+    }
+
+    async fn install_batch(
+        &self,
+        batch: &mut Vec<(u64, Remote, File)>,
+        deferred: &mut Option<u64>,
+        progress: &mut Progress,
+    ) -> Result<(), H::Error> {
+        let mut active = stream::iter(batch.drain(..))
+            .map(
+                |(seq, remote, target)| async move { (seq, self.apply_file(remote, target).await) },
+            )
+            .buffer_unordered(self.width());
+        while let Some((seq, result)) = active.next().await {
+            self.applied(seq, result, deferred, progress)?;
+        }
+        Ok(())
+    }
+
     async fn pages(
         &self,
         cursor: u64,
@@ -56,23 +100,49 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 return Err(H::invalid("Repeated entry in v3 snapshot"));
             }
             *target = Some(page.target_cursor);
+            let mut batch = Vec::new();
+            let mut paths = Paths::default();
             for item in page.entries {
                 self.check()?;
-                // Keep the first unsupported sequence in the next incremental
-                // listing, even when subsequent pages install successfully.
                 let seq = item.updated_seq;
-                let applied = match self.apply(item).await {
-                    Err(e) if self.blocks.host.deferred_snapshot(&e) => false,
-                    result => result?,
-                };
-                if !applied {
-                    deferred.get_or_insert(seq);
+                // Resolve path changes in listing order. Only independent
+                // content installs can pass an unfinished download.
+                let metadata =
+                    item.deleted || matches!(item.content_ref, Some(ContentRef::WholeV2(_)));
+                if metadata {
+                    self.install_batch(&mut batch, &mut deferred, progress)
+                        .await?;
+                    paths = Paths::default();
+                    let result = self.apply_metadata(item).await;
+                    self.applied(seq, result, &mut deferred, progress)?;
                     continue;
                 }
-                progress.total_entries += 1;
-                progress.completed_entries += 1;
-                (self.report)(*progress)?;
+                let remote = item.live().ok_or_else(|| H::invalid("Missing live root"))?;
+                let target = self.blocks.authenticate(&remote).await?;
+                let independent = self.width() > 1
+                    && store::by_id(self.blocks.tables, remote.entry_id.to_string())
+                        .await
+                        .map_err(Into::into)?
+                        .is_none_or(|record| {
+                            let state = record.state();
+                            state.dirty.is_none()
+                                && state.base.path.as_deref() == Some(target.path.as_str())
+                        });
+                if !independent || !paths.add(&target.path) {
+                    self.install_batch(&mut batch, &mut deferred, progress)
+                        .await?;
+                    paths = Paths::default();
+                    paths.add(&target.path);
+                }
+                batch.push((seq, remote, target));
+                if !independent || batch.len() == self.width() {
+                    self.install_batch(&mut batch, &mut deferred, progress)
+                        .await?;
+                    paths = Paths::default();
+                }
             }
+            self.install_batch(&mut batch, &mut deferred, progress)
+                .await?;
             if !page.has_more {
                 return Ok(deferred);
             }

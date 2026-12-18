@@ -17,7 +17,6 @@ pub(super) struct Download {
     data: File,
     expected: FileDigest,
     index: Option<PlanIndex>,
-    signal: Option<Arc<tokio::sync::oneshot::Sender<()>>>,
 }
 
 #[cfg(unix)]
@@ -51,22 +50,45 @@ fn check_space(data: &File, vault: &Vault, path: &str, length: u64) -> Result<()
     Ok(())
 }
 
-pub(super) async fn open(vault: Vault, path: String, expected: FileDigest) -> Result<Download> {
-    blocking(move || {
-        if vault.excluded(&path)? {
-            return Err(Error::StaleLocal);
-        }
-        let data = tempfile::tempfile()?;
-        #[cfg(unix)]
-        check_space(&data, &vault, &path, expected.length)?;
-        Ok(Download {
-            data,
-            expected,
-            index: None,
-            signal: None,
-        })
+fn open(vault: Vault, path: String, expected: FileDigest) -> Result<Download> {
+    if vault.excluded(&path)? {
+        return Err(Error::StaleLocal);
+    }
+    let data = tempfile::tempfile()?;
+    #[cfg(unix)]
+    check_space(&data, &vault, &path, expected.length)?;
+    Ok(Download {
+        data,
+        expected,
+        index: None,
     })
-    .await
+}
+
+// Keep the local reservation outside the Send worker. Each detached
+// operation also retains the permit of its own stage until the job settles.
+struct Active {
+    tasks: LocalTasks<Error>,
+    hold: Hold,
+    download: Download,
+}
+
+pub(super) async fn open_held(
+    vault: Vault,
+    path: String,
+    expected: FileDigest,
+    tasks: LocalTasks<Error>,
+    hold: Hold,
+) -> Result<impl blocks::manifest::Stage<Direct>> {
+    let download = blocking_read_held(&tasks, hold.clone(), move |check| {
+        check()?;
+        open(vault, path, expected)
+    })
+    .await?;
+    Ok(Active {
+        tasks,
+        hold,
+        download,
+    })
 }
 
 // The coordinator guard is local to the async caller. On cancellation,
@@ -107,9 +129,19 @@ async fn publish_blocking(
     .await
 }
 
+fn index(previous: Option<PlanIndex>, records: &[Block]) -> Result<PlanIndex> {
+    let mut db = match previous {
+        Some(db) => db,
+        None => PlanIndex::open()?,
+    };
+    futures_executor::block_on(db.verified(records))?;
+    Ok(db)
+}
+
 impl Download {
-    pub(super) fn hold(&mut self, tasks: &LocalTasks<Error>, hold: sync_resources::memory::Hold) {
-        self.signal = Some(Arc::new(tasks.hold_until_drop(hold)));
+    fn append(mut self, bytes: &[u8]) -> Result<Self> {
+        self.data.write_all(bytes)?;
+        Ok(self)
     }
 
     fn install(
@@ -147,20 +179,14 @@ impl Download {
     }
 }
 
-impl blocks::manifest::Stage<Direct> for Download {
+impl blocks::manifest::Stage<Direct> for Active {
     async fn index(&mut self, records: &[Block]) -> Result<()> {
-        let signal = self.signal.clone();
-        let previous = self.index.take();
+        let previous = self.download.index.take();
         let records = records.to_vec();
-        self.index = Some(
-            blocking(move || {
-                let _signal = signal;
-                let mut db = match previous {
-                    Some(db) => db,
-                    None => PlanIndex::open()?,
-                };
-                futures_executor::block_on(db.verified(&records))?;
-                Ok(db)
+        self.download.index = Some(
+            blocking_read_held(&self.tasks, self.hold.clone(), move |check| {
+                check()?;
+                index(previous, &records)
             })
             .await?,
         );
@@ -168,11 +194,13 @@ impl blocks::manifest::Stage<Direct> for Download {
     }
 
     async fn append(mut self, bytes: Vec<u8>) -> Result<Self> {
-        blocking(move || {
-            self.data.write_all(&bytes)?;
-            Ok(self)
+        let download = self.download;
+        self.download = blocking_read_held(&self.tasks, self.hold.clone(), move |check| {
+            check()?;
+            download.append(&bytes)
         })
-        .await
+        .await?;
+        Ok(self)
     }
 
     async fn publish(
@@ -186,7 +214,7 @@ impl blocks::manifest::Stage<Direct> for Download {
         let path = path.to_owned();
         let expected = expected.map(str::to_owned);
         publish_blocking(move |check| {
-            self.install(
+            self.download.install(
                 &vault,
                 &path,
                 expected.as_deref(),
@@ -201,7 +229,7 @@ impl blocks::manifest::Stage<Direct> for Download {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blocks::manifest::Stage;
+
     use sha2::{Digest, Sha256};
     use std::fs;
 
@@ -214,11 +242,9 @@ mod tests {
     }
 
     async fn stage(vault: &Vault, bytes: &[u8]) -> Download {
-        let mut stage = open(vault.clone(), PATH.into(), FileDigest::of(bytes))
-            .await
-            .unwrap();
+        let mut stage = open(vault.clone(), PATH.into(), FileDigest::of(bytes)).unwrap();
         for chunk in bytes.chunks(1024 * 1024) {
-            stage = stage.append(chunk.to_vec()).await.unwrap();
+            stage = stage.append(chunk).unwrap();
         }
         stage
     }
@@ -278,10 +304,8 @@ mod tests {
         let data = vec![5; MAX_BLOCK + 1];
         let file = dir.path().join(PATH);
         let partial = open(vault.clone(), PATH.into(), FileDigest::of(&data))
-            .await
             .unwrap()
-            .append(vec![5; 123])
-            .await
+            .append(&[5; 123])
             .unwrap();
         assert!(
             partial
@@ -360,21 +384,22 @@ mod tests {
     async fn cross_page_identity_conflicts_abort_staging() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(dir.path(), dir.path()).unwrap();
-        let mut stage = stage(&vault, b"").await;
+        let stage = stage(&vault, b"").await;
         let b = Block {
             id: operation().parse().unwrap(),
             length: 1 << 20,
             sha256: [1; 32],
         };
-        stage.index(&[b, b]).await.unwrap();
+        let previous = index(stage.index, &[b, b]).unwrap();
         assert!(
-            stage
-                .index(&[Block {
+            index(
+                Some(previous),
+                &[Block {
                     sha256: [2; 32],
                     ..b
-                }])
-                .await
-                .is_err()
+                }]
+            )
+            .is_err()
         );
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }

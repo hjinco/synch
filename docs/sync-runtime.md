@@ -90,10 +90,12 @@ Keep production defaults and wire behavior stable during this phase.
   short reads, EOF, growth and a second cut below 8 MiB. A
   [scheduled scan](../crates/sync-runtime/src/application/blocks/tests/scheduled.rs)
   recovers a larger save during commit. Device measurements remain open.
-- [ ] **F10. Connect the scheduled drains.** Run existing direct and manifest
-  operations through the scheduler under the test profiles. Measure stage
-  wait and service times. Pause between blocks, run an independent note,
-  then resume. Verify a stale completion cannot commit or advance a cursor.
+- [x] **F10. Connect the scheduled drains.** Fixed profiles run direct
+  and manifest transfers through [resource stages](../crates/sync-runtime/src/application/blocks/stages.rs).
+  [Drain tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/pipeline.rs)
+  exercise a note between two blocks in each direction, [stage timings](#measurements),
+  lease renewal, soft stops and cancellation. A stale PUT cannot dispatch a
+  commit. An interrupted pull cannot advance its cursor.
 - [ ] **F11. Prove the fixed policy end to end.** Sync a note during a
   transfer larger than the entire budget on the CLI. On Wasm, round-trip a
   fitting file and defer an oversized snapshot while the note still commits.
@@ -177,9 +179,9 @@ Production defaults follow the baseline at `21494f11`. Fixed profiles remain opt
 | Component | Existing behavior | Change needed |
 | --- | --- | --- |
 | [Device policy](../crates/sync-resources/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
-| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Route the transfer loops through the pipeline in F10. |
+| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Verify the shared limits across real sessions in F11. |
 | [Block admission](../crates/sync-runtime/src/application/blocks.rs) | Production reserves 36 MiB per block operation. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Fixed profiles use [size-based upload costs](#byte-accounting). | Keep the full destination allowance for buffered installs until replacement and staging costs are verified. |
-| [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Each loop awaits an entry. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) has its own limit. | Yield at safe boundaries so a long transfer cannot monopolize a drain. |
+| [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Fixed profiles overlap independent entries within a bounded window and yield between blocks. Production drains remain serial. | Exercise real hosts under contention. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) still has its own limit. |
 
 ## Runtime ownership
 
@@ -260,7 +262,7 @@ The fixed scheduler shares byte and stage limits across sessions.
 Production budgets retain FIFO admission. The pipeline uses the initial
 block count for bulk payloads and the resolved HTTP request count for
 protected payloads, including empty notes. Only the HTTP stage occupies
-an HTTP permit. F10 connects the transfer loops to this pipeline.
+an HTTP permit. The v3 transfer loops share this pipeline on fixed profiles.
 Start with one ordered writer per destination. CPU jobs include hashing,
 partitioning and crypto across workers. Reduce counts to host capacity.
 A count is an upper bound, never a promise of available bytes. Reject
@@ -315,8 +317,12 @@ before retaining more bytes, including on a budget shared with v2.
 `request_bounded` can use the full ceiling. `request_bulk` also checks the
 combined bulk allowance. On fixed profiles, `request_for` uses the same
 purpose and size rules as the stage scheduler. A fitting Markdown upload
-or Wasm snapshot hash can draw on protected bytes. Attachments, oversized
-notes, downloads and unclassified v2 work use bulk admission. Standalone
+or Wasm snapshot hash can draw on protected bytes. A direct Markdown
+download up to 1 MiB can also qualify when it creates a new entry. Charge
+full buffer copies and recheck that the entry is still absent under the
+path lock. Never use this smaller grant to verify an existing destination.
+Attachments, oversized notes, replacements and unclassified v2 work use
+bulk admission. Standalone
 file hashing uses a bounded grant and rejects a larger result before hashing it.
 
 The [fixed v3 upload estimate](../crates/sync-runtime/src/application/blocks/pricing.rs)
@@ -421,12 +427,23 @@ Admit a ready 4 MiB note operation from the protected share even if the
 second upload arrived first. Once the first block releases, give the
 waiting upload its turn. Exercise this order with a stalled transport.
 
-Use [`StageQueue::try_start`](../crates/sync-resources/src/memory/pipeline.rs)
-before reading. Supply the working bytes and the additional host send copy
+Use [`StageQueue::start`](../crates/sync-resources/src/memory/pipeline.rs)
+inside a generation guard before reading. It retries the same offer after
+`wait_for_space`. Callback producers can use `try_start` directly.
+Supply the working bytes and the additional host send copy
 separately. Their sum determines admission and whether a note fits the
 protected share. The first stage acquires its permits, payload slot and
 full byte reservation together. The send copy has a dedicated hold so the
 body cannot consume that space.
+
+The [push](../crates/sync-runtime/src/application/blocks/queue/push.rs)
+and [pull](../crates/sync-runtime/src/application/blocks/queue/pull.rs)
+drains consider at most `initial_blocks + lookahead` entries at once,
+within one page. Separate overlapping paths, including aliases and
+ancestors. Process deletes, moves and conflicts in order. After a quota
+or stale-base response, join work already running and stop dispatching
+new entries. Pull tracks the lowest deferred sequence even when a later
+entry completes first. Push closes only contiguous acknowledgement gaps.
 
 Only waiting first stages count toward lookahead. A full queue can still
 admit work that can start immediately. On `None`, pause the source at the
@@ -439,7 +456,11 @@ Release CPU and disk permits before waiting on the network. Each
 `Pipeline::stage` after the first uses the existing payload slot and bytes,
 so a ready body can drain even with full lookahead. Use standalone
 `StageQueue::request` for independent stages such as lease renewal.
-Preserve an in-flight grant until I/O settles. Recheck the generation
+After waiting for an HTTP permit, check the lease before the GET. If it
+needs renewal, return the permit before requesting the control stage.
+If the renewed lease is already due again at dispatch, stop this attempt.
+On cancellation, attempt to release the exact read ID on the original
+session. Preserve an in-flight grant until I/O settles. Recheck the generation
 after releasing resources because a woken peer can end the session.
 
 Yield between blocks or bounded scan batches. An in-flight `readBinary()`
@@ -591,6 +612,14 @@ work. Any local plugin reread still follows the [snapshot rules](#obsidian-snaps
 Keep diagnostics local and opt-in. Use bounded aggregates by stage, operation
 class and host capability. Exclude paths, content, digests, keys, account,
 vault and entry identifiers. Missing observations stay unknown.
+
+Fixed-profile v3 transfers add `stageTimings` to the local admission
+snapshot once a stage completes. Each of `cpu`, `disk`, `readAndHash`
+and `http` reports `calls`, cumulative `waitMs` before admission and
+`serviceMs` from admission through callback completion. First-stage
+wait includes lookahead and payload contention. Errors count as completed
+attempts. Dropping an unfinished callback produces no timing sample.
+Concurrent durations can overlap.
 
 Each [native](../benchmarks/sync/native-worker.rs) or [Wasm](../benchmarks/sync/src/metrics.ts)
 benchmark sample enables measurements on its existing session budget just

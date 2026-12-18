@@ -1,4 +1,5 @@
 use super::*;
+mod pipeline;
 use crate::{
     mutation::{self, Edit, EditIntent},
     scheduler::StopReason,
@@ -82,8 +83,11 @@ impl Client {
         }
     }
     fn edit(&self, bytes: &[u8]) {
-        self.write(bytes);
-        let key = id(2).to_string();
+        self.edit_at(id(2), PATH, bytes);
+    }
+    fn edit_at(&self, entry: Id, path: &str, bytes: &[u8]) {
+        self.write_at(path, bytes);
+        let key = entry.to_string();
         let old = self.0.tables.get(&key);
         let previous = old.as_ref().and_then(|r| r.local());
         let base = old.as_ref().and_then(|r| r.remote()).map(Row::from);
@@ -91,10 +95,10 @@ impl Client {
         let update = block_on(
             EditIntent {
                 entry_id: &key,
-                remote_path: PATH,
+                remote_path: path,
                 base: base.as_ref(),
                 edit: Edit::Upsert {
-                    local_path: PATH,
+                    local_path: path,
                     hash: &hash,
                     previous: previous.as_ref(),
                     stat: Some(mutation::Stat {

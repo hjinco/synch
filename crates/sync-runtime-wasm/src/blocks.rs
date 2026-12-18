@@ -152,6 +152,12 @@ impl blocks::Host for Direct {
     fn writer(&self) -> &Writer {
         &self.writer
     }
+    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
+        wasm_bindgen_futures::spawn_local(task)
+    }
+    fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
+        self.policy.host.live.stages.as_ref()
+    }
     fn budget(&self) -> &ByteBudget<JsBytes, JsValue> {
         &self.policy.host.live.budget
     }

@@ -1,9 +1,20 @@
 use super::*;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
     pub(in crate::application::blocks) async fn push(
+        &self,
+        priority: Vec<String>,
+        should_yield: impl Fn() -> bool,
+    ) -> Result<PushResult, H::Error> {
+        self.blocks
+            .guarded(self.push_inner(priority, should_yield))
+            .await
+    }
+
+    async fn push_inner(
         &self,
         priority: Vec<String>,
         should_yield: impl Fn() -> bool,
@@ -39,53 +50,102 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 break;
             }
             let bases = self.legacy_bases(&edits, cursor).await?;
-            for state in edits {
-                let p = state.dirty.as_ref().unwrap();
-                self.check()?;
-                if should_yield() {
-                    result.has_more = true;
-                    break 'drain;
-                }
-                progress.total_entries += 1;
-                (self.report)(progress)?;
-                let seq = match self.publish(&state, p, bases.get(&p.entry_id)).await {
-                    Ok(seq) => seq,
-                    // The live file may have outgrown its queued size.
-                    Err(e) if self.blocks.host.deferred_snapshot(&e) => None,
-                    Err(e) => match H::server_code(&e).as_deref() {
-                        Some("stale_revision") => {
-                            result.stale_mutations.push(Stale {
-                                entry_id: p.entry_id.clone(),
-                                base_revision: p.base_revision,
-                            });
-                            result.should_pull_after_push = true;
-                            break 'drain;
-                        }
-                        Some("quota_exceeded") => {
-                            result.stop_reason = Some(StopReason::StorageQuotaExceeded);
-                            break 'drain;
-                        }
-                        _ => return Err(e),
-                    },
-                };
-                let Some(seq) = seq else {
-                    progress.total_entries -= 1;
-                    continue;
-                };
-                checkpoint.acknowledge(seq);
-                result.files_deleted += usize::from(p.op == Operation::Delete);
-                progress.completed_entries += 1;
-                (self.report)(progress)?;
-                // An edit during acknowledgement may have queued another revision.
-                if store::by_id(self.blocks.tables, p.entry_id.clone())
-                    .await
-                    .map_err(Into::into)?
-                    .is_some_and(|r| r.has_pending())
+            let mut edits = edits.iter().peekable();
+            let stop = std::cell::Cell::new(false);
+            while edits.peek().is_some() {
+                let mut paths = Paths::default();
+                let mut active = FuturesUnordered::new();
+                while active.len() < self.width()
+                    && let Some(&state) = edits.peek()
                 {
-                    result.has_more = true;
-                } else {
-                    // Only unresolved entries must be excluded from subsequent pages.
-                    skip.remove(&p.entry_id);
+                    let p = state.dirty.as_ref().unwrap();
+                    let path = state.local.as_ref().and_then(|l| l.path.as_deref());
+                    let independent = p.op == Operation::Upsert
+                        && path.is_some_and(|name| {
+                            state.base.path.as_deref().is_none_or(|base| base == name)
+                                && paths.add(name)
+                        });
+                    if !independent && !active.is_empty() {
+                        break;
+                    }
+                    self.check()?;
+                    if should_yield() {
+                        result.has_more = true;
+                        stop.set(true);
+                        break;
+                    }
+                    edits.next();
+                    progress.total_entries += 1;
+                    (self.report)(progress)?;
+                    let base = bases.get(&p.entry_id);
+                    let stop = &stop;
+                    let should_yield = &should_yield;
+                    active.push(async move {
+                        // Enqueuing a future does not start it. A peer may
+                        // have already reported a quota or stale-base stop.
+                        if stop.get() || self.width() > 1 && should_yield() {
+                            stop.set(true);
+                            return (p, None);
+                        }
+                        (p, Some(self.publish(state, p, base, !regular).await))
+                    });
+                    if !independent {
+                        break;
+                    }
+                }
+                // Join already admitted work after a soft stop. Only an
+                // authenticated contiguous prefix can advance the cursor.
+                while let Some((p, completed)) = active.next().await {
+                    self.check()?;
+                    let Some(completed) = completed else {
+                        result.has_more = true;
+                        progress.total_entries -= 1;
+                        continue;
+                    };
+                    let seq = match completed {
+                        Ok(seq) => seq,
+                        // The live file may have outgrown its queued size.
+                        Err(e) if self.blocks.host.deferred_snapshot(&e) => None,
+                        Err(e) => match H::server_code(&e).as_deref() {
+                            Some("stale_revision") => {
+                                result.stale_mutations.push(Stale {
+                                    entry_id: p.entry_id.clone(),
+                                    base_revision: p.base_revision,
+                                });
+                                result.should_pull_after_push = true;
+                                stop.set(true);
+                                continue;
+                            }
+                            Some("quota_exceeded") => {
+                                result.stop_reason = Some(StopReason::StorageQuotaExceeded);
+                                stop.set(true);
+                                continue;
+                            }
+                            _ => return Err(e),
+                        },
+                    };
+                    let Some(seq) = seq else {
+                        progress.total_entries -= 1;
+                        continue;
+                    };
+                    checkpoint.acknowledge(seq);
+                    result.files_deleted += usize::from(p.op == Operation::Delete);
+                    progress.completed_entries += 1;
+                    (self.report)(progress)?;
+                    // An edit during acknowledgement may have queued another revision.
+                    if store::by_id(self.blocks.tables, p.entry_id.clone())
+                        .await
+                        .map_err(Into::into)?
+                        .is_some_and(|r| r.has_pending())
+                    {
+                        result.has_more = true;
+                    } else {
+                        // Only unresolved entries must be excluded from subsequent pages.
+                        skip.remove(&p.entry_id);
+                    }
+                }
+                if stop.get() {
+                    break 'drain;
                 }
             }
         }

@@ -27,7 +27,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             if !replay && intent.local.is_none() {
                 return Err(H::invalid("Occupied manifest destination"));
             }
-            let hash = self.host.local_hash(path).await?;
+            let hash = self
+                .stage(ResourceStage::ReadAndHash, self.host.local_hash(path))
+                .await?;
             if replay && row.hash.as_ref() == Some(&hash) {
                 // A crash after publication may leave only the state write pending.
                 self.admit(path, false).await?;
@@ -62,8 +64,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         drop(guard);
 
         let stage = self
-            .host
-            .begin_download(self.grant()?, path, target.file)
+            .stage(
+                ResourceStage::Disk,
+                self.host.begin_download(self.grant()?, path, target.file),
+            )
             .await?;
         let root = *remote.content_ref.root_id();
         let mut lease = Lease::new(self, path, false, root, entry, target.revision.revision)?;
@@ -88,8 +92,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         }
         let operation = self.host.uuid()?;
-        if !stage
-            .publish(&self.host, path, expected.as_deref(), operation)
+        if !self
+            .stage(ResourceStage::ReadAndHash, async {
+                self.admit(path, false).await?;
+                if !self.can_install(&row, intent.local.as_ref()) {
+                    return Ok(false);
+                }
+                stage
+                    .publish(&self.host, path, expected.as_deref(), operation)
+                    .await
+            })
             .await?
         {
             if !self.can_install(&row, intent.local.as_ref()) {
@@ -167,14 +179,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
         if bytes.len() != size {
             return Err(H::invalid("Manifest ciphertext length mismatch"));
         }
-        let opened = cipher
-            .open_manifest(root, file, &bytes)
-            .await
-            .map_err(|e| e.into_host(H::invalid))?;
+        let opened = engine
+            .crypto(cipher.open_manifest(root, file, &bytes))
+            .await?;
         let manifest = opened.manifest();
         let mut output = Assembly {
             stage,
             hash: Sha256::new(),
+            length: file.length,
             remaining: file.length,
         };
         match manifest.members() {
@@ -199,14 +211,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
                     if bytes.len() != limit {
                         return Err(H::invalid("Page ciphertext length mismatch"));
                     }
-                    let page = cipher
-                        .open_page(&opened, i, &bytes)
-                        .await
-                        .map_err(|e| e.into_host(H::invalid))?;
+                    let page = engine.crypto(cipher.open_page(&opened, i, &bytes)).await?;
                     let children = self.members(Some(d.id), "block").await?;
                     page.check_members(&children.keys().copied().collect::<Vec<_>>())
                         .map_err(H::invalid)?;
-                    output.stage.index(page.records()).await?;
+                    engine
+                        .stage(ResourceStage::Disk, output.stage.index(page.records()))
+                        .await?;
                     output = self
                         .records(output, page.records(), &children, Some(d.id))
                         .await?;
@@ -230,28 +241,35 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
         let cipher = engine.host.cipher().v3(engine.vault, engine.version);
         let mut scratch = [0u8; 16 * 1024];
         for &block in records {
+            if output.remaining != output.length {
+                engine.boundary(self.path, false).await?;
+            }
             let limit = block.length as usize + OVERHEAD;
             if sizes.get(&block.id) != Some(&limit) {
                 return Err(H::invalid("Incorrect block membership size"));
             }
             let bytes = self.object(block.id, page, limit).await?;
-            let plain = cipher
-                .open_block(block, &bytes)
-                .await
-                .map_err(|e| e.into_host(H::invalid))?;
+            let plain = engine.crypto(cipher.open_block(block, &bytes)).await?;
             let _plain = engine.grant()?.hold(plain.capacity_bytes())?;
             drop(bytes);
             output.remaining = output
                 .remaining
                 .checked_sub(plain.len() as u64)
                 .ok_or_else(|| H::invalid("Oversized manifest download"))?;
-            for start in (0..plain.len()).step_by(scratch.len()) {
-                let len = scratch.len().min(plain.len() - start);
-                plain.read(start, &mut scratch[..len]);
-                output.hash.update(&scratch[..len]);
-            }
+            engine
+                .stage(ResourceStage::Cpu, async {
+                    for start in (0..plain.len()).step_by(scratch.len()) {
+                        let len = scratch.len().min(plain.len() - start);
+                        plain.read(start, &mut scratch[..len]);
+                        output.hash.update(&scratch[..len]);
+                    }
+                    Ok(())
+                })
+                .await?;
             engine.check(self.path, false)?;
-            output.stage = output.stage.append(plain).await?;
+            output.stage = engine
+                .stage(ResourceStage::Disk, output.stage.append(plain))
+                .await?;
         }
         Ok(output)
     }
@@ -260,5 +278,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
 struct Assembly<S> {
     stage: S,
     hash: Sha256,
+    length: u64,
     remaining: u64,
 }
