@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E12** alongside
+[engine integration TODO](#engine-integration-todo) at **E13** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -148,11 +148,13 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   and restart before and after acceptance. The [deleted files dialog](../apps/obsidian-plugin/src/ui/settings/modals/deleted-files-modal.ts)
   reports individual failures. [Recovery](sync-runtime.md#restoring-deleted-files)
   never resubmits an ambiguous restore automatically.
-- [ ] **E12. Verify offline drafts across restart.** Exercise the existing
-  [local sealer](../crates/sync-runtime-wasm/src/local.rs) with an expired
-  token and a known v3 vault. Create, edit, rename and delete offline.
-  Assert no token refresh during local work, reopen the store and verify
-  the latest intent syncs once. Preserve edits when the vault key is missing.
+- [x] **E12. Verify offline drafts across restart.** [Obsidian tests](../tests/sync-e2e/fixed/offline.test.ts)
+  expire the cached token and exercise the [local sealer](../crates/sync-runtime-wasm/src/local.rs)
+  without a refresh. After reopening Dexie, the sender commits each final
+  change once. A second device verifies creates, edits, renames and deletions.
+  If the key is missing, the previous draft and newer file survive until
+  a scan with the key recovers the edit. Both simulated hosts use
+  IndexedDB in memory. Real-device checks remain in V09.
 - [ ] **E13. Resolve key versions consistently.** Replace fixed key
   selection in [drafts](../crates/sync-runtime/src/mutation/draft.rs),
   [sessions](../crates/sync-runtime/src/application/blocks/session.rs)

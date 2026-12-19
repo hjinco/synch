@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createBytesInFlightBudget, SyncContentRuntime } from "@synch/sync-runtime/content";
-import { createFixedBudget } from "@synch/sync-runtime/testing";
+import { createFixedBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
 import { createVault, signUp } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "bun:test";
@@ -32,7 +32,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       existing?: {
         remote: Awaited<ReturnType<typeof createVault>>;
         vault?: ReturnType<typeof snapshotVault>;
-        store?: VaultDevice<ReturnType<typeof snapshotVault>["adapter"]>["store"];
+        store?: ReturnType<typeof createTestSyncStore>;
       },
     ) {
       const remote = existing?.remote ?? await createVault(server.baseUrl, cookie);
@@ -42,8 +42,9 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
         ? createBytesInFlightBudget(4 * MiB)
         : createFixedBudget(mobile, undefined, {}, bulk ? { bytes: protectedBytes + bulk } : {});
       const content = new SyncContentRuntime({ byteBudget: budget });
-      const device = new VaultDevice(platform, server.baseUrl, remote, remote.key, vault.adapter, existing?.store, content, vault.configSource);
-      const { runtime, store } = device;
+      const store = existing?.store ?? createTestSyncStore(undefined, null);
+      const device = new VaultDevice(platform, server.baseUrl, remote, remote.key, vault.adapter, store, content, vault.configSource);
+      const { runtime } = device;
       runtime.enableAdmissionMetrics();
       let closed = false;
       async function close() {

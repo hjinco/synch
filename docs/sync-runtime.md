@@ -454,6 +454,10 @@ worker keeps its permits until it finishes.
   For v3, use the upload estimate above.
   Metadata encryption uses a CPU permit. Offline v3 drafts use the
   attached store's remote vault ID without fetching a token.
+  If the key is unavailable, leave the previous draft and the current
+  file intact. On [restart](../tests/sync-e2e/fixed/offline.test.ts),
+  rescan with the key before sending pending changes. A new file without
+  a v3 base can still use the local v2 draft format until v3 upload.
 - [Reconciliation](../crates/sync-runtime/src/reconcile/service.rs)
   checks page lengths against the completed vault and configuration
   listings before preparing deletions. Hosts must report enumeration

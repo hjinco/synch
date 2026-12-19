@@ -1,5 +1,6 @@
 import { createSyncAccess } from "@synch/sync-transport/access";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, type SyncConflictPolicy } from "@synch/sync-runtime/rules";
+import type { SyncStore } from "@synch/sync-runtime/store";
 import type { SyncVaultAdapter } from "@synch/sync-runtime/vault";
 import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
@@ -17,14 +18,15 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   readonly errors: unknown[] = [];
   readonly conflicts: Parameters<SyncEngineDeps["notifySyncConflict"]>[0][] = [];
   readonly runtime: SyncEngine;
-  key: Uint8Array;
+  offline = false;
+  key: Uint8Array | null;
   private events!: SyncChangeSourceContext;
   private localVaultId = "";
 
   constructor(
     readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array,
     readonly vault: V,
-    readonly store = createTestSyncStore(undefined, null),
+    readonly store: SyncStore = createTestSyncStore(undefined, null),
     contentRuntime?: SyncEngineDeps["contentRuntime"],
     configSource?: (rules: () => typeof DEFAULT_VAULT_CONFIG_SYNC_RULES) => SyncEngineDeps["vaultConfigSource"],
   ) {
@@ -39,10 +41,14 @@ export class VaultDevice<V extends SyncVaultAdapter> {
         getSyncToken: () => remote.token(this.localVaultId),
         invalidateSyncToken() {},
       }),
-      getRemoteVaultKey: () => this.key, getConfigDir: () => ".obsidian",
+      getRemoteVaultKey: () => {
+        if (!this.key) throw new Error("Vault session is not loaded.");
+        return this.key;
+      },
+      getConfigDir: () => ".obsidian",
       getConflictPolicy: () => this.conflictPolicy,
       getSyncFileRules: () => this.fileRules, getVaultConfigSyncRules: () => this.configRules,
-      shouldDeferSyncWork: () => false, hasActiveRemoteVaultSession: () => true, isOffline: () => false,
+      shouldDeferSyncWork: () => false, hasActiveRemoteVaultSession: () => this.key !== null, isOffline: () => this.offline,
       diagnostics: this.diagnostics, onSyncError: error => { this.errors.push(error); },
       notifySyncConflict: event => { this.conflicts.push(event); },
       notifyRollbackDetected: event => { this.errors.push(event); },
@@ -106,7 +112,7 @@ export class VaultDevice<V extends SyncVaultAdapter> {
 export class Device extends VaultDevice<InMemoryVaultAdapter> {
   constructor(
     name: string, baseUrl: string, remote: TestVault, key: Uint8Array,
-    vault = new InMemoryVaultAdapter(), store?: VaultDevice<InMemoryVaultAdapter>["store"],
+    vault = new InMemoryVaultAdapter(), store?: SyncStore,
     contentRuntime?: SyncEngineDeps["contentRuntime"],
   ) {
     super(name, baseUrl, remote, key, vault, store, contentRuntime);

@@ -53,7 +53,7 @@ export function snapshotVault(mobile: boolean) {
   if (!mobile) Object.assign(storage, { getBasePath: forbidden, getFullPath: forbidden, readRange: forbidden });
   Object.assign(adapter, { readBlock: forbidden });
   return {
-    adapter, reads,
+    plugin, adapter, reads,
     configSource(this: void, rules: () => VaultConfigSyncRules) {
       config = new ObsidianVaultConfigSource(plugin, rules);
       return config;
