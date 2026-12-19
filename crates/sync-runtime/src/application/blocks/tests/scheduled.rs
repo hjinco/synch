@@ -2,6 +2,7 @@ use super::*;
 mod deferred;
 mod legacy;
 mod pipeline;
+mod restore;
 mod selection;
 mod stale;
 use crate::{

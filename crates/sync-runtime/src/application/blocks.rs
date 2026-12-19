@@ -8,6 +8,7 @@ mod pricing;
 mod rescan;
 use rescan::{Installation, Rescan};
 mod receipt;
+mod restore;
 mod retained;
 mod stages;
 pub use pricing::{snapshot_fits, upload_purpose};

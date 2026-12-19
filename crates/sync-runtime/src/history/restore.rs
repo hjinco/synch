@@ -113,17 +113,26 @@ async fn prepare<I: Prepare>(io: &I, entry: Entry, version: Version) -> Result<P
 }
 
 impl<E> History<E> {
+    pub(super) async fn require_clean<I: Prepare<Error = E>>(
+        &self,
+        io: &I,
+        entry: &Entry,
+    ) -> Result<(), E> {
+        if self.during(io.dirty(&entry.entry_id)).await? {
+            return Err(I::invalid(
+                "Sync local changes before restoring version history.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn prepare_active<I: Prepare<Error = E>>(
         &self,
         io: &I,
         entry: Entry,
         version: Version,
     ) -> Result<Prepared, E> {
-        if self.during(io.dirty(&entry.entry_id)).await? {
-            return Err(I::invalid(
-                "Sync local changes before restoring version history.",
-            ));
-        }
+        self.require_clean(io, &entry).await?;
         self.during(prepare(io, entry, version)).await
     }
 

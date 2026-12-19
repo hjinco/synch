@@ -104,6 +104,41 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
             .await
     }
 
+    /// The restore and subsequent pull share the socket and attachment.
+    async fn restore_retained(
+        &self,
+        socket: &Self::Socket,
+        path: &str,
+        entry: &crate::history::Entry,
+        version: &crate::history::Version,
+    ) -> Result<(), Self::Error> {
+        socket.require_protocol(SyncProtocol::V3)?;
+        let attachment = self.runtime().attachment()?;
+        let files = self.files();
+        let policy = attachment.file_operation(&files, "history restore")?;
+        files.replay_files(&attachment).await?;
+        let (vault, host) = self
+            .open_block(socket.clone(), policy.clone(), true)
+            .await?;
+        policy.check("history restore")?;
+        let blocks = attachment.blocks(host, vault, KeyVersion::MIN);
+        blocks
+            .guarded(Box::pin(blocks.restore(path, entry, version)))
+            .await?;
+        policy.check("history restore")?;
+        Box::pin(self.pull_session(socket, PullMode::History)).await?;
+        policy.check("history restore")?;
+        let installed = crate::store::by_id(attachment.store.tables(), &entry.entry_id)
+            .await
+            .map_err(Into::into)?;
+        if installed.is_none_or(|row| row.base_revision <= entry.revision) {
+            return Err(Self::invalid(
+                "Restore committed. Sync again to apply it locally.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Use the history socket, which can be isolated from scheduled sync.
     async fn preview_retained<R>(
         &self,

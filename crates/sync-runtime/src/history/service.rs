@@ -125,10 +125,21 @@ impl<E> History<E> {
         path: &str,
         version: Version,
     ) -> Result<(), E> {
-        // Reject dirty entries and reseal metadata before opening a socket.
-        let entry = active(self.during(local.entry(path)).await?).map_err(L::invalid)?;
-        let prepared = self.prepare_active(local, entry, version).await?;
+        let entry = listed(self.during(local.entry(path)).await?)
+            .ok_or_else(|| L::invalid("The active file is not synced."))?;
+        self.require_clean(local, &entry).await?;
         self.session(sessions, async |session| {
+            if session.protocol()? == crate::realtime::SyncProtocol::V3 {
+                return self
+                    .during(session.restore_v3(path, &entry, &version))
+                    .await;
+            }
+            if version.content_ref.is_some() {
+                return Err(L::invalid(
+                    "Cannot restore v3 history with a legacy request",
+                ));
+            }
+            let prepared = self.prepare_active(local, entry, version).await?;
             self.restore_active(&session, prepared).await
         })
         .await

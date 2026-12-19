@@ -32,6 +32,12 @@ pub enum Op {
     Reconcile(Vec<Reconcile>),
     /// Writes nothing unless every snapshot is unchanged.
     CommitPush(Vec<PushWrite>),
+    /// A restore has no local upload. Keep its request outside the push queue.
+    #[serde(skip)]
+    RestoreIntent {
+        observed: Box<Record>,
+        request: Option<String>,
+    },
     /// Restore a pull group while its coordinator locks are held.
     #[serde(skip)]
     Restore(Vec<(String, Option<Record>)>),
@@ -108,8 +114,15 @@ impl Draft {
             self.order.push(id.to_owned());
             self.before.insert(id.to_owned(), None);
         }
-        self.after
-            .insert(id.to_owned(), record.map(Record::normalized));
+        let mut record = record.map(Record::normalized);
+        if let Some(next) = &mut record
+            && self
+                .get(id)
+                .is_some_and(|old| next.base_revision > old.base_revision)
+        {
+            next.extra.remove(Record::RESTORE_INTENT);
+        }
+        self.after.insert(id.to_owned(), record);
     }
 
     /// Changes the record, creating it when absent.
@@ -267,6 +280,7 @@ impl Plan {
             Op::Reconcile(updates) => {
                 Reads::for_entries("reconcile", updates.iter().map(|u| id(&u.entry_id)))
             }
+            Op::RestoreIntent { observed, .. } => single("restore", &observed.entry_id),
             Op::Restore(rows) => Reads::for_entries("restore", rows.iter().map(|(key, _)| id(key))),
             Op::RestoreSource { observed, .. } => {
                 let mut keys = vec![id(&observed.entry_id)];
@@ -376,6 +390,22 @@ impl Plan {
                 if !commit_push::apply(writes, &mut draft, &mut blobs)? {
                     return Ok(None);
                 }
+            }
+            Op::RestoreIntent { observed, request } => {
+                let key = &observed.entry_id;
+                if draft.get(key) != Some(observed.as_ref()) {
+                    return Ok(None);
+                }
+                draft.update(key, |r| {
+                    if let Some(request) = request {
+                        r.extra.insert(
+                            Record::RESTORE_INTENT.into(),
+                            serde_json::Value::String(request.clone()),
+                        );
+                    } else {
+                        r.extra.remove(Record::RESTORE_INTENT);
+                    }
+                });
             }
             Op::RestoreSource { observed, previous } => {
                 let key = &observed.entry_id;

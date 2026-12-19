@@ -202,7 +202,7 @@ export class SynchVersionHistoryView extends ItemView {
       cls: "synch-history-row-title",
     });
     main.createDiv({
-      text: formatReason(version.reason),
+      text: version.op === "delete" ? t("version.deletedState") : formatReason(version.reason),
       cls: "synch-history-row-meta",
     });
 
@@ -217,7 +217,7 @@ export class SynchVersionHistoryView extends ItemView {
     });
 
     const button = buttons.createEl("button", {
-      text: restoreDisabled ? t("version.syncFirst") : t("version.restore"),
+      text: restoreDisabled ? t("version.syncFirst") : restoreAction(version),
       cls: "synch-history-restore",
     });
     button.disabled = restoreDisabled || this.loading;
@@ -238,10 +238,12 @@ export class SynchVersionHistoryView extends ItemView {
   }
 
   private async restoreVersion(version: SynchEntryVersion): Promise<void> {
+    const deleted = version.op === "delete";
+    const capturedAt = formatCapturedAt(version.capturedAt);
     const confirmed = await openConfirmModal(
       this.app,
-      t("version.restoreConfirm", { capturedAt: formatCapturedAt(version.capturedAt) }),
-      t("version.restore"),
+      t(deleted ? "version.deleteConfirm" : "version.restoreConfirm", { capturedAt }),
+      restoreAction(version),
     );
     if (!confirmed) {
       return;
@@ -251,7 +253,7 @@ export class SynchVersionHistoryView extends ItemView {
     this.render();
     try {
       await this.controller.restoreActiveFileVersion(version.versionId);
-      new Notice(t("version.restored"));
+      new Notice(t(deleted ? "version.fileDeleted" : "version.restored"));
       await this.refresh("manual");
     } catch (error) {
       new Notice(
@@ -276,6 +278,10 @@ export class SynchVersionHistoryView extends ItemView {
       );
     }
   }
+}
+
+function restoreAction(version: SynchEntryVersion): string {
+  return t(version.op === "delete" ? "version.deleteFile" : "version.restore");
 }
 
 function formatCapturedAt(value: number): string {

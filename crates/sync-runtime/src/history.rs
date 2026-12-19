@@ -16,7 +16,7 @@ pub struct Entry {
     pub revision: u64,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Version {
     pub version_id: String,

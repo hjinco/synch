@@ -2,50 +2,11 @@
 //! Missing history or overlapping edits use the device policy. A failed
 //! read, a changed source or insufficient capacity leaves the edit pending.
 use super::{changes::Action, *};
-use crate::{
-    history::{Cursor, Version},
-    text_merge::MergeFailure,
-};
+use crate::text_merge::MergeFailure;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
-    async fn retained_base(&self, entry: Id, revision: u64) -> Result<Option<Version>, H::Error> {
-        let mut before: Option<Cursor> = None;
-        loop {
-            self.check()?;
-            let request = serde_json::json!({"entryId":entry,"before":before,"limit":25});
-            let Some(page) = self
-                .blocks
-                .stage(ResourceStage::Http, self.blocks.host.versions(&request))
-                .await?
-            else {
-                return Ok(None);
-            };
-            if page.entry_id != entry.to_string()
-                || page.versions.len() > 25
-                || page.has_more != page.next_before.is_some()
-                || before
-                    .as_ref()
-                    .zip(page.next_before.as_ref())
-                    .is_some_and(|(prev, next)| next >= prev)
-            {
-                return Err(H::invalid("Invalid merge history"));
-            }
-            if let Some(version) = page
-                .versions
-                .into_iter()
-                .find(|v| v.source_revision == revision)
-            {
-                return Ok(Some(version));
-            }
-            if !page.has_more {
-                return Ok(None);
-            }
-            before = page.next_before;
-        }
-    }
-
     pub(super) async fn try_merge(
         &self,
         state: &StateRow,
@@ -80,8 +41,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         blocks.admit(source, false).await?;
         blocks.admit(path, false).await?;
-        let Some(base) = self
-            .retained_base(remote.entry_id, state.base.revision)
+        let Some(base) = blocks
+            .find_version(
+                remote.entry_id,
+                |v| v.source_revision == state.base.revision,
+                || self.check(),
+            )
             .await?
         else {
             return Ok(None);

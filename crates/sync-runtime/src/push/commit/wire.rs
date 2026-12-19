@@ -15,6 +15,10 @@ pub struct BatchReply {
 pub struct Reply {
     mutation_id: String,
     entry_id: String,
+    #[serde(default)]
+    restored_from_version_id: Value,
+    #[serde(default)]
+    restored_from_revision: Value,
     #[serde(flatten)]
     outcome: Outcome,
 }
@@ -70,6 +74,23 @@ pub(super) enum Decision {
 }
 
 impl Reply {
+    pub(crate) fn restore(
+        self,
+        entry: &str,
+        mutation: &str,
+        base: u64,
+        version: &str,
+        source: u64,
+    ) -> Result<Result<u64, ServerRejection>, &'static str> {
+        if matches!(self.outcome, Outcome::Accepted { .. })
+            && (self.restored_from_version_id.as_str() != Some(version)
+                || self.restored_from_revision.as_u64() != Some(source))
+        {
+            return Err("Mismatched restore acknowledgement");
+        }
+        self.single(entry, mutation, base)
+    }
+
     pub(crate) fn single(
         self,
         entry: &str,

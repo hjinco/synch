@@ -925,6 +925,26 @@ stage charged while checking the live source and verifying the move.
 For either policy, create the verified remote file only in a vacancy.
 A failed read never authorizes moving the local edit.
 
+### Restoring one version
+
+For a [v3 restore](../crates/sync-runtime/src/application/blocks/restore.rs),
+match the selection against the entry’s retained history and authenticate
+the original metadata. Seal new metadata for the next revision, preserving
+the original content reference and any unknown v2 length or digest. A
+deletion uses the current path and no content reference. Check both paths
+and hash the live file under a reservation before dispatch. Leave an
+occupied destination or a local edit untouched.
+
+Persist the request with the entry, outside the upload queue. An explicit
+retry within 24 hours reuses the same mutation ID, version ID, base, operation,
+reference and sealed metadata even if the history listing has expired.
+After expiry or a different selection, authenticate the current server
+revision and require the original base before replacing the request. Never
+rebase it automatically. A confirmed rejection clears the matching request.
+On acceptance, check the source version and revision in the reply and
+[pull the result](../crates/sync-runtime/src/application/blocks/session.rs).
+Advancing the local base clears the request in the same transaction.
+
 ### Competing moves
 
 [Compare each name and content change](../crates/sync-runtime/src/application/blocks/queue/changes/plan.rs)

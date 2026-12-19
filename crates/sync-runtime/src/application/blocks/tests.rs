@@ -54,6 +54,7 @@ struct Server {
     save_on_commit: Cell<Option<&'static str>>,
     cancelled: Cell<bool>,
     cancel_error: Cell<bool>,
+    restore_source: Cell<Option<u64>>,
     reject_once: Cell<Option<&'static str>>,
 }
 
@@ -395,7 +396,10 @@ impl Host for Client {
                 s.status.borrow()["root"]["blobId"]
             );
         } else {
-            assert!(m.get("versionId").is_none());
+            assert_eq!(
+                m.get("versionId").is_some(),
+                s.restore_source.get().is_some()
+            );
         }
         let revision = m["baseRevision"].as_u64().unwrap() + 1;
         if let Some(code) = s.reject_once.take() {
@@ -405,8 +409,12 @@ impl Host for Client {
             let reply = json!({"status":"rejected","entryId":m["entryId"],"mutationId":m["mutationId"],"code":code});
             return Ok(serde_json::from_value(json!({"results":[reply]})).unwrap());
         }
-        let ack = json!({"status":"accepted","entryId":m["entryId"],"mutationId":m["mutationId"],
+        let mut ack = json!({"status":"accepted","entryId":m["entryId"],"mutationId":m["mutationId"],
         "revision":if s.wrong_ack.get(){revision+1}else{revision},"cursor":33});
+        if let Some(revision) = s.restore_source.get() {
+            ack["restoredFromRevision"] = json!(revision);
+            ack["restoredFromVersionId"] = m["versionId"].clone();
+        }
         s.commit.replace(m);
         if let Some(status) = s.manifest_status.take() {
             s.status.replace(status);

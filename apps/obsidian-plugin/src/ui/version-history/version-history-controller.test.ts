@@ -3,10 +3,15 @@ import { TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { describe, expect, it, vi } from "bun:test";
 
 import { t } from "../../i18n";
-import { getCreatedElementTexts, resetObsidianMocks } from "../../test-stubs/obsidian";
+import {
+  buttonTexts, findLatestButton, getCreatedElementTexts, getNotices, resetObsidianMocks,
+} from "../../test-stubs/obsidian";
+import type { SynchEntryVersion } from "../contracts";
 import type { VersionHistorySyncPort } from "./sync-port";
 import { SynchVersionHistoryController } from "./version-history-controller";
-import { SYNCH_VERSION_HISTORY_VIEW_TYPE, SynchVersionHistoryView } from "./version-history-view";
+import {
+  SYNCH_VERSION_HISTORY_VIEW_TYPE, SynchVersionHistoryView, type VersionHistoryViewController,
+} from "./version-history-view";
 
 describe("SynchVersionHistoryController", () => {
   it("creates a right-side history leaf once and reuses it on repeated calls", async () => {
@@ -130,6 +135,41 @@ describe("SynchVersionHistoryController", () => {
     await refresh.mock.results[1].value;
     expect(getCreatedElementTexts()).toContain("This file has not synced yet.");
     expect(listVersions).toHaveBeenCalledExactlyOnceWith(file.path, null, 25);
+  });
+
+  it.each(["delete", "upsert"] as const)("confirms the effect of a %s version before restoring", async op => {
+    resetObsidianMocks();
+    const deleted = op === "delete";
+    const version: SynchEntryVersion = {
+      versionId: "version-1", sourceRevision: 1, op, hasBlob: !deleted, reason: "before_restore", capturedAt: 1,
+    };
+    const restoreActiveFileVersion = vi.fn<VersionHistoryViewController["restoreActiveFileVersion"]>(async () => {});
+    const view = new SynchVersionHistoryView(createLeaf("history"), {
+      listActiveFileVersions: async () => ({
+        status: "ready", path: "note.md", dirty: false, versions: [version], hasMore: false, nextBefore: null,
+      }),
+      previewActiveFileVersion: vi.fn<VersionHistoryViewController["previewActiveFileVersion"]>(),
+      restoreActiveFileVersion,
+    });
+    await view.onOpen();
+    const action = t(deleted ? "version.deleteFile" : "version.restore");
+    const capturedAt = new Date(version.capturedAt).toLocaleString();
+    expect(getCreatedElementTexts()).toContain(t(deleted ? "version.deletedState" : "version.beforeRestore"));
+    expect(getCreatedElementTexts()).toContain(action);
+
+    const cancelled = view["restoreVersion"](version);
+    const prompt = t(deleted ? "version.deleteConfirm" : "version.restoreConfirm", { capturedAt });
+    expect(getCreatedElementTexts()).toContain(prompt);
+    expect(buttonTexts()).toEqual([t("cancel"), action]);
+    await findLatestButton(t("cancel"))!.click();
+    await cancelled;
+    expect(restoreActiveFileVersion).not.toHaveBeenCalled();
+
+    const confirmed = view["restoreVersion"](version);
+    await findLatestButton(action)!.click();
+    await confirmed;
+    expect(restoreActiveFileVersion).toHaveBeenCalledExactlyOnceWith(version.versionId);
+    expect(getNotices()[0]?.message).toBe(t(deleted ? "version.fileDeleted" : "version.restored"));
   });
 
   it("includes current file text when previewing an active text version", async () => {

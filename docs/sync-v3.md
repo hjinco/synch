@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E10** alongside
+[engine integration TODO](#engine-integration-todo) at **E11** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -135,12 +135,12 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
 
 #### History and offline work
 
-- [ ] **E10. Restore one retained version.** Connect [history restore](../crates/sync-runtime/src/history/restore.rs)
-  to [v3 commits](../crates/sync-runtime/src/realtime/protocol/v3.rs)
-  with the source version ID and a durable mutation ID. Authenticate the
-  source and reuse its exact reference without a PUT. Test all three root
-  kinds, a tombstone, an expired source and a version from another entry.
-  Preserve [Auto labeling](#history) for conversion captures.
+- [x] **E10. Restore one retained version.** [Single-file restore](../crates/sync-runtime/src/application/blocks/restore.rs)
+  authenticates the selection and commits its original reference with
+  the version ID and a durable mutation ID. [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts)
+  cover all three root kinds without a PUT, restart, stale edits, foreign
+  versions and [Auto labeling](#history). [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/restore.rs)
+  cover tombstones, expired sources and receipt recovery.
 - [ ] **E11. Restore deleted entries in batches.** Reuse E10 for each
   item under the [commit and receipt rules](#upload-retry-and-commit).
   Mix successes, occupied paths and stale revisions. Interrupt after
@@ -389,6 +389,12 @@ internal. Display it as **Auto** in history lists and previews.
 Read each version in its own content format, including after a restore
 and another conversion. Keep v3 restore separate from preview and never
 submit a v3 version through a v2 restore request.
+
+For [one version of a live file](sync-runtime.md#restoring-one-version),
+restore the historical path only when it is free or still belongs to the
+same file. Label a deletion explicitly and confirm that restoring it
+will delete the current file on synced devices. Apply the accepted
+revision through ordinary pull, including the normal checks for local edits.
 
 ## 7. Quota and accounting
 

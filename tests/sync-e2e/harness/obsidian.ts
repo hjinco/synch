@@ -746,6 +746,161 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(await retry.store.readEntries(["all"])).toMatchObject([[{ baseRevision: 2, baseDeleted: true }]]);
     });
 
+    async function restorePair(size = 5, omitHash = false) {
+      return seedRestoreHistory(await setup(), "history.md", size, omitHash);
+    }
+
+    async function seedRestoreHistory(a: Replica, name: string, size: number, omitHash: boolean) {
+      const { seedLegacy } = await import("../fixed/legacy");
+      const before = encode("old text\n");
+      const current = new Uint8Array(size).fill(65);
+      await seedLegacy(server.baseUrl, a.remote, { [name]: before }, undefined, { omitHash });
+      await a.runtime.pullOnlyOnce();
+      await a.vault.save(name, current);
+      expect((await a.runtime.syncOnce(undefined)).complete).toBe(true);
+      const versions = async (client: Replica) => (await client.runtime.listEntryVersionsForPath(name, null, 25))!.versions;
+      const source = (await versions(a)).find(v => v.sourceRevision === 1)!;
+      expect(source).toMatchObject({ reason: "auto", contentRef: { rootKind: "whole" } });
+      return { a, name, before, current, versions, source };
+    }
+
+    function restoreRequests(client: Replica) {
+      return client.device.network.sent.map(frame => JSON.parse(frame))
+        .filter(frame => frame.type === "commit_mutations")
+        .flatMap(frame => frame.mutations)
+        .filter(item => item.versionId);
+    }
+
+    it.runIf(protocol === "v3").each([5, 8 * MiB + 1])(
+      "restores retained whole and v3 versions of %i bytes without uploading content", async size => {
+        const { a, name, before, current, versions, source } = await restorePair(size);
+        const peer = await setup(undefined, { remote: a.remote });
+        await peer.runtime.pullOnlyOnce();
+        const uploads = a.device.network.uploads.length;
+        await a.runtime.restoreEntryVersionForPath(name, source);
+        expect(await a.vault.adapter.readBytes(name)).toEqual(before);
+        await peer.runtime.pullOnlyOnce();
+        expect(await peer.vault.adapter.readBytes(name)).toEqual(before);
+        const previous = (await versions(a)).find(v => v.sourceRevision === 2)!;
+        expect(previous).toMatchObject({ reason: "before_restore", contentRef: { rootKind: size > 8 * MiB ? "manifest" : "block" } });
+        await a.runtime.restoreEntryVersionForPath(name, previous);
+        await peer.runtime.pullOnlyOnce();
+        for (const replica of [a, peer]) {
+          expect(hash(await replica.vault.adapter.readBytes(name))).toBe(hash(current));
+          expect(await replica.store.getCursor()).toBe(4);
+          expect(await replica.store.listDirtyEntries()).toEqual([]);
+          const [rows] = await replica.store.readEntries(["all"]);
+          expect(rows).toMatchObject([{ baseRevision: 4, baseHash: hash(current) }]);
+          expect(rows[0]).not.toHaveProperty("v3RestoreIntent");
+        }
+        const restores = restoreRequests(a);
+        expect(restores).toMatchObject([source, previous].map((v, index) => ({
+          op: "upsert", versionId: v.versionId, baseRevision: index + 2, contentRef: v.contentRef,
+        })));
+        expect(restores[0].mutationId).not.toBe(restores[1].mutationId);
+        for (const request of restores) {
+          expect(request).not.toHaveProperty("transferId");
+          expect(JSON.stringify(request)).not.toContain(name);
+        }
+        expect(a.device.network.uploads).toHaveLength(uploads);
+        expect(a.device.errors).toEqual([]);
+      },
+    );
+
+    it.runIf(protocol === "v3")("restores a legacy version without a digest only when its historical path is free", async () => {
+      const { a, name, source, before, current } = await restorePair(5, true);
+      const moved = "renamed.md";
+      await moveNote(a, name, moved, current);
+      expect((await a.runtime.syncOnce(undefined)).complete).toBe(true);
+      const occupant = encode("unrelated file");
+      await a.vault.save(name, occupant);
+      await expect(a.runtime.restoreEntryVersionForPath(moved, source)).rejects.toBeDefined();
+      expect(restoreRequests(a)).toHaveLength(0);
+      expect(await a.vault.adapter.readBytes(name)).toEqual(occupant);
+      expect(await a.vault.adapter.readBytes(moved)).toEqual(current);
+      await a.vault.remove(name);
+      await a.runtime.restoreEntryVersionForPath(moved, source);
+      expect(await a.vault.adapter.readBytes(name)).toEqual(before);
+      expect(await a.vault.adapter.exists(moved)).toBe(false);
+      expect(restoreRequests(a)).toHaveLength(1);
+    });
+
+    it.runIf(protocol === "v3")("reuses the same restore request after restart before local installation", async () => {
+      const { a, name, source, before } = await restorePair();
+      const transact = a.store.transactEntries.bind(a.store);
+      let interrupted = false;
+      a.store.transactEntries = async (reads, decide) => {
+        if (reads.op === "commitPush" && restoreRequests(a).length) {
+          interrupted = true;
+          throw new Error("Interrupted restore");
+        }
+        return transact(reads, decide);
+      };
+      await expect(a.runtime.restoreEntryVersionForPath(name, source)).rejects.toBeDefined();
+      a.store.transactEntries = transact;
+      expect(interrupted).toBe(true);
+      expect(restoreRequests(a)).toHaveLength(1);
+      await a.close();
+      const next = await setup(undefined, a);
+      await next.runtime.restoreEntryVersionForPath(name, source);
+      expect(restoreRequests(next)).toEqual(restoreRequests(a));
+      expect(await next.store.getCursor()).toBe(3);
+      expect(await next.vault.adapter.readBytes(name)).toEqual(before);
+      expect(next.device.network.uploads).toHaveLength(0);
+    });
+
+    it.runIf(protocol === "v3")("rejects foreign, missing and altered restore sources and protects local edits", async () => {
+      const { a, name, source } = await restorePair();
+      const other = await seedRestoreHistory(a, "other.md", 5, false);
+      for (const invalid of [
+        other.source,
+        { ...source, versionId: other.source.versionId },
+        { ...source, versionId: crypto.randomUUID() },
+        { ...source, encryptedMetadata: other.source.encryptedMetadata },
+        { ...source, rootCipherBytes: 1 },
+      ]) {
+        await expect(a.runtime.restoreEntryVersionForPath(name, invalid)).rejects.toBeDefined();
+      }
+      const edited = encode("unsynced");
+      await a.vault.save(name, edited);
+      await a.runtime.reconcileOnce();
+      await expect(a.runtime.restoreEntryVersionForPath(name, source)).rejects.toBeDefined();
+      expect(await a.vault.adapter.readBytes(name)).toEqual(edited);
+      expect(restoreRequests(a)).toEqual([]);
+      expect(await a.store.getCursor()).toBe(4);
+    });
+
+    it.runIf(protocol === "v3")("keeps an edit made while the server is receiving a restore", async () => {
+      const { a, name, source } = await restorePair();
+      const edited = encode("edit during restore");
+      const gate = a.device.network.holdNextCommit();
+      const restore = a.runtime.restoreEntryVersionForPath(name, source);
+      try {
+        await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
+        await a.vault.save(name, edited);
+      } finally {
+        gate.release();
+      }
+      await expect(restore).rejects.toBeDefined();
+      expect(await a.vault.adapter.readBytes(name)).toEqual(edited);
+      expect(restoreRequests(a)).toHaveLength(1);
+    });
+
+    it.runIf(protocol === "v3")("never rebases a stale restore onto another device's edit", async () => {
+      const { a, name, source } = await restorePair();
+      const peer = await setup(undefined, { remote: a.remote });
+      await peer.runtime.pullOnlyOnce();
+      const newer = encode("updated by another device");
+      await peer.vault.save(name, newer);
+      expect((await peer.runtime.syncOnce(undefined)).complete).toBe(true);
+      await expect(a.runtime.restoreEntryVersionForPath(name, source)).rejects.toBeDefined();
+      expect(restoreRequests(a)).toMatchObject([{ baseRevision: 2 }]);
+      await a.runtime.pullOnlyOnce();
+      expect(await a.vault.adapter.readBytes(name)).toEqual(newer);
+      expect(await a.store.getCursor()).toBe(3);
+      expect(restoreRequests(a)).toHaveLength(1);
+    });
+
     it.runIf(protocol === "v3")("replays the original receipt when a later edit hides an interrupted acknowledgement", async () => {
       const b = await setup();
       const name = "receipt.md";

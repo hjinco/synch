@@ -83,6 +83,17 @@ impl Listed {
 }
 
 impl Page {
+    pub(super) fn single_live(mut self, request: &Request) -> Result<Remote, &'static str> {
+        self.validate(request, 0)?;
+        if self.has_more || self.entries.len() != 1 {
+            return Err("Incomplete restore snapshot");
+        }
+        self.entries
+            .pop()
+            .and_then(Listed::live)
+            .ok_or("Missing restore base")
+    }
+
     fn validate(&self, request: &Request, floor: u64) -> Result<(), &'static str> {
         let invalid = "Invalid v3 entry snapshot";
         if self.target_cursor < floor

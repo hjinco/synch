@@ -155,6 +155,19 @@ impl Transport for Session {
         use sync_runtime::scheduler::connection::Socket as _;
         Ok(self.socket.negotiated()?.protocol)
     }
+    async fn restore_v3(
+        &self,
+        path: &str,
+        entry: &Entry,
+        version: &Version,
+    ) -> Result<(), JsValue> {
+        use sync_runtime::application::blocks::Session as _;
+        Box::pin(
+            self.run
+                .restore_retained(&self.socket, path, entry, version),
+        )
+        .await
+    }
     type Value = JsValue;
     async fn request(
         &self,
