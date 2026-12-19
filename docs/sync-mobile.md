@@ -58,7 +58,8 @@ for normal and exclusive admission.
 These checks measure calls and charged bytes. A file can grow between
 the last stat and `readBinary`, so the host may allocate more than the
 grant before Synch can reject the result. Measure actual memory and UI
-responsiveness on devices in V09.
+responsiveness on devices during [V09](sync-runtime.md#phase-2-integrate-v3)
+once v3 is feature complete and before release.
 
 ## Validation
 

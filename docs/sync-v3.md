@@ -2,10 +2,10 @@
 
 **Updated 2026-12-18** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
 
-**Start with the [runtime foundation TODO](sync-runtime.md#phase-1-runtime-foundation).**
-Exercise the existing v3 paths under fixed resource limits before expanding
-the client engine. Follow [Phase 2](sync-runtime.md#phase-2-integrate-v3)
-alongside the protocol, server and rollout work below.
+The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
+[V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue
+[engine integration](#2-engine-integration) alongside protocol and server
+work. Keep running automated checks during development.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
 switch when their operators upgrade. During the [grace period](#self-hosted-upgrade-grace-period),
@@ -472,7 +472,9 @@ the grace period.
 
 ### Rollout sequence
 
-1. **Verify the plugin and CLI end to end.** Test both protocols and the
+1. **Verify the plugin and CLI end to end.** Once v3 is feature complete,
+   run [V09 on real devices](sync-runtime.md#validation) before release
+   and before changing production defaults. Test both protocols and the
    transition to v3. Initialize both durable cursors from the last safe
    checkpoint. Exercise paged reconciliation, interruption, moves,
    reinclusion and pending v2 work on CLI, desktop and mobile. Verify

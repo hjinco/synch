@@ -15,8 +15,9 @@ state and compatibility rules throughout the rollout.
 
 ## Implementation TODO
 
-Start at the first unchecked item. Complete one item at a time and record
-the test or measurement that demonstrates it. Keep unsupported device
+Start at the first unchecked item whose prerequisites are met. Complete
+one item at a time and record the test or measurement that demonstrates
+it. Keep unsupported device
 paths disabled and record missing device evidence explicitly. See
 [validation](#validation) for shared checks.
 
@@ -179,11 +180,14 @@ These tasks cover client resource safety. The other v3 release checks still appl
   [Settings](../crates/sync-runtime/src/operations/tests/config_restore.rs)
   and [recovery](../apps/obsidian-plugin/src/adapters/replacements/replacements.test.ts)
   recheck local state after admission.
-- [ ] **V09. Validate host profiles.** Run the [device checks](#validation)
-  for CLI, desktop and [plugin-only mobile](sync-v3.md#11-plugin-only-mobile-support).
+- [ ] **V09. Validate host profiles (deferred until v3 is feature complete).**
+  Continue [v3 implementation](sync-v3.md#2-engine-integration) now.
+  Before release or any change to production defaults, run the
+  [device checks](#validation) for CLI, desktop and
+  [plugin-only mobile](sync-v3.md#11-plugin-only-mobile-support).
   Record the supported operations, measured peaks and largest safe snapshot
-  per profile. Compare pending files and note latency with the current client
-  before switching defaults. Exercise [rollback](#rollout-and-rollback)
+  per profile. Compare pending files and note latency with the current client.
+  Exercise [rollback](#rollout-and-rollback)
   with a pending edit and an interrupted installation.
 
 ### Phase 3. Tune from measurements
