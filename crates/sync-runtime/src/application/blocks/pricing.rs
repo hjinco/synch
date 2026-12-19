@@ -17,14 +17,23 @@ pub(super) struct UploadCost {
     pub verification_limit: u64,
 }
 
+// Old v2 rows can predate size tracking. Reserve the full buffered
+// verification window in that case. Snapshot readers stat the live file
+// against this allowance before GET, native staged writes hash in windows.
+pub(super) fn previous_limit(row: &Row) -> u64 {
+    if let Some(info) = &row.v3 {
+        return info.length.unwrap_or(u64::MAX);
+    }
+    row.local_size
+        .filter(|&n| crate::is_safe_size(n))
+        .map_or(MAX_BLOCK as u64, |n| n as u64)
+}
+
 impl<H: Host, T> Blocks<'_, H, T> {
     /// The slot covers block processing and text conversion. The snapshot
     /// and its bridge copy can be as large as either side of a replacement.
     pub(super) fn install_cost(&self, length: u64, previous: Option<&Row>) -> Option<(u64, u64)> {
-        let limit = previous
-            .and_then(|r| r.v3.as_ref()?.length)
-            .unwrap_or(0)
-            .max(length);
+        let limit = previous.map_or(0, previous_limit).max(length);
         let bytes = match self.host.reader() {
             Some(manifest::Reader::Snapshot { limit: max }) => {
                 if limit > max.min(MAX_BLOCK as u64) {

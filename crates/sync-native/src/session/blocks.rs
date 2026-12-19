@@ -193,6 +193,25 @@ impl blocks::Host for Direct {
     fn staging_full(error: &Error) -> bool {
         matches!(error, Error::StagingFull)
     }
+    fn can_read_whole(&self, _: sync_runtime::transport::v3::Whole) -> bool {
+        true
+    }
+    async fn read_whole(
+        &self,
+        object: sync_runtime::transport::v3::Whole,
+        path: &str,
+        usage: blocks::WholeUse,
+        work: &impl blocks::WholeWork<Self>,
+        admit: impl Fn() -> Result<NegotiatedSession> + 'static,
+    ) -> Result<(impl blocks::WholeStage<Self>, sync_content::v3::FileDigest)> {
+        download::legacy::read(self, object, path, usage, work, move || {
+            if admit()?.protocol != sync_runtime::realtime::SyncProtocol::V3 {
+                return Err(invalid("Legacy read requires a v3 session"));
+            }
+            Ok(())
+        })
+        .await
+    }
     async fn begin_download(
         &self,
         grant: &ContentReservation<Self::Bytes, Self::Error>,

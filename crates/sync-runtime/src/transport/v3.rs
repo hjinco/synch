@@ -1,6 +1,8 @@
 //! Individual v3 HTTP operations. Only the small request description crosses
 //! the JSON bridge. Ciphertext stays in the caller's native buffer.
 mod download;
+mod whole;
+pub use whole::Whole;
 mod upload;
 pub use download::{Read, direct};
 pub use upload::{Child, Intent, MemberKind, ObjectKind, Root, Upload};

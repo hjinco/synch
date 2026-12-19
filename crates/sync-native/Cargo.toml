@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 bytes = "1.9"
 sync-content = { path = "../sync-content" }
-sync-platform = { path = "../sync-platform", features = ["native-crypto"] }
+sync-platform = { path = "../sync-platform", features = ["native-crypto", "native-stream"] }
 sync-resources = { path = "../sync-resources" }
 sha2 = "0.10"
 zeroize = { version = "1", features = ["serde"] }

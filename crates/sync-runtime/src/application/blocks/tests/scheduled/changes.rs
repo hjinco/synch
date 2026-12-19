@@ -1,4 +1,5 @@
 use super::*;
+use crate::mutation::Writer as _;
 const MOVED: &str = "folder/moved.md";
 impl Client {
     fn change(&self, destination: Option<(&str, &[u8])>) {
@@ -602,4 +603,49 @@ fn conflicts_stay_in_place_if_the_incoming_copy_cannot_fit() {
     assert_eq!(reader.writer().files.borrow().len(), 1);
     assert_eq!(reader.state(), before);
     assert_eq!(reader.0.cursor.get(), 33);
+}
+
+#[test]
+fn a_whole_restore_cannot_displace_a_pending_edit_or_deletion() {
+    for delete in [false, true] {
+        let server = Rc::default();
+        let sender = Client::new(&server);
+        sender.push(0, b"base").unwrap();
+        let reader = Client::new(&server);
+        server.page(33, true);
+        block_on(reader.queue().pull(None)).unwrap();
+        if delete {
+            reader.change(None);
+        } else {
+            reader.edit(b"edit");
+        }
+        let before = reader.state();
+        let files = reader.writer().files.borrow().clone();
+        let root = id(7);
+        let rev = Revision {
+            entry_id: id(2),
+            op: Operation::Upsert,
+            revision: 2,
+            content_ref: Some(ContentRef::WholeV2(root)),
+        };
+        let encrypted = block_on(Local(&reader).seal_draft(
+            rev,
+            &Metadata {
+                path: PATH.into(),
+                content_key_version: Some(KeyVersion::MIN),
+                length: Some(10),
+                sha256: Some([2; 32]),
+            },
+        ))
+        .unwrap();
+        server.pages.borrow_mut().push_back(json!({"targetCursor":34,"hasMore":false,"entries":[{
+            "entryId":id(2),"updatedSeq":34,"updatedAt":8,"deleted":false,"revision":2,"encryptedMetadata":encrypted,
+            "contentRef":{"rootId":root,"rootKind":"whole"},"rootCipherBytes":43
+        }]}));
+        block_on(reader.queue().pull(None)).unwrap();
+        assert_eq!(reader.state(), before);
+        assert_eq!(*reader.writer().files.borrow(), files);
+        assert_eq!(reader.0.cursor.get(), 33);
+        assert_eq!(server.gets.get(), 1);
+    }
 }

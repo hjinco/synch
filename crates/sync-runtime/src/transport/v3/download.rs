@@ -2,11 +2,15 @@ use super::{Id, Request, Result, page_query};
 use serde_json::json;
 use sync_content::ContentRef;
 
-fn revision_number(revision: u64) -> Result<()> {
+pub(super) fn revision_number(revision: u64) -> Result<()> {
     (1..=crate::MAX_SAFE_INTEGER)
         .contains(&revision)
         .then_some(())
         .ok_or("Invalid read revision")
+}
+
+pub(super) fn object_path(root: Id, entry: Id, revision: u64) -> String {
+    format!("roots/{root}/objects/{root}?entryId={entry}&revision={revision}")
 }
 
 /// Whole-file and block roots have no device lease. A large legacy envelope
@@ -18,14 +22,15 @@ pub fn direct(
     limit: usize,
 ) -> Result<Request> {
     revision_number(revision)?;
-    let (ContentRef::WholeV2(root) | ContentRef::Block(root)) = reference else {
-        return Err("Manifest requires a read lease");
-    };
-    Request::new(
-        "GET",
-        format!("roots/{root}/objects/{root}?entryId={entry}&revision={revision}"),
-    )
-    .download(limit)
+    match reference {
+        ContentRef::WholeV2(root) => {
+            super::Whole::new(entry, revision, root, limit as u64, None)?.buffered_request()
+        }
+        ContentRef::Block(root) => {
+            Request::new("GET", object_path(root, entry, revision)).download(limit)
+        }
+        ContentRef::Manifest(_) => Err("Manifest requires a read lease"),
+    }
 }
 
 #[derive(Clone, Copy)]

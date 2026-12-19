@@ -18,6 +18,8 @@ struct Token {
     vault_id: String,
     local_vault_id: String,
 }
+const TIMEOUT: Duration = Duration::from_secs(60);
+
 pub struct Access {
     #[cfg(synch_fixed_e2e)]
     pub(crate) probe: Option<crate::session::fixed_e2e::Probe>,
@@ -30,7 +32,7 @@ pub struct Access {
     tasks: Option<LocalTasks<Error>>,
     token: RefCell<Option<Rc<Token>>>,
 }
-fn network(e: reqwest::Error) -> Error {
+pub(crate) fn network(e: reqwest::Error) -> Error {
     Error::Connection(e.without_url().to_string())
 }
 async fn rejected(response: Response) -> Error {
@@ -67,7 +69,8 @@ impl Access {
             tasks: None,
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(60))
+                .connect_timeout(TIMEOUT)
+                .read_timeout(TIMEOUT)
                 .build()
                 .map_err(network)?,
             base,
@@ -125,6 +128,7 @@ impl Access {
         let response = self
             .client
             .post(format!("{}/v1/sync/token", self.base))
+            .timeout(TIMEOUT)
             .bearer_auth(self.session.as_str())
             .json(&json!({"vaultId":self.vault,"localVaultId":self.local}))
             .send()
@@ -184,7 +188,7 @@ impl Access {
                         .header("x-blob-size", bytes.len())
                         .body(bytes.clone());
                 }
-                request
+                request.timeout(TIMEOUT)
             })
             .await?;
         if !response.status().is_success() {
@@ -218,6 +222,32 @@ impl Access {
         }
         unreachable!()
     }
+    pub(crate) async fn whole(
+        &self,
+        object: v3::Whole,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Response> {
+        let url = format!("{}{}", self.base.trim_end_matches('/'), object.path());
+        // A healthy whole-file transfer can last longer than a minute.
+        // Keep the connection and idle-read deadlines, without a total cap.
+        let response = self.authorized(check, || self.client.get(&url)).await?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            let bytes = bounded(response, CONTROL_LIMIT).await?;
+            return Err(remote_error(
+                status,
+                serde_json::from_slice(&bytes).unwrap_or_default(),
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|n| n != object.stored())
+        {
+            return Err(Error::Local("Unexpected legacy response size".into()));
+        }
+        Ok(response)
+    }
+
     pub async fn download(&self, id: &str, check: &dyn Fn() -> Result<()>) -> Result<Vec<u8>> {
         Ok(self
             .blob(id, None, check)
@@ -302,7 +332,7 @@ impl v3::Host for Access {
         let body = body.map(|bytes| self.body(bytes.clone(), hold.clone()));
         let response = self
             .authorized(&check, || {
-                let mut builder = self.client.request(method.clone(), &url);
+                let mut builder = self.client.request(method.clone(), &url).timeout(TIMEOUT);
                 for (&key, value) in request.headers() {
                     builder = builder.header(key, value);
                 }

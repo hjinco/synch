@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 use sync_content::v3::PAGE_SIZE;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    pub(in crate::application::blocks) async fn install_manifest(
+    pub(in crate::application::blocks) async fn install_staged(
         &self,
-        target: &File,
+        target: &Target,
         remote: &Remote,
         old: Option<StateRow>,
-        row: RemoteRow,
+        mut row: RemoteRow,
         replay: bool,
         guard: crate::coordinator::Guard,
     ) -> Result<bool, H::Error> {
@@ -51,33 +51,63 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !self.can_install(&row, intent.local.as_ref()) {
             return Ok(false);
         }
-        if !replay {
+        // A failed legacy GET must not leave a pending installation that
+        // hides a newer revision. Journal it only after authentication.
+        let mut observed = old;
+        if !replay && matches!(target.payload, Payload::Manifest(_)) {
             intent.remote = Some(row.clone());
-            self.persist(old, intent.clone().into()).await?;
+            self.persist(observed, intent.clone().into()).await?;
+            observed = Some(intent.clone());
         }
         drop(guard);
 
-        let stage = self
-            .stage(
-                ResourceStage::Disk,
-                self.host
-                    .begin_download(self.grant()?, path, target.file, expected.is_some()),
-            )
-            .await?;
-        let root = *remote.content_ref.root_id();
-        let mut lease = Lease::new(self, path, false, root, entry, target.revision.revision)?;
-        let result = lease
-            .download(target.file, remote.root_cipher_bytes as usize, stage)
-            .await;
-        let stage = lease.finish(result).await?;
-
+        enum Ready<M, W> {
+            Manifest(M),
+            Whole(W),
+        }
+        let stage = match target.payload {
+            Payload::Direct(_) => return Err(H::invalid("Unexpected direct block")),
+            Payload::Manifest(file) => {
+                let stage = self
+                    .stage(
+                        ResourceStage::Disk,
+                        self.host
+                            .begin_download(self.grant()?, path, file, expected.is_some()),
+                    )
+                    .await?;
+                let root = *remote.content_ref.root_id();
+                let mut lease =
+                    Lease::new(self, path, false, root, entry, target.revision.revision)?;
+                let result = lease
+                    .download(file, remote.root_cipher_bytes as usize, stage)
+                    .await;
+                Ready::Manifest(lease.finish(result).await?)
+            }
+            Payload::Whole(object) => {
+                let (stage, file) = self
+                    .fetch_whole(
+                        object,
+                        path,
+                        WholeUse::Install {
+                            replacing: expected.is_some(),
+                        },
+                    )
+                    .await?;
+                row.hash = Some(digest(&file.sha256));
+                Ready::Whole(stage)
+            }
+        };
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
-        if self.snapshot(entry, path).await?.as_ref() != Some(&intent) {
+        if self.snapshot(entry, path).await? != observed {
             return Err(H::invalid("Changed manifest destination"));
         }
         if !self.can_install(&row, intent.local.as_ref()) {
             return Ok(false);
+        }
+        if !replay && matches!(target.payload, Payload::Whole(_)) {
+            intent.remote = Some(row.clone());
+            self.persist(observed, intent.clone().into()).await?;
         }
         if expected.is_none() {
             vault::parents(self.host.writer(), path).await?;
@@ -93,10 +123,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 if !self.can_install(&row, intent.local.as_ref()) {
                     return Ok(false);
                 }
-                if !stage
-                    .publish(&self.host, path, expected.as_deref(), operation)
-                    .await?
-                {
+                let applied = match stage {
+                    Ready::Manifest(stage) => {
+                        stage
+                            .publish(&self.host, path, expected.as_deref(), operation)
+                            .await?
+                    }
+                    Ready::Whole(stage) => {
+                        stage
+                            .publish(&self.host, path, expected.as_deref(), operation)
+                            .await?
+                    }
+                };
+                if !applied {
                     return Ok(false);
                 }
                 if matches!(self.host.writes(path).manifest, Some(Sink::Private { .. })) {

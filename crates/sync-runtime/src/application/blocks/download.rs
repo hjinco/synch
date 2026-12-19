@@ -17,10 +17,42 @@ pub struct Remote {
     pub updated_at: f64,
 }
 
+pub(super) enum Payload {
+    Direct(Block),
+    Manifest(FileDigest),
+    Whole(http::Whole),
+}
+
+pub(super) struct Target {
+    pub revision: Revision,
+    pub path: String,
+    pub payload: Payload,
+    pub row: RemoteRow,
+}
+
+impl Target {
+    pub(super) fn resources(&self) -> Resources {
+        Resources {
+            entries: vec![self.row.entry_id.clone()],
+            paths: vec![self.path.clone()],
+        }
+    }
+    fn length(&self) -> u64 {
+        match self.payload {
+            Payload::Direct(block) => block.length.into(),
+            Payload::Manifest(file) => file.length,
+            Payload::Whole(object) => object.length(),
+        }
+    }
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    pub(super) async fn authenticate(&self, remote: &Remote) -> Result<File, H::Error> {
+    pub(super) async fn authenticate(&self, remote: &Remote) -> Result<Target, H::Error> {
         if remote.deleted || !crate::is_safe_size(remote.updated_at) {
             return Err(H::invalid("Invalid file revision"));
+        }
+        if let ContentRef::WholeV2(root) = remote.content_ref {
+            return self.authenticate_whole(remote, root).await;
         }
         let revision = Revision {
             entry_id: remote.entry_id,
@@ -50,20 +82,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if meta.content_key_version != Some(self.version) || !valid_size {
             return Err(H::invalid("Incompatible content key or root size"));
         }
-        Ok(File {
+        let target = File {
             revision,
             file,
             path: meta.path,
             version: self.version,
+        };
+        let payload = match remote.content_ref {
+            ContentRef::Block(_) => Payload::Direct(target.direct().map_err(H::invalid)?),
+            ContentRef::Manifest(_) => Payload::Manifest(file),
+            ContentRef::WholeV2(_) => return Err(H::invalid("Expected a v3 root")),
+        };
+        Ok(Target {
+            revision,
+            row: target.row(remote.updated_at),
+            path: target.path,
+            payload,
         })
     }
 
     async fn fetch(
         &self,
         remote: &Remote,
-        target: &File,
+        path: &str,
+        block: Block,
     ) -> Result<crate::blob::VerifiedContent<H::Bytes>, H::Error> {
-        let path = &target.path;
         let request = http::direct(
             remote.content_ref,
             remote.entry_id,
@@ -80,7 +123,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 self.host
                     .cipher()
                     .v3(self.vault, self.version)
-                    .open_direct(target.direct().map_err(H::invalid)?, &bytes),
+                    .open_direct(block, &bytes),
             )
             .await?;
         Ok(content)
@@ -103,15 +146,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn install_authenticated(
         &self,
         remote: &Remote,
-        target: File,
+        target: Target,
     ) -> Result<bool, H::Error> {
         let path = &target.path;
+        if let Payload::Whole(object) = target.payload
+            && !self.host.can_read_whole(object)
+        {
+            return Ok(false);
+        }
         self.admit(path, false).await?;
         let observed = store::by_id(self.tables, remote.entry_id.to_string())
             .await
             .map_err(Into::into)?
             .map(|record| record.state());
-        let length = target.file.length;
+        let length = target.length();
         let previous = observed.as_ref().and_then(|s| s.local.as_ref());
         let new_note = observed.as_ref().is_none_or(|state| {
             state.base.revision == 0 && state.local.is_none() && state.dirty.is_none()
@@ -164,7 +212,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let (Some(path), Some(info)) = (row.path.as_deref(), row.v3.as_ref()) else {
             return false;
         };
-        let previous = local.map(|l| l.v3.as_ref().and_then(|v| v.length).unwrap_or(u64::MAX));
+        let previous = local.map(pricing::previous_limit);
         info.length.is_some_and(|length| {
             self.host.writes(path).installs(
                 path,
@@ -179,11 +227,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     async fn install_reserved(
         &self,
         remote: &Remote,
-        target: File,
+        target: Target,
         observed: Option<StateRow>,
     ) -> Result<bool, H::Error> {
         let path = &target.path;
-        let row = target.row(remote.updated_at);
+        let row = target.row.clone();
         let resources = target.resources();
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
@@ -259,7 +307,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 && self
                     .host
                     .reader()
-                    .is_some_and(|r| r.verifies(target.file.length))
+                    .is_some_and(|r| r.verifies(target.length()))
             {
                 let hash = self
                     .stage(ResourceStage::ReadAndHash, self.host.local_hash(path))
@@ -279,13 +327,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !available {
             return Ok(false);
         }
-        if matches!(remote.content_ref, ContentRef::Manifest(_)) {
+        let Payload::Direct(block) = target.payload else {
             return self
-                .install_manifest(&target, remote, old, row, replay, guard)
+                .install_staged(&target, remote, old, row, replay, guard)
                 .await;
-        }
+        };
         drop(guard);
-        let content = self.fetch(remote, &target).await?;
+        let content = self.fetch(remote, path, block).await?;
         let plain = self.grant()?.hold(content.bytes().capacity_bytes())?;
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;

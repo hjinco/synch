@@ -35,6 +35,14 @@ impl fmt::Display for CryptoError {
 
 impl std::error::Error for CryptoError {}
 
+fn derive(secret: &[u8], info: &str) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let mut key = Zeroizing::new([0; 32]);
+    Hkdf::<Sha256>::new(None, secret)
+        .expand(info.as_bytes(), key.as_mut())
+        .map_err(|_| CryptoError::KeyLength)?;
+    Ok(key)
+}
+
 impl Crypto for NativeCrypto {
     type Error = CryptoError;
     type Bytes = Vec<u8>;
@@ -47,10 +55,7 @@ impl Crypto for NativeCrypto {
         info: &str,
     ) -> Result<Aes256Gcm, CryptoError> {
         // An empty salt equals HashLen zero bytes in HKDF (RFC 5869).
-        let mut key = Zeroizing::new([0; 32]);
-        Hkdf::<Sha256>::new(None, secret)
-            .expand(info.as_bytes(), key.as_mut())
-            .map_err(|_| CryptoError::KeyLength)?;
+        let key = derive(secret, info)?;
         Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| CryptoError::KeyLength)
     }
 
@@ -139,5 +144,60 @@ impl<E> Crypto for MappedCrypto<E> {
     }
     fn random(&self, out: &mut [u8]) -> Result<(), E> {
         NativeCrypto.random(out).map_err(self.0)
+    }
+}
+
+#[cfg(feature = "native-stream")]
+pub struct GcmOpener(openssl::symm::Crypter);
+
+#[cfg(feature = "native-stream")]
+impl<E> crate::StreamingCrypto for MappedCrypto<E> {
+    type Opener = GcmOpener;
+
+    fn start_open(
+        &self,
+        secret: &Self::Secret,
+        info: &str,
+        nonce: &[u8; AES_GCM_NONCE_BYTES],
+        aad: &[u8],
+    ) -> Result<GcmOpener, E> {
+        use openssl::symm::{Cipher, Crypter, Mode};
+        let key = derive(secret, info).map_err(self.0)?;
+        let mut ctx = Crypter::new(
+            Cipher::aes_256_gcm(),
+            Mode::Decrypt,
+            key.as_ref(),
+            Some(nonce),
+        )
+        .map_err(|_| (self.0)(CryptoError::Open))?;
+        ctx.aad_update(aad)
+            .map_err(|_| (self.0)(CryptoError::Open))?;
+        Ok(GcmOpener(ctx))
+    }
+}
+
+#[cfg(feature = "native-stream")]
+impl GcmOpener {
+    /// Output is unauthenticated and must be quarantined until finish.
+    pub fn update(&mut self, input: &[u8], output: &mut [u8]) -> Result<(), CryptoError> {
+        if output.len() < input.len() || input.len() > i32::MAX as usize {
+            return Err(CryptoError::Open);
+        }
+        let count = self
+            .0
+            .update(input, output)
+            .map_err(|_| CryptoError::Open)?;
+        (count == input.len())
+            .then_some(())
+            .ok_or(CryptoError::Open)
+    }
+
+    pub fn finish(mut self, tag: &[u8; crate::AES_GCM_TAG_BYTES]) -> Result<(), CryptoError> {
+        self.0.set_tag(tag).map_err(|_| CryptoError::Open)?;
+        let count = self
+            .0
+            .finalize(&mut [0; 16])
+            .map_err(|_| CryptoError::Open)?;
+        (count == 0).then_some(()).ok_or(CryptoError::Open)
     }
 }

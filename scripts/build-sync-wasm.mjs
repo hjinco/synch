@@ -29,7 +29,7 @@ const buildEnv = {
 };
 const cargoBuild = ["build", "--locked", "--target", "wasm32-unknown-unknown", "--target-dir", target];
 run("cargo", [...cargoBuild, "--release", "-p", "sync-runtime-wasm", "--lib",
-  ...(fixedTest ? [] : ["--example", "crypto_fixtures"])], buildEnv);
+  "--example", "crypto_fixtures"], buildEnv);
 run("cargo", [...cargoBuild, "--profile", "vault-crypto-release", "-p", "vault-crypto"], buildEnv);
 // Multiple consumers can build concurrently in the same workspace.
 const out = mkdtempSync(join(target, "sync-runtime-bindings-"));
@@ -98,8 +98,8 @@ export function createVaultBindings() {
 const modules = [
   ["vault-bindings", "vault-crypto-release/vault_crypto.wasm", fixedTest ? target : join(root, "packages/vault-crypto/src/wasm")],
   ["bindings", "release/sync_runtime_wasm.wasm", fixedTest ? target : wasm],
+  ["crypto-fixtures", "release/examples/crypto_fixtures.wasm", fixedTest ? target : join(runtime, "tests/wasm")],
 ];
-if (!fixedTest) modules.push(["crypto-fixtures", "release/examples/crypto_fixtures.wasm", join(runtime, "tests/wasm")]);
 for (const [name, module, dest] of modules) {
   const isVaultCrypto = name === "vault-bindings";
   run("wasm-bindgen", [

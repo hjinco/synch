@@ -114,3 +114,16 @@ pub trait Executor: Clone + 'static {
     /// Schedule on a later turn of the runtime thread.
     fn spawn(&self, task: impl Future<Output = ()> + 'static);
 }
+
+/// Optional native opener for one legacy GCM message. Intermediate output
+/// must stay in private storage until final authentication succeeds.
+pub trait StreamingCrypto: Crypto {
+    type Opener;
+    fn start_open(
+        &self,
+        secret: &Self::Secret,
+        info: &str,
+        nonce: &[u8; AES_GCM_NONCE_BYTES],
+        aad: &[u8],
+    ) -> Result<Self::Opener, Self::Error>;
+}

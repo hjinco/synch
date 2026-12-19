@@ -145,10 +145,15 @@ These tasks cover client resource safety. The other v3 release checks still appl
   check installation, interrupted copies and the first unresolved sequence.
   [CLI recovery](../crates/sync-native/src/vault/staging/recovery.rs) checks
   file identity and contents before removing an interrupted installation copy.
-- [ ] **V07. Authenticate legacy downloads.** Implement [legacy reads](#legacy-reads)
-  for current and retained revisions on the CLI and both plugin platforms.
-  Verify request limits, existing vectors, corrupt tags, interruption and
-  recovery. Keep the current buffered installation limit until V07.2.
+- [x] **V07. Authenticate legacy downloads.** The [shared reader](../crates/sync-runtime/src/application/blocks/legacy.rs)
+  authenticates current and retained revisions before installation or
+  consumption. The [CLI](../crates/sync-native/src/session/blocks/download/legacy.rs)
+  uses 256 KiB windows and private staging. The plugin uses a server-limited
+  GET and keeps the buffered file cap until V07.2. [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/legacy.rs)
+  cover missing digests, damaged tags, retained reads and v2 bases.
+  [Both servers](../apps/api/test/helpers/v3-transfer-checks.ts) enforce
+  the requested limit. [Fixed tests](../tests/sync-e2e/fixed/transfers.test.ts)
+  cover genuine v2 uploads, cancellation during GET and WebCrypto, and retry.
 - [ ] **V07.1. Admit one oversized operation.** Implement [exclusive
   admission](#exclusive-admission) in the shared budget. Test fairness,
   cancellation, late releases, restart and overage accounting.
@@ -160,7 +165,9 @@ These tasks cover client resource safety. The other v3 release checks still appl
   to discovery, hashing, upload, change detection, replacement, moves,
   deletion and recovery. Round-trip a large file after a restart on both
   protocols. Preserve concurrent edits and the first unresolved cursor.
-- [ ] **V08. Cover remaining consumers.** Audit history, preview, merge,
+- [ ] **V08. Cover remaining consumers.** Connect history, preview and merge
+  to verified retained reads. Resolve pending edits and deletions against
+  incoming whole files only after verifying the replacement. Audit
   configuration, conflict copies and journal replay. Exercise each with
   insufficient capacity and restart. Keep both versions and the original
   edit base when a merge cannot finish.

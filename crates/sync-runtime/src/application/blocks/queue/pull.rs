@@ -63,7 +63,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
 
     async fn install_batch(
         &self,
-        batch: &mut Vec<(u64, Remote, File)>,
+        batch: &mut Vec<(u64, Remote, Target)>,
         deferred: &mut Option<u64>,
         progress: &mut Progress,
     ) -> Result<(), H::Error> {
@@ -107,14 +107,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 let seq = item.updated_seq;
                 // Resolve path changes in listing order. Only independent
                 // content installs can pass an unfinished download.
-                let metadata =
-                    item.deleted || matches!(item.content_ref, Some(ContentRef::WholeV2(_)));
-                if metadata {
+                if item.deleted {
                     self.install_batch(&mut batch, &mut deferred, progress)
                         .await?;
                     paths = Paths::default();
-                    let result = self.apply_metadata(item).await;
+                    let result = self.apply_tombstone(item).await;
                     self.applied(seq, result, &mut deferred, progress)?;
+                    continue;
+                }
+                // Legacy roots can predate the size catalog. Retry the listing
+                // without issuing an unpriced GET or skipping this sequence.
+                if item.root_cipher_bytes.is_none()
+                    && matches!(item.content_ref, Some(ContentRef::WholeV2(_)))
+                {
+                    self.applied(seq, Ok(false), &mut deferred, progress)?;
                     continue;
                 }
                 let remote = item.live().ok_or_else(|| H::invalid("Missing live root"))?;

@@ -77,7 +77,8 @@ impl Page {
             let id = item.entry_id.to_string();
             let key = (item.updated_seq, id.clone());
             if item.deleted != item.content_ref.is_none()
-                || item.deleted != item.root_cipher_bytes.is_none()
+                || (item.deleted != item.root_cipher_bytes.is_none()
+                    && !matches!(item.content_ref, Some(ContentRef::WholeV2(_))))
                 || item.updated_seq <= request.since_cursor
                 || item.updated_seq > self.target_cursor
                 || previous.as_ref().is_some_and(|p| *p >= key)

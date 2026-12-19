@@ -12,64 +12,65 @@ enum Action {
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
-    pub(super) async fn apply_metadata(&self, item: Listed) -> Result<bool, H::Error> {
+    pub(super) async fn apply_tombstone(&self, item: Listed) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
-        if item.deleted {
-            let Ok(envelope) = EncryptedRevision::parse(&item.encrypted_metadata) else {
-                // A legacy tombstone needs its own authenticated decoder.
-                return Ok(false);
-            };
-            if !crate::is_safe_size(item.updated_at) {
-                return Err(H::invalid("Invalid tombstone timestamp"));
-            }
-            let revision = Revision {
-                entry_id: item.entry_id,
-                revision: item.revision,
-                op: Operation::Delete,
-                content_ref: None,
-            };
-            let meta = blocks
-                .crypto(
-                    blocks
-                        .host
-                        .cipher()
-                        .v3(blocks.vault, blocks.version)
-                        .open_revision(revision, &envelope),
-                )
-                .await?;
-            let row = RemoteRow {
-                entry_id: item.entry_id.to_string(),
-                path: Some(meta.path),
-                revision: item.revision,
-                v3: Some(Box::new(RevisionInfo {
-                    metadata_key_version: blocks.version,
-                    content_key_version: None,
-                    length: None,
-                    content_ref: None,
-                })),
-                blob_id: None,
-                hash: None,
-                deleted: true,
-                updated_at: item.updated_at,
-            };
-            return Ok(matches!(
-                self.resolve(revision, row, &item.encrypted_metadata)
-                    .await?,
-                Action::Done
-            ));
+        if !item.deleted {
+            return Err(H::invalid("Expected a tombstone"));
         }
-        if matches!(item.content_ref, Some(ContentRef::WholeV2(_))) {
+        let Ok(envelope) = EncryptedRevision::parse(&item.encrypted_metadata) else {
+            // A legacy tombstone needs its own authenticated decoder.
             return Ok(false);
+        };
+        if !crate::is_safe_size(item.updated_at) {
+            return Err(H::invalid("Invalid tombstone timestamp"));
         }
-        Err(H::invalid("Missing live root"))
+        let revision = Revision {
+            entry_id: item.entry_id,
+            revision: item.revision,
+            op: Operation::Delete,
+            content_ref: None,
+        };
+        let meta = blocks
+            .crypto(
+                blocks
+                    .host
+                    .cipher()
+                    .v3(blocks.vault, blocks.version)
+                    .open_revision(revision, &envelope),
+            )
+            .await?;
+        let row = RemoteRow {
+            entry_id: item.entry_id.to_string(),
+            path: Some(meta.path),
+            revision: item.revision,
+            v3: Some(Box::new(RevisionInfo {
+                metadata_key_version: blocks.version,
+                content_key_version: None,
+                length: None,
+                content_ref: None,
+            })),
+            blob_id: None,
+            hash: None,
+            deleted: true,
+            updated_at: item.updated_at,
+        };
+        Ok(matches!(
+            self.resolve(revision, row, &item.encrypted_metadata)
+                .await?,
+            Action::Done
+        ))
     }
 
-    pub(super) async fn apply_file(&self, remote: Remote, target: File) -> Result<bool, H::Error> {
+    pub(super) async fn apply_file(
+        &self,
+        remote: Remote,
+        target: Target,
+    ) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
         match self
             .resolve(
                 target.revision,
-                target.row(remote.updated_at),
+                target.row.clone(),
                 &remote.encrypted_metadata,
             )
             .await?
@@ -105,6 +106,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         };
         let mut state = record.state();
         let plan = plan_change(&state, &row, path).map_err(H::invalid)?;
+        // Conflict copies and pending deletes require a verified replacement
+        // before changing local ownership. Leave those cases to the conflict
+        // resolver instead of moving an edit ahead of an unverified whole GET.
+        if matches!(revision.content_ref, Some(ContentRef::WholeV2(_)))
+            && matches!(plan, Plan::Conflict(_) | Plan::Acknowledge { same: false })
+        {
+            return Ok(Action::Defer);
+        }
         let copy = match plan {
             Plan::Finish(action) => return Ok(action),
             Plan::Conflict(ref name) => Some((host.uuid()?, name.clone())),
@@ -378,8 +387,15 @@ enum Plan {
 fn plan_change(state: &StateRow, row: &RemoteRow, path: &str) -> Result<Plan, &'static str> {
     let base = &state.base;
     if row.revision <= base.revision {
+        // A replica upgraded in place may still identify this exact
+        // revision by its v2 blob ID.
+        let same_root = match (&base.v3, &row.v3) {
+            (None, Some(info)) => matches!(info.content_ref, Some(ContentRef::WholeV2(root))
+                if base.blob_id.as_ref() == Some(&root.to_string())),
+            _ => row.v3 == base.v3,
+        };
         if row.revision == base.revision
-            && row.v3 == base.v3
+            && same_root
             && row.hash == base.hash
             && row.path == base.path
             && row.deleted == base.deleted

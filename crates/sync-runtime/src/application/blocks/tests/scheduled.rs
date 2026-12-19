@@ -1,4 +1,5 @@
 use super::*;
+mod legacy;
 mod pipeline;
 use crate::{
     mutation::{self, Edit, EditIntent},
@@ -418,7 +419,7 @@ fn mixed_pages_install_blocks_without_checkpointing_past_deferred_entries() {
     let whole = json!({
         "entryId":id(4), "updatedSeq":32, "revision":1, "updatedAt":8,
         "deleted":false, "contentRef":{"rootKind":"whole","rootId":id(5)},
-        "rootCipherBytes":50, "encryptedMetadata":"unopened"
+        "rootCipherBytes":null, "encryptedMetadata":"unopened"
     });
     page["entries"] = json!([tombstone(31), whole, block]);
     let replay = page.clone();

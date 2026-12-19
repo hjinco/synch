@@ -11,6 +11,9 @@ export default defineConfig({
       if (importer?.includes("/packages/vault-crypto/") && source.endsWith("/wasm/vault-bindings.js")) {
         return fileURLToPath(new URL("../../../target/fixed-e2e/vault-bindings.js", import.meta.url));
       }
+      if (importer?.includes("/packages/sync-runtime/") && source.endsWith("/wasm/crypto-fixtures.js")) {
+        return fileURLToPath(new URL("../../../target/fixed-e2e/crypto-fixtures.js", import.meta.url));
+      }
       if (importer?.includes("/packages/sync-runtime/") && source.endsWith("/wasm/bindings.js")) return bindings;
     },
   }],

@@ -131,9 +131,14 @@ fn direct_reads_and_lease_scoped_requests_cannot_mix_cursors() {
     let r = Read { root, read: id(4) };
     for reference in [ContentRef::Block(root), ContentRef::WholeV2(root)] {
         let d = direct(reference, entry, 1, 64).unwrap();
+        let cap = if matches!(reference, ContentRef::WholeV2(_)) {
+            "&maxBytes=64"
+        } else {
+            ""
+        };
         assert_eq!(
             d.path(),
-            format!("/v1/sync/roots/{root}/objects/{root}?entryId={entry}&revision=1")
+            format!("/v1/sync/roots/{root}/objects/{root}?entryId={entry}&revision=1{cap}")
         );
         assert!(direct(reference, entry, 0, 64).is_err());
     }
@@ -263,4 +268,18 @@ fn http_dispatch_rechecks_the_session_and_rejects_unexpected_bodies_and_replies(
             .unwrap()
             .is_err()
     );
+}
+
+#[test]
+fn legacy_buffer_limit_counts_the_original_envelope_header() {
+    let entry = id(1);
+    let root = ContentRef::WholeV2(id(2));
+    let size = sync_content::crypto::encrypted_blob_size;
+    for n in [0, MAX_BLOCK - 1, MAX_BLOCK] {
+        let request = direct(root, entry, 1, size(n)).unwrap();
+        assert_eq!(request.download_limit(), Some(size(n)));
+        assert!(request.path().ends_with(&format!("&maxBytes={}", size(n))));
+    }
+    assert!(direct(root, entry, 1, size(0) - 1).is_err());
+    assert!(direct(root, entry, 1, size(MAX_BLOCK + 1)).is_err());
 }

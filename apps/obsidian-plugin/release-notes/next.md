@@ -2,6 +2,7 @@
 
 ## Added
 
+- On v3 vaults, Synch can download files up to 8 MiB that were originally uploaded with v2. Larger files stay pending.
 - On v3 vaults, Synch syncs renames and deletions without reuploading unchanged files. Obsidian can apply remote renames and deletions to files up to 8 MiB after verifying the local contents.
 
 ## Changed

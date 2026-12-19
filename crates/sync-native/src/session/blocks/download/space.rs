@@ -43,6 +43,15 @@ impl Space {
         replacing: bool,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<(File, Self)> {
+        Self::reserve(vault, length, Some((path, replacing)), check)
+    }
+
+    pub(super) fn reserve(
+        vault: &Vault,
+        length: u64,
+        install: Option<(&str, bool)>,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<(File, Self)> {
         let temp = std::env::temp_dir().canonicalize()?;
         if temp.starts_with(vault.path("")?) {
             return Err(invalid("Download staging must be outside the vault"));
@@ -50,9 +59,11 @@ impl Space {
         let reservation = DISK
             .reserve(|| -> Result<_> {
                 check()?;
-                let installs = install_volumes(vault, path, replacing)?;
                 let mut copies = vec![(volume(&temp)?, length)];
-                copies.extend(installs.iter().map(|&volume| (volume, length)));
+                if let Some((path, replacing)) = install {
+                    let installs = install_volumes(vault, path, replacing)?;
+                    copies.extend(installs.iter().map(|&volume| (volume, length)));
+                }
                 #[cfg(synch_fixed_e2e)]
                 if std::env::var("SYNCH_TEST_DISK_FULL").as_deref() == Ok("open") {
                     copies[0].0.available = 0;

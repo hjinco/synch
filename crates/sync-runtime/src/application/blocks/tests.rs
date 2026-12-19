@@ -30,6 +30,7 @@ struct Server {
     commit: RefCell<Value>,
     puts: Cell<u32>,
     gets: Cell<u32>,
+    last_get: RefCell<String>,
     lose_put: Cell<bool>,
     stall_put: Cell<bool>,
     invalidate_put: Cell<bool>,
@@ -438,6 +439,7 @@ impl http::Host for Client {
             }
             "GET" if r.download_limit().is_some() => {
                 s.blocks_at_note.set(s.manifest.requests.borrow().len());
+                s.last_get.replace(r.path().to_owned());
                 s.gets.set(s.gets.get() + 1);
                 return Ok((200, Reply::Ciphertext(s.body.borrow().clone())));
             }

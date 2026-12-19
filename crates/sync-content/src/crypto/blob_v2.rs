@@ -76,22 +76,12 @@ impl<C: Crypto> Cipher<C> {
         }
         let mut header = [0; BLOB_HEADER_BYTES];
         envelope.read(0, &mut header);
-        if &header[..BLOB_VERSION_OFFSET] != BLOB_MAGIC {
-            return Err(format(
-                "Encrypted sync blob v2 payload has an invalid magic header.",
-            ));
-        }
-        let version = header[BLOB_VERSION_OFFSET];
-        if version != BLOB_VERSION {
-            return Err(format(format!(
-                "Unsupported sync blob binary envelope version: {version}."
-            )));
-        }
+        let nonce = parse_header(&header)?;
         let key = self.key(&self.blob, BLOB_USAGE).await?;
         self.crypto
             .open(
                 &key,
-                &nonce(&header[BLOB_NONCE_OFFSET..]),
+                &nonce,
                 &blob_aad(blob_id),
                 envelope,
                 BLOB_HEADER_BYTES,
@@ -109,4 +99,32 @@ fn blob_frames_bind_the_blob_id() {
     assert_eq!(frame.nonce(), [7; NONCE_BYTES]);
     assert_eq!(frame.aad, b"synch.sync-blob\nv2\nblob-1");
     assert_eq!(encrypted_blob_size(3), 36);
+}
+
+fn parse_header<E>(header: &[u8; BLOB_HEADER_BYTES]) -> Result<[u8; NONCE_BYTES], Error<E>> {
+    if &header[..BLOB_VERSION_OFFSET] != BLOB_MAGIC {
+        return Err(format(
+            "Encrypted sync blob v2 payload has an invalid magic header.",
+        ));
+    }
+    let version = header[BLOB_VERSION_OFFSET];
+    if version != BLOB_VERSION {
+        return Err(format(format!(
+            "Unsupported sync blob binary envelope version: {version}."
+        )));
+    }
+    Ok(nonce(&header[BLOB_NONCE_OFFSET..]))
+}
+
+impl<C: sync_platform::StreamingCrypto> Cipher<C> {
+    pub fn start_blob_open(
+        &self,
+        header: &[u8; BLOB_HEADER_BYTES],
+        blob_id: &str,
+    ) -> Result<C::Opener, Error<C::Error>> {
+        let nonce = parse_header(header)?;
+        self.crypto
+            .start_open(&self.secret, BLOB_USAGE, &nonce, &blob_aad(blob_id))
+            .map_err(Error::Host)
+    }
 }

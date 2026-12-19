@@ -1,0 +1,50 @@
+import { expect } from "vitest";
+import type { TestVault } from "@synch/sync-testkit/account";
+import { createTransport } from "@synch/sync-testkit/transport";
+import { createSyncCryptoContext } from "@synch/sync-runtime/testing/crypto";
+import { blobPath, socketDefaults, socketUrl } from "@synch/sync-runtime/testing";
+import { digest } from "./wasm";
+
+// Commit real v2 envelopes before either v3 device attaches.
+export async function seedLegacy(base: string, remote: TestVault, files: Record<string, Uint8Array>) {
+  const { token } = await remote.token(crypto.randomUUID());
+  const { protocol, authPrefix } = socketDefaults();
+  const net = createTransport();
+  const cipher = createSyncCryptoContext(remote.key);
+  try {
+    const socket = net.createWebSocket(socketUrl(base, remote.id), [protocol, authPrefix + token]);
+    await new Promise<void>((resolve, reject) => {
+      socket.onopen = () => resolve();
+      socket.onerror = () => reject(new Error("Could not connect legacy source"));
+    });
+    function request(type: string, input: object) {
+      const requestId = crypto.randomUUID();
+      return new Promise<unknown>((resolve, reject) => {
+        socket.onmessage = event => {
+          const message = JSON.parse(event.data);
+          if (message.requestId === requestId) resolve(message);
+        };
+        socket.onclose = () => reject(new Error("Legacy client disconnected"));
+        socket.send(JSON.stringify({ type, requestId, ...input }));
+      });
+    }
+    expect(await request("hello", { lastKnownCursor: 0 })).toMatchObject({ type: "hello_ack" });
+    for (const [path, bytes] of Object.entries(files)) {
+      const entryId = crypto.randomUUID();
+      const blobId = crypto.randomUUID();
+      const op = "upsert";
+      const encryptedMetadata = await cipher.encryptMetadata({ path, hash: digest(bytes) }, { entryId, revision: 1, op, blobId });
+      const body = await cipher.encryptBlob(bytes, { blobId });
+      const put = await net.httpClient.request({
+        url: base + blobPath(remote.id, blobId), method: "PUT", body: body.slice().buffer,
+        headers: { authorization: "Bearer " + token, "x-blob-size": String(body.length) },
+      });
+      expect(put.status).toBe(201);
+      const mutation = { entryId, mutationId: crypto.randomUUID(), baseRevision: 0, op, blobId, encryptedMetadata };
+      expect(await request("commit_mutations", { mutations: [mutation] })).toMatchObject({ results: [{ status: "accepted" }] });
+    }
+  } finally {
+    cipher.dispose();
+    net.close();
+  }
+}

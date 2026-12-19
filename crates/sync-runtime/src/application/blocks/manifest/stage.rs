@@ -37,7 +37,7 @@ impl Writes {
             return false;
         }
         match reference {
-            Some(ContentRef::Manifest(_)) => match self.manifest {
+            Some(ContentRef::Manifest(_) | ContentRef::WholeV2(_)) => match self.manifest {
                 Some(Sink::Private { create, replace }) => {
                     return if previous.is_some() { replace } else { create };
                 }
@@ -93,6 +93,13 @@ pub struct BufferedDownload<B> {
     hold: Hold,
 }
 impl<B: DownloadBuffer + 'static> BufferedDownload<B> {
+    pub(in crate::application::blocks) fn complete(bytes: B, hold: Hold) -> Self {
+        Self {
+            filled: bytes.len(),
+            bytes,
+            hold,
+        }
+    }
     pub fn new<H: Host<Bytes = B>>(grant: &Grant<H>, file: FileDigest) -> Result<Self, H::Error> {
         if file.length > MAX_BLOCK as u64 {
             return Err(H::invalid("Streaming manifest installation unavailable"));
@@ -169,5 +176,22 @@ where
                 .await?
         };
         Ok(result == Some(true))
+    }
+}
+
+impl<H: Host> WholeStage<H> for BufferedDownload<H::Bytes> {
+    async fn visit(
+        self,
+        mut consume: impl FnMut(&[u8]) -> Result<(), H::Error>,
+    ) -> Result<(), H::Error> {
+        let mut scratch = vec![0; self.filled.min(64 * 1024)];
+        let mut offset = 0;
+        while offset < self.filled {
+            let size = scratch.len().min(self.filled - offset);
+            self.bytes.read(offset, &mut scratch[..size]);
+            consume(&scratch[..size])?;
+            offset += size;
+        }
+        Ok(())
     }
 }

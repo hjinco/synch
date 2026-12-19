@@ -2,6 +2,8 @@
 //! vault key. Neither an upload receipt nor an installation advances a cursor.
 mod acknowledge;
 mod download;
+mod legacy;
+pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
 mod pricing;
 mod stages;
 pub use pricing::{snapshot_fits, upload_purpose};
@@ -28,6 +30,7 @@ use crate::{
     vault::{self, Writer},
 };
 pub use download::Remote;
+use download::{Payload, Target};
 use std::fmt::Write as _;
 use sync_content::{
     ContentRef,
@@ -43,7 +46,7 @@ pub type Cache<B, E> = std::rc::Rc<crate::memory::RetryCache<B, E>>;
 #[allow(async_fn_in_trait)]
 pub trait Host: Clone + 'static {
     type Error: Clone;
-    type Bytes: Bytes + Clone;
+    type Bytes: Bytes + Clone + manifest::DownloadBuffer;
     type Crypto: Crypto<Bytes = Self::Bytes, Error = Self::Error>;
     type Http: http::Host<Bytes = Self::Bytes, Error = Self::Error>;
     type Writer: Writer<Bytes = Self::Bytes, Error = Self::Error>;
@@ -175,6 +178,39 @@ pub trait Host: Clone + 'static {
     /// Only a failure before publication can defer an individual download.
     fn staging_full(_error: &Self::Error) -> bool {
         false
+    }
+    fn can_read_whole(&self, object: http::Whole) -> bool {
+        object.fits_buffer()
+    }
+    async fn read_whole(
+        &self,
+        object: http::Whole,
+        _path: &str,
+        _usage: WholeUse,
+        work: &impl WholeWork<Self>,
+        admit: impl Fn() -> Result<NegotiatedSession, Self::Error> + 'static,
+    ) -> Result<(impl WholeStage<Self>, FileDigest), Self::Error> {
+        let grant = work.reservation()?;
+        let hold = grant.hold(object.stored())?;
+        let bytes = work
+            .run_stage(
+                ResourceStage::Http,
+                object.buffered(self.http(), hold.clone(), admit),
+            )
+            .await?;
+        // The pipeline permit must remain the innermost hold so a late
+        // WebCrypto completion retains CPU and the payload reservation.
+        hold.scope(work.run_stage(ResourceStage::Cpu, async {
+            let plain = grant.hold(object.length())?;
+            let data = self
+                .cipher()
+                .decrypt_blob(&bytes, &object.root().to_string())
+                .await
+                .map_err(|e| e.into_host(Self::invalid))?;
+            let file = FileDigest::from_buffer(&data);
+            Ok((manifest::BufferedDownload::complete(data, plain), file))
+        }))
+        .await
     }
     async fn begin_download(
         &self,
