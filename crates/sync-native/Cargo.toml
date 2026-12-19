@@ -37,3 +37,6 @@ winapi-util = "0.1"
 [[example]]
 name = "sync-benchmark-worker"
 path = "../../benchmarks/sync/native-worker.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)'] }

@@ -55,6 +55,21 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         self.inner.borrow().pending()
     }
 
+    /// No live buffers, payloads, queued admissions or stage permits.
+    /// Includes standalone control work that can hold a zero-byte grant.
+    pub fn is_idle(&self) -> bool {
+        let budget = self.inner.borrow();
+        budget.active == 0
+            && budget.reserved == 0.
+            && budget.retained == 0.
+            && budget.cached_bytes() == 0.
+            && budget.pending() == 0
+            && budget
+                .fixed
+                .as_ref()
+                .is_none_or(|s| s.used == Default::default() && s.flow.usage == Default::default())
+    }
+
     pub fn usage(&self) -> MemoryUsage {
         let budget = self.inner.borrow();
         MemoryUsage {

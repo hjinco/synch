@@ -1,0 +1,96 @@
+//! Only built by tests/sync-e2e/fixed. Observe the real CLI command through
+//! disposal, including its persisted note acknowledgement and restart cursor.
+use super::*;
+use std::cell::Cell;
+use sync_resources::memory::{FixedProfile, ResourceLimits};
+use sync_runtime::store::{Lookup, Tables};
+use sync_runtime::transport::v3::{Reply, Request};
+
+pub(super) async fn open(
+    store: Store,
+    mut access: Access,
+    key: Zeroizing<Vec<u8>>,
+    tasks: LocalTasks<Error>,
+) -> Result<Run> {
+    let caps = ResourceLimits {
+        bytes: 44 << 20,
+        protected_bytes: 8 << 20,
+        initial_blocks: 1,
+        http_requests: 2,
+        ..Default::default()
+    };
+    let budget = ByteBudget::fixed(FixedProfile::Cli, None, caps, Default::default(), invalid)?;
+    budget.enable_metrics();
+    access.probe = Some(Probe {
+        store: store.clone(),
+        budget: budget.clone(),
+        cancel: std::env::var_os("SYNCH_TEST_CANCEL").is_some(),
+        overlap: Cell::default(),
+        interrupted: Cell::default(),
+    });
+    Run::open_with_budget(store, access, key, tasks, Default::default(), None, budget).await
+}
+
+pub(crate) struct Probe {
+    store: Store,
+    budget: ByteBudget<Vec<u8>, Error>,
+    cancel: bool,
+    overlap: Cell<bool>,
+    interrupted: Cell<bool>,
+}
+
+impl Probe {
+    pub(crate) async fn completed(&self, request: &Request, reply: &Reply<Vec<u8>>) -> Result<()> {
+        if !self.cancel || self.interrupted.get() {
+            return Ok(());
+        }
+        // The only protected payload in this fixture is the note. Require
+        // both payload grants to be live together before accepting its ack.
+        let usage = self.budget.stages().unwrap().pipeline_usage();
+        if usage.bulk > 0 && usage.protected > 0 {
+            self.overlap.set(true);
+        }
+        let block = request
+            .headers()
+            .get("x-synch-object-kind")
+            .is_some_and(|k| k == "block")
+            || matches!(reply, Reply::Ciphertext(bytes) if bytes.len() > 1 << 20);
+        if block && usage.bulk > 0 && self.overlap.get() {
+            let note = self
+                .store
+                .read(&[Lookup::LocalPath("note.md".into())])
+                .await?;
+            if note[0]
+                .first()
+                .is_some_and(|row| row.base_revision == 1 && !row.dirty)
+            {
+                self.interrupted.set(true);
+                self.budget.cancel(invalid("Cancelled fixed transfer"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Run {
+    pub(super) async fn report_fixed(&self) -> Result<()> {
+        let budget = &self.live.budget;
+        let stages = self.live.stages.as_ref().unwrap();
+        let probe = self.access.probe.as_ref().unwrap();
+        // Detached body owners and workers can finish after cancellation.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !budget.is_idle() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .map_err(|_| invalid("Fixed budget did not drain"))?;
+        let stats = serde_json::json!({
+            "metrics":budget.metrics(), "overlap":probe.overlap.get(), "cancelled":probe.interrupted.get(),
+            "cursor":self.store.identity()?.2, "pending":self.store.progress()?.1,
+            "closed":stages.generation().is_none() && !self.engine.has_in_flight_sync(),
+        });
+        println!("Fixed test {stats}");
+        Ok(())
+    }
+}

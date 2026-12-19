@@ -1,6 +1,8 @@
 //! A single native vault session drives the same application runtime as Wasm.
 mod blocks;
 mod content;
+#[cfg(synch_fixed_e2e)]
+pub(crate) mod fixed_e2e;
 mod lifecycle;
 mod local;
 mod manifest;
@@ -164,6 +166,9 @@ impl Run {
         key: Zeroizing<Vec<u8>>,
         tasks: LocalTasks<Error>,
     ) -> Result<Self> {
+        #[cfg(synch_fixed_e2e)]
+        return fixed_e2e::open(store, access, key, tasks).await;
+        #[cfg(not(synch_fixed_e2e))]
         Self::open_with_options(store, access, key, tasks, Default::default(), None).await
     }
 

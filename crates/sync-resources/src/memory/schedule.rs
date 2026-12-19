@@ -74,7 +74,7 @@ impl Descriptor {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Permits {
     cpu: u64,
     disk: u64,

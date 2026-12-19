@@ -289,7 +289,10 @@ impl Run {
             );
             Ok(())
         })
-        .await?;
+        .await;
+        #[cfg(synch_fixed_e2e)]
+        self.report_fixed().await?;
+        let result = result?;
         if !result.complete {
             return Err(self
                 .terminal

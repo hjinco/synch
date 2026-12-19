@@ -8,8 +8,7 @@ import { DeviceNetwork } from "./network";
 
 export class Device {
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
-  readonly vault = new InMemoryVaultAdapter();
-  readonly store = createTestSyncStore(undefined, null);
+
   readonly network = new DeviceNetwork();
   readonly diagnostics = new InMemorySyncDiagnostics("sync-e2e");
   readonly errors: unknown[] = [];
@@ -19,10 +18,15 @@ export class Device {
   private events!: SyncChangeSourceContext;
   private localVaultId = "";
 
-  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array) {
+  constructor(
+    readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array,
+    readonly vault = new InMemoryVaultAdapter(),
+    readonly store = createTestSyncStore(undefined, null),
+    contentRuntime?: SyncEngineDeps["contentRuntime"],
+  ) {
     this.key = key;
     this.runtime = createSyncEngine({
-      vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },
+      contentRuntime, vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },
       changeSource: { start: context => { this.events = context; } },
       createWebSocket: this.network.createWebSocket,
       ...createSyncAccess({

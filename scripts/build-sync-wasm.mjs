@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const target = join(root, "target");
+// Test negotiation must never replace the plugin bindings.
+const fixedTest = process.argv.includes("--fixed-e2e");
+const target = join(root, "target", fixedTest ? "fixed-e2e" : "");
 const runtime = join(root, "packages/sync-runtime");
 const src = join(runtime, "src");
 const wasm = join(src, "wasm");
@@ -19,13 +21,15 @@ const run = (command, args, env = process.env) =>
 const buildEnv = {
   ...process.env,
   CARGO_ENCODED_RUSTFLAGS: [
+    ...(fixedTest ? ["--cfg=synch_fixed_e2e"] : []),
     "--remap-path-prefix=" + root + "=./",
     "--remap-path-prefix=" + cargoHome + "=/cargo",
     "--remap-path-prefix=" + sysroot + "=/rust",
   ].join("\x1f"),
 };
 const cargoBuild = ["build", "--locked", "--target", "wasm32-unknown-unknown", "--target-dir", target];
-run("cargo", [...cargoBuild, "--release", "-p", "sync-runtime-wasm", "--lib", "--example", "crypto_fixtures"], buildEnv);
+run("cargo", [...cargoBuild, "--release", "-p", "sync-runtime-wasm", "--lib",
+  ...(fixedTest ? [] : ["--example", "crypto_fixtures"])], buildEnv);
 run("cargo", [...cargoBuild, "--profile", "vault-crypto-release", "-p", "vault-crypto"], buildEnv);
 // Multiple consumers can build concurrently in the same workspace.
 const out = mkdtempSync(join(target, "sync-runtime-bindings-"));
@@ -91,11 +95,12 @@ export function createVaultBindings() {
 `;
 }
 
-for (const [name, module, dest] of [
-  ["vault-bindings", "vault-crypto-release/vault_crypto.wasm", join(root, "packages/vault-crypto/src/wasm")],
-  ["bindings", "release/sync_runtime_wasm.wasm", wasm],
-  ["crypto-fixtures", "release/examples/crypto_fixtures.wasm", join(runtime, "tests/wasm")],
-]) {
+const modules = [
+  ["vault-bindings", "vault-crypto-release/vault_crypto.wasm", fixedTest ? target : join(root, "packages/vault-crypto/src/wasm")],
+  ["bindings", "release/sync_runtime_wasm.wasm", fixedTest ? target : wasm],
+];
+if (!fixedTest) modules.push(["crypto-fixtures", "release/examples/crypto_fixtures.wasm", join(runtime, "tests/wasm")]);
+for (const [name, module, dest] of modules) {
   const isVaultCrypto = name === "vault-bindings";
   run("wasm-bindgen", [
     "--target", isVaultCrypto ? "no-modules" : "web", "--omit-default-module-path", "--remove-name-section", "--remove-producers-section",
@@ -124,6 +129,8 @@ for (const [name, module, dest] of [
     publish(join(dest, file), file, header + bindings + "\n" + extra + "\n");
   }
 }
+
+if (fixedTest) process.exit(0);
 
 // Materialize Rust defaults at build time so importing settings stays lazy.
 const rules = await import(pathToFileURL(join(wasm, "bindings.js")).href);

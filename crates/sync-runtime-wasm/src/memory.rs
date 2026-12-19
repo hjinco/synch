@@ -144,3 +144,12 @@ impl SharedBudget {
         self.budget.clone()
     }
 }
+
+#[cfg(synch_fixed_e2e)]
+#[wasm_bindgen]
+impl SharedBudget {
+    #[wasm_bindgen(js_name = isIdle)]
+    pub fn is_idle(&self) -> bool {
+        self.budget.is_idle()
+    }
+}

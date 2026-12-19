@@ -1,0 +1,73 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, onTestFinished } from "vitest";
+
+const bin = fileURLToPath(new URL(`../../../target/fixed-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
+const MiB = 1024 ** 2;
+
+export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: string) {
+  const root = await mkdtemp(join(tmpdir(), "synch-fixed-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const data = join(root, "state");
+  const vault = join(root, "vault");
+  await mkdir(data, { mode: 0o700 });
+  await mkdir(vault);
+  await writeFile(join(data, "credentials.json"), JSON.stringify({ apiBaseUrl: baseUrl, sessionToken }), { mode: 0o600 });
+
+  async function command(args: string[], cancel = false) {
+    const child = spawn(bin, ["--vault", vault, ...args], {
+      env: { ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl, SYNCH_TEST_CANCEL: cancel ? "1" : undefined },
+      timeout: 40_000,
+    });
+    let output = "";
+    let error = "";
+    child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+    child.stderr.on("data", (chunk: Buffer) => { error += chunk.toString(); });
+    const done = new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
+    expect(await done, error + output).toBe(cancel ? 1 : 0);
+    if (cancel) expect(error).toContain("Cancelled fixed transfer");
+    return output;
+  }
+  await command(["vault", "connect", "--vault-id", remoteVaultId]);
+  const file = join(vault, "large.png");
+  return {
+    async seed() {
+      const hash = createHash("sha256");
+      const stream = await open(file, "wx");
+      try {
+        for (let i = 0; i < 48; i++) {
+          const chunk = Buffer.alloc(MiB, i);
+          await stream.writeFile(chunk);
+          hash.update(chunk);
+        }
+      } finally { await stream.close(); }
+      await writeFile(join(vault, "note.md"), "independent");
+      return hash.digest("hex");
+    },
+    async digest() {
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(file)) hash.update(chunk);
+      return hash.digest("hex");
+    },
+    note: () => readFile(join(vault, "note.md"), "utf8"),
+    async sync(cancel = false) {
+      const output = await command(["sync"], cancel);
+      const stats = JSON.parse(output.match(/^Fixed test (.+)$/m)?.[1] ?? "null");
+      expect(stats, output).toMatchObject({ closed: true, cancelled: cancel });
+      expect(stats.metrics.peakChargedBytes).toBeLessThanOrEqual(44 * MiB);
+      expect(stats.metrics.peakLegacyOverageBytes).toBe(0);
+      expect(stats.metrics.stageTimings.http.calls).toBeGreaterThan(0);
+      if (cancel) expect(stats.overlap).toBe(true);
+      return stats;
+    },
+  };
+}

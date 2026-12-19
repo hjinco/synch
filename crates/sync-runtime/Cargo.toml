@@ -23,3 +23,6 @@ sync-resources = { path = "../sync-resources" }
 syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
 sync-native = { path = "../sync-native" }
 zeroize = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)'] }

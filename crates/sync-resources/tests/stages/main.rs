@@ -80,6 +80,7 @@ fn edit(stage: Stage, mib: u64) -> Work {
 }
 
 fn idle(memory: &Memory) {
+    assert!(memory.is_idle());
     assert_eq!(
         memory.usage(),
         MemoryUsage {
@@ -375,4 +376,26 @@ fn cancelling_an_aged_bulk_waiter_immediately_restores_headroom() {
     let (grant, ()) = run_ready(join(next, async { drop(waiting) }));
     drop((held, grant.unwrap()));
     idle(&memory);
+}
+
+#[test]
+fn idle_includes_zero_byte_reservations_and_detached_stage_permits() {
+    let memory = mobile(2);
+    let hold = run_immediate(memory.request_bounded(0)).unwrap();
+    assert!(!memory.is_idle());
+    drop(hold);
+    let queue = memory.stages().unwrap();
+    for permit_first in [true, false] {
+        let grant = run_immediate(queue.request(0, bulk(Stage::Http, 0))).unwrap();
+        if permit_first {
+            drop(grant.permit);
+            assert!(!memory.is_idle());
+            drop(grant.reservation);
+        } else {
+            drop(grant.reservation);
+            assert!(!memory.is_idle());
+            drop(grant.permit);
+        }
+        idle(&memory);
+    }
 }

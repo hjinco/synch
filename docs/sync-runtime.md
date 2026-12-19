@@ -96,11 +96,10 @@ Keep production defaults and wire behavior stable during this phase.
   exercise a note between two blocks in each direction, [stage timings](#measurements),
   lease renewal, soft stops and cancellation. A stale PUT cannot dispatch a
   commit. An interrupted pull cannot advance its cursor.
-- [ ] **F11. Prove the fixed policy end to end.** Sync a note during a
-  transfer larger than the entire budget on the CLI. On Wasm, round-trip a
-  fitting file and defer an oversized snapshot while the note still commits.
-  Check both directions, cancellation, restart, unchanged digests and
-  zero outstanding work after disposal. This is the Phase 1 exit check.
+- [x] **F11. Prove the fixed policy end to end.** The [Phase 1 exit check](#phase-1-exit-check)
+  covers both directions, cancellation, restart, digests and disposal on a
+  local server. A CLI note completes during a transfer larger than its
+  budget. Wasm round-trips a fitting manifest and defers oversized files.
 
 ### Phase 2. Integrate v3
 
@@ -179,9 +178,9 @@ Production defaults follow the baseline at `21494f11`. Fixed profiles remain opt
 | Component | Existing behavior | Change needed |
 | --- | --- | --- |
 | [Device policy](../crates/sync-resources/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
-| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Verify the shared limits across real sessions in F11. |
+| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Extend coverage to scans and local events in V01. |
 | [Block admission](../crates/sync-runtime/src/application/blocks.rs) | Production reserves 36 MiB per block operation. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Fixed profiles use [size-based upload costs](#byte-accounting). | Keep the full destination allowance for buffered installs until replacement and staging costs are verified. |
-| [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Fixed profiles overlap independent entries within a bounded window and yield between blocks. Production drains remain serial. | Exercise real hosts under contention. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) still has its own limit. |
+| [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Fixed profiles overlap independent entries within a bounded window and yield between blocks. Production drains remain serial. | Measure contention on devices. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) still has its own limit. |
 
 ## Runtime ownership
 
@@ -695,6 +694,41 @@ source. Verify that all grants, locks and workers drain on shutdown.
 | Obsidian snapshots at the admission boundary | Run the [plugin checks](sync-mobile.md#validation) on desktop and mobile under both protocols. Measure host copies, RSS and the largest admitted input separately. |
 | Disk full, corrupt final tag, missing key, interrupted install and lost reply | No unauthenticated output, lost edit, duplicate commit or cursor gap. |
 | Real desktop and mobile devices | Compare peaks, UI delay and energy where observable. Test background termination, fresh and occupied paths, and downloads above the local upload limit. |
+
+### Phase 1 exit check
+
+Run `pnpm -C tests/sync-e2e test:fixed` after installing the
+[build tools](../CONTRIBUTING.md#build-the-sync-runtime). The
+[tests](../tests/sync-e2e/fixed/transfers.test.ts) use a temporary Node
+server, real HTTP and WebSocket traffic and isolated release builds in
+`target/fixed-e2e`. Only those builds set `synch_fixed_e2e` to negotiate
+v3. The regular CLI and plugin keep their release policy.
+
+- The [CLI](../tests/sync-e2e/fixed/cli.ts) generates a 48 MiB attachment
+  incrementally under a 44 MiB budget with 8 MiB protected. In each
+  direction the [probe](../crates/sync-native/src/session/fixed_e2e.rs)
+  requires simultaneous note and bulk grants. It cancels on a successful
+  block response after SQLite records the note. The next process opens
+  the same vault, completes the transfer and reaches cursor 2. No partial
+  attachment is visible after cancellation.
+- The [Wasm host](../tests/sync-e2e/fixed/wasm.ts) uses the 64 MiB mobile
+  profile and a whole-file snapshot adapter. During an online scan it
+  skips an 11 MiB input before reading it and commits a note and a
+  4,764,300-byte two-block file. A separate test cancels during a block
+  PUT or GET and reopens the same in-memory store. A mobile peer receiving
+  the CLI data installs the note and keeps the cursor before the 48 MiB
+  attachment, which exceeds its buffered installation limit.
+- Check SHA-256 after transfer, cursor gaps, peak charged bytes, zero
+  legacy overage and release of reservations, queued admissions, payloads
+  and stage permits. These are admission measurements. Process RSS,
+  native Obsidian behavior and device safety require separate checks.
+
+This check exercises scheduled sync in both directions. The isolated
+`pull` and `pullOnlyOnce` paths still use the legacy decoder and cannot
+read v3 revisions. Their integration remains in the
+[v3 engine plan](sync-v3.md#2-engine-integration).
+
+### Further validation
 
 Use [repository build instructions](../CONTRIBUTING.md#build-the-sync-runtime)
 and relevant Rust and pnpm tests for each change. Extend the existing

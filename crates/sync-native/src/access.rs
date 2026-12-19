@@ -19,6 +19,8 @@ struct Token {
     local_vault_id: String,
 }
 pub struct Access {
+    #[cfg(synch_fixed_e2e)]
+    pub(crate) probe: Option<crate::session::fixed_e2e::Probe>,
     pub vault: String,
     pub(crate) cli_version: Option<&'static str>,
     local: String,
@@ -60,6 +62,8 @@ impl Access {
         session: Zeroizing<String>,
     ) -> Result<Self> {
         Ok(Self {
+            #[cfg(synch_fixed_e2e)]
+            probe: None,
             tasks: None,
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -329,6 +333,10 @@ impl v3::Host for Access {
                     .map_err(|_| Self::invalid("Invalid transfer JSON"))?,
             )
         };
+        #[cfg(synch_fixed_e2e)]
+        if let Some(probe) = &self.probe {
+            probe.completed(request, &reply).await?;
+        }
         Ok((status, reply))
     }
 }

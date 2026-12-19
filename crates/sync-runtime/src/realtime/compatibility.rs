@@ -17,7 +17,15 @@ pub struct Rollout {
 }
 
 // Wait for the published release and durable per-deployment cutover tracking.
+#[cfg(not(synch_fixed_e2e))]
 pub const RELEASE_ROLLOUT: Option<Rollout> = None;
+
+// The isolated Phase 1 binaries negotiate with the local test server only.
+#[cfg(synch_fixed_e2e)]
+pub const RELEASE_ROLLOUT: Option<Rollout> = Some(Rollout {
+    first_v3: "2026.12.15",
+    self_hosted_v2_minimum: None,
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NegotiatedSession {
