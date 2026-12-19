@@ -51,7 +51,15 @@ fn verification_does_not_require_a_merge_base() {
     c["incoming"]["hash"] = Value::Null;
     c["pending"]["hash"] = Value::Null;
     assert!(attempts(c).is_empty());
-    for path in ["image.png", "Folder/.md", "README"] {
+    for path in [
+        "image.png",
+        "Folder/.md",
+        "README",
+        "note.txt",
+        "board.canvas",
+        "table.base",
+        "data.json",
+    ] {
         let mut c = conflict();
         c["pending"]["path"] = json!(path);
         c["incoming"]["finalPath"] = json!(path);

@@ -19,6 +19,14 @@ pub(super) fn mobile(cap: u64) -> ByteBudget<Vec<u8>, String> {
 }
 
 #[test]
+fn only_markdown_notes_get_note_upload_priority() {
+    assert!(matches!(upload_purpose("Folder/Note.MD"), Purpose::Note));
+    for path in ["file.bin", "note.txt", "board.canvas", "Folder/.md"] {
+        assert!(matches!(upload_purpose(path), Purpose::Other), "{path}");
+    }
+}
+
+#[test]
 fn cli_metadata_keeps_small_note_admission() {
     let budget = ByteBudget::fixed(
         FixedProfile::Cli,

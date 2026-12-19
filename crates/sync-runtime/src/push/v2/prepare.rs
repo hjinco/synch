@@ -95,7 +95,7 @@ pub(in crate::push) fn inspect(input: &Input) -> Result<Action<'_>, String> {
         path: input.path(),
         identity,
         reuse_base: mutation.references_base(),
-        retain_ciphertext: rules::auto_merge(&input.path),
+        retain_ciphertext: rules::cache_merge_base(&input.path),
     }))
 }
 

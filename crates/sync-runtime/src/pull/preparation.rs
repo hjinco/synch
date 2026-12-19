@@ -28,7 +28,7 @@ impl<I: Preparation> PullService<'_, I> {
         let Some(path) = plan.path() else {
             return Ok(false);
         };
-        Ok(!crate::rules::auto_merge(path) && !self.io.managed(path)?)
+        Ok(!crate::rules::supports_text_replacement(path) && !self.io.managed(path)?)
     }
 
     pub(super) async fn estimate(&self, batch: &Batch) -> Result<BatchCost, I::Error> {

@@ -54,7 +54,7 @@ impl Writes {
             && reader.is_some_and(|reader| reader.verifies(length))
             && match previous {
                 None => self.create,
-                Some(_) => self.replace_text && rules::auto_merge(path),
+                Some(_) => self.replace_text && rules::supports_text_replacement(path),
             }
     }
 }
@@ -169,7 +169,7 @@ where
         let writer = host.writer();
         let result = if let Some(hash) = expected {
             let managed = host.config_path(path)? == rules::ConfigPath::Enabled;
-            if !managed && !rules::auto_merge(path) {
+            if !managed && !rules::supports_text_replacement(path) {
                 return Err(H::invalid("Conditional binary replacement unavailable"));
             }
             if !host.fits_verification(path).await? {

@@ -2025,6 +2025,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sync-content",
+ "sync-merge",
  "sync-platform",
 ]
 

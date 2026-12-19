@@ -175,7 +175,7 @@ impl Plan {
             Some(Merge::RemoteText) | None if journal || capture => Write::Journal {
                 expected: disk.hash(&path),
                 pending: self.resolution.pending.clone(),
-                text: crate::rules::auto_merge(&path),
+                text: crate::rules::supports_text_replacement(&path),
                 capture,
                 path,
                 entry_id,

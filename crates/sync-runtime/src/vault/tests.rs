@@ -16,6 +16,18 @@ fn writes_only_valid_markdown_as_text_and_creates_missing_parents_in_order() {
 }
 
 #[test]
+fn initial_text_writes_preserve_bare_markdown_suffix_behavior() {
+    let io = Disk::default();
+    let body = b"contents".to_vec();
+    block_on(write(&io, "a/.MD", &body)).unwrap();
+    assert_eq!(io.text_writes.get(), 1);
+    assert_eq!(io.files.borrow()["a/.MD"], body);
+    block_on(write(&io, "a/note.txt", &body)).unwrap();
+    assert_eq!(io.text_writes.get(), 1);
+    assert_eq!(io.files.borrow()["a/note.txt"], body);
+}
+
+#[test]
 fn validates_both_rename_paths_before_creating_directories() {
     let io = Disk::default();
     for path in [".git/config", "a/.synch/db", ".settings/private/state"] {

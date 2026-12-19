@@ -137,6 +137,8 @@ pub async fn write<W: Writer>(io: &W, path: &str, bytes: &W::Bytes) -> Result<()
 }
 
 async fn write_contents<W: Writer>(io: &W, path: &str, bytes: &W::Bytes) -> Result<(), W::Error> {
+    // Initial writes historically accept even a bare ".md" suffix. Conditional
+    // replacement requires a nonempty filename stem and a verified source.
     if path
         .as_bytes()
         .last_chunk::<3>()

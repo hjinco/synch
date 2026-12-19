@@ -2,6 +2,7 @@
 //! Installation owns the first journal or vault write.
 use super::{Host, Payload, Payloads, Prepared};
 use crate::{
+    conflict::merge_for_text_writer,
     mutation::ContentPlan,
     pull::{Base, Merge, Metadata, Pending},
     recovery::host::{DownloadRevision, MergeIntent, MergeMutation, Staged},
@@ -10,7 +11,6 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::rc::Rc;
-use sync_merge::MergeStrategy;
 use sync_platform::Bytes;
 use sync_resources::memory::Reservation;
 
@@ -27,6 +27,9 @@ impl<H: Host> Payloads<H> {
         let payload = self.slot(slot)?;
         let blob = payload.blob(id)?;
         let path = blob.path.as_str();
+        let Some(strategy) = merge_for_text_writer(path) else {
+            return Ok(None);
+        };
         let remote_hash = blob.revision.blob.hash.as_str();
         let remote = blob.content.bytes();
         let (Some(base_blob), Some(base_hash)) = (&base.blob_id, &base.hash) else {
@@ -62,7 +65,6 @@ impl<H: Host> Payloads<H> {
         let (source_hash, local) = host
             .verified_read(path, host.size(path).await?, &payload.reservation)
             .await?;
-        let strategy = MergeStrategy::Text;
         if host.bulk_window().is_some() {
             payload.reservation.retain(
                 strategy.scratch_bytes(

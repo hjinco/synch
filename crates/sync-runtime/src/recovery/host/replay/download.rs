@@ -152,7 +152,7 @@ impl<H: Host> DownloadIo for DownloadReplay<'_, H> {
             }
             _ => false,
         };
-        Ok(if rules::auto_merge(path) && compare {
+        Ok(if rules::supports_text_replacement(path) && compare {
             Repair::CompareText
         } else if desired {
             Repair::Create

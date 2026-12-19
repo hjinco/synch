@@ -82,7 +82,7 @@ impl ports::Hash for Local<'_> {
 impl ports::Read for Local<'_> {
     async fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         assert!(
-            rules::auto_merge(path),
+            rules::supports_text_replacement(path),
             "only text comparisons need the original bytes"
         );
         self.0.read(path).await

@@ -2,6 +2,7 @@
 //! Missing history or overlapping edits use the device policy. A failed
 //! read, a changed source or insufficient capacity leaves the edit pending.
 use super::{changes::Action, *};
+use crate::conflict::merge_for_text_writer;
 use sync_merge::{MergeFailure, MergeStrategy};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
@@ -33,9 +34,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 || p.base_revision.checked_add(1) == Some(remote.revision)
                     && p.v3.as_ref().and_then(|v| v.content_ref) != Some(remote.content_ref)
         });
-        if !eligible
-            || ![source, path, base_path].into_iter().all(rules::auto_merge)
-            || replay && source == path
+        if !eligible || replay && source == path {
+            return Ok(None);
+        }
+        let Some(strategy) = merge_for_text_writer(path) else {
+            return Ok(None);
+        };
+        // A rename must not reinterpret one side with a different algorithm.
+        if [source, base_path]
+            .into_iter()
+            .any(|p| rules::merge_strategy(p) != Some(strategy))
         {
             return Ok(None);
         }
@@ -83,7 +91,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let Some(length) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
             return Ok(Some(Action::Defer));
         };
-        let strategy = MergeStrategy::Text;
         let Some(bytes) = merge_cost(strategy, &original, target, length)
             .filter(|n| blocks.host.budget().fits_bulk(*n))
         else {

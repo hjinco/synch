@@ -182,6 +182,32 @@ fn nonoverlapping_edits_merge_at_the_selected_name_in_both_orders() {
 }
 
 #[test]
+fn moving_to_txt_keeps_both_edits_separate_even_with_available_history() {
+    let moved = "archive/moved.txt";
+    let mine = b"mine\nb\nc\n";
+    let theirs = b"a\nb\ntheirs\n";
+    for remote_move in [false, true] {
+        let (a, b, _) = changes::markdown_edits(b"a\nb\nc\n", mine);
+        if remote_move {
+            a.change(Some((moved, theirs)));
+            assert_eq!(push(&a), 1);
+        } else {
+            b.change(Some((moved, mine)));
+            a.push(1, theirs).unwrap();
+        }
+        let downloads = a.0.server.gets.get();
+        pull(&b).unwrap();
+        assert_eq!(b.0.cursor.get(), 34);
+        // Only the incoming file is downloaded, never the common base.
+        assert_eq!(a.0.server.gets.get(), downloads + 1);
+        let files = b.writer().files.borrow();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[if remote_move { moved } else { PATH }], theirs);
+        assert!(files.values().any(|v| v == mine));
+    }
+}
+
+#[test]
 fn same_destination_conflict_replays_after_the_remote_copy_is_visible() {
     let (a, b) = pair();
     a.change(Some((TO, b"theirs")));

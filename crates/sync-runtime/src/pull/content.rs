@@ -41,7 +41,7 @@ impl Plan {
 
     pub(super) fn cache_base(&self) -> bool {
         matches!(self.content, Content::Adopt | Content::Download)
-            && self.path().is_some_and(crate::rules::auto_merge)
+            && self.path().is_some_and(crate::rules::cache_merge_base)
     }
 
     pub(super) fn content_for(&self, read_only: bool) -> Content {

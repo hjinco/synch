@@ -65,7 +65,7 @@ async fn rebase<I: JournalWrite>(
         base: Some(base),
         edit,
     }
-    .prepare(io, Some(hash.is_some() && rules::auto_merge(path)))
+    .prepare(io, Some(hash.is_some() && rules::cache_merge_base(path)))
     .await?;
     io.save_update(update.into()).await
 }
@@ -154,7 +154,7 @@ pub(super) async fn replay_download<I: DownloadIo>(
             io.clear().await?;
         }
         AfterWrite::Rebase => {
-            if rules::auto_merge(path) {
+            if rules::cache_merge_base(path) {
                 io.cache().await?;
             }
             rebase(io, base, path, Some(&run.target_hash)).await?;

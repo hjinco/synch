@@ -1,6 +1,7 @@
 use super::{PathClass, classify, normalize};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use sync_merge::MergeStrategy;
 
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -55,14 +56,34 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or_default()
 }
 
-pub fn auto_merge(path: &str) -> bool {
+pub fn is_markdown(path: &str) -> bool {
     basename(path)
         .rsplit_once('.')
         .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("md"))
 }
 
+/// Select a content algorithm independently of how the host writes a file.
+pub fn merge_strategy(path: &str) -> Option<MergeStrategy> {
+    is_markdown(path).then_some(MergeStrategy::Text)
+}
+
+pub fn auto_merge(path: &str) -> bool {
+    merge_strategy(path).is_some()
+}
+
+/// V2 retains encrypted originals locally. V3 reads authenticated history.
+pub fn cache_merge_base(path: &str) -> bool {
+    is_markdown(path)
+}
+
 pub fn requires_base(path: &str, deleted: bool, has_blob: bool) -> bool {
-    !deleted && has_blob && auto_merge(path)
+    !deleted && has_blob && cache_merge_base(path)
+}
+
+/// Allow conditional text replacement only for editor-managed notes.
+/// Callers must also check the host's capabilities and the actual bytes.
+pub fn supports_text_replacement(path: &str) -> bool {
+    is_markdown(path)
 }
 
 fn extension(path: &str) -> String {

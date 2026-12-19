@@ -3,7 +3,7 @@ use super::*;
 use sync_content::v3::{MAX_BLOCK, OVERHEAD, plan};
 
 pub fn upload_purpose(path: &str) -> Purpose {
-    if rules::auto_merge(path) {
+    if rules::is_markdown(path) {
         Purpose::Note
     } else {
         Purpose::Other
@@ -83,7 +83,7 @@ impl<H: Host, T> Blocks<'_, H, T> {
         let new_note = observed
             .is_none_or(|state| state.base.revision == 0 && state.local.is_none())
             && self.host.stages().is_some()
-            && rules::auto_merge(path)
+            && rules::is_markdown(path)
             && matches!(target.payload, Payload::Direct(_))
             && length <= sync_content::v3::MIN_BLOCK as u64;
         let purpose = if new_note {

@@ -20,7 +20,7 @@ pub(crate) struct Download<'a, B, T> {
 pub(crate) struct InstallPlan<'a, B> {
     pub expected: Option<&'a str>,
     pub pending: Option<&'a str>,
-    /// Rust decided the replaced file is auto-merge text.
+    /// Keep the current bytes for a conditional text replacement.
     pub text: bool,
     pub capture_id: Option<&'a str>,
     /// The local text a clean merge matched.

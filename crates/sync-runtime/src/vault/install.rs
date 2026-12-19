@@ -72,7 +72,7 @@ impl<W: Writer> ContentInstaller<'_, W> {
         if !local.exists(self.path).await? {
             return Ok(false);
         }
-        if rules::auto_merge(self.path) {
+        if rules::supports_text_replacement(self.path) {
             let size = local.size(self.path).await?;
             let (hash, current) = local.verified_read(self.path, size, reservation).await?;
             if hash != expected_hash {

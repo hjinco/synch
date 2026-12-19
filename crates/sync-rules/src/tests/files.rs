@@ -209,6 +209,42 @@ fn image_detection_uses_the_final_filename_extension() {
 }
 
 #[test]
+fn only_markdown_notes_select_text_merge_and_replacement() {
+    for path in [
+        "a.MD",
+        "Folder/노트.mD",
+        ".hidden.md",
+        "diagram.excalidraw.md",
+    ] {
+        assert_eq!(
+            merge_strategy(path),
+            Some(sync_merge::MergeStrategy::Text),
+            "{path}"
+        );
+        assert!(auto_merge(path), "{path}");
+        assert!(cache_merge_base(path), "{path}");
+        assert!(supports_text_replacement(path), "{path}");
+    }
+    for path in [
+        ".md",
+        "Folder/.MD",
+        "note.md/asset",
+        "note.md.txt",
+        "settings.json",
+        "board.canvas",
+        "table.base",
+        "theme.css",
+        "image.png",
+        "README",
+    ] {
+        assert_eq!(merge_strategy(path), None, "{path}");
+        assert!(!auto_merge(path), "{path}");
+        assert!(!cache_merge_base(path), "{path}");
+        assert!(!supports_text_replacement(path), "{path}");
+    }
+}
+
+#[test]
 fn merge_bases_require_a_live_markdown_file_with_a_blob() {
     assert!(requires_base("a.MD", false, true));
     assert!(!requires_base(".md", false, true));

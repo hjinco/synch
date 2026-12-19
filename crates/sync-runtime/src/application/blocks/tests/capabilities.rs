@@ -42,7 +42,12 @@ fn buffered_publication_requires_the_specific_operation_and_a_verifiable_base() 
             Some(limit + 1),
             Some(Reader::Snapshot { limit })
         ));
-        assert!(!replace.installs("file.bin", root, 1, Some(0), snapshot));
+        for path in ["file.bin", "note.txt", "board.canvas", "Folder/.md"] {
+            assert!(
+                !replace.installs(path, root, 1, Some(0), snapshot),
+                "{path}"
+            );
+        }
         assert!(replace.installs(PATH, root, limit, Some(limit), snapshot));
     }
 }

@@ -466,7 +466,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let hash = digest(&FileDigest::from_buffer(&current).sha256);
             if replay && row.hash.as_ref() == Some(&hash) {
                 already_installed = true;
-            } else if rules::auto_merge(path)
+            } else if rules::supports_text_replacement(path)
                 && expected.is_some_and(|l| {
                     !l.deleted
                         && l.path.as_ref() == row.path.as_ref()
