@@ -33,6 +33,11 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
             .is_ok()
     }
 
+    /// Ordinary work must leave the protected allowance available.
+    pub fn bulk_capacity(&self) -> u64 {
+        self.inner.borrow().bulk_limit() as u64
+    }
+
     pub fn fits_bulk(&self, bytes: u64) -> bool {
         self.fits_for(bytes, Purpose::Other)
     }
@@ -301,6 +306,16 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         }
     }
 
+    /// Legacy journal records carry no trustworthy sizes before loading.
+    /// A fixed profile may use its bulk window, never an unpriced overage.
+    pub async fn request_replay(&self) -> Result<ContentReservation<B, E>, E> {
+        if self.inner.borrow().default_policy == Policy::LegacyV2 {
+            self.exclusive().await
+        } else {
+            self.request_bulk(self.bulk_capacity()).await
+        }
+    }
+
     /// Legacy oversized admission. Bounded budgets reject this request.
     pub fn exclusive(
         &self,
@@ -461,6 +476,19 @@ mod tests {
 
     fn budget() -> ByteBudget<Vec<u8>, String> {
         ByteBudget::new(Some(8.), str::to_owned).unwrap()
+    }
+
+    #[test]
+    fn replay_must_fit_the_window_and_releases_it_for_restart() {
+        let owner = ByteBudget::<Vec<u8>, String>::bounded(8, str::to_owned).unwrap();
+        let grant = owner.request_replay().now_or_never().unwrap().unwrap();
+        assert!(grant.retain(9.).is_err());
+        assert!(owner.request_bulk(1).now_or_never().is_none());
+        drop(grant);
+        let grant = owner.request_replay().now_or_never().unwrap().unwrap();
+        grant.retain(8.).unwrap();
+        drop(grant);
+        assert!(owner.is_idle());
     }
 
     #[test]

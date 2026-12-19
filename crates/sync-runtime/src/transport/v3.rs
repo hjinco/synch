@@ -16,6 +16,21 @@ use sync_platform::Bytes;
 
 type Result<T, E = &'static str> = std::result::Result<T, E>;
 
+/// The public fields of a live list_entry_states revision. Legacy projections
+/// may also be present, but never select the decoder or object route.
+#[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(rename_all = "camelCase")]
+pub struct Remote {
+    pub entry_id: Id,
+    pub revision: u64,
+    pub deleted: bool,
+    pub content_ref: sync_content::ContentRef<Id>,
+    pub root_cipher_bytes: u64,
+    pub encrypted_metadata: String,
+    pub updated_at: f64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {

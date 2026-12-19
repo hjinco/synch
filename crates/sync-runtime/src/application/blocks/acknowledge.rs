@@ -83,7 +83,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         Ok(PushWrite::observed(None, next, false).queue_block())
     }
 
-    async fn draft_edit(
+    pub(super) async fn draft_edit(
         &self,
         next: &mut StateInput,
         entry_id: Id,

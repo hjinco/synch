@@ -49,6 +49,9 @@ pub(crate) trait ContentSource: PathFilter {
 }
 
 impl<S: ContentSource> PayloadIo for S {
+    fn bulk_window(&self) -> Result<Option<u64>, Self::Error> {
+        Ok(self.payloads()?.host.bulk_window())
+    }
     async fn snapshot_sizes(&self, paths: &[String]) -> Result<Option<SnapshotSizes>, Self::Error> {
         use crate::vault::VaultContent;
         let host = &self.payloads()?.host;

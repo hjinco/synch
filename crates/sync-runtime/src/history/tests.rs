@@ -18,6 +18,8 @@ fn entry(id: &str) -> Entry {
 }
 fn version() -> Version {
     Version {
+        content_ref: None,
+        root_cipher_bytes: None,
         version_id: "v".into(),
         source_revision: 2,
         op: Operation::Upsert,

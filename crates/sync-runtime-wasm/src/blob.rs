@@ -123,10 +123,32 @@ pub(crate) fn remote_blob(
 }
 
 pub(crate) struct JsFetch {
+    expected: Option<u64>,
+    limit: u64,
     downloads: Downloads,
     js: BlobFetch,
     authorization: Promise,
     cipher: SyncCipher,
+}
+
+// Transport, decryption, bridge and output. Some v2 listings have no
+// size catalog. Bound those reads to the ordinary window and recheck
+// the buffered response before handing it to the cipher.
+pub(crate) async fn reserve_auxiliary(
+    run: &crate::scheduler::Run,
+    expected: Option<u64>,
+) -> Result<Hold, JsValue> {
+    let budget = &run.live.budget;
+    let bytes = match expected {
+        Some(n) => n
+            .checked_mul(4)
+            .ok_or_else(|| Error::new("Invalid retained size"))?,
+        None => budget.bulk_capacity(),
+    };
+    if bytes < 4 * sync_content::crypto::encrypted_blob_size(0) as u64 {
+        return Err(Error::new("Insufficient memory for a retained response").into());
+    }
+    budget.request_bulk(bytes).await?.hold(bytes)
 }
 
 impl JsFetch {
@@ -134,10 +156,13 @@ impl JsFetch {
         run: &crate::scheduler::Run,
         store: StoreWatch,
         source: ReadSource,
+        expected: Option<u64>,
         js: BlobFetch,
         cipher: SyncCipher,
     ) -> Result<Self, JsValue> {
         Ok(Self {
+            expected,
+            limit: run.live.budget.bulk_capacity() / 4,
             downloads: run
                 .engine
                 .auxiliary_downloads(&run.live.transfers, store, source)?,
@@ -152,7 +177,7 @@ impl ports::Hash for JsFetch {
     type Error = JsValue;
     type Bytes = JsBytes;
     async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
-        hashed(wait(self.js.hash(&input.0)).await?)
+        hashed(crate::platform::wait_held(self.js.hash(&input.0), Hold::current()).await?)
     }
 }
 impl Fetch for JsFetch {
@@ -169,15 +194,25 @@ impl Fetch for JsFetch {
             .await?
             .as_string()
             .ok_or_else(|| Error::new("Missing download vault"))?;
-        self.js
+        let body = self
+            .js
             .read(
                 &self.downloads,
                 &vault,
                 blob_id,
                 Transfer::default(),
-                Default::default(),
+                Hold::current(),
             )
-            .await
+            .await?;
+        use sync_platform::Bytes;
+        if body.capacity_bytes() > self.limit
+            || self
+                .expected
+                .is_some_and(|n| n != body.len() as u64 || body.capacity_bytes() > n)
+        {
+            return Err(Error::new("Unexpected or oversized retained response").into());
+        }
+        Ok(body)
     }
 }
 

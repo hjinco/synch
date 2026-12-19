@@ -117,6 +117,9 @@ pub struct SnapshotSizes {
 }
 
 pub trait PayloadIo: PathFilter {
+    fn bulk_window(&self) -> Result<Option<u64>, Self::Error> {
+        Ok(None)
+    }
     async fn snapshot_sizes(
         &self,
         _paths: &[String],

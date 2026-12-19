@@ -1,21 +1,5 @@
 use super::*;
-use serde::Deserialize;
 use sync_content::v3::{EncryptedRevision, MAX_INDEX_CIPHER, OVERHEAD};
-
-/// The public fields of a live list_entry_states revision. Legacy projections
-/// may also be present, but never select the decoder or object route.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
-#[serde(rename_all = "camelCase")]
-pub struct Remote {
-    pub entry_id: Id,
-    pub revision: u64,
-    pub deleted: bool,
-    pub content_ref: ContentRef<Id>,
-    pub root_cipher_bytes: u64,
-    pub encrypted_metadata: String,
-    pub updated_at: f64,
-}
 
 pub(super) enum Payload {
     Direct(Block),
@@ -101,7 +85,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         })
     }
 
-    async fn fetch(
+    pub(super) async fn fetch(
         &self,
         remote: &Remote,
         path: &str,

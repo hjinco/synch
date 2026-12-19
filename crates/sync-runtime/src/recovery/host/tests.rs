@@ -638,6 +638,22 @@ fn merge_intent() -> MergeIntent {
 }
 
 #[test]
+fn preserving_a_merge_requires_capacity_before_decoding() {
+    let host = Fake::new(&[]);
+    let mut intent = merge_intent();
+    intent.keep_source = Some(true);
+    intent.staged.as_mut().unwrap().merged_ciphertext = "AAAA".into();
+    let mut reservation = host.reservation.clone();
+    reservation.reject_reservation = true;
+    let replay = merge_io(&host, reservation, intent);
+    assert_eq!(
+        run(replay.copy()),
+        Err(Error::Invalid("reservation denied: 16".into()))
+    );
+    assert!(host.files.borrow().is_empty());
+}
+
+#[test]
 fn merge_replay_distinguishes_the_remote_base_from_staged_and_installed_edits() {
     let mut intent = merge_intent();
     let base = intent.base();

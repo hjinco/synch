@@ -172,15 +172,23 @@ impl Reader for PreviewVault {
 impl PreviewHost for PreviewVault {
     type Fetch = Remote;
     type Text = String;
-    fn fetch(&self, _: StoreWatch, _: ReadSource) -> Result<Remote, String> {
+    async fn fetch(
+        &self,
+        _: StoreWatch,
+        _: ReadSource,
+        _: Option<u64>,
+    ) -> Result<(Remote, crate::memory::Hold), String> {
         let cipher = Cipher::new(MappedCrypto::default(), Zeroizing::new(vec![9; 32]));
         let blob = run(cipher.encrypt_blob(&self.body.to_vec(), "blob"))
             .map_err(|e| e.into_host(str::to_owned))?;
-        Ok(Remote {
-            download_gate: self.download_gate.clone(),
-            cipher,
-            blob,
-        })
+        Ok((
+            Remote {
+                download_gate: self.download_gate.clone(),
+                cipher,
+                blob,
+            },
+            Default::default(),
+        ))
     }
     fn text(&self, bytes: &Vec<u8>) -> Result<Option<String>, String> {
         Ok(std::str::from_utf8(bytes).ok().map(str::to_owned))
@@ -188,9 +196,9 @@ impl PreviewHost for PreviewVault {
 }
 impl PreviewVault {
     fn version(&self) -> Version {
-        let hash = run(self
-            .fetch(scope().store, ReadSource::Standalone)
+        let hash = run(run(self.fetch(scope().store, ReadSource::Standalone, None))
             .unwrap()
+            .0
             .hash(self.body.to_vec()))
         .unwrap()
         .0;

@@ -596,12 +596,97 @@ fn interrupted_small_note_reopens_even_when_a_bulk_slot_cannot_fit() {
 }
 
 #[test]
+fn interrupted_merge_of_a_dispatched_edit_can_be_rescanned_and_rebased() {
+    use crate::test_support::faults::Point;
+    let server = Rc::<Server>::default();
+    let sender = Client::new(&server);
+    sender.push(0, b"a\nb\nc\n").unwrap();
+    let base = server.remote();
+    let body = server.body.borrow().clone();
+    server.history.replace(Some(json!({
+        "entryId":id(2),"hasMore":false,"versions":[{
+            "versionId":"v1","op":"upsert","reason":"auto","sourceRevision":1,
+            "contentRef":base.content_ref, "rootCipherBytes":base.root_cipher_bytes,
+            "encryptedMetadata":base.encrypted_metadata,"capturedAt":910
+        }]
+    })));
+    let first = Client::new(&server);
+    first.writer().compare_bytes.set(true);
+    first.0.next.set(300);
+    server.page(33, true);
+    block_on(first.queue().pull(None)).unwrap();
+    first.edit(b"mine\nb\nc\n");
+    let edit = first.state();
+    let mut dispatched = edit.clone();
+    dispatched.dirty.as_mut().unwrap().mutation_id = id(800).to_string();
+    block_on(first.blocks().persist(Some(edit), dispatched.into())).unwrap();
+    assert!(!first.state().dirty.unwrap().queued_block);
+    sender.push(1, b"a\nb\ntheirs\n").unwrap();
+    server.retained.replace(Some(body.clone()));
+    server.page(34, true);
+    first.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+    assert!(block_on(first.queue().pull(None)).is_err());
+    assert_eq!(first.received(), b"mine\nb\ntheirs\n");
+    assert!(first.state().editable_v3());
+    assert_eq!(first.state().base.revision, 1);
+    assert_eq!(first.0.cursor.get(), 33);
+    let next = Client::new(&server);
+    next.writer().compare_bytes.set(true);
+    next.0.next.set(500);
+    first.0.tables.reopen_into(&next.0.tables);
+    next.edit(&first.received());
+    server.retained.replace(Some(body));
+    server.page(34, true);
+    block_on(next.queue().pull(None)).unwrap();
+    assert_eq!(next.received(), b"mine\nb\ntheirs\n");
+    assert_eq!(next.state().base.revision, 2);
+    assert!(next.state().dirty.unwrap().queued_block);
+    assert_eq!(next.0.cursor.get(), 34);
+}
+
+#[test]
+fn newer_revision_can_fill_a_vacancy_after_interrupted_conflict_resolution() {
+    use crate::test_support::faults::Point;
+    for delete in [false, true] {
+        let (sender, first) = pair();
+        let server = &sender.0.server;
+        if delete {
+            first.change(None);
+        } else {
+            first.edit(b"mine");
+        }
+        sender.push(1, b"first").unwrap();
+        server.page(34, true);
+        first
+            .0
+            .tables
+            .faults
+            .fail(Point::EntryStored, if delete { 1 } else { 2 });
+        assert!(block_on(first.queue().pull(None)).is_err());
+        assert!(first.state().local.is_none());
+        assert!(!first.writer().files.borrow().contains_key(PATH));
+        let next = Client::new(server);
+        first.0.tables.reopen_into(&next.0.tables);
+        next.writer().files.replace(first.writer().files.take());
+        sender.push(2, b"latest").unwrap();
+        server.page(35, true);
+        block_on(next.queue().pull(None)).unwrap();
+        assert_eq!(next.received(), b"latest");
+        assert_eq!(next.0.cursor.get(), 35);
+        assert_eq!(
+            next.writer().files.borrow().values().any(|v| v == b"mine"),
+            !delete
+        );
+    }
+}
+
+#[test]
 fn conflicts_stay_in_place_if_the_incoming_copy_cannot_fit() {
     let server = Rc::default();
     let sender = Client::new(&server);
     sender.push(0, b"base").unwrap();
     let reader = Client::with_budget(&server, pricing::mobile(48 << 20));
-    reader.0.upload_limit.set(u32::MAX.into());
+    reader.0.upload_limit.set(4096);
     server.page(33, true);
     block_on(reader.queue().pull(None)).unwrap();
     reader.edit(b"edit");
@@ -616,7 +701,7 @@ fn conflicts_stay_in_place_if_the_incoming_copy_cannot_fit() {
 }
 
 #[test]
-fn a_whole_restore_cannot_displace_a_pending_edit_or_deletion() {
+fn a_whole_restore_verifies_before_resolving_an_edit_or_deletion_after_restart() {
     for delete in [false, true] {
         let server = Rc::default();
         let sender = Client::new(&server);
@@ -638,24 +723,45 @@ fn a_whole_restore_cannot_displace_a_pending_edit_or_deletion() {
             revision: 2,
             content_ref: Some(ContentRef::WholeV2(root)),
         };
+        let plain = b"new remote".to_vec();
+        let sealed = block_on(reader.cipher().encrypt_blob(&plain, &root.to_string())).unwrap();
+        let file = FileDigest::of(&plain);
         let encrypted = block_on(Local(&reader).seal_draft(
             rev,
             &Metadata {
                 path: PATH.into(),
                 content_key_version: Some(KeyVersion::MIN),
-                length: Some(10),
-                sha256: Some([2; 32]),
+                length: Some(file.length),
+                sha256: Some(file.sha256),
             },
         ))
         .unwrap();
-        server.pages.borrow_mut().push_back(json!({"targetCursor":34,"hasMore":false,"entries":[{
+        let page = json!({"targetCursor":34,"hasMore":false,"entries":[{
             "entryId":id(2),"updatedSeq":34,"updatedAt":8,"deleted":false,"revision":2,"encryptedMetadata":encrypted,
-            "contentRef":{"rootId":root,"rootKind":"whole"},"rootCipherBytes":43
-        }]}));
-        block_on(reader.queue().pull(None)).unwrap();
+            "contentRef":{"rootId":root,"rootKind":"whole"},"rootCipherBytes":sealed.len()
+        }]});
+        server.pages.borrow_mut().push_back(page.clone());
+        server.body.replace(sealed.clone());
+        *server.body.borrow_mut().last_mut().unwrap() ^= 1;
+        assert!(block_on(reader.queue().pull(None)).is_err());
         assert_eq!(reader.state(), before);
         assert_eq!(*reader.writer().files.borrow(), files);
         assert_eq!(reader.0.cursor.get(), 33);
-        assert_eq!(server.gets.get(), 1);
+        assert_eq!(server.gets.get(), 2);
+
+        let next = Client::new(&server);
+        reader.0.tables.reopen_into(&next.0.tables);
+        next.writer().files.replace(reader.writer().files.take());
+        next.0.next.set(500);
+        server.body.replace(sealed);
+        server.pages.borrow_mut().push_back(page);
+        block_on(next.queue().pull(None)).unwrap();
+        assert_eq!(next.received(), plain);
+        assert_eq!(next.0.cursor.get(), 34);
+        assert_eq!(next.state().base.revision, 2);
+        assert_eq!(
+            next.writer().files.borrow().values().any(|v| v == b"edit"),
+            !delete
+        );
     }
 }

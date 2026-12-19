@@ -173,12 +173,12 @@ These tasks cover client resource safety. The other v3 release checks still appl
   A v3 move interrupted after publication keeps the cursor at the first
   gap until restart verifies the capture and destination. An edit made
   during commit remains available for the next upload.
-- [ ] **V08. Cover remaining consumers.** Connect history, preview and merge
-  to verified retained reads. Resolve pending edits and deletions against
-  incoming whole files only after verifying the replacement. Audit
-  configuration, conflict copies and journal replay. Exercise each with
-  insufficient capacity and restart. Keep both versions and the original
-  edit base when a merge cannot finish.
+- [x] **V08. Cover remaining consumers.** [History and merges](#history-and-merges)
+  use verified reads. [Conflict tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/changes.rs)
+  cover corruption and restart with pending edits and deletions.
+  [Settings](../crates/sync-runtime/src/operations/tests/config_restore.rs)
+  and [recovery](../apps/obsidian-plugin/src/adapters/replacements/replacements.test.ts)
+  recheck local state after admission.
 - [ ] **V09. Validate host profiles.** Run the [device checks](#validation)
   for CLI, desktop and [plugin-only mobile](sync-v3.md#11-plugin-only-mobile-support).
   Record the supported operations, measured peaks and largest safe snapshot
@@ -781,13 +781,49 @@ backup. Reserve two copies of the largest live or incoming file for
 sequential digest checks. Keep the grant through attachment cleanup after
 commit. If the captured file has grown beyond the limit, leave it available
 for recovery. A growth race before writing can require a fresh plan.
-Unpriced downloads, pending conflicts and journal replay keep their
-existing admission paths. The remaining consumers are tracked in V08.
+A fixed profile reserves the ordinary bulk window for unpriced v2
+downloads, pending conflicts and journal replay. A cached base and any
+conflict copies must fit alongside the incoming file. Recheck the digest
+of the decrypted base before merging. Keep a failed journal for retry.
+
+Before replaying an interrupted Obsidian attachment write, stat the live
+path and private files. Reserve four times the largest length for a prefix
+comparison and bridge copies. Check sizes again before reading. This
+priced recovery can run alone above the ordinary budget. Offline startup
+precedes the runtime and serializes the same stat-bounded reads. A v2 settings
+restore without size information uses the ordinary bulk window, checks
+the buffered response before decryption and rechecks ownership, rules and
+the original entry under the path lock before writing.
 
 A short [private write](../apps/obsidian-plugin/src/adapters/vault-adapter.test.ts)
 never starts a destination copy. Before advancing the base, hash the live
 result. A retry can accept an exact match without another GET. Preserve a
 partial destination or an external save and leave its sequence pending.
+
+### History and merges
+
+Authenticate the retained source revision and its root before reading
+[preview bytes](../crates/sync-runtime/src/application/blocks/retained.rs).
+Use the same verifier as installation for whole files, direct blocks and
+manifests. The optional preview must fit the ordinary bulk allowance.
+Price the larger of transfer with the retained copy and rendering with
+the bridge copy and decoded text. An unsuccessful preview leaves the
+vault, edit base and cursor untouched.
+
+For a pending Markdown edit, [find the exact base](../crates/sync-runtime/src/application/blocks/queue/merge.rs)
+in retained history. Check the revision, path, reference and verified digest
+against the saved base. Price both downloads, all three inputs, the line vectors,
+diff table and conditional replacement before fetching content. A capacity
+shortfall leaves the local edit on disk, its base in the store and the
+incoming revision on the server. Retry at the same cursor gap. Publish
+a clean merge only if the original bytes still match, then verify the
+result before rebasing any remaining edit.
+
+If history lacks the base or the edits overlap, use the existing conflict
+copy policy. [Stage the complete incoming file](../crates/sync-runtime/src/application/blocks/queue/replacement.rs)
+before moving the local file or clearing a pending deletion. Keep that
+stage charged while verifying the move. Record the conflict copy under
+a fresh identity and create the verified file only in a vacant destination.
 
 ### Legacy reads
 

@@ -41,12 +41,13 @@ The CLI supports streaming local reads. Select writes by
 ## 2. Engine integration
 
 Extend the [scheduled v3 queue](../crates/sync-runtime/src/application/blocks/queue.rs)
-to merges, managed configuration and pull-only replicas. Handle concurrent
+to managed configuration and pull-only replicas. Extend the existing
+[retained-base merge](sync-runtime.md#history-and-merges) to other conflict policies. Handle concurrent
 renames, renames combined with remote content changes and conflicts with
 local saves that have not yet been recorded. Honor the device conflict
 policy and reconcile stale edits before retrying them.
 
-Install legacy whole-file revisions and authenticate legacy tombstones.
+Authenticate legacy tombstones.
 Process independent entries when a revision cannot be installed and replay
 deferred files when rules change.
 
@@ -254,9 +255,11 @@ Retry ciphertext stays in the evictable memory cache.
 
 ### History
 
-Expose the [`before_v3` capture reason](../apps/api/src/server/engine/domain/replication/history-policy.ts)
-in plugin and CLI history. Decode each retained revision with its own
-content format, including after a restore and another conversion.
+Keep the [`before_v3` capture reason](../apps/api/src/server/engine/domain/replication/history-policy.ts)
+internal. Display it as **Auto** in history lists and previews.
+Read each version in its own content format, including after a restore
+and another conversion. Keep v3 restore separate from preview and never
+submit a v3 version through a v2 restore request.
 
 ## 7. Quota and accounting
 

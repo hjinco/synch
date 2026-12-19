@@ -85,6 +85,11 @@ impl<'a, H: Host> MergeReplay<'a, H> {
             .staged
             .as_ref()
             .ok_or_else(|| H::invalid("Missing staged merge"))?;
+        // Both direct conflict preservation and partial-write recovery can
+        // decode this payload. Charge it once, before the first decode.
+        self.files
+            .reservation
+            .retain(staged.merged_ciphertext.len() as f64 * 4.0)?;
         let m = &self.journal.intent.mutation;
         let bytes =
             read_base64(&self.files, &staged.merged_ciphertext, &m.blob_id, &m.hash).await?;
@@ -140,9 +145,6 @@ impl<H: Host> MergeIo for MergeReplay<'_, H> {
             .as_ref()
             .ok_or_else(|| H::invalid("Missing staged merge"))?;
         let files = &self.files;
-        files.reservation.retain(
-            (staged.source_ciphertext.len() + staged.merged_ciphertext.len()) as f64 * 4.0,
-        )?;
         let (_, received) = self.read_merged().await?;
         let disk = self.disk.borrow().clone();
         let Some((_, disk)) = disk.filter(|_| check) else {
@@ -151,6 +153,9 @@ impl<H: Host> MergeIo for MergeReplay<'_, H> {
         if !files.host.comparable(&disk, &intent.path)? {
             return Ok(false);
         }
+        files
+            .reservation
+            .retain(staged.source_ciphertext.len() as f64 * 4.0)?;
         let previous = read_base64(
             files,
             &staged.source_ciphertext,

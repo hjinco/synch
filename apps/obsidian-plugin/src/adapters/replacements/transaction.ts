@@ -90,7 +90,9 @@ export class ReplacementFiles {
     const conflict = await getAvailableConflictCopyPath({
       exists: async candidate => {
         if (!await this.adapter.exists(candidate)) return false;
-        return (await this.adapter.stat(candidate))?.type !== "file" || await this.digest(candidate) !== hash;
+        const stat = await this.adapter.stat(candidate);
+        // An unrelated larger copy cannot match the admitted source.
+        return stat?.type !== "file" || stat.size > this.limit || await this.digest(candidate) !== hash;
       },
     }, beside, () => started);
     if (!await this.adapter.exists(conflict)) {
@@ -110,8 +112,11 @@ export class ReplacementFiles {
     const live = await this.adapter.stat(path);
     if (stage?.type !== "file" || live?.type !== "file" || live.size >= stage.size ||
         await this.digest(from) !== expected) return false;
+    if (stage.size > this.limit || live.size > this.limit) throw new Error("Recovery file grew");
     const prefix = new Uint8Array(await this.adapter.readBinary(path));
+    if (prefix.length !== live.size) throw new Error("Recovery prefix changed");
     const bytes = new Uint8Array(await this.adapter.readBinary(from));
+    if (bytes.length !== stage.size) throw new Error("Recovery stage changed");
     return prefix.length < bytes.length && prefix.every((byte, i) => byte === bytes[i]);
   }
 

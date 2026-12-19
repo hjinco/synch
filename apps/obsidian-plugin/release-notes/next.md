@@ -4,6 +4,8 @@
 
 - On v3 vaults, Synch can download files larger than 8 MiB, including files originally uploaded with v2.
 - On v3 vaults, Synch verifies local files before applying remote renames and deletions, including for files larger than 8 MiB. Renaming a file no longer uploads unchanged contents.
+- On v3 vaults, you can preview earlier versions of files and deleted notes, including versions saved with v2.
+- On v3 vaults, Synch can merge edits to different lines of a Markdown note when the original version is still available.
 
 ## Changed
 

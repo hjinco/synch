@@ -22,6 +22,7 @@ struct Vault {
     downloads: Cell<usize>,
     writes: Cell<usize>,
     during_download: Cell<Option<fn(&Vault)>>,
+    no_capacity: Cell<bool>,
     fail_write: Cell<bool>,
     reject_commit: Cell<bool>,
     create_collision: Cell<bool>,
@@ -56,6 +57,12 @@ impl config::Vault for Vault {
     }
     async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
         Ok(store::query(&self.tables, q).await.unwrap())
+    }
+    async fn reserve_config(&self) -> Result<crate::memory::Hold> {
+        if self.no_capacity.get() {
+            return Err("capacity");
+        }
+        Ok(Default::default())
     }
     async fn download(&self, row: &EntryRow, blob: &str) -> Result<Verified<String>> {
         assert_eq!(row.blob_id.as_deref(), Some(blob));
@@ -187,6 +194,22 @@ impl Vault {
         .now_or_never()
         .unwrap()
     }
+}
+
+#[test]
+fn config_retry_after_reopen_preserves_local_edits_and_does_not_acknowledge_on_failure() {
+    let first = Vault::setup(true);
+    first.no_capacity.set(true);
+    assert_eq!(first.apply(false), Err("capacity"));
+    assert_eq!(first.downloads.get(), 0);
+    assert_eq!(first.files.borrow()[PATH], "old");
+    let next = Vault::default();
+    first.tables.reopen_into(&next.tables);
+    next.files.replace(first.files.take());
+    next.during_download.set(Some(Vault::queue_edit));
+    assert_eq!(next.apply(false), Ok(0));
+    assert_eq!(next.files.borrow()[PATH], "local");
+    assert!(next.cached.borrow().is_empty());
 }
 
 #[test]

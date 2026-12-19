@@ -19,6 +19,8 @@ export interface EntryVersion {
   versionId: string;
   sourceRevision: number;
   op: "upsert" | "delete";
+  contentRef?: { rootId: string; rootKind: "whole" | "block" | "manifest" };
+  rootCipherBytes?: number;
   blobId: string | null;
   encryptedMetadata: string;
   reason: "auto" | "before_delete" | "before_restore" | "manual";

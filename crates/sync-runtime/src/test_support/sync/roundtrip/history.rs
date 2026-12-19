@@ -54,6 +54,8 @@ impl Device {
             let revision = receipt["revision"].as_u64().unwrap();
             if row["entryId"] == id && revision < current {
                 versions.push(h::Version {
+                    content_ref: None,
+                    root_cipher_bytes: None,
                     version_id: key.clone(),
                     source_revision: revision,
                     op: serde_json::from_value(row["op"].clone()).unwrap(),

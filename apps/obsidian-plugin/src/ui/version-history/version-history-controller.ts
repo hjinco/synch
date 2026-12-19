@@ -302,7 +302,7 @@ function toSynchEntryVersion(version: EntryVersion): SynchEntryVersion {
     versionId: version.versionId,
     sourceRevision: version.sourceRevision,
     op: version.op,
-    hasBlob: version.blobId !== null,
+    hasBlob: version.contentRef != null || version.blobId != null,
     reason: version.reason,
     capturedAt: version.capturedAt,
   };

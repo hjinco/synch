@@ -94,6 +94,10 @@ impl payload::Host for Download {
     fn cipher(&self) -> &Cipher<Crypto> {
         &self.run.cipher
     }
+    fn bulk_window(&self) -> Option<u64> {
+        let budget = &self.run.live.budget;
+        budget.fixed_limits().map(|_| budget.bulk_capacity())
+    }
     async fn reserve(&self, n: f64) -> Result<Lease> {
         self.run.live.budget.request(n).await
     }

@@ -76,6 +76,16 @@ impl blocks::Host for Direct {
                 .await?,
         )?)
     }
+    async fn versions(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<Option<sync_runtime::history::Page>> {
+        Ok(Some(serde_json::from_value(
+            self.socket
+                .request(sync_runtime::realtime::Request::Versions, request.clone())
+                .await?,
+        )?))
+    }
     fn server_code(error: &Error) -> Option<String> {
         match error {
             Error::Remote { code, .. } => Some(code.clone()),

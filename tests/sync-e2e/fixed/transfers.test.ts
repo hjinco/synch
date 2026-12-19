@@ -563,3 +563,50 @@ it.each(["original", "replacement"])("defers a string allocation failure for the
   expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 4 });
   reader.check();
 });
+
+it("previews a retained whole revision after conversion without changing the current file", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const path = "older.md";
+  await seedLegacy(server.baseUrl, remote, { [path]: new TextEncoder().encode("original") });
+  const { device, vault, store } = await wasm(server.baseUrl, remote);
+  await device.connect();
+  await device.sync();
+  vault.seedText(path, "new version");
+  await device.runtime.reconcileOnce();
+  await device.sync();
+  const before = await store.readSyncConnection();
+  const page = await device.runtime.listEntryVersionsForPath(path, null, 25);
+  const version = page!.versions.find(v => v.sourceRevision === 1)!;
+  expect(version).toMatchObject({ reason: "auto", sourceRevision: 1, contentRef: { rootKind: "whole" }, rootCipherBytes: 41 });
+  const preview = (sourceRevision: number) => device.runtime.previewEntryVersionForPath(path, { ...version, sourceRevision });
+  await expect(preview(2)).rejects.toBeDefined();
+  await expect(preview(1)).resolves.toMatchObject({ status: "text", path, text: "original", reason: "auto" });
+  expect(await vault.readText(path)).toBe("new version");
+  expect(await store.readSyncConnection()).toEqual(before);
+});
+
+it.each([100, 8 * MiB + 1])("previews a deleted v3 revision of %i bytes after a constrained restart", async size => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const path = "deleted.md";
+  const text = "a".repeat(size);
+  const first = await wasm(server.baseUrl, remote);
+  first.vault.seedText(path, text);
+  await first.device.connect();
+  await first.device.runtime.reconcileOnce();
+  await first.device.sync();
+  await first.device.remove(path);
+  await first.device.sync();
+  const page = await first.device.runtime.listDeletedEntries(null, 25);
+  expect(page.entries).toMatchObject([{ path }]);
+  const id = page.entries[0].entryId;
+  await first.close();
+  const small = await wasm(server.baseUrl, remote, first.vault, first.store, 10 * MiB);
+  await small.device.connect();
+  await expect(small.device.runtime.previewDeletedEntry(id, path)).rejects.toThrow(/memory budget/);
+  await small.close();
+  const next = await wasm(server.baseUrl, remote, first.vault, first.store, 112 * MiB);
+  await next.device.connect();
+  const preview = await next.device.runtime.previewDeletedEntry(id, path);
+  expect(preview.status === "text" && preview.text === text).toBe(true);
+  expect(await first.vault.exists(path)).toBe(false);
+});

@@ -92,9 +92,35 @@ async function finish(app: App, record: Replacement, bytes?: Uint8Array, limit?:
   return true;
 }
 
-export function recoverReplacements(app: App): Promise<void> {
+// Recovery reads one file at a time, except for comparing an interrupted
+// prefix with its private stage. Never read file data while planning.
+async function largestRecoveryFile(app: App, records: Replacement[]): Promise<number | null> {
+  if (!records.length) return null;
+  let largest = 0;
+  for (const { id, path } of records) {
+    const prefix = ROOT + "/" + id;
+    for (const name of [path, prefix + ".source", prefix + ".incoming", prefix + ".partial"]) {
+      const stat = await app.vault.adapter.stat(name);
+      if (stat?.type !== "file") continue;
+      if (!Number.isSafeInteger(stat.size) || stat.size < 0) throw new Error("Invalid recovery size");
+      largest = Math.max(largest, stat.size);
+    }
+  }
+  return largest;
+}
+
+export function recoverySize(app: App): Promise<number | null> {
+  return exclusive(app, () => largestRecoveryFile(app, pending(app)));
+}
+
+export function recoverReplacements(app: App, limit?: number): Promise<void> {
   return exclusive(app, async () => {
-    for (const record of pending(app)) await finish(app, record);
+    const records = pending(app);
+    // Signed-out startup precedes the runtime. It can still serialize
+    // recovery and bound reads to the sizes observed on this pass.
+    const bound = limit ?? await largestRecoveryFile(app, records);
+    if (bound === null) return;
+    for (const record of records) await finish(app, record, undefined, bound);
   });
 }
 

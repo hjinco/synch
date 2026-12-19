@@ -3,7 +3,7 @@
 use super::*;
 use sync_content::v3::EncryptedRevision;
 
-enum Action {
+pub(super) enum Action {
     Install,
     Done,
     Defer,
@@ -55,7 +55,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             updated_at: item.updated_at,
         };
         Ok(matches!(
-            self.resolve(revision, row, &item.encrypted_metadata)
+            self.resolve(revision, row, &item.encrypted_metadata, None)
                 .await?,
             Action::Done
         ))
@@ -72,6 +72,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 target.revision,
                 target.row.clone(),
                 &remote.encrypted_metadata,
+                Some((&remote, &target)),
             )
             .await?
         {
@@ -84,8 +85,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     async fn resolve(
         &self,
         revision: Revision,
-        row: RemoteRow,
+        mut row: RemoteRow,
         envelope: &str,
+        incoming: Option<(&Remote, &Target)>,
     ) -> Result<Action, H::Error> {
         let blocks = &self.blocks;
         let host = &blocks.host;
@@ -106,14 +108,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         };
         let mut state = record.state();
         let plan = plan_change(&state, &row, path).map_err(H::invalid)?;
-        // Conflict copies and pending deletes require a verified replacement
-        // before changing local ownership. Leave those cases to the conflict
-        // resolver instead of moving an edit ahead of an unverified whole GET.
-        if matches!(revision.content_ref, Some(ContentRef::WholeV2(_)))
-            && matches!(plan, Plan::Conflict(_) | Plan::Acknowledge { same: false })
+        if matches!(plan, Plan::Conflict(_))
+            && let Some((remote, target)) = incoming
+            && let Some(result) = Box::pin(self.try_merge(&state, remote, target)).await?
         {
-            return Ok(Action::Defer);
+            return Ok(result);
         }
+        let replacing =
+            !row.deleted && matches!(plan, Plan::Conflict(_) | Plan::Acknowledge { same: false });
         let copy = match plan {
             Plan::Finish(action) => return Ok(action),
             Plan::Conflict(ref name) => Some((host.uuid()?, name.clone())),
@@ -136,14 +138,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             resources.paths.push(name.clone());
         }
         let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
-        // A conflict copy must not displace the original for a download
-        // this device cannot install.
-        let can_replace_conflict = || {
-            copy.is_none()
-                || row.deleted
-                || (blocks.can_install(&row, None) && blocks.conflict_cost(length).is_some())
-        };
-        if !can_replace_conflict() {
+        // Verify the replacement before moving a pending edit or clearing
+        // a pending delete. It stays staged until ownership is durable.
+        let replacement = incoming.filter(|_| replacing);
+        if replacing && !blocks.can_install(&row, None) {
             return Ok(Action::Defer);
         }
         let reservation = if matches!(plan, Plan::Acknowledge { .. }) {
@@ -151,35 +149,63 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         } else {
             None
         };
-        let (bytes, purpose, limit) = if matches!(plan, Plan::Acknowledge { .. }) {
-            reservation.map_or((SLOT, Purpose::Other, 0), |cost| {
-                (cost.bytes, upload_purpose(path), cost.verification_limit)
-            })
-        } else {
-            let Some(size) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
-                return Ok(Action::Defer);
-            };
-            let bytes = if copy.is_some() {
-                blocks.conflict_cost(size)
+        let (bytes, purpose, limit, kind) = if let Some((_, target)) = replacement {
+            let local = if copy.is_some() {
+                let Some(size) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
+                    return Ok(Action::Defer);
+                };
+                size
             } else {
-                blocks.move_cost(size)
+                0
             };
-            let Some(bytes) = bytes else {
+            let Some(cost) = blocks.replacement_cost(target, local) else {
                 return Ok(Action::Defer);
             };
-            (bytes, Purpose::Other, size)
-        };
-        let mut attempt = blocks
-            .reserved(
-                path,
+            (
+                cost.bytes,
+                cost.purpose,
+                local,
+                stages::OperationKind::Download {
+                    manifest: matches!(target.payload, Payload::Manifest(_)),
+                    snapshot: cost.snapshot,
+                },
+            )
+        } else {
+            let (bytes, purpose, limit) = if matches!(plan, Plan::Acknowledge { .. }) {
+                reservation.map_or((SLOT, Purpose::Other, 0), |cost| {
+                    (cost.bytes, upload_purpose(path), cost.verification_limit)
+                })
+            } else {
+                let Some(size) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
+                    return Ok(Action::Defer);
+                };
+                let Some(bytes) = blocks.move_cost(size) else {
+                    return Ok(Action::Defer);
+                };
+                (bytes, Purpose::Other, size)
+            };
+            (
                 bytes,
                 purpose,
+                limit,
                 stages::OperationKind::Metadata { upload: false },
             )
-            .await?;
+        };
+        let mut attempt = blocks.reserved(path, bytes, purpose, kind).await?;
         attempt.host.limit_verification(limit);
         let blocks = &attempt;
         let host = &blocks.host;
+        let ready = if let Some((remote, target)) = replacement {
+            let (ready, hash) = Box::pin(blocks.prepare_replacement(remote, target)).await?;
+            row.hash = Some(hash);
+            Some(ready)
+        } else {
+            None
+        };
+        let can_replace_conflict = || !replacing || blocks.can_install(&row, None);
+        if !can_replace_conflict() {
+            return Ok(Action::Defer);
+        }
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
         blocks.admit(&source, false).await?;
@@ -226,11 +252,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             let next = resolved(&state, &row, same);
             blocks.persist(Some(state), next).await?;
-            return Ok(if row.deleted || same {
-                Action::Done
-            } else {
-                Action::Install
-            });
+            return match ready {
+                Some(stage) => Box::pin(blocks.publish_replacement(stage, row)).await,
+                None => Ok(Action::Done),
+            };
         }
         if !exists && !replay {
             return Ok(Action::Defer);
@@ -363,11 +388,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             return Err(H::invalid("Remote change journal changed"));
         }
-        Ok(if conflict && !row.deleted {
-            Action::Install
-        } else {
-            Action::Done
-        })
+        match ready {
+            Some(stage) => Box::pin(blocks.publish_replacement(stage, row)).await,
+            None => Ok(Action::Done),
+        }
     }
 }
 
@@ -415,6 +439,26 @@ fn plan_change(state: &StateRow, row: &RemoteRow, path: &str) -> Result<Plan, &'
     }
     let source = base.path.as_deref().unwrap_or(path);
     let replay = state.remote.as_ref() == Some(row);
+    // Publication may have stopped after the local edit was safely
+    // detached. A newer revision can fill the same vacancy. The install
+    // path rechecks ownership and never overwrites an occupied path.
+    if source == path
+        && state.local.is_none()
+        && state.dirty.is_none()
+        && state.remote.as_ref().is_some_and(|r| {
+            !r.deleted
+                && r.path == row.path
+                && r.v3.is_some()
+                && base.revision < r.revision
+                && r.revision < row.revision
+        })
+    {
+        return Ok(if row.deleted {
+            Plan::Acknowledge { same: false }
+        } else {
+            Plan::Finish(Action::Install)
+        });
+    }
     if !replay
         && state.remote.as_ref().is_some_and(|r| {
             r.revision != base.revision

@@ -45,9 +45,10 @@ export async function digest(adapter: DataAdapter, path: string, limit = Infinit
   if (!before && !await adapter.exists(path)) return null;
   if (before?.type !== "file" || !Number.isSafeInteger(before.size) || before.size < 0 || before.size > limit) throw new StorageCheckError("FILE_CHANGED");
   const bytes = new Uint8Array(await adapter.readBinary(path));
+  if (bytes.length !== before.size) throw new StorageCheckError("FILE_CHANGED");
   const hash = await hashBytes(bytes);
   const after = await adapter.stat(path);
-  if (after?.type !== "file" || before.size !== bytes.length || before.size !== after.size ||
+  if (after?.type !== "file" || before.size !== after.size ||
       before.mtime !== after.mtime || before.ctime !== after.ctime) throw new StorageCheckError("FILE_CHANGED");
   return hash;
 }

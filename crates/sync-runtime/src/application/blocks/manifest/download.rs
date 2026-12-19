@@ -7,6 +7,27 @@ use std::collections::BTreeMap;
 use sync_content::v3::PAGE_SIZE;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(in crate::application::blocks) async fn download_manifest<S: Stage<H>>(
+        &self,
+        remote: &Remote,
+        path: &str,
+        file: FileDigest,
+        stage: S,
+    ) -> Result<S, H::Error> {
+        let mut lease = Lease::new(
+            self,
+            path,
+            false,
+            *remote.content_ref.root_id(),
+            remote.entry_id,
+            remote.revision,
+        )?;
+        let result = lease
+            .download(file, remote.root_cipher_bytes as usize, stage)
+            .await;
+        lease.finish(result).await
+    }
+
     pub(in crate::application::blocks) async fn install_staged(
         &self,
         target: &Target,
@@ -79,13 +100,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                             .begin_download(self.grant()?, path, file, expected.is_some()),
                     )
                     .await?;
-                let root = *remote.content_ref.root_id();
-                let mut lease =
-                    Lease::new(self, path, false, root, entry, target.revision.revision)?;
-                let result = lease
-                    .download(file, remote.root_cipher_bytes as usize, stage)
-                    .await;
-                Ready::Manifest(lease.finish(result).await?)
+                Ready::Manifest(self.download_manifest(remote, path, file, stage).await?)
             }
             Payload::Whole(object) => {
                 let (stage, file) = self

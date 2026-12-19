@@ -1,4 +1,4 @@
-import { createSyncEngine } from "@synch/sync-runtime/testing";
+import { createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
 import { testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
@@ -568,6 +568,47 @@ describe("SyncRuntime", () => {
       expect(reads).not.toHaveBeenCalled();
     } finally {
       await syncRuntime.dispose();
+    }
+  });
+
+  it("retries a settings restore after a bounded download fails, without committing partial state", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const path = CONFIG_DIR + "/app.json";
+    const bytes = encodeUtf8('{"theme":"remote"}');
+    const blobId = "blob-config";
+    const hash = await hashBytes(bytes);
+    const sealed = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
+    await applyRemoteState(store, { entryId: "entry-config", path, revision: 1, blobId, hash, deleted: false, updatedAt: 10 });
+    for (const limit of [64, 8 * 1024 ** 2 + 160, 9 * 1024 ** 2]) {
+      const byteBudget = createFixedBudget(true, undefined, {}, { bytes: limit });
+      const contentRuntime = new SyncContentRuntime({ byteBudget });
+      const { syncRuntime, setHttpHandler } = createTestRuntime(vault, {
+        contentRuntime,
+        getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+        onSyncError: error => { throw error; },
+      });
+      let requests = 0;
+      setHttpHandler(async () => {
+        requests++;
+        return { status: 200, arrayBuffer: sealed.slice().buffer };
+      });
+      try {
+        await syncRuntime.attachVault(store, "vault-1");
+        if (limit < 9 * 1024 ** 2) {
+          await expect(syncRuntime.reconcileAfterFileRuleChange()).rejects.toThrow(limit === 64 ? /Insufficient memory/ : /oversized/);
+          expect(requests).toBe(limit === 64 ? 0 : 1);
+          expect(await vault.exists(path)).toBe(false);
+          expect(await store.getBlob(blobId)).toBeNull();
+        } else {
+          await syncRuntime.reconcileAfterFileRuleChange();
+          expect(await vault.readBytes(path)).toEqual(bytes);
+          expect(await store.getBlob(blobId)).not.toBeNull();
+        }
+      } finally {
+        await syncRuntime.dispose();
+        await contentRuntime.dispose();
+        byteBudget.dispose();
+      }
     }
   });
 

@@ -4,11 +4,30 @@ use crate::{realtime::ReadSource, scheduler::StoreWatch};
 use sync_content::ports;
 use sync_platform::Bytes;
 
+#[allow(async_fn_in_trait)]
 pub trait PreviewHost: Reader {
+    async fn retained(
+        &self,
+        _remote: crate::transport::v3::Remote,
+    ) -> Result<
+        (
+            String,
+            Content<<<Self as PreviewHost>::Fetch as ports::Hash>::Bytes, Self::Text>,
+        ),
+        Self::Error,
+    > {
+        Err(Self::Fetch::invalid("Retained preview unavailable"))
+    }
+
     type Fetch: Fetch<Error = Self::Error>;
     type Text;
 
-    fn fetch(&self, store: StoreWatch, source: ReadSource) -> Result<Self::Fetch, Self::Error>;
+    async fn fetch(
+        &self,
+        store: StoreWatch,
+        source: ReadSource,
+        expected: Option<u64>,
+    ) -> Result<(Self::Fetch, crate::memory::Hold), Self::Error>;
     fn text(
         &self,
         bytes: &<Self::Fetch as ports::Hash>::Bytes,
@@ -75,20 +94,37 @@ impl<E> History<E> {
         fallback: String,
     ) -> Result<Output<H>, E> {
         if let Some(v) = version.as_ref()
+            && v.op == Operation::Upsert
+            && v.content_ref.is_some()
+        {
+            let remote = v
+                .retained(id.parse().map_err(H::Fetch::invalid)?)
+                .map_err(H::Fetch::invalid)?;
+            let (path, content) = self.during(Box::pin(host.retained(remote))).await?;
+            return Ok(Rendered {
+                path,
+                reason: Some(v.reason.clone()),
+                captured_at: Some(v.captured_at),
+                content,
+            });
+        }
+        if let Some(v) = version.as_ref()
             && let Some(blob_id) = v.content_blob()
         {
             let metadata = self
                 .during(host.decrypt(&v.encrypted_metadata, v.context(id)))
                 .await?;
-            let fetch = host.fetch(self.store.clone(), source)?;
+            let (fetch, hold) = self
+                .during(host.fetch(self.store.clone(), source, v.root_cipher_bytes))
+                .await?;
             let bytes = self
-                .during(blob::download(
+                .during(hold.scope(blob::download(
                     &fetch,
                     blob_id,
                     metadata.hash.as_deref(),
                     "Version preview hash does not match metadata.",
                     false,
-                ))
+                )))
                 .await?
                 .bytes;
             let content = classify(bytes, |bytes| host.text(bytes))?;
@@ -109,7 +145,7 @@ impl<E> History<E> {
     }
 }
 
-fn classify<B: Bytes, T, E>(
+pub fn classify<B: Bytes, T, E>(
     bytes: B,
     text: impl FnOnce(&B) -> Result<Option<T>, E>,
 ) -> Result<Content<B, T>, E> {

@@ -145,18 +145,22 @@ impl<H: Host, T> Blocks<'_, H, T> {
         })
     }
 
-    /// Conflict copies require a separate installation plan in V08.
-    pub(super) fn conflict_cost(&self, limit: u64) -> Option<u64> {
-        let bytes = match self.host.reader() {
-            Some(manifest::Reader::Snapshot { limit: max }) => {
-                if limit > max.min(MAX_BLOCK as u64) {
-                    return None;
-                }
-                SLOT + 2 * limit
+    /// Only one local digest is live while a verified replacement is staged.
+    pub(super) fn replacement_cost(&self, target: &Target, local: u64) -> Option<DownloadCost> {
+        if let Payload::Whole(object) = target.payload
+            && !self.host.can_read_whole(object)
+        {
+            return None;
+        }
+        let mut cost = self.download_cost(target, None, Purpose::Other)?;
+        let movement = self.move_cost(local)?;
+        if cost.snapshot {
+            cost.bytes = cost.bytes.max(SCRATCH + target.length() + movement);
+            if !self.host.budget().fits_whole_file(cost.bytes, cost.purpose) {
+                return None;
             }
-            _ => SLOT,
-        };
-        self.host.budget().fits_bulk(bytes).then_some(bytes)
+        }
+        Some(cost)
     }
 
     /// A move must match the installed length, including on replay.

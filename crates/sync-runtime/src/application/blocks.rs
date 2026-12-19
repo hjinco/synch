@@ -5,6 +5,7 @@ mod download;
 mod legacy;
 pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
 mod pricing;
+mod retained;
 mod stages;
 pub use pricing::{snapshot_fits, upload_purpose};
 mod queue;
@@ -13,6 +14,7 @@ pub(super) mod session;
 pub use session::{Session, Task};
 pub mod manifest;
 mod upload;
+pub use crate::transport::v3::Remote;
 use crate::{
     Operation, SessionStore,
     coordinator::{Coordinator, Resources},
@@ -29,7 +31,6 @@ use crate::{
     transport::v3::{self as http, Reply},
     vault::{self, Writer},
 };
-pub use download::Remote;
 use download::{Payload, Target};
 use std::fmt::Write as _;
 use sync_content::{
@@ -70,6 +71,12 @@ pub trait Host: Clone + 'static {
 
     fn invalid(message: &str) -> Self::Error;
     async fn list(&self, request: &crate::pull::Request) -> Result<Page, Self::Error>;
+    async fn versions(
+        &self,
+        _request: &serde_json::Value,
+    ) -> Result<Option<crate::history::Page>, Self::Error> {
+        Ok(None)
+    }
     fn server_code(error: &Self::Error) -> Option<String>;
     fn transfer_missing(error: &Self::Error) -> bool;
     fn transfer_closed(error: &Self::Error) -> bool;

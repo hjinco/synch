@@ -39,6 +39,21 @@ async function setup() {
 }
 
 describe("attachment replacement", () => {
+  it("prices private files again after a recovery read exceeds its limit", async () => {
+    const t = await setup();
+    expect(await t.host.interruptedWriteSize()).toBeNull();
+    await t.interrupt("prepared");
+    const read = vi.spyOn(t.storage, "readBinary");
+    expect(await t.host.interruptedWriteSize()).toBe(incoming.length);
+    expect(read).not.toHaveBeenCalled();
+    await expect(t.host.recoverInterruptedWrites(original.length - 1)).rejects.toThrow();
+    expect(read).not.toHaveBeenCalledWith(t.source);
+    expect(t.app.loadLocalStorage(key)).not.toBeNull();
+    await t.host.recoverInterruptedWrites(incoming.length);
+    expect(await t.host.readBytes(path)).toEqual(original);
+    expect(await t.host.interruptedWriteSize()).toBeNull();
+  });
+
   it("leaves a growing original in place without reading it over the admitted size", async () => {
     const t = await setup();
     const read = vi.spyOn(t.storage, "readBinary");
@@ -124,6 +139,27 @@ describe("attachment replacement", () => {
     await t.finish();
     expect(await t.host.readBytes(path)).toEqual(incoming);
     expect(await t.copies()).toEqual([edit]);
+    expect(t.app.loadLocalStorage(key)).toBeNull();
+  });
+
+  it("skips an unrelated larger conflict copy without reading it during offline recovery", async () => {
+    const t = await setup();
+    await t.replace();
+    await t.host.writeBinary(t.source, edit);
+    const remove = t.storage.remove.bind(t.storage);
+    const failure = vi.spyOn(t.storage, "remove").mockImplementation(async name => {
+      if (name === t.source) throw new Error("interrupted");
+      await remove(name);
+    });
+    await expect(t.finish()).rejects.toThrow("interrupted");
+    failure.mockRestore();
+    const occupied = (await t.storage.list("Media")).files.find(name => name.includes(".sync-conflict-"))!;
+    const larger = new Uint8Array(100);
+    await t.host.writeBinary(occupied, larger);
+    const read = vi.spyOn(t.storage, "readBinary");
+    await t.host.recoverInterruptedWrites();
+    expect(read).not.toHaveBeenCalledWith(occupied);
+    expect(await t.copies()).toEqual(expect.arrayContaining([edit, larger]));
     expect(t.app.loadLocalStorage(key)).toBeNull();
   });
 

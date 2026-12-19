@@ -10,7 +10,7 @@ import {
   type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
 import { adapterFile, asSyncableFile, isSyncableVaultPath, readAdapterBytes, scanAdapterFolder } from "./vault-files";
-import { finishReplacement, recoverReplacements, replaceAttachment } from "./replacements";
+import { finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
 import { moveVerified } from "./verified-move";
 import { copyIfAbsent } from "./replacements/files";
 
@@ -244,8 +244,12 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     return finishReplacement(this.plugin.app, id, limit);
   }
 
-  recoverInterruptedWrites(): Promise<void> {
-    return recoverReplacements(this.plugin.app);
+  interruptedWriteSize(): Promise<number | null> {
+    return recoverySize(this.plugin.app);
+  }
+
+  recoverInterruptedWrites(limit?: number): Promise<void> {
+    return recoverReplacements(this.plugin.app, limit);
   }
 
   async writeBytesIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean> {

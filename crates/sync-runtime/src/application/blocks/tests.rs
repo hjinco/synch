@@ -23,6 +23,8 @@ fn id(n: u32) -> Id {
 #[derive(Default)]
 struct Server {
     requests: RefCell<Vec<Value>>,
+    history: RefCell<Option<Value>>,
+    retained: RefCell<Option<Vec<u8>>>,
     pages: RefCell<std::collections::VecDeque<Value>>,
     manifest: manifests::Storage,
     body: RefCell<Vec<u8>>,
@@ -185,6 +187,16 @@ impl Host for Client {
             .pop_front()
             .expect("missing v3 page");
         serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+    async fn versions(&self, _: &Value) -> Result<Option<crate::history::Page>, String> {
+        self.0
+            .server
+            .history
+            .borrow()
+            .clone()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| e.to_string())
     }
     fn server_code(error: &String) -> Option<String> {
         Some(error.clone())
@@ -456,6 +468,9 @@ impl http::Host for Client {
                 s.blocks_at_note.set(s.manifest.requests.borrow().len());
                 s.last_get.replace(r.path().to_owned());
                 s.gets.set(s.gets.get() + 1);
+                if let Some(bytes) = s.retained.take() {
+                    return Ok((200, Reply::Ciphertext(bytes)));
+                }
                 return Ok((200, Reply::Ciphertext(s.body.borrow().clone())));
             }
             "GET" => {

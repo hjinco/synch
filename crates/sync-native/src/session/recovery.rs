@@ -176,7 +176,7 @@ impl BlobIo for Recovery<'_> {
 }
 impl Host for Recovery<'_> {
     async fn reserve_exclusive(&self) -> Result<Self::Reservation> {
-        self.run.live.budget.exclusive().await
+        self.run.live.budget.request_replay().await
     }
     async fn excluded(&self, p: &str) -> Result<bool> {
         Ok(self.run.vault.excluded(p)? || self.context.policy.excludes_recovery(p).await?)

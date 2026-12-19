@@ -64,6 +64,32 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       return { device, vault, runtime, store, content, budget, remote, close };
     }
 
+    it.runIf(protocol === "v3")("merges against a retained whole base after a constrained restart", async () => {
+      const { seedLegacy } = await import("../fixed/legacy");
+      const sender = await setup();
+      const name = "merge.md";
+      const encode = (s: string) => new TextEncoder().encode(s);
+      const base = encode("one\ntwo\nthree\n");
+      const mine = encode("mine\ntwo\nthree\n");
+      const theirs = encode("one\ntwo\ntheirs\n");
+      await seedLegacy(server.baseUrl, sender.remote, { [name]: base });
+      const peer = await setup(8 * MiB, { remote: sender.remote });
+      for (const client of [sender, peer]) {
+        await client.runtime.syncOnce(undefined);
+        await client.vault.save(name, client === sender ? theirs : mine);
+        await client.runtime.reconcileOnce();
+      }
+      await sender.runtime.syncOnce(undefined);
+      await peer.runtime.syncOnce(undefined);
+      const [pending] = await peer.store.readEntries(["all"]);
+      expect(pending).toMatchObject([{ dirty: true, baseRevision: 1, baseHash: hash(base), localHash: hash(mine) }]);
+      await peer.close();
+      const next = await setup(undefined, peer);
+      await next.runtime.syncOnce(undefined);
+      const [rows] = await next.store.readEntries(["all"]);
+      expect(rows).toMatchObject([{ localHash: hash(encode("mine\ntwo\ntheirs\n")) }]);
+    });
+
     it("reads once per snapshot across discovery, upload and live verification", async () => {
       const { device, vault, runtime, store } = await setup();
       const bytes = sample();

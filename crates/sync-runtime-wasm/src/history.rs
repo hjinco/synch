@@ -46,6 +46,34 @@ impl Run {
 impl Reader for Io {
     type Error = JsValue;
     async fn decrypt(&self, envelope: &str, context: Context<'_>) -> Result<Metadata, JsValue> {
+        use sync_content::v3::{EncryptedRevision, KeyVersion, Revision};
+        if context.op == sync_runtime::Operation::Delete
+            && let Ok(sealed) = EncryptedRevision::parse(envelope)
+        {
+            let vault = sync_runtime::store::connection::Store::read(&self.run.store()?)
+                .await?
+                .ok_or_else(|| Session::invalid("Missing vault attachment"))?
+                .remote_vault_id
+                .parse()
+                .map_err(Session::invalid)?;
+            let revision = Revision {
+                entry_id: context.entry_id.parse().map_err(Session::invalid)?,
+                op: context.op,
+                revision: context.revision,
+                content_ref: None,
+            };
+            let meta = self
+                .cipher()?
+                .inner()
+                .v3(vault, KeyVersion::MIN)
+                .open_revision(revision, &sealed)
+                .await
+                .map_err(|e| e.into_host(Session::invalid))?;
+            return Ok(Metadata {
+                path: meta.path,
+                hash: None,
+            });
+        }
         let metadata = self.cipher()?.open(envelope, &context).await?;
         Ok(Metadata {
             path: metadata.path,
@@ -173,21 +201,44 @@ impl Recovery for Session {
 }
 
 impl PreviewHost for Io {
+    async fn retained(
+        &self,
+        remote: sync_runtime::application::blocks::Remote,
+    ) -> Result<(String, Content<crate::crypto::JsBytes, JsValue>), JsValue> {
+        use sync_platform::Bytes;
+        use sync_runtime::application::blocks::Session as _;
+        self.run
+            .with_history(async |socket| {
+                Box::pin(self.run.preview_retained(socket, remote, |path, bytes| {
+                    let content = classify(crate::crypto::JsBytes::from_vec(bytes), |bytes| {
+                        self.text(bytes)
+                    })?;
+                    Ok((path, content))
+                }))
+                .await
+            })
+            .await
+    }
+
     type Fetch = crate::blob::JsFetch;
     type Text = JsValue;
 
-    fn fetch(
+    async fn fetch(
         &self,
         store: sync_runtime::scheduler::StoreWatch,
         source: sync_runtime::realtime::ReadSource,
-    ) -> Result<Self::Fetch, JsValue> {
-        crate::blob::JsFetch::new(
+        expected: Option<u64>,
+    ) -> Result<(Self::Fetch, sync_resources::memory::Hold), JsValue> {
+        let hold = crate::blob::reserve_auxiliary(&self.run, expected).await?;
+        let fetch = crate::blob::JsFetch::new(
             &self.run,
             store,
             source,
+            expected,
             self.host.clone().into(),
             self.cipher()?,
-        )
+        )?;
+        Ok((fetch, hold))
     }
     fn text(&self, bytes: &crate::crypto::JsBytes) -> Result<Option<JsValue>, JsValue> {
         let text = self.host.text(&bytes.0)?;

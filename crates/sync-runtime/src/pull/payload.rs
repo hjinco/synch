@@ -32,6 +32,10 @@ pub trait Host: crate::vault::VaultContent + sync_content::ports::Stages<Self::E
     fn cipher(&self) -> &crypto::Cipher<Self::Crypto>;
 
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
+    // Merges can also need a cached base with no size catalog.
+    fn bulk_window(&self) -> Option<u64> {
+        None
+    }
     fn uses_snapshot(&self) -> bool {
         false
     }

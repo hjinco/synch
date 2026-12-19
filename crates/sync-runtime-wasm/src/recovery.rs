@@ -58,8 +58,10 @@ extern "C" {
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = discardStaged)]
     fn discard_staged(this: &RecoveryHost, operation: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = interruptedWriteSize)]
+    async fn interrupted_write_size(this: &RecoveryHost) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = restoreFiles)]
-    fn restore_files(this: &RecoveryHost) -> Result<Promise, JsValue>;
+    fn restore_files(this: &RecoveryHost, limit: Option<u32>) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name=splitJournal)]
     fn split_journal(this: &RecoveryHost, record: JsValue) -> Result<JsValue, JsValue>;
 
@@ -278,7 +280,31 @@ impl FileIo for JsRecovery<'_> {
         wait(self.js.discard_staged(operation)).await.map(drop)
     }
     async fn restore_files(&self) -> Result<(), JsValue> {
-        wait(self.js.restore_files()).await.map(drop)
+        let size = self.js.interrupted_write_size().await?;
+        if size.is_null() {
+            return Ok(());
+        }
+        if size.is_undefined() {
+            return wait(self.for_write()?.js.restore_files(None))
+                .await
+                .map(drop);
+        }
+        let invalid = || Error::new("Invalid recovery size");
+        let n = crate::local::byte_count(size.as_f64().ok_or_else(invalid)?)?;
+        let limit = u32::try_from(n).map_err(|_| invalid())?;
+        // A prefix and its stage can each have a full bridge copy.
+        let grant = self
+            .context
+            .policy
+            .host
+            .live
+            .budget
+            .request_whole_file(4 * n, sync_resources::memory::Purpose::Other)
+            .await?;
+        let hold = grant.hold(4 * n)?;
+        wait_held(self.for_write()?.js.restore_files(Some(limit)), hold)
+            .await
+            .map(drop)
     }
     fn conflict(&self, event: &Conflict<'_>) -> Result<(), JsValue> {
         self.js.conflict(encode(event)?)
@@ -316,7 +342,7 @@ impl BlobIo for JsRecovery<'_> {
 
 impl Host for JsRecovery<'_> {
     async fn reserve_exclusive(&self) -> Result<Self::Reservation, JsValue> {
-        self.context.policy.host.live.budget.exclusive().await
+        self.context.policy.host.live.budget.request_replay().await
     }
     async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
         Ok(self.context.policy.excludes_recovery(path).await?

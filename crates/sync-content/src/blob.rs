@@ -101,7 +101,7 @@ pub async fn download<F: Fetch>(
     keep_ciphertext: bool,
 ) -> Result<Verified<F::Bytes>, F::Error> {
     let result = ContentReader {
-        hold: Default::default(),
+        hold: crate::memory::Hold::current(),
         host: fetch,
         cipher: F::cipher,
         invalid: F::invalid,

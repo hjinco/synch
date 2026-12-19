@@ -27,6 +27,24 @@ pub trait Session: TransferHost {
         upload: bool,
     ) -> Result<(Id, impl Host<Error = Self::Error>), Self::Error>;
 
+    /// Use the history socket, which can be isolated from scheduled sync.
+    async fn preview_retained<R>(
+        &self,
+        socket: Self::Socket,
+        remote: Remote,
+        consume: impl FnOnce(String, Vec<u8>) -> Result<R, Self::Error>,
+    ) -> Result<R, Self::Error> {
+        socket.require_protocol(SyncProtocol::V3)?;
+        let attachment = self.runtime().attachment()?;
+        let files = self.files();
+        let policy = attachment.file_operation(&files, "version preview")?;
+        let (vault, host) = self.open_block(socket, policy, false).await?;
+        let blocks = attachment.blocks(host, vault, KeyVersion::MIN);
+        blocks
+            .guarded(Box::pin(blocks.preview(remote, consume)))
+            .await
+    }
+
     async fn sync_block(
         &self,
         version: KeyVersion,

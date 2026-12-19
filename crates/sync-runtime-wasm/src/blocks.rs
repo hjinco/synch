@@ -165,6 +165,19 @@ impl blocks::Host for Direct {
             .await?;
         crate::local::decode(response)
     }
+    async fn versions(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<Option<sync_runtime::history::Page>> {
+        let response = self
+            .socket
+            .request(
+                sync_runtime::realtime::Request::Versions,
+                crate::local::encode(request)?,
+            )
+            .await?;
+        crate::local::decode(response).map(Some)
+    }
     fn server_code(error: &JsValue) -> Option<String> {
         js_sys::Reflect::get(error, &"code".into())
             .ok()?

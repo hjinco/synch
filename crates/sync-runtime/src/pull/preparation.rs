@@ -33,7 +33,7 @@ impl<I: Preparation> PullService<'_, I> {
 
     pub(super) async fn estimate(&self, batch: &Batch) -> Result<BatchCost, I::Error> {
         // V2 groups dependent moves atomically. Price the entire group before
-        // locking a path. Unpriced legacy reads and merges keep their policy.
+        // locking a path. Unknown sizes cannot authorize a snapshot overage.
         let mut priced = batch.superseded.is_empty();
         let mut downloads = WorkingBytes::default();
         let mut journal = 0.;
@@ -88,10 +88,13 @@ impl<I: Preparation> PullService<'_, I> {
                 verification_limit: limit as u32,
             });
         }
-        self.io
-            .estimate(downloads, &batch.snapshot)
-            .await
-            .map(BatchCost::Standard)
+        let mut estimate = self.io.estimate(downloads, &batch.snapshot).await?;
+        if !priced && let Some(window) = self.io.bulk_window()? {
+            // No growth under locks. The cache, merge and any conflict
+            // copies must fit the same grant as the incoming envelopes.
+            estimate.0 = estimate.0.max(window as f64);
+        }
+        Ok(BatchCost::Standard(estimate))
     }
 
     // An editor can beat the watcher. Recognize interrupted moves and aliases

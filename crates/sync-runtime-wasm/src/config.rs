@@ -47,6 +47,9 @@ impl Vault for Adapter {
     async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, JsValue> {
         self.store.query(query).await
     }
+    async fn reserve_config(&self) -> Result<sync_resources::memory::Hold, JsValue> {
+        crate::blob::reserve_auxiliary(&self.runtime, None).await
+    }
     async fn download(&self, row: &EntryRow, blob: &str) -> Result<Verified<JsBytes>, JsValue> {
         let mismatch = format!(
             "Remote vault config {}@{} hash does not match metadata.",
@@ -61,6 +64,7 @@ impl Vault for Adapter {
                     &self.runtime,
                     self.watch.clone(),
                     sync_runtime::realtime::ReadSource::Standalone,
+                    None,
                     self.io.clone().into(),
                     crate::crypto::open_cipher(&self.io)?,
                 )?;

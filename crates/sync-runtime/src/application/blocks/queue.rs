@@ -12,9 +12,11 @@ use std::collections::HashSet;
 
 mod changes;
 mod intent;
+mod merge;
 mod metadata;
 mod pull;
 mod push;
+mod replacement;
 const PAGE: usize = 100;
 
 #[derive(Deserialize)]

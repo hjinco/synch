@@ -162,7 +162,8 @@ export function vaultFiles(vault: SyncVaultAccess) {
     createsAtomically: !!vault.writeBytesIfAbsent,
     writer: vault,
     discardStaged: async (id: string) => { await vault.discardStagedWrite?.(id); },
-    restoreFiles: async () => { await vault.recoverInterruptedWrites?.(); },
+    interruptedWriteSize: async () => vault.interruptedWriteSize?.(),
+    restoreFiles: async (limit?: number) => { await vault.recoverInterruptedWrites?.(limit); },
     onlyChild: async (path: string) => !!await vault.isOnlyChild?.(path),
   };
 }

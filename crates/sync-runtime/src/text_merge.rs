@@ -3,6 +3,13 @@ use std::ops::Range;
 const BOM: char = '\u{feff}';
 const MAX_LCS_CELLS: usize = 2_000_000;
 
+// One table at a time. Even a one-byte newline can take an entire
+// slice descriptor. The two grid bounds also cap the total line count.
+pub(crate) fn scratch_bytes(input_bytes: u64) -> u64 {
+    let lines = input_bytes.min(2 * MAX_LCS_CELLS as u64);
+    (MAX_LCS_CELLS * size_of::<u32>()) as u64 + lines * size_of::<&str>() as u64
+}
+
 /// None means that the caller must use its conflict policy.
 pub fn merge_text3(base: &str, local: &str, remote: &str) -> Option<String> {
     // Moving the BOM to a newly inserted first line is not an edit to the old line.

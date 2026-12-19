@@ -53,7 +53,22 @@ impl<H: Host> Payloads<H> {
             .scope(host.cipher().decrypt_blob(&cached, base_blob))
             .await
             .map_err(|error| error.into_host(H::invalid))?;
-        let local = self.read(&payload, path).await?;
+        let (verified, base_bytes) = host
+            .hash_held(base_bytes, payload.reservation.pin()?)
+            .await?;
+        if &verified != base_hash {
+            return Err(H::invalid("Cached edit base digest mismatch"));
+        }
+        let (source_hash, local) = host
+            .verified_read(path, host.size(path).await?, &payload.reservation)
+            .await?;
+        if host.bulk_window().is_some() {
+            payload
+                .reservation
+                .retain(crate::text_merge::scratch_bytes(
+                    local.len() as u64 + remote.len() as u64 + base_bytes.len() as u64,
+                ) as f64)?;
+        }
         let local_text = local.to_vec();
         let Some(merged) = merge_bytes(&base_bytes.to_vec(), &local_text, &remote.to_vec()) else {
             return Ok(None);
@@ -68,7 +83,6 @@ impl<H: Host> Payloads<H> {
         let prepared = if merged_hash == remote_hash && !keep_source {
             Prepared::RemoteText { source: local }
         } else {
-            let (source_hash, local) = host.hash_held(local, payload.reservation.pin()?).await?;
             let intent = self
                 .intent(
                     &payload,
