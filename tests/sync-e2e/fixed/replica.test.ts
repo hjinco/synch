@@ -1,0 +1,171 @@
+import { createTestSyncStore } from "@synch/sync-runtime/testing";
+import { createVault, signUpSession, type TestVault } from "@synch/sync-testkit/account";
+import { startServer, type TestServer } from "@synch/sync-testkit/server";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { sample } from "../harness/sample";
+import { cli } from "./cli";
+import { seedLegacy } from "./legacy";
+import { digest, wasm } from "./wasm";
+
+let server: TestServer;
+let session: Awaited<ReturnType<typeof signUpSession>>;
+beforeAll(async () => {
+  server = await startServer("node");
+  session = await signUpSession(server.baseUrl);
+});
+afterAll(async () => { await server?.close(); });
+
+async function seedNote(remote: TestVault) {
+  const sender = await wasm(server.baseUrl, remote);
+  sender.vault.seedText("note.md", "remote");
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  await sender.close();
+}
+
+async function replica(remote: TestVault) {
+  const peer = await wasm(server.baseUrl, remote);
+  const { network } = peer.device;
+  const request = network.httpClient.request.bind(network.httpClient);
+  const transfers: string[] = [];
+  network.httpClient.request = async input => {
+    // Manifest readers may acquire and release a read lease.
+    if (input.url.includes("/v1/sync/transfers/")) transfers.push(input.url);
+    return request(input);
+  };
+  function expectReadOnly() {
+    expect(transfers).toEqual([]);
+    expect(network.uploads).toHaveLength(0);
+    const sent = network.sent.map(text => JSON.parse(text).type);
+    expect(sent).toContain("list_entry_states");
+    expect(sent).not.toContain("commit_mutations");
+  }
+  return { ...peer, expectReadOnly };
+}
+
+it("pulls whole, block and manifest roots on both isolated hosts without scanning local files", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  if (!session.bearer) throw new Error("Missing local test session");
+  await seedLegacy(server.baseUrl, remote, { "legacy.md": new TextEncoder().encode("from v2") });
+  const sender = await wasm(server.baseUrl, remote);
+  const bytes = sample();
+  sender.vault.seedText("note.md", "from v3");
+  sender.vault.seedFile("large.png", bytes);
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  await sender.close();
+
+  const native = await cli(server.baseUrl, session.bearer, remote.id);
+  await native.write("private.md", "local");
+  expect(await native.pull()).toBe(3);
+  expect(await native.text("legacy.md")).toBe("from v2");
+  expect(await native.note()).toBe("from v3");
+  expect(await native.digest()).toBe(digest(bytes));
+  expect(await native.text("private.md")).toBe("local");
+  expect(await native.pull()).toBe(3);
+
+  const peer = await replica(remote);
+  peer.vault.seedText("private.md", "local");
+  await peer.device.runtime.pullOnlyOnce();
+  expect(await peer.vault.readText("legacy.md")).toBe("from v2");
+  expect(await peer.vault.readText("note.md")).toBe("from v3");
+  expect(digest(await peer.vault.readBytes("large.png"))).toBe(digest(bytes));
+  expect(await peer.vault.readText("private.md")).toBe("local");
+  const [rows] = await peer.store.readEntries(["all"]);
+  expect(rows).toHaveLength(3);
+  expect(rows.map(row => row.baseV3?.contentRef?.rootKind)).toEqual(expect.arrayContaining(["block", "manifest", "whole"]));
+  expect(await peer.store.listDirtyEntries()).toEqual([]);
+  await peer.device.runtime.pullOnlyOnce();
+  expect(await peer.store.getCursor()).toBe(3);
+  peer.expectReadOnly();
+  peer.check();
+});
+
+it("keeps an untracked destination on both hosts and retries from the gap", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  if (!session.bearer) throw new Error("Missing local test session");
+  await seedNote(remote);
+
+  const native = await cli(server.baseUrl, session.bearer, remote.id);
+  await native.write("note.md", "untracked");
+  expect(await native.pull("Pull incomplete")).toBe(0);
+  expect(await native.note()).toBe("untracked");
+  await native.remove("note.md");
+  expect(await native.pull()).toBe(1);
+  expect(await native.note()).toBe("remote");
+
+  const peer = await replica(remote);
+  peer.vault.seedText("note.md", "untracked");
+  await expect(peer.device.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+  expect(await peer.vault.readText("note.md")).toBe("untracked");
+  expect(await peer.store.getCursor()).toBe(0);
+  expect(await peer.store.readEntries(["all"])).toEqual([[]]);
+  await peer.vault.remove("note.md");
+  await peer.device.runtime.pullOnlyOnce();
+  expect(await peer.vault.readText("note.md")).toBe("remote");
+  expect(await peer.store.getCursor()).toBe(1);
+  peer.expectReadOnly();
+  peer.check();
+});
+
+it.each(["switch", "cancel", "dispose", "stop auto-sync"] as const)("honors the isolated lifetime during %s", async action => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  await seedNote(remote);
+  const peer = await replica(remote);
+  const { device, store, vault } = peer;
+  const replacement = createTestSyncStore(undefined, null);
+  const oldCheckpoint = vi.spyOn(store, "setCursor");
+  const newCheckpoint = vi.spyOn(replacement, "setCursor");
+  const http = device.network.httpClient;
+  const request = http.request.bind(http);
+  let interrupted = false;
+  let disposing: Promise<void> | undefined;
+  http.request = async input => {
+    const reply = await request(input);
+    if (!interrupted && input.url.includes("/objects/") && reply.status === 200) {
+      if (action === "switch") {
+        await device.runtime.closeStore();
+        await device.runtime.attachVault(replacement, remote.id);
+      } else if (action === "cancel") {
+        peer.budget.dispose(new Error("Cancelled replica"));
+      } else if (action === "dispose") {
+        // Disposal waits for the very request we are completing.
+        disposing = device.runtime.dispose();
+      } else {
+        device.runtime.stopSession("auto-sync");
+      }
+      interrupted = true;
+    }
+    return reply;
+  };
+  const pull = device.runtime.pullOnlyOnce();
+  if (action === "stop auto-sync") {
+    await pull;
+    expect(await vault.readText("note.md")).toBe("remote");
+    expect(await store.getCursor()).toBe(1);
+  } else {
+    await expect(pull).rejects.toThrow();
+    await disposing;
+    if (action === "switch") {
+      expect(await device.runtime.readLocalVaultId()).toBe(await replacement.readLocalVaultId());
+    }
+    expect(oldCheckpoint).not.toHaveBeenCalled();
+    expect(newCheckpoint).not.toHaveBeenCalled();
+    expect(await vault.exists("note.md")).toBe(false);
+  }
+  expect(interrupted).toBe(true);
+  peer.expectReadOnly();
+});
+
+it("rejects pending edits before acquiring credentials for an isolated pull", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const { device, store, vault } = await wasm(server.baseUrl, remote);
+  vault.seedText("note.md", "pending");
+  await device.runtime.reconcileOnce();
+  const pending = await store.listDirtyEntries();
+  expect(pending).toHaveLength(1);
+  const token = vi.spyOn(remote, "token");
+  await expect(device.runtime.pullOnlyOnce()).rejects.toThrow("pending local changes");
+  expect(token).not.toHaveBeenCalled();
+  expect(device.network.sent).toEqual([]);
+  expect(await store.listDirtyEntries()).toEqual(pending);
+  expect(await store.getCursor()).toBe(0);
+});

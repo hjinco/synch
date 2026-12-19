@@ -121,7 +121,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
 
     async fn install_inner(&self, remote: &Remote) -> Result<(), H::Error> {
         let target = self.authenticate(remote).await?;
-        if !self.install_authenticated(remote, target).await? {
+        if !self.install_authenticated(remote, target, false).await? {
             return Err(H::invalid("File installation unavailable"));
         }
         Ok(())
@@ -131,6 +131,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         &self,
         remote: &Remote,
         target: Target,
+        read_only: bool,
     ) -> Result<bool, H::Error> {
         let path = &target.path;
         if let Payload::Whole(object) = target.payload
@@ -143,6 +144,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await
             .map_err(Into::into)?
             .map(|record| record.state());
+        // The plan can predate a save. Only a scheduled pull may consume
+        // a pending mutation as an authenticated echo of a previous upload.
+        if read_only && observed.as_ref().is_some_and(|state| state.dirty.is_some()) {
+            return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
+        }
         let Some(cost) = self.install_cost(&target, observed.as_ref()).await? else {
             return Ok(false);
         };

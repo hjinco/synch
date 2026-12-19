@@ -19,7 +19,8 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   await mkdir(vault);
   await writeFile(join(data, "credentials.json"), JSON.stringify({ apiBaseUrl: baseUrl, sessionToken }), { mode: 0o600 });
 
-  async function command(args: string[], cancel = false, diskFull?: "open" | "append" | "install") {
+  type Faults = { cancel?: boolean; diskFull?: "open" | "append" | "install"; expectedError?: string };
+  async function command(args: string[], { cancel, diskFull, expectedError }: Faults = {}) {
     const child = spawn(bin, ["--vault", vault, ...args], {
       env: {
         ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl,
@@ -36,9 +37,18 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       child.once("close", resolve);
     });
     child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
-    expect(await done, error + output).toBe(cancel ? 1 : 0);
-    if (cancel) expect(error).toContain("Cancelled fixed transfer");
+    const failure = cancel ? "Cancelled fixed transfer" : expectedError;
+    expect(await done, error + output).toBe(failure ? 1 : 0);
+    if (failure) expect(error).toContain(failure);
     return output;
+  }
+  function report(output: string) {
+    const stats = JSON.parse(output.match(/^Fixed test (.+)$/m)?.[1] ?? "null");
+    expect(stats, output).toMatchObject({ closed: true });
+    expect(stats.metrics.peakChargedBytes).toBeLessThanOrEqual(44 * MiB);
+    expect(stats.metrics.peakLegacyOverageBytes).toBe(0);
+    expect(stats.metrics.peakExclusiveOverageBytes).toBe(0);
+    return stats;
   }
   await command(["vault", "connect", "--vault-id", remoteVaultId]);
   const file = join(vault, "large.png");
@@ -62,13 +72,19 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       return hash.digest("hex");
     },
     note: () => readFile(join(vault, "note.md"), "utf8"),
-    async sync(cancel = false, diskFull?: "open" | "append" | "install") {
-      const output = await command(["sync"], cancel, diskFull);
-      const stats = JSON.parse(output.match(/^Fixed test (.+)$/m)?.[1] ?? "null");
-      expect(stats, output).toMatchObject({ closed: true, cancelled: cancel });
-      expect(stats.metrics.peakChargedBytes).toBeLessThanOrEqual(44 * MiB);
-      expect(stats.metrics.peakLegacyOverageBytes).toBe(0);
-      expect(stats.metrics.peakExclusiveOverageBytes).toBe(0);
+    text: (name: string) => readFile(join(vault, name), "utf8"),
+    write: (name: string, value: string) => writeFile(join(vault, name), value),
+    remove: (name: string) => rm(join(vault, name)),
+    async pull(expectedError?: string) {
+      const output = await command(["pull"], { expectedError });
+      const stats = report(output);
+      expect(stats).toMatchObject({ uploads: 0, commits: 0, pending: false });
+      return stats.cursor;
+    },
+    async sync(cancel = false, diskFull?: Faults["diskFull"]) {
+      const output = await command(["sync"], { cancel, diskFull });
+      const stats = report(output);
+      expect(stats.cancelled).toBe(cancel);
       expect(stats.metrics.stageTimings.http.calls).toBeGreaterThan(0);
       if (cancel) expect(stats.overlap).toBe(true);
       return stats;

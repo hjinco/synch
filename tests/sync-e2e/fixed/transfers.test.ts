@@ -22,7 +22,11 @@ it("syncs a note within a 44 MiB budget during a 48 MiB CLI transfer and recover
   const sender = await cli(server.baseUrl, session.bearer, remote.id);
   const receiver = await cli(server.baseUrl, session.bearer, remote.id);
   const original = await sender.seed();
-  expect(await sender.sync(true)).toMatchObject({ pending: true, cursor: 0 });
+  const interrupted = await sender.sync(true);
+  expect(interrupted).toMatchObject({ pending: true, cursor: 0 });
+  // Positive control for the same counters checked by isolated pulls.
+  expect(interrupted.uploads).toBeGreaterThan(0);
+  expect(interrupted.commits).toBeGreaterThan(0);
   expect(await sender.sync()).toMatchObject({ pending: false, cursor: 2 });
   expect(await sender.digest()).toBe(original);
   expect(await receiver.sync(true)).toMatchObject({ cursor: 0 });

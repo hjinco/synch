@@ -334,7 +334,11 @@ impl Run {
     }
     pub async fn pull(self) -> Result<()> {
         let result = async { self.pull_only()?.await }.await;
+        #[cfg(synch_fixed_e2e)]
+        let probe = self.clone();
         let closed = self.dispose(false).await;
+        #[cfg(synch_fixed_e2e)]
+        probe.report_fixed().await?;
         result.and(closed)?;
         println!("Pull complete.");
         Ok(())

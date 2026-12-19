@@ -3,8 +3,8 @@
 **Updated 2026-12-19** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
-[V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Start the
-[engine integration TODO](#engine-integration-todo) at **E01** alongside
+[V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
+[engine integration TODO](#engine-integration-todo) at **E02** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -60,12 +60,15 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
 
 #### Pull and selection
 
-- [ ] **E01. Route isolated pulls by protocol.** Connect CLI `pull` and
-  Wasm `pullOnlyOnce` through the [isolated session](../crates/sync-runtime/src/application/isolated.rs)
-  to the v3 reader. Preserve the [pending-change guard](../crates/sync-runtime/src/application/runtime.rs),
-  cancellation and store binding. Pull `whole`, `block` and `manifest`
-  revisions on both hosts. Assert zero uploads and commits, no overwrite
-  of untracked files and no checkpoint after a store switch.
+- [x] **E01. Route isolated pulls by protocol.** CLI `pull` and Wasm
+  `pullOnlyOnce` use the [isolated socket](../crates/sync-runtime/src/application/isolated.rs)
+  and the store and rules captured at admission. The [replica tests](../tests/sync-e2e/fixed/replica.test.ts)
+  cover `whole`, `block` and `manifest` on both hosts, zero uploads and
+  commits, untracked files, pending edits, cancellation and store switches.
+  A [late local edit](../crates/sync-runtime/src/application/blocks/tests/scheduled/changes.rs)
+  cannot trigger a merge or conflict copy. A deferred revision leaves the
+  v3 pull incomplete and the cursor before the gap. Legacy deletions
+  remain pending until E02.
 - [ ] **E02. Authenticate legacy deletions.** Extend [tombstone handling](../crates/sync-runtime/src/application/blocks/queue/changes.rs)
   to v2 metadata on a v3 listing. Bind the deletion to its entry, revision
   and operation. Test a valid deletion, swapped metadata, an unknown ID

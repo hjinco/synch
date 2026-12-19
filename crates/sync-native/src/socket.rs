@@ -52,6 +52,12 @@ struct Io {
 }
 impl Io {
     fn send_frame(&self, frame: &Value) -> Result<()> {
+        #[cfg(synch_fixed_e2e)]
+        if let Some(probe) = &self.access.probe
+            && frame["type"] == "commit_mutations"
+        {
+            probe.commit();
+        }
         self.outgoing
             .send(Message::Text(frame.to_string().into()))
             .map_err(|_| Error::closed())

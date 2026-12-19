@@ -1,6 +1,12 @@
 //! History and read-only pulls use distinct cancellation lifetimes. Both
 //! acquire credentials and open sockets through the same platform boundary.
-use super::{Replica, SessionHost, TransferHost, activity};
+use super::{
+    Replica, SessionHost, TransferHost, activity,
+    blocks::{
+        self,
+        session::{Drain, drain},
+    },
+};
 use crate::{
     pull::{Check, Options},
     scheduler::connection::*,
@@ -21,7 +27,10 @@ pub trait AuxiliaryHost<S: Socket>: SessionHost<S> + TransferHost<Socket = S> + 
 
     fn pull_only(
         &self,
-    ) -> Result<impl Future<Output = Result<(), S::Error>> + use<Self, S>, S::Error> {
+    ) -> Result<impl Future<Output = Result<(), S::Error>> + use<Self, S>, S::Error>
+    where
+        Self: blocks::Session,
+    {
         self.runtime().pull_only(Session {
             host: self.clone(),
             lifetime: self.lifetimes().replica(),
@@ -75,8 +84,24 @@ impl<S: Socket, H: AuxiliaryHost<S>> Isolated for Session<S, H> {
             .await
     }
 }
-impl<S: Socket, H: AuxiliaryHost<S>> Replica<H::Store> for Session<S, H> {
+impl<S: Socket, H: AuxiliaryHost<S> + blocks::Session> Replica<H::Store> for Session<S, H> {
     type Workspace = H::Workspace;
+    async fn pull_v3(
+        &self,
+        attachment: &crate::operations::Attachment<H::Store>,
+        version: crate::operations::FileVersion,
+        socket: S,
+    ) -> Result<(), S::Error> {
+        let host = &self.host;
+        host.runtime()
+            .activity(host.progress(), activity::Kind::Pull, async |activity| {
+                drain(host, &socket, attachment, activity, Drain::Replica(version))
+                    .await
+                    .map(drop)
+            })
+            .await
+    }
+
     async fn with_workspace(
         &self,
         attachment: &crate::operations::Attachment<H::Store>,

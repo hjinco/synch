@@ -34,6 +34,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 crate::checkpoint::pull(cursor, None, deferred, target),
             )
             .await?;
+            // A one-shot caller has no scheduled retry. Preserve the gap and
+            // report an incomplete replica instead of claiming success.
+            if self.read_only && deferred.is_some() {
+                return Err(H::invalid(
+                    "Pull incomplete. Some files could not be applied.",
+                ));
+            }
         }
         progress.total_known = true;
         (self.report)(progress)

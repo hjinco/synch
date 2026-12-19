@@ -265,6 +265,10 @@ impl Access {
         check: &dyn Fn() -> Result<()>,
     ) -> std::result::Result<(), sync_runtime::transfer::UploadFailure<Error>> {
         use sync_runtime::transfer::UploadFailure;
+        #[cfg(synch_fixed_e2e)]
+        if let Some(probe) = &self.probe {
+            probe.upload();
+        }
         let body = self.body(bytes, hold);
         self.blob(id, Some(&body), check)
             .await
@@ -326,6 +330,12 @@ impl v3::Host for Access {
         hold: Hold,
         check: Box<dyn Fn() -> Result<()>>,
     ) -> Result<(u16, v3::Reply<Vec<u8>>)> {
+        #[cfg(synch_fixed_e2e)]
+        if let Some(probe) = &self.probe
+            && request.path().starts_with("/v1/sync/transfers/")
+        {
+            probe.upload();
+        }
         let method = Method::from_bytes(request.method().as_bytes())
             .map_err(|_| Self::invalid("Invalid transfer method"))?;
         let url = format!("{}{}", self.base.trim_end_matches('/'), request.path());

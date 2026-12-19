@@ -78,7 +78,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             Action::Done => Ok(true),
             Action::Defer => Ok(false),
-            Action::Install => blocks.install_authenticated(&remote, target).await,
+            Action::Install => {
+                blocks
+                    .install_authenticated(&remote, target, self.read_only)
+                    .await
+            }
         }
     }
 
@@ -107,6 +111,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             });
         };
         let mut state = record.state();
+        // An edit may have arrived after the initial pending-change check.
+        // Never turn it into a merge or a conflict copy on a replica.
+        if self.read_only && state.dirty.is_some() {
+            return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
+        }
         let plan = plan_change(&state, &row, path).map_err(H::invalid)?;
         if matches!(plan, Plan::Conflict(_))
             && let Some((remote, target)) = incoming

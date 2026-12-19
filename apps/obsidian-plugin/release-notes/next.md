@@ -2,6 +2,7 @@
 
 ## Added
 
+- Download-only sync on v3 vaults now supports both new files and files uploaded with v2. If an untracked local file is in the way, Synch keeps it and reports the download as incomplete.
 - On v3 vaults, Synch can download files larger than 8 MiB, including files originally uploaded with v2.
 - On v3 vaults, Synch verifies local files before applying remote renames and deletions, including for files larger than 8 MiB. Renaming a file no longer uploads unchanged contents.
 - On v3 vaults, you can preview earlier versions of files and deleted notes, including versions saved with v2.

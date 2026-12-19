@@ -14,7 +14,7 @@ use crate::{
 };
 use std::{cell::RefCell, rc::Rc};
 
-const PENDING_CHANGES: &str = "Pull-only sync requires a read-only replica with no pending local changes. \
+pub(super) const PENDING_CHANGES: &str = "Pull-only sync requires a read-only replica with no pending local changes. \
     Use a fresh backup directory or resolve the pending changes with `synch sync` first.";
 
 /// Platform operations for a one-shot replica. The runtime owns admission,
@@ -22,6 +22,16 @@ const PENDING_CHANGES: &str = "Pull-only sync requires a read-only replica with 
 #[allow(async_fn_in_trait)]
 pub trait Replica<T>: Isolated {
     type Workspace: Workspace<Error = Self::Error>;
+
+    /// A v2-only workspace must never decode a v3 listing.
+    async fn pull_v3(
+        &self,
+        _attachment: &crate::operations::Attachment<T>,
+        _rules: crate::operations::FileVersion,
+        _socket: Self::Socket,
+    ) -> Result<(), Self::Error> {
+        Err(Self::Socket::protocol_error())
+    }
 
     /// Keep platform resources and progress reporting alive until the pull finishes.
     async fn with_workspace(
@@ -280,6 +290,9 @@ impl<S: Socket, T> SyncRuntime<S, T> {
                 async || attachment.store.cursor().await,
                 true,
                 async |socket| {
+                    if socket.negotiated()?.protocol == crate::realtime::SyncProtocol::V3 {
+                        return Box::pin(io.pull_v3(&attachment, rules, socket)).await;
+                    }
                     io.with_workspace(
                         &attachment,
                         rules,
@@ -405,7 +418,11 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     pub fn stop<H: SessionHost<S>>(&self, host: &H, all: bool) -> Result<(), S::Error> {
         self.session.invalidate();
         self.core.scheduler.stop_sync();
-        host.invalidate_stages();
+        // A replica exclusively owns the transfer stages until its lease
+        // ends. Only shutdown closes them and cancels the replica socket.
+        if !self.core.scheduler.schedule.borrow().read_only() {
+            host.invalidate_stages();
+        }
         if all {
             host.lifetimes().cancel_history();
         }

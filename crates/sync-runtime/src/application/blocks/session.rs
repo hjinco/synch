@@ -101,6 +101,7 @@ use crate::{
 
 pub(in crate::application) enum Drain {
     Pull(PullMode),
+    Replica(crate::operations::FileVersion),
     Push {
         generation: u64,
         priority: Vec<String>,
@@ -121,16 +122,23 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
     let upload = matches!(work, Drain::Push { .. });
     let phase = if upload { "push" } else { "pull" };
     socket.require_protocol(SyncProtocol::V3)?;
-    engine
-        .core
-        .ensure_transfer_scan(&files, &bound.watch, phase)
-        .await?;
-    let policy = bound.file_operation(&files, phase)?;
+    let policy = if let Drain::Replica(version) = work {
+        // An isolated reader must not discover or replay local mutations.
+        // Its rules were captured before even opening the socket.
+        bound.files_at(&files, version, phase)?
+    } else {
+        engine
+            .core
+            .ensure_transfer_scan(&files, &bound.watch, phase)
+            .await?;
+        let policy = bound.file_operation(&files, phase)?;
+        files.replay_files(bound).await?;
+        policy
+    };
     let check = || {
         policy.check(phase)?;
         socket.require_protocol(SyncProtocol::V3)
     };
-    files.replay_files(bound).await?;
     check()?;
     let (vault, host) = run
         .open_block(socket.clone(), policy.clone(), upload)
@@ -138,6 +146,7 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
     check()?;
     // The current key provider exposes only the original vault key.
     let queue = Queue {
+        read_only: matches!(work, Drain::Replica(_)),
         events: engine.event_gate(),
         blocks: bound.blocks(host, vault, KeyVersion::MIN),
         store: &bound.store,
@@ -149,17 +158,14 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
             generation,
             priority,
         } => {
-            queue
+            return queue
                 .push(priority, || policy.should_yield(generation))
-                .await
+                .await;
         }
-        Drain::Pull(mode) => {
-            let ids = match mode {
-                PullMode::Recover(ids) => Some(ids),
-                PullMode::Scheduled | PullMode::History => None,
-            };
-            queue.pull(ids).await?;
-            Ok(PushResult::default())
+        Drain::Pull(PullMode::Recover(ids)) => queue.pull(Some(ids)).await?,
+        Drain::Pull(PullMode::Scheduled | PullMode::History) | Drain::Replica(_) => {
+            queue.pull(None).await?
         }
     }
+    Ok(PushResult::default())
 }

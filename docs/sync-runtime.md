@@ -974,10 +974,15 @@ v3. The regular CLI and plugin keep their release policy.
   reservations, queued admissions, payloads and stage permits. These are admission measurements. Process RSS,
   native Obsidian behavior and device safety require separate checks.
 
-This check exercises scheduled sync in both directions. The isolated
-`pull` and `pullOnlyOnce` paths still use the legacy decoder and cannot
-read v3 revisions. Their integration remains in the
-[v3 engine plan](sync-v3.md#2-engine-integration).
+The [isolated replica tests](../tests/sync-e2e/fixed/replica.test.ts)
+also exercise CLI `pull` and Wasm `pullOnlyOnce`. Both reject pending local
+changes before opening a socket. On v2 they use the existing read-only
+decoder. On v3 they share the download queue and its resource limits,
+skip local scan and replay, and never upload files or commit changes.
+Manifest downloads can acquire and release a read lease. Stopping auto-sync
+leaves the isolated pull running. Disposing the runtime cancels it.
+If a file cannot be installed, the one-shot v3 pull reports an incomplete
+replica and keeps the cursor before the earliest unresolved revision.
 
 ### Further validation
 

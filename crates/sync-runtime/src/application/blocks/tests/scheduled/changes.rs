@@ -765,3 +765,44 @@ fn a_whole_restore_verifies_before_resolving_an_edit_or_deletion_after_restart()
         );
     }
 }
+
+#[test]
+fn isolated_pull_does_not_merge_or_move_a_late_local_edit() {
+    let (writer, reader) = pair();
+    writer.push(1, b"remote").unwrap();
+    writer.0.server.page(34, true);
+    let mut queue = reader.queue();
+    queue.read_only = true;
+    reader.edit(b"local");
+    let before = reader.state();
+    assert_eq!(
+        block_on(queue.pull(None)).unwrap_err(),
+        crate::application::runtime::PENDING_CHANGES
+    );
+    assert_eq!(reader.0.cursor.get(), 33);
+    assert_eq!(reader.state(), before);
+    assert_eq!(reader.received(), b"local");
+    assert_eq!(reader.writer().files.borrow().len(), 1);
+}
+
+#[test]
+fn isolated_install_cannot_acknowledge_an_upload_that_appeared_after_planning() {
+    let server = Rc::default();
+    let reader = Client::new(&server);
+    server.wrong_ack.set(true);
+    assert!(reader.push(0, b"pending").is_err());
+    let before = reader.state();
+    assert!(before.dirty.is_some());
+    let remote = server.remote();
+    let blocks = reader.blocks();
+    let target = block_on(blocks.authenticate(&remote)).unwrap();
+    assert_eq!(
+        block_on(blocks.install_authenticated(&remote, target, true)).unwrap_err(),
+        crate::application::runtime::PENDING_CHANGES
+    );
+    assert_eq!(reader.state(), before);
+    server.page(33, true);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert!(reader.state().dirty.is_none());
+    assert_eq!(reader.0.cursor.get(), 33);
+}

@@ -104,6 +104,7 @@ impl Page {
 }
 
 pub(super) struct Queue<'a, H: Host, T, S> {
+    pub read_only: bool,
     pub events: &'a crate::local::events::EventGate,
     pub blocks: Blocks<'a, H, T>,
     pub store: &'a S,
