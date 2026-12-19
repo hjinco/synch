@@ -99,6 +99,7 @@ export function createSettingsTab(
     subscribeSyncLogs: () => () => {},
     listBlockedSyncFiles: vi.fn(async () => []),
     isSyncEnabled: () => true,
+    hasUnsavedPause: () => false,
     setSyncEnabled: vi.fn(async () => {}),
     getConflictPolicy: () => "conflict-copy",
     setConflictPolicy: vi.fn(async () => {}),

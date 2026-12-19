@@ -118,4 +118,71 @@ describe("SynchPluginController sync enabled setting", () => {
       syncEnabled: false,
     });
   });
+
+  it("stops immediately, stays paused after a write failure and retries without resuming", async () => {
+    const plugin = createPluginWithSettings();
+    const stop = vi.spyOn(controllerPrototype, "stopAutoSyncAndMarkPaused").mockImplementation(() => {});
+    const start = vi.spyOn(controllerPrototype, "ensureAutoSyncState").mockResolvedValue();
+    const controller = await startPluginController(plugin);
+    const write = Promise.withResolvers<void>();
+    const save = vi.spyOn(plugin, "saveData").mockImplementationOnce(() => write.promise);
+    try {
+      const pause = controller.setSyncEnabled(false);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(controller.isSyncEnabled()).toBe(false);
+      write.reject(new Error("disk full"));
+      await expect(pause).rejects.toThrow("disk full");
+      expect(controller.hasUnsavedPause()).toBe(true);
+      await controller.ensureAutoSyncState();
+      expect(start).not.toHaveBeenCalled();
+      await controller.setSyncEnabled(false);
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(controller.hasUnsavedPause()).toBe(false);
+      expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it("does not start sync if saving the enabled state fails", async () => {
+    const plugin = createPluginWithSettings({ syncEnabled: false });
+    const controller = await startPluginController(plugin);
+    const ensure = vi.spyOn(controller, "ensureAutoSyncState").mockResolvedValue();
+    vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
+    try {
+      await expect(controller.setSyncEnabled(true)).rejects.toThrow("disk full");
+      expect(controller.isSyncEnabled()).toBe(false);
+      expect(ensure).not.toHaveBeenCalled();
+      await controller.setSyncEnabled(true);
+      expect(ensure).toHaveBeenCalledOnce();
+      expect(controller.isSyncEnabled()).toBe(true);
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it("keeps a newer pause when an earlier resume is still saving", async () => {
+    const plugin = createPluginWithSettings({ syncEnabled: false });
+    const controller = await startPluginController(plugin);
+    const ensure = vi.spyOn(controller, "ensureAutoSyncState").mockResolvedValue();
+    const started = Promise.withResolvers<void>();
+    const write = Promise.withResolvers<void>();
+    vi.spyOn(plugin, "saveData").mockImplementationOnce(() => {
+      started.resolve();
+      return write.promise;
+    });
+    try {
+      const resume = controller.setSyncEnabled(true);
+      await started.promise;
+      const pause = controller.setSyncEnabled(false);
+      write.resolve();
+      await Promise.all([resume, pause]);
+      expect(controller.isSyncEnabled()).toBe(false);
+      expect(controller.hasUnsavedPause()).toBe(false);
+      expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
+      expect(ensure).not.toHaveBeenCalled();
+    } finally {
+      await controller.stop();
+    }
+  });
 });

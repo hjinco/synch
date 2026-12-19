@@ -81,6 +81,27 @@ it("silently persists disabled sync after the server pauses sync and keeps the v
   } finally { await controller.stop(); }
 });
 
+it("stays paused after a server pause fails to save and allows retrying the write", async () => {
+  const { controller, plugin, tokenRequests, peer } = await openVault({
+    tokenFailure: { status: 503, json: { error: "sync_paused" } },
+  });
+  try {
+    vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
+    await controller.ensureAutoSyncState();
+    // The runtime reports the server pause without awaiting the settings write.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(controller.isSyncEnabled()).toBe(false);
+    expect(controller.hasUnsavedPause()).toBe(true);
+    expect(getNotices().map(({ message }) => message)).toContain(t("sync.pauseSaveFailed"));
+    tokenRequests.mockClear();
+    await controller.ensureAutoSyncState();
+    await controller.setSyncEnabled(false);
+    expect(tokenRequests).not.toHaveBeenCalled();
+    expect(peer.sockets).toHaveLength(0);
+    expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
+  } finally { await controller.stop(); }
+});
+
 it("stops without reconnecting when a live socket closes with 4406", async () => {
   const { controller, plugin, peer, tokenRequests } = await openVault({
     note: "synced note", upload: () => ({ status: 201 }),

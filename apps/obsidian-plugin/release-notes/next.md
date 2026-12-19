@@ -29,6 +29,7 @@
 
 ## Fixed
 
+- Stopping sync now takes effect immediately, even if Obsidian cannot save the setting. You can retry saving the pause without restarting sync. Other settings can also be saved again after a failed write.
 - Synch discards delayed updates to your cursor when the active note’s sync ID changes.
 - On v3 vaults, Synch can finish interrupted downloads, renames and conflict copies even when the file has changed again on another device. If the local file contains a partial copy or a later edit, Synch leaves it untouched.
 - When a vault upgrades to v3, Synch checks whether the server received your last v2 change. It keeps newer edits and continues syncing other files if it cannot confirm the result.

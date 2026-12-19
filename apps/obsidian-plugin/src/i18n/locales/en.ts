@@ -238,6 +238,8 @@ export const en = {
     "sync.state.up_to_date": "up to date",
     "sync.status": ({ label, percent }: { label: string; percent: number }) => `${label} ${percent}%`,
     "sync.disconnect": "Disconnect",
+    "sync.pauseSaveFailed": "Sync is paused, but Obsidian couldn’t save the change. Sync may resume after a restart.",
+    "sync.retryPauseSave": "Retry saving pause",
     "sync.stop": "Stop sync",
     "vault.backupConfirm": "I backed up, create vault",
     "vault.backupHeader": "Back Up Your Vault",

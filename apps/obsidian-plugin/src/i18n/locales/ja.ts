@@ -224,6 +224,8 @@ export const ja = {
     "sync.state.up_to_date": "最新",
     "sync.status": ({ label, percent }: { label: string; percent: number }) => `${label} ${percent}%`,
     "sync.disconnect": "接続解除",
+    "sync.pauseSaveFailed": "同期を停止しましたが、設定を保存できませんでした。再起動すると同期が再開される場合があります。",
+    "sync.retryPauseSave": "停止設定を再保存",
     "sync.stop": "同期を停止",
     "vault.backupConfirm": "バックアップ済み、vaultを作成",
     "vault.backupHeader": "Vaultをバックアップ",

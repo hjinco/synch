@@ -243,6 +243,8 @@ export const de = {
     "sync.state.up_to_date": "aktuell",
     "sync.status": ({ label, percent }: { label: string; percent: number }) => `${label} ${percent}%`,
     "sync.disconnect": "Trennen",
+    "sync.pauseSaveFailed": "Die Synchronisierung ist pausiert. Obsidian konnte die Änderung nicht speichern. Nach einem Neustart kann die Synchronisierung wieder starten.",
+    "sync.retryPauseSave": "Pause erneut speichern",
     "sync.stop": "Synchronisierung stoppen",
     "vault.backupConfirm": "Ich habe ein Backup erstellt, Vault anlegen",
     "vault.backupHeader": "Sichern Sie Ihr Vault",

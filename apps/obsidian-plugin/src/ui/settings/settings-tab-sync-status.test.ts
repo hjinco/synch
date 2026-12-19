@@ -406,6 +406,22 @@ describe("SynchSettingTab sync status", () => {
     expect(getExtraButtonComponents()).toEqual([]);
   });
 
+  it("can retry saving a pause without starting sync", async () => {
+    const setSyncEnabled = vi.fn(async (_enabled: boolean) => {}).mockRejectedValueOnce(new Error("disk full"));
+    openConnectedSettingsTab({
+      getSyncState: () => "paused",
+      isSyncEnabled: () => false,
+      hasUnsavedPause: () => true,
+      setSyncEnabled,
+    });
+    const retry = findButton(t("sync.retryPauseSave"));
+    await retry?.click();
+    expect(getNotices().map((notice) => notice.message)).toContain(t("sync.pauseSaveFailed"));
+    await retry?.click();
+    expect(setSyncEnabled.mock.calls).toEqual([[false], [false]]);
+    expect(buttonTexts()).toContain(t("sync.start"));
+  });
+
   it("does not show a spinner while sync is offline", () => {
     openConnectedSettingsTab({ getSyncState: () => "offline" });
 

@@ -219,6 +219,8 @@ export const ko = {
     "sync.state.up_to_date": "최신 상태",
     "sync.status": ({ label, percent }: { label: string; percent: number }) => `${label} ${percent}%`,
     "sync.disconnect": "연결 해제",
+    "sync.pauseSaveFailed": "동기화를 중지했지만 설정을 저장하지 못했습니다. Obsidian을 다시 시작하면 동기화가 재개될 수 있습니다.",
+    "sync.retryPauseSave": "중지 설정 다시 저장",
     "sync.stop": "동기화 중지",
     "vault.backupConfirm": "백업했습니다. vault 생성",
     "vault.backupHeader": "Vault 백업",

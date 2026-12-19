@@ -224,6 +224,8 @@ export const zhCn = {
     "sync.state.up_to_date": "已是最新",
     "sync.status": ({ label, percent }: { label: string; percent: number }) => `${label} ${percent}%`,
     "sync.disconnect": "断开连接",
+    "sync.pauseSaveFailed": "同步已暂停，但未能保存此设置。重启后同步可能会恢复。",
+    "sync.retryPauseSave": "重新保存暂停设置",
     "sync.stop": "停止同步",
     "vault.backupConfirm": "我已备份，创建 vault",
     "vault.backupHeader": "备份你的 Vault",

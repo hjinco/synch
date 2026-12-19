@@ -226,12 +226,10 @@ export class SynchPluginController implements SynchSettingsController {
       this.emitUiEvent({ type: "file-size-blocked-changed" });
     },
     compatibility: this.updateService,
-    onSyncPaused: async () => {
-      await this.setSyncEnabled(false);
-    },
+    onSyncPaused: () => this.pauseAfterSyncError(),
     onStorageQuotaExceeded: async () => {
       this.needsMoreStorage = true;
-      await this.setSyncEnabled(false);
+      await this.pauseAfterSyncError();
       this.emitUiEvent({ type: "storage-status-changed" });
       new Notice(t("storage.quotaExceeded"));
     },
@@ -479,23 +477,48 @@ export class SynchPluginController implements SynchSettingsController {
     return this.diagnostics.subscribe(listener);
   }
 
+  private syncEnabledRequest = 0;
+  // A pause takes effect immediately, even if Obsidian cannot save it.
+  private pauseRequested = false;
+
   isSyncEnabled(): boolean {
-    return this.settingsStore.getSnapshot().syncEnabled;
+    return !this.pauseRequested && this.settingsStore.getSnapshot().syncEnabled;
   }
 
-  private syncEnabledRequest = 0;
+  hasUnsavedPause(): boolean {
+    return this.pauseRequested && this.settingsStore.getSnapshot().syncEnabled;
+  }
+
+  private async pauseAfterSyncError(): Promise<void> {
+    try {
+      await this.setSyncEnabled(false);
+    } catch {
+      new Notice(t("sync.pauseSaveFailed"));
+    }
+  }
 
   async setSyncEnabled(enabled: boolean): Promise<void> {
     const request = ++this.syncEnabledRequest;
-    if (enabled && (!await this.waitForStartup() || request !== this.syncEnabledRequest)) return;
-    if (enabled && this.updateService.isUpdateRequired()) {
+    if (!enabled) {
+      this.pauseRequested = true;
+      this.syncController.stopAutoSyncAndMarkPaused();
+      try {
+        await this.settingsStore.updateSyncEnabled(false);
+      } finally {
+        this.refreshUi();
+      }
+      return;
+    }
+
+    if (!await this.waitForStartup() || request !== this.syncEnabledRequest) return;
+    if (this.updateService.isUpdateRequired()) {
       new Notice(this.updateService.getUpdateRequiredMessage());
       this.syncController.stopAutoSyncAndMarkNotReady();
       this.refreshUi();
       return;
     }
 
-    if (enabled && !this.isSyncEnabled() && this.hasConnectedRemoteVault() && this.hasAuthenticatedSession()) {
+    if (!this.isSyncEnabled() && this.hasConnectedRemoteVault() && this.hasAuthenticatedSession()) {
       const vaultId = this.remoteVaultManager.getRemoteVaultId() ?? this.sessionStore.getStoredRemoteVaultId();
       const apiBaseUrl = this.getApiBaseUrl();
       const sessionToken = this.authManager.getAuthSessionToken();
@@ -518,20 +541,13 @@ export class SynchPluginController implements SynchSettingsController {
       }
     }
 
-    const changed = await this.settingsStore.updateSyncEnabled(enabled);
-    if (!enabled) {
-      this.syncController.stopAutoSyncAndMarkPaused();
-      if (changed) {
-        this.refreshUi();
-      }
-      return;
-    }
-
-    if (changed) {
-      this.refreshUi();
-    }
+    const changed = await this.settingsStore.updateSyncEnabled(true);
+    if (request !== this.syncEnabledRequest) return;
+    const resumed = changed || this.pauseRequested;
+    this.pauseRequested = false;
+    if (resumed) this.refreshUi();
     await this.ensureAutoSyncState();
-    if (changed && this.isSyncEnabled()) this.versionHistoryController.refreshWaitingViews();
+    if (resumed && this.isSyncEnabled()) this.versionHistoryController.refreshWaitingViews();
   }
 
   getConflictPolicy(): SyncConflictPolicy {
@@ -669,10 +685,7 @@ export class SynchPluginController implements SynchSettingsController {
     key: K,
     value: VaultConfigSyncRules[K],
   ): Promise<void> {
-    await this.updateVaultConfigSyncRules({
-      ...this.getVaultConfigSyncRules(),
-      [key]: value,
-    });
+    await this.updateVaultConfigSyncRules({ [key]: value });
   }
 
   async listSelectableIncludedHiddenFolderPaths(): Promise<string[]> {
@@ -936,7 +949,7 @@ export class SynchPluginController implements SynchSettingsController {
   private async updateSyncFileRules(changes: Partial<SyncFileRules>): Promise<void> {
     await this.syncController.updateDeviceFileRules(async (onChange) => {
       const changed = await this.settingsStore.updateFileRules(
-        { ...this.getSyncFileRules(), ...changes }, this.configDir(), onChange,
+        changes, this.configDir(), onChange,
       );
       if (!changed) return false;
       if (this.isSyncEnabled()) return true;
@@ -946,7 +959,7 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   private async updateVaultConfigSyncRules(
-    nextRules: VaultConfigSyncRules,
+    nextRules: Partial<VaultConfigSyncRules>,
   ): Promise<void> {
     const changed = await this.settingsStore.updateVaultConfigSyncRules(nextRules);
     if (!changed) {

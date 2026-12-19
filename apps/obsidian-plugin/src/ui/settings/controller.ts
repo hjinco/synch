@@ -42,6 +42,7 @@ export interface SynchSettingsController {
   subscribeSyncLogs(listener: () => void): () => void;
   listBlockedSyncFiles(): Promise<SynchBlockedSyncFile[]>;
   isSyncEnabled(): boolean;
+  hasUnsavedPause(): boolean;
   setSyncEnabled(enabled: boolean): Promise<void>;
   getConflictPolicy(): SyncConflictPolicy;
   setConflictPolicy(value: SyncConflictPolicy): Promise<void>;
