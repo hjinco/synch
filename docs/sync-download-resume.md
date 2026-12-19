@@ -2,10 +2,9 @@
 
 **Proposal · 2026-12-18** · Client follow-up to [Synch v3](sync-v3.md).
 
-The [first release](sync-v3.md#interruption-and-installation) restarts
-interrupted downloads from the beginning. A later client can retain a
-verified prefix of a manifest download to avoid fetching those blocks
-again. Keep the existing server API, ciphertext format and read leases.
+Retain a verified prefix of an interrupted manifest download to avoid
+fetching those blocks again. Keep the existing server API, ciphertext
+format and read leases.
 Direct `whole` and `block` downloads still restart with a single GET.
 Upload recovery and installation recovery remain independent.
 
@@ -18,7 +17,7 @@ Upload recovery and installation recovery remain independent.
    byte offset and next block occurrence only after those bytes are durable.
    Count repeated occurrences separately. Never checkpoint a partial block.
 3. On restart, recheck the active vault and local edit base. Acquire a fresh
-   [manifest lease](sync-v3.md#download-by-root-kind) for the exact revision
+   [manifest lease](../crates/sync-runtime/src/application/blocks/manifest/lease.rs) for the exact revision
    and authenticate the manifest, pages and membership. A checkpoint gives
    no read authority. If the revision is unavailable, reconcile the entry.
 4. Verify the staging file still belongs to this operation. Reread the
@@ -28,7 +27,7 @@ Upload recovery and installation recovery remain independent.
    Discard any uncommitted tail only if safe truncation is available.
 5. Fetch from the next occurrence. Keep the lease valid through verification,
    check final length and digest, then use the existing
-   [installation checks](sync-v3.md#interruption-and-installation).
+   [installation checks](sync-runtime.md#host-capabilities).
 
 The CLI can verify a prefix with bounded reads. Obsidian desktop and
 mobile must admit the **entire staging file**, including any uncommitted

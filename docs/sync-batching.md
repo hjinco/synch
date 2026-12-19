@@ -24,7 +24,7 @@ and the proposed local ceilings. Include framing in the local byte budget.
 
 Group two or more independent new block roots from the same vault, user
 and local vault, including authenticated empty files. Send reused roots,
-manifest transfers and oversized items through [individual PUTs](sync-v3.md#upload-by-root-kind).
+manifest transfers and oversized items through individual PUTs.
 
 Encode `PUT /transfers/batch` with the [SBT2 format](../apps/api/src/server/modules/sync/v3/block-batch.ts).
 Use the exact ciphertext, checksum and IDs from each journaled plan so
@@ -89,7 +89,7 @@ Treat a response cut short by revocation as uncertain.
 On timeout, disconnect, restart or malformed results, query uncertain
 transfers by their original IDs. Reject duplicate or unexpected result
 IDs or mismatched mutation IDs. Preserve known seals. Follow the
-[single-PUT recovery rules](sync-v3.md#upload-retry-and-commit).
+[single-PUT recovery rules](../crates/sync-runtime/src/application/blocks/upload.rs).
 Resend only confirmed missing bodies with identical ciphertext and IDs.
 If the server confirms that a transfer
 was never created and the journal shows no commit attempt, send that item
@@ -141,7 +141,7 @@ Tune the proposed caps and flush interval on real devices before release.
 
 ## Download batching
 
-Measure small direct `whole` and `block` reads against [individual GETs](sync-v3.md#download-by-root-kind)
+Measure small direct `whole` and `block` reads against individual GETs
 before enabling `POST /roots/batch`. Keep manifest reads on their device lease.
 
 Decode the [SGB1 response](../apps/api/src/server/modules/sync/v3/download-batch.ts)
