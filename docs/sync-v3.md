@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E09** alongside
+[engine integration TODO](#engine-integration-todo) at **E10** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -125,11 +125,13 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts) exercise both
   arrival orders for renames, edits, deletions and competing destinations
   on two replicas. See [competing moves](sync-runtime.md#competing-moves).
-- [ ] **E09. Reconcile stale uploads before retry.** On a stale revision,
-  fetch the affected entry, recheck the original base and reconcile any
-  newer local save before [retrying the push](../crates/sync-runtime/src/application/blocks/queue/push.rs).
-  Test a lost acknowledgement and two consecutive remote edits. Verify
-  one commit per accepted change and no retry loop on the stale base.
+- [x] **E09. Reconcile stale uploads before retry.** [Hold the rejected upload](../crates/sync-runtime/src/application/blocks/receipt.rs) until
+  pull verifies a newer revision. [Recheck the local file](../crates/sync-runtime/src/application/blocks/queue/stale.rs)
+  against the original base before merging. [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/stale.rs)
+  cover interrupted recovery, late saves, missing listings and receipt
+  expiry. [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts) verify
+  one accepted commit after two remote edits and receipt replay after
+  restart. See [upload recovery](sync-runtime.md#stale-uploads-and-lost-acknowledgements).
 
 #### History and offline work
 

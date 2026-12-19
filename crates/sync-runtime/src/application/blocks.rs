@@ -7,6 +7,7 @@ pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
 mod pricing;
 mod rescan;
 use rescan::{Installation, Rescan};
+mod receipt;
 mod retained;
 mod stages;
 pub use pricing::{snapshot_fits, upload_purpose};
@@ -294,10 +295,11 @@ pub struct Blocks<'a, H: Host, T> {
     vault: Id,
     version: KeyVersion,
     tables: &'a T,
+    rejections: &'a dyn receipt::Rejections<H::Error>,
     coordinator: &'a Coordinator,
 }
 
-impl<S: SessionStore> Attachment<S> {
+impl<S: crate::application::pull::PullStore> Attachment<S> {
     pub fn blocks<H: Host<Error = S::Error>>(
         &self,
         host: H,
@@ -312,6 +314,7 @@ impl<S: SessionStore> Attachment<S> {
             vault,
             version,
             tables: self.store.tables(),
+            rejections: &self.store,
             coordinator: &self.state,
         }
     }

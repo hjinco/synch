@@ -20,6 +20,7 @@
 
 ## Fixed
 
+- On v3 vaults, Synch now checks for your latest save when another device updates the same file during an upload. It also checks whether an interrupted upload succeeded before sending the file again.
 - On v3 vaults, when you include a folder or file type again, Synch picks up changes made while it was excluded, even after a restart.
 - On v3 vaults, Synch continues downloading other files when one file needs an unavailable key or is waiting for another file to move. It retries the pending file on the next sync.
 - On v3 vaults, Synch now applies deletions made by v2 clients. It checks that the local file still matches the synced copy before moving it to the vault trash.

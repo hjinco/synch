@@ -73,15 +73,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         {
             return Err(invalid());
         }
-        // A bodyless reuseRoot upload can also reference the base block.
-        // Only an actual path change is a metadata-only upsert.
         if let Some(info) = &pending.v3
-            && (local.deleted
-                || local.path != state.base.path
-                    && pending
-                        .base_v3
-                        .as_ref()
-                        .is_some_and(|b| info.content_ref == b.content_ref))
+            && receipt::metadata_only(state, info)
         {
             return self.metadata_only(state, pending, entry, info).await;
         }

@@ -291,7 +291,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         self.admit(path, true).await?;
         drop(guard);
-        let cursor = match self.commit_transfer(mutation, &sealed).await? {
+        let cursor = match self.commit_transfer(mutation, &sealed, &pending).await? {
             Ok(cursor) => cursor,
             // The server checks receipts and the edit base before checking
             // the transfer. Only this exact rejection permits new IDs.
@@ -311,12 +311,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         &self,
         mutation: Id,
         sealed: &SealedRevision,
+        journal: &StateRow,
     ) -> Result<Result<u64, ServerRejection>, H::Error> {
-        self.commit_with_proof(mutation, sealed, V3Proof::Transfer(mutation))
+        self.commit_with_proof(mutation, sealed, V3Proof::Transfer(mutation), journal)
             .await
     }
 
     pub(super) async fn commit_with_proof(
+        &self,
+        mutation: Id,
+        sealed: &SealedRevision,
+        proof: V3Proof,
+        journal: &StateRow,
+    ) -> Result<Result<u64, ServerRejection>, H::Error> {
+        let result = self.send_commit(mutation, sealed, proof).await?;
+        // Only an identity-checked rejection proves this request did not
+        // commit. A transport error or malformed reply keeps the exact
+        // dispatch journal for receipt or authenticated echo recovery.
+        if matches!(&result, Err(e) if e.code == "stale_revision") {
+            self.reject_dispatch(journal).await?;
+        }
+        Ok(result)
+    }
+
+    pub(super) async fn send_commit(
         &self,
         mutation: Id,
         sealed: &SealedRevision,
@@ -395,7 +413,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             let Some(ContentRef::Block(id)) = p.v3.as_ref().and_then(|v| v.content_ref) else {
                 return Err(H::invalid("Unresolved pending mutation"));
             };
-            if !(0.0..86_400_000.).contains(&(self.host.now() - p.created_at)) {
+            if !self.receipt_valid(p.created_at) {
                 return Err(H::invalid("Reconcile the pending block revision"));
             }
             target.revision.content_ref = Some(ContentRef::Block(id));

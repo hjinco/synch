@@ -110,11 +110,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         }
                         Err(e) => match H::server_code(&e).as_deref() {
                             Some("stale_revision") => {
+                                self.selection.remember(true);
                                 result.stale_mutations.push(Stale {
                                     entry_id: p.entry_id.clone(),
                                     base_revision: p.base_revision,
                                 });
                                 result.should_pull_after_push = true;
+                                // The pull can produce a merge, a conflict copy or a
+                                // rebased rename. Resume the interrupted drain once.
+                                result.has_more = true;
                                 stop.set(true);
                                 continue;
                             }

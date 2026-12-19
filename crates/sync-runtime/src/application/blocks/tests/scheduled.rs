@@ -3,6 +3,7 @@ mod deferred;
 mod legacy;
 mod pipeline;
 mod selection;
+mod stale;
 use crate::{
     mutation::{self, Edit, EditIntent},
     scheduler::StopReason,
@@ -242,7 +243,7 @@ fn queued_rejection_preserves_journal_and_reports_quota_or_stale() {
         assert!(
             a.state()
                 .dirty
-                .is_some_and(|p| p.v3.is_some() && !p.queued_block)
+                .is_some_and(|p| p.v3.is_some() && p.queued_block == (code == "stale_revision"))
         );
         assert_eq!(a.0.cursor.get(), 0);
         assert_eq!(result.mutations_pushed, 0);
@@ -336,7 +337,12 @@ fn failed_binary_replacement_preserves_original_and_cursor() {
 
 #[test]
 fn legacy_base_requires_exact_authenticated_server_content() {
-    for (changed, cancelled) in [(true, false), (false, false), (false, true)] {
+    for (changed, cancelled, stale) in [
+        (true, false, false),
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let server = Rc::default();
         let a = Client::new(&server);
         let key = id(2).to_string();
@@ -375,11 +381,24 @@ fn legacy_base_requires_exact_authenticated_server_content() {
             "contentRef":{"rootId":blob,"rootKind":"whole"},"rootCipherBytes":50
         }]}));
         server.edit_on_put.set(cancelled);
+        if stale {
+            server.reject_once.set(Some("stale_revision"));
+        }
         let result = block_on(a.queue().push(vec![], || false));
         if cancelled {
             assert!(result.is_err());
             assert!(server.cancelled.get());
             assert_eq!(a.state(), before);
+        } else if stale {
+            assert_eq!(result.unwrap().stale_mutations.len(), 1);
+            assert_eq!(a.0.markers.borrow()[0].revision, 4);
+            assert_eq!(
+                block_on(a.queue().push(vec![], || false))
+                    .unwrap()
+                    .mutations_pushed,
+                0
+            );
+            assert_eq!(server.puts.get(), 1);
         } else if changed {
             assert!(result.is_err());
             assert_eq!(a.state(), before);

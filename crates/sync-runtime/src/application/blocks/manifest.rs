@@ -96,7 +96,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if meta != target.metadata()
             || p.hash != row.hash
             || p.v3 != row.v3
-            || !(0.0..86_400_000.).contains(&(self.host.now() - p.created_at))
+            || !self.receipt_valid(p.created_at)
         {
             return Err(H::invalid("Reconcile pending manifest revision"));
         }
@@ -239,7 +239,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         self.check(path, true)?;
         drop(guard);
-        let accepted = self.commit_transfer(transfer.transfer, sealed).await?;
+        let accepted = self
+            .commit_transfer(transfer.transfer, sealed, pending)
+            .await?;
         if accepted.is_ok() {
             let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
             self.admit(path, true).await?;

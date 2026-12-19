@@ -42,6 +42,9 @@ struct Server {
     commits: RefCell<Vec<Value>>,
     manifest_status: RefCell<Option<Value>>,
     late_body: RefCell<Option<(Vec<u8>, Hold)>>,
+    receipt: RefCell<Option<Value>>,
+    commit_ms: Cell<u64>,
+    lose_ack: Cell<bool>,
     wrong_ack: Cell<bool>,
     edit_on_put: Cell<bool>,
     open: Cell<bool>,
@@ -152,6 +155,7 @@ impl Client {
             pipeline: None,
             host: self.clone(),
             tables: &self.0.tables,
+            rejections: self,
             coordinator: &self.0.coordinator,
             vault: id(1),
             version: KeyVersion::MIN,
@@ -374,9 +378,16 @@ impl Host for Client {
     }
     async fn commit(&self, item: V3Mutation<'_>) -> Result<BatchReply, String> {
         let s = &self.0.server;
+        self.0.now.update(|now| now + s.commit_ms.take());
         let m = serde_json::to_value(item).unwrap();
         s.commits.borrow_mut().push(m["entryId"].clone());
         assert!(!m.to_string().contains(PATH));
+        if let Some(accepted) = s.receipt.take() {
+            assert_eq!(m, accepted);
+            let ack = json!({"status":"accepted", "entryId":m["entryId"], "mutationId":m["mutationId"],
+                "revision":m["baseRevision"].as_u64().unwrap()+1, "cursor":34});
+            return Ok(serde_json::from_value(json!({"results":[ack]})).unwrap());
+        }
         if m.get("transferId").is_some() {
             assert_eq!(m["mutationId"], m["transferId"]);
             assert_eq!(
@@ -388,6 +399,9 @@ impl Host for Client {
         }
         let revision = m["baseRevision"].as_u64().unwrap() + 1;
         if let Some(code) = s.reject_once.take() {
+            if s.edit_on_commit.get() {
+                self.write(b"late edit");
+            }
             let reply = json!({"status":"rejected","entryId":m["entryId"],"mutationId":m["mutationId"],"code":code});
             return Ok(serde_json::from_value(json!({"results":[reply]})).unwrap());
         }
@@ -408,6 +422,9 @@ impl Host for Client {
         }
         if s.edit_on_commit.get() {
             self.write(b"late edit");
+        }
+        if s.lose_ack.take() {
+            return Err("lost acknowledgement".into());
         }
         Ok(serde_json::from_value(json!({"results":[ack]})).unwrap())
     }

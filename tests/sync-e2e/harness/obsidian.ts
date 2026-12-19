@@ -746,6 +746,94 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(await retry.store.readEntries(["all"])).toMatchObject([[{ baseRevision: 2, baseDeleted: true }]]);
     });
 
+    it.runIf(protocol === "v3")("replays the original receipt when a later edit hides an interrupted acknowledgement", async () => {
+      const b = await setup();
+      const name = "receipt.md";
+      const submitted = encode("submitted\n");
+      const current = encode("updated by another device\n");
+      await b.vault.save(name, submitted);
+      const transact = b.store.transactEntries.bind(b.store);
+      let interrupted = false;
+      b.store.transactEntries = async (reads, decide) => {
+        if (reads.op === "commitPush" && b.device.network.received.some(frame =>
+          JSON.parse(frame).results?.[0]?.status === "accepted")) {
+          interrupted = true;
+          throw new Error("Interrupted acknowledgement");
+        }
+        return transact(reads, decide);
+      };
+      const result = await b.runtime.syncOnce(undefined);
+      expect(interrupted).toBe(true);
+      expect(result.complete).toBe(false);
+      b.store.transactEntries = transact;
+      await b.close();
+      const a = await setup(undefined, { remote: b.remote });
+      await a.runtime.pullOnlyOnce();
+      await a.vault.save(name, current);
+      expect((await a.runtime.syncOnce(undefined)).complete).toBe(true);
+
+      const next = await setup(undefined, b);
+      expect((await next.runtime.syncOnce(undefined)).complete, String(next.device.errors)).toBe(true);
+      const commits = (client: Replica) => client.device.network.sent
+        .map(frame => JSON.parse(frame)).filter(frame => frame.type === "commit_mutations")
+        .flatMap(frame => frame.mutations);
+      expect(commits(b)).toHaveLength(1);
+      expect(commits(next)).toEqual(commits(b));
+      expect(next.device.network.uploads).toHaveLength(0);
+      expect(await next.vault.adapter.readBytes(name)).toEqual(current);
+      expect(await next.store.readEntries(["all"])).toMatchObject([[{ baseRevision: 2, dirty: false }]]);
+      expect(await next.store.getCursor()).toBe(2);
+      expect(await next.store.deferredFiles.list()).toEqual([]);
+    });
+
+    it.runIf(protocol === "v3").each([1, 2])(
+      "recovers a rejected upload after %i remote edits and a late local save", async count => {
+        const { seedLegacy } = await import("../fixed/legacy");
+        const a = await setup();
+        const name = "concurrent.md";
+        const original = encode("first\nmiddle\nlast\n");
+        await seedLegacy(server.baseUrl, a.remote, { [name]: original });
+        const b = await setup(undefined, { remote: a.remote });
+        for (const client of [a, b]) {
+          await client.runtime.pullOnlyOnce();
+          await client.vault.save(name, original);
+          await client.runtime.reconcileOnce();
+        }
+        await b.vault.save(name, encode("first\nmiddle\nmine\n"));
+        const gate = b.device.network.holdNextCommit();
+        const sync = b.runtime.syncOnce(undefined);
+        try {
+          await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
+          for (let revision = 1; revision <= count; revision++) {
+            await a.vault.save(name, encode(`remote ${revision}\nmiddle\nlast\n`));
+            expect((await a.runtime.syncOnce(undefined)).complete).toBe(true);
+          }
+          // Same length and mtime, no watcher event before the rejection.
+          await b.vault.save(name, encode("first\nmiddle\nlate\n"), true);
+        } finally {
+          gate.release();
+        }
+        const result = await sync;
+        expect(b.device.errors.map(String)).toEqual([]);
+        expect(result.complete).toBe(true);
+        const replies = b.device.network.received.flatMap(frame => JSON.parse(frame).results ?? []);
+        expect(replies).toMatchObject([
+          { status: "rejected", code: "stale_revision" },
+          { status: "accepted", revision: count + 2 },
+        ]);
+        expect(replies[0].mutationId).not.toBe(replies[1].mutationId);
+        expect(b.device.network.uploads).toHaveLength(2);
+        await a.runtime.pullOnlyOnce();
+        const merged = encode(`remote ${count}\nmiddle\nlate\n`);
+        for (const client of [a, b]) {
+          expect(await client.vault.adapter.readBytes(name)).toEqual(merged);
+          const [rows] = await client.store.readEntries(["all"]);
+          expect(rows).toMatchObject([{ baseRevision: count + 2, baseHash: hash(merged), dirty: false }]);
+          expect(await client.store.deferredFiles.list()).toEqual([]);
+        }
+      },
+    );
+
     it.runIf(protocol === "v3")("merges against a retained whole base after a constrained restart", async () => {
       const { seedLegacy } = await import("../fixed/legacy");
       const sender = await setup();

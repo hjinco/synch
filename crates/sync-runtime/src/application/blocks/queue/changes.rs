@@ -83,6 +83,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(true);
         }
+        if !self.read_only
+            && !settings_only
+            && let Some(row) = record.as_ref().filter(|r| r.dirty)
+            && !Box::pin(self.reconcile_dispatch(row, revision, &item.encrypted_metadata, replay))
+                .await?
+        {
+            return Ok(false);
+        }
         let row = RemoteRow {
             entry_id,
             path: Some(path),

@@ -122,6 +122,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if read_only || !restored.editable_v3() {
             return Ok(None);
         }
+        self.refresh_edit(restored, path, resources).await
+    }
+
+    // Reuse the same admission and ownership checks for a late save
+    // after either a failed installation or a rejected upload.
+    pub(super) async fn refresh_edit(
+        &self,
+        restored: StateRow,
+        path: &str,
+        resources: Resources,
+    ) -> Result<Option<String>, H::Error> {
+        let entry = restored.entry_id.parse().map_err(H::invalid)?;
+        let base = restored.base.path.clone();
         let Some(size) = self.host.verification_size(path).await? else {
             return Ok(None);
         };

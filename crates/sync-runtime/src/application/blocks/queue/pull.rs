@@ -261,6 +261,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 self.applied(entry, seq, Ok(true), deferred, run)?;
                 continue;
             }
+            if !self.read_only
+                && let Some(row) = record.as_ref().filter(|r| r.dirty)
+            {
+                self.install_batch(&mut batch, deferred, run).await?;
+                paths = Paths::default();
+                let recovered = Box::pin(self.reconcile_dispatch(
+                    row,
+                    target.revision,
+                    &remote.encrypted_metadata,
+                    &mut run.replay,
+                ))
+                .await;
+                if !matches!(recovered, Ok(true)) {
+                    self.applied(entry, seq, recovered, deferred, run)?;
+                    continue;
+                }
+            }
             if self.blocks.host.config_path(&target.path)? == rules::ConfigPath::Enabled
                 && record
                     .as_ref()

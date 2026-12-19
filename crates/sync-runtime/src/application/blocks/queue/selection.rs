@@ -110,6 +110,10 @@ impl Replay {
         !self.marked.is_empty()
     }
 
+    pub fn protect(&mut self, entry: Id, marker: Marker) {
+        self.marked.insert(entry, marker);
+    }
+
     pub fn marked(&self, entry: Id) -> bool {
         self.marked.contains_key(&entry)
     }

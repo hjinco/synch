@@ -952,6 +952,34 @@ Record the incoming revision before moving the source. If the app stops
 between moving and merging, verify the bytes at the new path before
 resuming the same revision.
 
+### Stale uploads and lost acknowledgements
+
+When the server rejects a v3 commit with `stale_revision`, verify the
+entry ID, mutation ID and submitted revision. [Record a hold](../crates/sync-runtime/src/application/blocks/receipt.rs)
+for that entry before allowing its draft to change. The marker records
+the minimum revision to fetch. The edit still uses the original base.
+Stop starting uploads, finish admitted transfers and pull the latest
+changes. If the incremental listing misses the entry, [look it up by ID](../crates/sync-runtime/src/application/blocks/queue/pull.rs)
+without advancing the global cursor for that lookup.
+
+[Recheck the pending edit](../crates/sync-runtime/src/application/blocks/queue/stale.rs)
+after authenticating the incoming revision. Price a fresh read at the
+current file size, recheck path ownership and hash the live bytes even
+if the timestamp is unchanged. Include a file recreated while a deletion
+was in flight. Resolve edits and moves against the original base. Resume
+the queue after pull, skipping any entry that still has a marker.
+
+When a reply is lost, preserve the exact dispatched request. An authenticated
+echo of the submitted revision confirms success. A different immediate
+successor rules it out. If a later revision hides the outcome, replay the
+original mutation ID, encrypted metadata and proof within the 24-hour
+[receipt window](sync-v3.md#upload-retry-and-commit). The server checks
+receipts before the edit base. An accepted receipt establishes the base
+for any later local save. A stale reply allows reconciliation against the
+original base only while the receipt is still valid. If the window closes
+and the outcome remains unknown, keep the journal and hold the upload.
+Pending v2 mutations follow the separate [upgrade plan](sync-v3.md#upgrade-and-recovery).
+
 ### Legacy reads
 
 A v3 listing can include [v2 deletions](../crates/sync-runtime/src/application/blocks/legacy.rs).

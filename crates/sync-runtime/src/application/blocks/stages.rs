@@ -108,6 +108,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             vault: self.vault,
             version: self.version,
             tables: self.tables,
+            rejections: self.rejections,
             coordinator: self.coordinator,
         })
     }

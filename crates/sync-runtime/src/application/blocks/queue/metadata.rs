@@ -139,11 +139,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             mutation
         } else {
+            if !blocks.receipt_valid(pending.created_at) {
+                return Ok(None);
+            }
             pending.mutation_id.parse().map_err(H::invalid)?
         };
         drop(guard);
         let seq = blocks
-            .commit_with_proof(mutation, &sealed, V3Proof::MetadataOnly)
+            .commit_with_proof(mutation, &sealed, V3Proof::MetadataOnly, &journal)
             .await?
             .map_err(|e| blocks.host.rejected(e))?;
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
