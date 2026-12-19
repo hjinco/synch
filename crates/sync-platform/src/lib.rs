@@ -13,6 +13,18 @@ pub mod reply;
 /// The largest integer a JavaScript number holds exactly.
 pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
+/// Match JavaScript `String.prototype.trim`, including BOM but excluding NEXT LINE.
+pub fn trim_js(value: &str) -> &str {
+    value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
+#[test]
+fn trim_js_matches_javascript_whitespace() {
+    assert_eq!(trim_js(" \u{feff}\t\n\u{a0}"), "");
+    assert_eq!(trim_js("\u{feff} \u{85}x\u{85}\r\u{feff}"), "\u{85}x\u{85}");
+    assert_eq!(trim_js(" a\u{feff} b "), "a\u{feff} b");
+}
+
 /// Byte buffer owned by the host.
 ///
 /// Native hosts use `Vec<u8>`. The Wasm host keeps file contents in a

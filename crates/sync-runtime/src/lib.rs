@@ -27,7 +27,8 @@ pub mod vault;
 pub use application::{Replica, SessionHost, SyncRuntime};
 pub use store::SessionStore;
 pub use sync_content::{Operation, blob, crypto, transfer};
-pub use sync_platform::reply;
+use sync_platform::trim_js;
+pub use sync_platform::{MAX_SAFE_INTEGER, reply};
 use text_merge::merge_text3;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -45,13 +46,6 @@ pub enum FileStatus<'a> {
     FileSyncCompleted { revision: u64 },
     FileSyncFailed { reason: &'a str },
 }
-
-fn trim_js(value: &str) -> &str {
-    // Match ECMAScript trim, including BOM but excluding NEXT LINE.
-    value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
-}
-
-pub use sync_platform::MAX_SAFE_INTEGER;
 
 /// The only key exposed by the current CLI and Wasm vault sessions.
 pub const VAULT_KEY_VERSION: sync_content::v3::KeyVersion = sync_content::v3::KeyVersion::MIN;

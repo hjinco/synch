@@ -5,7 +5,7 @@ use minicbor::{Decode, Encode, bytes::ByteArray};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
 use std::{fmt, num::NonZeroU32, str::FromStr};
-use sync_platform::MAX_SAFE_INTEGER;
+use sync_platform::{MAX_SAFE_INTEGER, trim_js};
 use uuid::Uuid;
 
 pub mod manifest;
@@ -158,7 +158,7 @@ impl Metadata {
 
     pub(crate) fn validate(&self, revision: Revision) -> Result<(), &'static str> {
         revision.validate()?;
-        if crate::crypto::js_trim(&self.path).is_empty() || self.path.contains('\0') {
+        if trim_js(&self.path).is_empty() || self.path.contains('\0') {
             return Err("Invalid v3 path");
         }
         validate_content(
