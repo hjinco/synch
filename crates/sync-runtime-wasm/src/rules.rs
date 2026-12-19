@@ -4,7 +4,10 @@ use sync_runtime::operations::FileSelection;
 use sync_runtime::{application::SessionFiles, operations::FileOperation, rules as core};
 use wasm_bindgen::prelude::*;
 
-use crate::{local::decode, scheduler::Run};
+use crate::{
+    local::{decode, encode},
+    scheduler::Run,
+};
 pub(crate) type Policy = FileOperation<Run>;
 
 // Keep the previous JSON string on the host. JS string equality checks its
@@ -99,16 +102,20 @@ pub fn is_syncable_vault_path(
     ))
 }
 
-/// One byte per indexed vault path, in listing order. JSON.stringify escapes
-/// unpaired UTF-16 units so serde rejects them before any path is selected.
+// JSON.stringify escapes unpaired UTF-16 units so serde rejects them before
+// any path is selected or paired with another file.
+fn vault_paths(paths: JsValue) -> Result<Vec<String>, JsValue> {
+    decode(paths).map_err(|_| js_sys::Error::new("Invalid Unicode in vault path").into())
+}
+
+/// One byte per indexed vault path, in listing order.
 #[wasm_bindgen(js_name = filterSyncPaths)]
 pub fn filter_sync_paths(
     #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
     #[wasm_bindgen(unchecked_param_type = "import('../rules/types').SyncFileRules")] rules: JsValue,
     dir: &JsString,
 ) -> Result<Vec<u8>, JsValue> {
-    let paths: Vec<String> =
-        decode(paths).map_err(|_| js_sys::Error::new("Invalid Unicode in vault path"))?;
+    let paths = vault_paths(paths)?;
     let rules: core::FileRules = decode(rules)?;
     let dir = path(dir)?;
     Ok(paths
@@ -229,6 +236,23 @@ pub fn image(path: &JsString) -> Result<bool, JsValue> {
 #[wasm_bindgen(js_name = getConflictOriginalPath, unchecked_return_type = "string | null")]
 pub fn original(path: &JsString) -> Result<JsValue, JsValue> {
     Ok(core::conflict_original(&self::path(path)?).map_or(JsValue::NULL, Into::into))
+}
+
+/// Return only conflict copies, keeping their position in the input batch.
+#[wasm_bindgen(js_name = findConflictPaths, unchecked_return_type = "Array<[index: number, originalPath: string]>")]
+pub fn find_conflict_paths(
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
+) -> Result<JsValue, JsValue> {
+    let paths = vault_paths(paths)?;
+    let copies: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, path)| {
+            let original = core::conflict_original(path)?;
+            (!original.is_empty()).then_some((index, original))
+        })
+        .collect();
+    encode(&copies)
 }
 
 #[wasm_bindgen(

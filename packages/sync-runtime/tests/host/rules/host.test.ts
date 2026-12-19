@@ -3,6 +3,7 @@ import {
   DEFAULT_SYNC_FILE_RULES,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
   filterSyncPaths,
+  findConflictPaths,
   getConflictOriginalPath,
   isReservedSyncPath,
   isSyncableVaultPath,
@@ -106,6 +107,23 @@ it("forwards the optional config directory to Wasm", () => {
   expect(isReservedSyncPath(".custom/app.json", ".custom")).toBe(true);
   expect(isReservedSyncPath(".custom/app.json")).toBe(false);
   expect(() => isReservedSyncPath("note.md", "\uD800")).toThrow("Invalid Unicode in vault path");
+});
+
+it("returns only conflict copies with their original indices and names", () => {
+  const paths = [
+    "a.md", "한글/😀.sync-conflict-20260424-001419.md", "x.sync-conflict-bad.md",
+    "photo (conflict 00000000-0000-4000-8000-000000000123).png",
+    "a.sync-conflict-20260424-001419-2.md", "한글/😀.sync-conflict-20260424-001419.md",
+    ".sync-conflict-20260424-001419", "note (conflict broken).md",
+  ];
+  expect(findConflictPaths([])).toEqual([]);
+  expect(findConflictPaths(paths)).toEqual(paths.flatMap((path, index) => {
+    const original = getConflictOriginalPath(path);
+    return original ? [[index, original]] : [];
+  }));
+  for (const invalid of ["\uD800", "\uDFFF"]) {
+    expect(() => findConflictPaths([...paths, invalid])).toThrow("Invalid Unicode");
+  }
 });
 
 it("decodes nullable conflict paths from Wasm", () => {

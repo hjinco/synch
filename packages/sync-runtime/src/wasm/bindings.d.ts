@@ -94,10 +94,14 @@ export function createFixedBudget(mobile: boolean, total: number | null | undefi
 export function ensureParentDirectories(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir'>, name: string): Promise<void>;
 
 /**
- * One byte per indexed vault path, in listing order. JSON.stringify escapes
- * unpaired UTF-16 units so serde rejects them before any path is selected.
+ * One byte per indexed vault path, in listing order.
  */
 export function filterSyncPaths(paths: readonly string[], rules: import('../rules/types').SyncFileRules, dir: string): Uint8Array;
+
+/**
+ * Return only conflict copies, keeping their position in the input batch.
+ */
+export function findConflictPaths(paths: readonly string[]): Array<[index: number, originalPath: string]>;
 
 export function formatDiagnosticError(phase: string, classification: string | null | undefined, name: string, code: string, status: number | null | undefined, message: string, timestamp: string): import('../diagnostics/types').SyncDiagnosticRecord;
 
@@ -182,6 +186,7 @@ export interface InitOutput {
     readonly createFixedBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
     readonly ensureParentDirectories: (a: unknown, b: unknown) => unknown;
     readonly filterSyncPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
+    readonly findConflictPaths: (a: unknown) => [number, number, number];
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
     readonly formatDiagnosticText: (a: number, b: number, c: unknown) => [number, number, number, number];

@@ -14,6 +14,7 @@
 
 ## Changed
 
+- The conflicts pane checks large vaults for conflict copies faster.
 - Synch redraws the sync indicator less often when many files are syncing.
 - With several notes open, Synch makes fewer database reads to show other users’ cursors during sync.
 - Synch spends less time checking sync settings when scanning large vaults, especially when many folders are excluded.
