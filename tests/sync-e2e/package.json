@@ -6,7 +6,8 @@
     "test:fixed": "node fixed/build.mjs && vitest run --config fixed/vitest.config.ts",
     "test:e2e": "vitest run",
     "test:docker-upgrade": "vitest run --config docker/vitest.config.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "typecheck:fast": "bun check --noEmit"
   },
   "devDependencies": {
     "@synch/sync-runtime": "workspace:*",

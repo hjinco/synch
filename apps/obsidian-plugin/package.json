@@ -17,6 +17,7 @@
     "release:prepare": "pnpm run sync:metadata && pnpm run build",
     "test": "vitest --config vitest.config.mts",
     "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit --skipLibCheck && pnpm run typecheck:tests",
+    "typecheck:fast": "bun check --noEmit --skipLibCheck && bun check --noEmit -p tsconfig.test.json",
     "typecheck:tests": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.test.json"
   },
   "devDependencies": {

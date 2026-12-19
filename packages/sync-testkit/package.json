@@ -9,7 +9,8 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit"
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit",
+    "typecheck:fast": "bun check --noEmit"
   },
   "devDependencies": {
     "@synch/sync-client": "workspace:*",

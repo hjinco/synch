@@ -28,6 +28,7 @@
 		"test:e2e:node": "pnpm run build:public && vitest run --config ./vitest.unit.config.mts test/self-host",
 		"cf-typegen": "wrangler types",
 		"typecheck": "pnpm run cf-typegen && tsc --noEmit && pnpm run typecheck:web",
+		"typecheck:fast": "pnpm run cf-typegen && bun check --noEmit && bun check --noEmit -p web/tsconfig.json",
 		"start:node": "node dist/server.mjs",
 		"start": "pnpm run start:node",
 		"dev:web": "vite --config vite.config.mts",
