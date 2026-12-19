@@ -41,13 +41,21 @@ describe("Push stale revisions", () => {
   });
 
   it("refuses to push from a stored cursor that a JavaScript number cannot hold exactly", async ({ store }) => {
-    await store.setCursor(2 ** 53);
     await queueMutation(store, {
       mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",
       baseRevision: 9, blobId: null, hash: null,
     });
-    const session = createPushSession(async () => { throw new Error("must not commit"); });
-    await expect(createPushService(store).pushNow(session)).rejects.toThrow("Invalid unsigned integer");
+    const errors: unknown[] = [];
+    const { runtime, sockets } = await wireRuntime(store, { onSyncError: error => { errors.push(error); } });
+    await runtime.startAutoSync();
+    expect(errors).toEqual([]);
+    expect(sockets[0]?.sent).toHaveLength(1);
+    await store.setCursor(2 ** 53);
+    runtime.notifyLocalChange();
+    await runtime.drain();
+    expect(errors).toContainEqual(expect.objectContaining({ message: expect.stringContaining("Invalid unsigned integer") }));
+    expect(sockets[0]?.sent).toHaveLength(1);
+    expect(await store.getDirtyEntryMutation("note")).toMatchObject({ mutationId: "delete-note" });
   });
 
   it("passes nested stale revisions and conditional copy results through Wasm", async ({ store }) => {

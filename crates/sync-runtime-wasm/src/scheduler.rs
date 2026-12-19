@@ -76,6 +76,7 @@ impl Run {
             Ok(JsValue::UNDEFINED)
         }));
     }
+    #[cfg(feature = "test-support")]
     pub(crate) fn stop(&self, all: bool) -> Result<(), JsValue> {
         self.engine.stop(self, all)
     }
@@ -253,6 +254,11 @@ impl SyncRuntime {
     pub fn sync_busy(&self) -> bool {
         self.run().is_ok() && self.engine.has_in_flight_sync()
     }
+}
+
+#[cfg(feature = "test-support")]
+#[wasm_bindgen]
+impl SyncRuntime {
     #[wasm_bindgen(js_name=startAutoSync, unchecked_return_type="Promise<boolean>")]
     pub fn start(&self) -> Promise {
         self.session_promise(async |run| Ok(run.engine.start(&run).await?.into()))

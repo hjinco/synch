@@ -6,8 +6,8 @@
   "main": "main.js",
   "scripts": {
     "bench:wasm": "bun --preload ./test/environment.mjs ./test/wasm-scan.ts",
-    "dev": "node ../../scripts/build-sync-wasm.mjs && node esbuild.config.mjs",
-    "build": "node ../../scripts/build-sync-wasm.mjs && pnpm run build:bundle",
+    "dev": "node ../../scripts/build-sync-wasm.mjs --production && node esbuild.config.mjs",
+    "build": "node ../../scripts/build-sync-wasm.mjs --production && pnpm run build:bundle",
     "build:bundle": "pnpm run typecheck:src && node esbuild.config.mjs production",
     "lint": "cd ../.. && eslint apps/obsidian-plugin/src packages/sync-client/src packages/sync-runtime/src packages/sync-transport/src packages/vault-crypto/src --max-warnings=0",
     "lint:fix": "pnpm run lint --fix",

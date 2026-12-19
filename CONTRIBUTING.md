@@ -99,7 +99,15 @@ pnpm install --frozen-lockfile
 pnpm build:wasm
 ```
 
-The plugin build and dev commands regenerate Wasm automatically. Build the native CLI with `pnpm build:cli`.
+The plugin build and dev commands regenerate only the production modules.
+`pnpm build:wasm` also builds the runtime with the `test-support` feature in
+`packages/sync-runtime/tests/wasm` and generates the crypto fixtures. Import
+test engines and their content runtimes from `@synch/sync-runtime/testing`
+so they share the same Wasm instance. Check production exports and the bundled
+modules with `pnpm exec node scripts/check-sync-bundle.mjs apps/obsidian-plugin/dist/main.js`
+after building the plugin.
+
+Build the native CLI with `pnpm build:cli`.
 Before running tests, type checks or benchmarks directly, run `pnpm build:wasm`
 after cloning, switching revisions or changing Rust. Restart a running dev
 server after Rust changes. API-only development does not require Rust.

@@ -1,4 +1,4 @@
-import { createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
+import { SyncContentRuntime, createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
 import { formatDiagnosticEvent, type SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 import { testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
@@ -9,7 +9,7 @@ import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
 import { InMemoryVaultAdapter } from "../support/memory/in-memory-vault-adapter";
 import { it } from "../support/memory/store-test";
 import { createToken, queueMutation, syncedEntry } from "../support/fixtures/sync";
-import { encodeUtf8, hashBytes, SyncContentRuntime } from "@synch/sync-runtime/content";
+import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";
 import { encryptSyncBlob } from "../support/crypto";
 import {
   encryptTestBlob,
@@ -607,9 +607,11 @@ describe("SyncRuntime", () => {
   it("leaves a caller-owned runtime usable after SyncEngine is disposed", async () => {
     const contentRuntime = new SyncContentRuntime();
     const dispose = vi.spyOn(contentRuntime, "dispose");
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { contentRuntime });
+    const borrow = vi.fn((): SyncContentRuntime | undefined => undefined).mockReturnValueOnce(contentRuntime);
+    const syncRuntime = createSyncEngine({ ...testPlatform(), get contentRuntime() { return borrow(); } });
     try {
       await syncRuntime.dispose();
+      expect(borrow).toHaveBeenCalledOnce();
       expect(dispose).not.toHaveBeenCalled();
       const bytes = encodeUtf8("still usable");
       await expect(contentRuntime.hash(bytes)).resolves.toBe(await hashBytes(bytes));

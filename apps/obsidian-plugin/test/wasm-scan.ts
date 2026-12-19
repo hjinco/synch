@@ -3,8 +3,8 @@
 import { strict as assert } from "node:assert";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { createEmptyEntryRecord, type EntryRecord, type EntryScanFields } from "@synch/sync-runtime/store";
-import { createSyncEngine, InMemorySyncStore } from "@synch/sync-runtime/testing";
+import type { EntryRecord, EntryScanFields } from "@synch/sync-runtime/store";
+import { createEmptyEntryRecord, createSyncEngine, InMemorySyncStore } from "@synch/sync-runtime/testing";
 import type { Plugin } from "obsidian";
 import { ObsidianSyncVaultAdapter } from "../src/adapters/vault-adapter";
 

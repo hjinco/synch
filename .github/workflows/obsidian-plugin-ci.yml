@@ -96,7 +96,7 @@ jobs:
       - name: Verify checked-in Wasm declarations
         if: steps.affected.outputs.affected == 'true'
         run: |
-          git diff --exit-code -- packages/sync-runtime/src/wasm/bindings.d.ts \
+          git diff --exit-code -- packages/sync-runtime/src/wasm/bindings.d.ts packages/sync-runtime/tests/wasm/bindings.d.ts \
             packages/vault-crypto/src/wasm/vault-bindings.d.ts
 
       - name: Typecheck affected packages

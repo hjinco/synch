@@ -3,8 +3,8 @@ import type { VaultPlatform } from "../../src/host/vault";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createRuntimeHost } from "../../src/host/index";
 import type { SyncStore } from "@synch/sync-runtime/store";
-import { runtimeBudget } from "../../src/content/runtime";
-import { SyncRuntime } from "../../src/wasm/bindings.js";
+import { testBudget } from "./runtime";
+import { SyncRuntime } from "../wasm/bindings.js";
 import type { SessionClient } from "../../src/host/connection";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
@@ -116,7 +116,7 @@ export function testSessionRuntime(
     },
     registerVaultEvents() {},
     ...io,
-  }, content[runtimeBudget]);
+  }, testBudget(content));
 }
 
 export function testEventRuntime(host: TestHost) {

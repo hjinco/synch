@@ -1,6 +1,5 @@
+import { SyncContentRuntime, applyReconcileEntryUpdates, createBytesInFlightBudget, createFixedBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
 import { createHash } from "node:crypto";
-import { createBytesInFlightBudget, SyncContentRuntime } from "@synch/sync-runtime/content";
-import { applyReconcileEntryUpdates, createFixedBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
 import { createVault, signUp } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "bun:test";

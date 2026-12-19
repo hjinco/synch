@@ -17,6 +17,8 @@ runs:
           packages/vault-crypto/src/wasm/vault-bindings.d.ts
           packages/sync-runtime/src/wasm/bindings.js
           packages/sync-runtime/src/wasm/bindings.d.ts
+          packages/sync-runtime/tests/wasm/bindings.js
+          packages/sync-runtime/tests/wasm/bindings.d.ts
           packages/sync-runtime/tests/wasm/crypto-fixtures.js
           packages/sync-runtime/tests/wasm/crypto-fixtures.d.ts
           packages/sync-runtime/src/rules/defaults.ts

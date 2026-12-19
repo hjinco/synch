@@ -382,6 +382,7 @@ pub(crate) fn byte_count(size: f64) -> Result<u64, JsValue> {
     Ok(size as u64)
 }
 
+#[cfg(feature = "test-support")]
 #[wasm_bindgen(js_name = hashLocalFile)]
 pub async fn hash_local_file(
     shared: &crate::memory::SharedBudget,

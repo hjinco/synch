@@ -7,17 +7,12 @@ import {
   testScan,
   testSyncStore,
 } from "@synch/sync-runtime/testing/integration";
-import { hashBytes, SyncContentRuntime } from "@synch/sync-runtime/content";
+import { hashBytes } from "@synch/sync-runtime/content";
+import { createEmptyEntryRecord, SyncContentRuntime } from "@synch/sync-runtime/testing";
 import Dexie from "dexie/dist/dexie.mjs";
 import { getOrCreateLocalVaultId } from "./dexie-store/local-vault";
 import { decryptSyncMetadata, encryptSyncBlob, encryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
-import {
-  createEmptyEntryRecord,
-  type PendingMutationRow,
-  type RevisionInfo,
-  type SyncEntryRow,
-  type TextMergeIntent,
-} from "@synch/sync-runtime/store";
+import type { PendingMutationRow, RevisionInfo, SyncEntryRow, TextMergeIntent } from "@synch/sync-runtime/store";
 import { SyncDexieDatabase, syncStoreDbName, METADATA_ID } from "./dexie-store/database";
 import { describe, expect, it, onTestFinished, vi } from "bun:test";
 

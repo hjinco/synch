@@ -276,10 +276,6 @@ export class SyncController {
     return this.syncRuntime.presence.getPresencePath(entryId);
   }
 
-  shouldSyncPath(path: string): boolean {
-    return this.syncRuntime.shouldSyncPath(path);
-  }
-
   updatePresence(entryId: string, selection: PresenceSelection): void {
     this.syncRuntime.presence.updatePresence(entryId, selection);
   }

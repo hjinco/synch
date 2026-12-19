@@ -152,8 +152,9 @@ describe("SyncController", () => {
       if (!file) throw new Error("Missing test file");
       return { size: file.size, mtime: file.mtime, ctime: 1 };
     });
-    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(async () =>
-      (await vault.listFiles()).filter(file => controller.shouldSyncPath(file.path)));
+    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(async function (this: ObsidianSyncVaultAdapter) {
+      return (await vault.listFiles()).filter(file => this.isSyncablePath(file.path));
+    });
     await controller.initializeStore("vault-1", new AbortController().signal);
     const store = await createDexieSyncStore(plugin);
     try {

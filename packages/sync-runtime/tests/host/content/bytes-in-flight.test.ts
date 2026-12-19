@@ -1,4 +1,4 @@
-import { createBytesInFlightBudget } from "@synch/sync-runtime/content";
+import { createBytesInFlightBudget } from "@synch/sync-runtime/testing";
 import { expect, it, vi } from "bun:test";
 import { createTestContentRuntime, holdFileRead } from "../../support/fixtures/content-runtime";
 

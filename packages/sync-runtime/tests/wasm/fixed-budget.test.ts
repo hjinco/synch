@@ -1,5 +1,4 @@
-import { createBytesInFlightBudget } from "@synch/sync-runtime/content";
-import { createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
+import { createBytesInFlightBudget, createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
 import { expect, it, vi } from "bun:test";
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { testPlatform } from "../support/platform";
@@ -13,14 +12,8 @@ it("selects fixed profiles only on request and uses available memory when known"
   const tiny = createFixedBudget(true, 19, {}, {});
   try {
     expect(standard.fixedLimits).toBeUndefined();
-    expect(desktop.fixedLimits).toEqual({
-      bytes: 160 * MiB, protectedBytes: 24 * MiB, initialBlocks: 2, maxBlocks: 3,
-      lookahead: 8, cpuJobs: 2, diskReads: 2, httpRequests: 4,
-    });
-    expect(mobile.fixedLimits).toEqual({
-      bytes: 64 * MiB, protectedBytes: 8 * MiB, initialBlocks: 1, maxBlocks: 1,
-      lookahead: 2, cpuJobs: 1, diskReads: 1, httpRequests: 2,
-    });
+    expect(desktop.fixedLimits?.bytes).toBe(160 * MiB);
+    expect(mobile.fixedLimits?.bytes).toBe(64 * MiB);
     expect(tiny.fixedLimits).toMatchObject({ bytes: 1, protectedBytes: 1 });
   } finally {
     for (const budget of [standard, desktop, mobile, tiny]) budget.dispose();

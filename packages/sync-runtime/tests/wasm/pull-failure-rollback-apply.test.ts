@@ -105,7 +105,7 @@ it("keeps a file created during an atomic download and reapplies the incoming re
 });
 
 it("conditionally replaces a large Markdown file without copying its body into Wasm memory", async ({ store }) => {
-  const { initSync, wasmBase64 } = await import("../../src/wasm/bindings.js");
+  const { initSync, wasmBase64 } = await import("./bindings.js");
   const { memory } = initSync({ module: Buffer.from(wasmBase64, "base64") });
   const vault = createVaultAdapter();
   const file = { entryId: "note", path: "large.md", blobId: "base", body: "base" };

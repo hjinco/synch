@@ -7,6 +7,7 @@ use sync_runtime::{
     scheduler::connection::{self, Events},
 };
 use wasm_bindgen::prelude::*;
+#[cfg(feature = "test-support")]
 use wasm_bindgen_futures::future_to_promise;
 
 impl Default for AbortController {
@@ -47,6 +48,7 @@ impl AuxiliaryHost<Socket> for Run {
     }
 }
 
+#[cfg(feature = "test-support")]
 #[wasm_bindgen]
 impl SyncRuntime {
     #[wasm_bindgen(js_name=pullOnlyOnce,unchecked_return_type="Promise<void>")]
@@ -56,6 +58,7 @@ impl SyncRuntime {
     }
 }
 
+#[cfg(feature = "test-support")]
 impl SyncRuntime {
     fn begin_read_only(&self) -> Result<Promise, JsValue> {
         let work = self.run()?.pull_only()?;

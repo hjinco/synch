@@ -1,4 +1,6 @@
-use crate::{app::App, connection::Socket, local::encode, operations::SyncRuntime, scheduler::Run};
+#[cfg(feature = "test-support")]
+use crate::local::encode;
+use crate::{app::App, connection::Socket, operations::SyncRuntime, scheduler::Run};
 use js_sys::{Function, Promise};
 use sync_runtime::application::{ApplicationHost, Event};
 use wasm_bindgen::prelude::*;
@@ -45,6 +47,7 @@ impl ApplicationHost<Socket> for Run {
 
 #[wasm_bindgen]
 impl SyncRuntime {
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=syncOnce,unchecked_return_type="Promise<import('../host/local').SyncResult>")]
     pub fn sync_once(
         &self,
@@ -62,27 +65,6 @@ impl SyncRuntime {
         })
     }
 
-    #[wasm_bindgen(js_name=startWatching,unchecked_return_type="Promise<void>")]
-    pub fn start_watching(&self) -> Promise {
-        self.session_promise(async |r| {
-            r.engine.start_watching(&r).await?;
-            Ok(JsValue::UNDEFINED)
-        })
-    }
-    #[wasm_bindgen(js_name=requestReconcile,unchecked_return_type="Promise<void>")]
-    pub fn request_reconcile(&self) -> Promise {
-        self.session_promise(async |r| {
-            r.engine.request_reconcile(&r).await?;
-            Ok(JsValue::UNDEFINED)
-        })
-    }
-    #[wasm_bindgen(js_name=stopWatching,unchecked_return_type="Promise<void>")]
-    pub fn stop_watching(&self) -> Promise {
-        self.session_promise(async |r| {
-            r.engine.stop_watching(&r).await?;
-            Ok(JsValue::UNDEFINED)
-        })
-    }
     #[wasm_bindgen(js_name=stopSession)]
     pub fn stop_session(&self, scope: Option<crate::scheduler::StopScope>) -> Result<(), JsValue> {
         if self.disposed() {

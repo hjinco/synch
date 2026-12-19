@@ -4,7 +4,6 @@ use crate::platform::wait_held;
 use crate::{
     crypto::JsBytes,
     platform::{boolean, bytes},
-    rules::path,
 };
 use js_sys::{Error, Function, JsString, Object, Promise, Reflect, Uint8Array};
 use sync_resources::memory::Hold;
@@ -165,8 +164,8 @@ impl vault::Writer for Writer {
     }
 }
 
-// Standalone helpers exposed by @synch/sync-runtime/vault. Runtime operations
-// call the same core functions directly without a round trip through JS.
+// Exercise the host writer directly in interop tests.
+#[cfg(feature = "test-support")]
 #[wasm_bindgen(js_name = writeVaultBytes)]
 pub async fn write(
     #[wasm_bindgen(
@@ -176,82 +175,5 @@ pub async fn write(
     name: JsString,
     data: Uint8Array,
 ) -> Result<(), JsValue> {
-    vault::write(&writer, &path(&name)?, &JsBytes(data)).await
-}
-#[wasm_bindgen(js_name = writeVaultBinary)]
-pub async fn binary(
-    #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeBinary'>"
-    )]
-    writer: Writer,
-    name: JsString,
-    data: Uint8Array,
-) -> Result<(), JsValue> {
-    vault::binary(&writer, &path(&name)?, &JsBytes(data)).await
-}
-#[wasm_bindgen(js_name = writeVaultBinaryIfAbsent)]
-pub async fn create(
-    writer: Writer,
-    name: JsString,
-    data: Uint8Array,
-    id: String,
-) -> Result<bool, JsValue> {
-    vault::create(&writer, &path(&name)?, &JsBytes(data), &id).await
-}
-#[wasm_bindgen(js_name = replaceVaultTextIfUnchanged)]
-pub async fn replace(
-    writer: Writer,
-    name: JsString,
-    #[wasm_bindgen(unchecked_param_type = "string | Uint8Array")] expected: JsValue,
-    data: Uint8Array,
-) -> Result<bool, JsValue> {
-    let name = path(&name)?;
-    let data = JsBytes(data);
-    if let Some(text) = expected.dyn_ref::<JsString>() {
-        vault::replace(&writer, &name, Expected::Text(text), &data).await
-    } else {
-        vault::replace(&writer, &name, Expected::Bytes(&bytes(expected)?), &data).await
-    }
-}
-#[wasm_bindgen(js_name = renameVaultPath)]
-pub async fn rename(
-    #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'rename'>"
-    )]
-    writer: Writer,
-    from: JsString,
-    to: JsString,
-) -> Result<(), JsValue> {
-    vault::rename(&writer, &path(&from)?, &path(&to)?).await
-}
-#[wasm_bindgen(js_name = removeVaultPathIfExists)]
-pub async fn remove(
-    #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'remove' | 'isProtectedVaultPath'>"
-    )]
-    writer: Writer,
-    name: Option<JsString>,
-) -> Result<bool, JsValue> {
-    let Some(name) = name else { return Ok(false) };
-    vault::remove(&writer, &path(&name)?).await
-}
-#[wasm_bindgen(js_name = assertWritableVaultPath)]
-pub fn writable(
-    #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'isProtectedVaultPath'>"
-    )]
-    writer: &Writer,
-    name: &JsString,
-) -> Result<(), JsValue> {
-    vault::writable(writer, &path(name)?)
-}
-#[wasm_bindgen(js_name = ensureParentDirectories)]
-pub async fn parents(
-    #[wasm_bindgen(
-        unchecked_param_type = "Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir'>"
-    )]
-    writer: Writer,
-    name: JsString,
-) -> Result<(), JsValue> {
-    vault::parents(&writer, &path(&name)?).await
+    vault::write(&writer, &crate::rules::path(&name)?, &JsBytes(data)).await
 }

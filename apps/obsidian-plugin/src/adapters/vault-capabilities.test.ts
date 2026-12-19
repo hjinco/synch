@@ -1,6 +1,5 @@
-import { SyncContentRuntime } from "@synch/sync-runtime/content";
+import { SyncContentRuntime, createFixedBudget } from "@synch/sync-runtime/testing";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { createFixedBudget } from "@synch/sync-runtime/testing";
 import { fileReads, listing, vaultFiles } from "@synch/sync-runtime/testing/integration";
 import { Platform, TFile } from "obsidian";
 import { afterEach, expect, it, vi } from "bun:test";

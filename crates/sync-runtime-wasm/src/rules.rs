@@ -159,23 +159,6 @@ pub fn normalize(path: &JsString) -> Result<String, JsValue> {
     Ok(core::normalize(&self::path(path)?).into())
 }
 
-#[wasm_bindgen(js_name = pathHasHiddenSegment)]
-pub fn hidden(path: &JsString) -> Result<bool, JsValue> {
-    Ok(core::hidden(&self::path(path)?))
-}
-
-#[wasm_bindgen(js_name = isPathUnderFolders)]
-pub fn under(
-    path: &JsString,
-    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] folders: Vec<JsString>,
-) -> Result<bool, JsValue> {
-    let folders = folders
-        .iter()
-        .map(self::path)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(core::under(&self::path(path)?, &folders))
-}
-
 // Read only recognized properties. Serializing the whole settings object would
 // invoke unrelated getters and lose invalid UTF-16 before path validation.
 fn property(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {

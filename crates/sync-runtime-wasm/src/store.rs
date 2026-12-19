@@ -11,6 +11,7 @@ use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record, read};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+#[cfg(feature = "test-support")]
 #[wasm_bindgen(js_name=createEmptyEntryRecord,unchecked_return_type="import('../store/entry-record').EntryRecord")]
 pub fn empty_entry(entry_id: &js_sys::JsString) -> Result<JsValue, JsValue> {
     // Keep the caller's exact JS identifier, including any unpaired UTF-16 units.
@@ -428,6 +429,7 @@ impl SyncRuntime {
             .ok_or_else(|| js_sys::Error::new("Local sync store is not initialized.").into())
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=getEntryIdForPath, unchecked_return_type="string | null")]
     pub async fn entry_id_for_path(&self, path: &js_sys::JsString) -> Result<JsValue, JsValue> {
         if self.store().is_none() {
@@ -441,6 +443,7 @@ impl SyncRuntime {
             .unwrap_or(JsValue::NULL))
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=getPathForEntryId, unchecked_return_type="string | null")]
     pub async fn path_for_entry(&self, id: String) -> Result<JsValue, JsValue> {
         Ok(self
@@ -451,6 +454,7 @@ impl SyncRuntime {
             .unwrap_or(JsValue::NULL))
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=hasPendingMutations)]
     pub async fn pending(&self) -> Result<bool, JsValue> {
         self.engine.has_pending_mutations().await

@@ -23,36 +23,24 @@ export interface AdmissionMetrics {
 }
 
 // Keep wasm-bindgen memory management out of the operations used by SyncRuntime.
-export type SyncEngine = Pick<WasmRuntime,
-  | "enableAdmissionMetrics" | "admissionMetrics"
-  | "startScheduledSync" | "resumeScheduledSync" | "syncFiles" | "stopSession" | "disposeSession" | "drain"
-  | "updateDeviceFileRules" | "reconcileAfterFileRuleChange" | "startWatching" | "requestReconcile" | "stopWatching"
-  | "syncOnce" | "hasStore" | "attachVault" | "closeStore" | "dispose"
-  | "readLocalVaultId" | "detachLocalVaultFromServer" | "registerVaultEvents"
-  | "startAutoSync" | "stopAutoSync" | "syncNow" | "pullOnlyOnce"
-  | "notifyLocalChange" | "waitForSyncWork"
-  | "hasInFlightSyncWork" | "hasPendingMutations" | "listBlockedSyncFiles"
-  | "reconcileOnce"
-  | "invalidateDeviceFileRules" | "shouldSyncPath"
-  | "getEntryIdForPath" | "getPathForEntryId" | "listEntryVersionsForPath" | "listDeletedEntries"
-  | "previewEntryVersionForPath" | "restoreEntryVersionForPath" | "previewDeletedEntry"
-  | "restoreDeletedEntries" | "purgeDeletedEntries"
-  | "getPresenceEntryIds" | "getPresencePath" | "setPresenceWatch" | "updatePresence" | "clearPresence"
-  | "setStorageStatusWatching"
->;
+export type SyncEngine = Omit<WasmRuntime, "free" | typeof Symbol.dispose>;
 
 export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
+  const { host, content } = createEngineHost(deps, SyncContentRuntime);
+  return new WasmRuntime(host, content[runtimeBudget]);
+}
+
+export function createEngineHost(deps: SyncEngineDeps, Content: typeof SyncContentRuntime) {
   const { contentRuntime, maxBytesInFlight } = deps;
   if (contentRuntime) checkBorrowedBudget(contentRuntime[runtimeBudget], maxBytesInFlight);
-  const ownsContent = !contentRuntime;
-  const content = contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight });
+  const content = contentRuntime ?? new Content({ maxBytesInFlight });
   const client = new SyncRealtimeClient({
     create: (url, protocols) => deps.createWebSocket
       ? deps.createWebSocket(url, protocols)
       : new WebSocket(url, protocols),
   });
   const host = createRuntimeHost(deps, content, client, async () => {
-    if (ownsContent) await content.dispose();
+    if (!contentRuntime) await content.dispose();
   });
-  return new WasmRuntime(host, content[runtimeBudget]);
+  return { host, content };
 }

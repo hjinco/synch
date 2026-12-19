@@ -1,4 +1,4 @@
-import { SharedBudget, hashLocalFile } from "../wasm/bindings.js";
+import { SharedBudget } from "../wasm/bindings.js";
 import {
   type HashedBytes,
   type SyncContentHasher,
@@ -62,9 +62,9 @@ export class SyncContentRuntime {
   private readonly ownsByteBudget: boolean;
   private disposed = false;
 
-  constructor({ byteBudget, maxBytesInFlight, hasher }: SyncContentRuntimeOptions = {}) {
+  constructor({ byteBudget, maxBytesInFlight, hasher }: SyncContentRuntimeOptions = {}, Budget = SharedBudget) {
     if (byteBudget) checkBorrowedBudget(byteBudget, maxBytesInFlight);
-    this[runtimeBudget] = byteBudget ?? createBytesInFlightBudget(maxBytesInFlight);
+    this[runtimeBudget] = byteBudget ?? new Budget(maxBytesInFlight);
     this.ownsHasher = !hasher;
     this.ownsByteBudget = !byteBudget;
     this.hasher = hasher ?? createDefaultSha256ContentHasher();
@@ -76,16 +76,6 @@ export class SyncContentRuntime {
 
   async hashAndReturnBytes(bytes: Uint8Array): Promise<HashedBytes> {
     return await this.hasher.hashAndReturnBytes(bytes);
-  }
-
-  async hashFile(size: number, readBytes: () => Promise<Uint8Array>) {
-    return hashLocalFile(this[runtimeBudget], {
-      hashListed: async () => {
-        const bytes = await readBytes();
-        if (bytes.buffer.byteLength > size) throw new Error("File exceeds its reservation");
-        return (await this.hashAndReturnBytes(bytes)).hash;
-      },
-    }, size);
   }
 
   async dispose(): Promise<void> {

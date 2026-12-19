@@ -8,6 +8,7 @@ use std::{cell::RefCell, rc::Rc};
 use sync_runtime::operations::LocalHost;
 use sync_runtime::{operations, operations::Runtime};
 use wasm_bindgen::prelude::*;
+#[cfg(feature = "test-support")]
 use wasm_bindgen_futures::future_to_promise;
 
 pub(crate) type Engine = sync_runtime::SyncRuntime<crate::connection::Socket, Store>;
@@ -79,11 +80,13 @@ impl SyncRuntime {
         })
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=invalidateDeviceFileRules)]
     pub fn invalidate(&self) {
         self.engine.invalidate_file_rules()
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=shouldSyncPath)]
     pub fn includes(&self, path: &JsString) -> Result<bool, JsValue> {
         Ok(self
@@ -114,6 +117,7 @@ impl SyncRuntime {
         Ok(path.map(JsValue::from).unwrap_or(JsValue::NULL))
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=reconcileOnce, unchecked_return_type="Promise<import('../host/local').ScanResult>")]
     pub fn reconcile(&self) -> Promise {
         // Reserve the local queue synchronously, even when the caller does not await.

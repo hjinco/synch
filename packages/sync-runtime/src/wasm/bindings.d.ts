@@ -6,47 +6,34 @@ export class SharedBudget {
     dispose(reason?: Error | null): void;
     constructor(limit?: number | null);
     readonly fixedLimits: import('../content/runtime').ResourceLimits | undefined;
-    readonly limit: number | undefined;
-    readonly reason: Error | undefined;
 }
 
 export class SyncRuntime {
     free(): void;
     [Symbol.dispose](): void;
-    admissionMetrics(): import('../engine').AdmissionMetrics | undefined;
     attachVault(store: import('../store/ports').SyncStore, remote: string, options?: { signal?: AbortSignal; reconciled?: boolean } | null): Promise<string>;
     clearPresence(): void;
     closeStore(): Promise<void>;
     detachLocalVaultFromServer(): Promise<void>;
     disposeSession(drain: boolean): Promise<void>;
-    dispose(): Promise<void>;
     drain(): Promise<void>;
-    enableAdmissionMetrics(): void;
-    getEntryIdForPath(path: string): Promise<string | null>;
-    getPathForEntryId(id: string): Promise<string | null>;
     /**
      * Return one ID per path, or null for invalid, excluded or missing files.
      */
     getPresenceEntryIds(paths: readonly string[]): Promise<(string | null)[]>;
     getPresencePath(id: string): Promise<string | null>;
     hasInFlightSyncWork(): boolean;
-    hasPendingMutations(): Promise<boolean>;
     hasStore(): boolean;
-    invalidateDeviceFileRules(): void;
     listBlockedSyncFiles(): Promise<import('../store/records').SyncBlockedSyncFile[]>;
     listDeletedEntries(before: import('../types').DeletedEntryPageCursor | null, limit: number): Promise<import('../types').SyncDeletedEntriesPage>;
     listEntryVersionsForPath(path: string, before: import('../types').EntryVersionPageCursor | null, limit: number): Promise<import('../types').SyncEntryVersionsPage | null>;
     constructor(io: import('../host/index').RuntimeHost, shared: SharedBudget);
-    notifyLocalChange(): void;
     previewDeletedEntry(id: string, fallback: string): Promise<import('../types').SyncEntryVersionPreview>;
     previewEntryVersionForPath(path: string, version: import('../types').EntryVersion): Promise<import('../types').SyncEntryVersionPreview>;
-    pullOnlyOnce(): Promise<void>;
     purgeDeletedEntries(entries: import('../types').PurgeDeletedEntryPayload[]): Promise<import('../types').SyncDeletedEntriesPurgeResult>;
     readLocalVaultId(): Promise<string>;
     reconcileAfterFileRuleChange(): Promise<void>;
-    reconcileOnce(): Promise<import('../host/local').ScanResult>;
     registerVaultEvents(): void;
-    requestReconcile(): Promise<void>;
     restoreDeletedEntries(entries: import('../types').RestorableEntry[]): Promise<import('../types').SyncDeletedEntriesRestoreResult>;
     restoreEntryVersionForPath(path: string, version: import('../types').EntryVersion): Promise<void>;
     resumeScheduledSync(): Promise<void>;
@@ -55,22 +42,12 @@ export class SyncRuntime {
      */
     setPresenceWatch(ids?: string[] | null): void;
     setStorageStatusWatching(enabled: boolean): void;
-    shouldSyncPath(path: string): boolean;
-    startAutoSync(): Promise<boolean>;
     startScheduledSync(): Promise<void>;
-    startWatching(): Promise<void>;
-    stopAutoSync(scope?: import('../types').SyncStopScope | null): void;
     stopSession(scope?: import('../types').SyncStopScope | null): void;
-    stopWatching(): Promise<void>;
     syncFiles(): Promise<void>;
-    syncNow(): Promise<boolean>;
-    syncOnce(scanned: ((scan: import('../host/local').ScanResult) => void) | undefined): Promise<import('../host/local').SyncResult>;
     updateDeviceFileRules(save: (changed: () => void) => Promise<boolean>): Promise<void>;
     updatePresence(id: string, selection: import('../transport/realtime/contracts').PresenceSelection): void;
-    waitForSyncWork(): Promise<void>;
 }
-
-export function assertWritableVaultPath(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'isProtectedVaultPath'>, name: string): void;
 
 /**
  * Names a conflict copy beside `path` using the host's local time. `taken`
@@ -83,15 +60,6 @@ export function blobError(direction: import('../diagnostics/types').SyncDiagnost
 export function blobPath(vault: string, blob: string): string;
 
 export function countEntryProgress(rows: import('../store/entry-record').EntryRecord[]): import('../store/records').SyncProgressCounts;
-
-export function createEmptyEntryRecord(entry_id: string): import('../store/entry-record').EntryRecord;
-
-/**
- * Only the test host opts into these ceilings. Both plugin hosts use snapshots.
- */
-export function createFixedBudget(mobile: boolean, total: number | null | undefined, host: Partial<import('../content/runtime').ResourceLimits>, overrides: Partial<import('../content/runtime').ResourceLimits>): SharedBudget;
-
-export function ensureParentDirectories(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir'>, name: string): Promise<void>;
 
 /**
  * One byte per indexed vault path, in listing order.
@@ -111,15 +79,11 @@ export function formatDiagnosticText(version: string, records: readonly import('
 
 export function getConflictOriginalPath(path: string): string | null;
 
-export function hashLocalFile(shared: SharedBudget, io: import('../content/runtime').LocalReader, size: number): Promise<string>;
-
 export function isForbiddenVaultPath(path: string, dir: string): boolean;
 
 export function isImagePath(path: string): boolean;
 
 export function isManagedSyncHost(hostname: string): boolean;
-
-export function isPathUnderFolders(path: string, folders: readonly string[]): boolean;
 
 export function isPortableVaultPath(path: string): boolean;
 
@@ -141,15 +105,7 @@ export function normalizeVaultConfigSyncRules(value: unknown): import('../rules/
 
 export function normalizeVaultPath(path: string): string;
 
-export function pathHasHiddenSegment(path: string): boolean;
-
 export function queryEntries(tables: import('../store/ports').SyncEntryTables, query: import('../store/ports').EntryQueryInput): Promise<unknown>;
-
-export function removeVaultPathIfExists(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'remove' | 'isProtectedVaultPath'>, name?: string | null): Promise<boolean>;
-
-export function renameVaultPath(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'rename'>, from: string, to: string): Promise<void>;
-
-export function replaceVaultTextIfUnchanged(writer: import('../host/vault-ports').SyncVaultAccess, name: string, expected: string | Uint8Array, data: Uint8Array): Promise<boolean>;
 
 export function runEntryOp(tables: import('../store/ports').SyncEntryTables, op: import('../store/ports').EntryOp, blobs: readonly (import('../store/records').CachedSyncBlobRow | null)[]): Promise<boolean>;
 
@@ -165,37 +121,25 @@ export function syncPercent(completed: number, total: number, known: boolean): n
 
 export function vaultPathAliasKey(path: string): string;
 
-export function writeVaultBinary(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeBinary'>, name: string, data: Uint8Array): Promise<void>;
-
-export function writeVaultBinaryIfAbsent(writer: import('../host/vault-ports').SyncVaultAccess, name: string, data: Uint8Array, id: string): Promise<boolean>;
-
-export function writeVaultBytes(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeText' | 'writeBinary'>, name: string, data: Uint8Array): Promise<void>;
-
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_sharedbudget_free: (a: number, b: number) => void;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
-    readonly assertWritableVaultPath: (a: unknown, b: unknown) => [number, number];
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
     readonly blobError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly countEntryProgress: (a: unknown) => [number, number, number];
-    readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
-    readonly createFixedBudget: (a: number, b: number, c: number, d: unknown, e: unknown) => [number, number, number];
-    readonly ensureParentDirectories: (a: unknown, b: unknown) => unknown;
     readonly filterSyncPaths: (a: unknown, b: unknown, c: unknown) => [number, number, number, number];
     readonly findConflictPaths: (a: unknown) => [number, number, number];
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
     readonly formatDiagnosticText: (a: number, b: number, c: unknown) => [number, number, number, number];
     readonly getConflictOriginalPath: (a: unknown) => [number, number, number];
-    readonly hashLocalFile: (a: number, b: unknown, c: number) => unknown;
     readonly isForbiddenVaultPath: (a: unknown, b: unknown) => [number, number, number];
     readonly isImagePath: (a: unknown) => [number, number, number];
     readonly isManagedSyncHost: (a: number, b: number) => number;
-    readonly isPathUnderFolders: (a: unknown, b: number, c: number) => [number, number, number];
     readonly isPortableVaultPath: (a: unknown) => [number, number, number];
     readonly isReservedSyncPath: (a: unknown, b: number) => [number, number, number];
     readonly isServerPause: (a: number, b: number, c: number, d: number) => number;
@@ -206,75 +150,47 @@ export interface InitOutput {
     readonly normalizeSyncFileRules: (a: unknown, b: number) => [number, number, number];
     readonly normalizeVaultConfigSyncRules: (a: unknown) => [number, number, number];
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
-    readonly pathHasHiddenSegment: (a: unknown) => [number, number, number];
     readonly queryEntries: (a: unknown, b: unknown) => [number, number, number];
-    readonly removeVaultPathIfExists: (a: unknown, b: number) => unknown;
-    readonly renameVaultPath: (a: unknown, b: unknown, c: unknown) => unknown;
-    readonly replaceVaultTextIfUnchanged: (a: unknown, b: unknown, c: unknown, d: unknown) => unknown;
     readonly runEntryOp: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly sharedbudget_dispose: (a: number, b: number) => void;
     readonly sharedbudget_fixedLimits: (a: number) => [number, number, number];
-    readonly sharedbudget_limit: (a: number) => [number, number];
     readonly sharedbudget_new: (a: number, b: number) => [number, number, number];
-    readonly sharedbudget_reason: (a: number) => unknown;
     readonly shouldSyncPath: (a: unknown, b: unknown, c: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketDefaults: () => [number, number, number];
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
     readonly syncPercent: (a: number, b: number, c: number) => [number, number];
-    readonly syncruntime_admissionMetrics: (a: number) => [number, number, number];
     readonly syncruntime_attachVault: (a: number, b: unknown, c: unknown, d: number) => unknown;
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;
     readonly syncruntime_detachLocalVaultFromServer: (a: number) => unknown;
-    readonly syncruntime_dispose: (a: number) => [number, number, number];
     readonly syncruntime_disposeSession: (a: number, b: number) => [number, number, number];
     readonly syncruntime_drain: (a: number) => unknown;
-    readonly syncruntime_enableAdmissionMetrics: (a: number) => [number, number];
-    readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
-    readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_getPresenceEntryIds: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_getPresencePath: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
-    readonly syncruntime_hasPendingMutations: (a: number) => unknown;
     readonly syncruntime_hasStore: (a: number) => number;
-    readonly syncruntime_invalidateDeviceFileRules: (a: number) => void;
     readonly syncruntime_listBlockedSyncFiles: (a: number) => unknown;
     readonly syncruntime_listDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
     readonly syncruntime_new: (a: unknown, b: number) => [number, number, number];
-    readonly syncruntime_notifyLocalChange: (a: number) => [number, number];
     readonly syncruntime_previewDeletedEntry: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly syncruntime_previewEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
-    readonly syncruntime_pullOnlyOnce: (a: number) => unknown;
     readonly syncruntime_purgeDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_readLocalVaultId: (a: number) => unknown;
     readonly syncruntime_reconcileAfterFileRuleChange: (a: number) => unknown;
-    readonly syncruntime_reconcileOnce: (a: number) => unknown;
     readonly syncruntime_registerVaultEvents: (a: number) => [number, number];
-    readonly syncruntime_requestReconcile: (a: number) => unknown;
     readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_resumeScheduledSync: (a: number) => unknown;
     readonly syncruntime_setPresenceWatch: (a: number, b: number, c: number) => [number, number];
     readonly syncruntime_setStorageStatusWatching: (a: number, b: number) => [number, number];
-    readonly syncruntime_shouldSyncPath: (a: number, b: unknown) => [number, number, number];
-    readonly syncruntime_startAutoSync: (a: number) => unknown;
     readonly syncruntime_startScheduledSync: (a: number) => unknown;
-    readonly syncruntime_startWatching: (a: number) => unknown;
-    readonly syncruntime_stopAutoSync: (a: number, b: number) => [number, number];
     readonly syncruntime_stopSession: (a: number, b: number) => [number, number];
-    readonly syncruntime_stopWatching: (a: number) => unknown;
     readonly syncruntime_syncFiles: (a: number) => unknown;
-    readonly syncruntime_syncNow: (a: number) => unknown;
-    readonly syncruntime_syncOnce: (a: number, b: number) => unknown;
     readonly syncruntime_updateDeviceFileRules: (a: number, b: unknown) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
-    readonly syncruntime_waitForSyncWork: (a: number) => unknown;
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];
-    readonly writeVaultBinary: (a: unknown, b: unknown, c: unknown) => unknown;
-    readonly writeVaultBinaryIfAbsent: (a: unknown, b: unknown, c: unknown, d: number, e: number) => unknown;
-    readonly writeVaultBytes: (a: unknown, b: unknown, c: unknown) => unknown;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

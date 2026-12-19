@@ -1,5 +1,9 @@
-use crate::{crypto::JsBytes, local::encode, operations::SyncRuntime};
-use sync_resources::memory::{self, FixedProfile, ResourceLimits};
+#[cfg(feature = "test-support")]
+use crate::operations::SyncRuntime;
+use crate::{crypto::JsBytes, local::encode};
+use sync_resources::memory;
+#[cfg(feature = "test-support")]
+use sync_resources::memory::{FixedProfile, ResourceLimits};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(js_name = memoryBudget)]
@@ -11,6 +15,7 @@ pub(crate) type ByteBudget = memory::ByteBudget<JsBytes, JsValue>;
 pub(crate) type ContentReservation = memory::ContentReservation<JsBytes, JsValue>;
 pub(crate) type RetryCache = memory::CiphertextCache<JsBytes, JsValue>;
 
+#[cfg(feature = "test-support")]
 #[wasm_bindgen]
 impl SyncRuntime {
     #[wasm_bindgen(js_name = enableAdmissionMetrics)]
@@ -33,6 +38,7 @@ impl SyncRuntime {
 
 #[wasm_bindgen]
 pub struct SharedBudget {
+    #[cfg(feature = "test-support")]
     limit: Option<f64>,
     budget: ByteBudget,
 }
@@ -41,6 +47,7 @@ fn invalid(message: &str) -> JsValue {
     js_sys::TypeError::new(message).into()
 }
 
+#[cfg(feature = "test-support")]
 fn limits(value: JsValue) -> Result<ResourceLimits, JsValue> {
     if !value.is_object() || js_sys::Array::is_array(&value) {
         return Err(invalid("Expected a resource limits object."));
@@ -77,6 +84,7 @@ fn limits(value: JsValue) -> Result<ResourceLimits, JsValue> {
 }
 
 /// Only the test host opts into these ceilings. Both plugin hosts use snapshots.
+#[cfg(feature = "test-support")]
 #[wasm_bindgen(js_name = createFixedBudget)]
 pub fn create_fixed_budget(
     mobile: bool,
@@ -103,9 +111,14 @@ impl SharedBudget {
     #[wasm_bindgen(constructor)]
     pub fn new(limit: Option<f64>) -> Result<Self, JsValue> {
         let budget = ByteBudget::new(limit, invalid)?;
-        Ok(Self { limit, budget })
+        Ok(Self {
+            #[cfg(feature = "test-support")]
+            limit,
+            budget,
+        })
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(getter)]
     pub fn limit(&self) -> Option<f64> {
         self.budget
@@ -123,11 +136,6 @@ impl SharedBudget {
             Some(limits) => encode(&limits),
             None => Ok(JsValue::UNDEFINED),
         }
-    }
-
-    #[wasm_bindgen(getter, unchecked_return_type = "Error | undefined")]
-    pub fn reason(&self) -> JsValue {
-        self.budget.reason().cloned().unwrap_or(JsValue::UNDEFINED)
     }
 
     pub fn dispose(&self, reason: Option<js_sys::Error>) {

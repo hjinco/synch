@@ -1,5 +1,4 @@
-import { SyncContentRuntime } from "@synch/sync-runtime/content";
-import { createFixedBudget } from "@synch/sync-runtime/testing";
+import { SyncContentRuntime, createFixedBudget } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { expect, onTestFinished, vi } from "bun:test";
 import { offlineVault } from "../../../apps/obsidian-plugin/src/test-support/offline-vault";
