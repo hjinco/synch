@@ -67,6 +67,24 @@ describe("SynchStatusBar", () => {
     expectElementState(item, "syncing", 37);
   });
 
+  it("uses one progress reading per refresh and clears stale warnings", () => {
+    const plugin = createStatusPlugin();
+    let percent = 10;
+    let warning = true;
+    const bar = new SynchStatusBar(plugin, {
+      getSyncState: () => "syncing",
+      getSyncPercent: () => ++percent,
+      getStorageDisplayState: () => warning ? "near_limit" : "normal",
+    });
+    bar.initialize();
+    const item = plugin.addedStatusBarItems[0];
+    expect(item.getAttribute("data-synch-sync-percent")).toBe("11");
+    warning = false;
+    bar.refresh();
+    expectElementState(item, "syncing", 12);
+    expect(item.classList).not.toContain("synch-status-storage-warning");
+  });
+
   it("opens the Synch settings tab when clicked", () => {
     const plugin = renderStatusBar("up_to_date", 100);
     plugin.addedStatusBarItems[0].click();

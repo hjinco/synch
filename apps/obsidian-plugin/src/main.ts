@@ -217,15 +217,19 @@ export default class SynchPlugin extends Plugin {
       this.hideStartupSyncNotice();
     }
     this.settingsTab?.refresh();
+    this.refreshStatusIndicators();
+  }
+
+  private refreshStatusIndicators(): void {
     this.mobileStatusIndicator?.refresh();
     this.statusBar?.refresh();
   }
 
   private handleUiEvent(event: SynchUiEvent): void {
     this.settingsTab?.handleUiEvent(event);
-    this.mobileStatusIndicator?.refresh();
-    this.statusBar?.refresh();
-
+    if (event.type === "sync-status-changed" || event.type === "storage-status-changed") {
+      this.refreshStatusIndicators();
+    }
     if (event.type === "file-size-blocked-changed") {
       this.fileSizeBlockedDecorator?.queueRefresh();
     }

@@ -28,6 +28,37 @@ function createPlugin() {
   return new SynchPlugin(host.app, host.manifest);
 }
 
+it("refreshes status indicators only for sync and storage events", () => {
+  const plugin = createPlugin();
+  const handleUiEvent = vi.fn();
+  const queueRefresh = vi.fn();
+  const syncSession = vi.fn();
+  const desktop = vi.fn();
+  const mobile = vi.fn();
+  Object.assign(plugin, {
+    settingsTab: { handleUiEvent },
+    fileSizeBlockedDecorator: { queueRefresh },
+    openFilePresence: { syncSession },
+    statusBar: { refresh: desktop },
+    mobileStatusIndicator: { refresh: mobile },
+  });
+
+  plugin["handleUiEvent"]({ type: "sync-log-changed" });
+  plugin["handleUiEvent"]({ type: "file-size-blocked-changed" });
+  expect(handleUiEvent).toHaveBeenCalledWith({ type: "sync-log-changed" });
+  expect(queueRefresh).toHaveBeenCalledOnce();
+  expect(desktop).not.toHaveBeenCalled();
+  expect(mobile).not.toHaveBeenCalled();
+
+  plugin["handleUiEvent"]({ type: "storage-status-changed" });
+  expect(syncSession).not.toHaveBeenCalled();
+  plugin["handleUiEvent"]({ type: "sync-status-changed" });
+  expect(syncSession).toHaveBeenCalledOnce();
+  expect(desktop).toHaveBeenCalledTimes(2);
+  expect(mobile).toHaveBeenCalledTimes(2);
+  expect(handleUiEvent).toHaveBeenCalledTimes(4);
+});
+
 async function loadPlugin({ syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0 } = {}) {
   vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled } });
   const layout = Promise.withResolvers<void>();

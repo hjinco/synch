@@ -112,6 +112,26 @@ describe("SynchMobileStatusIndicator", () => {
     expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
   });
 
+  it("uses one progress reading per refresh and restores the alert after a storage warning", () => {
+    let percent = 0;
+    let storageWarning = false;
+    const { item, indicator } = renderIndicator({
+      getSyncState: () => "attention_needed",
+      getSyncPercent: () => ++percent,
+      getStorageDisplayState: () => storageWarning ? "needs_more_storage" : "normal",
+    });
+    expect(item.getAttribute("data-synch-sync-percent")).toBe("1");
+    storageWarning = true;
+    indicator.refresh();
+    expect(item.classList).not.toContain("synch-status-attention-needed");
+    expect(item.getAttribute("aria-label")).toBe(t("storage.needsMore"));
+    storageWarning = false;
+    indicator.refresh();
+    expect(item.classList).not.toContain("synch-status-storage-needs-more");
+    expect(item.classList).toContain("synch-status-attention-needed");
+    expect(item.getAttribute("data-synch-sync-percent")).toBe("3");
+  });
+
   it("removes the indicator on plugin cleanup", () => {
     const { item, plugin, root } = renderIndicator(createState("attention_needed", 0));
     plugin.cleanupCallbacks[0]();

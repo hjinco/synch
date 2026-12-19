@@ -27,8 +27,6 @@ const STATUS_BAR_STATE_CLASSES = [
   "synch-status-up-to-date",
   "synch-status-attention-needed",
   "synch-status-update-required",
-  "synch-status-storage-warning",
-  "synch-status-storage-needs-more",
 ];
 
 export function getStatusBarStateClass(state: SynchSyncState): string {
@@ -85,6 +83,27 @@ export function openSynchSettings(plugin: Plugin): void {
   settings?.openTabById(plugin.manifest.id);
 }
 
+export function updateStatusAttributes(element: HTMLElement, source: SynchStatusBarState) {
+  const state = source.getSyncState();
+  const percent = source.getSyncPercent();
+  const storage = source.getStorageDisplayState();
+  const hasStorageWarning = storage !== "normal";
+  const label = storage === "needs_more_storage"
+    ? t("storage.needsMore")
+    : hasStorageWarning
+      ? t("status.storageAlmostFull")
+      : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
+
+  element.toggleClass("synch-status-storage-warning", storage === "near_limit");
+  element.toggleClass("synch-status-storage-needs-more", storage === "needs_more_storage");
+  element.setAttribute("aria-label", label);
+  element.setAttribute("data-synch-sync-state", state);
+  element.setAttribute("data-synch-sync-percent", String(percent));
+  element.setAttribute("data-synch-storage-warning", String(hasStorageWarning));
+  element.setAttribute("data-synch-storage-state", storage);
+  return { state, hasStorageWarning };
+}
+
 export class SynchStatusBar {
   private statusBar: HTMLElement | null = null;
   private icon: HTMLElement | null = null;
@@ -114,43 +133,14 @@ export class SynchStatusBar {
       return;
     }
 
-    const state = this.state.getSyncState();
-    const syncStatusLabel = formatSyncStatusLabel(state, this.state.getSyncPercent(), this.state.getSyncProgress?.());
-    const storageState = this.state.getStorageDisplayState();
-    const hasStorageWarning = storageState !== "normal";
-    const needsMoreStorage = storageState === "needs_more_storage";
-
-    this.statusBar.addClass("synch-status-bar");
+    const { state, hasStorageWarning } = updateStatusAttributes(this.statusBar, this.state);
     for (const className of STATUS_BAR_STATE_CLASSES) {
       this.statusBar.removeClass(className);
     }
     this.statusBar.addClass(getStatusBarStateClass(state));
-    this.statusBar.toggleClass(
-      "synch-status-storage-warning",
-      storageState === "near_limit",
-    );
-    this.statusBar.toggleClass(
-      "synch-status-storage-needs-more",
-      needsMoreStorage,
-    );
+    this.statusBar.removeAttribute("title");
     if (this.icon) {
       setIcon(this.icon, hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state));
     }
-    this.statusBar.removeAttribute("title");
-    this.statusBar.setAttribute(
-      "aria-label",
-      needsMoreStorage
-        ? t("storage.needsMore")
-        : hasStorageWarning
-          ? t("status.storageAlmostFull")
-        : syncStatusLabel,
-    );
-    this.statusBar.setAttribute("data-synch-sync-state", state);
-    this.statusBar.setAttribute("data-synch-sync-percent", String(this.state.getSyncPercent()));
-    this.statusBar.setAttribute(
-      "data-synch-storage-warning",
-      hasStorageWarning ? "true" : "false",
-    );
-    this.statusBar.setAttribute("data-synch-storage-state", storageState);
   }
 }

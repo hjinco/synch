@@ -14,6 +14,7 @@
 
 ## Changed
 
+- Synch redraws the sync indicator less often when many files are syncing.
 - Synch spends less time checking sync settings when scanning large vaults, especially when many folders are excluded.
 - On v3 vaults, the diagnostic log now distinguishes unsupported file writes from a lack of memory for a download.
 - Synch loads its sync engine faster on devices with built-in Base64 decoding for byte arrays.
