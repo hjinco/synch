@@ -19,9 +19,12 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   await mkdir(vault);
   await writeFile(join(data, "credentials.json"), JSON.stringify({ apiBaseUrl: baseUrl, sessionToken }), { mode: 0o600 });
 
-  async function command(args: string[], cancel = false) {
+  async function command(args: string[], cancel = false, diskFull?: "open" | "append" | "install") {
     const child = spawn(bin, ["--vault", vault, ...args], {
-      env: { ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl, SYNCH_TEST_CANCEL: cancel ? "1" : undefined },
+      env: {
+        ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl,
+        SYNCH_TEST_CANCEL: cancel ? "1" : undefined, SYNCH_TEST_DISK_FULL: diskFull,
+      },
       timeout: 40_000,
     });
     let output = "";
@@ -59,8 +62,8 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       return hash.digest("hex");
     },
     note: () => readFile(join(vault, "note.md"), "utf8"),
-    async sync(cancel = false) {
-      const output = await command(["sync"], cancel);
+    async sync(cancel = false, diskFull?: "open" | "append" | "install") {
+      const output = await command(["sync"], cancel, diskFull);
       const stats = JSON.parse(output.match(/^Fixed test (.+)$/m)?.[1] ?? "null");
       expect(stats, output).toMatchObject({ closed: true, cancelled: cancel });
       expect(stats.metrics.peakChargedBytes).toBeLessThanOrEqual(44 * MiB);

@@ -148,3 +148,40 @@ fn verified_downloads_cross_windows_and_preserve_a_competing_local_create() {
         assert_eq!(fs::read_dir(dir.path().join("docs")).unwrap().count(), 1);
     });
 }
+
+#[test]
+fn streamed_create_keeps_the_install_copy_out_of_the_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::new(dir.path(), dir.path()).unwrap();
+    fs::create_dir(dir.path().join("docs")).unwrap();
+    let stage = Staging::download(&vault, "docs/file.bin", 8, false)
+        .unwrap()
+        .append(b"part")
+        .unwrap();
+    let scratch = stage.tmp.as_ref().unwrap().path().to_owned();
+    assert!(scratch.starts_with(dir.path().canonicalize().unwrap().join(".synch")));
+    assert!(vault.list().unwrap().is_empty());
+    assert_eq!(fs::read_dir(dir.path().join("docs")).unwrap().count(), 0);
+    drop(stage);
+    assert!(!scratch.exists());
+    let adjacent = Staging::download(&vault, "docs/file.bin", 4, true)
+        .unwrap()
+        .append(b"data")
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert!(vault.list().unwrap().is_empty());
+    assert!(adjacent.install(Publish::Create("mounted")).unwrap());
+    assert_eq!(vault.read_bytes("docs/file.bin").unwrap(), b"data");
+}
+
+#[cfg(unix)]
+#[test]
+fn private_install_directory_cannot_redirect_to_another_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let vault = Vault::new(dir.path(), dir.path()).unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join(".synch")).unwrap();
+    assert!(Staging::download(&vault, "file.bin", 4, false).is_err());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}

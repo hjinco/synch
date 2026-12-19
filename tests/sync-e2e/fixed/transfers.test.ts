@@ -29,6 +29,17 @@ it("syncs a note within a 44 MiB budget during a 48 MiB CLI transfer and recover
   expect(await receiver.digest()).toBe(original);
   expect(await receiver.note()).toBe("independent");
 
+  // Exhaust space at admission, partway through a later block and before
+  // installation. No failure can publish a prefix or skip sequence 2.
+  const constrained = await cli(server.baseUrl, session.bearer, remote.id);
+  for (const when of ["open", "append", "install"] as const) {
+    expect(await constrained.sync(false, when)).toMatchObject({ cursor: 1 });
+    expect(await constrained.note()).toBe("independent");
+    await expect(constrained.digest()).rejects.toMatchObject({ code: "ENOENT" });
+  }
+  expect(await constrained.sync()).toMatchObject({ pending: false, cursor: 2 });
+  expect(await constrained.digest()).toBe(original);
+
   // The mobile peer can install sequence 1, but cannot buffer sequence 2.
   const mobile = await wasm(server.baseUrl, remote);
   await mobile.device.connect();

@@ -190,16 +190,21 @@ impl blocks::Host for Direct {
         let hash = hash.to_owned();
         blocking(move || vault.move_checked(&from, to.as_deref(), &hash, revision)).await
     }
+    fn staging_full(error: &Error) -> bool {
+        matches!(error, Error::StagingFull)
+    }
     async fn begin_download(
         &self,
         grant: &ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         file: sync_content::v3::FileDigest,
+        replacing: bool,
     ) -> Result<impl blocks::manifest::Stage<Self>> {
         download::open_held(
             self.writer().clone(),
             path.to_owned(),
             file,
+            replacing,
             self.policy.host.tasks.clone(),
             grant.hold(0)?,
         )

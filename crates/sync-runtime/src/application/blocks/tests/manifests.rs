@@ -22,6 +22,7 @@ pub(super) struct Storage {
     pub(super) lease: RefCell<Option<String>>,
     pub(super) renewals: Cell<usize>,
     read_delay: Cell<u64>,
+    stall_append_at: Cell<usize>,
     expires: Cell<u64>,
     invalid_seal: Cell<bool>,
     pub(super) requests: RefCell<Vec<Id>>,
@@ -759,7 +760,7 @@ fn replacement_upload_reuses_the_verified_base() {
 }
 
 pub(super) enum Sink {
-    Small(manifest::BufferedDownload<Vec<u8>>),
+    Small(manifest::BufferedDownload<Vec<u8>>, Client),
     Counting(usize),
 }
 impl Sink {
@@ -771,23 +772,31 @@ impl Sink {
         if c.0.server.manifest.counting.get() {
             Ok(Self::Counting(0))
         } else {
-            Ok(Self::Small(manifest::BufferedDownload::new::<Client>(
-                grant, file,
-            )?))
+            Ok(Self::Small(
+                manifest::BufferedDownload::new::<Client>(grant, file)?,
+                c.clone(),
+            ))
         }
     }
 }
 impl manifest::Stage<Client> for Sink {
-    async fn index(&mut self, records: &[Block]) -> Result<(), String> {
+    async fn index(self, records: &[Block]) -> Result<Self, String> {
         assert!(matches!(self, Self::Counting(_)));
         assert_eq!(records.len(), COUNT);
-        Ok(())
+        Ok(self)
     }
     async fn append(self, bytes: Vec<u8>) -> Result<Self, String> {
         match self {
-            Self::Small(s) => Ok(Self::Small(
-                manifest::Stage::<Client>::append(s, bytes).await?,
-            )),
+            Self::Small(s, client) => {
+                let storage = &client.0.server.manifest;
+                if storage.stall_append_at.get() == storage.requests.borrow().len() {
+                    client.0.now.update(|now| now + 900_000);
+                }
+                Ok(Self::Small(
+                    manifest::Stage::<Client>::append(s, bytes).await?,
+                    client,
+                ))
+            }
             Self::Counting(n) => Ok(Self::Counting(n + bytes.len())),
         }
     }
@@ -799,7 +808,7 @@ impl manifest::Stage<Client> for Sink {
         operation: Id,
     ) -> Result<bool, String> {
         match self {
-            Self::Small(s) => manifest::Stage::publish(s, host, path, expected, operation).await,
+            Self::Small(s, _) => manifest::Stage::publish(s, host, path, expected, operation).await,
             Self::Counting(n) => {
                 assert_eq!(n, MIN_BLOCK * COUNT);
                 Err("declined after full verification".into())
@@ -876,6 +885,36 @@ fn wrong_root_or_membership_or_corrupt_block_never_installs() {
 }
 
 #[test]
+fn lease_expiry_during_an_append_discards_the_attempt_even_after_the_last_get() {
+    for request in [2, 3] {
+        let s = Rc::default();
+        let bytes = sample();
+        Client::new(&s).push(0, &bytes).unwrap();
+        let reader = Client::with_budget(&s, pricing::mobile(64 << 20));
+        let remote = s.remote();
+        let store = &s.manifest;
+        store.stall_append_at.set(request);
+        assert_eq!(
+            crate::test_support::run_ready(reader.blocks().install(&remote)),
+            Err("Manifest read lease expired".into())
+        );
+        assert_eq!(store.requests.borrow().len(), request);
+        assert!(store.lease.borrow().is_none());
+        assert!(reader.writer().files.borrow().is_empty());
+        assert_eq!(reader.state().base.revision, 0);
+        assert_eq!(reader.budget().usage().reserved, 0.);
+        store.stall_append_at.set(0);
+        crate::test_support::run_ready(reader.blocks().install(&remote)).unwrap();
+        assert_eq!(
+            store.requests.borrow()[request],
+            *remote.content_ref.root_id()
+        );
+        assert_ne!(store.reads.borrow()[0], store.reads.borrow()[1]);
+        assert_eq!(reader.writer().files.borrow()[PATH], bytes);
+    }
+}
+
+#[test]
 fn paged_download_checks_each_parent_and_reads_repeated_occurrences() {
     let s = Rc::default();
     let a = Client::new(&s);
@@ -887,6 +926,19 @@ fn paged_download_checks_each_parent_and_reads_repeated_occurrences() {
     assert!(block_on(b.blocks().install(&remote)).is_err());
     assert!(store.reads.borrow().is_empty());
     store.counting.set(true);
+    // Corrupt the encrypted page itself, before fetching any of its blocks.
+    let flip_page = || store.objects.borrow_mut().get_mut(&id_for_page()).unwrap()[20] ^= 1;
+    flip_page();
+    assert!(block_on(b.blocks().install(&remote)).is_err());
+    assert_eq!(
+        store.requests.borrow().as_slice(),
+        [*remote.content_ref.root_id(), id_for_page()]
+    );
+    assert!(store.lease.borrow().is_none());
+    assert!(b.writer().files.borrow().is_empty());
+    assert_eq!(b.budget().usage().reserved, 0.);
+    flip_page();
+    store.requests.borrow_mut().clear();
     let child = store
         .members
         .borrow_mut()

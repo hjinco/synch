@@ -66,7 +66,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let stage = self
             .stage(
                 ResourceStage::Disk,
-                self.host.begin_download(self.grant()?, path, target.file),
+                self.host
+                    .begin_download(self.grant()?, path, target.file, expected.is_some()),
             )
             .await?;
         let root = *remote.content_ref.root_id();
@@ -182,6 +183,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
         let opened = engine
             .crypto(cipher.open_manifest(root, file, &bytes))
             .await?;
+        drop(bytes);
         let manifest = opened.manifest();
         let mut output = Assembly {
             stage,
@@ -212,10 +214,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
                         return Err(H::invalid("Page ciphertext length mismatch"));
                     }
                     let page = engine.crypto(cipher.open_page(&opened, i, &bytes)).await?;
+                    drop(bytes);
                     let children = self.members(Some(d.id), "block").await?;
                     page.check_members(&children.keys().copied().collect::<Vec<_>>())
                         .map_err(H::invalid)?;
-                    engine
+                    output.stage = engine
                         .stage(ResourceStage::Disk, output.stage.index(page.records()))
                         .await?;
                     output = self
@@ -227,6 +230,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
         if output.remaining != 0 || <[u8; 32]>::from(output.hash.finalize()) != file.sha256 {
             return Err(H::invalid("Assembled file does not match revision"));
         }
+        // The final append and digest verification can outlive the last GET.
+        self.ensure_active()?;
         Ok(output.stage)
     }
 

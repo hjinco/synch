@@ -1,4 +1,5 @@
 use super::*;
+mod space;
 use crate::store::PlanIndex;
 use blocks::Host;
 use std::{
@@ -17,51 +18,35 @@ pub(super) struct Download {
     data: File,
     expected: FileDigest,
     index: Option<PlanIndex>,
+    space: space::Space,
 }
 
-#[cfg(unix)]
-fn check_space(data: &File, vault: &Vault, path: &str, length: u64) -> Result<()> {
-    use rustix::fs::fstatvfs;
-    use std::os::unix::fs::MetadataExt;
-    let destination = vault.path(path)?;
-    let mut parent = destination
-        .parent()
-        .ok_or_else(|| invalid("Missing vault parent"))?;
-    while !parent.try_exists()? {
-        parent = parent
-            .parent()
-            .ok_or_else(|| invalid("Missing vault root"))?;
-    }
-    let dir = File::open(parent)?;
-    let available = |file: &File| -> Result<u64> {
-        let info = fstatvfs(file).map_err(io::Error::from)?;
-        Ok(info.f_bavail.saturating_mul(info.f_frsize))
-    };
-    // Private stage and installation copy coexist until publication.
-    let same = data.metadata()?.dev() == dir.metadata()?.dev();
-    let needed = if same {
-        length.saturating_mul(2)
-    } else {
-        length
-    };
-    if available(data)? < length || available(&dir)? < needed {
-        return Err(invalid("Insufficient space for manifest download"));
-    }
-    Ok(())
-}
-
-fn open(vault: Vault, path: String, expected: FileDigest) -> Result<Download> {
+fn open(
+    vault: Vault,
+    path: String,
+    expected: FileDigest,
+    replacing: bool,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Download> {
     if vault.excluded(&path)? {
         return Err(Error::StaleLocal);
     }
-    let data = tempfile::tempfile()?;
-    #[cfg(unix)]
-    check_space(&data, &vault, &path, expected.length)?;
+    let (data, space) = space::Space::open(&vault, &path, expected.length, replacing, check)?;
     Ok(Download {
         data,
+        space,
         expected,
         index: None,
     })
+}
+
+// Only an operation that cannot have changed the destination may defer.
+// After publication starts, even a disk-full error needs normal recovery.
+fn staging(error: Error) -> Error {
+    match error {
+        Error::StorageFull => Error::StagingFull,
+        other => other,
+    }
 }
 
 // Keep the local reservation outside the Send worker. Each detached
@@ -76,12 +61,13 @@ pub(super) async fn open_held(
     vault: Vault,
     path: String,
     expected: FileDigest,
+    replacing: bool,
     tasks: LocalTasks<Error>,
     hold: Hold,
 ) -> Result<impl blocks::manifest::Stage<Direct>> {
     let download = blocking_read_held(&tasks, hold.clone(), move |check| {
         check()?;
-        open(vault, path, expected)
+        open(vault, path, expected, replacing, check).map_err(staging)
     })
     .await?;
     Ok(Active {
@@ -140,7 +126,16 @@ fn index(previous: Option<PlanIndex>, records: &[Block]) -> Result<PlanIndex> {
 
 impl Download {
     fn append(mut self, bytes: &[u8]) -> Result<Self> {
+        #[cfg(synch_fixed_e2e)]
+        if std::env::var("SYNCH_TEST_DISK_FULL").as_deref() == Ok("append")
+            && self.data.stream_position()? > 0
+        {
+            // A short write to the private stage must discard this entire attempt.
+            self.data.write_all(&bytes[..bytes.len() / 2])?;
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+        }
         self.data.write_all(bytes)?;
+        self.space.appended(bytes.len() as u64);
         Ok(self)
     }
 
@@ -155,6 +150,9 @@ impl Download {
         if self.data.metadata()?.len() != self.expected.length {
             return Err(Error::StaleLocal);
         }
+        self.space
+            .check(vault, path, self.expected.length, expected.is_some())
+            .map_err(staging)?;
         use std::fmt::Write as _;
         let mut hash = String::with_capacity(64);
         for byte in self.expected.sha256 {
@@ -180,24 +178,23 @@ impl Download {
 }
 
 impl blocks::manifest::Stage<Direct> for Active {
-    async fn index(&mut self, records: &[Block]) -> Result<()> {
-        let previous = self.download.index.take();
+    async fn index(mut self, records: &[Block]) -> Result<Self> {
+        let mut download = self.download;
         let records = records.to_vec();
-        self.download.index = Some(
-            blocking_read_held(&self.tasks, self.hold.clone(), move |check| {
-                check()?;
-                index(previous, &records)
-            })
-            .await?,
-        );
-        Ok(())
+        self.download = blocking_read_held(&self.tasks, self.hold.clone(), move |check| {
+            check()?;
+            download.index = Some(index(download.index, &records).map_err(staging)?);
+            Ok(download)
+        })
+        .await?;
+        Ok(self)
     }
 
     async fn append(mut self, bytes: Vec<u8>) -> Result<Self> {
         let download = self.download;
         self.download = blocking_read_held(&self.tasks, self.hold.clone(), move |check| {
             check()?;
-            download.append(&bytes)
+            download.append(&bytes).map_err(staging)
         })
         .await?;
         Ok(self)
@@ -241,8 +238,21 @@ mod tests {
         format!("{:x}", Sha256::digest(bytes))
     }
 
+    fn vault_files_empty(path: &std::path::Path) -> bool {
+        path.read_dir().unwrap().all(|entry| {
+            let entry = entry.unwrap();
+            entry.file_type().unwrap().is_dir() && vault_files_empty(&entry.path())
+        })
+    }
     async fn stage(vault: &Vault, bytes: &[u8]) -> Download {
-        let mut stage = open(vault.clone(), PATH.into(), FileDigest::of(bytes)).unwrap();
+        let mut stage = open(
+            vault.clone(),
+            PATH.into(),
+            FileDigest::of(bytes),
+            vault.file_stat(PATH).unwrap().is_some(),
+            &|| Ok(()),
+        )
+        .unwrap();
         for chunk in bytes.chunks(1024 * 1024) {
             stage = stage.append(chunk).unwrap();
         }
@@ -292,7 +302,8 @@ mod tests {
             if replace {
                 assert_eq!(fs::read(file).unwrap(), b"old");
             } else {
-                assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+                assert!(!file.exists());
+                assert!(vault_files_empty(dir.path()));
             }
         }
     }
@@ -303,10 +314,16 @@ mod tests {
         let vault = Vault::new(dir.path(), dir.path()).unwrap();
         let data = vec![5; MAX_BLOCK + 1];
         let file = dir.path().join(PATH);
-        let partial = open(vault.clone(), PATH.into(), FileDigest::of(&data))
-            .unwrap()
-            .append(&[5; 123])
-            .unwrap();
+        let partial = open(
+            vault.clone(),
+            PATH.into(),
+            FileDigest::of(&data),
+            false,
+            &|| Ok(()),
+        )
+        .unwrap()
+        .append(&[5; 123])
+        .unwrap();
         assert!(
             partial
                 .install(&vault, PATH, None, &operation(), &|| Ok(()))

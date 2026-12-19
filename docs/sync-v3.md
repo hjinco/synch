@@ -311,15 +311,26 @@ constant. Recheck orphaned keys after grace. Flag missing referenced objects for
 
 ## 9. Download and recovery
 
-Apply the [streaming download rules](sync-runtime.md#download) to the
-[Wasm staging path](../crates/sync-runtime/src/application/blocks/manifest/stage.rs).
-Qualify conditional binary replacement separately from creating a new file.
+The [download pipeline](sync-runtime.md#download) verifies one occurrence
+at a time. The CLI uses an unnamed temporary file outside the vault and
+[checks available space](../crates/sync-native/src/vault/volume.rs) on
+Unix and Windows. The [disk ledger](../crates/sync-resources/src/disk.rs)
+accounts for simultaneous transfers across volumes. Validate Windows and
+mounted directories on real hosts in V09.
 
-Check free space on Windows and in the plugin. The [native staging path](../crates/sync-native/src/session/blocks/download.rs)
-checks space on Unix for the private file and the installation copy.
-Exercise disk exhaustion on the same volume and across mounted directories.
+Obsidian has no reliable vault free-space query in the adapter contract.
+Keep the [bounded buffer](../crates/sync-runtime/src/application/blocks/manifest/stage.rs)
+until [device checks](#11-plugin-only-mobile-support) qualify a private
+streaming writer. Qualify conditional binary replacement separately.
 
 ### Interruption and installation
+
+For a new CLI manifest file, [copy the verified stage](../crates/sync-native/src/vault/staging.rs)
+under the reserved `.synch/downloads-v1/cli` directory on the target
+volume. Recheck length and hash before a no-clobber move. A crash during
+this copy can leave a private file. Never infer ownership from its name.
+V06 covers interrupted publication, including an Obsidian adapter that
+reports a copy error after writing some destination bytes.
 
 Recover pending installs that fall outside the next incremental
 [listing](../crates/sync-runtime/src/application/blocks/queue/pull.rs).

@@ -131,14 +131,19 @@ These tasks cover client resource safety. The other v3 release checks still appl
   check note progress between blocks and when journal space runs out.
   [Wasm and CLI tests](../tests/sync-e2e/fixed/transfers.test.ts) exercise
   interrupted transfers against the server.
-- [ ] **V05. Stream downloads into private staging.** Bound repeated-ID
-  checks, verify in order and reserve disk separately. Test generated input
-  larger than the budget, corrupt pages, lease expiry, cancellation and
-  disk exhaustion. No partial file may appear in the vault.
+- [x] **V05. Stream downloads into private staging.** The [CLI stage](../crates/sync-native/src/session/blocks/download.rs)
+  keeps a private file and a bounded index under a separate [disk budget](../crates/sync-resources/src/disk.rs).
+  [Manifest tests](../crates/sync-runtime/src/application/blocks/tests/manifests.rs)
+  cover corrupt pages, repeated blocks, lease expiry and cancellation.
+  [CLI and Wasm tests](../tests/sync-e2e/fixed/transfers.test.ts) check a
+  48 MiB download under a 44 MiB CLI budget, three disk failures and the
+  [buffered fallback](#download). No partial download reaches publication.
 - [ ] **V06. Protect installation and moves.** Budget for the full existing
   file when Obsidian must verify it. Test a small incoming file replacing
   an oversized local one. Race creation, replacement, rename and deletion
   against an external save. Preserve edits and unresolved sequences on restart.
+  Reconcile interrupted installation copies in reserved CLI directories and
+  ambiguous Obsidian copy failures. Delete only proven operation-owned files.
 - [ ] **V07. Bound legacy reads before enabling v3 writes.** Implement
   [legacy reads](#legacy-reads) for current and historical objects. Run
   existing vectors, corrupt the final tag, interrupt verification and
@@ -640,15 +645,32 @@ only when creation and verification need no oversized reread. Include any
 existing destination, staging file or backup that must be read in full.
 If verification cannot fit, preserve the destination and defer the update.
 
-Authenticate the revision. For manifests, verify page membership and keep
-the read lease valid through verification. Hash and append each verified
-occurrence in order, then release the block. Bound repeated-ID checks
-across pages. Reserve disk for staging, installation and backups, including
-across volumes. Verify final length and digest before
-[conditional publication](sync-v3.md#interruption-and-installation).
-Keep plaintext out of sync databases and retry queues. On interruption,
-clean up only operation-owned staging and restart the transfer from the
-beginning. Recover any started installation through its journal first.
+The [manifest reader](../crates/sync-runtime/src/application/blocks/manifest/download.rs)
+authenticates the revision, checks membership under each parent and verifies
+every block occurrence before hashing and appending it in order. It releases
+each block before fetching the next. The CLI uses a temporary [SQLite index](../crates/sync-native/src/store/plan_index.rs)
+with a 2 MiB cache target to compare repeated IDs across pages. The
+[read lease](../crates/sync-runtime/src/application/blocks/manifest/lease.rs)
+must remain valid through the final length and digest check. After expiry
+or cancellation, drop the private stage and restart at the root with a new
+lease. Keep plaintext out of sync databases and retry queues.
+
+The CLI [reserves disk](../crates/sync-native/src/session/blocks/download/space.rs)
+before requesting the root. The per-process budget adds up the private file
+and installation copies on each volume. A replacement can also need space
+on the journal volume before falling back to the destination mount. A rename
+preserves the original without allocating another full copy. Each completed
+append reduces the outstanding reservation. Recheck mount identities and
+free space before installation. External writers can still consume space.
+If private staging runs out of space, leave that sequence pending and
+continue independent work.
+
+Only a verified file enters [conditional publication](sync-v3.md#interruption-and-installation).
+Obsidian keeps the [buffered sink](../crates/sync-runtime/src/application/blocks/manifest/stage.rs)
+on both platforms. It admits up to 8 MiB, subject to the byte budget and
+writer capabilities. A short [private write](../apps/obsidian-plugin/src/adapters/vault-adapter.test.ts)
+never starts a destination copy. A failure during the copy itself requires
+separate reconciliation in V06.
 
 ### Legacy reads
 

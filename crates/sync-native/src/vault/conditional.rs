@@ -156,6 +156,9 @@ impl Vault {
         }
         Ok(())
     }
+    pub(crate) fn replacement_directory(&self) -> Result<PathBuf> {
+        self.path(REPLACEMENTS)
+    }
     pub(crate) fn can_replace(&self, path: &str) -> bool {
         let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
         !self

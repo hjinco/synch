@@ -2,6 +2,7 @@ mod conditional;
 mod source;
 pub(crate) use source::Source;
 mod staging;
+mod volume;
 use crate::Error;
 use chrono::{Datelike, Local, Timelike};
 use std::{
@@ -17,6 +18,7 @@ use sync_runtime::{
     rules::{self, LocalTime, PathClass, PathRules},
     vault::{Expected, Publish, StagedWrite, Writer},
 };
+pub(crate) use volume::volume;
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]

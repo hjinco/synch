@@ -12,6 +12,7 @@
 
 ## Fixed
 
+- On v3 vaults, Synch discards an unfinished download if its read lease expires during verification and starts fresh on the next sync.
 - On v2 vaults, Synch now rechecks file size and modification time before and after reading a file for upload. If either changes, Synch skips that upload and continues syncing other files.
 - Synch retries a scan if a listed settings file or hidden file disappears during the scan, preventing accidental deletions.
 - On v3 vaults, Synch can save pending edits to previously synced files while offline without requesting a new sign-in token.

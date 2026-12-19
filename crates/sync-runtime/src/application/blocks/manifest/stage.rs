@@ -60,7 +60,7 @@ impl Writes {
 #[allow(async_fn_in_trait)]
 pub trait Stage<H: Host>: Sized {
     /// Check repeated IDs across pages without retaining the entire index in memory.
-    async fn index(&mut self, records: &[Block]) -> Result<(), H::Error>;
+    async fn index(self, records: &[Block]) -> Result<Self, H::Error>;
     async fn append(self, bytes: H::Bytes) -> Result<Self, H::Error>;
     async fn publish(
         self,
@@ -110,7 +110,7 @@ impl<H: Host> Stage<H> for BufferedDownload<H::Bytes>
 where
     H::Bytes: DownloadBuffer,
 {
-    async fn index(&mut self, _: &[Block]) -> Result<(), H::Error> {
+    async fn index(self, _: &[Block]) -> Result<Self, H::Error> {
         Err(H::invalid("Paged downloads require a streaming sink"))
     }
     async fn append(mut self, bytes: H::Bytes) -> Result<Self, H::Error> {

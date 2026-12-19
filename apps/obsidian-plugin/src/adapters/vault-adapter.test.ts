@@ -142,6 +142,22 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect((await plugin.app.vault.adapter.list(plugin.manifest.dir!)).files).toEqual([]);
   });
 
+  it("discards a short private write without copying it to the destination", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    const write = storage.writeBinary.bind(storage);
+    const copy = vi.spyOn(storage, "copy");
+    const full = Object.assign(new Error("Disk full"), { code: "ENOSPC" });
+    vi.spyOn(storage, "writeBinary").mockImplementationOnce(async (path, data) => {
+      await write(path, data.slice(0, 1));
+      throw full;
+    });
+    await expect(adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(1, 2), "operation")).rejects.toBe(full);
+    expect(copy).not.toHaveBeenCalled();
+    expect(await storage.exists("download.bin")).toBe(false);
+    expect((await storage.list(plugin.manifest.dir!)).files).toEqual([]);
+  });
+
   it("treats a note below a replaced parent as missing and propagates I/O errors", async () => {
     const { plugin, adapter } = createAdapter();
     const stat = vi.spyOn(plugin.app.vault.adapter, "stat");

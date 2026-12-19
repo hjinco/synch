@@ -1,4 +1,4 @@
-//! These files live next to the destination for atomic publication. Downloads
+//! These files live on the destination volume for atomic publication. Downloads
 //! must be authenticated before entering this path. Unfinished decryption
 //! needs separate private storage outside the vault.
 use super::*;
@@ -12,6 +12,7 @@ use tempfile::{Builder, NamedTempFile};
 struct Staging<'a> {
     vault: &'a Vault,
     path: &'a str,
+    directory: String,
     tmp: Option<NamedTempFile>,
     expected: u64,
     remaining: u64,
@@ -46,20 +47,29 @@ impl Vault {
         check: &dyn Fn() -> Result<()>,
     ) -> Result<bool> {
         use std::io::Seek;
-        source.rewind()?;
-        let mut stage = Staging::begin(self, path, length)?;
-        let written = io::copy(source, stage.tmp.as_mut().unwrap().as_file_mut())?;
-        if written != length {
-            return Err(Error::StaleLocal);
+        // Bind mounts can share a device ID but reject cross-mount renames.
+        // Only a failed no-clobber move permits a second installation copy.
+        let mut adjacent = false;
+        loop {
+            source.rewind()?;
+            let mut stage = Staging::download(self, path, length, adjacent)?;
+            let written = io::copy(&mut *source, stage.tmp.as_mut().unwrap().as_file_mut())?;
+            if written != length {
+                return Err(Error::StaleLocal);
+            }
+            stage.remaining = 0;
+            let ready = stage.finish()?;
+            let tmp = ready.staging.tmp.as_ref().unwrap();
+            if source::captured_hash(tmp.path())? != hash {
+                return Err(Error::StaleLocal);
+            }
+            check()?;
+            match ready.try_install(Publish::Create(operation))? {
+                Some(installed) => return Ok(installed),
+                None if !adjacent && path.contains('/') => adjacent = true,
+                None => return Err(io::Error::from(io::ErrorKind::CrossesDevices).into()),
+            }
         }
-        stage.remaining = 0;
-        let ready = stage.finish()?;
-        let tmp = ready.staging.tmp.as_ref().unwrap();
-        if source::captured_hash(tmp.path())? != hash {
-            return Err(Error::StaleLocal);
-        }
-        check()?;
-        ready.install(Publish::Create(operation))
     }
 
     pub(super) fn stage_bytes<'a>(&'a self, path: &'a str, bytes: &[u8]) -> Result<Ready<'a>> {
@@ -71,13 +81,46 @@ impl Vault {
 
 impl<'a> Staging<'a> {
     fn begin(vault: &'a Vault, path: &'a str, expected: u64) -> Result<Self> {
+        vault.target(path)?;
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        Self::in_directory(vault, path, expected, parent.into())
+    }
+
+    // A crash during the installation copy must not expose a partial file
+    // beside a user's notes. Keep this copy under a reserved, never-scanned
+    // directory on the same volume, including nested mounts.
+    fn download(vault: &'a Vault, path: &'a str, expected: u64, adjacent: bool) -> Result<Self> {
+        const PRIVATE: &str = ".synch/downloads-v1/cli";
         let target = vault.target(path)?;
+        let destination = volume(target.parent().ok_or(Error::StaleLocal)?)?;
+        if !adjacent && volume(&vault.root)?.id == destination.id {
+            crate::app_data::private_dir(&vault.path(PRIVATE)?)?;
+            if volume(&vault.path(PRIVATE)?)?.id == destination.id {
+                return Self::in_directory(vault, path, expected, PRIVATE.into());
+            }
+        }
+        let (parent, _) = path.rsplit_once('/').ok_or(Error::StaleLocal)?;
+        let directory = format!("{parent}/{PRIVATE}");
+        crate::app_data::private_dir(&vault.path(&directory)?)?;
+        if volume(&vault.path(&directory)?)?.id != destination.id {
+            return Err(Error::StaleLocal);
+        }
+        Self::in_directory(vault, path, expected, directory)
+    }
+
+    fn in_directory(
+        vault: &'a Vault,
+        path: &'a str,
+        expected: u64,
+        directory: String,
+    ) -> Result<Self> {
         let tmp = Builder::new()
             .prefix(".synch-write-")
-            .tempfile_in(target.parent().unwrap())?;
+            .tempfile_in(vault.path(&directory)?)?;
         Ok(Self {
             vault,
             path,
+            directory,
             tmp: Some(tmp),
             expected,
             remaining: expected,
@@ -111,6 +154,7 @@ impl<'a> Staging<'a> {
     // check. Never rename or unlink a different file that took the temp name.
     fn check_name(&self, open: &fs::Metadata) -> Result<fs::Metadata> {
         let tmp = self.tmp.as_ref().unwrap();
+        self.vault.path(&self.directory)?;
         let current = tmp.path().symlink_metadata()?;
         if !current.is_file() {
             return Err(Error::StaleLocal);
@@ -152,14 +196,12 @@ impl<'a> ChunkStage for Staging<'a> {
 impl Drop for Staging<'_> {
     fn drop(&mut self) {
         let Some(tmp) = &self.tmp else { return };
-        let parent = self.path.rsplit_once('/').map_or("", |(parent, _)| parent);
-        if self.vault.path(parent).is_err()
-            || tmp
-                .as_file()
-                .metadata()
-                .map_err(Error::from)
-                .and_then(|open| self.check_name(&open))
-                .is_err()
+        if tmp
+            .as_file()
+            .metadata()
+            .map_err(Error::from)
+            .and_then(|open| self.check_name(&open))
+            .is_err()
         {
             self.tmp.as_mut().unwrap().disable_cleanup(true);
         }
@@ -167,7 +209,13 @@ impl Drop for Staging<'_> {
 }
 
 impl Ready<'_> {
-    pub(super) fn install(mut self, mode: Publish<'_>) -> Result<bool> {
+    pub(super) fn install(self, mode: Publish<'_>) -> Result<bool> {
+        self.try_install(mode)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::CrossesDevices).into())
+    }
+
+    /// None means the private copy must be on a different mount.
+    fn try_install(mut self, mode: Publish<'_>) -> Result<Option<bool>> {
         let stage = &mut self.staging;
         let dest = stage.vault.target(stage.path)?;
         let current = stage.check_name(&self.snapshot)?;
@@ -189,7 +237,10 @@ impl Ready<'_> {
             if matches!(mode, Publish::Create(_))
                 && error.error.kind() == io::ErrorKind::AlreadyExists
             {
-                return Ok(false);
+                return Ok(Some(false));
+            }
+            if error.error.kind() == io::ErrorKind::CrossesDevices {
+                return Ok(None);
             }
             return Err(error.error.into());
         }
@@ -197,7 +248,7 @@ impl Ready<'_> {
         stage
             .vault
             .sync_install(&fs::File::open(dest.parent().unwrap())?, None)?;
-        Ok(true)
+        Ok(Some(true))
     }
 }
 

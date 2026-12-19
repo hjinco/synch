@@ -260,6 +260,7 @@ impl blocks::Host for Direct {
         grant: &ContentReservation<Self::Bytes, Self::Error>,
         _path: &str,
         file: sync_content::v3::FileDigest,
+        _replacing: bool,
     ) -> Result<impl blocks::manifest::Stage<Self>> {
         blocks::manifest::BufferedDownload::new::<Self>(grant, file)
     }

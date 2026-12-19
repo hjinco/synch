@@ -2,6 +2,8 @@
 //! not renew the 15 minute lease. Count request time against its lifetime.
 use super::*;
 
+const LEASE_MS: f64 = 15. * 60_000.;
+
 pub(super) struct Lease<'a, 't, H: Host, T> {
     pub(super) engine: &'a Blocks<'t, H, T>,
     pub(super) path: &'a str,
@@ -34,8 +36,19 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
         })
     }
 
+    pub(super) fn ensure_active(&self) -> Result<(), H::Error> {
+        self.engine.check(self.path, self.upload)?;
+        if !self
+            .started
+            .is_some_and(|start| (0.0..LEASE_MS).contains(&(self.engine.host.now() - start)))
+        {
+            return Err(H::invalid("Manifest read lease expired"));
+        }
+        Ok(())
+    }
+
     fn current(&self) -> bool {
-        const RENEW_AFTER_MS: f64 = 15. * 60_000. / 2.;
+        const RENEW_AFTER_MS: f64 = LEASE_MS / 2.;
         self.started
             .is_some_and(|start| (0.0..RENEW_AFTER_MS).contains(&(self.engine.host.now() - start)))
     }
@@ -45,6 +58,9 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
             let engine = self.engine;
             engine
                 .control(ResourceStage::Http, async {
+                    if self.started.is_some() {
+                        self.ensure_active()?;
+                    }
                     self.started = Some(engine.host.now());
                     engine
                         .execute(self.path, self.upload, &self.acquire, None)
@@ -65,7 +81,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
             let reply = self
                 .engine
                 .stage(ResourceStage::Http, async {
-                    if self.engine.pipeline.is_some() && !self.current() {
+                    if !self.current() {
                         return Ok(None);
                     }
                     self.engine
@@ -75,6 +91,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
                 })
                 .await?;
             if let Some(reply) = reply {
+                self.ensure_active()?;
                 return Ok(reply);
             }
         }
@@ -173,7 +190,7 @@ async fn release_read<H: Host>(
 
 impl<H: Host, T> Drop for Lease<'_, '_, H, T> {
     fn drop(&mut self) {
-        if self.started.is_some() && self.engine.pipeline.is_some() {
+        if self.started.is_some() {
             let release = release_read(
                 self.engine.host.clone(),
                 self.path.to_owned(),

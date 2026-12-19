@@ -166,11 +166,16 @@ pub trait Host: Clone + 'static {
         }
         Ok(!writer.exists(from).await?)
     }
+    /// Only a failure before publication can defer an individual download.
+    fn staging_full(_error: &Self::Error) -> bool {
+        false
+    }
     async fn begin_download(
         &self,
         grant: &crate::memory::ContentReservation<Self::Bytes, Self::Error>,
         path: &str,
         file: FileDigest,
+        replacing: bool,
     ) -> Result<impl manifest::Stage<Self>, Self::Error>;
     async fn finish_download(&self, _operation: Id) -> Result<(), Self::Error> {
         Ok(())

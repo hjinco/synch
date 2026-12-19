@@ -21,6 +21,8 @@ pub enum Error {
     FilesChanged(Vec<String>),
     StaleLocal,
     JournalFull,
+    StorageFull,
+    StagingFull,
 }
 pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
@@ -61,6 +63,7 @@ impl fmt::Display for Error {
             Self::Dependencies(_) => f.write_str("Waiting for pending path owners"),
             Self::History => f.write_str("Local sync history is ahead of the remote vault"),
             Self::FilesChanged(_) => f.write_str("File changed during sync"),
+            Self::StorageFull | Self::StagingFull => f.write_str("Insufficient disk space"),
             Self::JournalFull => f.write_str("Insufficient space for upload journal"),
             Self::StaleLocal => f.write_str("Vault changed during a local read"),
         }
@@ -92,11 +95,20 @@ impl From<Invalid> for Error {
 }
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+        ) {
+            return Self::StorageFull;
+        }
         Self::Local(e.to_string())
     }
 }
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            return Self::StorageFull;
+        }
         Self::Local(e.to_string())
     }
 }

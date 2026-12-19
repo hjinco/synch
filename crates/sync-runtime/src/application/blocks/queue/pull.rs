@@ -48,7 +48,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     ) -> Result<(), H::Error> {
         self.check()?;
         let applied = match result {
-            Err(e) if self.blocks.host.deferred_snapshot(&e) => false,
+            Err(e) if self.blocks.host.deferred_snapshot(&e) || H::staging_full(&e) => false,
             result => result?,
         };
         if !applied {

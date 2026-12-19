@@ -299,6 +299,7 @@ impl Host for Client {
         grant: &crate::memory::ContentReservation<Self::Bytes, Self::Error>,
         _path: &str,
         file: FileDigest,
+        _replacing: bool,
     ) -> Result<impl manifest::Stage<Self>, String> {
         manifests::Sink::open(self, grant, file)
     }
