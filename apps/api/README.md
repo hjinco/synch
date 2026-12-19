@@ -7,7 +7,8 @@ for ownership and dependency rules.
 ## Validation
 
 Run these checks **sequentially** from the repository root. Unit and Node E2E
-tests rebuild `public/` while Cloudflare tests serve files from it.
+tests rebuild `public/` while Cloudflare tests serve files from it. Type checking
+requires Bun on your PATH at the version pinned in the root `.bun-version`.
 
 ```sh
 pnpm -C apps/api test:unit

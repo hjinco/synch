@@ -6,8 +6,7 @@
     "bench": "tsx src/cli.ts",
     "compare": "tsx src/compare.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "typecheck:fast": "bun check --noEmit",
+    "typecheck": "bun check --noEmit",
     "test:lifecycle": "vitest run --config vitest.integration.config.ts"
   },
   "devDependencies": {

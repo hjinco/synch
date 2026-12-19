@@ -27,19 +27,18 @@
 		"test:unit": "pnpm run build:public && vitest run --config ./vitest.unit.config.mts --exclude test/self-host/**/*.test.ts",
 		"test:e2e:node": "pnpm run build:public && vitest run --config ./vitest.unit.config.mts test/self-host",
 		"cf-typegen": "wrangler types",
-		"typecheck": "pnpm run cf-typegen && tsc --noEmit && pnpm run typecheck:web",
-		"typecheck:fast": "bun check --noEmit && bun check --noEmit -p web/tsconfig.json",
+		"typecheck": "pnpm run cf-typegen && bun check --noEmit && pnpm run typecheck:web",
 		"start:node": "node dist/server.mjs",
 		"start": "pnpm run start:node",
 		"dev:web": "vite --config vite.config.mts",
-		"typecheck:web": "tsc --noEmit -p web/tsconfig.json",
+		"typecheck:web": "bun check --noEmit -p web/tsconfig.json",
 		"test:web": "vitest run --config vitest.web.config.mts",
 		"dev:web:api": "wrangler dev --config wrangler.managed.jsonc --var DEV_MODE:true --var BETTER_AUTH_URL:http://127.0.0.1:5173",
 		"build:vault-crypto": "node ./scripts/build-vault-crypto.mjs",
 		"check:vault-crypto": "node ./scripts/build-vault-crypto.mjs --check",
 		"storybook": "storybook dev -p 6006 --no-open --disable-telemetry",
 		"build:storybook": "storybook build --disable-telemetry",
-		"typecheck:storybook": "tsc --noEmit -p .storybook/tsconfig.json"
+		"typecheck:storybook": "bun check --noEmit -p .storybook/tsconfig.json"
 	},
 	"cloudflare": {
 		"bindings": {

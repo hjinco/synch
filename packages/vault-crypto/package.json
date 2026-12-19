@@ -9,8 +9,7 @@
   },
   "scripts": {
     "test": "vitest --config vitest.config.mts",
-    "typecheck": "tsc --noEmit --skipLibCheck",
-    "typecheck:fast": "bun check --noEmit --skipLibCheck"
+    "typecheck": "bun check --noEmit --skipLibCheck"
   },
   "devDependencies": {
     "vitest": "^5.1.2"

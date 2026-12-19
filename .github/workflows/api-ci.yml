@@ -14,6 +14,7 @@ on:
       - "rust-toolchain.toml"
       - "scripts/build-sync-wasm.mjs"
       - ".github/actions/setup-sync-wasm/**"
+      - ".bun-version"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -134,6 +135,9 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - run: pnpm install --frozen-lockfile
 
       - uses: ./.github/actions/setup-sync-wasm

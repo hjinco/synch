@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "packageManager": "pnpm@12.28.0",
   "scripts": {
-    "lint": "oxlint --deny-warnings",
+    "lint": "bun lint --no-script --config .oxlintrc.json --type-aware --max-warnings=0",
     "lint:obsidian": "pnpm -C apps/obsidian-plugin lint",
     "lint:all": "pnpm lint && pnpm lint:obsidian",
     "dev:api": "pnpm --filter @synch/api dev",
@@ -22,16 +22,12 @@
     "test:api": "pnpm -C apps/api test:integration:cloudflare",
     "test:affected": "pnpm -r --if-present --filter \"...[origin/main]\" run test --run",
     "typecheck": "pnpm -r --if-present typecheck",
-    "typecheck:fast": "pnpm -r --if-present run typecheck:fast",
     "typecheck:affected": "pnpm -r --if-present --filter \"...[origin/main]\" run typecheck",
     "bench:sync": "pnpm -C benchmarks/sync bench",
     "bench:sync:compare": "pnpm -C benchmarks/sync compare"
   },
   "devDependencies": {
     "@pnpm/lockfile.fs": "1100.2.20",
-    "@pnpm/lockfile.pruner": "1100.0.32",
-    "oxlint": "^1.97.0",
-    "oxlint-tsgolint": "^7.0.2009",
-    "typescript": "7.0.2"
+    "@pnpm/lockfile.pruner": "1100.0.32"
   }
 }

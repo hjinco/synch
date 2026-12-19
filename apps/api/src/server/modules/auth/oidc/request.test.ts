@@ -21,7 +21,11 @@ it.each([
 	["/get-access-token", "POST", { useAccountCookie: true }, false],
 ] as const)("selects provider-dependent requests: %s %s %j", async (path, method, body, expected) => {
 	const url = new URL(`https://synch.example/v1/auth${path}`);
-	const request = new Request(url, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+	const request = new Request(url, {
+		method,
+		headers: { "content-type": "application/json" },
+		...(body === undefined ? {} : { body: JSON.stringify(body) }),
+	});
 	expect(await isOidcRequest(request, url.pathname, async (id) => id === "unknown-account" ? undefined : id.split("-")[0])).toBe(expected);
 	if (body) expect(await request.json()).toEqual(body);
 });

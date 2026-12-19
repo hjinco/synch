@@ -44,9 +44,14 @@ Thanks for helping make Synch better.
 
 ## Lint
 
+Install the Bun version in `.bun-version` on your PATH for lint and type checks.
+CI reads the same file with `oven-sh/setup-bun`. Use pnpm to install dependencies
+and run workspace scripts.
+
 On a fresh checkout, run `pnpm build:wasm` and `pnpm -C apps/api cf-typegen`
 to generate the types used by the linter. Then run `pnpm lint` for type-aware
-Oxlint checks across the workspace.
+Bun lint checks across the workspace. Bun reads the rules and exclusions from
+`.oxlintrc.json`.
 Warnings and errors both fail the command. Generated bundles and the generated
 route tree are excluded. Test assertions often inspect mock methods without
 calling them, so test files skip the unbound method rule.
@@ -61,11 +66,13 @@ both checks.
 
 ## Type checking
 
-Run `pnpm typecheck` to check every package with the native TypeScript 7 compiler.
-The API and sync test kit still use the TypeScript 5 compiler API to inspect
-source files. The Obsidian ESLint parser also requires TypeScript 5. In packages
-where that version provides the local `tsc`, the check scripts invoke the
-workspace compiler directly.
+Run `pnpm typecheck` to check every package with `bun check`. The API generates
+Cloudflare types before checking the server and web projects. The plugin checks
+its source and test projects separately.
+
+The plugin build runs the same Bun source check before bundling with esbuild.
+The API and sync test kit use the TypeScript 5 compiler API to inspect source
+files. The Obsidian ESLint parser also requires TypeScript 5.
 
 ## API lockfile
 
@@ -99,7 +106,8 @@ server after Rust changes. API-only development does not require Rust.
 
 ## Prepare the Obsidian release source
 
-Install the Rust tools above. Use Node 24, the pnpm version in `package.json`, Git and tar.
+Install the Rust tools above. Use Node 24, the pnpm version in `package.json`,
+the Bun version in `.bun-version`, Git and tar.
 Run these commands from the monorepo root after committing the changes you
 want to review. Both commands read the source at `HEAD`. Local edits, ignored
 files and the plugin's local `.env` stay out of the export.
@@ -126,8 +134,8 @@ used for that release. The export records this value and the source commit in
 
 ### Build an exported copy
 
-Use Node 24 and the pnpm version in `package.json`. From the exported root, run
-the following commands.
+Use Node 24, the pnpm version in `package.json` and the Bun version in
+`.bun-version`. From the exported root, run the following commands.
 
 ```sh
 pnpm install --frozen-lockfile

@@ -16,8 +16,7 @@
   },
   "scripts": {
     "test": "vitest --config vitest.config.mts",
-    "typecheck": "tsc --noEmit --skipLibCheck false",
-    "typecheck:fast": "bun check --noEmit --skipLibCheck false"
+    "typecheck": "bun check --noEmit --skipLibCheck false"
   },
   "dependencies": {
     "@synch/sync-transport": "workspace:*",

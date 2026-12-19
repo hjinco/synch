@@ -1,4 +1,4 @@
-name: Oxlint
+name: Bun lint
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: oxlint-${{ github.ref }}
+  group: lint-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,8 +23,10 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - run: pnpm install --frozen-lockfile
-      - run: node --test scripts/oxlint/test-design.test.mjs
       - uses: ./.github/actions/setup-sync-wasm
         with:
           build: "true"
