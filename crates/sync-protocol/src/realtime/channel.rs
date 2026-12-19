@@ -1,8 +1,8 @@
 //! Request lifetimes and socket shutdown. A host call can synchronously deliver
 //! another frame or close the socket, so never borrow session state across it.
 use super::{
-    Capabilities, Deployment, Event, Fault, NegotiatedSession, Notification, Policy, Request,
-    Session, Storage, Subscription, SyncProtocol, Ticket, close_error,
+    Capabilities, Deployment, DeploymentState, Event, Fault, NegotiatedSession, Notification,
+    Policy, Request, Session, Storage, Subscription, SyncProtocol, Ticket, close_error,
 };
 use serde_json::Value;
 use std::{cell::RefCell, rc::Rc};
@@ -95,6 +95,18 @@ impl<H: Host> Channel<H> {
         self.state.get_mut().rollout = Some(rollout);
         self
     }
+    /// Restore this endpoint's record before opening the socket.
+    pub fn with_deployment_state(mut self, state: DeploymentState) -> Self {
+        let session = self.state.get_mut();
+        session.deployment_state = session.deployment_state.merge(state);
+        self
+    }
+
+    /// Persist the confirmed state before making the socket available for sync.
+    pub fn deployment_state(&self) -> DeploymentState {
+        self.state.borrow().deployment_state
+    }
+
     pub fn capabilities(&self) -> Option<Capabilities> {
         self.state.borrow().capabilities()
     }

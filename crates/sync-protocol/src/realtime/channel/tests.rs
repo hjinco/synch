@@ -23,10 +23,13 @@ struct Socket {
 }
 
 fn setup() -> (Rc<Channel<Socket>>, Rc<Trace>) {
-    setup_with_policy(None)
+    setup_with_policy(None, DeploymentState::Unknown)
 }
 
-fn setup_with_policy(policy: Option<crate::realtime::Rollout>) -> (Rc<Channel<Socket>>, Rc<Trace>) {
+fn setup_with_policy(
+    policy: Option<crate::realtime::Rollout>,
+    state: DeploymentState,
+) -> (Rc<Channel<Socket>>, Rc<Trace>) {
     let trace = Rc::new(Trace::default());
     let channel = Rc::new_cyclic(|weak| {
         let ch = Channel::new(
@@ -36,7 +39,8 @@ fn setup_with_policy(policy: Option<crate::realtime::Rollout>) -> (Rc<Channel<So
             },
             (),
             Deployment::SelfHosted,
-        );
+        )
+        .with_deployment_state(state);
         match policy {
             Some(rollout) => ch.with_rollout(rollout),
             None => ch,
@@ -178,6 +182,7 @@ fn synchronous_hello_sets_session_state_before_start() {
         channel.open(async { Ok(None) }, Value::Null).now_or_never(),
         Some(Ok(()))
     );
+    assert_eq!(channel.deployment_state(), DeploymentState::Unknown);
     assert_eq!(trace.renewal.get(), None);
     assert_eq!(channel.cursor(), 6);
     assert_eq!(channel.storage().storage_used_bytes, 24_300_000);
@@ -658,10 +663,13 @@ fn only_typed_v3_commits_can_write_on_v3_and_never_on_v2() {
         .unwrap();
     assert!(v2.commit_v3(&[staged]).now_or_never().unwrap().is_err());
 
-    let (channel, trace) = setup_with_policy(Some(Rollout {
-        first_v3: "2027.01.01",
-        self_hosted_v2_minimum: None,
-    }));
+    let (channel, trace) = setup_with_policy(
+        Some(Rollout {
+            first_v3: "2027.01.01",
+            self_hosted_v2_minimum: None,
+        }),
+        DeploymentState::Unknown,
+    );
     let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
     assert!(opening.as_mut().now_or_never().is_none());
     let mut ack = super::super::tests::frames()["helloAck"].take();
@@ -701,4 +709,68 @@ fn only_typed_v3_commits_can_write_on_v3_and_never_on_v2() {
         .unwrap()
         .unwrap();
     assert_eq!(*trace.events.borrow(), ["arm", "send", "cancel"]);
+}
+
+#[test]
+fn confirmed_cutover_survives_reconnects_and_rejects_downgrades_during_grace() {
+    use DeploymentState::*;
+    use serde_json::json;
+    let grace = crate::realtime::Rollout {
+        first_v3: "2027.01.01",
+        self_hosted_v2_minimum: Some("2026.12.15"),
+    };
+    let connect = |saved: DeploymentState, version: Value, invalid: Option<&str>| {
+        let stored = serde_json::to_string(&saved).unwrap();
+        let (channel, trace) =
+            setup_with_policy(Some(grace), serde_json::from_str(&stored).unwrap());
+        let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
+        assert!(opening.as_mut().now_or_never().is_none());
+        let mut ack = super::super::tests::frames()["helloAck"].take();
+        ack["apiVersion"] = version;
+        if let Some(field) = invalid {
+            ack[field] = Value::Null;
+        }
+        channel
+            .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
+            .unwrap();
+        let result = opening.now_or_never().unwrap();
+        if result.is_err() {
+            assert!(!trace.events.borrow().contains(&"start"));
+            assert_eq!(channel.cursor(), 0);
+            assert_eq!(channel.policy(), Policy::default());
+            assert_eq!(channel.deployment_state(), saved);
+        }
+        channel.close().unwrap();
+        (channel.deployment_state(), result)
+    };
+
+    let old = json!("2026.12.15");
+    let new = json!("2027.01.01");
+    let (before, result) = connect(Unknown, old.clone(), None);
+    result.unwrap();
+    assert_eq!(before, V2);
+    for field in ["cursor", "policy", "storageStatus"] {
+        assert!(connect(before, new.clone(), Some(field)).1.is_err());
+    }
+    let (after, result) = connect(before, new.clone(), None);
+    result.unwrap();
+    assert_eq!(after, V3);
+    for downgrade in [old, Value::Null, json!("bad version")] {
+        let (_, result) = connect(after, downgrade, None);
+        assert!(result.unwrap_err().contains("server_update_required"));
+    }
+    assert_eq!(connect(after, new, None), (V3, Ok(())));
+}
+
+#[test]
+fn a_build_without_rollout_cannot_reopen_a_recorded_v3_deployment() {
+    let (channel, trace) = setup_with_policy(None, DeploymentState::V3);
+    trace.immediate.set(true);
+    let result = channel
+        .open(async { Ok(None) }, Value::Null)
+        .now_or_never()
+        .unwrap();
+    assert!(result.is_err());
+    assert_eq!(channel.deployment_state(), DeploymentState::V3);
+    assert!(!trace.events.borrow().contains(&"start"));
 }

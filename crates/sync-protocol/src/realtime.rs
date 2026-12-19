@@ -8,7 +8,9 @@ pub use compatibility::fixed_grace;
 mod protocol;
 mod version;
 pub use capabilities::{Capabilities, Deployment};
-pub use compatibility::{NegotiatedSession, RELEASE_ROLLOUT, ReadSource, Rollout, SyncProtocol};
+pub use compatibility::{
+    DeploymentState, NegotiatedSession, RELEASE_ROLLOUT, ReadSource, Rollout, SyncProtocol,
+};
 pub use protocol::*;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -93,6 +95,7 @@ pub struct Session<T> {
     renewal_ms: Option<u32>,
     pub cursor: u64,
     deployment: Deployment,
+    deployment_state: DeploymentState,
     rollout: Option<Rollout>,
     negotiated: Option<NegotiatedSession>,
     pub policy: Policy,
@@ -113,6 +116,7 @@ impl<T> Session<T> {
             renewal_ms: None,
             cursor: 0,
             deployment,
+            deployment_state: DeploymentState::Unknown,
             rollout: compatibility::rollout(),
             negotiated: None,
             policy: Policy::default(),
@@ -225,12 +229,18 @@ impl<T> Session<T> {
         let session = NegotiatedSession::select(
             Capabilities::from_hello(self.deployment, body),
             self.rollout,
+            self.deployment_state,
         )?;
         let cursor = integer(&body["cursor"])
             .ok_or_else(|| Fault::invalid("sync websocket returned invalid cursor"))?;
         self.storage(body, true)?;
         self.renewal_ms = Self::renewal_delay(body);
         self.cursor = cursor;
+        // A legacy build accepts unversioned replies. Only a rollout
+        // handshake can confirm the deployment's protocol.
+        if self.rollout.is_some() {
+            self.deployment_state = self.deployment_state.observe(session.protocol);
+        }
         self.negotiated = Some(session);
         Ok(())
     }
