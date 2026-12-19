@@ -42,6 +42,7 @@ impl<H: connection::ListenerHost<Error = Error>> Events for connection::Listener
     }
 }
 struct Io {
+    data: crate::app_data::AppData,
     outgoing: mpsc::UnboundedSender<Message>,
     channel: Weak<Channel<Io>>,
     events: Box<dyn Events>,
@@ -80,6 +81,16 @@ impl channel::Host for Io {
     }
     fn fault(_: &(), e: realtime::Fault) -> Error {
         e.into()
+    }
+    async fn confirm_deployment(
+        &self,
+        observed: realtime::DeploymentState,
+    ) -> Result<realtime::DeploymentState> {
+        let data = self.data.clone();
+        let base = self.access.base_url().to_owned();
+        tokio::task::spawn_blocking(move || data.confirm_deployment(&base, observed))
+            .await
+            .map_err(|e| Error::Local(e.to_string()))?
     }
     fn start(&self) -> Result<()> {
         let weak = self.channel.clone();
@@ -205,6 +216,7 @@ pub struct Socket(Rc<Channel<Io>>);
 impl Socket {
     pub async fn open(
         access: Rc<crate::access::Access>,
+        data: &crate::app_data::AppData,
         token: &str,
         cursor: u64,
         events: impl Events + 'static,
@@ -247,6 +259,7 @@ impl Socket {
         let ch = Rc::new_cyclic(|weak| {
             Channel::new(
                 Io {
+                    data: data.clone(),
                     outgoing,
                     channel: weak.clone(),
                     events: Box::new(events),

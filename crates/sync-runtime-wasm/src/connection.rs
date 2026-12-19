@@ -20,11 +20,16 @@ extern "C" {
     async fn token(this: &crate::app::App) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method,catch,js_name=open)]
     async fn open_session(this: &Io, token: JsValue, cursor: f64) -> Result<Opened, JsValue>;
-    type Opened;
+    pub(crate) type Opened;
+    #[wasm_bindgen(method, catch, js_name=confirmDeployment)]
+    pub(crate) async fn confirm_deployment(
+        this: &Opened,
+        state: JsValue,
+    ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn hostname(this: &Opened) -> Option<String>;
     #[wasm_bindgen(method, getter)]
-    fn transport(this: &Opened) -> crate::realtime::Io;
+    pub(crate) fn transport(this: &Opened) -> crate::realtime::Io;
     #[wasm_bindgen(method,catch,js_name=unavailableClose)]
     fn unavailable_close(
         this: &Io,
@@ -99,14 +104,7 @@ impl Io {
         let opened = self.open_session(token, cursor).await?;
         let deployment =
             sync_runtime::realtime::Deployment::from_hostname(opened.hostname().as_deref());
-        Socket::open(
-            opened.transport(),
-            events,
-            signal,
-            self.hello(cursor),
-            deployment,
-        )
-        .await
+        Socket::open(opened, events, signal, self.hello(cursor), deployment).await
     }
 }
 

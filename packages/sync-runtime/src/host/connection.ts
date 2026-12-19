@@ -31,7 +31,14 @@ export function socketIO(
         }
       });
       // Use the same base as openSession even if settings changed while it opened.
-      return { transport, hostname: apiHostname(base) };
+      return {
+        transport,
+        hostname: apiHostname(base),
+        async confirmDeployment(observed: "v2" | "v3") {
+          if (!deps.confirmDeployment) throw new Error("Missing sync deployment store");
+          return deps.confirmDeployment(base, observed);
+        },
+      };
     },
     unavailableClose: (code: number, reason: string, vault: string) =>
       remoteVaultUnavailableFromWebSocketClose({ code, reason }, vault),

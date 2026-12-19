@@ -6,6 +6,7 @@ import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createSyncEngine, createTestSyncStore, InMemoryVaultAdapter, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
+import { confirmDeployment } from "../../../apps/obsidian-plugin/src/test-support/deployment-store";
 import { DeviceNetwork } from "./network";
 
 export class VaultDevice<V extends SyncVaultAdapter> {
@@ -32,6 +33,7 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   ) {
     this.key = key;
     this.runtime = createSyncEngine({
+      confirmDeployment,
       contentRuntime, vaultAdapter: this.vault, vaultConfigSource: configSource?.(() => this.configRules) ?? { listFiles: async () => [] },
       changeSource: { start: context => { this.events = context; } },
       createWebSocket: this.network.createWebSocket,

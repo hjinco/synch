@@ -34,8 +34,8 @@ export function startServer(runtime: Runtime, checkoutRoot = defaultRoot, templa
   return launchServer(runtime, checkoutRoot, template, false);
 }
 
-// Restart the same self-hosted vault on the same origin. Only the first
-// process advertises the earlier release. Both use the checkout's API.
+// Restart the same self-hosted vault on the same origin. Only the advertised
+// version changes. All processes use the checkout's API.
 export function startUpgradeServer() {
   return launchServer("node", defaultRoot, undefined, true);
 }
@@ -69,7 +69,7 @@ async function launchServer(runtime: Runtime, checkoutRoot: string, template: st
   }
   const staging = path.join(directory, "template");
   let publishTemplate: (() => Promise<void>) | undefined;
-  let upgrade: (() => Promise<void>) | undefined;
+  let restart: ((legacy: boolean) => Promise<void>) | undefined;
   try {
     const vars = {
       BETTER_AUTH_SECRET: "e2e-auth-secret-only-for-isolated-local-tests",
@@ -89,9 +89,9 @@ async function launchServer(runtime: Runtime, checkoutRoot: string, template: st
         const metadata = JSON.stringify(path.join(apiRoot, "metadata.json"));
         await writeFile(preload, "require(" + metadata + ").version = '2026.12.14';\n");
         child = node(["--require", preload]);
-        upgrade = async () => {
+        restart = async previous => {
           await stop();
-          child = node([]);
+          child = node(previous ? ["--require", preload] : []);
           await ready(child);
         };
       } else child = node([]);
@@ -154,10 +154,14 @@ async function launchServer(runtime: Runtime, checkoutRoot: string, template: st
       get processId() { return child!.pid!; },
       baseUrl, logs: () => output, close,
       async upgrade() {
-        if (!upgrade) throw new Error("Server has no pending upgrade");
-        const restart = upgrade;
-        upgrade = undefined;
-        await restart();
+        if (!restart || !legacy) throw new Error("Server has no pending upgrade");
+        await restart(false);
+        legacy = false;
+      },
+      async downgrade() {
+        if (!restart || legacy) throw new Error("Server has not upgraded");
+        await restart(true);
+        legacy = true;
       },
     };
   } catch (error) { await close(); throw error; }

@@ -9,10 +9,14 @@ use std::{
 };
 use uuid::Uuid;
 
+mod deployment;
+
+#[derive(Clone)]
 pub struct AppData(PathBuf);
 
 #[derive(Clone)]
 pub struct Replica {
+    pub(crate) data: AppData,
     pub(crate) root: PathBuf,
     directory_id: String,
     id: Uuid,
@@ -211,6 +215,7 @@ impl AppData {
             .parse::<Uuid>()
             .map_err(|_| Error::Local("Invalid registered replica ID".into()))?;
         Ok(Replica {
+            data: self.clone(),
             root,
             directory_id,
             id,

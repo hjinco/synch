@@ -110,6 +110,9 @@ impl Store {
             _lock: None,
         })))
     }
+    pub(crate) fn app_data(&self) -> &crate::app_data::AppData {
+        &self.0.replica.data
+    }
     pub(crate) fn vault(&self) -> Result<Vault> {
         if self.0._lock.is_none() {
             return Err(Error::Local("Sync requires the replica writer lock".into()));

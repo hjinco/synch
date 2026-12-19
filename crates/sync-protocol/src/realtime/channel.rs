@@ -5,7 +5,10 @@ use super::{
     Policy, Request, Session, Storage, Subscription, SyncProtocol, Ticket, close_error,
 };
 use serde_json::Value;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use sync_platform::reply::Reply;
 
 const RENEWAL_RETRY_MS: u32 = 5_000;
@@ -17,6 +20,11 @@ pub trait Host {
     type Cancel;
     fn connection(errors: &Self::Errors, message: &str) -> Self::Error;
     fn fault(errors: &Self::Errors, fault: Fault) -> Self::Error;
+    /// Atomically merge a validated hello with the endpoint's durable record.
+    fn confirm_deployment(
+        &self,
+        observed: DeploymentState,
+    ) -> impl Future<Output = Result<DeploymentState, Self::Error>>;
     fn start(&self) -> Result<(), Self::Error>;
     fn schedule_renewal(&self, delay_ms: u32) -> Result<(), Self::Error>;
     fn detach(&self);
@@ -74,6 +82,7 @@ struct SessionFault<E> {
 
 pub struct Channel<H: Host> {
     state: RefCell<Session<Pending<H>>>,
+    confirmed: Cell<bool>,
     // Keep the original failure for pending and queued work after close.
     socket: RefCell<Result<Rc<H>, H::Error>>,
     // A session_error may be followed by a close with the same cause.
@@ -85,6 +94,7 @@ impl<H: Host> Channel<H> {
     pub fn new(host: H, errors: H::Errors, deployment: Deployment) -> Self {
         Self {
             state: RefCell::new(Session::new(deployment)),
+            confirmed: Cell::new(false),
             socket: RefCell::new(Ok(Rc::new(host))),
             reported: RefCell::default(),
             errors,
@@ -102,7 +112,7 @@ impl<H: Host> Channel<H> {
         self
     }
 
-    /// Persist the confirmed state before making the socket available for sync.
+    /// The strongest protocol seen for this deployment, even after disconnect.
     pub fn deployment_state(&self) -> DeploymentState {
         self.state.borrow().deployment_state
     }
@@ -111,7 +121,9 @@ impl<H: Host> Channel<H> {
         self.state.borrow().capabilities()
     }
     pub fn negotiated(&self) -> Result<NegotiatedSession, H::Error> {
-        if let Some(session) = self.state.borrow().negotiated {
+        if self.confirmed.get()
+            && let Some(session) = self.state.borrow().negotiated
+        {
             return Ok(session);
         }
         // A queued transfer can outlive its socket. Preserve terminal faults
@@ -143,6 +155,28 @@ impl<H: Host> Channel<H> {
     fn live(&self) -> Result<Rc<H>, H::Error> {
         self.socket.borrow().clone()
     }
+    async fn confirm_deployment(&self) -> Result<(), H::Error> {
+        let observed = self.deployment_state();
+        if observed == DeploymentState::Unknown {
+            // Pre-rollout builds cannot establish a protocol from the API version.
+            return Ok(());
+        }
+        // Another vault may already have confirmed v3. Keep the socket out of
+        // service until the transaction has committed and the result agrees.
+        let stored = self.live()?.confirm_deployment(observed).await?;
+        if stored == observed {
+            return Ok(());
+        }
+        self.state.borrow_mut().deployment_state = observed.merge(stored);
+        let fault = match (observed, stored, self.state.borrow().rollout) {
+            (DeploymentState::V2, DeploymentState::V3, Some(policy)) => {
+                super::version::update_required(policy.first_v3)
+            }
+            _ => Fault::invalid("Failed to persist the negotiated sync protocol"),
+        };
+        Err(H::fault(&self.errors, fault))
+    }
+
     pub async fn open(
         &self,
         connect: impl Future<Output = Result<Option<(u16, String)>, H::Error>>,
@@ -157,8 +191,9 @@ impl<H: Host> Channel<H> {
                     }));
             }
             self.request(Request::Hello, hello).await?;
-            let host = self.live()?;
-            host.start()?;
+            self.confirm_deployment().await?;
+            self.confirmed.set(true);
+            self.live()?.start()?;
             let delay = self.state.borrow().renewal_ms;
             if let Some(delay) = delay {
                 self.live()?.schedule_renewal(delay)?;
@@ -286,6 +321,13 @@ impl<H: Host> Channel<H> {
         input: &H::Body,
         reply: Option<Response<H>>,
     ) -> Result<(), H::Error> {
+        if !self.confirmed.get()
+            && request != Request::Hello
+            && self.state.borrow().rollout.is_some()
+        {
+            self.live()?;
+            return Err(self.connection("sync deployment not yet confirmed"));
+        }
         let required = match request {
             Request::V2(_) => Some(SyncProtocol::V2),
             Request::V3Commit => Some(SyncProtocol::V3),

@@ -10,6 +10,8 @@ struct Trace {
     close_on_send: Cell<bool>,
     expire_on_arm: Cell<bool>,
     fail_cancel: Cell<bool>,
+    confirming: Cell<bool>,
+    confirmation: RefCell<Option<Result<DeploymentState, String>>>,
 }
 impl Trace {
     fn record(&self, event: &'static str) {
@@ -60,6 +62,18 @@ impl Host for Socket {
     }
     fn fault(_: &(), fault: Fault) -> String {
         format!("{fault:?}")
+    }
+    async fn confirm_deployment(
+        &self,
+        observed: DeploymentState,
+    ) -> Result<DeploymentState, String> {
+        std::future::poll_fn(|_| {
+            if self.trace.confirming.get() {
+                return std::task::Poll::Pending;
+            }
+            std::task::Poll::Ready(self.trace.confirmation.take().unwrap_or(Ok(observed)))
+        })
+        .await
     }
     fn start(&self) -> Result<(), String> {
         self.trace.record("start");
@@ -773,4 +787,52 @@ fn a_build_without_rollout_cannot_reopen_a_recorded_v3_deployment() {
     assert!(result.is_err());
     assert_eq!(channel.deployment_state(), DeploymentState::V3);
     assert!(!trace.events.borrow().contains(&"start"));
+}
+
+#[test]
+fn storage_must_confirm_the_protocol_before_any_sync_work_starts() {
+    use DeploymentState::*;
+    let grace = crate::realtime::Rollout {
+        first_v3: "2027.01.01",
+        self_hosted_v2_minimum: Some("2026.12.15"),
+    };
+    for (version, stored, expected) in [
+        ("2026.12.15", Ok(V3), "server_update_required"),
+        ("2027.01.01", Err("disk full".to_owned()), "disk full"),
+        ("2027.01.01", Ok(V2), "Failed to persist"),
+    ] {
+        let (channel, trace) = setup_with_policy(Some(grace), Unknown);
+        trace.confirming.set(true);
+        let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
+        assert!(opening.as_mut().now_or_never().is_none());
+        let mut ack = super::super::tests::frames()["helloAck"].take();
+        ack["apiVersion"] = version.into();
+        channel
+            .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
+            .unwrap();
+        assert!(opening.as_mut().now_or_never().is_none());
+        assert!(channel.negotiated().is_err());
+        assert!(
+            channel
+                .request(Request::States, Value::Null)
+                .now_or_never()
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(*trace.events.borrow(), ["arm", "send", "cancel"]);
+        trace.confirmation.replace(Some(stored));
+        trace.confirming.set(false);
+        assert!(
+            opening
+                .now_or_never()
+                .unwrap()
+                .unwrap_err()
+                .contains(expected)
+        );
+        assert!(channel.negotiated().is_err());
+        assert_eq!(
+            *trace.events.borrow(),
+            ["arm", "send", "cancel", "detach", "disconnect"]
+        );
+    }
 }

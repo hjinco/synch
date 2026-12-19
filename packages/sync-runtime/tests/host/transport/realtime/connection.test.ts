@@ -16,17 +16,24 @@ import {
 } from "../../../support/remote/socket";
 
 describe("SyncRealtimeClient connection health", () => {
-  it("binds the hostname to the endpoint that opened each session across settings changes", async () => {
+  it("binds the hostname and deployment record to the endpoint that opened each session", async () => {
     let base = "https://PREVIEW.API.SYNCH.RUN:443/v1";
-    const app = testPlatform({ getApiBaseUrl: () => base });
+    const confirmDeployment = vi.fn(async (_base: string, protocol: "v2" | "v3") => protocol);
+    const app = testPlatform({ getApiBaseUrl: () => base, confirmDeployment });
     const openSession = vi.fn(async () => testSession());
     const io = socketIO(app, { openSession });
     const token = createToken();
     const opening = io.open(token, 12);
     expect(openSession).toHaveBeenCalledWith(base, token, 12);
     base = "http://localhost:8787/api.synch.run";
-    expect((await opening).hostname).toBe("preview.api.synch.run");
-    expect((await io.open(token, 13)).hostname).toBe("localhost");
+    const first = await opening;
+    expect(first.hostname).toBe("preview.api.synch.run");
+    await first.confirmDeployment("v3");
+    expect(confirmDeployment).toHaveBeenCalledWith("https://PREVIEW.API.SYNCH.RUN:443/v1", "v3");
+    const second = await io.open(token, 13);
+    expect(second.hostname).toBe("localhost");
+    await second.confirmDeployment("v2");
+    expect(confirmDeployment).toHaveBeenCalledWith(base, "v2");
     base = "invalid";
     expect((await io.open(token, 14)).hostname).toBeUndefined();
   });

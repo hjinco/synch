@@ -120,4 +120,18 @@ it.each(["desktop", "mobile"])("upgrades a shared CLI and offline Obsidian %s va
   await final.sync();
   expect(final.network.uploads).toHaveLength(0);
   await check();
+
+  // Both clients start with fresh sockets after the server reports v2 again.
+  await server.downgrade();
+  await native.pull("server_update_required");
+  const blocked = await old.restart();
+  await expect(blocked.runtime.pullOnlyOnce()).rejects.toMatchObject({ code: "server_update_required" });
+  expect(blocked.network.sent.map(text => JSON.parse(text).type)).toEqual(["hello"]);
+  expect(await blocked.store.getCursor()).toBe(4);
+  expect(await blocked.adapter.readBytes("note.md")).toEqual(encode("offline edit"));
+  await server.upgrade();
+  expect(await native.pull()).toBe(4);
+  const resumed = await old.restart();
+  await resumed.runtime.pullOnlyOnce();
+  expect(await resumed.store.getCursor()).toBe(4);
 });

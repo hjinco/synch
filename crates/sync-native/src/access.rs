@@ -162,6 +162,9 @@ impl Access {
         self.token.replace(Some(Rc::new(token)));
         Ok(secret)
     }
+    pub(crate) fn base_url(&self) -> &str {
+        &self.base
+    }
     pub fn socket_url(&self) -> Result<String> {
         transport::socket_url(&self.base, &self.vault).map_err(|s| Error::Local(s.into()))
     }
