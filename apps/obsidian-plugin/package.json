@@ -5,6 +5,7 @@
   "description": "End-to-end encrypted sync for Obsidian vaults.",
   "main": "main.js",
   "scripts": {
+    "bench:wasm": "bun --preload ./test/environment.mjs ./test/wasm-scan.ts",
     "dev": "node ../../scripts/build-sync-wasm.mjs && node esbuild.config.mjs",
     "build": "node ../../scripts/build-sync-wasm.mjs && pnpm run build:bundle",
     "build:bundle": "pnpm run typecheck:src && node esbuild.config.mjs production",

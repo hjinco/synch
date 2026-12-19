@@ -11,5 +11,6 @@
       "@codemirror/state": ["./node_modules/@codemirror/state"]
     }
   },
+  "include": ["src/**/*.ts", "test/wasm-scan.ts"],
   "exclude": []
 }
