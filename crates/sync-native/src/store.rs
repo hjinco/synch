@@ -90,8 +90,6 @@ impl Store {
                 "Replica belongs to another server or vault".into(),
             ));
         }
-        // Additive for replicas created before manifest uploads.
-        tx.execute_batch(include_str!("store/uploads.sql"))?;
         tx.commit()?;
         Ok(Self(Rc::new(Inner {
             db,

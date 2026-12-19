@@ -53,3 +53,10 @@ CREATE INDEX mutation_id ON entries(pending_mutation_id) WHERE pending_mutation_
 CREATE TABLE blobs (id TEXT PRIMARY KEY, hash TEXT NOT NULL, bytes BLOB NOT NULL, entry_id TEXT NOT NULL, cached_at REAL NOT NULL);
 CREATE TABLE markers (id TEXT PRIMARY KEY, path TEXT NOT NULL, revision INTEGER NOT NULL);
 CREATE TABLE journal (id TEXT PRIMARY KEY, intent TEXT NOT NULL, source BLOB, target BLOB);
+CREATE TABLE upload_parts (
+    entry TEXT NOT NULL,
+    mutation TEXT NOT NULL,
+    part TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY(entry, mutation, part)
+) WITHOUT ROWID;

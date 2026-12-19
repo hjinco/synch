@@ -221,7 +221,7 @@ its logical length when known. Manifest size cannot predict assembled size.
 ### Client declaration journal
 
 Before opening a transfer, the [journal](../crates/sync-runtime/src/application/blocks/manifest/journal.rs)
-stores each parent separately in [SQLite](../crates/sync-native/src/store/uploads.sql)
+stores each parent separately in [SQLite](../crates/sync-native/src/store/schema.sql)
 or [Dexie](../apps/obsidian-plugin/src/adapters/dexie-store/database.ts).
 Each part is limited to 384 KiB. The plan records the encoded indexes,
 reuse decisions, sorted child IDs, kinds, lengths, creation intent and new

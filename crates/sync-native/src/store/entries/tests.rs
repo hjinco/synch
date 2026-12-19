@@ -257,10 +257,6 @@ async fn upload_parts_survive_reopen_and_compare_the_pending_owner_and_cursor() 
         .connect(vault.path(), "server", "vault")
         .unwrap();
     put(store.db(), &[edited_file()]).unwrap();
-    // Exercise an existing v1 database without the additive journal table.
-    store.db().execute("DROP TABLE upload_parts", []).unwrap();
-    drop(store);
-    let store = replica.open("server", "vault").unwrap();
     assert!(
         !store
             .write_upload_part("file", "wrong", "cursor", None, "initial")
