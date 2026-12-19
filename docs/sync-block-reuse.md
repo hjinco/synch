@@ -140,8 +140,8 @@ layouts, using 3.48 MiB flat and 3.50 MiB hierarchical.
 - On the CLI, download `A X C D` over an installed `A B C D`. Require one block GET
   for X plus metadata with verified local ranges. Test shifted offsets,
   repeated IDs, a corrupt range, unavailable range reads, a changed source,
-  key rotation and a concurrent local edit. Verify identical output and
-  conflict handling with reuse disabled.
+  [key rotation](sync-key-rotation.md) and a concurrent local edit.
+  Verify identical output and conflict handling with reuse disabled.
 - Run the [page reuse example](#page-reuse) on native Rust and Wasm. Verify
   identical page bytes, IDs, ciphertext and storage generations after a
   move. Check the example counters and PUT counts. Read M12 after removing

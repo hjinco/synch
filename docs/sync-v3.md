@@ -82,7 +82,7 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   cover key selection, legacy sizes, path reuse and targeted reads.
   The [replica test](../tests/sync-e2e/fixed/replica.test.ts) installs
   100 notes across two pages, then closes the gap by fetching only the
-  blocked attachment. Sessions still expose one key version until E13.
+  blocked attachment. The first release supports [one key version](#e2ee).
 - [x] **E04. Replay changes in file selection.** The [v3 queue](../crates/sync-runtime/src/application/blocks/queue/selection.rs)
   saves excluded revisions before advancing the cursor. On re-inclusion
   it checks the latest state of each affected ID in the same snapshot as
@@ -155,12 +155,11 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   If the key is missing, the previous draft and newer file survive until
   a scan with the key recovers the edit. Both simulated hosts use
   IndexedDB in memory. Real-device checks remain in V09.
-- [ ] **E13. Resolve key versions consistently.** Replace fixed key
-  selection in [drafts](../crates/sync-runtime/src/mutation/draft.rs),
-  [sessions](../crates/sync-runtime/src/application/blocks/session.rs)
-  and history with the vault keyring. Follow the [key rules](#e2ee).
-  Test old content under new metadata, an unavailable key and a key
-  change during resume. Keep rotation disabled until these checks pass.
+- [ ] **E13. Verify single-key safety.** Check [drafts](../crates/sync-runtime/src/mutation/draft.rs),
+  [sessions](../crates/sync-runtime/src/application/blocks/session.rs),
+  history and restore against the [key rules](#e2ee). Test missing keys,
+  unsupported metadata and content key versions, and a version mismatch
+  on resume. Preserve local edits and pending work in each case.
 
 #### Upgrade and recovery
 
@@ -178,8 +177,8 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   ID, source identity, base revision, key versions and partition version
   before scanning the upload source. Bind the [declaration journal](#client-declaration-journal)
   to that attempt. Interrupt scanning, declaration and commit separately.
-  Reject late results after a source, reference or key change and verify
-  that a retry reuses only confirmed work.
+  Reject late results if the source, reference or key version no longer
+  matches. Verify that a retry reuses only confirmed work.
 - [ ] **E17. Recover installations outside the next listing.** Reopen
   [pending installs, moves and conflict copies](#interruption-and-installation)
   when the next page omits the entry or a newer revision supersedes it.
@@ -235,17 +234,19 @@ Defer unknown format versions without touching the installed file.
 
 ### E2EE
 
-For renames and restores, use the current metadata key and preserve the
-original content key version. Keep unknown legacy lengths and digests
-unknown. Retain old keys for current files, history and recovery. Defer
-work when a required key is unavailable.
+The first v3 release supports vault key version `1`. Keep metadata and
+content key versions in the authenticated formats. For renames and
+restores, preserve the original content key version. Keep unknown legacy
+lengths and digests unknown.
 
-Recheck key compatibility on resume. After a content key change, use
-fresh IDs for all newly encrypted blocks and pages. A password change
-that only rewraps the key should leave ciphertext intact. Keep paths,
+Defer affected work if a required key is missing or its version is
+unsupported. Never substitute version `1` for an unknown version.
+Authentication failure with an available key still stops the pull.
+Recheck key versions before reusing saved work on resume. Keep paths,
 plaintext digests and content key versions out of transfer fields.
 Review the [authenticated formats](../crates/sync-content/src/crypto/v3.rs)
 and [compatibility vectors](#encoding-vectors) before launch.
+[Multiple keys and rotation](sync-key-rotation.md) are planned after v3.
 
 ## 4. Working memory
 
@@ -680,9 +681,9 @@ Keep the code needed to read and reconcile old journals. The v3 server
 retains legacy accounting, staging cleanup and GC without accepting new
 v2 writes.
 
-Retain [v2 reads](#legacy-reads), metadata authentication and old keys
-for current files, history and recovery. Keep existing encrypted merge
-caches and journals readable. Never upload local recovery ciphertext.
+Retain access to the vault key for [v2 reads](#legacy-reads), history
+and recovery. Continue authenticating legacy metadata. Keep encrypted
+merge caches and journals readable. Never upload local recovery ciphertext.
 
 ### Later transport improvements
 
@@ -782,9 +783,9 @@ and Node. A physical 1 TB test vault is unnecessary.
   with stable IDs, read both revisions, delete one and read the other.
   Swap page-to-block edges in server responses while preserving their
   union and verify that installation fails.
-- Exercise restore and GC races after key rotation. Check that new edits
-  share no blocks or pages across content key versions and that older
-  revisions remain readable.
+- Test an unsupported key version in a revision and a saved transfer.
+  Preserve local files and pending changes. Keep the cursor before the
+  unresolved revision and check that unrelated entries still sync.
 
 Include the [runtime validation cases](sync-runtime.md#validation) in
 client release checks, including verification reads and pending attachments.
