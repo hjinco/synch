@@ -25,6 +25,7 @@ const shared = {
   format: "cjs",
   platform: "browser",
   target: "es2020",
+  charset: "utf8",
   outfile: path.join(releaseDir, "main.js"),
   logLevel: "info",
   sourcemap: production ? false : "inline",
