@@ -4,6 +4,7 @@ import { Device } from "./device";
 import type { Scenario } from "./profiles";
 
 export type Command =
+  | { type: "reconcile"; directory: string; fixture: Fixture }
   | { type: "init"; directory: string; baseUrl: string; cookie: string; vaultId: string; key: number[] }
   | { type: "queue"; paths: string[] }
   | { type: "sync" }
@@ -21,6 +22,15 @@ async function handle(command: Command) {
     await device.connect();
     return { cursor: device.cursor, policy: device.policy };
   }
+  if (command.type === "reconcile") {
+    const { measureReconcile } = await import("./reconcile");
+    return measureReconcile(command.directory, command.fixture);
+  }
+  if (command.type === "close") {
+    await device?.close();
+    device = undefined;
+    return;
+  }
   if (!device) throw new Error("Worker is not initialized");
   switch (command.type) {
     case "queue": await device.queue(command.paths); break;
@@ -37,7 +47,6 @@ async function handle(command: Command) {
       if (await device.store.getCursor() !== command.targetCursor || await device.runtime.hasPendingMutations()) throw new Error("Final state mismatch");
       break;
     }
-    case "close": await device.close(); device = undefined; break;
   }
 }
 let pending = Promise.resolve();

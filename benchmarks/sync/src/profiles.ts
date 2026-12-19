@@ -1,11 +1,15 @@
 export type Client = "node-wasm" | "rust-native";
 export const smokeIds = ["pull-notes-no-delay", "push-mixed-no-delay"];
 export type Runtime = "node" | "cloudflare";
+export const reconcileIds = [
+  "initial-notes-1k", "initial-notes-10k", "initial-notes-50k",
+  "initial-attachments", "initial-mixed", "reopen-unchanged-10k",
+] as const;
 export type Scenario = {
   id: string;
   version: 1;
-  fixture: "bulk" | "notes" | "mixed" | "large" | "large-batch";
-  operation: "pull" | "incremental" | "push";
+  fixture: typeof reconcileIds[number] | "bulk" | "notes" | "mixed" | "large" | "large-batch";
+  operation: "reconcile" | "pull" | "incremental" | "push";
   bandwidth?: import("./bandwidth").BandwidthStep[];
   pageDelayMs: number;
   downloadDelayMs: number;
@@ -43,13 +47,18 @@ export function isMemoryScenario(s: Scenario) {
   return s.fixture === "large" || s.fixture === "large-batch";
 }
 
+const reconcileScenarios: Scenario[] = reconcileIds.map(id => ({
+  ...direct, id, fixture: id, operation: "reconcile",
+}));
+
 export function selectScenarios(suite: string, id?: string) {
-  if (suite !== "smoke" && suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
+  if (suite !== "reconcile" && suite !== "smoke" && suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
   if (id) {
-    const selected = scenarios.find(s => s.id === id);
+    const selected = scenarios.find(s => s.id === id) ?? reconcileScenarios.find(s => s.id === id);
     if (!selected) throw new Error(`Unknown scenario: ${id}`);
     return [selected];
   }
+  if (suite === "reconcile") return reconcileScenarios;
   if (suite === "smoke") return scenarios.filter(s => smokeIds.includes(s.id));
   if (suite === "memory") return scenarios.filter(isMemoryScenario);
   return scenarios.filter(s => !isMemoryScenario(s)).filter(s => suite === "full" || (suite === "bandwidth" ? !!s.bandwidth : s.fixture !== "bulk" && !s.bandwidth));

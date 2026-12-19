@@ -2,7 +2,20 @@ import type { FilesystemVault } from "./vault";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { Scenario } from "./profiles";
+import type { Scenario, reconcileIds } from "./profiles";
+
+const reconcileNotes = {
+  "initial-notes-1k": 1_000,
+  "initial-notes-10k": 10_000,
+  "initial-notes-50k": 50_000,
+  "initial-attachments": 0,
+  "initial-mixed": 10_000,
+  "reopen-unchanged-10k": 10_000,
+} satisfies Record<typeof reconcileIds[number], number>;
+
+function isReconcile(kind: Scenario["fixture"]): kind is typeof reconcileIds[number] {
+  return Object.hasOwn(reconcileNotes, kind);
+}
 
 type Entry = { path: string; size: number; hash: string; seed: number; changed: boolean };
 export type Fixture = { version: 1; kind: Scenario["fixture"]; entries: Entry[]; bytes: number; fingerprint: string };
@@ -12,7 +25,7 @@ function bytesFor(kind: Scenario["fixture"], entry: Omit<Entry, "hash">, changed
   if (kind === "mixed") return entry.path.endsWith(".bin")
     ? new Uint8Array(entry.size).fill(37)
     : new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
-  if (kind === "notes") return new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
+  if (kind === "notes" || (isReconcile(kind) && entry.path.endsWith(".md"))) return new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
   const ascii = entry.path.endsWith(".md");
   const seed = entry.seed + (changed ? 900_000 : 0);
   const period = ascii ? 95 : 256;
@@ -27,7 +40,18 @@ function bytesFor(kind: Scenario["fixture"], entry: Omit<Entry, "hash">, changed
 /** Plaintext recipe matches the previous workloads; IDs and encryption are per-run. */
 export async function materialize(kind: Scenario["fixture"], directory: string): Promise<Fixture> {
   const recipes: Omit<Entry, "hash">[] = [];
-  if (kind === "large" || kind === "large-batch") {
+  if (isReconcile(kind)) {
+    const notes = reconcileNotes[kind];
+    for (let i = 0; i < notes; i++) {
+      const path = `notes/${Math.floor(i / 100)}/note-${i}.md`;
+      recipes.push({ path, size: 4096, seed: i, changed: false });
+    }
+    if (kind === "initial-attachments" || kind === "initial-mixed") {
+      for (let i = 0; i < 100; i++) {
+        recipes.push({ path: `attachments/${i}.bin`, size: 10 * 1024 ** 2, seed: i, changed: false });
+      }
+    }
+  } else if (kind === "large" || kind === "large-batch") {
     for (let i = 0; i < (kind === "large" ? 1 : 4); i++) {
       recipes.push({ path: `attachments/${i}.bin`, size: 100_000_000, seed: i, changed: false });
     }
@@ -44,9 +68,14 @@ export async function materialize(kind: Scenario["fixture"], directory: string):
     for (let i = 0; i < 240; i++) recipes.push({ path: `notes/${String(i).padStart(4, "0")}.md`, size: 4096, seed: i, changed: false });
   }
   const entries: Entry[] = [];
+  const folders = new Set<string>();
   for (const recipe of recipes) {
     const bytes = bytesFor(kind, recipe, false);
-    await mkdir(dirname(join(directory, recipe.path)), { recursive: true });
+    const folder = dirname(join(directory, recipe.path));
+    if (!folders.has(folder)) {
+      await mkdir(folder, { recursive: true });
+      folders.add(folder);
+    }
     await writeFile(join(directory, recipe.path), bytes);
     entries.push({ ...recipe, hash: hash(bytes) });
   }

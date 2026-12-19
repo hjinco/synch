@@ -25,6 +25,9 @@ extern "C" {
     #[wasm_bindgen(extends = crate::store::Tables, typescript_type = "import('../store/ports').SyncStore")]
     #[derive(Clone)]
     pub type Store;
+    #[cfg(feature = "test-support")]
+    #[wasm_bindgen(method, getter, catch, js_name = reconcilePhase)]
+    pub(crate) fn reconcile_phase(this: &Store) -> Result<Option<js_sys::Function>, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(crate) async fn close(this: &Store) -> Result<(), JsValue>;
 

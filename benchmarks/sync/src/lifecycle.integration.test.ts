@@ -7,7 +7,7 @@ import { startServer } from "@synch/sync-testkit/server";
 import { Worker } from "./worker";
 import { runSample } from "./runner";
 import { root } from "./cli";
-import { scenarios } from "./profiles";
+import { scenarios, selectScenarios } from "./profiles";
 
 it("reaps a failed client worker and supports repeated disposal", async () => {
   const worker = new Worker();
@@ -69,3 +69,24 @@ it("kills a timed-out sync worker while leaving the owned server available for c
     expect((await fetch(`${server.baseUrl}/health`)).ok).toBe(true);
   } finally { await worker.close(); await server.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+for (const id of ["initial-notes-1k", "reopen-unchanged-10k"]) {
+  it(`runs and verifies ${id} locally in an isolated worker`, async () => {
+    const [scenario] = selectScenarios("reconcile", id);
+    const sample = await runSample(root, "node", scenario, false);
+    expect(sample.error).toBeNull();
+    expect(sample.status).toBe("passed");
+    expect(sample.policy).toBeNull();
+    expect(sample.preparationPhasesMs?.server).toBeUndefined();
+    const initial = id === "initial-notes-1k";
+    expect(sample.metrics).toMatchObject({
+      filesScanned: initial ? 1000 : 10000,
+      filesQueuedForUpsert: initial ? 1000 : 0,
+      filesQueuedForDelete: 0,
+      readBytes: initial ? 4096000 : 0,
+    });
+    expect(sample.metrics?.totalMs).toBeGreaterThan(0);
+    expect(sample.metrics?.hashingMs).toBeDefined();
+    expect(sample.metrics?.commitMs).toBeDefined();
+  });
+}

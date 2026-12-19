@@ -1,0 +1,47 @@
+# Offline reconcile benchmark
+
+Build both Wasm modules after changing Rust. Run from the repository root.
+
+```sh
+pnpm build:wasm
+pnpm bench:sync -- --suite reconcile --output "$PWD/benchmark-results/reconcile.json"
+```
+
+For optimization work, start with the 10k scenario. Estimate run-to-run variation
+with two copies of the same commit, then compare a change against that commit.
+
+```sh
+pnpm bench:sync:compare -- --scenario initial-notes-10k --base HEAD --candidate HEAD --warmup 1 --iterations 11 --output "$PWD/benchmark-results/reconcile-aa.json"
+pnpm bench:sync:compare -- --scenario initial-notes-10k --base HEAD --candidate working-tree --warmup 1 --iterations 11 --output "$PWD/benchmark-results/reconcile-ab.json"
+```
+
+The comparison runner alternates the order of the two revisions. Each sample
+uses a fresh Node/Wasm process, filesystem vault and in-memory store. Rehearsals
+are excluded from medians. The OS page cache is uncontrolled and fixture writes
+may warm it. A fresh store models first use, without simulating a cold disk.
+
+| Scenario | Local files | Initial state |
+| --- | --- | --- |
+| `initial-notes-1k`, `initial-notes-10k`, `initial-notes-50k` | 1k, 10k or 50k Markdown files of 4 KiB | Empty |
+| `initial-attachments` | 100 binary files of 10 MiB | Empty |
+| `initial-mixed` | 10k notes and 100 attachments | Empty |
+| `reopen-unchanged-10k` | 10k notes | Clean entries seeded with matching hashes, sizes and modification times |
+
+Only the local `reconcileOnce()` call is timed. The worker has no server.
+Fixture creation, store preparation, attachment and verification are outside
+the timer. Verification checks paths, contents, local hashes, counts and
+pending mutations. Compare only complete, passing runs.
+
+- List includes directory traversal and file stats. Hashing includes file reads
+  and uses elapsed time across concurrent tasks. Prepare changes includes
+  mutation creation. Store transaction time overlaps commit. Other includes
+  host metadata conversion and work outside the timed phases.
+- Rust phase markers are compiled into the test Wasm module only. Older
+  revisions without markers show dashes. Rebuild if unexpected dashes appear.
+- Files/s and read MiB/s use the full reconcile duration. The latter can be
+  zero for an unchanged vault. RSS and JavaScript memory are sampled every
+  20 ms. The event loop measurement reports the largest delay beyond a 10 ms
+  timer interval. Short spikes may be missed.
+- Node filesystem traversal and an in-memory store differ from Obsidian's
+  indexed file listing and Dexie. Event loop delays here describe the Node
+  worker and cannot predict renderer frame times.

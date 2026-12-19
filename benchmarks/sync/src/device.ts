@@ -1,3 +1,4 @@
+import { benchmarkSelection } from "./selection";
 import { createSyncAccess, type SyncRequestDeps } from "@synch/sync-transport/access";
 import * as runtime from "@synch/sync-runtime";
 import * as testing from "@synch/sync-runtime/testing";
@@ -119,16 +120,7 @@ export class Device {
       ...createSyncAccess(requests),
       createWebSocket: (url, protocols) => this.transport.createWebSocket(url, protocols),
       getRemoteVaultKey: () => key, getConfigDir: () => ".obsidian",
-      // Use the same selection for both checkouts, even when product defaults change.
-      getSyncFileRules: () => ({
-        includeImages: true, includeAudio: true, includeVideos: true, includePdf: true,
-        includeOtherFiles: true, excludedFolders: [], includedHiddenFolders: [],
-      }),
-      getVaultConfigSyncRules: () => ({
-        enabled: false, mainSettings: true, appearance: true, themesAndSnippets: true,
-        hotkeys: true, corePluginList: true, corePluginData: true, communityPluginList: false,
-        communityPluginFiles: false, communityPluginData: false,
-      }),
+      ...benchmarkSelection,
       shouldDeferSyncWork: () => this.deferred, hasActiveRemoteVaultSession: () => true, isOffline: () => false,
       diagnostics: {
         record: event => { if (this.measuring && event.type === "file_sync_completed") this.metrics.fileCompleted(event.path); },

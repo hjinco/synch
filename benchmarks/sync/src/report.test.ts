@@ -113,3 +113,79 @@ describe("durable comparison results", () => {
     expect(successful(report())).toBe(true);
   });
 });
+
+describe("offline reconcile results", () => {
+  function offline(id = "initial-notes-1k") {
+    const value = report();
+    value.options.isolation = "fresh-process/local-store";
+    const group = value.scenarios[0];
+    group.client = "node-wasm";
+    group.scenario = selectScenarios("reconcile", id)[0];
+    const sample = group.samples[0];
+    sample.policy = null;
+    const reopen = id === "reopen-unchanged-10k";
+    const files = reopen ? 10000 : 1000;
+    const changed = reopen ? 0 : files;
+    sample.fixture = { fingerprint: "d".repeat(64), files, bytes: files * 4096, changedBytes: changed * 4096 };
+    sample.metrics = {
+      totalMs: 100, filesApplied: 0, filesScanned: files, filesQueuedForUpsert: changed, filesQueuedForDelete: 0,
+      listMs: 10, readCalls: changed, statCalls: files, readBytes: changed * 4096,
+      storeTransactions: reopen ? 0 : 2, storeRowsWritten: changed, storeWriteMs: reopen ? 0 : 5,
+      sampledRssIncreaseBytes: 1024 ** 2, maxEventLoopDelayMs: 6,
+      filesPerSec: files * 10, effectiveMiBPerSec: changed * 4096 * 10 / 1024 ** 2,
+    };
+    return value;
+  }
+  it("renders local phase and resource medians, excluding rehearsals and allowing older engines", () => {
+    const base = offline();
+    const group = base.scenarios[0];
+    base.options.warmup = 1;
+    const rehearsal = structuredClone(group.samples[0]);
+    rehearsal.rehearsal = true;
+    rehearsal.metrics!.listMs = 80;
+    group.samples.unshift(rehearsal);
+    const candidate = structuredClone(base);
+    Object.assign(candidate.scenarios[0].samples[1].metrics!, {
+      totalMs: 80, loadEntriesMs: 1, selectionMs: 2, hashingMs: 30, prepareChangesMs: 20, commitMs: 15,
+    });
+    const text = renderReport({ schemaVersion: 1, kind: "comparison", base, candidate });
+    expect(text).toContain("-20.0%");
+    expect(text).toContain("| initial-notes-1k | Base | 10.0 | — | — | — | — | — | — | 5.0 |");
+    expect(text).toContain("| initial-notes-1k | Candidate | 10.0 | 1.0 | 2.0 | 30.0 | 20.0 | 15.0 | 2.0 | 5.0 |");
+    expect(text).not.toContain("First note event");
+    expect(renderReport(offline("reopen-unchanged-10k"))).toContain("| Run | 100000.0 | 0.0 | 0.0 |");
+  });
+  it("takes the median of residuals computed from each sample", () => {
+    const value = offline();
+    const group = value.scenarios[0];
+    const sample = group.samples[0];
+    group.samples = [[100, 75], [120, 80], [200, 60]].map(([totalMs, hashingMs]) => ({
+      ...sample,
+      metrics: { ...sample.metrics!, totalMs, hashingMs, loadEntriesMs: 1, selectionMs: 2, prepareChangesMs: 3, commitMs: 10 },
+    }));
+    value.options.iterations = 3;
+    // Residuals are 0 (clamped), 14 and 114. Subtracting medians would give 19.
+    expect(renderReport(value)).toContain("| 75.0 | 3.0 | 10.0 | 14.0 | 5.0 |");
+    group.samples.length = 1;
+    value.options.iterations = 1;
+    expect(renderReport(value)).toContain("| 75.0 | 3.0 | 10.0 | 0.0 | 5.0 |");
+  });
+  it("rejects mixed server semantics, incomplete scans and invalid phase metrics", () => {
+    for (const mutate of [
+      (r: Report) => { r.runtime = "cloudflare"; },
+      (r: Report) => { r.options.isolation = "fresh-process/prepared-session"; },
+      (r: Report) => { r.scenarios[0].client = "rust-native"; },
+      (r: Report) => { r.scenarios[0].samples[0].metrics!.filesQueuedForUpsert = 0; },
+      (r: Report) => { r.scenarios[0].samples[0].metrics!.filesQueuedForDelete = 1; },
+      (r: Report) => { delete r.scenarios[0].samples[0].metrics!.listMs; },
+      (r: Report) => { r.scenarios[0].samples[0].metrics!.commitMs = Infinity; },
+    ]) {
+      const value = offline();
+      mutate(value);
+      expect(() => validateReport(value)).toThrow("Invalid");
+    }
+    const transfer = report();
+    transfer.scenarios[0].samples[0].policy = null;
+    expect(() => validateReport(transfer)).toThrow("Invalid");
+  });
+});

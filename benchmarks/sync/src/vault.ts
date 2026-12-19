@@ -39,8 +39,8 @@ export class FilesystemVault implements SyncVaultAdapter {
         const path = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (entry.isDirectory()) await walk(path);
         else if (entry.isFile()) {
-          const info = await stat(this.path(path));
-          files.push({ path, size: info.size, mtime: info.mtimeMs, readBytes: () => this.readBytes(path) });
+          const info = await this.statFile(path);
+          files.push({ path, size: info.size, mtime: info.mtime, readBytes: () => this.readBytes(path) });
         }
       }
     };

@@ -8,7 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-test-support = []
+test-support = ["sync-runtime/test-support"]
 
 [dependencies]
 sync-content = { path = "../sync-content" }

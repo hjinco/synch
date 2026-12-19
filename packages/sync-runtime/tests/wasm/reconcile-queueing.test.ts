@@ -11,6 +11,20 @@ import { createRecorder } from "./event-helpers";
 import { createScan, localFile } from "../support/scenarios/operations";
 
 describe("Reconcile queueing", () => {
+  it("marks benchmark phases around reads and the completed commit", async ({ store }) => {
+    const marks: string[] = [];
+    Object.assign(store, { reconcilePhase: (name: string) => { marks.push(name); } });
+    const file = localFile("note.md", encodeUtf8("note"));
+    const scan = createScan(store, {
+      scanner: { listFiles: async () => [{
+        ...file, readBytes: () => { marks.push("read"); return file.readBytes(); },
+      }] },
+    });
+    await scan.reconcileOnce();
+    expect(marks).toEqual(["loadEntriesMs", "selectionMs", "hashingMs", "read", "prepareChangesMs", "commitMs", "done"]);
+    expect(await store.listDirtyEntries()).toHaveLength(1);
+  });
+
   it("passes only numeric stat fields from a host file to Wasm", async ({ store }) => {
     const file = localFile("Notes/edited.md", encodeUtf8("updated"));
     const hostFile = { ...file, toJSON() { throw new Error("Unexpected file serialization"); } };

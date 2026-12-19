@@ -274,6 +274,13 @@ type Scanner = Io<Listing>;
 impl Scan for Scanner {
     type Error = JsValue;
     type Local = Self;
+    #[cfg(feature = "test-support")]
+    fn phase(&self, name: &str) -> Result<(), JsValue> {
+        if let Some(mark) = self.tables.reconcile_phase()? {
+            mark.call1(&self.tables, &name.into())?;
+        }
+        Ok(())
+    }
     async fn yield_if_needed(&self) -> Result<(), JsValue> {
         self.source.yield_if_needed().await
     }

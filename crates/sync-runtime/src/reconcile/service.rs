@@ -88,6 +88,11 @@ pub trait Scan {
     type Error;
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
+    /// Phase starts for the isolated benchmark host. The final marker closes the commit.
+    #[cfg(feature = "test-support")]
+    fn phase(&self, _name: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
     /// Browser hosts can return control to the UI between CPU-bound batches.
     async fn yield_if_needed(&self) -> Result<(), Self::Error> {
         Ok(())
@@ -342,8 +347,12 @@ pub(crate) async fn attempt<S: Scan>(
     }
     files.exclude(io, rules, &mut exclusions).await?;
     check()?;
+    #[cfg(feature = "test-support")]
+    io.phase("loadEntriesMs")?;
     let entries = io.entries().await?;
     check()?;
+    #[cfg(feature = "test-support")]
+    io.phase("selectionMs")?;
     let mut changes = Changes::default();
     let entries = protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
     check()?;
@@ -381,8 +390,12 @@ pub(crate) async fn attempt<S: Scan>(
         }
         requested.push(file);
     }
+    #[cfg(feature = "test-support")]
+    io.phase("hashingMs")?;
     let hashes = hashes(io, &requested, options.concurrency, &check).await?;
     check()?;
+    #[cfg(feature = "test-support")]
+    io.phase("prepareChangesMs")?;
     let now = io.local().now();
     // Match missing files in scan order. An exact owner always wins.
     let mut candidates = HashMap::<&str, VecDeque<usize>>::new();
@@ -500,6 +513,8 @@ pub(crate) async fn attempt<S: Scan>(
         }
     }
     let plan = changes.plan(&entries);
+    #[cfg(feature = "test-support")]
+    io.phase("commitMs")?;
     summary.canceled_deletes = plan
         .commit(io, &watch, || {
             check()?;
@@ -507,5 +522,7 @@ pub(crate) async fn attempt<S: Scan>(
             Ok(())
         })
         .await?;
+    #[cfg(feature = "test-support")]
+    io.phase("done")?;
     Ok(summary)
 }
