@@ -1,7 +1,7 @@
 # Sync compatibility vectors
 
 Run `pnpm -C packages/sync-runtime test`,
-`pnpm -C packages/vault-crypto test` and `cargo test --workspace`
+`pnpm -C packages/vault-crypto test` and `pnpm test:rust`
 from the workspace root. The TypeScript suite checks the Wasm build and
 the Rust suite checks the native primitives.
 Other clients can read the same UTF-8 JSON files directly.
@@ -16,12 +16,12 @@ for native and Wasm. Finish a 100-byte request before enabling measurements.
 Retain 7 bytes, enable again through a peer and retain 3 more. Queue a 512 MiB
 request followed by 1 byte, then cancel both before release.
 An independent budget stays idle throughout.
-Run `cargo test --locked -p sync-resources` for byte admission, scheduling
+Run `cargo nextest run --locked -p sync-resources` for byte admission, scheduling
 and transfer queues.
 
 ## Encryption
 
-Run `cargo test --locked -p sync-content` to exercise the native vectors,
+Run `cargo nextest run --locked -p sync-content` to exercise the native vectors,
 upload preparation, verified downloads and v2 upload response handling.
 
 [crypto.json](crypto.json) includes envelopes captured from commit
@@ -114,7 +114,7 @@ The vectors check per-entry retries, duplicate IDs within a batch, stale revisio
 deletion, recreation and cursor bounds. They omit timestamps and error wording.
 
 ```sh
-cargo test --locked -p sync-runtime replication_contract
+cargo nextest run --locked -p sync-runtime replication_contract
 pnpm -C apps/api exec vitest run --config ./vitest.unit.config.mts replication-contract
 ```
 
@@ -132,7 +132,7 @@ matches the complete request text for its automatic response.
 
 [decisions.json](decisions.json) pairs inputs with expected decisions.
 Preserve Unicode, byte order marks, and line endings in merge cases.
-Run `cargo test --workspace --locked` for the [pull window vectors](../../../../crates/sync-runtime/src/pull/tests.rs),
+Run `pnpm test:rust` for the [pull window vectors](../../../../crates/sync-runtime/src/pull/tests.rs),
 [push queue vectors](../../../../crates/sync-runtime/src/push/queue/tests.rs),
 and [other native decisions](../../../../crates/sync-runtime/src/test_support/decisions.rs).
 The runtime tests exercise the bundled Wasm bindings through the host.

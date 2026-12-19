@@ -31,7 +31,7 @@ Keep production defaults and wire behavior stable during this phase.
   retained bytes and queue depth, plus grants, waits, cancellations and
   evictions. [Admission tests](../crates/sync-resources/src/memory/metrics_tests.rs)
   cover short peaks, cloned handles, cache pressure and cancellation under
-  both policies. Verify with `cargo test --locked -p sync-resources memory::`.
+  both policies. Verify with `cargo nextest run --locked -p sync-resources memory::`.
 - [x] **F02. Expose local measurements.** The [native](../crates/sync-native/src/session/metrics_tests.rs)
   and [Wasm](../packages/sync-runtime/tests/wasm/admission.test.ts) tests
   match the [same counters and peaks](../packages/sync-runtime/tests/fixtures/admission.json)
@@ -62,11 +62,11 @@ Keep production defaults and wire behavior stable during this phase.
   cover stalled transfers, sustained edits, late workers and cancellation.
   [Fairness tests](../crates/sync-resources/tests/stages/fairness.rs) alternate
   resource pressure. [Native sessions](../crates/sync-native/src/session/metrics_tests.rs)
-  share capacity and cancel independently. Run `cargo test --locked -p sync-resources --test stages`.
+  share capacity and cancel independently. Run `cargo nextest run --locked -p sync-resources --test stages`.
   The [resource crate](../crates/sync-resources/src/lib.rs) now owns admission,
   buffers, scheduling and transfer concurrency. Run
-  `cargo test --locked -p sync-resources` independently and
-  `cargo test --locked -p sync-content --test transfer` for the v2 boundary.
+  `cargo nextest run --locked -p sync-resources` independently and
+  `cargo nextest run --locked -p sync-content --test transfer` for the v2 boundary.
 - [x] **F07. Bound the pipeline.** The [pipeline](../crates/sync-resources/src/memory/pipeline.rs)
   limits waiting descriptors and live payloads separately across sessions.
   [Stage tests](../crates/sync-resources/tests/stages/pipeline.rs) stall reads,

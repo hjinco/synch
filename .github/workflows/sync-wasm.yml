@@ -26,7 +26,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - run: cargo test --workspace --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.152
+      - run: cargo nextest run --workspace --locked
+      - run: cargo test --doc --workspace --locked
       - uses: ./.github/actions/setup-sync-wasm
         with:
           build: "true"

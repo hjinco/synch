@@ -45,9 +45,12 @@ The vault holds temporary files for atomic installation and interrupted merges. 
 
 ## Development
 
+Install [cargo-nextest](../../CONTRIBUTING.md#run-rust-tests) for the test suite.
+
 ```sh
 cargo run --locked -p synch-cli -- --help
-cargo test --locked -p synch-cli -p sync-native
+cargo nextest run --locked -p synch-cli -p sync-native
+cargo test --doc --locked -p synch-cli -p sync-native
 pnpm build:cli
 ```
 

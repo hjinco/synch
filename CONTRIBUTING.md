@@ -99,10 +99,26 @@ pnpm install --frozen-lockfile
 pnpm build:wasm
 ```
 
-The plugin build and dev commands regenerate Wasm automatically. Build the native CLI with `pnpm build:cli` and run its tests with `cargo test --locked -p synch-cli -p sync-native`.
+The plugin build and dev commands regenerate Wasm automatically. Build the native CLI with `pnpm build:cli`.
 Before running tests, type checks or benchmarks directly, run `pnpm build:wasm`
 after cloning, switching revisions or changing Rust. Restart a running dev
 server after Rust changes. API-only development does not require Rust.
+
+## Run Rust tests
+
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/)
+once with `brew install cargo-nextest` on macOS or
+`cargo install cargo-nextest --locked` with Cargo.
+
+Run `pnpm test:rust` from the workspace root to run unit and integration
+tests with nextest, followed by doctests with Cargo. For a shorter feedback
+loop, select a package, target and test name directly.
+
+```sh
+cargo nextest run --locked -p sync-runtime --lib scheduled::stale
+```
+
+For the CLI subset, see [CLI development](apps/cli/README.md#development).
 
 ## Prepare the Obsidian release source
 

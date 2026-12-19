@@ -20,6 +20,7 @@
     "sync:api-lockfile": "node ./scripts/sync-api-lockfile.mjs",
     "check:api-lockfile": "node ./scripts/sync-api-lockfile.mjs --check",
     "test": "pnpm -r --parallel --if-present --filter \"!@synch/api\" run test",
+    "test:rust": "cargo nextest run --workspace --locked && cargo test --doc --workspace --locked",
     "test:api": "pnpm -C apps/api test:integration:cloudflare",
     "test:affected": "pnpm -r --parallel --if-present --filter \"...[origin/main]\" run test",
     "typecheck": "pnpm -r --if-present typecheck",

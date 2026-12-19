@@ -53,7 +53,7 @@ to its regression tests and record any remaining limitation. Keep the
 supported [v2 paths](#legacy-compatibility) working. Use simulated hosts
 during development. Run V09 on real devices after v3 is feature complete.
 
-Run targeted Rust tests with `cargo test --locked -p sync-runtime <filter>`.
+Run targeted Rust tests with `cargo nextest run --locked -p sync-runtime <filter>`.
 For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
 [isolated v3 builds](sync-runtime.md#phase-1-exit-check) and
 `pnpm build:wasm` followed by `pnpm -C tests/sync-e2e test:e2e` for v2.
