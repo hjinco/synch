@@ -1,5 +1,6 @@
 use super::*;
 use http::{Child, Intent, MemberKind, ObjectKind};
+use journal::{Journal, Parent, Plan, Sent};
 use serde_json::Value;
 use sync_content::v3::{MAX_PAGES, PAGE_SIZE};
 const BATCH_SIZE: usize = 256;
@@ -47,7 +48,7 @@ pub(super) struct Transfer<'a, 't, H: Host, T, S> {
     target: &'a File,
     upload: http::Upload,
     manifest: &'a Manifest,
-    origins: &'a [Origin],
+    journal: Journal<'a, 't, H, T>,
     source: &'a S,
     size: usize,
 }
@@ -65,7 +66,7 @@ impl<
         target: &'a File,
         upload: http::Upload,
         manifest: &'a Manifest,
-        origins: &'a [Origin],
+        journal: Journal<'a, 't, H, T>,
         source: &'a S,
     ) -> Self {
         Self {
@@ -73,7 +74,7 @@ impl<
             target,
             upload,
             manifest,
-            origins,
+            journal,
             source,
             size: manifest.encode().len() + OVERHEAD,
         }
@@ -109,40 +110,55 @@ impl<
         Ok(plan)
     }
 
-    async fn children(&self) -> Result<(MemberKind, Vec<Child>), H::Error> {
-        match self.manifest.members() {
-            Members::Blocks(records) => {
+    pub(super) async fn prepare(
+        &mut self,
+        origins: Vec<Origin>,
+        fresh: &upload::Fresh,
+    ) -> Result<Plan, H::Error> {
+        self.journal.backup(fresh).await?;
+        let mut hashes = Vec::new();
+        let mut objects = 1; // root
+        let children = match self.manifest.members() {
+            Members::Blocks(records) if records.len() == origins.len() => {
                 let creates = records
                     .iter()
-                    .zip(self.origins)
+                    .zip(&origins)
                     .filter_map(|(b, o)| (*o == Origin::Fresh).then_some(b.id))
                     .collect();
-                Ok((MemberKind::Block, blocks(records, &creates)))
+                blocks(records, &creates)
             }
-            Members::Pages(pages) => {
+            Members::Pages(pages) if pages.len() == origins.len() => {
                 let mut children = Vec::with_capacity(pages.len());
                 for (i, d) in pages.iter().enumerate() {
                     let plan = self.page(i).await?;
-                    let fresh = self.origins[i] == Origin::Fresh;
+                    let fresh = origins[i] == Origin::Fresh;
+                    let members = blocks(plan.page.records(), &plan.creates);
+                    if fresh {
+                        objects += members.iter().filter(|c| c.intent == Intent::New).count();
+                    }
+                    let records = plan.page.encode();
                     children.push(Child {
                         blob_id: d.id,
                         kind: MemberKind::Page,
-                        size_bytes: plan.page.encode().len() + OVERHEAD,
+                        size_bytes: records.len() + OVERHEAD,
                         intent: if fresh { Intent::New } else { Intent::Reuse },
-                        page_members: fresh.then(|| {
-                            plan.page
-                                .records()
-                                .iter()
-                                .map(|b| b.id)
-                                .collect::<BTreeSet<_>>()
-                                .len()
-                        }),
+                        page_members: fresh.then_some(members.len()),
                     });
+                    let row = Parent::new(records, plan.origins, members);
+                    hashes.push(self.journal.save_page(d.id, &row).await?);
                 }
                 children.sort_unstable_by_key(|c| c.blob_id);
-                Ok((MemberKind::Page, children))
+                children
             }
-        }
+            _ => return Err(H::invalid("Manifest plan does not match revision")),
+        };
+        objects += children.iter().filter(|c| c.intent == Intent::New).count();
+        let plan = Plan {
+            root: Parent::new(self.manifest.encode(), origins, children),
+            pages: hashes,
+        };
+        self.journal.ready(&plan, objects).await?;
+        Ok(plan)
     }
 
     async fn declare(&self, parent: Id, children: &[Child]) -> Result<(), H::Error> {
@@ -156,7 +172,10 @@ impl<
                 .map_err(|_| H::invalid("Invalid missing IDs"))?;
             // All declarations precede the first object PUT. A shared block
             // may be missing under several parents but has only one creator.
-            if reply["nextBatch"] != batch + 1
+            let next = reply["nextBatch"].as_u64().unwrap_or_default() as usize;
+            if !(batch + 1..=children.len().div_ceil(BATCH_SIZE)).contains(&next)
+                || (next != batch + 1 && reply["replay"] != true)
+                || missing.iter().collect::<BTreeSet<_>>().len() != missing.len()
                 || missing
                     .iter()
                     .any(|id| !chunk.iter().any(|c| c.blob_id == *id))
@@ -170,8 +189,11 @@ impl<
         Ok(())
     }
 
-    async fn declarations(&self) -> Result<(), H::Error> {
-        let (kind, children) = self.children().await?;
+    async fn begin(&self, children: &[Child]) -> Result<(), H::Error> {
+        let kind = match self.manifest.members() {
+            Members::Blocks(_) => MemberKind::Block,
+            Members::Pages(_) => MemberKind::Page,
+        };
         let r = self.target.revision;
         let request = self
             .upload
@@ -195,14 +217,21 @@ impl<
         {
             return Err(H::invalid("Invalid manifest reservation"));
         }
-        self.declare(self.upload.root, &children).await?;
+        Ok(())
+    }
+
+    async fn declarations(&self, plan: &Plan) -> Result<(), H::Error> {
+        let children = &plan.root.children;
+        self.declare(self.upload.root, children).await?;
         if let Members::Pages(pages) = self.manifest.members() {
             let indices: BTreeMap<_, _> =
                 pages.iter().enumerate().map(|(i, d)| (d.id, i)).collect();
             for child in children.iter().filter(|c| c.intent == Intent::New) {
-                let plan = self.page(indices[&child.blob_id]).await?;
-                self.declare(child.blob_id, &blocks(plan.page.records(), &plan.creates))
-                    .await?;
+                let i = *indices
+                    .get(&child.blob_id)
+                    .ok_or_else(|| H::invalid("Unknown page parent"))?;
+                let (_, members) = self.journal.page(plan, self.manifest, i).await?;
+                self.declare(child.blob_id, &members).await?;
             }
         }
         Ok(())
@@ -210,7 +239,13 @@ impl<
 
     /// Inspect only this object's parent. A pending storage write or an
     /// incomplete status response is never evidence that a PUT can be retried.
-    async fn confirmed(&self, id: Id, parent: Option<Id>, size: usize) -> Result<bool, H::Error> {
+    async fn confirmed(&self, sent: &Sent) -> Result<bool, H::Error> {
+        let id = sent.id;
+        let (parent, kind) = match sent.kind {
+            ObjectKind::Block { page } => (page, "block"),
+            ObjectKind::Page => (None, "page"),
+            ObjectKind::Manifest => (None, "manifest"),
+        };
         let mut after = None;
         let key = id.to_string();
         for batch in 0..PAGE_SIZE.div_ceil(BATCH_SIZE) {
@@ -234,14 +269,22 @@ impl<
                     .and_then(|rows| rows.iter().find(|c| c["blobId"] == key))
             };
             if let Some(object) = object {
-                if object["sizeBytes"] != size {
+                if object["sizeBytes"] != sent.size || object["kind"] != kind {
                     break;
                 }
-                return match object["state"].as_str() {
-                    Some("live") => Ok(true),
-                    Some("missing") => Ok(false),
-                    _ => Err(H::invalid("Unresolved manifest object write")),
+                let live = match object["state"].as_str() {
+                    Some("live") => true,
+                    Some("missing") => false,
+                    _ => return Err(H::invalid("Unresolved manifest object write")),
                 };
+                // Detect a rolled-back cursor before sealing another body
+                // for an ID that the server may already have accepted.
+                if self.journal.remaining() > sync_content::v3::MAX_BLOCKS + MAX_PAGES
+                    || status["missingCount"] != self.journal.remaining() + usize::from(!live)
+                {
+                    return Err(H::invalid("Manifest progress disagrees with journal"));
+                }
+                return Ok(live);
             }
             let cursor = format!("{}.{parent_id}.{batch}", self.upload.transfer);
             if status["after"] != cursor {
@@ -252,42 +295,61 @@ impl<
         Err(H::invalid("Missing manifest object status"))
     }
 
-    async fn put(&self, id: Id, kind: ObjectKind, bytes: H::Bytes) -> Result<(), H::Error> {
+    async fn put(&mut self, id: Id, kind: ObjectKind, bytes: H::Bytes) -> Result<(), H::Error> {
         let bytes = self.engine.grant()?.track(bytes)?;
-        let parent = match kind {
-            ObjectKind::Block { page } => page,
-            _ => None,
-        };
-        let request = self
-            .upload
-            .put(
+        let checksum = self
+            .engine
+            .stage(ResourceStage::Cpu, async {
+                Ok(FileDigest::from_buffer(&*bytes).sha256)
+            })
+            .await?;
+        self.journal
+            .sending(Sent {
                 id,
                 kind,
-                bytes.len(),
-                self.engine
-                    .stage(ResourceStage::Cpu, async {
-                        Ok(FileDigest::from_buffer(&*bytes).sha256)
-                    })
-                    .await?,
-            )
+                size: bytes.len(),
+                checksum,
+            })
+            .await?;
+        self.send_body(bytes).await
+    }
+
+    async fn send_body(&self, bytes: Charged<H::Bytes>) -> Result<(), H::Error> {
+        let sent = self
+            .journal
+            .last()
+            .ok_or_else(|| H::invalid("Missing object cursor"))?;
+        let request = self
+            .upload
+            .put(sent.id, sent.kind, sent.size, sent.checksum)
             .map_err(H::invalid)?;
+        let cache = self.engine.host.cache()?;
+        let mut retry = upload::RetryBody {
+            cache: &cache,
+            vault: &self.engine.vault.to_string(),
+            root: &sent.id.to_string(),
+            metadata: &self.journal.cache_scope(),
+            bytes: Some(bytes),
+        };
         // Retain just this ciphertext while resolving an ambiguous PUT.
         for attempt in 0..2 {
             let result = self
                 .engine
-                .send(&self.target.path, true, &request, Some(&bytes))
+                .send(&self.target.path, true, &request, retry.bytes.as_deref())
                 .await;
             match result {
                 Ok(Reply::Json(v))
                     if self.valid(&v) && v["phase"] == "open" && v["objectState"] == "live" =>
                 {
+                    retry.bytes = None;
                     return Ok(());
                 }
                 Err(e) if attempt == 1 => return Err(e),
                 Err(_) => {}
                 _ => return Err(H::invalid("Unconfirmed manifest object")),
             }
-            if self.confirmed(id, parent, bytes.len()).await? {
+            if self.confirmed(sent).await? {
+                retry.bytes = None;
                 return Ok(());
             }
         }
@@ -295,7 +357,8 @@ impl<
     }
 
     async fn records(
-        &self,
+        &mut self,
+        skip: &mut Option<Id>,
         records: &[Block],
         origins: &[Origin],
         mut offset: u64,
@@ -305,6 +368,13 @@ impl<
             return Err(H::invalid("Invalid manifest origins"));
         }
         for (&block, origin) in records.iter().zip(origins) {
+            if skip.is_some() {
+                if *origin == Origin::Fresh && *skip == Some(block.id) {
+                    *skip = None;
+                }
+                offset += u64::from(block.length);
+                continue;
+            }
             if offset != 0 {
                 self.engine.boundary(&self.target.path, true).await?;
             }
@@ -340,51 +410,125 @@ impl<
         Ok(())
     }
 
-    pub(super) async fn run(&self) -> Result<(), H::Error> {
-        let count = match self.manifest.members() {
-            Members::Blocks(b) => b.len(),
-            Members::Pages(p) => p.len(),
-        };
-        if self.origins.len() != count || self.manifest.key_version() != self.engine.version {
-            return Err(H::invalid("Manifest plan does not match revision"));
+    pub(super) async fn run(mut self, plan: Plan) -> Result<(), H::Error> {
+        self.begin(&plan.root.children).await?;
+        self.declarations(&plan).await?;
+        self.objects(&plan, None).await
+    }
+
+    /// A cursor is written before each PUT. All earlier objects have been
+    /// acknowledged. Only this object may need an identical ciphertext retry.
+    pub(super) async fn resume(mut self, status: &Value, plan: &Plan) -> Result<bool, H::Error> {
+        if !self.valid(status) || status["expectedMembers"] != plan.root.children.len() {
+            return Err(H::invalid("Wrong manifest reservation"));
         }
-        self.declarations().await?;
-        let cipher = self
-            .engine
-            .host
-            .cipher()
-            .v3(self.engine.vault, self.engine.version);
+        let skip = if let Some(sent) = self.journal.last() {
+            let cache = self.engine.host.cache()?;
+            let id = sent.id.to_string();
+            if self.confirmed(sent).await? {
+                cache.forget(&id);
+            } else {
+                let Some(bytes) = cache.take(
+                    &self.engine.vault.to_string(),
+                    &id,
+                    &self.journal.cache_scope(),
+                ) else {
+                    return Ok(false);
+                };
+                let bytes = self.engine.grant()?.track(bytes)?;
+                if bytes.len() != sent.size
+                    || self
+                        .engine
+                        .stage(ResourceStage::Cpu, async {
+                            Ok(FileDigest::from_buffer(&*bytes).sha256)
+                        })
+                        .await?
+                        != sent.checksum
+                {
+                    return Err(H::invalid("Wrong retry ciphertext"));
+                }
+                self.send_body(bytes).await?;
+            }
+            Some(sent.id)
+        } else {
+            // Declaration responses may have been lost before the first PUT.
+            self.declarations(plan).await?;
+            None
+        };
+        self.objects(plan, skip).await?;
+        Ok(true)
+    }
+
+    async fn objects(&mut self, plan: &Plan, mut skip: Option<Id>) -> Result<(), H::Error> {
+        let engine = self.engine;
+        let cipher = engine.host.cipher().v3(engine.vault, engine.version);
+        let origins = &plan.root.origins;
         match self.manifest.members() {
-            Members::Blocks(records) => self.records(records, self.origins, 0, None).await?,
+            Members::Blocks(records) => self.records(&mut skip, records, origins, 0, None).await?,
             Members::Pages(pages) => {
-                for (i, d) in pages.iter().enumerate() {
-                    let plan = self.page(i).await?;
+                // Prior pages are complete by construction of the serial cursor.
+                let start = match self.journal.last() {
+                    None => 0,
+                    Some(sent) => {
+                        let (page, complete) = match sent.kind {
+                            ObjectKind::Block { page: Some(id) } => (Some(id), false),
+                            ObjectKind::Page => (Some(sent.id), true),
+                            ObjectKind::Manifest => (None, false),
+                            _ => return Err(H::invalid("Invalid upload cursor parent")),
+                        };
+                        if complete {
+                            skip = None;
+                        }
+                        match page {
+                            Some(id) => {
+                                pages
+                                    .iter()
+                                    .position(|d| d.id == id)
+                                    .ok_or_else(|| H::invalid("Unknown cursor page"))?
+                                    + usize::from(complete)
+                            }
+                            None => pages.len(),
+                        }
+                    }
+                };
+                for (i, d) in pages.iter().enumerate().skip(start) {
+                    let (page, _) = self.journal.page(plan, self.manifest, i).await?;
                     self.records(
-                        plan.page.records(),
-                        &plan.origins,
+                        &mut skip,
+                        page.page.records(),
+                        &page.origins,
                         d.first_offset,
                         Some(d.id),
                     )
                     .await?;
-                    if self.origins[i] == Origin::Fresh {
-                        let bytes = self
-                            .engine
-                            .crypto(cipher.seal_page(d.id, &plan.page))
-                            .await?;
-                        self.put(d.id, ObjectKind::Page, bytes).await?;
+                    if origins[i] == Origin::Fresh {
+                        if skip == Some(d.id) {
+                            skip = None;
+                        } else if skip.is_none() {
+                            let bytes = engine.crypto(cipher.seal_page(d.id, &page.page)).await?;
+                            self.put(d.id, ObjectKind::Page, bytes).await?;
+                        }
                     }
                 }
             }
         }
-        self.engine
+        engine
             .stage(ResourceStage::Disk, self.source.check_open())
             .await?;
-        let bytes = self
-            .engine
-            .crypto(cipher.seal_manifest(self.upload.root, self.manifest))
-            .await?;
-        self.put(self.upload.root, ObjectKind::Manifest, bytes)
-            .await?;
+        if let Some(id) = skip {
+            if id != self.upload.root {
+                return Err(H::invalid("Unknown object cursor"));
+            }
+        } else {
+            let bytes = engine
+                .crypto(cipher.seal_manifest(self.upload.root, self.manifest))
+                .await?;
+            self.put(self.upload.root, ObjectKind::Manifest, bytes)
+                .await?;
+        }
+        if self.journal.remaining() != 0 {
+            return Err(H::invalid("Incomplete manifest cursor"));
+        }
         let status = self.control(self.upload.seal()).await?;
         if !self.valid(&status) || status["phase"] != "sealed" || !complete(&status, self.upload) {
             return Err(H::invalid("Manifest transfer is not sealed"));

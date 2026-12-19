@@ -1,11 +1,12 @@
 //! Transfer one manifest revision. The durable mutation covers receipt replay.
-//! Scratch pages and unconfirmed ciphertext belong to a single attempt.
+//! Declaration records survive restarts. Retry ciphertext remains evictable.
 use super::*;
 use sync_content::v3::{
     MAX_INDEX_CIPHER, Manifest, Members, OVERHEAD, Page, SealedRevision,
     plan::{self, Origin, Previous, Scope},
 };
 mod download;
+mod journal;
 mod lease;
 mod stage;
 pub use stage::{BufferedDownload, DownloadBuffer, Sink, Stage, Writes};
@@ -47,8 +48,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .journal(&target, old, transfer.transfer, &sealed)
             .await?;
         drop(guard);
-        let upload = Transfer::new(self, &target, transfer, &manifest, &origins, &source);
-        let result = upload.run().await;
+        let journal = journal::Journal::new(self, transfer, &sealed);
+        let mut upload = Transfer::new(self, &target, transfer, &manifest, journal, &source);
+        // Before BEGIN there can be no remote receipt or outstanding PUT.
+        let plan = match Box::pin(upload.prepare(origins, &fresh)).await {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.restore_fresh(&target, &pending, fresh).await?;
+                return Err(error);
+            }
+        };
+        let result = Box::pin(upload.run(plan)).await;
         source.release_bytes();
         if let Err(error) = result {
             if self
@@ -92,6 +102,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         let request = transfer.status(None, None).map_err(H::invalid)?;
         self.admit(path, true).await?;
+        let mut unfinished = None;
         let receipt_only = match self.send(path, true, request, None).await {
             Err(e) if H::transfer_missing(&e) || H::transfer_closed(&e) => true,
             Err(e) => return Err(e),
@@ -110,10 +121,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                         }
                     }
                     Some("open") if status["root"]["state"] == "missing" => {
-                        // No ciphertext from this pass survived. Cancel before
-                        // replacing the journal with fresh random object IDs.
-                        self.send(path, true, transfer.cancel(), None).await?;
-                        return Ok(None);
+                        unfinished = Some(status);
                     }
                     _ => return Err(H::invalid("Unresolved manifest transfer")),
                 }
@@ -121,23 +129,78 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             _ => return Err(H::invalid("Wrong manifest transfer")),
         };
-        // Verify the current bytes without depending on a retained base for receipt replay.
-        // A rejected receipt must not leave a consumed file handle in the replacement plan.
-        let mut source = self
+        let mut journal = journal::Journal::new(self, transfer, &sealed);
+        let saved = if unfinished.is_some() {
+            journal.restore(target).await?
+        } else {
+            None
+        };
+        // Only a missing root on an open transfer proves we can roll back.
+        // Never discard an ambiguous sealed mutation or a receipt lookup.
+        let rollback = if unfinished.is_some() {
+            journal.rollback(pending).await?
+        } else {
+            None
+        };
+        let mut source = match self
             .stage(
                 ResourceStage::Disk,
                 self.host.upload_source(self.grant()?, path, target.file),
             )
-            .await?;
+            .await
+        {
+            Ok(source) => source,
+            Err(error) => {
+                if let Some(fresh) = rollback {
+                    self.cancel_fresh(target, transfer, pending, fresh).await?;
+                }
+                return Err(error);
+            }
+        };
         let plan = self
             .stage(ResourceStage::ReadAndHash, source.plan(scope, None))
-            .await?;
-        if plan.file() != target.file || !matches!(plan, plan::Root::Manifest { .. }) {
-            return Err(H::invalid("Manifest source changed"));
+            .await;
+        if !matches!(&plan, Ok(root @ plan::Root::Manifest { .. }) if root.file() == target.file) {
+            source.release_bytes();
+            if let Some(fresh) = rollback {
+                self.cancel_fresh(target, transfer, pending, fresh).await?;
+            }
+            return Err(plan
+                .err()
+                .unwrap_or_else(|| H::invalid("Manifest source changed")));
+        }
+        drop(plan);
+        if let Some(status) = unfinished {
+            let result = if let Some((manifest, saved)) = saved {
+                let upload = Transfer::new(self, target, transfer, &manifest, journal, &source);
+                Box::pin(upload.resume(&status, &saved)).await
+            } else {
+                // An older writer had no per-object cursor.
+                Ok(false)
+            };
+            match result {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.send(path, true, transfer.cancel(), None).await?;
+                    return Ok(None);
+                }
+                Err(error) => {
+                    source.release_bytes();
+                    if let Some(fresh) = rollback
+                        && self
+                            .stage(ResourceStage::ReadAndHash, source.check())
+                            .await
+                            .is_err()
+                    {
+                        self.cancel_fresh(target, transfer, pending, fresh).await?;
+                    }
+                    return Err(error);
+                }
+            }
         }
         source.release_bytes();
         match self
-            .publish_manifest(target, transfer, &sealed, pending, &source, None)
+            .publish_manifest(target, transfer, &sealed, pending, &source, rollback)
             .await?
         {
             Ok(cursor) => Ok(Some(cursor)),

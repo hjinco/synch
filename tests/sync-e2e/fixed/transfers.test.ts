@@ -66,6 +66,58 @@ it("round-trips a Wasm manifest and note while deferring an oversized snapshot b
   expect(await receiver.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
 });
 
+it("keeps a note moving when the manifest journal runs out of space", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const peer = await wasm(server.baseUrl, remote);
+  const { device, vault, store } = peer;
+  vault.seedFile("fits.png", sample());
+  vault.seedText("note.md", "independent");
+  const fault = vi.spyOn(store, "writeUploadPart").mockRejectedValue(new DOMException("full", "QuotaExceededError"));
+  await device.runtime.syncOnce(undefined);
+  expect(fault).toHaveBeenCalled();
+  fault.mockRestore();
+  peer.check();
+  const [rows] = await store.readEntries(["all"]);
+  expect(rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ localPath: "fits.png", dirty: true }),
+    expect.objectContaining({ localPath: "note.md", dirty: false, baseRevision: 1 }),
+  ]));
+  expect((await device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(await store.listDirtyEntries(10)).toEqual([]);
+  peer.check();
+});
+
+it("replays the same declaration after losing the server reply before the first PUT", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const first = await wasm(server.baseUrl, remote);
+  first.vault.seedFile("fits.png", sample());
+  const declarations: unknown[] = [];
+  function observe(peer: typeof first) {
+    const http = peer.device.network.httpClient;
+    const request = http.request.bind(http);
+    http.request = async input => {
+      const reply = await request(input);
+      if (input.url.includes("/members/") && reply.status === 200) {
+        declarations.push({ url: input.url, body: input.body });
+        if (peer === first) peer.budget.dispose(new Error("Lost declaration reply"));
+      }
+      return reply;
+    };
+  }
+  observe(first);
+  expect((await first.device.runtime.syncOnce(undefined)).complete).toBe(false);
+  expect(declarations).toHaveLength(1);
+  expect(first.device.network.uploads).toHaveLength(0);
+  await first.close();
+  const next = await wasm(server.baseUrl, remote, first.vault, first.store);
+  observe(next);
+  expect((await next.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(declarations).toHaveLength(2);
+  expect(declarations[1]).toEqual(declarations[0]);
+  expect(await next.store.listDirtyEntries(10)).toEqual([]);
+  next.check();
+});
+
 it("discards late Wasm block completions and restarts from the same store in both directions", async () => {
   const remote = await createVault(server.baseUrl, session.cookie);
   const bytes = sample();
@@ -99,6 +151,12 @@ it("discards late Wasm block completions and restarts from the same store in bot
 
     const next = await wasm(server.baseUrl, remote, vault, store);
     expect((await next.device.runtime.syncOnce(undefined)).complete).toBe(true);
+    if (upload) {
+      // The first PUT reached the server before cancellation. A cold restart
+      // needs only the seven-byte tail and the manifest, never the large block.
+      expect(next.device.network.uploads).toHaveLength(2);
+      expect(next.device.network.uploads.every(body => body.length < 1024)).toBe(true);
+    }
     next.check();
     expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
     expect(await store.listDirtyEntries(10)).toEqual([]);

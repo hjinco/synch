@@ -103,6 +103,9 @@ pub struct Reads {
 /// unique path to another. `progress` is the change in sync progress counts.
 #[derive(Serialize, Debug, PartialEq, Default)]
 pub struct Writes {
+    /// Retire only superseded manifest mutations, including receipt echoes.
+    #[serde(rename = "retireUploads", skip_serializing_if = "Vec::is_empty")]
+    pub retire_uploads: Vec<(String, String)>,
     pub remove: Vec<String>,
     pub put: Vec<Record>,
     /// Indices of the blobs supplied with the operation.
@@ -156,6 +159,23 @@ pub trait Tables {
             .collect())
     }
     async fn transact(&self, plan: Plan) -> Result<bool, Self::Error>;
+    /// Upload parts belong to one pending mutation. Discard them atomically
+    /// when the entry is removed or its pending mutation changes.
+    async fn upload_part(
+        &self,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+    ) -> Result<Option<String>, Self::Error>;
+    /// Compare and swap a bounded record only while this edit still owns it.
+    async fn write_upload_part(
+        &self,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, Self::Error>;
 }
 
 pub async fn run<S: Tables>(store: &S, op: Op) -> Result<bool, S::Error> {

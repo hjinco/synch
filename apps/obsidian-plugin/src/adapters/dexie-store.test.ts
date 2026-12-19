@@ -252,6 +252,36 @@ describe("DexieSyncStore", () => {
     expect(cleared.baseV3).toEqual(baseV3);
   });
 
+  it("keeps upload parts across reopen and retires them with their pending mutation", async () => {
+    const plugin = createPlugin();
+    const store = await createDexieSyncStore(plugin);
+    const entryId = crypto.randomUUID();
+    const mutationId = crypto.randomUUID();
+    const hash = "ab".repeat(32);
+    const v3: RevisionInfo = {
+      metadataKeyVersion: 9, contentKeyVersion: 7, length: 2 ** 24,
+      contentRef: { rootKind: "manifest", rootId: crypto.randomUUID() },
+    };
+    await applyLocalState(store, { entryId, path: "large.bin", v3, hash, blobId: null, deleted: false,
+      updatedAt: 2, localSize: v3.length, localMtime: 2 });
+    await markEntryDirty(store, {
+      entryId, mutationId, op: "upsert", baseRevision: 0, v3, hash, blobId: null, createdAt: 3,
+      encryptedMetadata: JSON.stringify({ version: 2, keyVersion: 9, nonce: "AAAAAAAAAAAAAAAA", ciphertext: "AAAAAAAAAAAAAAAAAAAAAA==" }),
+    });
+    expect(await store.writeUploadPart(entryId, mutationId, "root", null, "plan")).toBe(true);
+    expect(await store.writeUploadPart(entryId, mutationId, "cursor", null, "initial")).toBe(true);
+    await store.close();
+    const reopened = await createDexieSyncStore(plugin);
+    onTestFinished(() => reopened.close());
+    expect(await reopened.readUploadPart(entryId, mutationId, "root")).toBe("plan");
+    const claim = (id: string) => reopened.writeUploadPart(entryId, mutationId, "cursor", "initial", id);
+    expect(await Promise.all([claim("a"), claim("b")])).toEqual([true, false]);
+    await clearDirtyEntryByMutationId(reopened, mutationId);
+    expect(await reopened.readUploadPart(entryId, mutationId, "cursor")).toBeNull();
+    expect(await reopened.readUploadPart(entryId, mutationId, "root")).toBeNull();
+    expect(await reopened.writeUploadPart(entryId, mutationId, "cursor", null, "late")).toBe(false);
+  });
+
   it("pages a single snapshot in key order and recounts progress across pages", async () => {
     const plugin = createPlugin();
     const db = new SyncDexieDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)));

@@ -99,6 +99,9 @@ pub trait Host: Clone + 'static {
         }
         Ok(bytes)
     }
+    fn journal_full(_error: &Self::Error) -> bool {
+        false
+    }
     fn deferred_snapshot(&self, _error: &Self::Error) -> bool {
         false
     }

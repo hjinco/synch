@@ -6,6 +6,7 @@
 
 ## Changed
 
+- On v3 vaults, Synch can resume interrupted attachment uploads without resending blocks the server already received.
 - On v3 vaults, Synch can now reuse unchanged blocks when a large attachment is replaced with a smaller file, even if the previous version had more than 4,096 blocks.
 - On v3 vaults, Synch can upload files larger than 8 MiB when they fit the device’s memory budget. Synch reuses unchanged blocks and keeps syncing notes when an attachment is too large to upload or download.
 

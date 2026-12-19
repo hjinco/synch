@@ -195,6 +195,19 @@ impl Draft {
             }
             writes.progress.add(Progress::delta(previous, next));
             let Some(previous) = previous else { continue };
+            if let Some(mutation) = &previous.pending_mutation_id
+                && matches!(
+                    previous.pending_v3.as_ref().and_then(|v| v.content_ref),
+                    Some(sync_content::ContentRef::Manifest(_))
+                )
+                && (next.and_then(|r| r.pending_mutation_id.as_ref()) != Some(mutation)
+                    || next
+                        .and_then(|r| r.extra.get(Record::QUEUED_BLOCK))
+                        .and_then(serde_json::Value::as_str)
+                        == Some(mutation))
+            {
+                writes.retire_uploads.push((id.clone(), mutation.clone()));
+            }
             let releases = [&previous.local_path_key, &previous.remote_path_key]
                 .into_iter()
                 .flatten()

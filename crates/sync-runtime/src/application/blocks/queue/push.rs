@@ -104,8 +104,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     };
                     let seq = match completed {
                         Ok(seq) => seq,
-                        // The live file may have outgrown its queued size.
-                        Err(e) if self.blocks.host.deferred_snapshot(&e) => None,
+                        // Defer only this file if its snapshot or journal no longer fits.
+                        Err(e) if self.blocks.host.deferred_snapshot(&e) || H::journal_full(&e) => {
+                            None
+                        }
                         Err(e) => match H::server_code(&e).as_deref() {
                             Some("stale_revision") => {
                                 result.stale_mutations.push(Stale {

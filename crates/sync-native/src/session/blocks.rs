@@ -48,6 +48,9 @@ impl blocks::Session for Run {
 }
 
 impl blocks::Host for Direct {
+    fn journal_full(error: &Error) -> bool {
+        matches!(error, Error::JournalFull)
+    }
     fn for_grant(&self, grant: &ContentReservation<Self::Bytes, Self::Error>) -> Self {
         Self {
             grant: Some(grant.clone()),

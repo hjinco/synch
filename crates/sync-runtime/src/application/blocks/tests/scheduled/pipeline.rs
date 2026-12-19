@@ -30,6 +30,28 @@ fn work(stage: Stage) -> Work {
 }
 
 #[test]
+fn journal_quota_defers_only_the_manifest() {
+    let server = Rc::default();
+    let client = mobile(&server);
+    client.0.cursor.set(32);
+    client.edit(&manifests::sample());
+    client.edit_at(id(3), NOTE, b"note");
+    server.page(32, false);
+    client.0.tables.fail_part.set(Some("quota"));
+    let result = run_ready(
+        client
+            .queue()
+            .push(vec![id(2).to_string(), id(3).to_string()], || false),
+    )
+    .unwrap();
+    assert_eq!(result.mutations_pushed, 1);
+    assert_eq!(*server.commits.borrow(), [json!(id(3))]);
+    assert!(server.manifest.writes.borrow().is_empty());
+    assert!(client.state().editable_v3());
+    idle(&client);
+}
+
+#[test]
 fn a_note_commits_between_manifest_blocks_in_the_same_push() {
     let server = Rc::default();
     let client = mobile(&server);
@@ -211,4 +233,28 @@ fn a_lease_can_renew_while_waiting_for_the_bulk_http_slot() {
     assert!(server.manifest.lease.borrow().is_none());
     assert_eq!(client.0.cursor.get(), 33);
     idle(&client);
+}
+
+#[test]
+fn stalled_manifest_put_pins_its_grant_and_journal_until_reconciliation() {
+    let server = Rc::default();
+    let client = mobile(&server);
+    client.edit(&manifests::sample());
+    server.page(0, false);
+    server.stall_put.set(true);
+    let queue = client.queue();
+    let stages = client.stages().unwrap();
+    let mut push = Box::pin(queue.push(vec![], || false));
+    assert!(push.as_mut().now_or_never().is_none());
+    assert!(server.late_body.borrow().is_some());
+    assert_eq!(client.0.tables.uploads.borrow().len(), 2);
+    stages.invalidate();
+    assert!(run_ready(push).is_err());
+    assert!(client.budget().usage().retained > 0.);
+    assert!(server.commits.borrow().is_empty());
+    assert_eq!(client.0.cursor.get(), 0);
+    drop(server.late_body.take());
+    idle(&client);
+    assert!(client.state().dirty.is_some());
+    assert_eq!(client.0.tables.uploads.borrow().len(), 2);
 }

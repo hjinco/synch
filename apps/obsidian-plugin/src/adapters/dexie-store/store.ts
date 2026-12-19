@@ -62,7 +62,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     put: async (files) => {
       const { entries, blobs, metadata, deferredFiles } = this.db;
       // The entry transaction below joins this one.
-      await this.db.transaction("rw", entries, blobs, metadata, deferredFiles, async () => {
+      await this.db.transaction("rw", [entries, blobs, metadata, deferredFiles, this.db.uploadParts], async () => {
         await this.deferEntries(files);
         await deferredFiles.bulkPut(files);
       });
@@ -140,12 +140,31 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     return counts;
   }
 
+  async readUploadPart(entryId: string, mutation: string, part: string) {
+    return (await this.db.uploadParts.get([entryId, mutation, part]))?.value ?? null;
+  }
+
+  writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string) {
+    const { entries, uploadParts } = this.db;
+    return this.db.transaction("rw", entries, uploadParts, async () => {
+      if ((await entries.get(entryId))?.pendingMutationId !== mutation ||
+          await this.readUploadPart(entryId, mutation, part) !== expected) return false;
+      await uploadParts.put({ entryId, mutation, part, value });
+      return true;
+    });
+  }
+
   async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
-    return await this.db.transaction("rw", this.db.entries, this.db.blobs, this.db.metadata, async () => {
+    return await this.db.transaction("rw", [this.db.entries, this.db.blobs, this.db.metadata, this.db.uploadParts], async () => {
       const entries = await this.readEntries(reads.entries);
       const blobs = reads.blobs.length ? await this.db.blobs.bulkGet(reads.blobs) : [];
       const writes = decide(entries, blobs.map((blob) => blob?.hash ?? null));
       if (!writes) return false;
+      for (const [entryId, mutation] of writes.retireUploads ?? []) {
+        await this.db.uploadParts.where("[entryId+mutation+part]").between(
+          [entryId, mutation, ""], [entryId, mutation, "\uffff"], true, true,
+        ).delete();
+      }
       if (writes.remove.length) await this.db.entries.bulkDelete(writes.remove);
       if (writes.put.length) await this.db.entries.bulkPut(writes.put);
       if (writes.blobs.length) await this.db.blobs.bulkPut(writes.blobs);

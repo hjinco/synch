@@ -1,26 +1,26 @@
 use super::{Id, Request, Result, page_query};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fmt::Write;
 use sync_content::v3::{
     Digest, MAX_BLOCK, MAX_INDEX_CIPHER, MAX_INLINE, MAX_PAGES, OVERHEAD, PAGE_SIZE,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MemberKind {
     Block,
     Page,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Intent {
     New,
     Reuse,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Child {
     pub blob_id: Id,
@@ -57,6 +57,7 @@ pub enum Root {
     Manifest { kind: MemberKind, distinct: usize },
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ObjectKind {
     Block { page: Option<Id> },
     Page,

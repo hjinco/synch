@@ -15,6 +15,7 @@ export const METADATA_ID = "sync";
 export const MIN_PENDING_CREATED_AT = 0;
 
 export class SyncDexieDatabase extends Dexie {
+  uploadParts!: Table<{ entryId: string; mutation: string; part: string; value: string }, [string, string, string]>;
   planObjects!: Table<ScratchRow, [string, string]>;
   metadata!: Table<MetadataRecord, string>;
   entries!: Table<EntryRecord, string>;
@@ -25,6 +26,20 @@ export class SyncDexieDatabase extends Dexie {
 
   constructor(name: string) {
     super(name);
+    // A PUT may start as soon as its cursor transaction completes. Request
+    // a disk flush for journal writes, leaving ordinary entry and scratch
+    // transactions on the host default.
+    this.use({
+      stack: "dbcore",
+      name: "upload-journal",
+      create: core => ({
+        ...core,
+        transaction(stores, mode, options) {
+          const cursor = mode === "readwrite" && stores.includes("uploadParts") && !stores.includes("metadata");
+          return core.transaction(stores, mode, cursor ? { ...options, durability: "strict" } : options);
+        },
+      }),
+    });
     this.version(1).stores({
       metadata: "&id",
       entries: V1_ENTRIES_SCHEMA,
@@ -38,6 +53,7 @@ export class SyncDexieDatabase extends Dexie {
     });
     // Optional v3 entry fields need no eager rewrite of existing records.
     this.version(5).stores({ planObjects: "[plan+id],[plan+fingerprint],expiresAt" });
+    this.version(6).stores({ uploadParts: "[entryId+mutation+part]" });
   }
 }
 

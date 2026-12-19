@@ -1,4 +1,5 @@
 use super::*;
+mod journal;
 mod planning;
 use manifest::Source;
 use std::collections::BTreeMap;
@@ -16,6 +17,8 @@ pub(super) struct Storage {
     lose_seal: Cell<bool>,
     scratch_error: Cell<Option<planning::Fault>>,
     interrupt: Cell<bool>,
+    lose_declaration: Cell<bool>,
+    busy: Cell<bool>,
     pub(super) lease: RefCell<Option<String>>,
     pub(super) renewals: Cell<usize>,
     read_delay: Cell<u64>,
@@ -142,6 +145,14 @@ impl Storage {
                 assert!(body.is_none());
                 assert_eq!(parts[4], c.state().dirty.unwrap().mutation_id);
                 assert_eq!(parts[4], h["x-synch-mutation-id"]);
+                let parts_on_disk = c.0.tables.uploads.borrow();
+                for key in ["root", "cursor"] {
+                    assert!(parts_on_disk.contains_key(&(
+                        id(2).to_string(),
+                        parts[4].into(),
+                        key.into()
+                    )));
+                }
                 self.members.borrow_mut().clear();
                 *status = json!({"transferId":parts[4],"phase":"open","declaredMembers":0,"missingCount":1,
                     "expectedMembers":h["x-synch-expected-members"].parse::<usize>().unwrap(),
@@ -155,6 +166,21 @@ impl Storage {
                 let input: Value = serde_json::from_str(r.json_body().unwrap()).unwrap();
                 let mut members = self.members.borrow_mut();
                 let rows = members.entry(parent).or_default();
+                if rows.len() > batch * 256 {
+                    let input = input["children"].as_array().unwrap();
+                    assert_eq!(&rows[batch * 256..batch * 256 + input.len()], input);
+                    let missing: Vec<_> = input
+                        .iter()
+                        .filter(|v| v["intent"] == "new")
+                        .map(|v| &v["blobId"])
+                        .collect();
+                    return Ok((
+                        200,
+                        Reply::Json(
+                            json!({"nextBatch":rows.len().div_ceil(256),"missingIds":missing,"replay":true}),
+                        ),
+                    ));
+                }
                 assert_eq!(rows.len(), batch * 256);
                 let mut missing = vec![];
                 for child in input["children"].as_array().unwrap() {
@@ -171,11 +197,18 @@ impl Storage {
                 if status["root"]["blobId"] == parts[6] {
                     status["declaredMembers"] = json!(rows.len());
                 }
+                if self.lose_declaration.take() {
+                    return Err("lost declaration".into());
+                }
                 json!({"nextBatch":batch+1,"missingIds":missing})
             }
             ("PUT", "transfers", Some("objects")) => {
                 let id: Id = parts[6].parse().unwrap();
                 let bytes = body.unwrap();
+                let cursor = &c.0.tables.uploads.borrow()
+                    [&(super::id(2).to_string(), parts[4].into(), "cursor".into())];
+                let sent: Value = serde_json::from_str(cursor).unwrap();
+                assert_eq!(sent["last"]["id"], parts[6]);
                 assert_eq!(
                     h["x-synch-cipher-sha256"],
                     digest(&FileDigest::of(bytes).sha256)
@@ -229,15 +262,30 @@ impl Storage {
                     return Err(e.into());
                 }
                 let mut response = status.clone();
-                response["parentId"] = status["root"]["blobId"].clone();
+                response["parentId"] = r.path().split_once("?parentId=").map_or_else(
+                    || status["root"]["blobId"].clone(),
+                    |(_, parent)| json!(parent),
+                );
                 let parent = response["parentId"]
                     .as_str()
                     .unwrap()
                     .parse::<Id>()
                     .unwrap();
-                let mut children = self.members.borrow()[&parent].clone();
+                let mut children = self
+                    .members
+                    .borrow()
+                    .get(&parent)
+                    .cloned()
+                    .unwrap_or_default();
                 for child in &mut children {
-                    child["state"] = json!("missing");
+                    let id: Id = child["blobId"].as_str().unwrap().parse().unwrap();
+                    child["state"] = json!(if self.objects.borrow().contains_key(&id) {
+                        "live"
+                    } else if self.busy.get() {
+                        "writing"
+                    } else {
+                        "missing"
+                    });
                 }
                 response["children"] = json!(children);
                 response
@@ -702,7 +750,9 @@ fn replacement_upload_reuses_the_verified_base() {
         s.status_error.set(missing.then_some("upload_not_found"));
         s.reject_once.set(missing.then_some("invalid_upload"));
         assert_eq!(a.push(1, &bytes), Ok(33));
-        assert_eq!(s.cancelled.get(), !missing);
+        // The changed tail still fits the retry cache. A missing transfer
+        // instead uses receipt lookup and a fresh plan after invalid_upload.
+        assert!(!s.cancelled.get());
         assert_eq!(*s.manifest.writes.borrow(), ["block", "manifest"]);
         assert!(s.manifest.lease.borrow().is_none());
     }

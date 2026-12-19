@@ -29,6 +29,18 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "import('../store/ports').SyncEntryTables")]
     #[derive(Clone)]
     pub type Tables;
+    #[wasm_bindgen(method, catch, js_name = readUploadPart)]
+    fn get_part(this: &Tables, entry: &str, mutation: &str, part: &str)
+    -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = writeUploadPart)]
+    fn put_part(
+        this: &Tables,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+        expected: JsValue,
+        value: &str,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readEntries)]
     fn read_entries(this: &Tables, lookups: JsValue) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = scanEntries)]
@@ -66,6 +78,10 @@ impl From<Invalid> for Failure {
     }
 }
 
+thread_local! {
+    pub(crate) static JOURNAL_FULL: JsValue = js_sys::Error::new("Insufficient space for upload journal").into();
+}
+
 struct ScanOutput<T> {
     total: usize,
     seen: usize,
@@ -74,6 +90,54 @@ struct ScanOutput<T> {
 
 impl store::Tables for Tables {
     type Error = Failure;
+    async fn upload_part(
+        &self,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+    ) -> Result<Option<String>, Failure> {
+        let value = crate::platform::wait_held(
+            self.get_part(entry, mutation, part),
+            sync_resources::memory::Hold::current(),
+        )
+        .await?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        value
+            .as_string()
+            .map(Some)
+            .ok_or_else(|| Failure("Invalid upload journal record".into()))
+    }
+    async fn write_upload_part(
+        &self,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, Failure> {
+        let promise = self.put_part(
+            entry,
+            mutation,
+            part,
+            expected.map_or(JsValue::NULL, JsValue::from_str),
+            value,
+        );
+        crate::platform::wait_held(promise, sync_resources::memory::Hold::current())
+            .await
+            .map_err(|error| {
+                if js_sys::Reflect::get(&error, &"name".into())
+                    .is_ok_and(|name| name == "QuotaExceededError")
+                {
+                    JOURNAL_FULL.with(Clone::clone)
+                } else {
+                    error
+                }
+            })?
+            .as_bool()
+            .ok_or_else(|| Failure("Invalid upload journal result".into()))
+    }
     async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>, Failure> {
         let promise = self
             .read_entries(encode(lookups).map_err(Failure)?)

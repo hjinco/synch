@@ -16,7 +16,7 @@ enum BlockResult {
 
 /// Only an attempt that has never sent a commit can be rolled back.
 pub(super) struct Fresh {
-    legacy: Option<Box<Record>>,
+    pub(super) legacy: Option<Box<Record>>,
 }
 
 enum UploadState {
@@ -27,12 +27,12 @@ enum UploadState {
 /// An interrupted PUT needs the exact same ciphertext for replay. Move
 /// it back into the evictable cache on failure or cancellation, and discard
 /// it on confirmation. A successful transfer never needs a cache copy.
-struct RetryBody<'a, B: Bytes + Clone, E> {
-    cache: &'a crate::memory::RetryCache<B, E>,
-    vault: &'a str,
-    root: &'a str,
-    metadata: &'a str,
-    bytes: Option<Charged<B>>,
+pub(super) struct RetryBody<'a, B: Bytes + Clone, E> {
+    pub(super) cache: &'a crate::memory::RetryCache<B, E>,
+    pub(super) vault: &'a str,
+    pub(super) root: &'a str,
+    pub(super) metadata: &'a str,
+    pub(super) bytes: Option<Charged<B>>,
 }
 
 impl<B: Bytes + Clone, E> Drop for RetryBody<'_, B, E> {
@@ -349,6 +349,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<(), H::Error> {
         let path = &target.path;
         self.send(path, true, transfer.cancel(), None).await?;
+        self.restore_fresh(target, pending, fresh).await
+    }
+
+    pub(super) async fn restore_fresh(
+        &self,
+        target: &File,
+        pending: &StateRow,
+        fresh: Fresh,
+    ) -> Result<(), H::Error> {
+        let path = &target.path;
         let resources = target.edit_resources(Some(pending));
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, true).await?;

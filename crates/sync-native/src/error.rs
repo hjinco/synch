@@ -20,6 +20,7 @@ pub enum Error {
     Unavailable(String),
     FilesChanged(Vec<String>),
     StaleLocal,
+    JournalFull,
 }
 pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
@@ -60,6 +61,7 @@ impl fmt::Display for Error {
             Self::Dependencies(_) => f.write_str("Waiting for pending path owners"),
             Self::History => f.write_str("Local sync history is ahead of the remote vault"),
             Self::FilesChanged(_) => f.write_str("File changed during sync"),
+            Self::JournalFull => f.write_str("Insufficient space for upload journal"),
             Self::StaleLocal => f.write_str("Vault changed during a local read"),
         }
     }

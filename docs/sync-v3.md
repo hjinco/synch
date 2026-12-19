@@ -90,8 +90,8 @@ directly without opening a transfer.
 
 ### Page format and compatibility
 
-Persist [block and page reuse](sync-block-reuse.md#page-reuse) decisions
-across restarts. The [native](../crates/sync-native/src/session/manifest.rs)
+The [journal](#client-declaration-journal) preserves [block and page reuse](sync-block-reuse.md#page-reuse)
+decisions across restarts. The [native](../crates/sync-native/src/session/manifest.rs)
 and [Obsidian](../apps/obsidian-plugin/src/adapters/dexie-store/plan-index.ts)
 scratch indexes belong to a single attempt. Obsidian removes them after
 planning and reclaims abandoned scans after 24 hours on the next scratch open.
@@ -180,22 +180,19 @@ pressure and cancellation on real devices during [V09](sync-runtime.md#phase-2-i
 
 ### Upload retry and commit
 
-Extend [manifest recovery](../crates/sync-runtime/src/application/blocks/manifest.rs)
-with a durable [declaration journal](#client-declaration-journal) so an
-interrupted upload can resume before its root is complete.
+[Manifest recovery](../crates/sync-runtime/src/application/blocks/manifest.rs)
+checks the transfer and revalidates the source. For an open transfer with
+a missing root, the [journal](#client-declaration-journal) identifies the
+next work. A changed file can return to the edit queue after cancellation.
+A complete root can be sealed. A sealed transfer or a receipt lookup keeps
+the original mutation ID and encrypted metadata.
 
-If ciphertext is lost, resolve any ambiguous commit before restarting an
-unpublished plan with a new mutation ID and fresh IDs for newly encrypted
-objects. Reuse verified, confirmed blocks in the new session and create
-fresh pages for the replacement manifest.
-If any block ID changes, rebuild its containing pages and the root before
-sealing revision metadata. If only a page ID changes, rebuild the root.
-Never change a declaration in place on retry.
-
-Resume at the root with `parentId` omitted. Keep cursors per transfer and
-parent. Follow the journal into unfinished new pages only. Skip confirmed
-pages and deduplicate missing block PUTs across pages. Resolve an uncertain
-page PUT before retrying it with identical bytes.
+If the server still needs a previously attempted object, retry only the
+original ciphertext after checking its length and digest. If those bytes
+were evicted or an older client left no cursor, cancel the unfinished
+transfer and replan with a new mutation ID and fresh IDs for new objects.
+This replacement can reuse verified content from the committed base.
+Never change a declaration in place or infer commit failure from eviction.
 
 Batch up to 100 mutations per WebSocket request. Journal the exact
 [v3 mutation](../crates/sync-runtime/src/realtime/protocol/v3.rs) per item,
@@ -223,10 +220,25 @@ its logical length when known. Manifest size cannot predict assembled size.
 
 ### Client declaration journal
 
-Persist the [declarations](../crates/sync-runtime/src/application/blocks/manifest/transfer.rs)
-before dispatch. Journal exact IDs, kinds, lengths, creation intent and new
-page counts. Keep each status cursor scoped to its transfer and parent.
-Use the returned missing IDs to resume after a restart.
+Before opening a transfer, the [journal](../crates/sync-runtime/src/application/blocks/manifest/journal.rs)
+stores each parent separately in [SQLite](../crates/sync-native/src/store/uploads.sql)
+or [Dexie](../apps/obsidian-plugin/src/adapters/dexie-store/database.ts).
+Each part is limited to 384 KiB. The plan records the encoded indexes,
+reuse decisions, sorted child IDs, kinds, lengths, creation intent and new
+page counts. The last write binds the plan checksums to the vault, transfer,
+root and sealed metadata. Replacing or clearing the pending mutation retires
+its parts in the same transaction. A failed preparation restores the local
+edit before any upload request.
+
+The [uploader](../crates/sync-runtime/src/application/blocks/manifest/transfer.rs)
+declares children in batches of 256 before the first object PUT. It can
+replay those batches exactly and checks the returned missing IDs. A shared
+block has a single creator across pages. Before each serial PUT, a conditional
+cursor write records the object, parent, kind, length, ciphertext digest and
+expected remaining count. On restart only the last attempt can be uncertain.
+Check its parent-scoped status and the transfer's missing count before
+skipping confirmed work or retrying. Leave unresolved writes pending.
+Retry ciphertext stays in the evictable memory cache.
 
 ### History
 

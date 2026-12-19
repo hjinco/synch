@@ -116,6 +116,9 @@ impl blocks::manifest::DownloadBuffer for JsBytes {
 }
 
 impl blocks::Host for Direct {
+    fn journal_full(error: &JsValue) -> bool {
+        crate::store::JOURNAL_FULL.with(|full| full == error)
+    }
     fn for_grant(&self, grant: &ContentReservation<Self::Bytes, Self::Error>) -> Self {
         Self {
             grant: Some(grant.clone()),

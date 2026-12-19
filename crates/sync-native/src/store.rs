@@ -90,6 +90,8 @@ impl Store {
                 "Replica belongs to another server or vault".into(),
             ));
         }
+        // Additive for replicas created before manifest uploads.
+        tx.execute_batch(include_str!("store/uploads.sql"))?;
         tx.commit()?;
         Ok(Self(Rc::new(Inner {
             db,
@@ -160,6 +162,12 @@ impl Store {
                 writes.progress.total_entries
             ],
         )?;
+        for (entry, mutation) in writes.retire_uploads {
+            tx.execute(
+                "DELETE FROM upload_parts WHERE entry=? AND mutation=?",
+                params![entry, mutation],
+            )?;
+        }
         for id in writes.remove {
             tx.execute("DELETE FROM entries WHERE id=?", [id])?;
         }
@@ -183,6 +191,42 @@ impl Tables for Store {
     type Error = Error;
     async fn read(&self, q: &[Lookup]) -> Result<Vec<Vec<Record>>> {
         entries::lookups(self.db(), q)
+    }
+    async fn upload_part(&self, entry: &str, mutation: &str, part: &str) -> Result<Option<String>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT value FROM upload_parts WHERE entry=? AND mutation=? AND part=?",
+                params![entry, mutation, part],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    async fn write_upload_part(
+        &self,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool> {
+        let changed = self
+            .db()
+            .execute(
+                "INSERT INTO upload_parts(entry,mutation,part,value)
+             SELECT ?1,?2,?3,?4 FROM entries WHERE id=?1 AND pending_mutation_id=?2
+             AND (SELECT value FROM upload_parts WHERE entry=?1 AND mutation=?2 AND part=?3) IS ?5
+             ON CONFLICT(entry,mutation,part) DO UPDATE SET value=excluded.value",
+                params![entry, mutation, part, value, expected],
+            )
+            .map_err(|error| {
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+                    Error::JournalFull
+                } else {
+                    error.into()
+                }
+            })?;
+        Ok(changed == 1)
     }
     async fn transact(&self, plan: Plan) -> Result<bool> {
         self.commit(plan, &[])

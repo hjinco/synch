@@ -244,3 +244,69 @@ fn reopening_and_inspecting_preserve_pending_work_and_recovery_data() {
     verify(&replica.open("server", "vault").unwrap());
     verify(&replica.inspect().unwrap());
 }
+
+#[tokio::test]
+async fn upload_parts_survive_reopen_and_compare_the_pending_owner_and_cursor() {
+    use crate::app_data::AppData;
+    use sync_runtime::store::Tables;
+
+    let data = tempfile::tempdir().unwrap();
+    let vault = tempfile::tempdir().unwrap();
+    let (replica, store) = AppData::at(data.path())
+        .unwrap()
+        .connect(vault.path(), "server", "vault")
+        .unwrap();
+    put(store.db(), &[edited_file()]).unwrap();
+    // Exercise an existing v1 database without the additive journal table.
+    store.db().execute("DROP TABLE upload_parts", []).unwrap();
+    drop(store);
+    let store = replica.open("server", "vault").unwrap();
+    assert!(
+        !store
+            .write_upload_part("file", "wrong", "cursor", None, "initial")
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .write_upload_part("file", "edit-1", "cursor", None, "initial")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .write_upload_part("file", "edit-1", "cursor", None, "stale")
+            .await
+            .unwrap()
+    );
+    drop(store);
+    let store = replica.open("server", "vault").unwrap();
+    assert_eq!(
+        store
+            .upload_part("file", "edit-1", "cursor")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("initial")
+    );
+    assert!(
+        store
+            .write_upload_part("file", "edit-1", "cursor", Some("initial"), "sent")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .write_upload_part("file", "edit-1", "cursor", Some("initial"), "other")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .upload_part("file", "edit-1", "cursor")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("sent")
+    );
+}

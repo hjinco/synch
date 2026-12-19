@@ -19,7 +19,7 @@ pub struct Scope {
     pub key_version: KeyVersion,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Origin {
     /// Reuse the immutable ciphertext, even at another offset.
     Verified,

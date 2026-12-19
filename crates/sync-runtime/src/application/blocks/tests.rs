@@ -250,6 +250,9 @@ impl Host for Client {
         }
         Ok(bytes)
     }
+    fn journal_full(error: &String) -> bool {
+        error == "Upload journal full"
+    }
     fn deferred_snapshot(&self, error: &String) -> bool {
         error == "Snapshot grew"
     }
@@ -374,6 +377,13 @@ impl http::Host for Client {
             || s.status.borrow()["root"]["kind"] == "manifest"
                 && !r.headers().contains_key("x-synch-root-kind")
         {
+            if r.path().contains("/objects/")
+                && let Some(bytes) = body
+                && s.stall_put.take()
+            {
+                s.late_body.replace(Some((bytes.clone(), hold)));
+                return std::future::pending().await;
+            }
             return s.manifest.execute(self, r, body);
         }
         match r.method() {

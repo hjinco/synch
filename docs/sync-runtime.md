@@ -125,10 +125,12 @@ These tasks cover client resource safety. The other v3 release checks still appl
   metadata in memory. The [common fixture](../crates/sync-content/tests/support/prior.rs)
   checks the cuts, repeated IDs and digest after replacing a large base.
   Both hosts reject a changed source between passes.
-- [ ] **V04. Schedule journaled uploads.** Admit missing blocks only after
-  the [declaration journal](sync-v3.md#client-declaration-journal) is durable.
-  Stall a PUT, evict retry bytes and lose a commit reply. Check exact replay
-  or safe reconciliation and note progress between blocks.
+- [x] **V04. Schedule journaled uploads.** The [declaration journal](sync-v3.md#client-declaration-journal)
+  precedes dispatch. [Recovery tests](../crates/sync-runtime/src/application/blocks/tests/manifests/journal.rs)
+  cover lost replies, eviction, restarts and edits. [Queue tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/pipeline.rs)
+  check note progress between blocks and when journal space runs out.
+  [Wasm and CLI tests](../tests/sync-e2e/fixed/transfers.test.ts) exercise
+  interrupted transfers against the server.
 - [ ] **V05. Stream downloads into private staging.** Bound repeated-ID
   checks, verify in order and reserve disk separately. Test generated input
   larger than the budget, corrupt pages, lease expiry, cancellation and
@@ -622,10 +624,12 @@ again when indexing their records.
   respective cache targets of 1 MiB and 2 MiB. Small files without prior
   pages can use the in-memory index.
 
-Scratch contains no file bodies and cannot authorize a retry. Persist the
-[v3 intent and plan](sync-v3.md#2-engine-integration) at their required
-boundaries. Verify each missing block against the plan before encryption.
-Revalidate the live source before commit.
+Scratch contains no file bodies and cannot authorize a retry. Both hosts
+persist the [declaration journal](sync-v3.md#client-declaration-journal)
+before opening a manifest transfer. A journal quota failure defers that
+file. Each transfer sends one object at a time and yields between blocks.
+Verify each missing block against the plan before encryption and revalidate
+the live source before commit.
 Network speed must never affect cuts, IDs, key scope or [retry rules](sync-v3.md#upload-retry-and-commit).
 
 ### Download
