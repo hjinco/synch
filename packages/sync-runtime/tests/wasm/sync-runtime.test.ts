@@ -79,6 +79,8 @@ describe("SyncRuntime", () => {
     try {
       expect(await syncRuntime.getEntryIdForPath("\ud800")).toBeNull();
       expect(await syncRuntime.getPathForEntryId("a")).toBeNull();
+      expect(await syncRuntime.getPresenceEntryIds(["a.md"])).toEqual([null]);
+      expect(await syncRuntime.getPresencePath("a")).toBeNull();
       expect(await syncRuntime.hasPendingMutations()).toBe(false);
       await expect(syncRuntime.readLocalVaultId()).rejects.toThrow("Local sync store is not initialized");
       await syncRuntime.attachVault(store, "vault-1");
@@ -87,6 +89,8 @@ describe("SyncRuntime", () => {
       for (const lookup of [
         () => syncRuntime.getEntryIdForPath("a.md"),
         () => syncRuntime.getPathForEntryId("a"),
+        () => syncRuntime.getPresenceEntryIds(["a.md", "b.md"]),
+        () => syncRuntime.getPresencePath("a"),
         () => syncRuntime.hasPendingMutations(),
       ]) {
         reads.mockImplementationOnce(async (lookups) => {
@@ -108,6 +112,107 @@ describe("SyncRuntime", () => {
       });
       await expect(syncRuntime.hasPendingMutations()).rejects.toBe(failure);
       expect(await syncRuntime.hasPendingMutations()).toBe(false);
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("resolves only eligible presence paths in one ordered read without redirecting invalid Unicode", async ({ store }) => {
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] }),
+    });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      for (const [entryId, path] of [
+        ["a", "A.md"], ["b", "한글/🌱.md"], ["replacement", "�.md"], ["private", "Private/Note.md"],
+      ]) {
+        await store.upsertEntry(syncedEntry({ entryId, path, blobId: null, hash: null }));
+      }
+      const reads = vi.spyOn(store, "readEntries");
+      const excluded = ["Private/Note.md", ".synch/secret.md", ".obsidian/app.json", "\uD800.md"];
+      expect(await syncRuntime.getPresenceEntryIds([])).toEqual([]);
+      expect(await syncRuntime.getPresenceEntryIds(excluded)).toEqual(excluded.map(() => null));
+      expect(reads).not.toHaveBeenCalled();
+      const paths = ["한글/🌱.md", "missing.md", "A.md", "한글/🌱.md"];
+      expect(await syncRuntime.getPresenceEntryIds([...excluded, ...paths])).toEqual([
+        ...excluded.map(() => null), "b", null, "a", "b",
+      ]);
+      expect(reads).toHaveBeenCalledExactlyOnceWith(
+        paths.flatMap(path => [{ localPath: path }, { remotePath: path }]),
+      );
+      expect(await syncRuntime.getPresencePath("a")).toBe("A.md");
+      expect(await syncRuntime.getPresencePath("private")).toBeNull();
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("rechecks presence settings after a store read in either direction", async ({ store }) => {
+    let rules = DEFAULT_SYNC_FILE_RULES;
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      immutableRuleSnapshots: true,
+      getSyncFileRules: () => rules,
+    });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      await store.upsertEntry(syncedEntry({ entryId: "a", path: "Private/A.md", blobId: null, hash: null }));
+      await store.upsertEntry(syncedEntry({ entryId: "b", path: "B.md", blobId: null, hash: null }));
+      const read = store.readEntries.bind(store);
+      vi.spyOn(store, "readEntries").mockImplementation(async lookups => {
+        const rows = await read(lookups);
+        rules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] };
+        return rows;
+      });
+      expect(await syncRuntime.getPresenceEntryIds(["Private/A.md", "B.md"])).toEqual([null, "b"]);
+      rules = DEFAULT_SYNC_FILE_RULES;
+      expect(await syncRuntime.getPresencePath("a")).toBeNull();
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("rejects a presence path if reading settings detaches the store", async ({ store }) => {
+    let readSettings: (() => void) | undefined;
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      getSyncFileRules: () => {
+        readSettings?.();
+        return DEFAULT_SYNC_FILE_RULES;
+      },
+    });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      await store.upsertEntry(syncedEntry({ entryId: "a", path: "A.md", blobId: null, hash: null }));
+      let closing: Promise<void> | undefined;
+      readSettings = () => {
+        readSettings = undefined;
+        closing = syncRuntime.closeStore();
+      };
+      await expect(syncRuntime.getPresencePath("a")).rejects.toThrow("Sync store changed during session");
+      await closing;
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("isolates unreadable documents and keeps looking after a full page of missing paths", async ({ store }) => {
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      await store.upsertEntry(syncedEntry({ entryId: "note", path: "note.md", blobId: null, hash: null }));
+      const read = store.readEntries.bind(store);
+      const reads = vi.spyOn(store, "readEntries").mockImplementation(async lookups => {
+        if (lookups.some(l => l !== "all" && "localPath" in l && l.localPath === "bad.md")) {
+          throw new Error("unreadable");
+        }
+        return await read(lookups);
+      });
+      const missing = Array.from({ length: 100 }, (_, i) => `missing-${i}.md`);
+      expect(await syncRuntime.getPresenceEntryIds([...missing, "note.md"])).toEqual([...missing.map(() => null), "note"]);
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect(await syncRuntime.getPresenceEntryIds(["bad.md", "note.md"])).toEqual([null, "note"]);
+      expect(await syncRuntime.getPresenceEntryIds(["note.md", ...missing.slice(1), "bad.md"])).toEqual([
+        "note", ...missing.map(() => null),
+      ]);
     } finally {
       await syncRuntime.dispose();
     }

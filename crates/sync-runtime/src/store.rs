@@ -249,6 +249,22 @@ pub async fn entry_id_for_path<S: Tables>(
     Ok(query(store, read::EntryAt(path)).await?.map(|r| r.entry_id))
 }
 
+/// Keep one result per input, including missing and locally renamed paths.
+pub(crate) async fn entry_ids_for_paths<S: Tables>(
+    store: &S,
+    paths: &[String],
+) -> Result<Vec<Option<String>>, S::Error> {
+    let lookups: Vec<_> = paths
+        .iter()
+        .flat_map(|path| query::entry_lookups(path))
+        .collect();
+    let mut rows = read_checked(store, &lookups).await?.into_iter();
+    Ok(paths
+        .iter()
+        .map(|path| query::entry_at(path, &mut rows).map(|row| row.entry_id))
+        .collect())
+}
+
 pub async fn path_for_entry<S: Tables>(store: &S, id: String) -> Result<Option<String>, S::Error> {
     let rows = read_checked(store, &[Lookup::Id(id)]).await?;
     Ok(rows

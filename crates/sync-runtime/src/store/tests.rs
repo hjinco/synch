@@ -456,6 +456,11 @@ fn entry_lookup_by_path_prefers_the_local_file() {
             .as_deref(),
         Some("moved.md")
     );
+    let paths = ["missing.md", "moved.md", "a.md", "moved.md"].map(str::to_owned);
+    assert_eq!(
+        block_on(entry_ids_for_paths(&store, &paths)).unwrap(),
+        [None, Some("a".into()), None, Some("a".into())]
+    );
     assert_eq!(ask(&store, json!({"entryAt": "a.md"})), Value::Null);
     assert_eq!(
         ask(&store, json!({"entryAt": "moved.md"}))["path"],

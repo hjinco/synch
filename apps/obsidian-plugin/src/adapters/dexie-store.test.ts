@@ -39,6 +39,19 @@ function storedEntry(entry: Pick<SyncEntryRow, "entryId" | "path" | "revision"> 
 }
 
 describe("DexieSyncStore", () => {
+  it("preserves path lookup order, misses and duplicates across both unique indexes", async () => {
+    const store = await openTestStore();
+    await store.upsertEntry(storedEntry({ entryId: "z", path: "한글.md", revision: 1 }));
+    await store.upsertEntry(storedEntry({ entryId: "a", path: "A.md", revision: 1 }));
+    const lookups = [
+      { localPath: "한글.md" }, { remotePath: "missing.md" }, { remotePath: "A.md" },
+      { localPath: "A.md" }, { localPath: "한글.md" }, { remotePath: "한글.md" },
+    ];
+    const rows = await store.readEntries(lookups);
+    expect(rows.map(group => group.map(row => row.entryId))).toEqual([["z"], [], ["a"], ["a"], ["z"], ["z"]]);
+    expect(await store.readEntries(lookups.filter(row => "localPath" in row))).toEqual([rows[0], rows[3], rows[4]]);
+  });
+
   it("protects a v3 edit base after clearing the remote during a legacy scan", async () => {
     const store = await openTestStore();
     const entryId = "00000000-0000-4000-8000-00000000000b";

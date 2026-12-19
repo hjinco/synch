@@ -587,21 +587,17 @@ export class SynchPluginController implements SynchSettingsController {
     this.syncController.unwatchStorageStatus();
   }
 
-  async getPresenceEntryId(path: string): Promise<string | null> {
+  async getPresenceEntryIds(paths: readonly string[]): Promise<Array<string | null>> {
     try {
-      if (!this.syncController.shouldSyncPath(path)) {
-        return null;
-      }
-      return await this.syncController.getEntryIdForPath(path);
+      return await this.syncController.getPresenceEntryIds(paths);
     } catch {
-      return null;
+      return paths.map(() => null);
     }
   }
 
   async getPresencePath(entryId: string): Promise<string | null> {
     try {
-      const path = await this.syncController.getPathForEntryId(entryId);
-      return path && this.syncController.shouldSyncPath(path) ? path : null;
+      return await this.syncController.getPresencePath(entryId);
     } catch {
       return null;
     }

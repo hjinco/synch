@@ -268,12 +268,12 @@ export class SyncController {
     this.syncRuntime.presence.setPresenceWatch(entryIds);
   }
 
-  async getEntryIdForPath(path: string): Promise<string | null> {
-    return await this.syncRuntime.getEntryIdForPath(path);
+  getPresenceEntryIds(paths: readonly string[]): Promise<Array<string | null>> {
+    return this.syncRuntime.presence.getPresenceEntryIds(paths);
   }
 
-  async getPathForEntryId(entryId: string): Promise<string | null> {
-    return await this.syncRuntime.getPathForEntryId(entryId);
+  getPresencePath(entryId: string): Promise<string | null> {
+    return this.syncRuntime.presence.getPresencePath(entryId);
   }
 
   shouldSyncPath(path: string): boolean {

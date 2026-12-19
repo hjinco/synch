@@ -46,7 +46,7 @@ impl Query {
             Self::States(ids) => ids.iter().map(id).collect(),
             Self::RemoteAt(path) => vec![Lookup::RemotePath(path.clone())],
             Self::LocalAt(path) => vec![Lookup::LocalPath(path.clone())],
-            Self::EntryAt(path) => entry_lookups(path),
+            Self::EntryAt(path) => entry_lookups(path).into(),
             Self::Pending { limit, exclude } => vec![Lookup::Pending {
                 limit: *limit,
                 exclude: exclude.clone(),
@@ -114,8 +114,8 @@ impl Query {
     }
 }
 
-pub(super) fn entry_lookups(path: &str) -> Vec<Lookup> {
-    vec![
+pub(super) fn entry_lookups(path: &str) -> [Lookup; 2] {
+    [
         Lookup::LocalPath(path.into()),
         Lookup::RemotePath(path.into()),
     ]

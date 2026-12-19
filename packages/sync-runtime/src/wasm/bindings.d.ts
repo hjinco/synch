@@ -24,6 +24,11 @@ export class SyncRuntime {
     enableAdmissionMetrics(): void;
     getEntryIdForPath(path: string): Promise<string | null>;
     getPathForEntryId(id: string): Promise<string | null>;
+    /**
+     * Return one ID per path, or null for invalid, excluded or missing files.
+     */
+    getPresenceEntryIds(paths: readonly string[]): Promise<(string | null)[]>;
+    getPresencePath(id: string): Promise<string | null>;
     hasInFlightSyncWork(): boolean;
     hasPendingMutations(): Promise<boolean>;
     hasStore(): boolean;
@@ -223,6 +228,8 @@ export interface InitOutput {
     readonly syncruntime_enableAdmissionMetrics: (a: number) => [number, number];
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
+    readonly syncruntime_getPresenceEntryIds: (a: number, b: number, c: number) => unknown;
+    readonly syncruntime_getPresencePath: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
     readonly syncruntime_hasPendingMutations: (a: number) => unknown;
     readonly syncruntime_hasStore: (a: number) => number;

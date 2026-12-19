@@ -92,6 +92,28 @@ impl SyncRuntime {
             .select(&valid(path)?, false)
             .included)
     }
+
+    /// Return one ID per path, or null for invalid, excluded or missing files.
+    #[wasm_bindgen(js_name=getPresenceEntryIds, unchecked_return_type="(string | null)[]")]
+    pub async fn presence_entry_ids(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: Vec<JsString>,
+    ) -> Result<JsValue, JsValue> {
+        let names = paths.iter().map(|name| valid(name).ok()).collect();
+        encode(&self.engine.presence_entry_ids(&self.run()?, names).await?)
+    }
+
+    #[wasm_bindgen(js_name=getPresencePath, unchecked_return_type="string | null")]
+    pub async fn presence_path(&self, id: String) -> Result<JsValue, JsValue> {
+        let path = self
+            .engine
+            .path_for_entry_if(id, |path| {
+                Ok(self.current_rules()?.rules.select(path, false).included)
+            })
+            .await?;
+        Ok(path.map(JsValue::from).unwrap_or(JsValue::NULL))
+    }
+
     #[wasm_bindgen(js_name=reconcileOnce, unchecked_return_type="Promise<import('../host/local').ScanResult>")]
     pub fn reconcile(&self) -> Promise {
         // Reserve the local queue synchronously, even when the caller does not await.

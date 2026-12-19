@@ -108,6 +108,29 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   }
 
   async readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]> {
+    if (lookups.length > 2 && lookups.every(lookup =>
+      lookup !== "all" && ("localPath" in lookup || "remotePath" in lookup)
+    )) {
+      // Resolve both unique indexes in one snapshot. IndexedDB returns keys
+      // in index order, while Rust expects one group per lookup in input order.
+      const { entries } = this.db;
+      const local: string[] = [];
+      const remote: string[] = [];
+      for (const lookup of lookups) {
+        if ("localPath" in lookup) local.push(lookup.localPath);
+        else remote.push(lookup.remotePath);
+      }
+      const [localRows, remoteRows] = await this.db.transaction("r", entries, () => Promise.all([
+        entries.where("localPathKey").anyOf(local).toArray(),
+        entries.where("remotePathKey").anyOf(remote).toArray(),
+      ]));
+      const byLocal = new Map(localRows.map(row => [row.localPathKey, row]));
+      const byRemote = new Map(remoteRows.map(row => [row.remotePathKey, row]));
+      return lookups.map(lookup => {
+        const row = "localPath" in lookup ? byLocal.get(lookup.localPath) : byRemote.get(lookup.remotePath);
+        return row ? [row] : [];
+      });
+    }
     const found: EntryRecord[][] = [];
     for (const lookup of lookups) found.push(await this.lookup(lookup));
     return found;
