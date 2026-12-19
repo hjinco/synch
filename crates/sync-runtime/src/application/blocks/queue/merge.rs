@@ -2,7 +2,7 @@
 //! Missing history or overlapping edits use the device policy. A failed
 //! read, a changed source or insufficient capacity leaves the edit pending.
 use super::{changes::Action, *};
-use crate::text_merge::MergeFailure;
+use sync_merge::{MergeFailure, MergeStrategy};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
@@ -83,8 +83,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let Some(length) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
             return Ok(Some(Action::Defer));
         };
-        let Some(bytes) =
-            merge_cost(&original, target, length).filter(|n| blocks.host.budget().fits_bulk(*n))
+        let strategy = MergeStrategy::Text;
+        let Some(bytes) = merge_cost(strategy, &original, target, length)
+            .filter(|n| blocks.host.budget().fits_bulk(*n))
         else {
             return Ok(Some(Action::Defer));
         };
@@ -170,11 +171,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         let merged = attempt
             .stage(ResourceStage::Cpu, async {
-                Ok(crate::conflict::merge_bytes(
-                    &base,
-                    &current.to_vec(),
-                    &incoming,
-                ))
+                Ok(strategy.merge(&base, &current.to_vec(), &incoming))
             })
             .await?;
         let merged = match merged {
@@ -310,10 +307,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
 }
 
 // Downloads run sequentially. Retain the three inputs, comparison, bridge
-// and decoded output plus space for the bounded LCS table.
-fn merge_cost(base: &Target, incoming: &Target, local: u64) -> Option<u64> {
+// and decoded output plus the selected strategy's scratch space.
+fn merge_cost(
+    strategy: MergeStrategy,
+    base: &Target,
+    incoming: &Target,
+    local: u64,
+) -> Option<u64> {
     u32::try_from(local).ok()?;
     let transfer = base.buffered_peak(None)?.max(incoming.buffered_peak(None)?);
     let inputs = local + base.length() + incoming.length();
-    Some(transfer + 8 * inputs + crate::text_merge::scratch_bytes(inputs))
+    Some(transfer + 8 * inputs + strategy.scratch_bytes(inputs))
 }

@@ -1,3 +1,4 @@
+use super::MergeFailure;
 use std::ops::Range;
 
 const BOM: char = '\u{feff}';
@@ -5,18 +6,20 @@ const MAX_LCS_CELLS: usize = 2_000_000;
 
 // One table at a time. Even a one-byte newline can take an entire
 // slice descriptor. The two grid bounds also cap the total line count.
-pub(crate) fn scratch_bytes(input_bytes: u64) -> u64 {
+pub(super) fn scratch_bytes(input_bytes: u64) -> u64 {
     let lines = input_bytes.min(2 * MAX_LCS_CELLS as u64);
     (MAX_LCS_CELLS * size_of::<u32>()) as u64 + lines * size_of::<&str>() as u64
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum MergeFailure {
-    Conflict,
-    Capacity,
+/// Invalid UTF-8 falls back to the conflict policy. Preserve BOMs as content.
+pub(super) fn merge(base: &[u8], local: &[u8], remote: &[u8]) -> Result<Vec<u8>, MergeFailure> {
+    let [Ok(base), Ok(local), Ok(remote)] = [base, local, remote].map(std::str::from_utf8) else {
+        return Err(MergeFailure::Conflict);
+    };
+    merge_text3(base, local, remote).map(String::into_bytes)
 }
 
-pub(crate) fn merge_text3(base: &str, local: &str, remote: &str) -> Result<String, MergeFailure> {
+fn merge_text3(base: &str, local: &str, remote: &str) -> Result<String, MergeFailure> {
     use MergeFailure::Conflict;
     // Moving the BOM to a newly inserted first line is not an edit to the old line.
     let bom = if local.starts_with(BOM) == base.starts_with(BOM) {

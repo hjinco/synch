@@ -4,6 +4,7 @@ members = [
     "crates/sync-platform",
     "crates/sync-resources",
     "crates/sync-content",
+    "crates/sync-merge",
     "crates/sync-rules",
     "crates/sync-protocol",
     "crates/sync-diagnostics",

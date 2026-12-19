@@ -1945,6 +1945,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync-merge"
+version = "0.1.0"
+
+[[package]]
 name = "sync-native"
 version = "0.1.0"
 dependencies = [
@@ -2036,6 +2040,7 @@ dependencies = [
  "syn 3.0.10",
  "sync-content",
  "sync-diagnostics",
+ "sync-merge",
  "sync-native",
  "sync-platform",
  "sync-protocol",

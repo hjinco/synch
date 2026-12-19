@@ -17,7 +17,6 @@ pub mod reconcile;
 pub mod recovery;
 pub mod scheduler;
 pub mod store;
-mod text_merge;
 pub mod vault;
 
 pub use application::{Replica, SessionHost, SyncRuntime};
@@ -28,7 +27,6 @@ use sync_platform::trim_js;
 pub use sync_platform::{MAX_SAFE_INTEGER, reply};
 pub use sync_protocol::{realtime, transport};
 pub use sync_rules as rules;
-use text_merge::merge_text3;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -2,7 +2,6 @@
 //! Installation owns the first journal or vault write.
 use super::{Host, Payload, Payloads, Prepared};
 use crate::{
-    conflict::merge_bytes,
     mutation::ContentPlan,
     pull::{Base, Merge, Metadata, Pending},
     recovery::host::{DownloadRevision, MergeIntent, MergeMutation, Staged},
@@ -11,6 +10,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::rc::Rc;
+use sync_merge::MergeStrategy;
 use sync_platform::Bytes;
 use sync_resources::memory::Reservation;
 
@@ -62,15 +62,16 @@ impl<H: Host> Payloads<H> {
         let (source_hash, local) = host
             .verified_read(path, host.size(path).await?, &payload.reservation)
             .await?;
+        let strategy = MergeStrategy::Text;
         if host.bulk_window().is_some() {
-            payload
-                .reservation
-                .retain(crate::text_merge::scratch_bytes(
+            payload.reservation.retain(
+                strategy.scratch_bytes(
                     local.len() as u64 + remote.len() as u64 + base_bytes.len() as u64,
-                ) as f64)?;
+                ) as f64,
+            )?;
         }
         let local_text = local.to_vec();
-        let Ok(merged) = merge_bytes(&base_bytes.to_vec(), &local_text, &remote.to_vec()) else {
+        let Ok(merged) = strategy.merge(&base_bytes.to_vec(), &local_text, &remote.to_vec()) else {
             return Ok(None);
         };
         if std::str::from_utf8(&local_text).is_err() {
