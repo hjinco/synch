@@ -52,6 +52,52 @@ impl Reader for Vault {
     }
 }
 
+#[test]
+fn trash_skips_only_well_formed_unsupported_v3_selectors() {
+    let vault = vault();
+    let row = |wire: String| Deleted {
+        entry_id: "a".into(),
+        revision: 3,
+        deleted_at: 10.,
+        encrypted_metadata: wire,
+    };
+    let legacy = run(vault.encrypt_metadata(
+        &crate::mutation::Metadata {
+            path: "keep.md".into(),
+            hash: None,
+        },
+        &Context {
+            entry_id: "a",
+            revision: 3,
+            op: Operation::Delete,
+            blob_id: None,
+        },
+    ))
+    .unwrap();
+    let envelope = |key| {
+        json!({
+            "version": 2, "keyVersion": key, "nonce": "AAAAAAAAAAAAAAAA",
+            "ciphertext": "AAAAAAAAAAAAAAAAAAAAAA=="
+        })
+        .to_string()
+    };
+    let page = run(scope().deleted(
+        &vault,
+        vec![row(envelope(2)), row(legacy)],
+        SyncProtocol::V3,
+    ))
+    .unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].path, "keep.md");
+    for (protocol, wire) in [
+        (SyncProtocol::V2, envelope(2)),
+        (SyncProtocol::V3, envelope(1)),
+        (SyncProtocol::V3, r#"{"version":2,"keyVersion":2}"#.into()),
+    ] {
+        assert!(run(scope().deleted(&vault, vec![row(wire)], protocol)).is_err());
+    }
+}
+
 fn sealed(vault: &Vault, id: &str) -> Version {
     sealed_with_hash(vault, id, "original")
 }

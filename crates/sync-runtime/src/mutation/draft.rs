@@ -2,9 +2,10 @@
 //! no content. Byte changes use a provisional root until the upload journal
 //! replaces both that root and the draft mutation ID.
 use super::*;
+use crate::VAULT_KEY_VERSION;
 use sync_content::{
     ContentRef,
-    v3::{KeyVersion, MAX_BLOCK, Revision},
+    v3::{MAX_BLOCK, Revision},
 };
 
 impl EditIntent<'_> {
@@ -22,8 +23,7 @@ impl EditIntent<'_> {
             || (base_revision == 0) != self.base.is_none()
             || self.base.is_none() && origin.revision.is_some()
             || base_revision >= crate::MAX_SAFE_INTEGER
-            || info.metadata_key_version != KeyVersion::MIN
-            || info.content_key_version != Some(KeyVersion::MIN)
+            || !info.uses_key(VAULT_KEY_VERSION)
             || info.content_ref.is_none()
         {
             return Err(invalid());
@@ -70,7 +70,7 @@ impl EditIntent<'_> {
                     sync_content::v3::Metadata {
                         path: self.remote_path.into(),
                         length,
-                        content_key_version: Some(KeyVersion::MIN),
+                        content_key_version: Some(VAULT_KEY_VERSION),
                         sha256: Some(parse_digest(hash).map_err(W::invalid)?),
                     },
                 )
@@ -95,7 +95,7 @@ impl EditIntent<'_> {
             },
             encrypted_metadata,
             v3: Some(Box::new(RevisionInfo {
-                metadata_key_version: KeyVersion::MIN,
+                metadata_key_version: VAULT_KEY_VERSION,
                 content_key_version: metadata.content_key_version,
                 length: metadata.length,
                 content_ref: revision.content_ref,

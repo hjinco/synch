@@ -136,6 +136,24 @@ fn missing_keys_defer_only_the_affected_revision_before_any_content_request() {
 }
 
 #[test]
+fn excluded_unpriced_whole_with_an_unavailable_content_key_still_leaves_a_gap() {
+    let reader = Client::scheduled_reader();
+    reader.0.excluded.replace(vec![ATTACHMENT.into()]);
+    let mut item = entry(
+        &reader,
+        Some(ContentRef::WholeV2(id(4))),
+        KeyVersion::MIN,
+        other_key(),
+    );
+    item["rootCipherBytes"] = Value::Null;
+    before_note(&reader, item);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), b"from scheduler");
+    assert_eq!(reader.0.cursor.get(), 31);
+    assert!(reader.0.markers.borrow().is_empty());
+}
+
+#[test]
 fn missing_keys_cannot_mask_invalid_pages_or_failed_authentication() {
     for bad in [
         "timestamp",

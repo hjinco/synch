@@ -123,6 +123,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         verified: Option<&StateRow>,
     ) -> Result<u64, H::Error> {
         let old = self.edit_snapshot(entry, path, verified).await?;
+        if old
+            .as_ref()
+            .is_some_and(|s| !s.keys_available(self.version))
+        {
+            return Err(H::invalid("Upload key version unavailable"));
+        }
         if verified.is_some() && old.as_ref() != verified {
             return Err(H::invalid("Queued edit changed during authorization"));
         }

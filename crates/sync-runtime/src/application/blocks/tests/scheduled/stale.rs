@@ -4,7 +4,7 @@ fn push(client: &Client) -> Result<crate::scheduler::PushResult, String> {
     block_on(client.queue().push(vec![], || false))
 }
 
-fn restart(client: &Client) -> Client {
+pub(super) fn restart(client: &Client) -> Client {
     let next = Client::new(&client.0.server);
     next.writer().compare_bytes.set(true);
     client.0.tables.reopen_into(&next.0.tables);

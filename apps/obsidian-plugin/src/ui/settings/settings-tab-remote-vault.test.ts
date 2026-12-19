@@ -236,6 +236,20 @@ describe("SynchSettingTab remote vault settings", () => {
     expect(purgeDeletedFiles).not.toHaveBeenCalled();
   });
 
+  it("keeps pagination available when no deletion on the first page can be opened", async () => {
+    const nextBefore = { deletedAt: 10, entryId: "unavailable" };
+    const listDeletedFiles = vi.fn()
+      .mockResolvedValueOnce({ files: [], hasMore: true, nextBefore })
+      .mockResolvedValueOnce({ files: [readyFile()], hasMore: false, nextBefore: null });
+    openConnectedSettingsTab({ listDeletedFiles });
+    await clickModalButton(t("vault.viewDeletedFiles"));
+    expect(getCreatedElementTexts()).not.toContain(t("deleted.empty"));
+    await findLatestButton(t("loadMore"))?.click();
+    await nextTask();
+    expect(listDeletedFiles).toHaveBeenNthCalledWith(2, nextBefore, 25);
+    expect(getSettingNames()).toContain(readyFile().path);
+  });
+
   it("loads additional deleted file pages from the modal", async () => {
     const listDeletedFiles = vi
       .fn()

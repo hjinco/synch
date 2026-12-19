@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E13** alongside
+[engine integration TODO](#engine-integration-todo) at **E14** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -155,11 +155,17 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   If the key is missing, the previous draft and newer file survive until
   a scan with the key recovers the edit. Both simulated hosts use
   IndexedDB in memory. Real-device checks remain in V09.
-- [ ] **E13. Verify single-key safety.** Check [drafts](../crates/sync-runtime/src/mutation/draft.rs),
-  [sessions](../crates/sync-runtime/src/application/blocks/session.rs),
-  history and restore against the [key rules](#e2ee). Test missing keys,
-  unsupported metadata and content key versions, and a version mismatch
-  on resume. Preserve local edits and pending work in each case.
+- [x] **E13. Verify single-key safety.** [Drafts](../crates/sync-runtime/src/mutation/draft.rs),
+  [sessions](../crates/sync-runtime/src/application/blocks/session.rs)
+  and history share the [single-key policy](#e2ee).
+  [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/keys.rs)
+  cover unsupported metadata and content keys, interrupted uploads and
+  restore retries. [Manifest recovery](../crates/sync-runtime/src/application/blocks/tests/manifests/journal.rs)
+  preserves the saved plan until the matching key is available.
+  [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts)
+  verify preview and restore after the key becomes available again.
+  [Deleted files](sync-runtime.md#restoring-deleted-files) remain pageable
+  when an entire page requires another key.
 
 #### Upgrade and recovery
 

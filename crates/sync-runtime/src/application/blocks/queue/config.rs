@@ -296,6 +296,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 return Ok(None);
             }
             let state = record.state();
+            if !state.keys_available(self.blocks.version) {
+                return Ok(None);
+            }
             if record.entry_id == id {
                 current = Some(state);
             } else if !record.remote_known

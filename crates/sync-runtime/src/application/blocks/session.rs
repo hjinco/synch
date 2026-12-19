@@ -93,7 +93,7 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
         let queue = Queue {
             read_only: false,
             events: engine.event_gate(),
-            blocks: bound.blocks(host, vault, KeyVersion::MIN),
+            blocks: bound.blocks(host, vault),
             store: &bound.store,
             selection: policy.selection(),
             check: &check,
@@ -119,7 +119,7 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
             .open_block(socket.clone(), policy.clone(), true)
             .await?;
         policy.check("history restore")?;
-        let blocks = attachment.blocks(host, vault, KeyVersion::MIN);
+        let blocks = attachment.blocks(host, vault);
         let cursor = crate::store::SessionStore::cursor(&attachment.store).await?;
         policy.check("history restore")?;
         let (mut result, accepted) = blocks
@@ -175,7 +175,7 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
             .open_block(socket.clone(), policy.clone(), true)
             .await?;
         policy.check("history restore")?;
-        let blocks = attachment.blocks(host, vault, KeyVersion::MIN);
+        let blocks = attachment.blocks(host, vault);
         blocks
             .guarded(Box::pin(blocks.restore(path, entry, version)))
             .await?;
@@ -205,7 +205,7 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
         let files = self.files();
         let policy = attachment.file_operation(&files, "version preview")?;
         let (vault, host) = self.open_block(socket, policy, false).await?;
-        let blocks = attachment.blocks(host, vault, KeyVersion::MIN);
+        let blocks = attachment.blocks(host, vault);
         blocks
             .guarded(Box::pin(blocks.preview(remote, consume)))
             .await
@@ -216,6 +216,9 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
         version: KeyVersion,
         task: Task<'_>,
     ) -> Result<Option<u64>, Self::Error> {
+        if version != crate::VAULT_KEY_VERSION {
+            return Err(Self::invalid("Vault key version unavailable"));
+        }
         let engine = self.runtime();
         let socket = engine
             .links
@@ -230,7 +233,7 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
         let (vault, host) = self
             .open_block(socket, policy, matches!(task, Task::Push { .. }))
             .await?;
-        let blocks = attachment.blocks(host, vault, version);
+        let blocks = attachment.blocks(host, vault);
         match task {
             Task::Push {
                 entry,
@@ -324,7 +327,7 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
     let queue = Queue {
         read_only: matches!(work, Drain::Replica(_)),
         events: engine.event_gate(),
-        blocks: bound.blocks(host, vault, KeyVersion::MIN),
+        blocks: bound.blocks(host, vault),
         store: &bound.store,
         selection: policy.selection(),
         check: &check,

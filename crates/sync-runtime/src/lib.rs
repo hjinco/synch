@@ -53,6 +53,9 @@ fn trim_js(value: &str) -> &str {
 
 pub use sync_platform::MAX_SAFE_INTEGER;
 
+/// The only key exposed by the current CLI and Wasm vault sessions.
+pub const VAULT_KEY_VERSION: sync_content::v3::KeyVersion = sync_content::v3::KeyVersion::MIN;
+
 fn is_safe_integer(value: f64) -> bool {
     value.abs() <= MAX_SAFE_INTEGER as f64 && value.fract() == 0.0
 }

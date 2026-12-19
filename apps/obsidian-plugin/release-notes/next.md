@@ -23,7 +23,8 @@
 
 - On v3 vaults, Synch now checks for your latest save when another device updates the same file during an upload. It also checks whether an interrupted upload succeeded before sending the file again.
 - On v3 vaults, when you include a folder or file type again, Synch picks up changes made while it was excluded, even after a restart.
-- On v3 vaults, Synch continues downloading other files when one file needs an unavailable key or is waiting for another file to move. It retries the pending file on the next sync.
+- On v3 vaults, Synch preserves local edits and pending uploads when a file needs an unavailable key. Other files can still sync, and you can still browse deleted files that your device can decrypt.
+- On v3 vaults, Synch continues downloading other files while waiting for a file to move. It retries the pending file on the next sync.
 - On v3 vaults, Synch now applies deletions made by v2 clients. It checks that the local file still matches the synced copy before moving it to the vault trash.
 - On v3 vaults, Synch picks up edits saved just before a remote replacement, rename or deletion, even when Obsidian reports the save late. It keeps the original in the vault trash during remote renames and deletions and leaves incomplete copies pending.
 - On v3 vaults, Synch discards an unfinished download if its read lease expires during verification and starts fresh on the next sync.

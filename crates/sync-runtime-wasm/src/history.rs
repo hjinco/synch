@@ -46,39 +46,42 @@ impl Run {
 impl Reader for Io {
     type Error = JsValue;
     async fn decrypt(&self, envelope: &str, context: Context<'_>) -> Result<Metadata, JsValue> {
-        use sync_content::v3::{EncryptedRevision, KeyVersion, Revision};
-        if context.op == sync_runtime::Operation::Delete
-            && let Ok(sealed) = EncryptedRevision::parse(envelope)
-        {
-            let vault = sync_runtime::store::connection::Store::read(&self.run.store()?)
-                .await?
-                .ok_or_else(|| Session::invalid("Missing vault attachment"))?
-                .remote_vault_id
-                .parse()
-                .map_err(Session::invalid)?;
-            let revision = Revision {
-                entry_id: context.entry_id.parse().map_err(Session::invalid)?,
-                op: context.op,
-                revision: context.revision,
-                content_ref: None,
-            };
-            let meta = self
-                .cipher()?
-                .inner()
-                .v3(vault, KeyVersion::MIN)
-                .open_revision(revision, &sealed)
-                .await
-                .map_err(|e| e.into_host(Session::invalid))?;
-            return Ok(Metadata {
-                path: meta.path,
-                hash: None,
-            });
-        }
         let metadata = self.cipher()?.open(envelope, &context).await?;
         Ok(Metadata {
             path: metadata.path,
             hash: metadata.hash,
         })
+    }
+
+    async fn deleted_path(
+        &self,
+        wire: &str,
+        context: Context<'_>,
+        sealed: Option<&sync_content::v3::EncryptedRevision>,
+    ) -> Result<String, JsValue> {
+        let Some(sealed) = sealed else {
+            return Ok(self.decrypt(wire, context).await?.path);
+        };
+        let vault = sync_runtime::store::connection::Store::read(&self.run.store()?)
+            .await?
+            .ok_or_else(|| Session::invalid("Missing vault attachment"))?
+            .remote_vault_id
+            .parse()
+            .map_err(Session::invalid)?;
+        let revision = sync_content::v3::Revision {
+            entry_id: context.entry_id.parse().map_err(Session::invalid)?,
+            op: context.op,
+            revision: context.revision,
+            content_ref: None,
+        };
+        let meta = self
+            .cipher()?
+            .inner()
+            .v3(vault, sync_runtime::VAULT_KEY_VERSION)
+            .open_revision(revision, sealed)
+            .await
+            .map_err(|e| e.into_host(Session::invalid))?;
+        Ok(meta.path)
     }
 }
 

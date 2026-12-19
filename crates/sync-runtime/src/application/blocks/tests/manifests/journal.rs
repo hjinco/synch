@@ -53,6 +53,40 @@ fn lost_declaration_replays_the_exact_plan_after_restart() {
 }
 
 #[test]
+fn a_session_with_a_different_key_leaves_the_manifest_journal_for_retry() {
+    let server = Rc::default();
+    let first = Client::new(&server);
+    let bytes = sample();
+    server.manifest.lose_declaration.set(true);
+    assert_eq!(first.push(0, &bytes), Err("lost declaration".into()));
+    let saved = first.state();
+    let next = Client::new(&server);
+    first.0.tables.reopen_into(&next.0.tables);
+    next.write(&bytes);
+    let mut incompatible = next.blocks();
+    incompatible.version = KeyVersion::new(2).unwrap();
+    assert_eq!(
+        block_on(incompatible.push(id(2), PATH, 0, FileDigest::of(&bytes))),
+        Err("Upload key version unavailable".into())
+    );
+    assert_eq!(next.state(), saved);
+    assert_eq!(
+        *next.0.tables.uploads.borrow(),
+        *first.0.tables.uploads.borrow()
+    );
+    assert!(server.manifest.writes.borrow().is_empty());
+    assert!(!server.cancelled.get());
+    assert!(server.commits.borrow().is_empty());
+
+    assert_eq!(next.push(0, &bytes), Ok(33));
+    assert_eq!(
+        server.commit.borrow()["mutationId"],
+        saved.dirty.unwrap().mutation_id
+    );
+    assert!(next.0.tables.uploads.borrow().is_empty());
+}
+
+#[test]
 fn malformed_or_unresolved_journals_cannot_change_the_transfer() {
     let server = Rc::default();
     let client = Client::new(&server);

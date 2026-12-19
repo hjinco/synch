@@ -196,7 +196,9 @@ async fn protect_transfers<S: Scan>(
                     .is_some_and(|(l, r)| {
                         !l.deleted
                             && !r.deleted
-                            && l.v3.is_some()
+                            && l.v3
+                                .as_ref()
+                                .is_some_and(|v| v.uses_key(crate::VAULT_KEY_VERSION))
                             && l.v3 == r.v3
                             && l.path == r.path
                             && l.hash == r.hash

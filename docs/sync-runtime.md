@@ -951,6 +951,13 @@ Advancing the local base clears the request in the same transaction.
 
 ### Restoring deleted files
 
+On v3, [list only deletions](../crates/sync-runtime/src/history.rs) whose
+names can be authenticated. Skip a well-formed envelope that selects an
+unsupported key. Keep the server's pagination cursor even if no names
+remain on that page. Malformed metadata and failed authentication with
+the available key still stop the listing. Before replaying a saved
+restore, verify both the metadata key and the original content key.
+
 [Batch restore](../crates/sync-runtime/src/application/blocks/restore/deleted.rs)
 checks current revisions by entry ID. Authenticate the selected deletion
 and the most recent retained file version. A v2 deletion can include a

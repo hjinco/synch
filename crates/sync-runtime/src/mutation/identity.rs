@@ -56,6 +56,13 @@ impl<'de> Deserialize<'de> for RevisionInfo {
 }
 
 impl RevisionInfo {
+    /// Tombstones have no content key. A supported metadata key alone
+    /// does not make a live file readable.
+    pub(crate) fn uses_key(&self, key: KeyVersion) -> bool {
+        self.metadata_key_version == key
+            && self.content_key_version == self.content_ref.map(|_| key)
+    }
+
     /// Metadata key rotation alone leaves the stored object unchanged.
     fn same_object(&self, other: &Self) -> bool {
         self.content_ref == other.content_ref

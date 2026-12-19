@@ -58,6 +58,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .await
             .map_err(Into::into)?
             .unwrap_or_else(|| Record::empty(entry.entry_id.clone()));
+        if !record.state().keys_available(self.version) {
+            return Err(H::invalid("Deleted file key is unavailable"));
+        }
         if record.dirty || record.has_pending() || record.local_known && !record.local_deleted {
             return Err(H::invalid(
                 "Sync local changes before restoring this deleted file.",
@@ -96,10 +99,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     op: intent.op,
                     content_ref: intent.content_ref,
                 };
-                let cipher = self.host.cipher().v3(self.vault, self.version);
-                let (_, meta) = self
-                    .crypto(cipher.reopen_for_commit(target, &intent.wire))
-                    .await?;
+                let (_, meta) = self.reopen_restore(target, &intent.wire).await?;
                 self.admit(&meta.path, false).await?;
                 return Ok(Plan::Committed(target));
             }
@@ -142,9 +142,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         };
         let (intent, sealed) = match saved {
             Some(intent) if self.receipt_valid(intent.created_at) => {
-                let cipher = self.host.cipher().v3(self.vault, self.version);
                 let (sealed, meta) = self
-                    .crypto(cipher.reopen_for_commit(target(intent.content_ref), &intent.wire))
+                    .reopen_restore(target(intent.content_ref), &intent.wire)
                     .await?;
                 if meta.path != path {
                     return Err(H::invalid(STALE));

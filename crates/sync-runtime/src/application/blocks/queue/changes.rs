@@ -242,6 +242,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if self.read_only && state.dirty.is_some() {
             return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
         }
+        if !state.keys_available(blocks.version) {
+            return Ok(Action::Defer);
+        }
         let pending =
             (state.dirty.is_some() && row.revision > state.base.revision).then(|| path.to_owned());
         let action = match self

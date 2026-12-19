@@ -304,11 +304,10 @@ pub struct Blocks<'a, H: Host, T> {
 }
 
 impl<S: crate::application::pull::PullStore> Attachment<S> {
-    pub fn blocks<H: Host<Error = S::Error>>(
+    fn blocks<H: Host<Error = S::Error>>(
         &self,
         host: H,
         vault: Id,
-        version: KeyVersion,
     ) -> Blocks<'_, H, impl Tables<Error: Into<S::Error>>> {
         Blocks {
             grant: None,
@@ -316,7 +315,7 @@ impl<S: crate::application::pull::PullStore> Attachment<S> {
             pipeline: None,
             host,
             vault,
-            version,
+            version: crate::VAULT_KEY_VERSION,
             tables: self.store.tables(),
             rejections: &self.store,
             coordinator: &self.state,

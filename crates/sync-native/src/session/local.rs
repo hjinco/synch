@@ -80,7 +80,7 @@ impl<S> Writer for LocalIo<S> {
         self.stages
             .metadata(async {
                 self.cipher
-                    .v3(vault, sync_content::v3::KeyVersion::MIN)
+                    .v3(vault, sync_runtime::VAULT_KEY_VERSION)
                     .seal_revision(revision, metadata)
                     .await
                     .map_err(cipher_error)

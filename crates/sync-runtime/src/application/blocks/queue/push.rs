@@ -223,6 +223,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             // remote marker yet. Keep its intent and drain other files.
             let local = state.local.as_ref().and_then(|l| l.path.as_deref());
             if marked
+                || !state.keys_available(self.blocks.version)
                 || self
                     .edit_excluded(local, state.base.path.as_deref())
                     .await?

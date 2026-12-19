@@ -2,12 +2,31 @@
 //! still be incomplete and are read under the legacy rules.
 use super::{Invalid, Mutation, Reconcile, Record, RevisionInfo, StateInput, StateRow};
 use crate::Operation;
-use sync_content::v3::{EncryptedRevision, Id};
+use sync_content::v3::{EncryptedRevision, Id, KeyVersion};
 
 impl StateRow {
+    // Valid records from a newer client must remain readable in the store.
+    // Check every revision involved before replacing a draft or replaying it.
+    pub(crate) fn keys_available(&self, key: KeyVersion) -> bool {
+        let dirty = self.dirty.as_ref();
+        [
+            self.base.v3.as_deref(),
+            self.remote.as_ref().and_then(|r| r.v3.as_deref()),
+            self.local.as_ref().and_then(|r| r.v3.as_deref()),
+            dirty.and_then(|p| p.v3.as_deref()),
+            dirty.and_then(|p| p.base_v3.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|info| info.uses_key(key))
+    }
+
     // Only a fully installed base or an unsent draft can accept an edit.
     // Never discard an ambiguous transfer or interrupted installation.
     pub(crate) fn editable_v3(&self) -> bool {
+        if !self.keys_available(crate::VAULT_KEY_VERSION) {
+            return false;
+        }
         let Some(local) = &self.local else {
             return false;
         };

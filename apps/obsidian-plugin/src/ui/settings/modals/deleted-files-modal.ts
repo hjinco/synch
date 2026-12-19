@@ -173,7 +173,7 @@ export class DeletedFilesModal extends Modal {
         cls: "synch-modal-empty",
         text: t("deleted.loading"),
       });
-    } else if (!this.error && this.deletedFiles.length === 0) {
+    } else if (!this.error && !this.hasMore && this.deletedFiles.length === 0) {
       listEl.createEl("p", {
         cls: "synch-modal-empty",
         text: t("deleted.empty"),

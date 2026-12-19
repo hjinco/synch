@@ -122,7 +122,7 @@ fn restore_can_replay_a_receipt_after_the_source_leaves_history() {
     assert_eq!(*server.commit.borrow(), first);
 }
 
-fn deleted_file() -> Client {
+pub(super) fn deleted_file() -> Client {
     let server = Rc::default();
     let a = Client::new(&server);
     a.push(0, b"original").unwrap();
@@ -141,7 +141,7 @@ fn deleted_file() -> Client {
     a
 }
 
-fn restore_deleted(a: &Client) -> (crate::history::Restored, Vec<Revision>) {
+pub(super) fn restore_deleted(a: &Client) -> (crate::history::Restored, Vec<Revision>) {
     let entry = Entry {
         entry_id: id(2).to_string(),
         revision: 2,

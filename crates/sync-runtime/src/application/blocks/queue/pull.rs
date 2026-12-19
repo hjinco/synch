@@ -223,7 +223,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .blocks
                     .whole_metadata(entry, item.revision, root, &item.encrypted_metadata)
                     .await?;
-                let skipped = if let Some(meta) = meta {
+                let skipped = if let Some(meta) = meta
+                    && meta.content_key_version == Some(self.blocks.version)
+                {
                     let record = store::by_id(self.blocks.tables, entry.to_string())
                         .await
                         .map_err(Into::into)?;

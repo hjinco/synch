@@ -215,6 +215,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if read_only && observed.as_ref().is_some_and(|state| state.dirty.is_some()) {
             return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
         }
+        if observed
+            .as_ref()
+            .is_some_and(|s| !s.keys_available(self.version))
+        {
+            return Ok(Installation::Deferred);
+        }
         let Some(cost) = self.install_cost(&target, observed.as_ref()).await? else {
             return Ok(Installation::Deferred);
         };

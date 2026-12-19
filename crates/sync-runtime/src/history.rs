@@ -4,10 +4,15 @@ mod preview;
 pub use preview::*;
 mod restore;
 mod service;
-use crate::{Operation, mutation::Context, realtime::Request};
+use crate::{
+    Operation,
+    mutation::Context,
+    realtime::{Request, SyncProtocol},
+};
 pub use restore::*;
 use serde::{Deserialize, Serialize};
 pub use service::*;
+use sync_content::v3::EncryptedRevision;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,6 +233,15 @@ pub struct Metadata {
 pub trait Reader {
     type Error;
     async fn decrypt(&self, cipher: &str, context: Context<'_>) -> Result<Metadata, Self::Error>;
+
+    async fn deleted_path(
+        &self,
+        wire: &str,
+        context: Context<'_>,
+        _sealed: Option<&EncryptedRevision>,
+    ) -> Result<String, Self::Error> {
+        Ok(self.decrypt(wire, context).await?.path)
+    }
 }
 
 #[derive(Deserialize)]
@@ -252,11 +266,24 @@ impl<E> History<E> {
         &self,
         io: &I,
         rows: Vec<Deleted>,
+        protocol: SyncProtocol,
     ) -> Result<Vec<DeletedFile>, E> {
         let mut files = Vec::with_capacity(rows.len());
         for row in rows {
-            let metadata = self
-                .during(io.decrypt(
+            // Only a well-formed v3 selector may defer a row. Legacy and
+            // malformed envelopes still have to pass the legacy decoder.
+            let sealed = match protocol {
+                SyncProtocol::V2 => None,
+                SyncProtocol::V3 => EncryptedRevision::parse(&row.encrypted_metadata).ok(),
+            };
+            if sealed
+                .as_ref()
+                .is_some_and(|s| s.key_version() != crate::VAULT_KEY_VERSION)
+            {
+                continue;
+            }
+            let path = self
+                .during(io.deleted_path(
                     &row.encrypted_metadata,
                     Context {
                         entry_id: &row.entry_id,
@@ -264,11 +291,12 @@ impl<E> History<E> {
                         op: Operation::Delete,
                         blob_id: None,
                     },
+                    sealed.as_ref(),
                 ))
                 .await?;
             files.push(DeletedFile {
                 entry_id: row.entry_id,
-                path: metadata.path,
+                path,
                 revision: row.revision,
                 deleted_at: row.deleted_at,
             });

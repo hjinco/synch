@@ -207,7 +207,7 @@ impl<P> Writer for Io<P> {
             .metadata(async {
                 self.cipher()?
                     .inner()
-                    .v3(vault, sync_content::v3::KeyVersion::MIN)
+                    .v3(vault, sync_runtime::VAULT_KEY_VERSION)
                     .seal_revision(revision, metadata)
                     .await
                     .map_err(crate::crypto_host::error)

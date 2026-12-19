@@ -103,6 +103,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         Ok(meta)
     }
 
+    // The envelope selects the metadata key. The authenticated payload
+    // can reference content under a different key, even on receipt replay.
+    async fn reopen_restore(
+        &self,
+        revision: Revision,
+        wire: &str,
+    ) -> Result<(SealedRevision, Metadata), H::Error> {
+        let cipher = self.host.cipher().v3(self.vault, self.version);
+        let (sealed, meta) = self
+            .crypto(cipher.reopen_for_commit(revision, wire))
+            .await?;
+        if meta.content_key_version != revision.content_ref.map(|_| self.version) {
+            return Err(H::invalid("Restore content key is unavailable"));
+        }
+        Ok((sealed, meta))
+    }
+
     async fn restore_request(
         &self,
         record: &Record,
@@ -117,7 +134,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             op: version.op,
             content_ref: version.content_ref,
         };
-        let cipher = self.host.cipher().v3(self.vault, self.version);
         if let Some(intent) = Self::saved_restore(record)? {
             let ambiguous =
                 || H::invalid("Sync the previous restore before restoring another version.");
@@ -133,9 +149,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 {
                     return Err(ambiguous());
                 }
-                let (sealed, opened) = self
-                    .crypto(cipher.reopen_for_commit(target, &intent.wire))
-                    .await?;
+                let (sealed, opened) = self.reopen_restore(target, &intent.wire).await?;
                 if opened != *meta {
                     return Err(ambiguous());
                 }
@@ -300,6 +314,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .map_err(Into::into)?
             .ok_or_else(changed)?;
         let state = record.state();
+        if !state.keys_available(self.version) {
+            return Err(H::invalid("Current file key is unavailable"));
+        }
         if !record.local_known
             || record.dirty
             || record.has_pending()

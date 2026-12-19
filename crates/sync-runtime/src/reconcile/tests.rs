@@ -735,6 +735,26 @@ fn missing_or_renamed_v3_files_preserve_identity_and_allow_other_edits() {
 }
 
 #[test]
+fn unsupported_installed_key_preserves_edits_and_missing_files_during_scan() {
+    for missing in [false, true] {
+        let mut installed = installed_v3();
+        for row in installed.local.iter_mut().chain(&mut installed.remote) {
+            row.v3.as_mut().unwrap().content_key_version = std::num::NonZeroU32::new(2);
+        }
+        let mut files = vec!["new.md"];
+        if !missing {
+            files.push("installed.md");
+        }
+        let v = vault(&files, vec![installed]);
+        let summary = run(&v);
+        assert!(summary.queued_deletes.is_empty());
+        assert_eq!(summary.files_queued_for_upsert, 1);
+        assert_eq!(*v.reads.borrow(), [0]);
+        assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "new.md");
+    }
+}
+
+#[test]
 fn installed_and_interrupted_v3_rows_do_not_block_unrelated_scan_work() {
     let installed = installed_v3();
     let mut interrupted = installed.clone();

@@ -194,7 +194,9 @@ impl<E> History<E> {
                 .request(&session, Request::Deleted, &payload, S::Session::decode)
                 .await?;
             Ok(DeletedPage {
-                entries: self.deleted(reader, page.entries).await?,
+                entries: self
+                    .deleted(reader, page.entries, session.protocol()?)
+                    .await?,
                 has_more: page.has_more,
                 next_before: page.next_before,
             })

@@ -1026,6 +1026,23 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(next.device.network.uploads).toHaveLength(0);
     });
 
+    it.runIf(protocol === "v3")("preserves version history and the installed file while the vault key is unavailable", async () => {
+      const { a, name, source, current, before } = await restorePair();
+      const rows = await a.store.readEntries(["all"]);
+      a.device.key = null;
+      await expect(a.runtime.previewEntryVersionForPath(name, source)).rejects.toBeDefined();
+      await expect(a.runtime.restoreEntryVersionForPath(name, source)).rejects.toBeDefined();
+      expect(restoreRequests(a)).toEqual([]);
+      expect(await a.store.getCursor()).toBe(2);
+      expect(await a.store.readEntries(["all"])).toEqual(rows);
+      expect(await a.vault.adapter.readBytes(name)).toEqual(current);
+      a.device.key = a.remote.key;
+      await expect(a.runtime.previewEntryVersionForPath(name, source)).resolves.toMatchObject({ status: "text", text: "old text\n" });
+      await a.runtime.restoreEntryVersionForPath(name, source);
+      expect(await a.vault.adapter.readBytes(name)).toEqual(before);
+      expect(restoreRequests(a)).toHaveLength(1);
+    });
+
     it.runIf(protocol === "v3")("rejects foreign, missing and altered restore sources and protects local edits", async () => {
       const { a, name, source } = await restorePair();
       const other = await seedRestoreHistory(a, "other.md", 5, false);
