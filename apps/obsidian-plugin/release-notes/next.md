@@ -21,6 +21,7 @@
 
 ## Fixed
 
+- When a vault upgrades to v3, Synch checks whether the server received your last v2 change. It keeps newer edits and continues syncing other files if it cannot confirm the result.
 - On v3 vaults, Synch now checks for your latest save when another device updates the same file during an upload. It also checks whether an interrupted upload succeeded before sending the file again.
 - On v3 vaults, when you include a folder or file type again, Synch picks up changes made while it was excluded, even after a restart.
 - On v3 vaults, Synch preserves local edits and pending uploads when a file needs an unavailable key. Other files can still sync, and you can still browse deleted files that your device can decrypt.

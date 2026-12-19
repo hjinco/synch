@@ -6,12 +6,16 @@ mod pipeline;
 mod restore;
 mod selection;
 mod stale;
+mod upgrade;
 use crate::{
     mutation::{self, Edit, EditIntent},
     scheduler::StopReason,
 };
 
 impl SessionStore for Client {
+    async fn has_write_journals(&self) -> Result<bool, String> {
+        Ok(false)
+    }
     type Error = String;
     fn missing() -> String {
         "store missing".into()
@@ -227,7 +231,12 @@ fn deferred_or_interrupted_work_stays_pending_and_ambiguous_v2_never_sends() {
     assert!(server.requests.borrow().is_empty());
     Client::new(&server).push(0, b"someone else").unwrap();
     server.page(33, true);
-    assert!(block_on(a.queue().push(vec![], || false)).is_err());
+    assert_eq!(
+        block_on(a.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        0
+    );
     assert_eq!(server.puts.get(), 1);
     assert_eq!(a.state(), before);
     assert_eq!(a.received(), b"my note");
@@ -474,7 +483,12 @@ fn a_deleted_server_entry_is_not_an_available_legacy_create_id() {
     server.pages.borrow_mut().push_back(json!({
         "targetCursor":31, "hasMore":false, "entries":[deleted]
     }));
-    assert!(block_on(a.queue().push(vec![], || false)).is_err());
+    assert_eq!(
+        block_on(a.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        0
+    );
     assert_eq!(a.state(), before);
     assert_eq!(server.puts.get(), 0);
 }
@@ -718,7 +732,7 @@ fn closed_reused_block_replays_the_original_receipt_without_a_put() {
 }
 
 #[test]
-fn a_legacy_edit_with_unknown_length_waits_without_probing_the_server() {
+fn a_legacy_edit_with_unknown_length_checks_the_head_but_does_not_upload() {
     let s = Rc::default();
     let a = Client::new(&s);
     a.edit(b"legacy");
@@ -727,10 +741,12 @@ fn a_legacy_edit_with_unknown_length_waits_without_probing_the_server() {
     next.local.as_mut().unwrap().local_size = None;
     block_on(a.blocks().persist(Some(old), next)).unwrap();
     let before = a.state();
+    s.page(32, false);
     let result = block_on(a.queue().push(vec![], || false)).unwrap();
     assert_eq!(result.mutations_pushed, 0);
     assert!(!result.has_more);
-    assert!(s.requests.borrow().is_empty());
+    assert_eq!(s.requests.borrow().len(), 1);
+    assert_eq!(s.puts.get(), 0);
     assert_eq!(a.state(), before);
 }
 

@@ -76,6 +76,7 @@ extern "C" {
 pub(crate) struct Io<P = ()> {
     budget: ByteBudget,
     snapshot: Option<SyncProtocol>,
+    edits: Option<SyncProtocol>,
     stages: Stages,
     source: P,
     host: Host,
@@ -88,6 +89,7 @@ impl Io {
         Self {
             budget: budget.clone(),
             snapshot: None,
+            edits: Some(SyncProtocol::V2),
             stages: Stages::new(None, js_sys::Date::now),
             source: (),
             host,
@@ -104,6 +106,7 @@ impl Io {
         Self {
             budget: budget.clone(),
             snapshot: None,
+            edits: Some(SyncProtocol::V2),
             stages: Stages::new(None, js_sys::Date::now),
             source: (),
             host,
@@ -135,6 +138,7 @@ impl Io {
         };
         Io {
             snapshot,
+            edits: SyncProtocol::for_local_edits(protocol),
             stages,
             budget: self.budget,
             host: self.host,
@@ -181,6 +185,9 @@ impl<P> Io<P> {
 }
 
 impl<P> Writer for Io<P> {
+    fn local_protocol(&self) -> Option<SyncProtocol> {
+        self.edits
+    }
     type Error = JsValue;
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()

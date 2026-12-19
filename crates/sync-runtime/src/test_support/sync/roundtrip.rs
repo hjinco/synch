@@ -196,6 +196,9 @@ impl crate::application::pull::PullStore for Rc<Vault> {
 }
 
 impl crate::SessionStore for Rc<Vault> {
+    async fn has_write_journals(&self) -> Result<bool> {
+        Ok(!self.disk.journals.borrow().is_empty())
+    }
     async fn checkpoint(&self, cursor: u64) -> Result<()> {
         self.as_ref().checkpoint(cursor).await
     }

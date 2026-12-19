@@ -250,7 +250,15 @@ impl Mutation {
 
 impl Reconcile {
     pub(super) fn validate_v3_entry(&self, old: Option<&Record>) -> Result<(), Invalid> {
-        if self.queue_block && !old.is_some_and(|r| r.state().editable_v3()) {
+        let create = old.is_none()
+            && self
+                .dirty
+                .as_ref()
+                .and_then(Option::as_ref)
+                .is_some_and(|p| {
+                    p.op == Operation::Upsert && p.base_revision == 0 && p.v3.is_some()
+                });
+        if self.queue_block && !create && !old.is_some_and(|r| r.state().editable_v3()) {
             return Err(Invalid("Cannot overwrite an unresolved v3 transfer".into()));
         }
         if self.delete_entry {

@@ -52,6 +52,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     for item in page.entries {
                         self.check()?;
                         let entry = item.entry_id;
+                        if self.blocks.coordinator.recovery_pending(&entry.to_string()) {
+                            continue;
+                        }
                         let ok = if item.deleted {
                             !automatic && self.apply_tombstone(item, &mut replay, true).await?
                         } else {
@@ -303,9 +306,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 current = Some(state);
             } else if !record.remote_known
                 && record.base_revision == 0
-                && state.dirty.as_ref().is_some_and(|p| {
-                    p.op == Operation::Upsert && (p.queued_block || p.v3.is_none())
-                })
+                && state
+                    .dirty
+                    .as_ref()
+                    .is_some_and(|p| p.op == Operation::Upsert && p.queued_block && p.v3.is_some())
             {
                 draft = Some(state);
             } else {

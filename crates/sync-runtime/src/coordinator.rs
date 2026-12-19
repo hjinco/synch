@@ -46,6 +46,9 @@ type Waiter = Rc<RefCell<Option<Waker>>>;
 struct State {
     queues: HashMap<Key, VecDeque<Waiter>>,
     active: HashSet<Key>,
+    // The last completed journal pass can leave an excluded install or
+    // merge in place even when the entry's other path is included.
+    deferred_recovery: HashSet<String>,
     pending: Vec<Weak<HashSet<Key>>>,
     watches: Vec<Weak<RefCell<HashSet<Key>>>>,
 }
@@ -81,6 +84,14 @@ impl<K: PartialEq> Coordinators<K> {
 pub struct Coordinator(Rc<RefCell<State>>);
 
 impl Coordinator {
+    pub(crate) fn deferred_recovery(&self, ids: HashSet<String>) {
+        self.0.borrow_mut().deferred_recovery = ids;
+    }
+
+    pub(crate) fn recovery_pending(&self, id: &str) -> bool {
+        self.0.borrow().deferred_recovery.contains(id)
+    }
+
     pub(crate) fn same_store(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
@@ -93,6 +104,10 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    pub(crate) fn recovery_pending(&self, id: &str) -> bool {
+        self.coordinator.recovery_pending(id)
+    }
+
     pub(crate) fn request(&self, resources: Resources) -> Request {
         self.coordinator.request(resources, Some(self))
     }

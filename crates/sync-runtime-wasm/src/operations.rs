@@ -198,6 +198,9 @@ impl SyncRuntime {
 }
 
 impl sync_runtime::SessionStore for Store {
+    async fn has_write_journals(&self) -> Result<bool, JsValue> {
+        Ok(!self.journal_ids().await?.is_empty())
+    }
     async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
         self.checkpoint(cursor as f64).await
     }

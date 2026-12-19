@@ -8,7 +8,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     pub(super) async fn reconcile_dispatch(
         &self,
         record: &store::Record,
-        incoming: Revision,
+        row: &RemoteRow,
         envelope: &str,
         replay: &mut selection::Replay,
     ) -> Result<bool, H::Error> {
@@ -16,10 +16,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(p) = &state.dirty else {
             return Ok(true);
         };
-        if incoming.revision <= state.base.revision
-            || p.v3.is_none()
-            || p.blocked.is_some()
-            || p.queued_block && !replay.marked(incoming.entry_id)
+        if row.revision <= state.base.revision {
+            return Ok(true);
+        }
+        if p.v3.is_none() {
+            return Ok(matches!(
+                self.legacy_outcome(&state, Some((row, envelope))).await?,
+                upgrade::Outcome::Accepted
+            ));
+        }
+        let entry = row.entry_id.parse().map_err(H::invalid)?;
+        if p.blocked.is_some()
+            || p.queued_block && !replay.marked(entry)
             || state
                 .remote
                 .as_ref()
@@ -46,7 +54,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             resources.paths.push(base.clone());
         }
         if !p.queued_block {
-            let direct = incoming.revision == p.base_revision + 1;
+            let direct = row.revision == p.base_revision + 1;
             if direct && envelope == p.encrypted_metadata {
                 // The existing echo path compares the complete authenticated
                 // revision and queues any save made after dispatch.
@@ -58,12 +66,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             let marker = Marker {
                 entry_id: state.entry_id.clone(),
                 path: path.clone(),
-                revision: incoming.revision,
+                revision: row.revision,
             };
             self.store
                 .save_selection(std::slice::from_ref(&marker))
                 .await?;
-            replay.protect(incoming.entry_id, marker);
+            replay.protect(entry, marker);
             self.selection.remember(true);
             if !direct {
                 // A newer head can hide our accepted revision. A replay is

@@ -15,6 +15,11 @@ enum Source {
 
 #[allow(async_fn_in_trait)]
 pub trait Events: Paths {
+    /// A v3-capable device can scan while offline, before negotiation.
+    /// Keep a possible v2 dispatch until its outcome has been checked.
+    fn protect_legacy(&self) -> bool {
+        self.local_protocol() != Some(crate::realtime::SyncProtocol::V2)
+    }
     async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
     async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, Self::Error>;
     async fn commit(&self, op: Op) -> Result<(), Self::Error>;
@@ -27,6 +32,7 @@ async fn visible<E: Events>(io: &E, path: &str) -> Result<Option<String>, E::Err
 
 enum Recording {
     Ignore,
+    Pending,
     Local(Op),
     Queue(Op),
 }
@@ -102,6 +108,7 @@ pub(super) async fn record<E: Events>(
 ) -> Result<bool, E::Error> {
     let (op, queued) = match plan(io, path, event).await? {
         Recording::Ignore => return Ok(false),
+        Recording::Pending => return Ok(true),
         Recording::Local(op) => (op, false),
         Recording::Queue(op) => (op, true),
     };
@@ -110,7 +117,12 @@ pub(super) async fn record<E: Events>(
     Ok(queued)
 }
 
-async fn edit_base<E: Events>(io: &E, id: &str) -> Result<Option<Row>, E::Error> {
+enum Base {
+    Pending,
+    Editable(Option<Row>),
+}
+
+async fn edit_base<E: Events>(io: &E, id: &str) -> Result<Base, E::Error> {
     let state = io.query(read::state(id.into())).await?;
     if state
         .as_ref()
@@ -118,7 +130,14 @@ async fn edit_base<E: Events>(io: &E, id: &str) -> Result<Option<Row>, E::Error>
     {
         return Err(E::invalid("Unresolved v3 revision"));
     }
-    Ok(state.and_then(|s| s.remote).map(Into::into))
+    if io.protect_legacy()
+        && state
+            .as_ref()
+            .is_some_and(|s| s.dirty.as_ref().is_some_and(|p| p.v3.is_none()))
+    {
+        return Ok(Base::Pending);
+    }
+    Ok(Base::Editable(state.and_then(|s| s.remote).map(Into::into)))
 }
 
 async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, E::Error> {
@@ -132,7 +151,9 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
             let Some(id) = id else {
                 return Ok(Recording::Ignore);
             };
-            let base = edit_base(io, &id).await?;
+            let Base::Editable(base) = edit_base(io, &id).await? else {
+                return Ok(Recording::Pending);
+            };
             if !server_backed(base.as_ref()) {
                 return Ok(Recording::Local(Op::Delete(id)));
             }
@@ -161,7 +182,9 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     };
     let (id, base) = match owner_id {
         Some(id) => {
-            let base = edit_base(io, &id).await?;
+            let Base::Editable(base) = edit_base(io, &id).await? else {
+                return Ok(Recording::Pending);
+            };
             (id, base)
         }
         None => (io.uuid()?, None),

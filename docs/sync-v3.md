@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E14** alongside
+[engine integration TODO](#engine-integration-todo) at **E15** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -169,12 +169,15 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
 
 #### Upgrade and recovery
 
-- [ ] **E14. Reconcile pending v2 outcomes.** Before the first v3 write
-  for an entry, apply the [upgrade rules](#upgrading-a-device-with-pending-work).
-  Recover interrupted installs and merges first. Test confirmed, unsent
-  and uncertain changes after an offline upgrade. Preserve newer local
-  edits and unresolved records. Send no legacy requests to probe status.
-- [ ] **E15. Convert confirmed unsent work.** Extend the [legacy base check](../crates/sync-runtime/src/application/blocks/queue/intent.rs)
+- [x] **E14. Reconcile pending v2 outcomes.** [The queue](../crates/sync-runtime/src/application/blocks/queue/upgrade.rs)
+  applies the [upgrade rules](#upgrading-a-device-with-pending-work)
+  on both pull and push. [Restart tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/upgrade.rs)
+  cover accepted, unsent and uncertain changes, including saves made
+  after dispatch. [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts)
+  exercise a lost v2 reply against the server. An [isolated replica](../tests/sync-e2e/fixed/replica.test.ts)
+  leaves interrupted writes for normal recovery. E15 covers the
+  remaining conversions of unsent work.
+- [ ] **E15. Convert confirmed unsent work.** Extend the [legacy base check](../crates/sync-runtime/src/application/blocks/queue/upgrade.rs)
   to edits without a saved size, renames, deletions and authorized restores.
   Recheck [size-only blocks](#7-quota-and-accounting) without clearing other
   exclusions. Interrupt before and after saving the replacement intent.
@@ -598,7 +601,9 @@ an unresolved rename and retry when capabilities, revision or intent change.
 
 Persist the deployment's v3 status so offline scans and edits can select
 the [correct admission policy](sync-runtime.md#byte-accounting) before
-the next connection.
+the next connection. When enabling a release that supports both server
+versions, test offline creation followed by another save or deletion
+before reconnecting to both v2 and v3 servers.
 
 ### Self-hosted upgrade grace period
 
@@ -659,6 +664,12 @@ devices that were offline at cutover. Never dispatch a saved v2 request.
 Authenticate existing records, preserve the original edit base and
 recheck local changes under lock. Persist the replacement plan or
 confirmed outcome before retiring the old record.
+
+[Local recovery](../crates/sync-runtime/src/recovery/journal.rs) runs
+before a normal scan or transfer. If an excluded path prevents recovery,
+keep the entire entry pending, even if its other name is included.
+A read-only replica cannot run recovery. It requires a normal sync first
+when the store still has write journals.
 
 | Pending v2 work | Action |
 | --- | --- |

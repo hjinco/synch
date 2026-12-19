@@ -166,6 +166,7 @@ async fn hashes<S: Scan>(
 // listing intentionally omits the internal never-dispatched marker.
 async fn protect_transfers<S: Scan>(
     io: &S,
+    watch: &Watch,
     mut entries: Vec<Entry>,
     files: &mut owners::Files,
     rules: &impl ScanRules<S::Error>,
@@ -174,6 +175,30 @@ async fn protect_transfers<S: Scan>(
     let mut kept = 0;
     for i in 0..entries.len() {
         let e = &mut entries[i];
+        if io.local().protect_legacy()
+            && (watch.recovery_pending(&e.entry_id)
+                || e.dirty.as_ref().is_some_and(|p| p.v3.is_none()))
+        {
+            // A save or disappearance cannot tell us if a previous commit
+            // succeeded. The upgrade path checks the live bytes under lock.
+            if let Some(p) = e
+                .dirty
+                .as_ref()
+                .filter(|p| p.v3.is_none() && p.op == crate::Operation::Delete)
+            {
+                // A v2 delete may have been sealed after an unsent rename.
+                files.remove(&local::Paths::decrypt(io.local(), p).await?);
+            }
+            for path in e
+                .local
+                .iter()
+                .chain(&e.remote)
+                .filter_map(|r| r.path.as_deref())
+            {
+                files.remove(path);
+            }
+            continue;
+        }
         if e.base_is_v3
             || e.remote.as_ref().is_some_and(|r| r.v3.is_some())
             || e.local.as_ref().is_some_and(|r| r.v3.is_some())
@@ -320,7 +345,7 @@ pub(crate) async fn attempt<S: Scan>(
     let entries = io.entries().await?;
     check()?;
     let mut changes = Changes::default();
-    let entries = protect_transfers(io, entries, &mut files, rules, &mut changes).await?;
+    let entries = protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
     check()?;
     let entries = selection::select(
         io,

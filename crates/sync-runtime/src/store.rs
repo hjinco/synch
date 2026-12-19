@@ -28,6 +28,8 @@ pub trait SessionStore: Clone {
     fn changed() -> Self::Error;
     fn tables(&self) -> &impl Tables<Error: Into<Self::Error>>;
     fn deferred(&self) -> bool;
+    /// Isolated v3 readers cannot run the normal pre-scan recovery pass.
+    async fn has_write_journals(&self) -> Result<bool, Self::Error>;
     async fn cursor(&self) -> Result<u64, Self::Error>;
     async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
     async fn marked(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;

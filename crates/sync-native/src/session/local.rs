@@ -6,6 +6,7 @@ use sync_runtime::{
     local::{Paths, events::Events},
     mutation::{self, Context, Pending, Row, Writer},
     operations::{FileSelection, LocalHost},
+    realtime::SyncProtocol,
     reconcile::{FileSource, Listed, Scan},
     store::{self, Op, read},
 };
@@ -61,6 +62,9 @@ impl Writer for Run {
     }
 }
 impl<S> Writer for LocalIo<S> {
+    fn local_protocol(&self) -> Option<SyncProtocol> {
+        SyncProtocol::for_local_edits(self.engine.active_protocol())
+    }
     type Error = Error;
     fn invalid(s: &str) -> Error {
         invalid(s)

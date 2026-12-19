@@ -14,9 +14,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<(), H::Error> {
         let path = row
             .path
-            .clone()
+            .as_deref()
             .ok_or_else(|| H::invalid("Missing revision path"))?;
-        let path = path.as_str();
         let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
         let Some(cost) = self.verification_cost(path, length) else {
             return self.persist(Some(journal), installed(row)).await;
@@ -44,6 +43,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         };
         self.check(path, upload)?;
+        self.finish_ack(journal, row, entry, (hash, length), upload)
+            .await
+    }
+
+    pub(super) async fn finish_ack(
+        &self,
+        journal: StateRow,
+        row: RemoteRow,
+        entry: Id,
+        (hash, length): (String, u64),
+        upload: bool,
+    ) -> Result<(), H::Error> {
         if row.hash.as_ref() == Some(&hash) || length > MAX_FILE {
             return self.persist(Some(journal), installed(row)).await;
         }
@@ -51,6 +62,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             length,
             sha256: crate::mutation::parse_digest(&hash).map_err(H::invalid)?,
         };
+        let name = row
+            .path
+            .clone()
+            .ok_or_else(|| H::invalid("Missing revision path"))?;
+        let path = name.as_str();
         let writes = if row.deleted {
             let create = self.new_draft(self.host.uuid()?, path, file).await?;
             vec![

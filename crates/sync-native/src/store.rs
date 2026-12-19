@@ -238,6 +238,9 @@ impl store::RemoteWrites for Store {
     }
 }
 impl SessionStore for Store {
+    async fn has_write_journals(&self) -> Result<bool> {
+        Ok(!self.journal_ids()?.is_empty())
+    }
     type Error = Error;
     fn missing() -> Error {
         Error::Local("Vault store is not attached".into())

@@ -1,4 +1,4 @@
-use super::*;
+use super::{intent::Publication, *};
 use crate::{application::pull::PullStore, pull::PathFilter};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 
@@ -49,7 +49,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 result.has_more = true;
                 break;
             }
-            let bases = self.legacy_bases(&edits, cursor).await?;
+            let mut heads = self.legacy_heads(&edits, cursor).await?;
             let mut edits = edits.iter().peekable();
             let stop = std::cell::Cell::new(false);
             while edits.peek().is_some() {
@@ -77,7 +77,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     edits.next();
                     progress.total_entries += 1;
                     (self.report)(progress)?;
-                    let base = bases.get(&p.entry_id);
+                    let head = heads.remove(&p.entry_id);
                     let stop = &stop;
                     let should_yield = &should_yield;
                     active.push(async move {
@@ -87,7 +87,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             stop.set(true);
                             return (p, None);
                         }
-                        (p, Some(self.publish(state, p, base, !regular).await))
+                        (p, Some(self.publish(state, p, head, !regular).await))
                     });
                     if !independent {
                         break;
@@ -103,10 +103,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         continue;
                     };
                     let seq = match completed {
-                        Ok(seq) => seq,
-                        // Defer only this file if its snapshot or journal no longer fits.
+                        Ok(Publication::Sent(seq)) => seq,
+                        Ok(Publication::Recovered) => {
+                            // An old acknowledgement isn't a new write.
+                            progress.total_entries -= 1;
+                            result.has_more |= store::by_id(self.blocks.tables, &p.entry_id)
+                                .await
+                                .map_err(Into::into)?
+                                .is_some_and(|r| r.has_pending());
+                            continue;
+                        }
+                        Ok(Publication::Deferred) => {
+                            progress.total_entries -= 1;
+                            continue;
+                        }
                         Err(e) if self.blocks.host.deferred_snapshot(&e) || H::journal_full(&e) => {
-                            None
+                            progress.total_entries -= 1;
+                            continue;
                         }
                         Err(e) => match H::server_code(&e).as_deref() {
                             Some("stale_revision") => {
@@ -129,10 +142,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             }
                             _ => return Err(e),
                         },
-                    };
-                    let Some(seq) = seq else {
-                        progress.total_entries -= 1;
-                        continue;
                     };
                     checkpoint.acknowledge(seq);
                     result.files_deleted += usize::from(p.op == Operation::Delete);
@@ -223,6 +232,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             // remote marker yet. Keep its intent and drain other files.
             let local = state.local.as_ref().and_then(|l| l.path.as_deref());
             if marked
+                || self.blocks.coordinator.recovery_pending(&state.entry_id)
                 || !state.keys_available(self.blocks.version)
                 || self
                     .edit_excluded(local, state.base.path.as_deref())
@@ -232,23 +242,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
             let pending = state.dirty.as_ref().unwrap();
             if pending.op == Operation::Upsert {
+                let Some(path) = local else { continue };
+                // A protected v2 dispatch can describe a much older save.
+                // Price the live source, never the pre-upgrade snapshot.
                 let length = if let Some(info) = &pending.v3 {
                     info.length
                         .ok_or_else(|| H::invalid("Missing upload length"))?
                 } else {
-                    let Some(size) = state
-                        .local
-                        .as_ref()
-                        .and_then(|l| l.local_size)
-                        .filter(|n| crate::is_safe_size(*n))
-                    else {
+                    self.blocks.admit(path, true).await?;
+                    let Some(size) = self.blocks.host.verification_size(path).await? else {
                         continue;
                     };
-                    size as u64
+                    size
                 };
-                // Leave the original intent in the store. The skip set lets
-                // this drain continue to later pages without retrying it.
-                let path = local.unwrap_or_default();
                 // Only new names can collide with another deferred ID.
                 // Load the claims at most once for this drain, and never
                 // block a move away from an occupied path.

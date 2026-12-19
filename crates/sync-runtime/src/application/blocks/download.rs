@@ -182,6 +182,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     }
 
     async fn install_inner(&self, remote: &Remote) -> Result<(), H::Error> {
+        if self
+            .coordinator
+            .recovery_pending(&remote.entry_id.to_string())
+        {
+            return Err(H::invalid("Finish local recovery before installing"));
+        }
         let target = self.authenticate(remote).await?;
         match self.install_authenticated(remote, target, false).await? {
             Installation::Applied => return Ok(()),

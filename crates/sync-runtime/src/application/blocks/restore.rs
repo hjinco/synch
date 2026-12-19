@@ -317,7 +317,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !state.keys_available(self.version) {
             return Err(H::invalid("Current file key is unavailable"));
         }
-        if !record.local_known
+        if self.coordinator.recovery_pending(&entry.entry_id)
+            || !record.local_known
             || record.dirty
             || record.has_pending()
             || record.base_revision != entry.revision

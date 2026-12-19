@@ -205,6 +205,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             self.check()?;
             let seq = item.updated_seq;
             let entry = item.entry_id;
+            if self.blocks.coordinator.recovery_pending(&entry.to_string()) {
+                self.applied(entry, seq, Ok(false), deferred, run)?;
+                continue;
+            }
             // Resolve path changes in listing order. Only independent
             // content installs can pass an unfinished download.
             if item.deleted {
@@ -270,7 +274,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 paths = Paths::default();
                 let recovered = Box::pin(self.reconcile_dispatch(
                     row,
-                    target.revision,
+                    &target.row,
                     &remote.encrypted_metadata,
                     &mut run.replay,
                 ))

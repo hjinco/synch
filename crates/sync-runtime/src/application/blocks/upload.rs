@@ -122,6 +122,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         expected: FileDigest,
         verified: Option<&StateRow>,
     ) -> Result<u64, H::Error> {
+        if self.coordinator.recovery_pending(&entry.to_string()) {
+            return Err(H::invalid("Finish local recovery before uploading"));
+        }
         let old = self.edit_snapshot(entry, path, verified).await?;
         if old
             .as_ref()

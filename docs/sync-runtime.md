@@ -456,8 +456,11 @@ worker keeps its permits until it finishes.
   attached store's remote vault ID without fetching a token.
   If the key is unavailable, leave the previous draft and the current
   file intact. On [restart](../tests/sync-e2e/fixed/offline.test.ts),
-  rescan with the key before sending pending changes. A new file without
-  a v3 base can still use the local v2 draft format until v3 upload.
+  rescan with the key before sending pending changes. For new files,
+  [select v3 drafts](../crates/sync-runtime/src/realtime/compatibility.rs)
+  on a v3 connection or when the release only supports v3. Keep the
+  v2 format when the server may still require it. Preserve existing v2
+  requests during offline scans until their outcome can be checked.
 - [Reconciliation](../crates/sync-runtime/src/reconcile/service.rs)
   checks page lengths against the completed vault and configuration
   listings before preparing deletions. Hosts must report enumeration
@@ -1034,7 +1037,23 @@ receipts before the edit base. An accepted receipt establishes the base
 for any later local save. A stale reply allows reconciliation against the
 original base only while the receipt is still valid. If the window closes
 and the outcome remains unknown, keep the journal and hold the upload.
-Pending v2 mutations follow the separate [upgrade plan](sync-v3.md#upgrade-and-recovery).
+
+### Upgrading pending v2 changes
+
+[Check v2 requests](../crates/sync-runtime/src/application/blocks/queue/upgrade.rs)
+against the authenticated listing on pull or a batched lookup by entry ID
+on push. An exact echo must match the next revision, operation, encrypted
+metadata and content identity. Check both names under lock and hash the
+current file within its own reservation. Record the confirmed base and
+any newer save together. A recovered reply does not count as a new upload
+or advance the push cursor.
+
+An unchanged base allows the queue to send the current bytes of an
+ordinary edit with a recorded size. A pending v2 create requires a
+lookup that finds no prior owner of that ID. Leave a missing source, ambiguous
+outcome or unresolved local journal pending and continue independent
+work. See the [upgrade rules](sync-v3.md#upgrading-a-device-with-pending-work)
+for the remaining conversions.
 
 ### Legacy reads
 

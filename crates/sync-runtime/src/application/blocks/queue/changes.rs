@@ -25,6 +25,26 @@ enum Incoming<'a> {
     LegacyDeletion { marked: bool },
 }
 
+impl Listed {
+    pub(super) fn tombstone(&self, path: String, version: KeyVersion) -> RemoteRow {
+        RemoteRow {
+            entry_id: self.entry_id.to_string(),
+            path: Some(path),
+            revision: self.revision,
+            v3: Some(Box::new(RevisionInfo {
+                metadata_key_version: version,
+                content_key_version: None,
+                length: None,
+                content_ref: None,
+            })),
+            blob_id: None,
+            hash: None,
+            deleted: true,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     pub(super) async fn apply_tombstone(
         &self,
@@ -83,29 +103,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         {
             return Ok(true);
         }
+        let row = item.tombstone(path, blocks.version);
         if !self.read_only
             && !settings_only
-            && let Some(row) = record.as_ref().filter(|r| r.dirty)
-            && !Box::pin(self.reconcile_dispatch(row, revision, &item.encrypted_metadata, replay))
+            && let Some(record) = record.as_ref().filter(|r| r.dirty)
+            && !Box::pin(self.reconcile_dispatch(record, &row, &item.encrypted_metadata, replay))
                 .await?
         {
             return Ok(false);
         }
-        let row = RemoteRow {
-            entry_id,
-            path: Some(path),
-            revision: item.revision,
-            v3: Some(Box::new(RevisionInfo {
-                metadata_key_version: blocks.version,
-                content_key_version: None,
-                length: None,
-                content_ref: None,
-            })),
-            blob_id: None,
-            hash: None,
-            deleted: true,
-            updated_at: item.updated_at,
-        };
         Ok(matches!(
             self.resolve(revision, row, &item.encrypted_metadata, incoming)
                 .await?,

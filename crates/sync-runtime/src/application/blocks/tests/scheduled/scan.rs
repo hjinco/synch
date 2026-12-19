@@ -10,12 +10,20 @@ impl Paths for Local<'_> {
     async fn same(&self, a: &str, b: &str) -> Result<bool, String> {
         Ok(a == b)
     }
-    async fn decrypt(&self, _: &mutation::Pending) -> Result<String, String> {
-        panic!("unexpected legacy metadata")
+    async fn decrypt(&self, p: &mutation::Pending) -> Result<String, String> {
+        self.0
+            .cipher()
+            .decrypt_metadata(&p.encrypted_metadata, &p.context().unwrap())
+            .await
+            .map(|m| m.path)
+            .map_err(|e| e.into_host(str::to_string))
     }
 }
 
 impl Events for Local<'_> {
+    fn protect_legacy(&self) -> bool {
+        !self.0.0.v2.get()
+    }
     async fn local_at(&self, path: &str) -> Result<Option<Row>, String> {
         store::local_at(&self.0.0.tables, path).await
     }

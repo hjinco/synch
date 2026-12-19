@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import type { PendingMutationRow } from "@synch/sync-runtime/store";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
 import { createSyncCryptoContext } from "@synch/sync-runtime/testing/crypto";
@@ -9,7 +10,11 @@ import { digest } from "./wasm";
 export async function seedLegacy(
   base: string, remote: TestVault, files: Record<string, Uint8Array>,
   deletion?: { path: string; finalPath?: string; beforeDelete(entryId: string, blobId: string): Promise<void> },
-  options: { replace?: { entryId: string; revision: number }; omitHash?: boolean } = {},
+  options: {
+    replace?: { entryId: string; revision: number };
+    omitHash?: boolean;
+    beforeCommit?(pending: PendingMutationRow): Promise<void>;
+  } = {},
 ) {
   const { token } = await remote.token(crypto.randomUUID());
   const { protocol, authPrefix } = socketDefaults();
@@ -46,6 +51,7 @@ export async function seedLegacy(
       });
       expect(put.status).toBe(201);
       const mutation = { entryId, mutationId: crypto.randomUUID(), baseRevision, op, blobId, encryptedMetadata };
+      await options.beforeCommit?.({ ...mutation, op, hash: digest(bytes), createdAt: Date.now() });
       expect(await request("commit_mutations", { mutations: [mutation] })).toMatchObject({ results: [{ status: "accepted" }] });
       if (deletion?.path === path) {
         await deletion.beforeDelete(entryId, mutation.blobId);

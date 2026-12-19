@@ -61,7 +61,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !record.state().keys_available(self.version) {
             return Err(H::invalid("Deleted file key is unavailable"));
         }
-        if record.dirty || record.has_pending() || record.local_known && !record.local_deleted {
+        if self.coordinator.recovery_pending(&entry.entry_id)
+            || record.dirty
+            || record.has_pending()
+            || record.local_known && !record.local_deleted
+        {
             return Err(H::invalid(
                 "Sync local changes before restoring this deleted file.",
             ));

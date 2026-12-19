@@ -157,6 +157,11 @@ pub struct Update {
 
 #[allow(async_fn_in_trait)]
 pub trait Writer {
+    /// A new identity has no installed base to indicate its protocol.
+    /// Before negotiation keep it portable if v2 is still supported.
+    fn local_protocol(&self) -> Option<crate::realtime::SyncProtocol> {
+        Some(crate::realtime::SyncProtocol::V2)
+    }
     type Error;
     fn invalid(message: &str) -> Self::Error;
     fn uuid(&self) -> Result<String, Self::Error>;
@@ -231,19 +236,21 @@ impl EditIntent<'_> {
             Edit::Upsert { previous, .. } => *previous,
             Edit::Delete => None,
         };
-        let (mutation_id, pending) =
-            if let Some(origin) = base.or(previous).filter(|r| r.v3.is_some()) {
-                let pending = self.draft(io, origin, revision).await?;
-                (io.uuid()?, pending)
-            } else {
-                let content = v2::plan(io, &self)?;
-                (
-                    io.uuid()?,
-                    content
-                        .seal(io, self.entry_id, self.remote_path, revision)
-                        .await?,
-                )
-            };
+        let origin = base.or(previous);
+        let (mutation_id, pending) = if origin.is_some_and(|r| r.v3.is_some())
+            || origin.is_none() && io.local_protocol() == Some(crate::realtime::SyncProtocol::V3)
+        {
+            let pending = self.draft(io, origin, revision).await?;
+            (io.uuid()?, pending)
+        } else {
+            let content = v2::plan(io, &self)?;
+            (
+                io.uuid()?,
+                content
+                    .seal(io, self.entry_id, self.remote_path, revision)
+                    .await?,
+            )
+        };
         let now = io.now();
         let (local_path, stat) = match self.edit {
             Edit::Delete => (None, None),

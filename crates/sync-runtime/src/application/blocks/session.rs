@@ -302,9 +302,13 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
     let phase = if upload { "push" } else { "pull" };
     socket.require_protocol(SyncProtocol::V3)?;
     let policy = if let Drain::Replica(version) = work {
-        // An isolated reader must not discover or replay local mutations.
-        // Its rules were captured before even opening the socket.
-        bound.files_at(&files, version, phase)?
+        // A cold replica has no in-memory replay state. It cannot finish
+        // a v2 installation or merge without authorizing local mutations.
+        let policy = bound.files_at(&files, version, phase)?;
+        if bound.store.has_write_journals().await? {
+            return Err(R::invalid(crate::application::runtime::PENDING_CHANGES));
+        }
+        policy
     } else {
         engine
             .core

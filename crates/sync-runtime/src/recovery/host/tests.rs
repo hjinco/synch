@@ -885,6 +885,7 @@ fn excluded_and_canceled_replays_release_the_reservation_and_preserve_the_intent
     );
     assert!(!host.reservation.reserved.get());
 
+    assert!(state.recovery_pending("note"));
     // Cancel the future after it has loaded the ciphertext and before it owns the path.
     host.excluded.set(None);
     let file_lock = run(state
@@ -904,11 +905,13 @@ fn excluded_and_canceled_replays_release_the_reservation_and_preserve_the_intent
     assert!(!host.reservation.reserved.get());
     assert!(host.journals.borrow().contains_key("note"));
     assert_eq!(host.files.borrow()["note.md"], torn);
+    assert!(state.recovery_pending("note"));
     drop(file_lock);
     assert_eq!(
         run(crate::recovery::recover(&state, &NoOwners, &host)),
         Ok(true)
     );
+    assert!(!state.recovery_pending("note"));
     assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
 }
 

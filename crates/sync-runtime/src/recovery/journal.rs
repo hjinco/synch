@@ -93,7 +93,7 @@ pub async fn recover<H: Host>(
     host: &H,
 ) -> Result<bool, H::Error> {
     host.for_write()?.restore_files().await?;
-    let mut complete = true;
+    let mut deferred = std::collections::HashSet::new();
     for id in host.journal_ids().await? {
         let reservation = Reservation(Files {
             host,
@@ -104,13 +104,18 @@ pub async fn recover<H: Host>(
             |error| owners.changed(error),
         )
         .await?;
-        match discovery {
-            Discovery::Gone => {}
-            Discovery::Excluded => complete = false,
+        let resolved = match discovery {
+            Discovery::Gone => true,
+            Discovery::Excluded => false,
             // Keep the download/merge executor off every scan and sync future's
             // stack. Allocate it only when this vault has an intent to replay.
-            Discovery::Ready(journal) => complete &= Box::pin(journal.replay()).await?,
+            Discovery::Ready(journal) => Box::pin(journal.replay()).await?,
+        };
+        if !resolved {
+            deferred.insert(id);
         }
     }
+    let complete = deferred.is_empty();
+    coordinator.deferred_recovery(deferred);
     Ok(complete)
 }

@@ -87,6 +87,10 @@ extern "C" {
 }
 
 impl Store {
+    pub(crate) async fn journal_ids(&self) -> Result<Vec<String>, JsValue> {
+        decode(self.journals()?.ids().await?)
+    }
+
     pub(crate) async fn remove_journal(&self, id: &str) -> Result<(), JsValue> {
         self.journals()?.remove(id).await
     }
@@ -145,7 +149,7 @@ impl EntryWrites<JsValue> for JsRecovery<'_> {
 
 impl JournalIo<JsValue, JsBytes> for JsRecovery<'_> {
     async fn journal_ids(&self) -> Result<Vec<String>, JsValue> {
-        decode(self.context.tables.journals()?.ids().await?)
+        self.context.tables.journal_ids().await
     }
     async fn journal(&self, id: &str) -> Result<Option<Stored<JsBytes>>, JsValue> {
         let stored = self.context.tables.journals()?.get(id).await?;

@@ -241,7 +241,7 @@ fn install_v2(reader: &Client, bytes: &[u8]) {
     block_on(reader.blocks().persist(None, state)).unwrap();
 }
 
-fn v2_replica() -> Client {
+pub(super) fn v2_replica() -> Client {
     let reader = Client::new(&Rc::default());
     install_v2(&reader, b"original");
     reader.0.cursor.set(1);

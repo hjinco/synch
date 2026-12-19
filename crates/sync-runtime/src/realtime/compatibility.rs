@@ -8,6 +8,18 @@ pub enum SyncProtocol {
     V3,
 }
 
+impl SyncProtocol {
+    /// Offline work can use v3 for a fresh identity only if the release
+    /// cannot negotiate v2 with a supported deployment.
+    pub fn for_local_edits(active: Option<Self>) -> Option<Self> {
+        active.or(match RELEASE_ROLLOUT {
+            None => Some(Self::V2),
+            Some(policy) if policy.self_hosted_v2_minimum.is_none() => Some(Self::V3),
+            Some(_) => None,
+        })
+    }
+}
+
 /// Both bounds are inclusive. The host supplies the v2 minimum only during
 /// the grace period and only for deployments without a recorded cutover.
 #[derive(Clone, Copy, Debug)]

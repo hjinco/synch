@@ -208,6 +208,21 @@ it("rejects pending edits before acquiring credentials for an isolated pull", as
   expect(await store.getCursor()).toBe(0);
 });
 
+it("leaves an interrupted v2 install for normal recovery on a cold replica", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const { device, store } = await wasm(server.baseUrl, remote);
+  const entryId = crypto.randomUUID();
+  await store.fileWriteJournal.put({
+    kind: "download", entryId, path: "note.md", revision: 1, remoteUpdatedAt: 3,
+    journalId: crypto.randomUUID(), createdAt: 4, source: null, pendingMutationId: null,
+    target: { blobId: crypto.randomUUID(), hash: digest(new Uint8Array()) },
+  });
+  await expect(device.runtime.pullOnlyOnce()).rejects.toThrow("pending local changes");
+  expect(await store.fileWriteJournal.listEntryIds()).toEqual([entryId]);
+  expect(await store.getCursor()).toBe(0);
+  expect(device.network.uploads).toEqual([]);
+});
+
 it("authenticates a v2 deletion on CLI pull and preserves a local edit until retry", async () => {
   const remote = await createVault(server.baseUrl, session.cookie);
   if (!session.bearer) throw new Error("Missing local test session");

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createBytesInFlightBudget, SyncContentRuntime } from "@synch/sync-runtime/content";
-import { createFixedBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
+import { applyReconcileEntryUpdates, createFixedBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
 import { createVault, signUp } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "bun:test";
@@ -683,6 +683,52 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(await peer.vault.adapter.exists(path)).toBe(false);
       expect(await peer.vault.adapter.readBytes(to)).toEqual(bytes);
       expect(await peer.store.deferredFiles.list()).toEqual([]);
+    });
+
+    it.runIf(protocol === "v3")("recovers a lost v2 reply before sending a later offline save", async () => {
+      const { seedLegacy } = await import("../fixed/legacy");
+      const old = await setup();
+      const submitted = encode("submitted");
+      const latest = encode("newer offline save");
+      await old.vault.save(path, submitted);
+      await seedLegacy(server.baseUrl, old.remote, { [path]: submitted }, undefined, {
+        async beforeCommit(dirty) {
+          const { entryId, blobId, hash, createdAt } = dirty;
+          await applyReconcileEntryUpdates(old.store, [{
+            entryId, dirty,
+            local: {
+              entryId, path, blobId, hash, deleted: false, updatedAt: createdAt,
+              localSize: submitted.length, localMtime: null,
+            },
+          }]);
+        },
+      });
+      const [pending] = await old.store.listDirtyEntries();
+      await old.close();
+      const peer = await setup(undefined, old);
+      peer.device.offline = true;
+      const { adapter } = peer.vault;
+      await peer.vault.save(path, latest);
+      await peer.device.change({ operation: "modify", path, file: {
+        stat: await adapter.statFile(path), currentStat: () => adapter.statFile(path), readBytes: () => adapter.readBytes(path),
+      } });
+      await peer.runtime.reconcileOnce();
+      expect(await peer.store.listDirtyEntries()).toEqual([pending]);
+      peer.device.offline = false;
+      for (let run = 0; run < 2; run++) {
+        expect((await peer.runtime.syncOnce(undefined)).complete, String(peer.device.errors)).toBe(true);
+      }
+      const commits = peer.device.network.sent.map(frame => JSON.parse(frame))
+        .filter(frame => frame.type === "commit_mutations").flatMap(frame => frame.mutations);
+      expect(commits).toMatchObject([{ entryId: pending.entryId, baseRevision: 1 }]);
+      expect(commits[0].mutationId).not.toBe(pending.mutationId);
+      expect(commits[0].contentRef.rootKind).toBe("block");
+      expect(await peer.store.listDirtyEntries()).toEqual([]);
+      expect(await peer.store.getCursor()).toBe(2);
+      expect(await peer.vault.adapter.readBytes(path)).toEqual(latest);
+      const reader = await setup(undefined, { remote: old.remote });
+      await reader.runtime.pullOnlyOnce();
+      expect(await reader.vault.adapter.readBytes(path)).toEqual(latest);
     });
 
     it.runIf(protocol === "v3")("keeps the v2 base after a watcher-late save during deletion", async () => {

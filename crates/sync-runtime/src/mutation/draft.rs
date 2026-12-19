@@ -12,21 +12,24 @@ impl EditIntent<'_> {
     pub(super) async fn draft<W: Writer>(
         &self,
         io: &W,
-        origin: &Row,
+        origin: Option<&Row>,
         base_revision: u64,
     ) -> Result<Pending, W::Error> {
         let invalid = || W::invalid("Cannot queue this v3 edit");
-        let path = origin.path.as_deref().ok_or_else(invalid)?;
-        let info = origin.v3.as_ref().ok_or_else(invalid)?;
-        if origin.entry_id != self.entry_id
-            || origin.deleted
-            || (base_revision == 0) != self.base.is_none()
-            || self.base.is_none() && origin.revision.is_some()
-            || base_revision >= crate::MAX_SAFE_INTEGER
-            || !info.uses_key(VAULT_KEY_VERSION)
-            || info.content_ref.is_none()
-        {
+        if (base_revision == 0) != self.base.is_none() || base_revision >= crate::MAX_SAFE_INTEGER {
             return Err(invalid());
+        }
+        if let Some(row) = origin {
+            let info = row.v3.as_ref().ok_or_else(invalid)?;
+            if row.entry_id != self.entry_id
+                || row.deleted
+                || row.path.is_none()
+                || self.base.is_none() && row.revision.is_some()
+                || !info.uses_key(VAULT_KEY_VERSION)
+                || info.content_ref.is_none()
+            {
+                return Err(invalid());
+            }
         }
         let (op, content_ref, metadata) = match &self.edit {
             // Even after an unsent rename the server still owns the original path.
@@ -34,7 +37,7 @@ impl EditIntent<'_> {
                 Operation::Delete,
                 None,
                 sync_content::v3::Metadata {
-                    path: path.into(),
+                    path: self.base.and_then(|r| r.path.clone()).ok_or_else(invalid)?,
                     length: None,
                     content_key_version: None,
                     sha256: None,
@@ -43,18 +46,23 @@ impl EditIntent<'_> {
             Edit::Upsert {
                 local_path,
                 hash,
-                previous: Some(previous),
+                previous,
                 stat: Some(stat),
-            } if previous.entry_id == self.entry_id
+            } if previous.is_some() == origin.is_some()
+                && previous.is_none_or(|r| r.entry_id == self.entry_id)
                 && *local_path == self.remote_path
                 && crate::is_safe_size(stat.size) =>
             {
                 let length = Some(stat.size as u64);
-                let unchanged = self.base.is_some()
-                    && path != self.remote_path
-                    && info.length == length
-                    && origin.hash.as_deref() == Some(*hash);
-                let content_ref = if unchanged {
+                let reuse = self
+                    .base
+                    .filter(|base| {
+                        base.path.as_deref() != Some(self.remote_path)
+                            && base.hash.as_deref() == Some(*hash)
+                    })
+                    .and_then(|base| base.v3.as_ref())
+                    .filter(|info| info.length == length);
+                let content_ref = if let Some(info) = reuse {
                     info.content_ref
                 } else {
                     let root = io.uuid()?.parse().map_err(W::invalid)?;

@@ -21,6 +21,7 @@ mod push;
 mod replacement;
 mod selection;
 mod stale;
+mod upgrade;
 const PAGE: usize = 100;
 
 #[derive(Deserialize)]
