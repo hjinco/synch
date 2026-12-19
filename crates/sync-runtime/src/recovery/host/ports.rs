@@ -73,11 +73,16 @@ pub trait FileIo:
         _expected_hash: &str,
         _target_hash: &str,
         _content: &blob::VerifiedContent<Self::Bytes>,
+        _reservation: &Self::Reservation,
     ) -> Result<bool, Self::Error> {
         Err(Self::invalid("Attachment replacement is unavailable"))
     }
     /// Release a captured original only after the whole batch commits.
-    async fn finish_replacement(&self, _operation: &str) -> Result<(), Self::Error> {
+    async fn finish_replacement(
+        &self,
+        _operation: &str,
+        _limit: Option<u32>,
+    ) -> Result<(), Self::Error> {
         Err(Self::invalid("Attachment recovery is unavailable"))
     }
     async fn replace_if_unchanged(

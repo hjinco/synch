@@ -2,14 +2,14 @@
 
 ## Added
 
-- On v3 vaults, Synch can download files larger than 8 MiB, including files originally uploaded with v2. Large downloads can temporarily pause other transfers to reduce memory use.
-- On v3 vaults, Synch syncs renames and deletions without reuploading unchanged files. Obsidian can apply remote renames and deletions to files up to 8 MiB after verifying the local contents.
+- On v3 vaults, Synch can download files larger than 8 MiB, including files originally uploaded with v2.
+- On v3 vaults, Synch verifies local files before applying remote renames and deletions, including for files larger than 8 MiB. Renaming a file no longer uploads unchanged contents.
 
 ## Changed
 
 - On v3 vaults, Synch can resume interrupted attachment uploads without resending blocks the server already received.
 - On v3 vaults, Synch can now reuse unchanged blocks when a large attachment is replaced with a smaller file, even if the previous version had more than 4,096 blocks.
-- On v3 vaults, Synch can upload files larger than 8 MiB when they fit the device’s memory budget. Synch reuses unchanged blocks and keeps syncing notes when an attachment is too large to upload.
+- On v2 and v3 vaults, Synch can scan, upload and update files that exceed the usual sync memory budget. Large files may use extra memory and temporarily pause other transfers.
 
 ## Fixed
 

@@ -131,11 +131,17 @@ impl<I: Workspace> PullService<'_, I> {
         &self,
         slot: usize,
         batch: Batch,
-        estimate: crate::blob::WorkingBytes,
+        estimate: preparation::BatchCost,
         stop: &Cell<bool>,
     ) -> Result<Option<Ready<'_, I>>, I::Error> {
         let io = self.io;
-        io.reserve(slot, estimate).await?;
+        match estimate {
+            preparation::BatchCost::Snapshot {
+                bytes,
+                verification_limit,
+            } => io.reserve_snapshot(slot, bytes, verification_limit).await?,
+            preparation::BatchCost::Standard(bytes) => io.reserve(slot, bytes).await?,
+        }
         let reservation = Reservation(io, slot);
         if stop.get() {
             return Ok(None);

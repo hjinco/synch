@@ -41,7 +41,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         purpose: Purpose,
         kind: OperationKind,
     ) -> Result<Blocks<'_, H, T>, H::Error> {
-        let whole = matches!(kind, OperationKind::Download { snapshot: true, .. });
+        let whole = match kind {
+            OperationKind::Download { snapshot, .. } => snapshot,
+            OperationKind::Upload { .. } | OperationKind::Metadata { .. } => {
+                matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. }))
+            }
+        };
         let (pipeline, grant) = if let Some(queue) = self.host.stages() {
             use OperationKind::*;
             let upload = matches!(kind, Upload { .. } | Metadata { upload: true });

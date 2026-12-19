@@ -6,19 +6,94 @@ use crate::{
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 
+pub(super) enum BatchCost {
+    Snapshot {
+        bytes: WorkingBytes,
+        verification_limit: u32,
+    },
+    Standard(WorkingBytes),
+}
+
 impl<I: Preparation> PullService<'_, I> {
-    pub(super) async fn estimate(&self, batch: &Batch) -> Result<WorkingBytes, I::Error> {
+    // A captured attachment stays on disk. Only a conditional comparison
+    // or adoption needs a retained local copy in an ordinary pull.
+    fn captures_attachment(&self, plan: &Plan) -> Result<bool, I::Error> {
+        if !self.options.capture_replacements
+            || self.options.read_only
+            || plan.content != Content::Download
+            || plan.resolution.merge.is_some()
+        {
+            return Ok(false);
+        }
+        let Some(path) = plan.path() else {
+            return Ok(false);
+        };
+        Ok(!crate::rules::auto_merge(path) && !self.io.managed(path)?)
+    }
+
+    pub(super) async fn estimate(&self, batch: &Batch) -> Result<BatchCost, I::Error> {
+        // V2 groups dependent moves atomically. Price the entire group before
+        // locking a path. Unpriced legacy reads and merges keep their policy.
+        let mut priced = batch.superseded.is_empty();
         let mut downloads = WorkingBytes::default();
-        for p in &batch.plans {
-            let stored = p.item.state.stored_bytes().map_err(|e| I::invalid(&e))?;
-            if let Some(size) = stored
-                && p.content == Content::Download
-            {
-                downloads += WholeV2Sizes::download_working_bytes(size);
+        let mut journal = 0.;
+        let mut largest = crate::blob::StoredBytes(0);
+        for plan in &batch.plans {
+            let stored = plan.item.state.stored_bytes().map_err(|e| I::invalid(&e))?;
+            priced &= plan.stored.as_ref().is_none_or(|row| row.dirty.is_none())
+                && !matches!(
+                    plan.placement,
+                    Placement::Supersede { .. } | Placement::Conflict { .. }
+                )
+                && plan
+                    .placement
+                    .adopted()
+                    .is_none_or(|draft| draft.hash_matches);
+            if plan.content != Content::Download {
+                continue;
+            }
+            let Some(size) = stored else {
+                priced = false;
+                continue;
+            };
+            downloads += WholeV2Sizes::download_working_bytes(size);
+            largest.0 = largest.0.max(size.0);
+            if !self.options.atomic_writes && !plan.cache_base() {
+                journal += 2. * size.0 as f64;
             }
         }
-        self.io.estimate(downloads, &batch.snapshot).await
+        if priced && let Some(local) = self.io.snapshot_sizes(&batch.snapshot).await? {
+            if largest.0 > u32::MAX as u64 {
+                return Err(I::invalid("Download exceeds snapshot range"));
+            }
+            // A retained comparison may need a sealed backup. Digest-only
+            // checks run sequentially, releasing both copies between reads.
+            let mut keeps_local = false;
+            for plan in &batch.plans {
+                if plan.cache_base()
+                    || (plan.content == Content::Download && !self.captures_attachment(plan)?)
+                {
+                    keeps_local = true;
+                    break;
+                }
+            }
+            let backup = if keeps_local {
+                crate::vault::merge_working_bytes(local.total).0 + 4. * local.total
+            } else {
+                0.
+            };
+            let limit = WholeV2Sizes::plaintext_hint(largest).0.max(local.largest);
+            return Ok(BatchCost::Snapshot {
+                bytes: WorkingBytes(downloads.0 + journal + backup + 2. * limit),
+                verification_limit: limit as u32,
+            });
+        }
+        self.io
+            .estimate(downloads, &batch.snapshot)
+            .await
+            .map(BatchCost::Standard)
     }
+
     // An editor can beat the watcher. Recognize interrupted moves and aliases
     // before recording changes, or a retry could invent a second local owner.
     async fn edits(
@@ -137,17 +212,9 @@ impl<I: Preparation> PullService<'_, I> {
         } else {
             self.resolve_pending(slot, &mut batch, &mut disk).await?
         };
-        if self.options.capture_replacements && !self.options.read_only {
-            for plan in &mut batch.plans {
-                if plan.content == Content::Download
-                    && plan.resolution.merge.is_none()
-                    && let Some(path) = plan.path()
-                {
-                    // The projected disk can still make this a create after moves.
-                    plan.resolution.capture =
-                        !crate::rules::auto_merge(path) && !io.managed(path)?;
-                }
-            }
+        for plan in &mut batch.plans {
+            // The projected disk can still make this a create after moves.
+            plan.resolution.capture = self.captures_attachment(plan)?;
         }
         Ok(Some(Application::build(
             batch,

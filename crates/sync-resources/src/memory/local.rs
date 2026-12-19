@@ -97,7 +97,14 @@ impl<B: Bytes + Clone + 'static, E: Clone> LocalStages<B, E> {
                     .await?;
                 (permit.clone(), permit)
             } else {
-                let grant = queue.request(self.generation, work).await?;
+                // A scan has no parent grant. Admit its snapshot and both
+                // permits atomically, including when the file must run alone.
+                let policy = if work.stage == Stage::ReadAndHash && work.bytes != 0 {
+                    queue.budget.whole_file_policy(work.bytes, work.purpose)
+                } else {
+                    work.policy(queue.limits)
+                };
+                let grant = queue.request_priced(self.generation, work, policy).await?;
                 (grant.permit, grant.reservation.hold(work.bytes)?)
             };
             queue.check(self.generation)?;

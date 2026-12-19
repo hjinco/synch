@@ -39,6 +39,33 @@ async function setup() {
 }
 
 describe("attachment replacement", () => {
+  it("leaves a growing original in place without reading it over the admitted size", async () => {
+    const t = await setup();
+    const read = vi.spyOn(t.storage, "readBinary");
+    const move = vi.spyOn(t.storage, "rename");
+    const grown = new Uint8Array(original.length + 1);
+    await t.host.writeBinary(path, grown);
+    expect(await t.host.replaceAttachment(t.id, path, t.expected, t.target, incoming, original.length)).toBe(false);
+    expect(read).not.toHaveBeenCalledWith(path);
+    expect(move).not.toHaveBeenCalledWith(path, t.source);
+    expect(await t.host.readBytes(path)).toEqual(grown);
+    expect(t.app.loadLocalStorage(key)).toBeNull();
+  });
+
+  it("keeps a larger save to a captured file for recovery without reading it past the cleanup grant", async () => {
+    const t = await setup();
+    expect(await t.replace()).toBe(true);
+    const grown = new Uint8Array(incoming.length + 1);
+    await t.host.writeBinary(t.source, grown);
+    const read = vi.spyOn(t.storage, "readBinary");
+    await expect(t.host.finishReplacement(t.id, incoming.length)).rejects.toThrow("File changed");
+    expect(read).not.toHaveBeenCalledWith(t.source);
+    expect(await t.host.readBytes(t.source)).toEqual(grown);
+    expect(await t.host.readBytes(path)).toEqual(incoming);
+    await recoverReplacements(t.app);
+    expect(await t.copies()).toEqual([grown]);
+  });
+
   it("keeps the original until database commit and never writes bytes to the live name", async () => {
     const t = await setup();
     const writes = vi.spyOn(t.storage, "writeBinary");

@@ -19,6 +19,25 @@ pub(super) fn mobile(cap: u64) -> ByteBudget<Vec<u8>, String> {
 }
 
 #[test]
+fn cli_metadata_keeps_small_note_admission() {
+    let budget = ByteBudget::fixed(
+        FixedProfile::Cli,
+        None,
+        ResourceLimits {
+            bytes: 32 << 20,
+            ..Default::default()
+        },
+        Default::default(),
+        str::to_owned,
+    )
+    .unwrap();
+    let client = Client::with_budget(&Rc::default(), budget);
+    let blocks = client.blocks();
+    let upload = blocks.upload_cost(PATH, 4096).unwrap();
+    assert_eq!(blocks.verification_cost(PATH, 4096), Some(upload));
+}
+
+#[test]
 fn mobile_notes_finish_while_bulk_is_full() {
     for length in [0, 4096] {
         let server = Rc::<Server>::default();
@@ -62,14 +81,15 @@ fn mobile_notes_finish_while_bulk_is_full() {
 }
 
 #[test]
-fn only_fitting_notes_can_use_an_entirely_protected_budget() {
+fn snapshots_can_run_alone_even_with_an_entirely_protected_budget() {
     let budget = mobile(8 << 20);
     let client = Client::with_budget(&Rc::default(), budget.clone());
     client.0.upload_limit.set(u32::MAX.into());
     for (path, length, fits) in [
         ("A.MD", 4096, true),
-        ("a.bin", 4096, false),
-        (PATH, MIN_BLOCK as u64, false),
+        ("a.bin", 4096, true),
+        (PATH, MIN_BLOCK as u64, true),
+        (PATH, u32::MAX as u64 + 1, false),
     ] {
         assert_eq!(snapshot_fits(&budget, upload_purpose(path), length), fits);
         assert_eq!(client.blocks().upload_cost(path, length).is_some(), fits);
@@ -103,7 +123,9 @@ fn windows_stop_growing_but_snapshot_copies_do_not() {
     assert_eq!(snapshot.reservation(MAX_FILE, true), None);
     let budget = mobile(64 << 20);
     assert!(snapshot_fits(&budget, Purpose::Other, 10 << 20));
-    assert!(!snapshot_fits(&budget, Purpose::Other, (10 << 20) + 1));
+    assert!(snapshot_fits(&budget, Purpose::Other, (10 << 20) + 1));
+    let strict = ByteBudget::<Vec<u8>, String>::bounded(56 << 20, str::to_owned).unwrap();
+    assert!(!snapshot_fits(&strict, Purpose::Other, (10 << 20) + 1));
 }
 
 #[test]

@@ -52,7 +52,20 @@ impl ContentHost for JsUploads {
 impl Host for JsUploads {
     type Reservation = crate::memory::ContentReservation;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
-        self.context.cache.budget().request(bytes).await
+        let budget = self.context.cache.budget();
+        if self.uses_snapshot() {
+            return budget
+                .request_whole_file(
+                    crate::local::byte_count(bytes)?,
+                    sync_resources::memory::Purpose::Other,
+                )
+                .await;
+        }
+        budget.request(bytes).await
+    }
+    fn uses_snapshot(&self) -> bool {
+        let files: &VaultFiles = self.js.as_ref();
+        files.uses_snapshot()
     }
     fn deferred_snapshot(&self, error: &JsValue) -> bool {
         let files: &VaultFiles = self.js.as_ref();
@@ -65,7 +78,7 @@ impl Host for JsUploads {
         _: bool,
         hold: sync_resources::memory::Hold,
     ) -> Result<sync_content::upload::SourceData<JsBytes>, JsValue> {
-        let bounded = self.context.cache.budget().fixed_limits().is_some();
+        let bounded = self.context.cache.budget().fixed_limits().is_some() || self.uses_snapshot();
         let read =
             self.js
                 .read_upload(path, source.bytes.map(|size| size.0), source.mtime, bounded);

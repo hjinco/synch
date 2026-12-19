@@ -18,6 +18,7 @@ pub trait VaultContent: Read {
     async fn read_and_hash(
         &self,
         path: &str,
+        _size: f64,
         hold: crate::memory::Hold,
     ) -> Result<(String, Self::Bytes), Self::Error> {
         let bytes = self.read_held(path, hold.clone()).await?;
@@ -70,7 +71,7 @@ pub trait VaultContent: Read {
         reservation: &Self::Reservation,
     ) -> Result<(String, Self::Bytes), Self::Error> {
         reservation.retain(merge_working_bytes(size).0)?;
-        let (hash, bytes) = self.read_and_hash(path, reservation.pin()?).await?;
+        let (hash, bytes) = self.read_and_hash(path, size, reservation.pin()?).await?;
         self.charge_growth(reservation, size, &bytes)?;
         Ok((hash, bytes))
     }

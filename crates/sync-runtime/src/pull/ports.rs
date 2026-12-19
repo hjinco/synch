@@ -110,7 +110,27 @@ pub trait Planning: ReadStore {
     fn local_time(&self) -> Result<crate::rules::LocalTime, Self::Error>;
 }
 
+#[derive(Default)]
+pub struct SnapshotSizes {
+    pub total: f64,
+    pub largest: f64,
+}
+
 pub trait PayloadIo: PathFilter {
+    async fn snapshot_sizes(
+        &self,
+        _paths: &[String],
+    ) -> Result<Option<SnapshotSizes>, Self::Error> {
+        Ok(None)
+    }
+    async fn reserve_snapshot(
+        &self,
+        slot: usize,
+        bytes: WorkingBytes,
+        _verification_limit: u32,
+    ) -> Result<(), Self::Error> {
+        self.reserve(slot, bytes).await
+    }
     async fn estimate(
         &self,
         downloads: WorkingBytes,

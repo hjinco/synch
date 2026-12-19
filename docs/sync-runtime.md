@@ -99,7 +99,8 @@ Keep production defaults and wire behavior stable during this phase.
 - [x] **F11. Prove the fixed policy end to end.** The [Phase 1 exit check](#phase-1-exit-check)
   covers both directions, cancellation, restart, digests and disposal on a
   local server. A CLI note completes during a transfer larger than its
-  budget. Wasm round-trips a fitting manifest and defers oversized local uploads.
+  budget. Wasm round-trips a note, a manifest and an attachment that
+  requires exclusive upload admission.
 
 ### Phase 2. Integrate v3
 
@@ -166,10 +167,12 @@ These tasks cover client resource safety. The other v3 release checks still appl
   cover 8 MiB ± 1 byte, cancellation and restart. [Wasm tests](../tests/sync-e2e/fixed/transfers.test.ts)
   exercise a 48 MiB download, a 1-byte update over a 10 MiB note,
   allocation failure and recovery with a newer revision.
-- [ ] **V07.3. Cover subsequent local operations.** Apply the same decision
-  to discovery, hashing, upload, change detection, replacement, moves,
-  deletion and recovery. Round-trip a large file after a restart on both
-  protocols. Preserve concurrent edits and the first unresolved cursor.
+- [x] **V07.3. Cover subsequent local operations.** [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts)
+  round-trip a 10 MiB file after restart on v2 and v3. They cover discovery,
+  hashing, upload, watcher edits, replacement, rename and deletion.
+  A v3 move interrupted after publication keeps the cursor at the first
+  gap until restart verifies the capture and destination. An edit made
+  during commit remains available for the next upload.
 - [ ] **V08. Cover remaining consumers.** Connect history, preview and merge
   to verified retained reads. Resolve pending edits and deletions against
   incoming whole files only after verifying the replacement. Audit
@@ -379,8 +382,8 @@ the next scan. Never wait for a larger grant while holding the path lock.
 ### Exclusive admission
 
 The shared budget supports required Obsidian whole-file operations across
-protocols. The v3 download path uses it for both root formats. Local
-operations are tracked in V07.3.
+protocols. This includes scans, watcher events, uploads, verification,
+ordinary v2 pulls with known sizes and v3 downloads of both root formats.
 Use [`ByteBudget::request_whole_file`](../crates/sync-resources/src/memory/shared.rs)
 for byte-only work and [`StageQueue::start_whole_file`](../crates/sync-resources/src/memory/pipeline.rs)
 for a pipeline. Both require an explicit choice by the host. Fixed CLI
@@ -438,12 +441,13 @@ worker keeps its permits until it finishes.
 - The [CLI](../crates/sync-native/src/session/local.rs) charges one 16 KiB
   digest window regardless of file length. A file that reappears after
   enumeration invalidates the listing.
-- Until V07.3, [Wasm](../crates/sync-runtime-wasm/src/local.rs) checks whether the file
-  fits the upload budget before reading it on a fixed profile. Use the
-  negotiated protocol or the build default before connecting. For v2,
-  charge plaintext and three copies of the [encrypted body](../crates/sync-content/src/blob/size.rs)
-  against the bulk allowance. For v3, use the upload estimate above.
+- [Wasm](../crates/sync-runtime-wasm/src/local.rs) checks the adapter range
+  and upload eligibility using the negotiated protocol or the offline
+  build default. A file that needs exclusive admission remains eligible.
   Hashing reserves twice the file size for the snapshot and bridge copy.
+  Reprice uploads from the current stat. For v2, charge plaintext and three
+  copies of the [encrypted body](../crates/sync-content/src/blob/size.rs).
+  For v3, use the upload estimate above.
   Metadata encryption uses a CPU permit. Offline v3 drafts use the
   attached store's remote vault ID without fetching a token.
 - [Reconciliation](../crates/sync-runtime/src/reconcile/service.rs)
@@ -763,8 +767,22 @@ cannot allocate the assembled output or decode either Markdown version,
 leave that sequence pending. Decode the original once and reuse the exact
 text for the conditional write. Record a fresh buffered installation only
 after preparing the output, so a failed allocation cannot strand a later
-revision. Moves and deletions retain their 8 MiB verification limit until
-V07.3. Conflict copies are tracked in V08.
+revision.
+
+For [remote moves and deletions](../crates/sync-runtime/src/application/blocks/queue/changes.rs),
+charge twice the installed length on Obsidian. Verify each copy in sequence
+under that grant, including on restart. A metadata commit or its echo
+allows the same fresh verification as an upload receipt.
+
+For [v2 pulls](../crates/sync-runtime/src/pull/preparation.rs), price
+dependent path changes as one batch before acquiring locks. Include the
+retained downloads, journal ciphertext and any local comparison and
+backup. Reserve two copies of the largest live or incoming file for
+sequential digest checks. Keep the grant through attachment cleanup after
+commit. If the captured file has grown beyond the limit, leave it available
+for recovery. A growth race before writing can require a fresh plan.
+Unpriced downloads, pending conflicts and journal replay keep their
+existing admission paths. The remaining consumers are tracked in V08.
 
 A short [private write](../apps/obsidian-plugin/src/adapters/vault-adapter.test.ts)
 never starts a destination copy. Before advancing the base, hash the live
@@ -904,8 +922,9 @@ v3. The regular CLI and plugin keep their release policy.
   attachment is visible after cancellation.
 - The [Wasm host](../tests/sync-e2e/fixed/wasm.ts) uses the 64 MiB mobile
   profile and a whole-file snapshot adapter. During an online scan it
-  skips an 11 MiB input before reading it and commits a note and a
-  4,764,300-byte two-block file. A separate test cancels during a block
+  commits a note, a 4,764,300-byte two-block file and an 11 MiB input
+  whose upload runs alone. The receiver verifies all three at cursor 3.
+  A separate test cancels during a block
   PUT or GET and reopens the same in-memory store. A mobile peer receiving
   the CLI data installs the note and the 48 MiB attachment. The attachment
   runs alone, with a charged peak of 100 MiB minus 128 bytes and an excess

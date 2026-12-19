@@ -18,7 +18,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .ok_or_else(|| H::invalid("Missing revision path"))?;
         let path = path.as_str();
         let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
-        let Some(cost) = self.upload_cost(path, length) else {
+        let Some(cost) = self.verification_cost(path, length) else {
             return self.persist(Some(journal), installed(row)).await;
         };
         if !self.host.writer().exists(path).await? {

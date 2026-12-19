@@ -418,9 +418,10 @@ edges. With 255 shared 4 MiB blocks, a new 4 KiB tail per edit and assumed
 ## 11. Plugin-only mobile support
 
 Apply the same partition rule and block format on every device. A root
-block can reach 8 MiB. For larger files, the plugin [prices the full
-download](sync-runtime.md#download) and runs it alone when its estimated
-peak exceeds the idle allowance. Follow the [shared plugin checks](sync-mobile.md)
+block can reach 8 MiB. The plugin prices each whole-file operation,
+including [download](sync-runtime.md#download), edit detection, upload,
+rename and deletion. When the estimated peak exceeds the idle allowance,
+the operation [runs alone](sync-runtime.md#exclusive-admission). Follow the [shared plugin checks](sync-mobile.md)
 and [operation matrix](sync-runtime.md#host-capabilities)
 without requiring a companion service or native extension. Test large
 [streaming downloads](sync-runtime.md#download) independently of upload
@@ -609,7 +610,7 @@ and Node. A physical 1 TB test vault is unnecessary.
   the plugin budget. Compare cuts, digests, root kind and reuse decisions.
   Exercise paged manifests with synthetic records in Wasm and verify
   ineligible local files stay pending without a read. Verify eligible
-  oversized snapshots run alone after V07.3.
+  oversized snapshots run alone and ordinary scheduling resumes afterwards.
 - Interrupt real uploads during verification, cancellation and commit.
   Check that a concurrent save survives restart and a lost response.
   Exercise expiry with outstanding storage I/O.

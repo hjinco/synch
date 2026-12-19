@@ -70,7 +70,16 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         generation: u64,
         work: Work,
     ) -> impl Future<Output = Result<StageGrant<B, E>, E>> + use<B, E> {
-        let request = self.submit(generation, work, work.policy(self.limits), Kind::Standalone);
+        self.request_priced(generation, work, work.policy(self.limits))
+    }
+
+    pub(super) fn request_priced(
+        &self,
+        generation: u64,
+        work: Work,
+        policy: Policy,
+    ) -> impl Future<Output = Result<StageGrant<B, E>, E>> + use<B, E> {
+        let request = self.submit(generation, work, policy, Kind::Standalone);
         async move {
             let reservation = request?.expect("standalone stage").ready().await?;
             let permit = reservation.stage_permit(Hold::default())?;

@@ -136,6 +136,7 @@ export function vaultFiles(vault: SyncVaultAccess) {
   const kind = async (path: string) => vault.statKind ? await vault.statKind(path) : await vault.exists(path) ? "file" as const : null;
   return {
     blockAccess(operation: string) {
+      if (operation === "snapshot") return blockReader(vault) === "snapshot";
       if (operation === "read") return !!blockReader(vault) && typeof vault.readBytes === "function";
       const writes = vault.blockWrites;
       switch (operation) {

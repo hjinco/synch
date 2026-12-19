@@ -27,18 +27,28 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
 
   describe.each(["desktop", "mobile"])(`Obsidian ${protocol} on %s`, platform => {
     const mobile = platform === "mobile";
-    async function setup(bulk?: number | "legacy") {
-      const remote = await createVault(server.baseUrl, cookie);
-      const vault = snapshotVault(mobile);
+    async function setup(
+      bulk?: number | "legacy",
+      existing?: {
+        remote: Awaited<ReturnType<typeof createVault>>;
+        vault?: ReturnType<typeof snapshotVault>;
+        store?: VaultDevice<ReturnType<typeof snapshotVault>["adapter"]>["store"];
+      },
+    ) {
+      const remote = existing?.remote ?? await createVault(server.baseUrl, cookie);
+      const vault = existing?.vault ?? snapshotVault(mobile);
       const protectedBytes = (mobile ? 8 : 24) * MiB;
       const budget = bulk === "legacy"
-        ? createBytesInFlightBudget()
+        ? createBytesInFlightBudget(4 * MiB)
         : createFixedBudget(mobile, undefined, {}, bulk ? { bytes: protectedBytes + bulk } : {});
       const content = new SyncContentRuntime({ byteBudget: budget });
-      const device = new VaultDevice(platform, server.baseUrl, remote, remote.key, vault.adapter, undefined, content);
+      const device = new VaultDevice(platform, server.baseUrl, remote, remote.key, vault.adapter, existing?.store, content);
       const { runtime, store } = device;
       runtime.enableAdmissionMetrics();
-      onTestFinished(async () => {
+      let closed = false;
+      async function close() {
+        if (closed) return;
+        closed = true;
         try {
           await device.close();
           await content.dispose();
@@ -46,11 +56,12 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
           expect(runtime.hasInFlightSyncWork()).toBe(false);
         } finally {
           budget.dispose();
-          vault.restore();
         }
-      });
+      }
+      if (!existing?.vault) onTestFinished(() => vault.restore());
+      onTestFinished(close);
       await device.initialize(remote);
-      return { device, vault, runtime, store, content, budget, remote };
+      return { device, vault, runtime, store, content, budget, remote, close };
     }
 
     it("reads once per snapshot across discovery, upload and live verification", async () => {
@@ -81,7 +92,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(runtime.admissionMetrics()?.peakExclusiveOverageBytes).toBe(0);
     });
 
-    it("admits the exact bulk limit, skips one byte over and still syncs a note", async () => {
+    it("syncs files at the bulk limit and one byte above alongside a note", async () => {
       // V2 holds plaintext plus three envelopes. V3 holds scratch, two
       // snapshots and four framed copies for an input below the block cap.
       const bulk = protocol === "v2" ? MiB + 3 * (MiB + 33) : 4 * MiB + 6 * MiB;
@@ -91,10 +102,10 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       await vault.save("note.md", new Uint8Array([65]));
       expect((await runtime.syncOnce(undefined)).complete).toBe(true);
       expect(device.errors).toEqual([]);
-      expect(vault.reads.some(read => read.size === MiB + 1)).toBe(false);
+      expect(vault.reads.some(read => read.size === MiB + 1)).toBe(true);
       const [rows] = await store.readEntries(["all"]);
-      expect(rows).toHaveLength(2);
-      expect(rows.map(row => row.localPath)).toEqual(expect.arrayContaining(["note.md", path]));
+      expect(rows).toHaveLength(3);
+      expect(rows.map(row => row.localPath)).toEqual(expect.arrayContaining(["note.md", path, "large.png"]));
       expect(rows.every(row => !row.dirty)).toBe(true);
       expect(await vault.adapter.exists("large.png")).toBe(true);
       const metrics = runtime.admissionMetrics()!;
@@ -104,7 +115,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(metrics.peakExclusiveOverageBytes).toBe(0);
     });
 
-    it("leaves an already pending attachment deferred if it outgrows the budget", async () => {
+    it("reprices a pending attachment when it outgrows the budget", async () => {
       const { runtime, vault, store, device } = await setup(10 * MiB);
       await vault.save(path, new Uint8Array(3));
       await runtime.reconcileOnce();
@@ -113,11 +124,97 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       await vault.save("note.md", Uint8Array.of(65));
       await runtime.syncOnce(undefined);
       expect(device.errors).toEqual([]);
-      expect(vault.reads.every(read => read.size === 1)).toBe(true);
+      expect(vault.reads.some(read => read.size === 3 * MiB)).toBe(true);
       const [rows] = await store.readEntries(["all"]);
       expect(rows.find(row => row.localPath === "note.md")).toMatchObject({ baseRevision: 1, dirty: false });
-      expect(rows.find(row => row.localPath === path)).toMatchObject({ dirty: true, pendingBaseRevision: 0 });
+      expect(rows.find(row => row.localPath === path)).toMatchObject({ dirty: false, baseRevision: 1, baseHash: hash(new Uint8Array(3 * MiB)) });
       expect(await vault.adapter.getFileSize(path)).toBe(3 * MiB);
+    });
+
+    const replacements = protocol === "v3" ? ["large.md"] : ["large.md", path];
+    it.each(replacements)("round-trips a large snapshot through restart, watcher edit and replacement of %s", async name => {
+      const bulk = 4 * MiB;
+      const original = new Uint8Array(10 * MiB).fill(65);
+      const first = await setup(bulk);
+      await first.vault.save(name, original);
+      await first.runtime.reconcileOnce();
+      expect(await first.store.listDirtyEntries(10)).toHaveLength(1);
+      await first.close();
+      const sender = await setup(bulk, first);
+      expect((await sender.runtime.syncOnce(undefined)).complete, String(sender.device.errors)).toBe(true);
+      expect(sender.runtime.admissionMetrics()?.peakExclusiveOverageBytes).toBeGreaterThan(0);
+      const peer = await setup(bulk, { remote: first.remote });
+      expect((await peer.runtime.syncOnce(undefined)).complete, String(peer.device.errors)).toBe(true);
+      expect(hash(await peer.vault.adapter.readBytes(name))).toBe(hash(original));
+      const edited = original.slice();
+      edited[0] = 66;
+      await peer.vault.save(name, edited);
+      const adapter = peer.vault.adapter;
+      await peer.device.change({ operation: "modify", path: name, file: {
+        stat: await adapter.statFile(name), currentStat: () => adapter.statFile(name), readBytes: () => adapter.readBytes(name),
+      } });
+      expect(await peer.store.listDirtyEntries(10)).toMatchObject([{ hash: hash(edited) }]);
+      await peer.close();
+      const next = await setup(bulk, peer);
+      expect((await next.runtime.syncOnce(undefined)).complete, String(next.device.errors)).toBe(true);
+      expect((await sender.runtime.syncOnce(undefined)).complete, String(sender.device.errors)).toBe(true);
+      expect(hash(await sender.vault.adapter.readBytes(name))).toBe(hash(edited));
+      for (const client of [sender, next]) {
+        expect(await client.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
+        expect(await client.store.listDirtyEntries(10)).toEqual([]);
+        expect(client.runtime.admissionMetrics()?.peakLegacyOverageBytes).toBe(0);
+      }
+    });
+
+    it("verifies a large rename and deletion, resuming a published v3 move after restart", async () => {
+      const bulk = 4 * MiB;
+      const bytes = new Uint8Array(10 * MiB).fill(1);
+      const to = "moved.png";
+      const sender = await setup(bulk);
+      await sender.vault.save(path, bytes);
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+      let peer = await setup(bulk, { remote: sender.remote });
+      expect((await peer.runtime.syncOnce(undefined)).complete).toBe(true);
+      const adapter = sender.vault.adapter;
+      await sender.vault.save(to, bytes);
+      await sender.vault.remove(path);
+      await sender.device.change({
+        operation: "rename", oldPath: path, path: to, fromIncluded: true,
+        file: { stat: await adapter.statFile(to), currentStat: () => adapter.statFile(to), readBytes: () => adapter.readBytes(to) },
+      });
+      expect((await sender.runtime.syncOnce(undefined)).complete, String(sender.device.errors)).toBe(true);
+
+      const files = peer.vault.adapter;
+      if (protocol === "v3") {
+        const move = files.moveVerifiedFile.bind(files);
+        files.moveVerifiedFile = async (...args) => {
+          expect(await move(...args)).toBe(true);
+          return false; // Published, but no receipt reached the runtime.
+        };
+        await peer.close();
+        peer = await setup(bulk, peer);
+        await peer.runtime.syncOnce(undefined);
+        expect(await files.exists(to)).toBe(true);
+        expect(await peer.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
+        files.moveVerifiedFile = move;
+        await peer.close();
+        peer = await setup(bulk, peer);
+      }
+      expect((await peer.runtime.syncOnce(undefined)).complete, String(peer.device.errors)).toBe(true);
+      expect(await files.exists(path)).toBe(false);
+      expect(hash(await files.readBytes(to))).toBe(hash(bytes));
+      expect(await peer.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
+      await sender.vault.remove(to);
+      await sender.device.change({ operation: "delete", path: to });
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+      expect((await peer.runtime.syncOnce(undefined)).complete, String(peer.device.errors)).toBe(true);
+      expect(await files.exists(to)).toBe(false);
+      expect(await peer.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 3 });
+      if (protocol === "v3") {
+        // The resumed move and deletion only need two file buffers.
+        expect(peer.runtime.admissionMetrics()?.peakExclusiveOverageBytes).toBe(mobile ? 8 * MiB : 0);
+      }
+      expect(peer.runtime.admissionMetrics()?.peakLegacyOverageBytes).toBe(0);
     });
 
     it("defers a snapshot backed by a larger allocation without blocking another note", async () => {
@@ -225,10 +322,12 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
     if (protocol === "v2") {
       it("uses the Obsidian snapshot reader on the release budget too", async () => {
         const { vault, runtime, store } = await setup("legacy");
-        const bytes = Uint8Array.of(65, 66);
+        const bytes = new Uint8Array(3 * MiB).fill(65);
         await vault.save(path, bytes);
         expect((await runtime.syncOnce(undefined)).complete).toBe(true);
-        expect(vault.reads).toEqual([{ api: "vault", size: 2 }, { api: "adapter", size: 2 }]);
+        expect(vault.reads).toEqual([{ api: "vault", size: bytes.length }, { api: "adapter", size: bytes.length }]);
+        expect(runtime.admissionMetrics()?.peakExclusiveOverageBytes).toBe(8 * MiB + 3 * 33);
+        expect(runtime.admissionMetrics()?.peakLegacyOverageBytes).toBe(0);
         const [rows] = await store.readEntries(["all"]);
         expect(rows).toMatchObject([{ baseRevision: 1, baseHash: hash(bytes), dirty: false }]);
       });
@@ -248,12 +347,12 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
         expect(metrics.peakLegacyOverageBytes).toBe(0);
       });
 
-      it("observes a same-length save while the commit is in flight", async () => {
-        const { device, runtime, store, vault } = await setup();
-        await vault.save(path, Uint8Array.of(1, 2, 3));
+      it.each([3, 10 * MiB])("observes a same-length save during a %i-byte commit", async length => {
+        const { device, runtime, store, vault } = await setup(4 * MiB);
+        await vault.save(path, new Uint8Array(length).fill(1));
         const gate = device.network.holdNextCommit();
         const sync = runtime.syncOnce(undefined);
-        const replacement = Uint8Array.of(3, 2, 1);
+        const replacement = new Uint8Array(length).fill(2);
         try {
           await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
           await vault.save(path, replacement, true);

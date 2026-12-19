@@ -175,6 +175,7 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
                         expected,
                         &revision.blob.hash,
                         content,
+                        reservation,
                     )
                     .await?;
             return target.finish(installed).await;

@@ -25,8 +25,12 @@ pub fn upload_fits<B: Bytes + Clone, E>(
     if !(0.0..=sync_platform::MAX_SAFE_INTEGER as f64).contains(&size) || size.fract() != 0. {
         return false;
     }
-    let cost = WholeV2Sizes::for_upload(LogicalBytes(size)).upload_working_bytes();
-    budget.fits_bulk(cost.0 as u64)
+    let sizes = WholeV2Sizes::for_upload(LogicalBytes(size));
+    u32::try_from(sizes.stored().0).is_ok()
+        && budget.fits_whole_file(
+            sizes.upload_working_bytes().0 as u64,
+            crate::memory::Purpose::Other,
+        )
 }
 
 #[allow(async_fn_in_trait)]
@@ -34,6 +38,9 @@ pub trait Host: ContentHost + sync_content::ports::Read {
     type Reservation: Reservation<Error = Self::Error>;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
 
+    fn uses_snapshot(&self) -> bool {
+        false
+    }
     fn deferred_snapshot(&self, _error: &Self::Error) -> bool {
         false
     }

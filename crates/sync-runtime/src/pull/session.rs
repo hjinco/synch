@@ -49,6 +49,36 @@ pub(crate) trait ContentSource: PathFilter {
 }
 
 impl<S: ContentSource> PayloadIo for S {
+    async fn snapshot_sizes(&self, paths: &[String]) -> Result<Option<SnapshotSizes>, Self::Error> {
+        use crate::vault::VaultContent;
+        let host = &self.payloads()?.host;
+        if !host.uses_snapshot() {
+            return Ok(None);
+        }
+        let mut sizes = SnapshotSizes::default();
+        for path in paths {
+            if host.exists(path).await? {
+                let size = host.size(path).await?;
+                if !crate::is_safe_size(size) || size > u32::MAX as f64 {
+                    return Err(S::Host::invalid("Invalid local snapshot size"));
+                }
+                sizes.total += size;
+                sizes.largest = sizes.largest.max(size);
+            }
+        }
+        Ok(Some(sizes))
+    }
+    async fn reserve_snapshot(
+        &self,
+        slot: usize,
+        bytes: WorkingBytes,
+        verification_limit: u32,
+    ) -> Result<(), Self::Error> {
+        let payloads = self.payloads()?;
+        let grant = payloads.host.reserve_snapshot(bytes.0).await?;
+        payloads.open_slot(slot, grant, Some(verification_limit));
+        Ok(())
+    }
     async fn estimate(
         &self,
         downloads: WorkingBytes,

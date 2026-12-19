@@ -67,9 +67,9 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
   /** Restore files held by an interrupted host write before inspecting the vault. */
   recoverInterruptedWrites?(): Promise<void>;
   /** Capture, compare and publish without overwriting a later save. */
-  replaceAttachment?(operation: string, path: string, expected: string, target: string, bytes: Uint8Array): Promise<boolean>;
+  replaceAttachment?(operation: string, path: string, expected: string, target: string, bytes: Uint8Array, sourceLimit?: number): Promise<boolean>;
   /** Release the captured file after the entry store commits. */
-  finishReplacement?(operation: string): Promise<void>;
+  finishReplacement?(operation: string, limit?: number): Promise<void>;
   /** Install recovery bytes only if the destination still has no file. */
   writeBytesIfAbsent?(path: string, bytes: Uint8Array, operationId: string): Promise<boolean>;
   discardStagedWrite?(operationId: string): Promise<void>;

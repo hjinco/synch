@@ -236,12 +236,12 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     await this.plugin.app.vault.adapter.writeBinary(path, toArrayBuffer(content));
   }
 
-  replaceAttachment(id: string, path: string, expected: string, target: string, bytes: Uint8Array): Promise<boolean> {
-    return replaceAttachment(this.plugin.app, id, path, expected, target, bytes, this.connection?.() ?? undefined);
+  replaceAttachment(id: string, path: string, expected: string, target: string, bytes: Uint8Array, sourceLimit?: number): Promise<boolean> {
+    return replaceAttachment(this.plugin.app, id, path, expected, target, bytes, this.connection?.() ?? undefined, sourceLimit);
   }
 
-  finishReplacement(id: string): Promise<void> {
-    return finishReplacement(this.plugin.app, id);
+  finishReplacement(id: string, limit?: number): Promise<void> {
+    return finishReplacement(this.plugin.app, id, limit);
   }
 
   recoverInterruptedWrites(): Promise<void> {

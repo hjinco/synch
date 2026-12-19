@@ -84,8 +84,8 @@ export async function isInternalDelete(app: App, path: string): Promise<boolean>
   return moving || app.vault.adapter.exists(path);
 }
 
-async function finish(app: App, record: Replacement, bytes?: Uint8Array): Promise<boolean> {
-  const files = new ReplacementFiles(app.vault.adapter, record, next => update(app, record.id, next));
+async function finish(app: App, record: Replacement, bytes?: Uint8Array, limit?: number): Promise<boolean> {
+  const files = new ReplacementFiles(app.vault.adapter, record, next => update(app, record.id, next), limit);
   if (record.phase !== "staging") remember(app, record.path);
   if (!await files.finish(bytes)) return false;
   update(app, record.id);
@@ -98,15 +98,15 @@ export function recoverReplacements(app: App): Promise<void> {
   });
 }
 
-export function finishReplacement(app: App, id: string): Promise<void> {
+export function finishReplacement(app: App, id: string, limit?: number): Promise<void> {
   return exclusive(app, async () => {
     const record = pending(app).find(item => item.id === id);
-    if (record) await finish(app, record);
+    if (record) await finish(app, record, undefined, limit);
   });
 }
 
 export function replaceAttachment(
-  app: App, id: string, path: string, expected: string, target: string, bytes: Uint8Array, signal?: AbortSignal,
+  app: App, id: string, path: string, expected: string, target: string, bytes: Uint8Array, signal?: AbortSignal, sourceLimit?: number,
 ): Promise<boolean> {
   return exclusive(app, async () => {
     const record: Replacement = { id, path, expected, target, started: Date.now(), phase: "staging" };
@@ -132,8 +132,8 @@ export function replaceAttachment(
     try {
       await files.prepare(bytes);
       remember(app, path);
-      if (signal?.aborted || !await files.capture() || signal?.aborted) return false;
-      installed = await files.publish();
+      if (signal?.aborted || !await files.capture(sourceLimit) || signal?.aborted) return false;
+      installed = await files.publish(bytes.length);
       return installed;
     } finally {
       // Roll back immediately if possible. If this also fails, startup or

@@ -50,6 +50,21 @@ impl Host for JsHost {
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
         self.context.budget.request(bytes).await
     }
+    fn uses_snapshot(&self) -> bool {
+        self.js.uses_snapshot()
+    }
+    async fn reserve_snapshot(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
+        if !self.uses_snapshot() {
+            return Err(Error::new("Invalid pull snapshot estimate").into());
+        }
+        self.context
+            .budget
+            .request_whole_file(
+                crate::local::byte_count(bytes)?,
+                sync_resources::memory::Purpose::Other,
+            )
+            .await
+    }
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<Transfer, JsValue> {
         Ok(Primitives::download_log(self.js.as_ref()).transfer(path, size))
     }

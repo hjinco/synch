@@ -66,6 +66,8 @@ extern "C" {
     pub type VaultFiles;
     #[wasm_bindgen(method, catch, js_name = blockAccess)]
     pub(crate) fn block_access(this: &VaultFiles, operation: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, js_name = changed)]
+    fn files_changed(this: &VaultFiles, paths: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, catch, js_name = verificationSize)]
     pub(crate) fn verification_size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = moveVerifiedFile)]
@@ -103,6 +105,13 @@ extern "C" {
         path: &str,
     ) -> Result<bool, JsValue>;
 
+}
+
+impl VaultFiles {
+    pub(crate) fn uses_snapshot(&self) -> bool {
+        self.block_access("snapshot")
+            .is_ok_and(|value| value == JsValue::TRUE)
+    }
 }
 
 pub(crate) fn boolean(value: JsValue) -> Result<bool, JsValue> {
@@ -193,8 +202,45 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>,
             .as_f64()
             .ok_or_else(|| Error::new("Expected a file size").into())
     }
-    async fn read_and_hash(&self, path: &str, hold: Hold) -> Result<(String, JsBytes), JsValue> {
-        hashed(wait_held(self.js.read_and_hash(path, None), hold).await?)
+    async fn read_and_hash(
+        &self,
+        path: &str,
+        size: f64,
+        hold: Hold,
+    ) -> Result<(String, JsBytes), JsValue> {
+        let limit = if self.js.uses_snapshot() {
+            if !(0.0..=u32::MAX as f64).contains(&size) || size.fract() != 0. {
+                return Err(Error::new("Invalid verification size").into());
+            }
+            Some(size as u32)
+        } else {
+            None
+        };
+        match wait_held(self.js.read_and_hash(path, limit), hold).await {
+            Err(error) if limit.is_some() && self.js.deferred_snapshot(&error) => {
+                Err(self.js.files_changed(vec![path.into()]))
+            }
+            result => hashed(result?),
+        }
+    }
+    async fn hash_file(
+        &self,
+        path: &str,
+        reservation: &ContentReservation,
+    ) -> Result<String, JsValue> {
+        let size = self.size(path).await?;
+        if !self.js.uses_snapshot() {
+            return self
+                .verified_read(path, size, reservation)
+                .await
+                .map(|(hash, _)| hash);
+        }
+        // Verification does not retain its input. Release each read before
+        // the next check, even when the same path is verified several times.
+        let hold = reservation
+            .hold(2 * crate::local::byte_count(size)?)
+            .map_err(|_| self.js.files_changed(vec![path.into()]))?;
+        Ok(self.read_and_hash(path, size, hold).await?.0)
     }
     fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
         self.js.comparable(&text.0, path)

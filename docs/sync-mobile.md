@@ -35,11 +35,18 @@ without retries, expect these whole-file reads.
 | v3 | 1 for discovery | 1 shared by both blocks, 1 before commit, 1 after receipt |
 
 The upload cases set the bulk allowance so a 1 MiB attachment fits
-exactly. One byte more must trigger zero reads while a note still syncs.
-The suite also checks pending attachments that outgrow the budget,
-changes while queued or reading, disappearance during a scan and a
-cancelled read that retains its grant until it settles. A v3 save of the
-same length during commit must survive receipt processing.
+exactly. The attachment one byte above that limit runs alone. Both
+attachments and a note must sync. The suite also checks growth after
+discovery, changes while queued or reading, disappearance during a scan
+and a cancelled read that retains its grant until it settles.
+
+Both protocols round-trip a 10 MiB Markdown file with 4 MiB available for
+bulk work. The v2 suite repeats the test with a binary attachment.
+Restart after discovery, then edit the downloaded copy, restart again and
+verify the original peer receives the edit. Check rename and deletion.
+On v3, interrupt the rename after publication and verify the cursor stays
+at 1 until restart. A same-length save during commit must survive receipt
+processing even when the upload runs alone.
 
 For v3 downloads, the shared suite installs a 10 MiB v2 envelope on both
 simulated platforms and verifies the destination through `readBinary`.

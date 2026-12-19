@@ -71,12 +71,13 @@ impl<H: Host, T> Blocks<'_, H, T> {
         let length = target.length();
         if observed.is_some_and(|state| state.dirty.is_some()) {
             // An authenticated echo can only acknowledge the existing upload.
-            let cost = self.upload_cost(path, length);
+            let cost = self.verification_cost(path, length);
             return Ok(Some(DownloadCost {
                 bytes: cost.map_or(SLOT, |c| c.bytes),
                 purpose: cost.map_or(Purpose::Other, |_| upload_purpose(path)),
                 verification_limit: cost.map_or(0, |c| c.verification_limit),
-                snapshot: false,
+                snapshot: cost.is_some()
+                    && matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })),
             }));
         }
         let new_note = observed
@@ -144,11 +145,8 @@ impl<H: Host, T> Blocks<'_, H, T> {
         })
     }
 
-    /// Moves and conflict copies retain their existing limits until V07.3/V08.
-    pub(super) fn change_cost(&self, length: u64, previous: Option<&Row>) -> Option<(u64, u64)> {
-        let limit = previous
-            .map_or(0, |row| previous_length(row).unwrap_or(MAX_BLOCK as u64))
-            .max(length);
+    /// Conflict copies require a separate installation plan in V08.
+    pub(super) fn conflict_cost(&self, limit: u64) -> Option<u64> {
         let bytes = match self.host.reader() {
             Some(manifest::Reader::Snapshot { limit: max }) => {
                 if limit > max.min(MAX_BLOCK as u64) {
@@ -158,10 +156,46 @@ impl<H: Host, T> Blocks<'_, H, T> {
             }
             _ => SLOT,
         };
-        self.host
-            .budget()
-            .fits_bulk(bytes)
-            .then_some((bytes, limit))
+        self.host.budget().fits_bulk(bytes).then_some(bytes)
+    }
+
+    /// A move must match the installed length, including on replay.
+    /// Each digest releases its buffers before the next read.
+    pub(super) fn move_cost(&self, length: u64) -> Option<u64> {
+        let reader = self.host.reader()?;
+        if !reader.verifies(length) {
+            return None;
+        }
+        let budget = self.host.budget();
+        match reader {
+            manifest::Reader::Snapshot { .. } => {
+                let bytes = 2 * length;
+                budget
+                    .fits_whole_file(bytes, Purpose::Other)
+                    .then_some(bytes)
+            }
+            _ => budget.fits_bulk(SLOT).then_some(SLOT),
+        }
+    }
+
+    /// Receipts also allow a small edit while the commit was in flight.
+    pub(super) fn verification_cost(&self, path: &str, length: u64) -> Option<UploadCost> {
+        let reader = self.host.reader()?;
+        let budget = self.host.budget();
+        if !reader.verifies(length) {
+            return None;
+        }
+        let verification_limit = reader.verification_limit(length, budget.fixed_limits().is_some());
+        if !matches!(reader, manifest::Reader::Snapshot { .. }) {
+            return self.upload_cost(path, length);
+        }
+        let bytes = 2 * verification_limit;
+        budget
+            .fits_whole_file(bytes, upload_purpose(path))
+            .then_some(UploadCost {
+                bytes,
+                verification_limit,
+            })
     }
 
     pub(super) fn upload_cost(&self, path: &str, length: u64) -> Option<UploadCost> {
@@ -169,12 +203,15 @@ impl<H: Host, T> Blocks<'_, H, T> {
         let reader = self.host.reader()?;
         let fixed = budget.fixed_limits().is_some();
         let bytes = reader.reservation(length, fixed)?;
-        budget
-            .fits_for(bytes, upload_purpose(path))
-            .then(|| UploadCost {
-                bytes,
-                verification_limit: reader.verification_limit(length, fixed),
-            })
+        let purpose = upload_purpose(path);
+        let fits = match reader {
+            manifest::Reader::Snapshot { .. } => budget.fits_whole_file(bytes, purpose),
+            _ => budget.fits_for(bytes, purpose),
+        };
+        fits.then(|| UploadCost {
+            bytes,
+            verification_limit: reader.verification_limit(length, fixed),
+        })
     }
 }
 
@@ -231,5 +268,5 @@ pub fn snapshot_fits<B: Bytes + Clone, E>(
         limit: u32::MAX as u64,
     }
     .reservation(length, budget.fixed_limits().is_some())
-    .is_some_and(|bytes| budget.fits_for(bytes, purpose))
+    .is_some_and(|bytes| budget.fits_whole_file(bytes, purpose))
 }

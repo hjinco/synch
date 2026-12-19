@@ -124,12 +124,13 @@ impl FileIo for Recovery<'_> {
         expected: &str,
         target: &str,
         content: &sync_runtime::blob::VerifiedContent<Vec<u8>>,
+        _reservation: &Self::Reservation,
     ) -> Result<bool> {
         self.run
             .vault
             .replace_attachment(operation, path, expected, target, content.bytes())
     }
-    async fn finish_replacement(&self, operation: &str) -> Result<()> {
+    async fn finish_replacement(&self, operation: &str, _limit: Option<u32>) -> Result<()> {
         self.run.vault.finish_replacement(operation)
     }
     async fn replace_if_unchanged(&self, p: &str, e: &Vec<u8>, b: &Vec<u8>) -> Result<bool> {

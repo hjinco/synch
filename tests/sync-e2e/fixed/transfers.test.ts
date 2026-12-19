@@ -53,7 +53,7 @@ it("syncs a note within a 44 MiB budget during a 48 MiB CLI transfer and recover
   expect(await mobile.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
 });
 
-it("round-trips a Wasm manifest and note while deferring an oversized snapshot before reading", async () => {
+it("round-trips a Wasm manifest and note alongside an exclusive upload", async () => {
   const remote = await createVault(server.baseUrl, session.cookie);
   const sender = await wasm(server.baseUrl, remote);
   const bytes = sample();
@@ -63,10 +63,10 @@ it("round-trips a Wasm manifest and note while deferring an oversized snapshot b
   sender.vault.seedText("note.md", "independent");
   await sender.device.runtime.reconcileOnce();
   await sender.device.sync();
-  expect(sender.vault.reads).not.toContain("large.png");
+  expect(sender.vault.reads).toContain("large.png");
   expect(await sender.vault.exists("large.png")).toBe(true);
   const [rows] = await sender.store.readEntries(["all"]);
-  expect(rows).toHaveLength(2);
+  expect(rows).toHaveLength(3);
   expect(rows.map(row => row.baseV3?.contentRef?.rootKind)).toEqual(expect.arrayContaining(["block", "manifest"]));
   sender.check();
   await sender.close();
@@ -76,8 +76,8 @@ it("round-trips a Wasm manifest and note while deferring an oversized snapshot b
   receiver.check();
   expect(await receiver.vault.readText("note.md")).toBe("independent");
   expect(digest(await receiver.vault.readBytes("fits.png"))).toBe(digest(bytes));
-  expect(await receiver.vault.exists("large.png")).toBe(false);
-  expect(await receiver.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
+  expect(digest(await receiver.vault.readBytes("large.png"))).toBe(digest(new Uint8Array(11 * MiB)));
+  expect(await receiver.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 3 });
 });
 
 it("keeps a note moving when the manifest journal runs out of space", async () => {
@@ -218,7 +218,7 @@ it("rechecks a growing queued event and preserves the offline v3 draft across re
     expect(device.runtime.admissionMetrics()?.stageTimings?.cpu.calls).toBeGreaterThan(0);
     vault.seedFile("oversized.png", new Uint8Array(11 * 1024 ** 2));
     await device.runtime.reconcileOnce();
-    expect(vault.reads).not.toContain("oversized.png");
+    expect(vault.reads).toContain("oversized.png");
     expect(token).not.toHaveBeenCalled();
     expect(device.errors).toEqual([]);
   } finally {
@@ -231,7 +231,7 @@ it("rechecks a growing queued event and preserves the offline v3 draft across re
   const next = await wasm(server.baseUrl, remote, vault, store);
   expect((await next.device.runtime.syncOnce(undefined)).complete).toBe(true);
   expect(await store.listDirtyEntries(10)).toEqual([]);
-  expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
+  expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 3 });
   const peer = await wasm(server.baseUrl, remote);
   expect((await peer.device.runtime.syncOnce(undefined)).complete).toBe(true);
   expect(await peer.vault.readText(path)).toBe("edited while queued");

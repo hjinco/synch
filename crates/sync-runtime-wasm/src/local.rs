@@ -118,7 +118,12 @@ impl Io {
         protocol: Option<SyncProtocol>,
     ) -> Io<T> {
         // An offline scan can precede negotiation on either test build.
-        let snapshot = if self.budget.fixed_limits().is_some() {
+        let snapshot = if self.budget.fixed_limits().is_some()
+            || self
+                .host
+                .unchecked_ref::<crate::platform::VaultFiles>()
+                .uses_snapshot()
+        {
             let default = if RELEASE_ROLLOUT.is_some() {
                 SyncProtocol::V3
             } else {
@@ -149,7 +154,7 @@ impl<P> Io<P> {
         }
         match protocol {
             SyncProtocol::V3 => snapshot_fits(&self.budget, purpose, size as u64),
-            // V2 reserves a whole encrypted envelope from the bulk allowance.
+            // V2 needs one complete envelope within the adapter range.
             SyncProtocol::V2 => sync_runtime::push::v2::payload::upload_fits(&self.budget, size),
         }
     }
@@ -162,7 +167,9 @@ impl<P> Io<P> {
     ) -> Result<ContentReservation, JsValue> {
         if self.snapshot.is_some() {
             // Charge the snapshot and the bridge copy before calling the host.
-            budget.request_for(2 * byte_count(size)?, purpose).await
+            budget
+                .request_whole_file(2 * byte_count(size)?, purpose)
+                .await
         } else {
             budget.request(size).await
         }
@@ -361,7 +368,7 @@ fn local_hash(value: JsValue) -> Result<String, JsValue> {
         .ok_or_else(|| Error::new("Expected a local file hash").into())
 }
 
-fn byte_count(size: f64) -> Result<u64, JsValue> {
+pub(crate) fn byte_count(size: f64) -> Result<u64, JsValue> {
     if !(0.0..=sync_platform::MAX_SAFE_INTEGER as f64).contains(&size) || size.fract() != 0. {
         return Err(Error::new("Expected a safe integer file size").into());
     }

@@ -141,13 +141,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let can_replace_conflict = || {
             copy.is_none()
                 || row.deleted
-                || (blocks.can_install(&row, None) && blocks.change_cost(length, None).is_some())
+                || (blocks.can_install(&row, None) && blocks.conflict_cost(length).is_some())
         };
         if !can_replace_conflict() {
             return Ok(Action::Defer);
         }
         let reservation = if matches!(plan, Plan::Acknowledge { .. }) {
-            blocks.upload_cost(path, length)
+            blocks.verification_cost(path, length)
         } else {
             None
         };
@@ -155,10 +155,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             reservation.map_or((SLOT, Purpose::Other, 0), |cost| {
                 (cost.bytes, upload_purpose(path), cost.verification_limit)
             })
-        } else if let Some((bytes, limit)) = blocks.change_cost(0, state.local.as_ref()) {
-            (bytes, Purpose::Other, limit)
         } else {
-            return Ok(Action::Defer);
+            let Some(size) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
+                return Ok(Action::Defer);
+            };
+            let bytes = if copy.is_some() {
+                blocks.conflict_cost(size)
+            } else {
+                blocks.move_cost(size)
+            };
+            let Some(bytes) = bytes else {
+                return Ok(Action::Defer);
+            };
+            (bytes, Purpose::Other, size)
         };
         let mut attempt = blocks
             .reserved(

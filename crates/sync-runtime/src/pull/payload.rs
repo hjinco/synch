@@ -32,6 +32,12 @@ pub trait Host: crate::vault::VaultContent + sync_content::ports::Stages<Self::E
     fn cipher(&self) -> &crypto::Cipher<Self::Crypto>;
 
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
+    fn uses_snapshot(&self) -> bool {
+        false
+    }
+    async fn reserve_snapshot(&self, bytes: f64) -> Result<Self::Reservation, Self::Error> {
+        self.reserve(bytes).await
+    }
 
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<Self::Transfer, Self::Error>;
     fn observe(&self, transfer: &Self::Transfer, plaintext_bytes: f64);
@@ -105,6 +111,7 @@ pub struct Payload<H: Host> {
     blobs: RefCell<HashMap<String, Rc<Loaded<H>>>>,
     copies: RefCell<HashMap<String, H::Bytes>>,
     pub(super) reservation: H::Reservation,
+    pub(super) verification_limit: Option<u32>,
 }
 
 impl<H: Host> Payload<H> {
@@ -141,13 +148,23 @@ impl<H: Host> Payloads<H> {
 
     pub async fn reserve(&self, slot: usize, bytes: WorkingBytes) -> Result<(), H::Error> {
         let reservation = self.host.reserve(bytes.0).await?;
+        self.open_slot(slot, reservation, None);
+        Ok(())
+    }
+
+    pub(super) fn open_slot(
+        &self,
+        slot: usize,
+        reservation: H::Reservation,
+        verification_limit: Option<u32>,
+    ) {
         let payload = Payload {
             reservation,
+            verification_limit,
             blobs: RefCell::default(),
             copies: RefCell::default(),
         };
         self.slots.borrow_mut().insert(slot, Rc::new(payload));
-        Ok(())
     }
 
     pub fn release(&self, slot: usize) {

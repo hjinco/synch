@@ -11,7 +11,7 @@ use sync_resources::memory::Reservation;
 #[derive(Default)]
 pub(super) struct WriteProgress {
     pub(super) started: bool,
-    pub(super) captures: Vec<String>,
+    pub(super) captures: Vec<(String, String)>,
 }
 
 impl WriteProgress {
@@ -169,7 +169,7 @@ impl WriteProgress {
                     let installed = io.journal(plan, check).await;
                     self.conditional(io, path, installed)?;
                     if let Some(operation) = operation {
-                        self.captures.push(operation);
+                        self.captures.push((entry_id.clone(), operation));
                     }
                 }
                 Write::Replace {

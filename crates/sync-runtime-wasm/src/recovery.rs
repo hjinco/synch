@@ -48,9 +48,14 @@ extern "C" {
         expected: &str,
         target: &str,
         bytes: &js_sys::Uint8Array,
+        source_limit: Option<u32>,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = finishReplacement)]
-    fn finish_replacement(this: &RecoveryHost, operation: &str) -> Result<Promise, JsValue>;
+    fn finish_replacement(
+        this: &RecoveryHost,
+        operation: &str,
+        limit: Option<u32>,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = discardStaged)]
     fn discard_staged(this: &RecoveryHost, operation: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = restoreFiles)]
@@ -213,19 +218,41 @@ impl FileIo for JsRecovery<'_> {
         expected: &str,
         target: &str,
         content: &sync_runtime::blob::VerifiedContent<JsBytes>,
+        reservation: &Self::Reservation,
     ) -> Result<bool, JsValue> {
+        // Capture and publication run inside this grant. A queued edit can
+        // grow even between the last engine hash and the adapter's rename.
+        let (limit, hold) = if self.js.uses_snapshot() {
+            let size = vault::VaultContent::size(self, path).await?;
+            let source = u32::try_from(crate::local::byte_count(size)?)
+                .map_err(|_| self.changed(vec![path.into()]))?;
+            let peak = source.max(content.bytes().0.length());
+            let hold = reservation
+                .hold(2 * u64::from(peak))
+                .map_err(|_| self.changed(vec![path.into()]))?;
+            (Some(source), hold)
+        } else {
+            (None, Hold::current())
+        };
+        self.for_write()?;
         vault::writable(&Primitives::writer(self.js.as_ref()), path)?;
-        boolean(
-            wait_held(
-                self.js
-                    .replace_attachment(operation, path, expected, target, &content.bytes().0),
-                Hold::current(),
-            )
-            .await?,
-        )
+        let task = self.js.replace_attachment(
+            operation,
+            path,
+            expected,
+            target,
+            &content.bytes().0,
+            limit,
+        );
+        boolean(wait_held(task, hold).await?)
     }
-    async fn finish_replacement(&self, operation: &str) -> Result<(), JsValue> {
-        wait(self.js.finish_replacement(operation)).await.map(drop)
+    async fn finish_replacement(&self, operation: &str, limit: Option<u32>) -> Result<(), JsValue> {
+        wait_held(
+            self.js.finish_replacement(operation, limit),
+            Hold::current(),
+        )
+        .await
+        .map(drop)
     }
     async fn replace_if_unchanged(
         &self,

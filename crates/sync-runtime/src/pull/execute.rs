@@ -209,12 +209,21 @@ async fn cleanup<A: Apply>(
     io: &A,
     app: &Application,
     check: Check<'_, A::Error>,
-    captures: Vec<String>,
+    captures: Vec<(String, String)>,
 ) -> Result<(), A::Error> {
-    for operation in captures {
-        io.recovery_host(check)?
-            .for_write()?
-            .finish_replacement(&operation)
+    use sync_resources::memory::Reservation;
+    for (entry, operation) in captures {
+        // Cleanup rechecks the private files after the database commit.
+        // A cancelled host promise must keep the batch reservation alive.
+        let payload = io.payload(&entry)?;
+        let host = io.recovery_host(check)?;
+        payload
+            .reservation
+            .pin()?
+            .scope(
+                host.for_write()?
+                    .finish_replacement(&operation, payload.verification_limit),
+            )
             .await?;
     }
     for id in &app.cleanup {
