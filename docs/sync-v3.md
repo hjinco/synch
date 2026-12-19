@@ -1,11 +1,11 @@
 # Synch v3 remaining work
 
-**Updated 2026-12-18** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
+**Updated 2026-12-19** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
-[V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue
-[engine integration](#2-engine-integration) alongside protocol and server
-work. Keep running automated checks during development.
+[V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Start the
+[engine integration TODO](#engine-integration-todo) at **E01** alongside
+protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
 switch when their operators upgrade. During the [grace period](#self-hosted-upgrade-grace-period),
@@ -40,34 +40,140 @@ The CLI supports streaming local reads. Select writes by
 
 ## 2. Engine integration
 
-Extend the [scheduled v3 queue](../crates/sync-runtime/src/application/blocks/queue.rs)
-to managed configuration and pull-only replicas. Extend the existing
-[retained-base merge](sync-runtime.md#history-and-merges) to other conflict policies. Handle concurrent
-renames, renames combined with remote content changes and conflicts with
-local saves that have not yet been recorded. Honor the device conflict
-policy and reconcile stale edits before retrying them.
+The [scheduled v3 queue](../crates/sync-runtime/src/application/blocks/queue.rs)
+already transfers files, handles simple renames and deletions, and supports
+[verified previews and Markdown merges](sync-runtime.md#history-and-merges).
+Reuse those paths and the shared resource budget across the remaining
+client operations. Keep production negotiation unchanged until [rollout](#rollout-sequence).
 
-Authenticate legacy tombstones.
-Process independent entries when a revision cannot be installed and replay
-deferred files when rules change.
+### Engine integration TODO
 
-Allow the plugin to seal [local drafts](../crates/sync-runtime/src/mutation/draft.rs)
-offline without refreshing its sync token. Select the active key version
-from the vault keyring before enabling rotation.
+Work through the unchecked items in order. Check off each item with a link
+to its regression tests and record any remaining limitation. Keep the
+supported [v2 paths](#legacy-compatibility) working. Use simulated hosts
+during development. Run V09 on real devices after v3 is feature complete.
 
-Journal the operation ID, source identity, base revision, key versions
-and partition version before scanning. Persist the plan and declaration
-batches before sending them. Ignore stale completions when the operation,
-reference or key version changes. Keep source changes, retry deadlines,
-cancellation, quota, space and unsupported hosts distinguishable.
+Run targeted Rust tests with `cargo test --locked -p sync-runtime <filter>`.
+For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
+[isolated v3 builds](sync-runtime.md#phase-1-exit-check) and
+`pnpm build:wasm` followed by `pnpm -C tests/sync-e2e test:e2e` for v2.
+
+#### Pull and selection
+
+- [ ] **E01. Route isolated pulls by protocol.** Connect CLI `pull` and
+  Wasm `pullOnlyOnce` through the [isolated session](../crates/sync-runtime/src/application/isolated.rs)
+  to the v3 reader. Preserve the [pending-change guard](../crates/sync-runtime/src/application/runtime.rs),
+  cancellation and store binding. Pull `whole`, `block` and `manifest`
+  revisions on both hosts. Assert zero uploads and commits, no overwrite
+  of untracked files and no checkpoint after a store switch.
+- [ ] **E02. Authenticate legacy deletions.** Extend [tombstone handling](../crates/sync-runtime/src/application/blocks/queue/changes.rs)
+  to v2 metadata on a v3 listing. Bind the deletion to its entry, revision
+  and operation. Test a valid deletion, swapped metadata, an unknown ID
+  and a path now owned by another entry. Only remove a verified local match.
+- [ ] **E03. Keep independent entries moving.** In the [pull queue](../crates/sync-runtime/src/application/blocks/queue/pull.rs),
+  distinguish an entry awaiting resources, a key or host support from an
+  invalid page or a cancelled session. Put a blocked attachment before a
+  note across a page boundary. Install the note, retain the earliest gap
+  and close it on retry. Targeted reads must leave the global cursor intact.
+- [ ] **E04. Replay changes in file selection.** Carry [selection rules](../crates/sync-runtime/src/pull/selection.rs)
+  into v3. Exclude a folder, change its remote files, restart and include
+  it again after the cursor has advanced. Fetch the latest eligible entries,
+  preserve local edits and clear each replay marker only after success.
+  Cover a rule change while a download is in flight.
+
+#### Managed settings and conflicts
+
+- [ ] **E05. Sync managed Obsidian settings.** Apply [path rules](../crates/sync-runtime/src/rules/mod.rs)
+  to scan, upload and download. Extend [settings restore](../crates/sync-runtime/src/operations/config.rs)
+  to verified v3 reads. Test automatic recovery of missing settings,
+  explicit restore, deletion and a local edit during download. Disabling
+  a category must prevent a pending write. Never sync reserved private files.
+- [ ] **E06. Protect unrecorded local saves.** Recheck identity and live
+  bytes at the [vault writer](#local-file-reads) even when the watcher
+  has yet to report an edit. Inject a save between verification and
+  replacement, rename or deletion. Preserve the save and original edit
+  base, then rescan without creating a spurious deletion.
+- [ ] **E07. Honor the device conflict policy.** After verifying both
+  sides and attempting a clean merge, apply the [selected policy](../crates/sync-runtime/src/conflict.rs)
+  to unresolved conflicts. Test overlapping Markdown edits and binary
+  changes with conflict copies and `prefer-remote`. Retry after a crash
+  without duplicating a copy. A failed read or insufficient capacity
+  must leave the edit pending under either policy.
+- [ ] **E08. Reconcile competing moves and edits.** Track the entry ID
+  through concurrent renames, rename plus edit, rename plus deletion and
+  an occupied destination. Test both arrival orders on two replicas.
+  Preserve unrelated occupants and use the [metadata-only path](#v3-write-paths)
+  only when the content is unchanged.
+- [ ] **E09. Reconcile stale uploads before retry.** On a stale revision,
+  fetch the affected entry, recheck the original base and reconcile any
+  newer local save before [retrying the push](../crates/sync-runtime/src/application/blocks/queue/push.rs).
+  Test a lost acknowledgement and two consecutive remote edits. Verify
+  one commit per accepted change and no retry loop on the stale base.
+
+#### History and offline work
+
+- [ ] **E10. Restore one retained version.** Connect [history restore](../crates/sync-runtime/src/history/restore.rs)
+  to [v3 commits](../crates/sync-runtime/src/realtime/protocol/v3.rs)
+  with the source version ID and a durable mutation ID. Authenticate the
+  source and reuse its exact reference without a PUT. Test all three root
+  kinds, a tombstone, an expired source and a version from another entry.
+  Preserve [Auto labeling](#history) for conversion captures.
+- [ ] **E11. Restore deleted entries in batches.** Reuse E10 for each
+  item under the [commit and receipt rules](#upload-retry-and-commit).
+  Mix successes, occupied paths and stale revisions. Interrupt after
+  server acceptance, reopen the store and reconcile each result. Report
+  individual failures and never repeat an ambiguous restore automatically.
+- [ ] **E12. Verify offline drafts across restart.** Exercise the existing
+  [local sealer](../crates/sync-runtime-wasm/src/local.rs) with an expired
+  token and a known v3 vault. Create, edit, rename and delete offline.
+  Assert no token refresh during local work, reopen the store and verify
+  the latest intent syncs once. Preserve edits when the vault key is missing.
+- [ ] **E13. Resolve key versions consistently.** Replace fixed key
+  selection in [drafts](../crates/sync-runtime/src/mutation/draft.rs),
+  [sessions](../crates/sync-runtime/src/application/blocks/session.rs)
+  and history with the vault keyring. Follow the [key rules](#e2ee).
+  Test old content under new metadata, an unavailable key and a key
+  change during resume. Keep rotation disabled until these checks pass.
+
+#### Upgrade and recovery
+
+- [ ] **E14. Reconcile pending v2 outcomes.** Before the first v3 write
+  for an entry, apply the [upgrade rules](#upgrading-a-device-with-pending-work).
+  Recover interrupted installs and merges first. Test confirmed, unsent
+  and uncertain changes after an offline upgrade. Preserve newer local
+  edits and unresolved records. Send no legacy requests to probe status.
+- [ ] **E15. Convert confirmed unsent work.** Extend the [legacy base check](../crates/sync-runtime/src/application/blocks/queue/intent.rs)
+  to edits without a saved size, renames, deletions and authorized restores.
+  Recheck [size-only blocks](#7-quota-and-accounting) without clearing other
+  exclusions. Interrupt before and after saving the replacement intent.
+  On restart, retain one pending operation per converted edit and its original base.
+- [ ] **E16. Recover interrupted planning and dispatch.** Persist operation
+  ID, source identity, base revision, key versions and partition version
+  before scanning the upload source. Bind the [declaration journal](#client-declaration-journal)
+  to that attempt. Interrupt scanning, declaration and commit separately.
+  Reject late results after a source, reference or key change and verify
+  that a retry reuses only confirmed work.
+- [ ] **E17. Recover installations outside the next listing.** Reopen
+  [pending installs, moves and conflict copies](#interruption-and-installation)
+  when the next page omits the entry or a newer revision supersedes it.
+  Test an expired lease, a partial destination and a later external save.
+  Publish at most once, avoid duplicate copies and keep the cursor before
+  the first unresolved change.
+  Define and test retention and cleanup for recovered CLI files in `.trash`.
+- [ ] **E18. Verify the integrated engine.** Extend the [fixed suite](../tests/sync-e2e/fixed/transfers.test.ts)
+  with a CLI and an Obsidian peer sharing a vault. Start on v2, take one
+  peer offline, switch to v3, reconnect and interrupt a transfer. After
+  restart compare file bytes, entry IDs, pending work and checkpoints.
+  Check that retry deadlines, cancellation, quota, disk space and unsupported
+  operations remain distinguishable. Record the automated results separately
+  from [V09 and release checks](#rollout-sequence).
 
 ### Local file reads
 
 Apply the [runtime verification rules](sync-runtime.md#host-capabilities)
 at the [shared vault writer](../crates/sync-runtime/src/vault.rs) boundary.
-Test external saves between the final check and a rename, replacement or
-deletion on desktop and mobile. Define retention and cleanup for the CLI's
-recovered files in `.trash`.
+Use [whole-file snapshots](#obsidian-snapshots) on both Obsidian platforms
+and bounded reads on the CLI. Repeat the E06 races on actual devices in V09.
 
 ### v3 write paths
 
