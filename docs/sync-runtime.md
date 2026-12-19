@@ -155,9 +155,11 @@ These tasks cover client resource safety. The other v3 release checks still appl
   [Both servers](../apps/api/test/helpers/v3-transfer-checks.ts) serve
   the exact requested revision. [Fixed tests](../tests/sync-e2e/fixed/transfers.test.ts)
   cover genuine v2 uploads, cancellation during GET and WebCrypto, and retry.
-- [ ] **V07.1. Admit one oversized operation.** Implement [exclusive
-  admission](#exclusive-admission) in the shared budget. Test fairness,
-  cancellation, late releases, restart and overage accounting.
+- [x] **V07.1. Admit one oversized operation.** The shared budget supports
+  [exclusive admission](#exclusive-admission) for prepriced whole files.
+  [Scheduler tests](../crates/sync-resources/tests/stages/exclusive.rs)
+  cover both queues, watcher and pipeline progress, cancellation, late
+  completions, session restart and separate overage peaks.
 - [ ] **V07.2. Price whole-file installation and verification.** Replace
   the temporary 8 MiB file cap for plugin downloads with the [peak cost
   of the operation](#download). Test legacy and multi-block files, including
@@ -374,11 +376,14 @@ the next scan. Never wait for a larger grant while holding the path lock.
 
 ### Exclusive admission
 
-The following policy is the V07.1–V07.3 target. Today only the v2
-compatibility grant can exceed the ceiling. Retire its growth after
-allocation with the [grace period](sync-v3.md#self-hosted-upgrade-grace-period).
-Keep prepriced exclusive admission for required Obsidian whole-file
-operations across protocols, including old roots still referenced by v3.
+The shared budget supports required Obsidian whole-file operations across
+protocols. V07.2 connects downloads and V07.3 connects local operations.
+Use [`ByteBudget::request_whole_file`](../crates/sync-resources/src/memory/shared.rs)
+for byte-only work and [`StageQueue::start_whole_file`](../crates/sync-resources/src/memory/pipeline.rs)
+for a pipeline. Both require an explicit choice by the host. Fixed CLI
+profiles and strict bounded budgets keep their limits. Retire the separate
+v2 compatibility policy that allows growth after allocation with the
+[grace period](sync-v3.md#self-hosted-upgrade-grace-period).
 
 1. Use the normal allowance when the operation fits on an idle device.
    Wait for temporary contention and recheck size and identity before I/O.
@@ -395,6 +400,16 @@ operations across protocols, including old roots still referenced by v3.
    settle. Reprice changed inputs before retry. Preserve recovery state
    across restart and avoid automatic retry loops after host termination.
 
+The queue preserves work ahead of the first exclusive request. Once
+queued, that request blocks later admissions even for empty notes. Only
+permit requests tied to a live operation can pass to finish it. A producer
+waiting outside the bounded lookahead has no reserved position.
+
+For example, the mobile profile protects 8 MiB of its 64 MiB. A 56 MiB
+attachment operation waits for ordinary capacity. A 57 MiB operation
+runs alone with zero excess. An 81 MiB operation runs alone and records
+17 MiB of excess. Each price includes all simultaneous copies.
+
 Exclusive work can delay notes and exhaust real device memory. It never
 overrides platform allocation limits, missing keys, authentication, disk
 space, quota or conditional write requirements. Keep such failures pending
@@ -409,8 +424,11 @@ hashes acquire bytes and both permits together. Cap outstanding hashes
 per scan at `min(host_workers, min(cpu_jobs, disk_reads) + lookahead)`.
 
 A watcher reserves bytes before taking the path lock, then takes the read
-and hash permits. If a queued file grows, release the lock and reservation
-before retrying.
+and hash permits. Bind the read, path checks and final metadata work to
+that reservation so they can finish while a whole file waits. On fixed
+Obsidian profiles a deletion registers its intent immediately so push
+can see it, then takes a zero-byte reservation before locking paths.
+If a queued file grows, release the lock and reservation before retrying.
 Cancellation discards stale results. A running host promise or native
 worker keeps its permits until it finishes.
 
@@ -536,8 +554,9 @@ for its other resources.
 
 Release CPU and disk permits before waiting on the network. Each
 `Pipeline::stage` after the first uses the existing payload slot and bytes,
-so a ready body can drain even with full lookahead. Use standalone
-`StageQueue::request` for independent stages such as lease renewal.
+so a ready body can drain even with full lookahead. Use `Pipeline::control`
+for lease renewal and release under that payload. Reserve standalone
+`StageQueue::request` for work independent of a live reservation.
 After waiting for an HTTP permit, check the lease before the GET. If it
 needs renewal, return the permit before requesting the control stage.
 If the renewed lease is already due again at dispatch, stop this attempt.
@@ -776,12 +795,12 @@ Each [native](../benchmarks/sync/native-worker.rs) or [Wasm](../benchmarks/sync/
 benchmark sample enables measurements on its existing session budget just
 before transfer, after setup and scanning. The sample JSON includes
 `peakChargedBytes`, `peakRetainedBytes`, `peakPendingAdmissions`,
-`peakLegacyOverageBytes`, `admissionGrants`, `admissionWaits`,
-`admissionCancellations` and `cacheEvictions`. The legacy peak records
-the largest excess above the ceiling during v2 compatibility work.
-In V07.1 report planned exclusive overage separately from legacy growth.
-That excess is already included in `peakChargedBytes`. Both revisions
-in a comparison must provide the admission metrics API. A missing transfer
+`peakLegacyOverageBytes`, `peakExclusiveOverageBytes`, `admissionGrants`,
+`admissionWaits`, `admissionCancellations` and `cacheEvictions`. The legacy
+peak records the largest excess above the ceiling during v2 compatibility
+work. The exclusive peak records the largest planned whole-file excess
+above the same ceiling. Both are included in `peakChargedBytes`. Comparing
+revisions requires the admission metrics API on each revision. A missing transfer
 snapshot fails the sample. The peaks describe budget accounting and can
 differ from sampled process memory.
 
@@ -872,8 +891,8 @@ v3. The regular CLI and plugin keep their release policy.
   the CLI data installs the note and keeps the cursor before the 48 MiB
   attachment, which exceeds its buffered installation limit.
 - Check SHA-256 after transfer, cursor gaps, peak charged bytes, zero
-  legacy overage and release of reservations, queued admissions, payloads
-  and stage permits. These are admission measurements. Process RSS,
+  legacy and exclusive overage for ordinary work, and release of
+  reservations, queued admissions, payloads and stage permits. These are admission measurements. Process RSS,
   native Obsidian behavior and device safety require separate checks.
 
 This check exercises scheduled sync in both directions. The isolated

@@ -67,9 +67,11 @@ or paths. Confirm actual memory peaks on devices.
   that short and oversized responses fail before decryption. Test incorrect
   final tags, cancellation and restart from byte zero.
   Never expose unverified bytes or modify the edit base on failure.
-- **Exclusive admission (V07.1).** For one eligible file above its allowance
-  on an idle device, drain other grants, record the full cost and any
-  excess, and check that no second file starts until late completions settle.
+- **[Exclusive admission](sync-runtime.md#exclusive-admission) (V07.1–V07.3).**
+  When a required file exceeds its idle allowance, drain other grants and
+  record the full cost. Check `peakExclusiveOverageBytes` against the excess
+  above the total ceiling. Confirm that no second file starts until late
+  completions settle.
   Verify normal scheduling resumes after success, cancellation or failure.
 - **Lifetime.** Verify one read per snapshot even with many blocks. Track
   the backing buffer through hashing, worker transfer, encryption and

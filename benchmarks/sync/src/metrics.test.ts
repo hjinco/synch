@@ -8,6 +8,7 @@ describe("local admission measurements", () => {
     const metrics = new SyncMetrics();
     const counters = {
       peakChargedBytes: 70, peakRetainedBytes: 20, peakPendingAdmissions: 3, peakLegacyOverageBytes: 2,
+      peakExclusiveOverageBytes: 7,
       admissionGrants: 4, admissionWaits: 5, admissionCancellations: 0, cacheEvictions: 6,
     };
     const live = { ...counters, path: "private.md", vaultId: "private", entryId: 42 };

@@ -78,6 +78,14 @@ impl<K: PartialEq, V> Budget<K, V> {
         }
     }
 
+    pub(super) fn evict_all(&mut self) {
+        for cache in self.caches.values_mut() {
+            while !cache.entries.is_empty() {
+                cache.evict(self.metrics.as_deref_mut());
+            }
+        }
+    }
+
     pub(super) fn make_room(&mut self, bytes: f64) -> bool {
         while self.reserved() + bytes > self.limit {
             let oldest = self
@@ -108,7 +116,7 @@ impl<K: PartialEq, V> Budget<K, V> {
         value: impl FnOnce() -> V,
         size: u64,
     ) {
-        if !self.waiting.is_empty() {
+        if !self.waiting.is_empty() || self.mode == super::Mode::Exclusive {
             return;
         }
         let available = self.limit - self.reserved();

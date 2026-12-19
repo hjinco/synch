@@ -110,14 +110,16 @@ impl Observer for LocalIo<String> {
         if self.live.stages.is_none() {
             return Ok(None);
         }
-        self.stages
+        let grant = self
+            .stages
             .guard(
                 self.live
                     .budget
                     .request_for(Vault::DIGEST_WINDOW as u64, upload_purpose(&self.source)),
             )
-            .await
-            .map(Some)
+            .await?;
+        self.stages.bind_event(&grant)?;
+        Ok(Some(grant))
     }
     async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead> {
         let hold = match reservation {

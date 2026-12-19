@@ -78,6 +78,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       if (protocol === "v3") expected.push(upload); // receipt verification
       expect(vault.reads).toEqual(expected);
       expect(runtime.admissionMetrics()?.peakLegacyOverageBytes).toBe(0);
+      expect(runtime.admissionMetrics()?.peakExclusiveOverageBytes).toBe(0);
     });
 
     it("admits the exact bulk limit, skips one byte over and still syncs a note", async () => {
@@ -100,6 +101,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(metrics.peakChargedBytes).toBeGreaterThanOrEqual(bulk);
       expect(metrics.peakChargedBytes).toBeLessThanOrEqual(budget.limit!);
       expect(metrics.peakLegacyOverageBytes).toBe(0);
+      expect(metrics.peakExclusiveOverageBytes).toBe(0);
     });
 
     it("leaves an already pending attachment deferred if it outgrows the budget", async () => {

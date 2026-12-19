@@ -1,6 +1,7 @@
 //! A session owns cancellation, the shared budget owns all selection and permits.
 use super::{
-    Budget, ByteBudget, ContentReservation, Hold, Lease, ResourceLimits, Work, shared::Scope,
+    Budget, ByteBudget, ContentReservation, Hold, Kind, Lease, Policy, ResourceLimits, Work,
+    shared::Scope,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -69,7 +70,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         generation: u64,
         work: Work,
     ) -> impl Future<Output = Result<StageGrant<B, E>, E>> + use<B, E> {
-        let request = self.submit(generation, work, false);
+        let request = self.submit(generation, work, work.policy(self.limits), Kind::Standalone);
         async move {
             let reservation = request?.expect("standalone stage").ready().await?;
             let permit = reservation.stage_permit(Hold::default())?;
@@ -80,22 +81,44 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         }
     }
 
+    /// Only callers holding a live payload on this budget can continue
+    /// through a whole-file barrier. Keep it pinned across the permit wait.
+    pub(super) async fn continuation(
+        &self,
+        generation: u64,
+        work: Work,
+        parent: Hold,
+    ) -> Result<Hold, E> {
+        if work.bytes != 0 {
+            return Err((self.budget.invalid)(
+                "A continuation cannot request more bytes.",
+            ));
+        }
+        let next = self
+            .submit(
+                generation,
+                work,
+                work.policy(self.limits),
+                Kind::Continuation,
+            )?
+            .expect("continuation")
+            .ready()
+            .await?;
+        next.stage_permit(parent)
+    }
+
     pub(super) fn submit(
         &self,
         generation: u64,
         work: Work,
-        payload: bool,
+        policy: Policy,
+        kind: Kind,
     ) -> Result<Option<Pending<B, E>>, E> {
         self.check(generation)?;
         let budget = self.budget.clone();
-        let Some(lease) = Budget::enqueue(
-            &budget.inner,
-            work.bytes as f64,
-            work.policy(self.limits),
-            Some(work),
-            payload,
-        )
-        .map_err(budget.invalid)?
+        let Some(lease) =
+            Budget::enqueue(&budget.inner, work.bytes as f64, policy, Some(work), kind)
+                .map_err(budget.invalid)?
         else {
             return Ok(None);
         };

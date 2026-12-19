@@ -134,19 +134,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return task.await;
         };
         let queued = self.host.now();
-        let grant = queue
-            .request(
-                self.generation()?,
-                Work {
-                    stage,
-                    purpose: Purpose::Control,
-                    priority: Priority::Note,
-                    bytes: 0,
-                },
-            )
-            .await?;
-        let result = grant.permit.scope(self.timed(stage, queued, task)).await;
-        drop(grant);
+        let permit = if let Some(pipeline) = &self.pipeline {
+            pipeline.control(stage).await?
+        } else {
+            queue
+                .request(
+                    self.generation()?,
+                    Work {
+                        stage,
+                        purpose: Purpose::Control,
+                        priority: Priority::Note,
+                        bytes: 0,
+                    },
+                )
+                .await?
+                .permit
+        };
+        let result = permit.scope(self.timed(stage, queued, task)).await;
+        drop(permit);
         self.check_generation()?;
         result
     }

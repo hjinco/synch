@@ -4,8 +4,8 @@ use std::collections::{HashMap, VecDeque};
 mod fixed;
 pub use fixed::{FixedProfile, ResourceLimits};
 mod schedule;
+use schedule::{Kind, Schedule, Waiter};
 pub use schedule::{Priority, Purpose, Stage, Work};
-use schedule::{Schedule, Waiter};
 mod pipeline;
 pub use pipeline::{Pipeline, PipelineUsage};
 mod local;
@@ -46,7 +46,7 @@ pub fn budget(total: Option<f64>, mobile: bool) -> f64 {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Policy {
-    /// Only v2 may run oversized work alone and charge growth after allocation.
+    /// Only v2 may charge growth after allocation.
     LegacyV2,
     /// A strict grant, independent of whether the host can stream the input.
     Bounded,
@@ -54,9 +54,22 @@ enum Policy {
     Protected,
     /// A strict grant that also leaves the protected allowance available.
     Bulk,
+    /// A required whole file, fully priced before admission.
+    Exclusive,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Bounded,
+    Legacy,
+    Exclusive,
 }
 
 impl Policy {
+    fn bulk(self) -> bool {
+        matches!(self, Self::Bulk | Self::Exclusive)
+    }
+
     fn count(self, bytes: f64) -> Result<f64, &'static str> {
         if !bytes.is_finite() || bytes < 0.0 {
             return Err("Byte reservations must be finite and non-negative.");
@@ -112,6 +125,9 @@ pub struct AdmissionMetrics {
     /// Highest excess above the ceiling during legacy v2 work.
     #[serde(rename = "peakLegacyOverageBytes")]
     pub peak_legacy_overage: f64,
+    /// Highest planned whole-file charge in excess of the ceiling.
+    #[serde(rename = "peakExclusiveOverageBytes")]
+    pub peak_exclusive_overage: f64,
     /// New reservations, including those granted from the queue.
     #[serde(rename = "admissionGrants")]
     pub grants: u64,
@@ -133,7 +149,7 @@ pub struct AdmissionMetrics {
 struct Budget<K, V> {
     limit: f64,
     default_policy: Policy,
-    legacy_active: bool,
+    mode: Mode,
     bulk_reserved: f64,
     fixed: Option<Box<Schedule>>,
     reserved: f64,
@@ -156,7 +172,7 @@ impl<K: PartialEq, V> Budget<K, V> {
         Ok(Self {
             limit,
             default_policy: policy,
-            legacy_active: false,
+            mode: Mode::Bounded,
             bulk_reserved: 0.,
             fixed: None,
             reserved: 0.0,
@@ -183,7 +199,7 @@ impl<K: PartialEq, V> Budget<K, V> {
         if policy == Policy::Bulk && bytes > self.bulk_limit() {
             return Err("Reservation exceeds the bulk byte allowance.");
         }
-        if policy != Policy::LegacyV2 && bytes > self.limit {
+        if !matches!(policy, Policy::LegacyV2 | Policy::Exclusive) && bytes > self.limit {
             return Err("Reservation exceeds the byte budget.");
         }
         Ok(bytes)
@@ -210,9 +226,12 @@ impl<K: PartialEq, V> Budget<K, V> {
         let charged = self.reserved();
         let metrics = self.metrics.as_mut().unwrap();
         metrics.peak_charged = metrics.peak_charged.max(charged);
-        if self.legacy_active {
-            metrics.peak_legacy_overage = metrics.peak_legacy_overage.max(charged - self.limit);
-        }
+        let peak = match self.mode {
+            Mode::Legacy => &mut metrics.peak_legacy_overage,
+            Mode::Exclusive => &mut metrics.peak_exclusive_overage,
+            Mode::Bounded => return,
+        };
+        *peak = peak.max(charged - self.limit);
     }
 
     fn record_cancellations(&mut self, count: usize) {

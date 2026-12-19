@@ -68,6 +68,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       expect(stats, output).toMatchObject({ closed: true, cancelled: cancel });
       expect(stats.metrics.peakChargedBytes).toBeLessThanOrEqual(44 * MiB);
       expect(stats.metrics.peakLegacyOverageBytes).toBe(0);
+      expect(stats.metrics.peakExclusiveOverageBytes).toBe(0);
       expect(stats.metrics.stageTimings.http.calls).toBeGreaterThan(0);
       if (cancel) expect(stats.overlap).toBe(true);
       return stats;

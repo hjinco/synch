@@ -1,7 +1,7 @@
 //! Bound speculative work before a host reads any bytes. A payload keeps
 //! its place across stages, including time spent waiting for an HTTP slot.
 use super::{
-    ContentReservation, Hold, Policy, Purpose, ResourceLimits, Stage, StageQueue, Work,
+    ContentReservation, Hold, Kind, Policy, Purpose, ResourceLimits, Stage, StageQueue, Work,
     schedule::Descriptor,
 };
 use std::{
@@ -57,7 +57,7 @@ impl Flow {
     }
 
     pub fn remaining(&self, policy: Policy, limits: ResourceLimits) -> u64 {
-        if policy == Policy::Bulk {
+        if policy.bulk() {
             limits.initial_blocks - self.usage.bulk
         } else {
             // Bound small payloads too, even for empty files. Keep them
@@ -67,7 +67,7 @@ impl Flow {
     }
 
     fn count(&mut self, policy: Policy) -> &mut u64 {
-        if policy == Policy::Bulk {
+        if policy.bulk() {
             &mut self.usage.bulk
         } else {
             &mut self.usage.protected
@@ -142,7 +142,11 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
     ) -> Result<(), E> {
         self.check(generation)?;
         let work = self.price(work, send_bytes)?;
-        let policy = work.policy(self.limits);
+        self.wait_for_payload(generation, work, work.policy(self.limits))
+            .await
+    }
+
+    async fn wait_for_payload(&self, generation: u64, work: Work, policy: Policy) -> Result<(), E> {
         let bytes = self
             .budget
             .inner
@@ -153,7 +157,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
             bytes,
             policy,
             work: Some(work),
-            payload: true,
+            kind: Kind::Payload,
             arrival: 0,
         };
         let signal = self.flow().space.listen();
@@ -225,11 +229,36 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         send_bytes: u64,
     ) -> Result<Pipeline<'_, B, E>, E> {
         let priced = self.price(work, send_bytes)?;
+        self.start_priced(generation, priced, send_bytes, priced.policy(self.limits))
+            .await
+    }
+
+    /// Like start, but for one required whole file with no streaming path.
+    /// Price the send copy before deciding whether ordinary admission fits.
+    pub async fn start_whole_file(
+        &self,
+        generation: u64,
+        work: Work,
+        send_bytes: u64,
+    ) -> Result<Pipeline<'_, B, E>, E> {
+        let priced = self.price(work, send_bytes)?;
+        let policy = self.budget.whole_file_policy(priced.bytes, priced.purpose);
+        self.start_priced(generation, priced, send_bytes, policy)
+            .await
+    }
+
+    async fn start_priced(
+        &self,
+        generation: u64,
+        work: Work,
+        send_bytes: u64,
+        policy: Policy,
+    ) -> Result<Pipeline<'_, B, E>, E> {
         loop {
-            if let Some(start) = self.submit(generation, priced, true)? {
-                return self.admitted(generation, priced, send_bytes, start).await;
+            if let Some(start) = self.submit(generation, work, policy, Kind::Payload)? {
+                return self.admitted(generation, work, send_bytes, start).await;
             }
-            self.wait_for_space(generation, work, send_bytes).await?;
+            self.wait_for_payload(generation, work, policy).await?;
         }
     }
 
@@ -244,7 +273,8 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         process: impl AsyncFnOnce(&mut Pipeline<'_, B, E>) -> Result<T, E>,
     ) -> Result<Option<impl Future<Output = Result<T, E>>>, E> {
         let work = self.price(work, send_bytes)?;
-        let Some(start) = self.submit(generation, work, true)? else {
+        let Some(start) = self.submit(generation, work, work.policy(self.limits), Kind::Payload)?
+        else {
             return Ok(None);
         };
         Ok(Some(async move {
@@ -269,6 +299,24 @@ impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
         &self.reservation
     }
 
+    async fn continuation(&self, work: Work) -> Result<Hold, E> {
+        self.queue
+            .continuation(self.generation, work, self.send.clone())
+            .await
+    }
+
+    /// Control work needed to finish this payload, such as lease renewal.
+    /// It can borrow the protected HTTP permit while content work drains.
+    pub async fn control(&self, stage: Stage) -> Result<Hold, E> {
+        self.continuation(Work {
+            stage,
+            bytes: 0,
+            priority: super::Priority::Note,
+            purpose: Purpose::Control,
+        })
+        .await
+    }
+
     /// Run one stage at a time. A detached host must keep the supplied
     /// hold until completion. The next stage never waits for more bytes.
     pub async fn stage<T>(
@@ -291,27 +339,18 @@ impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
         } else {
             // A bulk-priced note cannot acquire the protected HTTP slot
             // just because its bytes were charged at the previous stage.
-            let purpose = if self.reservation.lease.policy == Policy::Bulk {
+            let purpose = if self.reservation.lease.policy.bulk() {
                 Purpose::Other
             } else {
                 self.work.purpose
             };
-            let next = self
-                .queue
-                .submit(
-                    self.generation,
-                    Work {
-                        stage,
-                        bytes: 0,
-                        purpose,
-                        ..self.work
-                    },
-                    false,
-                )?
-                .expect("continuation")
-                .ready()
-                .await?;
-            next.stage_permit(self.send.clone())?
+            self.continuation(Work {
+                stage,
+                bytes: 0,
+                purpose,
+                ..self.work
+            })
+            .await?
         };
         let result = permit.scope(run(&self.reservation, permit.clone())).await;
         drop(permit);

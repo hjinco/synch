@@ -10,6 +10,7 @@ export interface AdmissionMetrics {
   peakRetainedBytes: number;
   peakPendingAdmissions: number;
   peakLegacyOverageBytes: number;
+  peakExclusiveOverageBytes: number;
   admissionGrants: number;
   admissionWaits: number;
   admissionCancellations: number;

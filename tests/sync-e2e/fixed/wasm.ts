@@ -55,6 +55,7 @@ export async function wasm(baseUrl: string, remote: TestVault, vault = new Snaps
     const metrics = device.runtime.admissionMetrics()!;
     expect(metrics.peakChargedBytes).toBeLessThanOrEqual(64 * 1024 ** 2);
     expect(metrics.peakLegacyOverageBytes).toBe(0);
+    expect(metrics.peakExclusiveOverageBytes).toBe(0);
     expect(metrics.stageTimings?.http.calls).toBeGreaterThan(0);
     expect(device.errors).toEqual([]);
   }

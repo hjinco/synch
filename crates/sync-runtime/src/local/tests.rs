@@ -23,6 +23,7 @@ struct Store {
     next: Cell<usize>,
     locked: Cell<bool>,
     reads: Cell<usize>,
+    delay_delete: bool,
 }
 impl Default for Store {
     fn default() -> Self {
@@ -32,6 +33,7 @@ impl Default for Store {
             next: Cell::default(),
             locked: Cell::default(),
             reads: Cell::default(),
+            delay_delete: false,
         }
     }
 }
@@ -359,6 +361,13 @@ fn restored_delete_beyond_the_first_hundred_keeps_its_identity() {
 
 impl Observer for Store {
     type Reservation = ();
+    async fn reserve_delete(&self) -> Result<Option<()>> {
+        if self.delay_delete {
+            std::future::pending().await
+        } else {
+            Ok(None)
+        }
+    }
     async fn reserve(&self, _: f64) -> Result<()> {
         Ok(())
     }
@@ -421,10 +430,12 @@ fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
         paths: vec!["a.md".into()],
     };
     let gate = EventGate::default();
-    let work = observe(
-        state,
+    let mut io = synced();
+    io.delay_delete = true;
+    let mut work = Box::pin(observe(
+        state.clone(),
         EmptyOwners,
-        synced(),
+        io,
         "a.md".into(),
         Change::Delete,
         Observation {
@@ -432,10 +443,15 @@ fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
             gate: &gate,
             check: &|| Ok(()),
         },
-    );
+    ));
     assert!(!watch.can_dispatch(&keys));
+    assert!(work.as_mut().now_or_never().is_none());
+    assert!(!watch.can_dispatch(&keys));
+    // An admitted transfer must still be able to acquire the path and finish.
+    let owner = state.acquire(&keys, &[]).now_or_never().unwrap().unwrap();
+    drop(owner);
     drop(work);
-    assert!(watch.can_dispatch(&keys));
+    assert!(state.watch().can_dispatch(&keys));
 }
 
 #[test]

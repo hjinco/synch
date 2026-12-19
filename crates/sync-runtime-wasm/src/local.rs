@@ -393,14 +393,17 @@ impl Observer for Io<EventSource> {
         self.can_snapshot(self.source.purpose, self.source.file.initial_size())
             && self.can_snapshot(self.source.purpose, minimum)
     }
+    async fn reserve_delete(&self) -> Result<Option<Self::Reservation>, JsValue> {
+        Ok(self.stages.reserve_delete().await?.map(|grant| (0., grant)))
+    }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, JsValue> {
         let size = self.source.file.initial_size().max(minimum);
-        Ok((
-            size,
-            self.stages
-                .guard(self.reserve_hash(&self.budget, self.source.purpose, size))
-                .await?,
-        ))
+        let grant = self
+            .stages
+            .guard(self.reserve_hash(&self.budget, self.source.purpose, size))
+            .await?;
+        self.stages.bind_event(&grant)?;
+        Ok((size, grant))
     }
     async fn read_file(
         &self,

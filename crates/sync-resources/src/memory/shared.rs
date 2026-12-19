@@ -1,7 +1,7 @@
 //! Budget clones share reservations, eviction order and cancellation.
 //! A caller chooses each ciphertext cache's capacity and lifetime.
 use super::{
-    AdmissionMetrics, Budget, CacheId, FixedProfile, Lease, MemoryUsage, Policy, Purpose,
+    AdmissionMetrics, Budget, CacheId, FixedProfile, Kind, Lease, MemoryUsage, Policy, Purpose,
     Reservation, ResourceLimits, SharedBudget,
 };
 use std::{
@@ -40,6 +40,25 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
     fn policy(&self, bytes: u64, purpose: Purpose) -> Policy {
         self.fixed_limits()
             .map_or(Policy::Bulk, |limits| purpose.policy(bytes, limits))
+    }
+
+    pub(super) fn whole_file_policy(&self, bytes: u64, purpose: Purpose) -> Policy {
+        let ordinary = self.policy(bytes, purpose);
+        let ledger = self.inner.borrow();
+        let eligible = ledger.default_policy == Policy::LegacyV2
+            || ledger
+                .fixed
+                .as_ref()
+                .is_some_and(|s| s.profile != FixedProfile::Cli);
+        if eligible
+            && !matches!(purpose, Purpose::Control)
+            && ordinary == Policy::Bulk
+            && bytes as f64 > ledger.bulk_limit()
+        {
+            Policy::Exclusive
+        } else {
+            ordinary
+        }
     }
 
     /// Preflight with the same protected allowance as a scheduled stage.
@@ -120,7 +139,7 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
 }
 
 impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
-    /// Compatibility budget. Only v2 requests may exceed its ceiling.
+    /// Compatibility budget. Only v2 may grow after allocation.
     pub fn new(limit: Option<f64>, invalid: fn(&str) -> E) -> Result<Self, E> {
         let limit = limit.unwrap_or_else(|| super::budget(None, false));
         Self::with_policy(limit, invalid, Policy::LegacyV2)
@@ -139,7 +158,7 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
             .map_err(invalid)?;
         // Unclassified v2 work cannot draw from the protected share.
         let budget = Self::with_policy(limits.bytes as f64, invalid, Policy::Bulk)?;
-        budget.inner.borrow_mut().fixed = Some(Box::new(super::Schedule::new(limits)));
+        budget.inner.borrow_mut().fixed = Some(Box::new(super::Schedule::new(profile, limits)));
         Ok(budget)
     }
 
@@ -200,7 +219,7 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
             bytes as f64,
             Policy::Bounded,
             Some(work),
-            false,
+            Kind::Standalone,
         )
         .map_err(self.invalid)?
         .expect("standalone hash");
@@ -228,6 +247,17 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         purpose: Purpose,
     ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
         self.request_with(bytes as f64, self.policy(bytes, purpose))
+    }
+
+    /// For a required, known-size Obsidian operation without a streaming
+    /// path. Supply the complete peak, including copies. Recheck the input
+    /// before I/O and release before repricing. Never use for speculation.
+    pub fn request_whole_file(
+        &self,
+        bytes: u64,
+        purpose: Purpose,
+    ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
+        self.request_with(bytes as f64, self.whole_file_policy(bytes, purpose))
     }
 
     /// V2 admission. Fixed profiles apply the bulk limit until a job

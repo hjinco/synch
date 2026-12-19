@@ -1,12 +1,20 @@
 //! Local work captures the session generation before listing or path admission.
-use super::{Hold, Priority, Purpose, Stage, StageQueue, Work};
-use std::rc::Rc;
+use super::{
+    ContentReservation, Hold, Lease, Priority, Purpose, Stage, StageQueue, Work, shared::Scope,
+};
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
 use sync_platform::Bytes;
 
 #[derive(Clone)]
 pub struct LocalStages<B, E> {
     queue: Option<Rc<StageQueue<B, E>>>,
     generation: u64,
+    // Only the observer owns the reservation. A growth retry must drop
+    // it before waiting for a replacement on the same budget.
+    event: RefCell<Weak<Lease<Scope, B>>>,
     now: fn() -> f64,
 }
 
@@ -14,6 +22,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> LocalStages<B, E> {
     pub fn new(queue: Option<&Rc<StageQueue<B, E>>>, now: fn() -> f64) -> Self {
         Self {
             queue: queue.cloned(),
+            event: RefCell::default(),
             generation: queue.and_then(|q| q.generation()).unwrap_or_default(),
             now,
         }
@@ -41,6 +50,32 @@ impl<B: Bytes + Clone + 'static, E: Clone> LocalStages<B, E> {
         }
     }
 
+    /// Bind the stages of this single watcher event, including the final
+    /// metadata write, to its pre-lock reservation.
+    pub fn bind_event(&self, grant: &ContentReservation<B, E>) -> Result<(), E> {
+        if let Some(queue) = &self.queue {
+            queue.check(self.generation)?;
+            if !Rc::ptr_eq(&queue.budget.inner, &grant.budget.inner) {
+                return Err((queue.budget.invalid)(
+                    "Watcher reservation belongs to another budget.",
+                ));
+            }
+            self.event.replace(Rc::downgrade(&grant.lease));
+        }
+        Ok(())
+    }
+
+    /// A delete can need CPU and disk after claiming its paths, even
+    /// though it never reads file content.
+    pub async fn reserve_delete(&self) -> Result<Option<ContentReservation<B, E>>, E> {
+        let Some(queue) = &self.queue else {
+            return Ok(None);
+        };
+        let grant = self.guard(queue.budget.request_bounded(0)).await?;
+        self.bind_event(&grant)?;
+        Ok(Some(grant))
+    }
+
     async fn run<T>(
         &self,
         work: Work,
@@ -51,12 +86,24 @@ impl<B: Bytes + Clone + 'static, E: Clone> LocalStages<B, E> {
         };
         self.guard(async {
             let queued = (self.now)();
-            let grant = queue.request(self.generation, work).await?;
+            let parent = self.event.borrow().upgrade();
+            let (permit, hold) = if let Some(lease) = parent {
+                let reservation = ContentReservation {
+                    lease,
+                    budget: queue.budget.clone(),
+                };
+                let permit = queue
+                    .continuation(self.generation, work, reservation.hold(0)?)
+                    .await?;
+                (permit.clone(), permit)
+            } else {
+                let grant = queue.request(self.generation, work).await?;
+                (grant.permit, grant.reservation.hold(work.bytes)?)
+            };
             queue.check(self.generation)?;
             let started = (self.now)();
-            let hold = grant.reservation.hold(work.bytes)?;
-            let result = grant.permit.scope(run(hold)).await;
-            drop(grant);
+            let result = permit.scope(run(hold)).await;
+            drop(permit);
             queue
                 .budget
                 .record_stage(work.stage, started - queued, (self.now)() - started);

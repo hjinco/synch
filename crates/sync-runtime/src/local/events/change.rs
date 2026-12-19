@@ -41,6 +41,10 @@ pub trait Observer: Events {
     fn can_read(&self, _minimum: f64) -> bool {
         true
     }
+    /// Register the delete first. Acquire any stage admission before resolving paths.
+    async fn reserve_delete(&self) -> Result<Option<Self::Reservation>, Self::Error> {
+        Ok(None)
+    }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, Self::Error>;
     async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead, Self::Error>;
 }
@@ -173,8 +177,10 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         let (p, _guard, _reservation, event) = match admission {
             Admission::Skip(outcome) => return Ok(outcome),
             Admission::Ready(p, request) => {
+                let reservation = io.reserve_delete().await?;
+                check()?;
                 let guard = request.resolve(&store).await?;
-                (p, guard, None, Event::Delete { local_only })
+                (p, guard, reservation, Event::Delete { local_only })
             }
             Admission::Reserve(p, keys) => {
                 let mut minimum = 0.;

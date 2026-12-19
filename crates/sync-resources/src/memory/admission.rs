@@ -1,6 +1,6 @@
 //! Queue before the first poll. Only fixed profiles select work out of order.
 use super::{
-    Budget, Hold, Policy, Stage, Waiter, Work,
+    Budget, Hold, Kind, Mode, Policy, Stage, Waiter, Work,
     schedule::{Descriptor, Permits},
 };
 use std::{
@@ -25,8 +25,8 @@ impl<K: PartialEq, V> Budget<K, V> {
         bytes: f64,
         policy: Policy,
     ) -> Result<impl Future<Output = Option<Rc<Lease<K, V>>>> + use<K, V>, &'static str> {
-        let lease =
-            Self::enqueue(budget, bytes, policy, None, false)?.expect("unlimited byte requests");
+        let lease = Self::enqueue(budget, bytes, policy, None, Kind::Standalone)?
+            .expect("unlimited byte requests");
         Ok(async move { lease.ready().await.then_some(lease) })
     }
 
@@ -35,6 +35,8 @@ impl<K: PartialEq, V> Budget<K, V> {
             self.waiting.iter().map(|w| &w.request).chain(candidate),
             self.reserved,
             self.bulk_reserved,
+            self.active == 0,
+            self.mode == Mode::Exclusive,
         )
     }
 
@@ -51,14 +53,16 @@ impl<K: PartialEq, V> Budget<K, V> {
         bytes: f64,
         policy: Policy,
         work: Option<Work>,
-        payload: bool,
+        kind: Kind,
     ) -> Result<Option<Rc<Lease<K, V>>>, &'static str> {
         let mut ledger = budget.borrow_mut();
         let bytes = ledger.validate_request(bytes, policy)?;
+        let payload = kind == Kind::Payload;
         let slot = Rc::new(RefCell::new(State::Waiting(None)));
         let wake = if ledger.fixed.is_none()
             && ledger.waiting.is_empty()
-            && ledger.allocate(bytes, policy)
+            && policy != Policy::Exclusive
+            && ledger.allocate(bytes, policy, kind)
         {
             // Keep the uncontended production path out of the descriptor queue.
             slot.replace(State::Active {
@@ -72,7 +76,7 @@ impl<K: PartialEq, V> Budget<K, V> {
                 bytes,
                 policy,
                 work,
-                payload,
+                kind,
                 arrival,
             };
             if payload {
@@ -85,7 +89,7 @@ impl<K: PartialEq, V> Budget<K, V> {
                 request: candidate,
                 slot: slot.clone(),
             });
-            if ledger.fixed.is_some() {
+            if ledger.fixed.is_some() || policy == Policy::Exclusive {
                 ledger.grant_waiters()
             } else {
                 Vec::new()
@@ -114,18 +118,29 @@ impl<K: PartialEq, V> Budget<K, V> {
         Ok(Some(lease))
     }
 
-    fn allocate(&mut self, bytes: f64, policy: Policy) -> bool {
-        // A legacy holder may still charge unexpected growth. Drain the old
-        // mode before switching, even when its remaining grants hold zero bytes.
-        let legacy = policy == Policy::LegacyV2;
-        if self.active != 0 && self.legacy_active != legacy {
-            return false;
-        }
-        if !self.charge(bytes, policy) {
-            return false;
+    fn allocate(&mut self, bytes: f64, policy: Policy, kind: Kind) -> bool {
+        // Even a zero-byte holder can own a worker or grow a legacy grant.
+        // A continuation borrows a permit under its existing payload.
+        if kind == Kind::Continuation {
+            debug_assert!(self.active > 0 && bytes == 0.);
+        } else if policy == Policy::Exclusive {
+            if self.active != 0 {
+                return false;
+            }
+            self.mode = Mode::Exclusive;
+            self.reserved = bytes;
+        } else {
+            let mode = if policy == Policy::LegacyV2 {
+                Mode::Legacy
+            } else {
+                Mode::Bounded
+            };
+            if (self.active != 0 && self.mode != mode) || !self.charge(bytes, policy) {
+                return false;
+            }
+            self.mode = mode;
         }
         self.active += 1;
-        self.legacy_active = legacy;
         self.record_charge();
         if let Some(metrics) = &mut self.metrics {
             metrics.grants = metrics.grants.saturating_add(1);
@@ -157,7 +172,10 @@ impl<K: PartialEq, V> Budget<K, V> {
 
     fn grant_waiters(&mut self) -> Vec<Waker> {
         let mut wake = Vec::new();
-        while !self.waiting.is_empty() {
+        while let Some(head) = self.waiting.front() {
+            if head.request.policy == Policy::Exclusive {
+                self.evict_all();
+            }
             let index = if self.fixed.is_some() {
                 let Some(index) = self.select(None) else {
                     break;
@@ -167,7 +185,7 @@ impl<K: PartialEq, V> Budget<K, V> {
                 0
             };
             let request = &self.waiting[index].request;
-            if !self.allocate(request.bytes, request.policy) {
+            if !self.allocate(request.bytes, request.policy, request.kind) {
                 break;
             }
             let Waiter { request, slot } = self.waiting.remove(index).unwrap();
@@ -253,6 +271,9 @@ impl<K: PartialEq, V> Lease<K, V> {
         let total = budget.validate_request(total as f64, self.policy)?;
         if total <= *size {
             return Ok(true);
+        }
+        if self.policy == Policy::Exclusive {
+            return Err("Release and reprice the whole file before growing.");
         }
         let extra = total - *size;
         if !budget.waiting.is_empty() || extra > budget.limit - budget.reserved {
@@ -367,7 +388,7 @@ impl<K: PartialEq, V> Lease<K, V> {
                     // Legacy overages may have accumulated rounding residue.
                     budget.reserved = 0.;
                     budget.retained = 0.;
-                    budget.legacy_active = false;
+                    budget.mode = Mode::Bounded;
                 }
                 None
             }

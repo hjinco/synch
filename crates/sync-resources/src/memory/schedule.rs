@@ -1,6 +1,6 @@
 //! Fixed profiles select descriptors on the byte ledger itself. No work
 //! holds one resource while waiting for the rest of its stage.
-use super::{Policy, ResourceLimits, admission::Slot, pipeline::Flow};
+use super::{FixedProfile, Policy, ResourceLimits, admission::Slot, pipeline::Flow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Priority {
@@ -56,11 +56,19 @@ pub(super) struct Waiter {
     pub slot: Slot,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Standalone,
+    Payload,
+    /// Permit only, with a live parent reservation held through completion.
+    Continuation,
+}
+
 pub(super) struct Descriptor {
     pub bytes: f64,
     pub policy: Policy,
     pub work: Option<Work>,
-    pub payload: bool,
+    pub kind: Kind,
     pub arrival: u64,
 }
 
@@ -89,7 +97,7 @@ impl Permits {
             cpu: matches!(stage, Some(Stage::Cpu | Stage::ReadAndHash)) as u64,
             disk: matches!(stage, Some(Stage::Disk | Stage::ReadAndHash)) as u64,
             http: http as u64,
-            bulk_http: (http && policy == Policy::Bulk) as u64,
+            bulk_http: (http && policy.bulk()) as u64,
         }
     }
 
@@ -119,6 +127,7 @@ const WEIGHTS: [u8; 5] = [5, 4, 3, 2, 1];
 const ROUND: u64 = 15;
 
 pub(super) struct Schedule {
+    pub profile: FixedProfile,
     pub limits: ResourceLimits,
     pub used: Permits,
     pub flow: Flow,
@@ -127,8 +136,9 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
-    pub fn new(limits: ResourceLimits) -> Self {
+    pub fn new(profile: FixedProfile, limits: ResourceLimits) -> Self {
         Self {
+            profile,
             limits,
             used: Permits::default(),
             flow: Flow::default(),
@@ -149,6 +159,8 @@ impl Schedule {
         queue: impl Iterator<Item = &'a Descriptor>,
         reserved: f64,
         bulk: f64,
+        idle: bool,
+        exclusive: bool,
     ) -> Option<usize> {
         let free = self.limits.bytes as f64 - reserved;
         let bulk_free = (self.limits.bytes - self.limits.protected_bytes) as f64 - bulk;
@@ -160,7 +172,20 @@ impl Schedule {
         let mut keep_bulk = false;
         let mut keep_protected = false;
         let mut best = None;
+        let mut draining = exclusive;
         for (index, waiter) in queue.enumerate() {
+            // Preserve the queue prefix. Only permit requests for a live
+            // operation may pass the barrier, even for zero-byte work.
+            if waiter.policy == Policy::Exclusive {
+                if index == 0 && idle {
+                    return Some(index);
+                }
+                draining = true;
+                continue;
+            }
+            if draining && waiter.kind != Kind::Continuation {
+                continue;
+            }
             if waiter.bytes > 0.
                 && ((protected_only && waiter.policy == Policy::Bulk) || waiter.bytes > available)
             {
@@ -174,19 +199,19 @@ impl Schedule {
                 &mut keep_protected
             };
             let slots = self.flow.remaining(waiter.policy, self.limits);
-            if waiter.payload && slots <= u64::from(*preserve) {
+            if waiter.kind == Kind::Payload && slots <= u64::from(*preserve) {
                 continue;
             }
             let cost = waiter.cost();
             if preserve_pair && (cost.cpu != 0 || cost.disk != 0) {
                 continue;
             }
-            let bytes_fit = fits(waiter);
+            let bytes_fit = waiter.kind == Kind::Continuation || fits(waiter);
             if !bytes_fit || !cost.fits(self.used, self.limits) {
                 if self.aged(waiter) {
                     // Preserve one payload slot against alternating stage
                     // and payload pressure, without blocking continuations.
-                    *preserve |= waiter.payload;
+                    *preserve |= waiter.kind == Kind::Payload;
                     // Protect the allowance even if only the stage is busy.
                     // Otherwise competing jobs can alternate taking the
                     // bytes and the permit forever.
@@ -215,7 +240,7 @@ impl Schedule {
     }
 
     pub fn admit(&mut self, waiter: &Descriptor) {
-        if waiter.payload {
+        if waiter.kind == Kind::Payload {
             self.flow.acquire(waiter.policy);
         }
         self.used.acquire(waiter.cost());

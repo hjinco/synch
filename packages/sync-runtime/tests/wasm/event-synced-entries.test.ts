@@ -35,7 +35,7 @@ describe("local event synced entries", () => {
       expect(read).toHaveBeenCalledOnce();
       await contentRuntime.hashFile(2, async () => new Uint8Array(2));
       expect(session.admissionMetrics()).toMatchObject({
-        peakChargedBytes: 3, peakLegacyOverageBytes: 1, admissionGrants: 2,
+        peakChargedBytes: 3, peakLegacyOverageBytes: 1, peakExclusiveOverageBytes: 0, admissionGrants: 2,
       });
     } finally {
       await session.dispose();

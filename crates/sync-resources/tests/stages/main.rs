@@ -1,4 +1,5 @@
 //! Drive admission without timers, sleeps or a platform event loop.
+mod exclusive;
 mod fairness;
 mod pipeline;
 use futures_util::{
