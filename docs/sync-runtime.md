@@ -556,6 +556,19 @@ or stale-base response, join work already running and stop dispatching
 new entries. Pull tracks the lowest deferred sequence even when a later
 entry completes first. Push closes only contiguous acknowledgement gaps.
 
+On a v3 pull, continue through later pages of the same snapshot when an
+entry needs an unavailable metadata or content key, a newer envelope
+format, more staging space or a missing host operation. A path still held
+by another entry must wait too. Authenticate legacy metadata even when
+the catalog lacks a size, including for a retained merge base. Keep the
+local edit in place and wait for the size before fetching the body.
+
+Invalid pages, failed authentication with an available key and session
+cancellation stop the pull. A completed listing advances the cursor only
+up to the first unresolved sequence, excluding that sequence. On retry,
+skip revisions already installed. Targeted reads leave the global cursor
+unchanged. See the [pull regression tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/deferred.rs).
+
 Only waiting first stages count toward lookahead. A full queue can still
 admit work that can start immediately. On `None`, pause the source at the
 current entry, call `wait_for_space` with the same generation and costs,

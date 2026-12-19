@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E03** alongside
+[engine integration TODO](#engine-integration-todo) at **E04** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -75,11 +75,14 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   cover swapped metadata, unknown IDs, path reuse and repeated deletions.
   [CLI](../tests/sync-e2e/fixed/replica.test.ts) and [Obsidian](../tests/sync-e2e/harness/obsidian.ts)
   tests cover local edits and interrupted deletion across an upgrade.
-- [ ] **E03. Keep independent entries moving.** In the [pull queue](../crates/sync-runtime/src/application/blocks/queue/pull.rs),
-  distinguish an entry awaiting resources, a key or host support from an
-  invalid page or a cancelled session. Put a blocked attachment before a
-  note across a page boundary. Install the note, retain the earliest gap
-  and close it on retry. Targeted reads must leave the global cursor intact.
+- [x] **E03. Keep independent entries moving.** The [pull queue](../crates/sync-runtime/src/application/blocks/queue/pull.rs)
+  defers entries awaiting resources, host support, an available key or
+  a path held by another entry. Invalid pages, failed authentication and
+  cancellation stop the pull. [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/deferred.rs)
+  cover key selection, legacy sizes, path reuse and targeted reads.
+  The [replica test](../tests/sync-e2e/fixed/replica.test.ts) installs
+  100 notes across two pages, then closes the gap by fetching only the
+  blocked attachment. Sessions still expose one key version until E13.
 - [ ] **E04. Replay changes in file selection.** Carry [selection rules](../crates/sync-runtime/src/pull/selection.rs)
   into v3. Exclude a folder, change its remote files, restart and include
   it again after the cursor has advanced. Fetch the latest eligible entries,

@@ -30,22 +30,44 @@ impl Target {
     }
 }
 
+pub(super) enum RevisionMetadata {
+    Opened(Metadata),
+    Legacy,
+    Deferred,
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
-    pub(super) async fn authenticate(&self, remote: &Remote) -> Result<Target, H::Error> {
-        if remote.deleted || !crate::is_safe_size(remote.updated_at) {
-            return Err(H::invalid("Invalid file revision"));
-        }
-        if let ContentRef::WholeV2(root) = remote.content_ref {
-            return self.authenticate_whole(remote, root).await;
-        }
-        let revision = Revision {
-            entry_id: remote.entry_id,
-            revision: remote.revision,
-            op: Operation::Upsert,
-            content_ref: Some(remote.content_ref),
+    // Only a well-formed selector can signal a missing key. Once we try
+    // the selected key, authentication errors must stop the pull.
+    pub(super) async fn revision_metadata(
+        &self,
+        revision: Revision,
+        wire: &str,
+    ) -> Result<RevisionMetadata, H::Error> {
+        let envelope = match EncryptedRevision::parse(wire) {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                #[derive(serde::Deserialize)]
+                struct Selector {
+                    version: f64,
+                }
+                if wire.trim_start().starts_with('{')
+                    && let Ok(selector) = serde_json::from_str::<Selector>(wire)
+                {
+                    if selector.version == 1. {
+                        return Ok(RevisionMetadata::Legacy);
+                    }
+                    if selector.version > 2. && crate::is_safe_size(selector.version) {
+                        return Ok(RevisionMetadata::Deferred);
+                    }
+                }
+                return Err(H::invalid(error));
+            }
         };
-        let envelope = EncryptedRevision::parse(&remote.encrypted_metadata).map_err(H::invalid)?;
-        let meta = self
+        if envelope.key_version() != self.version {
+            return Ok(RevisionMetadata::Deferred);
+        }
+        let metadata = self
             .crypto(
                 self.host
                     .cipher()
@@ -53,6 +75,43 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .open_revision(revision, &envelope),
             )
             .await?;
+        Ok(RevisionMetadata::Opened(metadata))
+    }
+
+    pub(super) async fn authenticate(&self, remote: &Remote) -> Result<Target, H::Error> {
+        self.try_authenticate(remote)
+            .await?
+            .ok_or_else(|| H::invalid("Required revision key or format unavailable"))
+    }
+
+    /// A queued read can leave an unsupported revision pending. Single-file
+    /// reads still require an authenticated target before returning success.
+    pub(super) async fn try_authenticate(
+        &self,
+        remote: &Remote,
+    ) -> Result<Option<Target>, H::Error> {
+        if remote.deleted || !crate::is_safe_size(remote.updated_at) {
+            return Err(H::invalid("Invalid file revision"));
+        }
+        let revision = Revision {
+            entry_id: remote.entry_id,
+            revision: remote.revision,
+            op: Operation::Upsert,
+            content_ref: Some(remote.content_ref),
+        };
+        if let ContentRef::WholeV2(root) = remote.content_ref {
+            return self.authenticate_whole(remote, revision, root).await;
+        }
+        let meta = match self
+            .revision_metadata(revision, &remote.encrypted_metadata)
+            .await?
+        {
+            RevisionMetadata::Deferred => return Ok(None),
+            RevisionMetadata::Legacy => {
+                return Err(H::invalid("Expected v3 metadata for block content"));
+            }
+            RevisionMetadata::Opened(meta) => meta,
+        };
         let file = meta
             .file()
             .ok_or_else(|| H::invalid("Missing authenticated digest"))?;
@@ -63,8 +122,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             ContentRef::WholeV2(_) => false,
         };
-        if meta.content_key_version != Some(self.version) || !valid_size {
-            return Err(H::invalid("Incompatible content key or root size"));
+        if !valid_size {
+            return Err(H::invalid("Invalid root size"));
+        }
+        if meta.content_key_version != Some(self.version) {
+            return Ok(None);
         }
         let target = File {
             revision,
@@ -77,12 +139,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             ContentRef::Manifest(_) => Payload::Manifest(file),
             ContentRef::WholeV2(_) => return Err(H::invalid("Expected a v3 root")),
         };
-        Ok(Target {
+        Ok(Some(Target {
             revision,
             row: target.row(remote.updated_at),
             path: target.path,
             payload,
-        })
+        }))
     }
 
     pub(super) async fn fetch(
@@ -200,10 +262,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let resources = target.resources();
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
-        let old = self.snapshot(remote.entry_id, path).await?;
-        if old != observed {
+        let owner = self.ownership(remote.entry_id, &[path]).await?;
+        if owner.has_other_owner || owner.state != observed {
             return Ok(false);
         }
+        let old = owner.state;
         let replay = old
             .as_ref()
             .and_then(|s| s.remote.as_ref())

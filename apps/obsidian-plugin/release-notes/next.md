@@ -16,6 +16,7 @@
 
 ## Fixed
 
+- On v3 vaults, Synch continues downloading other files when one file needs an unavailable key or is waiting for another file to move. It retries the pending file on the next sync.
 - On v3 vaults, Synch now applies deletions made by v2 clients. It checks that the local file still matches the synced copy before moving it to the vault trash.
 - On v3 vaults, Synch preserves edits made during a download, rename or deletion. It keeps the original in the vault trash during remote renames and deletions and leaves incomplete copies pending.
 

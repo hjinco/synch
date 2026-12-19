@@ -1,4 +1,5 @@
 use super::*;
+mod deferred;
 mod legacy;
 mod pipeline;
 use crate::{
@@ -406,7 +407,7 @@ fn tombstone(seq: u64) -> serde_json::Value {
     json!({
         "entryId":id(3), "updatedSeq":seq, "revision":2, "updatedAt":8,
         "deleted":true, "contentRef":null, "rootCipherBytes":null,
-        "encryptedMetadata":"unopened"
+        "encryptedMetadata":json!({"version":3}).to_string()
     })
 }
 
@@ -420,7 +421,7 @@ fn mixed_pages_install_blocks_without_checkpointing_past_deferred_entries() {
     let whole = json!({
         "entryId":id(4), "updatedSeq":32, "revision":1, "updatedAt":8,
         "deleted":false, "contentRef":{"rootKind":"whole","rootId":id(5)},
-        "rootCipherBytes":null, "encryptedMetadata":"unopened"
+        "rootCipherBytes":null, "encryptedMetadata":json!({"version":3}).to_string()
     });
     page["entries"] = json!([tombstone(31), whole, block]);
     let replay = page.clone();

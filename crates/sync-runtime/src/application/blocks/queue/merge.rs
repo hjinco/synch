@@ -2,12 +2,12 @@
 //! A missing capture uses conflict copies. A failed read or a changed local
 //! file leaves the original intent intact for another attempt.
 use super::{changes::Action, *};
-use crate::history::Cursor;
+use crate::history::{Cursor, Version};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
-    async fn retained_base(&self, entry: Id, revision: u64) -> Result<Option<Remote>, H::Error> {
+    async fn retained_base(&self, entry: Id, revision: u64) -> Result<Option<Version>, H::Error> {
         let mut before: Option<Cursor> = None;
         loop {
             self.check()?;
@@ -34,7 +34,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 .into_iter()
                 .find(|v| v.source_revision == revision)
             {
-                return version.retained(entry).map(Some).map_err(H::invalid);
+                return Ok(Some(version));
             }
             if !page.has_more {
                 return Ok(None);
@@ -72,9 +72,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         else {
             return Ok(None);
         };
-        let original = blocks.authenticate(&base).await?;
+        if !crate::is_safe_size(base.captured_at) {
+            return Err(H::invalid("Invalid merge history timestamp"));
+        }
+        if base.op == Operation::Upsert
+            && base.root_cipher_bytes.is_none()
+            && let Some(ContentRef::WholeV2(root)) = base.content_ref
+        {
+            blocks
+                .whole_metadata(
+                    remote.entry_id,
+                    base.source_revision,
+                    root,
+                    &base.encrypted_metadata,
+                )
+                .await?;
+            return Ok(Some(Action::Defer));
+        }
+        let base = base.retained(remote.entry_id).map_err(H::invalid)?;
+        let Some(original) = blocks.try_authenticate(&base).await? else {
+            return Ok(Some(Action::Defer));
+        };
         if original.row.v3 != state.base.v3 || original.row.path != state.base.path {
             return Err(H::invalid("Retained edit base changed"));
+        }
+        if [&original, target].iter().any(|file| {
+            matches!(file.payload, Payload::Whole(object) if !blocks.host.can_read_whole(object))
+        }) {
+            return Ok(Some(Action::Defer));
         }
         let Some(length) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
             return Ok(Some(Action::Defer));
@@ -119,7 +144,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .unwrap();
         self.check()?;
         attempt.admit(path, false).await?;
-        if attempt.snapshot(remote.entry_id, path).await?.as_ref() != Some(state)
+        let owner = attempt.ownership(remote.entry_id, &[path]).await?;
+        if owner.has_other_owner
+            || owner.state.as_ref() != Some(state)
             || !host.fits_verification(path).await?
             || !host.writer().exists(path).await?
         {

@@ -1,7 +1,7 @@
 //! Whole v2 envelopes retained as current or historical v3 roots.
 use super::*;
+use download::RevisionMetadata;
 use serde::Deserialize;
-use sync_content::v3::EncryptedRevision;
 
 /// Projection of a list_entry_versions item. Only the source revision
 /// authorizes this read. Never substitute the entry's current revision.
@@ -78,15 +78,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         revision: u64,
         blob_id: Option<&str>,
         wire: &str,
-    ) -> Result<Option<String>, H::Error> {
-        #[derive(Deserialize)]
-        struct Envelope {
-            version: f64,
-        }
-        // Select only legacy metadata v1. Leave unknown formats pending.
-        if !serde_json::from_str::<Envelope>(wire).is_ok_and(|env| env.version == 1.) {
-            return Ok(None);
-        }
+    ) -> Result<String, H::Error> {
         if let Some(id) = blob_id {
             id.parse::<Id>().map_err(H::invalid)?;
         }
@@ -102,66 +94,81 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if meta.hash.is_some() || meta.path.contains('\0') {
             return Err(H::invalid("Invalid legacy deletion metadata"));
         }
-        Ok(Some(meta.path))
+        Ok(meta.path)
+    }
+
+    // The catalog may not have a length yet. Authenticate the revision
+    // independently so missing storage information never masks corruption.
+    pub(super) async fn whole_metadata(
+        &self,
+        entry_id: Id,
+        revision: u64,
+        root: Id,
+        wire: &str,
+    ) -> Result<Option<Metadata>, H::Error> {
+        let context = Revision {
+            entry_id,
+            revision,
+            op: Operation::Upsert,
+            content_ref: Some(ContentRef::WholeV2(root)),
+        };
+        match self.revision_metadata(context, wire).await? {
+            RevisionMetadata::Deferred => return Ok(None),
+            RevisionMetadata::Opened(meta) => return Ok(Some(meta)),
+            RevisionMetadata::Legacy => {}
+        }
+        let legacy = crate::mutation::Context {
+            entry_id: &entry_id.to_string(),
+            revision,
+            op: Operation::Upsert,
+            blob_id: Some(&root.to_string()),
+        };
+        let meta = self
+            .crypto(self.host.cipher().decrypt_metadata(wire, &legacy))
+            .await?;
+        if meta.path.contains('\0') {
+            return Err(H::invalid("Invalid legacy file path"));
+        }
+        Ok(Some(Metadata {
+            path: meta.path,
+            content_key_version: Some(self.version),
+            length: None,
+            sha256: meta
+                .hash
+                .as_deref()
+                .map(crate::mutation::parse_digest)
+                .transpose()
+                .map_err(H::invalid)?,
+        }))
     }
 
     pub(super) async fn authenticate_whole(
         &self,
         remote: &Remote,
+        revision: Revision,
         root: Id,
-    ) -> Result<Target, H::Error> {
-        if remote.deleted || !crate::is_safe_size(remote.updated_at) {
-            return Err(H::invalid("Invalid whole-file revision"));
-        }
-        let revision = Revision {
-            entry_id: remote.entry_id,
-            revision: remote.revision,
-            op: Operation::Upsert,
-            content_ref: Some(remote.content_ref),
+    ) -> Result<Option<Target>, H::Error> {
+        let Some(meta) = self
+            .whole_metadata(
+                remote.entry_id,
+                remote.revision,
+                root,
+                &remote.encrypted_metadata,
+            )
+            .await?
+        else {
+            return Ok(None);
         };
         let entry_id = remote.entry_id.to_string();
-        let blob = root.to_string();
-        let (path, length, expected) =
-            if let Ok(envelope) = EncryptedRevision::parse(&remote.encrypted_metadata) {
-                let meta = self
-                    .crypto(
-                        self.host
-                            .cipher()
-                            .v3(self.vault, self.version)
-                            .open_revision(revision, &envelope),
-                    )
-                    .await?;
-                if meta.content_key_version != Some(self.version) {
-                    return Err(H::invalid("Unexpected legacy content key"));
-                }
-                (meta.path, meta.length, meta.sha256)
-            } else {
-                let context = crate::mutation::Context {
-                    entry_id: &entry_id,
-                    revision: remote.revision,
-                    op: Operation::Upsert,
-                    blob_id: Some(&blob),
-                };
-                let meta = self
-                    .crypto(
-                        self.host
-                            .cipher()
-                            .decrypt_metadata(&remote.encrypted_metadata, &context),
-                    )
-                    .await?;
-                (
-                    meta.path,
-                    None,
-                    meta.hash
-                        .as_deref()
-                        .map(crate::mutation::parse_digest)
-                        .transpose()
-                        .map_err(H::invalid)?,
-                )
-            };
+        let Metadata {
+            path,
+            length,
+            sha256: expected,
+            content_key_version: key,
+        } = meta;
         // A v2 metadata record may omit the digest. Recover it only from
         // a previously verified revision of this same immutable object.
-        let expected = if expected.is_none() {
+        let expected = if expected.is_none() && key == Some(self.version) {
             let prior = store::by_id(self.tables, &entry_id)
                 .await
                 .map_err(Into::into)?;
@@ -192,6 +199,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if length.is_some_and(|n| n != object.length()) {
             return Err(H::invalid("Conflicting legacy length"));
         }
+        if key != Some(self.version) {
+            return Ok(None);
+        }
         let row = RemoteRow {
             entry_id,
             path: Some(path.clone()),
@@ -207,12 +217,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             deleted: false,
             updated_at: remote.updated_at,
         };
-        Ok(Target {
+        Ok(Some(Target {
             revision,
             path,
             row,
             payload: Payload::Whole(object),
-        })
+        }))
     }
 
     pub(super) async fn fetch_whole(
@@ -252,22 +262,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         mut consume: impl FnMut(&[u8]) -> Result<(), H::Error>,
     ) -> Result<FileDigest, H::Error> {
         self.guarded(async {
-            let ContentRef::WholeV2(root) = version.content_ref else {
+            let ContentRef::WholeV2(_) = version.content_ref else {
                 return Err(H::invalid("Expected a retained whole root"));
             };
             let target = self
-                .authenticate_whole(
-                    &Remote {
-                        entry_id: entry,
-                        revision: version.source_revision,
-                        deleted: version.op != Operation::Upsert,
-                        updated_at: version.captured_at,
-                        encrypted_metadata: version.encrypted_metadata,
-                        content_ref: version.content_ref,
-                        root_cipher_bytes: version.root_cipher_bytes,
-                    },
-                    root,
-                )
+                .authenticate(&Remote {
+                    entry_id: entry,
+                    revision: version.source_revision,
+                    deleted: version.op != Operation::Upsert,
+                    updated_at: version.captured_at,
+                    encrypted_metadata: version.encrypted_metadata,
+                    content_ref: version.content_ref,
+                    root_cipher_bytes: version.root_cipher_bytes,
+                })
                 .await?;
             let Payload::Whole(object) = target.payload else {
                 return Err(H::invalid("Missing legacy object"));

@@ -125,13 +125,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 // Legacy roots can predate the size catalog. Retry the listing
                 // without issuing an unpriced GET or skipping this sequence.
                 if item.root_cipher_bytes.is_none()
-                    && matches!(item.content_ref, Some(ContentRef::WholeV2(_)))
+                    && let Some(ContentRef::WholeV2(root)) = item.content_ref
                 {
+                    self.blocks
+                        .whole_metadata(
+                            item.entry_id,
+                            item.revision,
+                            root,
+                            &item.encrypted_metadata,
+                        )
+                        .await?;
                     self.applied(seq, Ok(false), &mut deferred, progress)?;
                     continue;
                 }
                 let remote = item.live().ok_or_else(|| H::invalid("Missing live root"))?;
-                let target = self.blocks.authenticate(&remote).await?;
+                let Some(target) = self.blocks.try_authenticate(&remote).await? else {
+                    self.applied(seq, Ok(false), &mut deferred, progress)?;
+                    continue;
+                };
                 let independent = self.width() > 1
                     && store::by_id(self.blocks.tables, remote.entry_id.to_string())
                         .await

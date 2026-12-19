@@ -106,6 +106,44 @@ it("keeps an untracked destination on both hosts and retries from the gap", asyn
   peer.check();
 });
 
+it("crosses a page boundary behind a blocked attachment and only downloads the gap on retry", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const sender = await wasm(server.baseUrl, remote);
+  const path = "attachment.png";
+  const bytes = Uint8Array.of(1, 2, 3);
+  sender.vault.seedFile(path, bytes);
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  const notes = Array.from({ length: 100 }, (_, i) => `note-${i}.md`);
+  for (const name of notes) sender.vault.seedText(name, name);
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  await sender.close();
+
+  const peer = await replica(remote);
+  const { network, runtime } = peer.device;
+  const request = network.httpClient.request.bind(network.httpClient);
+  const downloads: string[] = [];
+  network.httpClient.request = async input => {
+    if (input.url.includes("/v1/sync/roots/")) downloads.push(input.url);
+    return request(input);
+  };
+  peer.vault.seedFile(path, Uint8Array.of(42));
+  await expect(runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+  expect(await peer.store.getCursor()).toBe(0);
+  expect(await peer.vault.readBytes(path)).toEqual(Uint8Array.of(42));
+  expect(network.sent.filter(text => JSON.parse(text).type === "list_entry_states")).toHaveLength(2);
+  for (const name of notes) expect(await peer.vault.readText(name)).toBe(name);
+  expect(downloads).toHaveLength(notes.length);
+
+  await peer.vault.remove(path);
+  await runtime.pullOnlyOnce();
+  expect(await peer.store.getCursor()).toBe(101);
+  expect(await peer.vault.readBytes(path)).toEqual(bytes);
+  expect(downloads).toHaveLength(101);
+  expect(new Set(downloads).size).toBe(101);
+  peer.expectReadOnly();
+  peer.check();
+});
+
 it.each(["switch", "cancel", "dispose", "stop auto-sync"] as const)("honors the isolated lifetime during %s", async action => {
   const remote = await createVault(server.baseUrl, session.cookie);
   await seedNote(remote);

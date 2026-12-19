@@ -1,7 +1,7 @@
 //! A path change first records its authenticated remote revision. If the
 //! process stops after the file operation, retry checks the same destination.
 use super::*;
-use sync_content::v3::EncryptedRevision;
+use download::RevisionMetadata;
 
 pub(super) enum Action {
     Install,
@@ -23,9 +23,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if !item.deleted {
             return Err(H::invalid("Expected a tombstone"));
         }
-        if !crate::is_safe_size(item.updated_at) {
-            return Err(H::invalid("Invalid tombstone timestamp"));
-        }
         let revision = Revision {
             entry_id: item.entry_id,
             revision: item.revision,
@@ -33,32 +30,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             content_ref: None,
         };
         let entry_id = item.entry_id.to_string();
-        let (path, incoming) =
-            if let Ok(envelope) = EncryptedRevision::parse(&item.encrypted_metadata) {
-                let metadata = blocks
-                    .crypto(
-                        blocks
-                            .host
-                            .cipher()
-                            .v3(blocks.vault, blocks.version)
-                            .open_revision(revision, &envelope),
-                    )
-                    .await?;
-                (metadata.path, Incoming::Deletion)
-            } else {
-                let Some(path) = blocks
+        let (path, incoming) = match blocks
+            .revision_metadata(revision, &item.encrypted_metadata)
+            .await?
+        {
+            RevisionMetadata::Deferred => return Ok(false),
+            RevisionMetadata::Opened(meta) => (meta.path, Incoming::Deletion),
+            RevisionMetadata::Legacy => {
+                let path = blocks
                     .legacy_deletion(
                         &entry_id,
                         item.revision,
                         item.blob_id.as_deref(),
                         &item.encrypted_metadata,
                     )
-                    .await?
-                else {
-                    return Ok(false);
-                };
+                    .await?;
                 (path, Incoming::LegacyDeletion)
-            };
+            }
+        };
         let row = RemoteRow {
             entry_id,
             path: Some(path),
@@ -264,12 +253,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         self.check()?;
         blocks.admit(&source, false).await?;
         blocks.admit(path, false).await?;
-        if blocks
-            .owned(revision.entry_id, &[path, &source])
-            .await?
-            .as_ref()
-            != Some(&state)
-        {
+        let owner = blocks
+            .ownership(revision.entry_id, &[path, &source])
+            .await?;
+        if owner.has_other_owner {
+            return Ok(Action::Defer);
+        }
+        if owner.state.as_ref() != Some(&state) {
             return Err(H::invalid("Remote edit snapshot changed"));
         }
         if matches!(plan, Plan::Acknowledge { .. })
@@ -362,7 +352,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         let draft = if let Some((id, name)) = &copy {
             blocks.admit(name, true).await?;
-            if blocks.snapshot(*id, name).await?.is_some() {
+            let copy_owner = blocks.ownership(*id, &[name]).await?;
+            if copy_owner.has_other_owner || copy_owner.state.is_some() {
                 return Ok(Action::Defer);
             }
             Some(

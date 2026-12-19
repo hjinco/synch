@@ -46,6 +46,25 @@ struct Listed {
 }
 
 impl Listed {
+    // Check public bounds even when this client cannot open the metadata.
+    // Only a legacy whole root can be waiting for a size from the catalog.
+    fn valid_root(&self) -> bool {
+        use sync_content::v3::{MAX_BLOCK, MAX_INDEX_CIPHER, OVERHEAD};
+        match (self.deleted, self.content_ref, self.root_cipher_bytes) {
+            (true, None, None) | (false, Some(ContentRef::WholeV2(_)), None) => true,
+            (false, Some(ContentRef::WholeV2(root)), Some(n)) => {
+                http::Whole::new(self.entry_id, self.revision, root, n, None).is_ok()
+            }
+            (false, Some(ContentRef::Block(_)), Some(n)) => {
+                (OVERHEAD as u64..=(MAX_BLOCK + OVERHEAD) as u64).contains(&n)
+            }
+            (false, Some(ContentRef::Manifest(_)), Some(n)) => {
+                (OVERHEAD as u64 + 1..=MAX_INDEX_CIPHER as u64).contains(&n)
+            }
+            _ => false,
+        }
+    }
+
     fn live(self) -> Option<Remote> {
         Some(Remote {
             entry_id: self.entry_id,
@@ -81,9 +100,8 @@ impl Page {
             let id = item.entry_id.to_string();
             let key = (item.updated_seq, id.clone());
             if !(1..=crate::MAX_SAFE_INTEGER).contains(&item.revision)
-                || item.deleted != item.content_ref.is_none()
-                || (item.deleted != item.root_cipher_bytes.is_none()
-                    && !matches!(item.content_ref, Some(ContentRef::WholeV2(_))))
+                || !crate::is_safe_size(item.updated_at)
+                || !item.valid_root()
                 || item.updated_seq <= request.since_cursor
                 || item.updated_seq > self.target_cursor
                 || previous.as_ref().is_some_and(|p| *p >= key)

@@ -391,6 +391,13 @@ fn installed(row: RemoteRow) -> StateInput {
     }
 }
 
+// A preceding change may still hold a path that this entry will reuse.
+// Distinguish that dependency from a missing entry and a failed store read.
+struct Ownership {
+    state: Option<StateRow>,
+    has_other_owner: bool,
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     fn grant(&self) -> Result<&Grant<H>, H::Error> {
         self.grant
@@ -466,6 +473,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     }
 
     async fn owned(&self, id: Id, paths: &[&str]) -> Result<Option<StateRow>, H::Error> {
+        let owner = self.ownership(id, paths).await?;
+        if owner.has_other_owner {
+            return Err(H::invalid("Block path ownership changed"));
+        }
+        Ok(owner.state)
+    }
+
+    async fn ownership(&self, id: Id, paths: &[&str]) -> Result<Ownership, H::Error> {
         let entry = id.to_string();
         let mut lookups = vec![Lookup::Id(entry.clone())];
         for &path in paths {
@@ -479,22 +494,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .map_err(Into::into)?
             .into_iter();
         let record = rows.next().and_then(|mut matches| matches.pop());
-        if rows.flatten().any(|r| r.entry_id != entry)
-            || record.as_ref().is_some_and(|r| {
-                r.dirty && !r.has_pending()
-                    || [
-                        r.local_path.as_deref(),
-                        r.remote_path.as_deref().filter(|_| !r.remote_deleted),
-                        r.base_path.as_deref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(|p| !paths.contains(&p))
-            })
-        {
+        if record.as_ref().is_some_and(|r| {
+            r.dirty && !r.has_pending()
+                || [
+                    r.local_path.as_deref(),
+                    r.remote_path.as_deref().filter(|_| !r.remote_deleted),
+                    r.base_path.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|p| !paths.contains(&p))
+        }) {
             return Err(H::invalid("Block path ownership changed"));
         }
-        Ok(record.map(|r| r.state()))
+        Ok(Ownership {
+            state: record.map(|r| r.state()),
+            has_other_owner: rows.flatten().any(|r| r.entry_id != entry),
+        })
     }
 
     async fn persist(&self, expected: Option<StateRow>, next: StateInput) -> Result<(), H::Error> {
