@@ -1,5 +1,6 @@
 //! Restore one retained root without opening a transfer. A dispatched restore
 //! belongs to the original edit base and is never an ordinary queued upload.
+mod deleted;
 use super::*;
 use crate::{
     history::{Entry, Version},
@@ -117,11 +118,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             content_ref: version.content_ref,
         };
         let cipher = self.host.cipher().v3(self.vault, self.version);
-        if let Some(saved) = record.extra.get(Record::RESTORE_INTENT) {
+        if let Some(intent) = Self::saved_restore(record)? {
             let ambiguous =
                 || H::invalid("Sync the previous restore before restoring another version.");
-            let intent: Intent = serde_json::from_str(saved.as_str().ok_or_else(ambiguous)?)
-                .map_err(|_| ambiguous())?;
             if intent.base != record.base_revision {
                 return Err(ambiguous());
             }
@@ -179,18 +178,95 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 "This version is no longer available for this file.",
             ));
         }
+        self.seal_restore(target, version_id, version.source_revision, meta)
+            .await
+    }
+
+    async fn seal_restore(
+        &self,
+        target: Revision,
+        version: Id,
+        source: u64,
+        meta: &Metadata,
+    ) -> Result<(Intent, SealedRevision), H::Error> {
+        let cipher = self.host.cipher().v3(self.vault, self.version);
         let sealed = self.crypto(cipher.seal_for_commit(target, meta)).await?;
         let intent = Intent {
             mutation: self.host.uuid()?,
-            version: version_id,
-            source: version.source_revision,
-            base: record.base_revision,
-            op: version.op,
-            content_ref: version.content_ref,
+            version,
+            source,
+            base: target.revision - 1,
+            op: target.op,
+            content_ref: target.content_ref,
             wire: sealed.wire().into(),
             created_at: self.host.now(),
         };
         Ok((intent, sealed))
+    }
+
+    fn saved_restore(record: &Record) -> Result<Option<Intent>, H::Error> {
+        let invalid = || H::invalid("Invalid saved restore request");
+        record
+            .extra
+            .get(Record::RESTORE_INTENT)
+            .map(|saved| {
+                serde_json::from_str(saved.as_str().ok_or_else(invalid)?).map_err(|_| invalid())
+            })
+            .transpose()
+    }
+
+    async fn journal_restore(
+        &self,
+        mut record: Record,
+        intent: &Intent,
+    ) -> Result<Record, H::Error> {
+        self.check_generation()?;
+        let saved =
+            serde_json::to_string(intent).map_err(|_| H::invalid("Invalid restore request"))?;
+        let op = Op::RestoreIntent {
+            observed: Box::new(record.clone()),
+            request: Some(saved.clone()),
+        };
+        if !store::run(self.tables, op).await.map_err(Into::into)? {
+            return Err(H::invalid("Local file changed before restore"));
+        }
+        record
+            .extra
+            .insert(Record::RESTORE_INTENT.into(), saved.into());
+        Ok(record)
+    }
+
+    async fn confirm_restore(
+        &self,
+        journal: Record,
+        intent: &Intent,
+        reply: crate::push::commit::Reply,
+    ) -> Result<(), H::Error> {
+        self.check_generation()?;
+        match reply
+            .restore(
+                &journal.entry_id,
+                &intent.mutation.to_string(),
+                intent.base,
+                &intent.version.to_string(),
+                intent.source,
+            )
+            .map_err(H::invalid)?
+        {
+            Ok(_) => Ok(()), // Pull advances the base and clears the intent.
+            Err(error) => {
+                store::run(
+                    self.tables,
+                    Op::RestoreIntent {
+                        observed: Box::new(journal),
+                        request: None,
+                    },
+                )
+                .await
+                .map_err(Into::into)?;
+                Err(self.host.rejected(error))
+            }
+        }
     }
 
     pub(super) async fn restore(
@@ -258,13 +334,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             )
             .await?;
         attempt.host.limit_verification(cost.verification_limit);
-        let saved =
-            serde_json::to_string(&intent).map_err(|_| H::invalid("Invalid restore request"))?;
-        let mut journal = record.clone();
-        journal
-            .extra
-            .insert(Record::RESTORE_INTENT.into(), saved.clone().into());
-        {
+        let journal = {
             let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
             attempt.admit(path, true).await?;
             attempt.admit(&meta.path, true).await?;
@@ -278,20 +348,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             {
                 return Err(changed());
             }
-            attempt.check_generation()?;
-            if !store::run(
-                self.tables,
-                Op::RestoreIntent {
-                    observed: Box::new(record),
-                    request: Some(saved),
-                },
-            )
-            .await
-            .map_err(Into::into)?
-            {
-                return Err(changed());
-            }
-        }
+            self.journal_restore(record, &intent).await?
+        };
         attempt.admit(path, true).await?;
         attempt.admit(&meta.path, true).await?;
         if !attempt.receipt_valid(intent.created_at) {
@@ -303,29 +361,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .results
             .try_into()
             .map_err(|_| H::invalid("Invalid restore result count"))?;
-        match reply
-            .restore(
-                &entry.entry_id,
-                &intent.mutation.to_string(),
-                entry.revision,
-                &version.version_id,
-                version.source_revision,
-            )
-            .map_err(H::invalid)?
-        {
-            Ok(_) => Ok(()), // Only pull advances the local base and clears the intent.
-            Err(error) => {
-                store::run(
-                    self.tables,
-                    Op::RestoreIntent {
-                        observed: Box::new(journal),
-                        request: None,
-                    },
-                )
-                .await
-                .map_err(Into::into)?;
-                Err(self.host.rejected(error))
-            }
-        }
+        self.confirm_restore(journal, &intent, reply).await
     }
 }

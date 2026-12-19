@@ -393,19 +393,23 @@ impl Plan {
             }
             Op::RestoreIntent { observed, request } => {
                 let key = &observed.entry_id;
-                if draft.get(key) != Some(observed.as_ref()) {
+                // A deletion can predate this replica. An empty row only
+                // carries its journal and never claims a live path.
+                let current = draft.get(key);
+                if current != Some(observed.as_ref())
+                    && !(current.is_none() && **observed == Record::empty(key.clone()))
+                {
                     return Ok(None);
                 }
-                draft.update(key, |r| {
-                    if let Some(request) = request {
-                        r.extra.insert(
-                            Record::RESTORE_INTENT.into(),
-                            serde_json::Value::String(request.clone()),
-                        );
-                    } else {
-                        r.extra.remove(Record::RESTORE_INTENT);
-                    }
-                });
+                let mut next = observed.as_ref().clone();
+                if let Some(request) = request {
+                    next.extra
+                        .insert(Record::RESTORE_INTENT.into(), request.clone().into());
+                    draft.set(key, Some(next));
+                } else {
+                    next.extra.remove(Record::RESTORE_INTENT);
+                    draft.set(key, (next != Record::empty(key.clone())).then_some(next));
+                }
             }
             Op::RestoreSource { observed, previous } => {
                 let key = &observed.entry_id;

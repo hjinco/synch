@@ -104,6 +104,60 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
             .await
     }
 
+    async fn restore_deleted_retained(
+        &self,
+        socket: &Self::Socket,
+        entries: Vec<crate::history::Entry>,
+        message: fn(Self::Error) -> String,
+    ) -> Result<crate::history::Restored, Self::Error> {
+        socket.require_protocol(SyncProtocol::V3)?;
+        let attachment = self.runtime().attachment()?;
+        let files = self.files();
+        let policy = attachment.file_operation(&files, "history restore")?;
+        files.replay_files(&attachment).await?;
+        let (vault, host) = self
+            .open_block(socket.clone(), policy.clone(), true)
+            .await?;
+        policy.check("history restore")?;
+        let blocks = attachment.blocks(host, vault, KeyVersion::MIN);
+        let cursor = crate::store::SessionStore::cursor(&attachment.store).await?;
+        policy.check("history restore")?;
+        let (mut result, accepted) = blocks
+            .guarded(blocks.restore_deleted(entries, cursor, message))
+            .await?;
+        policy.check("history restore")?;
+        if accepted.is_empty() {
+            return Ok(result);
+        }
+        let pull = Box::pin(self.pull_session(socket, PullMode::History)).await;
+        policy.check("history restore")?;
+        let failure = pull.err().map(message);
+        for revision in accepted {
+            let id = revision.entry_id.to_string();
+            let installed = crate::store::by_id(attachment.store.tables(), &id)
+                .await
+                .map_err(Into::into)?;
+            policy.check("history restore")?;
+            if installed.is_some_and(|row| {
+                row.base_revision == revision.revision
+                    && !row.base_deleted
+                    && row.local_known
+                    && !row.local_deleted
+                    && row.base_v3.as_ref().and_then(|v| v.content_ref) == revision.content_ref
+            }) {
+                result.restored += 1;
+            } else {
+                result.failed(
+                    id,
+                    failure
+                        .as_deref()
+                        .unwrap_or("Restore committed. Sync again to apply it locally."),
+                );
+            }
+        }
+        Ok(result)
+    }
+
     /// The restore and subsequent pull share the socket and attachment.
     async fn restore_retained(
         &self,

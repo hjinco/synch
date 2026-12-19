@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E11** alongside
+[engine integration TODO](#engine-integration-todo) at **E12** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -141,11 +141,13 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   cover all three root kinds without a PUT, restart, stale edits, foreign
   versions and [Auto labeling](#history). [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/restore.rs)
   cover tombstones, expired sources and receipt recovery.
-- [ ] **E11. Restore deleted entries in batches.** Reuse E10 for each
-  item under the [commit and receipt rules](#upload-retry-and-commit).
-  Mix successes, occupied paths and stale revisions. Interrupt after
-  server acceptance, reopen the store and reconcile each result. Report
-  individual failures and never repeat an ambiguous restore automatically.
+- [x] **E11. Restore deleted entries in batches.** [Deleted-file restore](../crates/sync-runtime/src/application/blocks/restore/deleted.rs)
+  reuses E10 for up to 100 mutations per request under the
+  [commit and receipt rules](#upload-retry-and-commit). [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts)
+  cover mixed results, occupied paths, concurrent restores, 101 selections
+  and restart before and after acceptance. The [deleted files dialog](../apps/obsidian-plugin/src/ui/settings/modals/deleted-files-modal.ts)
+  reports individual failures. [Recovery](sync-runtime.md#restoring-deleted-files)
+  never resubmits an ambiguous restore automatically.
 - [ ] **E12. Verify offline drafts across restart.** Exercise the existing
   [local sealer](../crates/sync-runtime-wasm/src/local.rs) with an expired
   token and a known v3 vault. Create, edit, rename and delete offline.
@@ -395,6 +397,11 @@ restore the historical path only when it is free or still belongs to the
 same file. Label a deletion explicitly and confirm that restoring it
 will delete the current file on synced devices. Apply the accepted
 revision through ordinary pull, including the normal checks for local edits.
+
+In the deleted files dialog, the selected revision identifies a deletion.
+Authenticate that deletion and restore the latest retained file contents
+under the name shown in the dialog. A stale selection must never roll
+back a newer live file or a later deletion.
 
 ## 7. Quota and accounting
 

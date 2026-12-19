@@ -114,6 +114,49 @@ describe("SynchSettingTab remote vault settings", () => {
     expect(restoreDeletedFiles).toHaveBeenCalledWith([readyFile()]);
   });
 
+  it("identifies failed files and clears the errors after a successful retry", async () => {
+    const restoreDeletedFiles = vi.fn<SynchSettingsController["restoreDeletedFiles"]>()
+      .mockResolvedValueOnce({
+        restored: 1,
+        failures: [{ entryId: otherFile().entryId, message: "Path occupied" }],
+      })
+      .mockResolvedValueOnce({ restored: 1, failures: [] });
+    await openDeletedFiles([readyFile(), otherFile()], { restoreDeletedFiles });
+    await getToggleComponents().slice(-3)[0]?.change(true);
+    await clickModalButton(t("deleted.restoreSelectedCount", { count: 2 }));
+
+    const error = "Notes/other.md — Path occupied";
+    expect(getCreatedElementTexts()).toContain(error);
+    expect(getCreatedElementTexts()).not.toContain("Notes/ready.md — Path occupied");
+    const start = getCreatedElementTexts().length;
+    await findLatestButton(t("deleted.restoreSelectedCount", { count: 1 }))?.click();
+    await nextTask();
+    expect(restoreDeletedFiles).toHaveBeenLastCalledWith([otherFile()]);
+    expect(getCreatedElementTexts().slice(start)).not.toContain(error);
+  });
+
+  it("keeps the restore error for a file no longer listed until manual refresh", async () => {
+    let files = [readyFile()];
+    await openDeletedFiles(files, {
+      listDeletedFiles: async () => ({ files, hasMore: false, nextBefore: null }),
+      restoreDeletedFiles: async () => {
+        files = [];
+        return { restored: 0, failures: [{ entryId: readyFile().entryId, message: "Sync again" }] };
+      },
+    });
+    await getToggleComponents().at(-1)?.change(true);
+    await clickModalButton(t("deleted.restoreSelectedCount", { count: 1 }));
+
+    const error = "Notes/ready.md — Sync again";
+    expect(getCreatedElementTexts()).toContain(error);
+    const start = getCreatedElementTexts().length;
+    await findLatestButton(t("refresh"))?.click();
+    await nextTask();
+    const refreshed = getCreatedElementTexts().slice(start);
+    expect(refreshed).toContain(t("deleted.empty"));
+    expect(refreshed).not.toContain(error);
+  });
+
   it("toggles all loaded deleted files from the modal", async () => {
     const restoreDeletedFiles = vi.fn(restoreFiles);
     await openDeletedFiles([readyFile(), otherFile()], { restoreDeletedFiles });

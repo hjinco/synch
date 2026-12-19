@@ -391,8 +391,8 @@ impl blocks::Host for Direct {
     ) -> Result<impl blocks::manifest::Source<Error = JsValue, Bytes = Self::Bytes>> {
         blocks::manifest::Buffered::open(self.clone(), grant, path, expected).await
     }
-    async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply> {
-        self.socket.commit_v3(mutation).await
+    async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
+        self.socket.commit_v3(mutations).await
     }
 }
 

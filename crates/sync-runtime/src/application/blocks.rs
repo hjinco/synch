@@ -283,7 +283,10 @@ pub trait Host: Clone + 'static {
         path: &str,
         expected: FileDigest,
     ) -> Result<impl manifest::Source<Error = Self::Error, Bytes = Self::Bytes>, Self::Error>;
-    async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply, Self::Error>;
+    async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply, Self::Error>;
+    async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply, Self::Error> {
+        self.commit_batch(&[mutation]).await
+    }
 }
 
 type Grant<H> = ContentReservation<<H as Host>::Bytes, <H as Host>::Error>;

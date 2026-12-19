@@ -137,7 +137,7 @@ impl Client {
 }
 
 impl Server {
-    fn page(&self, target: u64, include: bool) {
+    pub(super) fn page(&self, target: u64, include: bool) {
         let entries = if include {
             let mut v = if self.commit.borrow()["contentRef"].is_null() {
                 let mut v = self.commit.borrow().clone();

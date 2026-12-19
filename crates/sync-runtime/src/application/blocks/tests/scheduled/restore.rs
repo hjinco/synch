@@ -121,3 +121,90 @@ fn restore_can_replay_a_receipt_after_the_source_leaves_history() {
     block_on(a.blocks().restore(PATH, &entry, &version)).unwrap();
     assert_eq!(*server.commit.borrow(), first);
 }
+
+fn deleted_file() -> Client {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    a.push(0, b"original").unwrap();
+    let remote = server.remote();
+    server.history.replace(Some(json!({
+        "entryId": id(2), "hasMore":false, "versions":[{
+            "versionId":id(700), "sourceRevision":1, "op":"upsert",
+            "contentRef":remote.content_ref, "rootCipherBytes":remote.root_cipher_bytes,
+            "encryptedMetadata":remote.encrypted_metadata, "reason":"before_delete", "capturedAt":20
+        }]
+    })));
+    a.change(None);
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    server.restore_source.set(Some(1));
+    server.page(34, true);
+    a
+}
+
+fn restore_deleted(a: &Client) -> (crate::history::Restored, Vec<Revision>) {
+    let entry = Entry {
+        entry_id: id(2).to_string(),
+        revision: 2,
+    };
+    block_on(
+        a.blocks()
+            .restore_deleted(vec![entry], 34, std::convert::identity),
+    )
+    .unwrap()
+}
+
+#[test]
+fn lost_batch_ack_is_resolved_only_by_the_exact_sealed_head() {
+    for accepted in [true, false] {
+        let a = deleted_file();
+        let server = &a.0.server;
+        if !accepted {
+            server.page(34, true);
+        }
+        server.lose_ack.set(true);
+        let (report, confirmed) = restore_deleted(&a);
+        assert_eq!(confirmed.len(), usize::from(accepted));
+        assert_eq!(report.failures.len(), usize::from(!accepted));
+        assert_eq!(server.commits.borrow().len(), 3);
+        assert_eq!(server.puts.get(), 1);
+        assert!(a.state().base.deleted);
+        assert!(
+            a.0.tables
+                .get(&id(2).to_string())
+                .unwrap()
+                .extra
+                .contains_key(Record::RESTORE_INTENT)
+        );
+    }
+}
+
+#[test]
+fn expired_deleted_restore_never_switches_to_another_capture() {
+    let a = deleted_file();
+    let server = &a.0.server;
+    server.page(34, true);
+    server.page(34, true);
+    server.lose_ack.set(true);
+    assert_eq!(restore_deleted(&a).0.failures.len(), 1);
+    a.0.now.update(|now| now + 86_400_000);
+    server.history.borrow_mut().as_mut().unwrap()["versions"][0]["versionId"] = json!(id(701));
+    assert_eq!(restore_deleted(&a).0.failures.len(), 1);
+    assert_eq!(server.commits.borrow().len(), 3);
+}
+
+#[test]
+fn duplicate_batch_replies_do_not_hide_other_restore_results() {
+    let reply = |n| json!({"status":"accepted","mutationId":id(n),"entryId":id(n+10),"revision":3,"cursor":n});
+    let batch: BatchReply =
+        serde_json::from_value(json!({"results":[reply(2),reply(1),reply(2),reply(2)]})).unwrap();
+    let mut replies = batch.unique_replies();
+    assert!(replies.remove(&id(2).to_string()).unwrap().is_none());
+    assert_eq!(
+        replies
+            .remove(&id(1).to_string())
+            .unwrap()
+            .unwrap()
+            .acknowledgement(),
+        Some((id(11).to_string().as_str(), 1))
+    );
+}

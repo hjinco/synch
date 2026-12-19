@@ -43,6 +43,15 @@ pub struct Restored {
     pub restored: usize,
     pub failures: Vec<Failure>,
 }
+impl Restored {
+    pub(crate) fn failed(&mut self, entry_id: String, message: impl Into<String>) {
+        self.failures.push(Failure {
+            entry_id,
+            message: message.into(),
+        });
+    }
+}
+
 #[derive(Default, Serialize)]
 pub struct Purged {
     pub purged: usize,
@@ -185,6 +194,9 @@ impl<E> History<E> {
         io: &I,
         entries: Vec<Entry>,
     ) -> Result<Restored, E> {
+        if io.protocol()? == SyncProtocol::V3 {
+            return self.during(io.restore_deleted_v3(entries)).await;
+        }
         let mut failures = vec![];
         let mut prepared = vec![];
         for entry in entries {

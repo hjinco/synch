@@ -168,6 +168,14 @@ impl Transport for Session {
         )
         .await
     }
+    async fn restore_deleted_v3(&self, entries: Vec<Entry>) -> Result<Restored, JsValue> {
+        use sync_runtime::application::blocks::Session as _;
+        Box::pin(
+            self.run
+                .restore_deleted_retained(&self.socket, entries, Self::message),
+        )
+        .await
+    }
     type Value = JsValue;
     async fn request(
         &self,

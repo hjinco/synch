@@ -377,6 +377,22 @@ impl Host for Client {
     {
         manifests::Snapshot::open(self.clone(), grant, path, expected).await
     }
+    async fn commit_batch(&self, items: &[V3Mutation<'_>]) -> Result<BatchReply, String> {
+        let mut results = Vec::new();
+        for item in items {
+            match self.commit(*item).await {
+                Ok(batch) => results.extend(batch.results),
+                Err(error) => {
+                    // A lost response can still be resolved by a fresh listing.
+                    if self.0.server.pages.borrow().is_empty() {
+                        self.0.server.page(35, true);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(BatchReply { results })
+    }
     async fn commit(&self, item: V3Mutation<'_>) -> Result<BatchReply, String> {
         let s = &self.0.server;
         self.0.now.update(|now| now + s.commit_ms.take());

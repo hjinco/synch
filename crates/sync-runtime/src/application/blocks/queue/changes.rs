@@ -219,6 +219,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 Action::Install
             });
         };
+        // A restore journal on a new replica does not mean that the file
+        // was installed. Consume its original tombstone without clearing
+        // the request needed for an explicit retry.
+        if row.deleted
+            && record.base_revision == 0
+            && !record.remote_known
+            && !record.local_known
+            && !record.dirty
+            && !record.has_pending()
+            && record.extra.contains_key(store::Record::RESTORE_INTENT)
+        {
+            return Ok(Action::Done);
+        }
         // A partial v2 pending record would lose its dirty flag in state().
         if record.dirty && !record.has_pending() {
             return Ok(Action::Defer);

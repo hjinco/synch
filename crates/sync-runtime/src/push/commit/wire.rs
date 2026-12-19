@@ -73,6 +73,20 @@ pub(super) enum Decision {
     },
 }
 
+impl BatchReply {
+    /// An ambiguous result cannot acknowledge a restore. Independent
+    /// mutations in the same response can still be confirmed.
+    pub(crate) fn unique_replies(self) -> HashMap<String, Option<Reply>> {
+        let mut replies = HashMap::new();
+        for reply in self.results {
+            let slot = replies.entry(reply.mutation_id.clone());
+            slot.and_modify(|previous| *previous = None)
+                .or_insert(Some(reply));
+        }
+        replies
+    }
+}
+
 impl Reply {
     pub(crate) fn restore(
         self,

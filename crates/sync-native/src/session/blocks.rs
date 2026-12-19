@@ -268,9 +268,9 @@ impl blocks::Host for Direct {
         )
         .await
     }
-    async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply> {
+    async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
         Ok(serde_json::from_value(
-            self.socket.commit_v3(&[mutation]).await?,
+            self.socket.commit_v3(mutations).await?,
         )?)
     }
 }

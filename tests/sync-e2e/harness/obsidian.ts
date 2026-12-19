@@ -771,6 +771,182 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
         .filter(item => item.versionId);
     }
 
+    async function deletedBatch(names: string[], large = false) {
+      const a = await setup();
+      const files = names.map((name, i) => ({
+        name, bytes: large && !i ? new Uint8Array(8 * MiB + 1).fill(67) : encode(name + " contents"),
+      }));
+      for (const file of files) await a.vault.save(file.name, file.bytes);
+      expect((await a.runtime.syncOnce(undefined)).complete, String(a.device.errors)).toBe(true);
+      for (const file of files) await a.vault.remove(file.name);
+      expect((await a.runtime.syncOnce(undefined)).complete, String(a.device.errors)).toBe(true);
+      const page = await a.runtime.listDeletedEntries(null, 100);
+      const entries = page.entries;
+      if (page.hasMore) entries.push(...(await a.runtime.listDeletedEntries(page.nextBefore, 100)).entries);
+      expect(entries).toHaveLength(names.length);
+      const selected = names.map(name => entries.find(entry => entry.path === name)!);
+      return { a, files, selected };
+    }
+
+    function restoreBatchSizes(client: Replica) {
+      return client.device.network.sent.map(frame => JSON.parse(frame))
+        .filter(frame => frame.type === "commit_mutations" && frame.mutations[0]?.versionId)
+        .map(frame => frame.mutations.length);
+    }
+
+    it.runIf(protocol === "v3")("restores a deleted batch of legacy files on a new replica using the last names", async () => {
+      const { seedLegacy } = await import("../fixed/legacy");
+      const a = await setup();
+      const name = "old.md";
+      const finalPath = "moved.md";
+      const bytes = encode("legacy note");
+      await seedLegacy(server.baseUrl, a.remote, { [name]: bytes }, {
+        path: name, finalPath, beforeDelete: async () => {},
+      }, { omitHash: true });
+      const { entries } = await a.runtime.listDeletedEntries(null, 25);
+      expect(entries).toMatchObject([{ path: finalPath }]);
+      expect(await a.runtime.restoreDeletedEntries(entries)).toEqual({ restored: 1, failures: [] });
+      expect(await a.vault.adapter.readBytes(finalPath)).toEqual(bytes);
+      expect(await a.vault.adapter.exists(name)).toBe(false);
+      expect(restoreRequests(a)).toMatchObject([{ contentRef: { rootKind: "whole" } }]);
+      expect(a.device.network.uploads).toHaveLength(0);
+    });
+
+    it.runIf(protocol === "v3")("splits a deleted batch at 100 and refuses repeated selections", async () => {
+      const { a, selected } = await deletedBatch(Array.from({ length: 101 }, (_, i) => "file-" + i + ".md"));
+      const result = await a.runtime.restoreDeletedEntries([...selected, selected[0]]);
+      expect(result.restored, JSON.stringify(result.failures)).toBe(101);
+      expect(result.failures).toMatchObject([{ entryId: selected[0].entryId }]);
+      expect(restoreBatchSizes(a)).toEqual([100, 1]);
+      expect(new Set(restoreRequests(a).map(m => m.mutationId)).size).toBe(101);
+      expect(await a.store.getCursor()).toBe(303);
+    });
+
+    it.runIf(protocol === "v3")("restores a deleted batch alongside occupied and stale files", async () => {
+      const { a, files, selected } = await deletedBatch(["large.png", "note.md", "busy.md", "stale.md"], true);
+      const peer = await setup(undefined, { remote: a.remote });
+      expect(await peer.runtime.restoreDeletedEntries([selected[3]])).toEqual({ restored: 1, failures: [] });
+      const local = encode("unsynced occupant");
+      await a.vault.save(files[2].name, local);
+      const uploads = a.device.network.uploads.length;
+      const result = await a.runtime.restoreDeletedEntries(selected);
+      expect(result.restored, JSON.stringify(result.failures)).toBe(2);
+      expect(result.failures.map(item => item.entryId).sort()).toEqual(selected.slice(2).map(item => item.entryId).sort());
+      expect(restoreBatchSizes(a)).toEqual([2]);
+      expect(a.device.network.uploads).toHaveLength(uploads);
+      expect(await a.vault.adapter.readBytes(files[2].name)).toEqual(local);
+      await peer.runtime.pullOnlyOnce();
+      for (const replica of [a, peer]) {
+        for (const file of files.slice(0, 2)) {
+          expect(hash(await replica.vault.adapter.readBytes(file.name))).toBe(hash(file.bytes));
+        }
+      }
+    });
+
+    it.runIf(protocol === "v3")("protects a live path not yet pulled when restoring a deleted batch", async () => {
+      const { a, selected, files } = await deletedBatch(["reused.md", "free.md"]);
+      const occupant = encode("recreated");
+      await a.vault.save(files[0].name, occupant);
+      expect((await a.runtime.syncOnce(undefined)).complete).toBe(true);
+      const peer = await setup(undefined, { remote: a.remote });
+      expect(await peer.runtime.restoreDeletedEntries(selected)).toMatchObject({
+        restored: 1, failures: [{ entryId: selected[0].entryId }],
+      });
+      expect(restoreBatchSizes(peer)).toEqual([1]);
+      expect(await peer.vault.adapter.readBytes(files[0].name)).toEqual(occupant);
+      expect(await peer.vault.adapter.readBytes(files[1].name)).toEqual(files[1].bytes);
+    });
+
+    async function disconnectBeforeRestore(a: Replica, selected: Awaited<ReturnType<typeof deletedBatch>>["selected"]) {
+      const peer = await setup(undefined, { remote: a.remote });
+      const gate = peer.device.network.holdNextCommit();
+      const attempt = peer.runtime.restoreDeletedEntries(selected);
+      try {
+        await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
+        peer.device.network.close();
+        const result = await attempt;
+        expect(result.restored).toBe(0);
+        expect(result.failures).toHaveLength(selected.length);
+      } finally {
+        gate.release();
+      }
+      await peer.close();
+      return peer;
+    }
+
+    it.runIf(protocol === "v3")("leaves a disconnected deleted batch for explicit retry after ordinary pull", async () => {
+      const { a, selected } = await deletedBatch(["unseen.md", "unseen2.md"]);
+      const peer = await disconnectBeforeRestore(a, selected);
+      const next = await setup(undefined, peer);
+      await next.runtime.pullOnlyOnce();
+      expect(await next.store.getCursor()).toBe(4);
+      expect(restoreRequests(next)).toEqual([]);
+      expect(await next.runtime.restoreDeletedEntries(selected)).toEqual({ restored: 2, failures: [] });
+      expect(restoreRequests(next)).toEqual(restoreRequests(peer));
+      expect(await next.store.getCursor()).toBe(6);
+    });
+
+    it.runIf(protocol === "v3")("does not rebase a deleted batch when a second deletion supersedes the first", async () => {
+      const { a, selected, files } = await deletedBatch(["again.md"]);
+      const peer = await disconnectBeforeRestore(a, selected);
+      expect((await a.runtime.restoreDeletedEntries(selected)).restored).toBe(1);
+      await a.vault.remove(files[0].name);
+      expect((await a.runtime.syncOnce(undefined)).complete).toBe(true);
+      const next = await setup(undefined, peer);
+      await next.runtime.pullOnlyOnce();
+      expect(await next.store.getCursor()).toBe(4);
+      expect((await next.runtime.restoreDeletedEntries(selected)).restored).toBe(0);
+      expect(restoreRequests(next)).toHaveLength(0);
+      const { entries } = await next.runtime.listDeletedEntries(null, 25);
+      expect(entries).toMatchObject([{ entryId: selected[0].entryId, revision: 4 }]);
+      expect(await next.runtime.restoreDeletedEntries(entries)).toEqual({ restored: 1, failures: [] });
+      expect(restoreRequests(next)[0].mutationId).not.toBe(restoreRequests(peer)[0].mutationId);
+      expect(await next.vault.adapter.readBytes(files[0].name)).toEqual(files[0].bytes);
+    });
+
+    it.runIf(protocol === "v3")("reconciles a deleted batch after interruption without a second commit", async () => {
+      const { a, files, selected } = await deletedBatch(["one.md", "two.md"]);
+      const transact = a.store.transactEntries.bind(a.store);
+      let interrupted = false;
+      a.store.transactEntries = async (reads, decide) => {
+        if (reads.op === "commitPush" && restoreRequests(a).length) {
+          interrupted = true;
+          throw new Error("Interrupted batch installation");
+        }
+        return transact(reads, decide);
+      };
+      const first = await a.runtime.restoreDeletedEntries(selected);
+      a.store.transactEntries = transact;
+      expect(interrupted).toBe(true);
+      expect(first.restored).toBe(0);
+      expect(first.failures).toHaveLength(2);
+      expect(restoreBatchSizes(a)).toEqual([2]);
+      await a.close();
+      const next = await setup(undefined, a);
+      expect(await next.runtime.restoreDeletedEntries(selected)).toEqual({ restored: 2, failures: [] });
+      expect(restoreBatchSizes(next)).toEqual([]);
+      expect(await next.store.getCursor()).toBe(6);
+      for (const file of files) expect(await next.vault.adapter.readBytes(file.name)).toEqual(file.bytes);
+      const [rows] = await next.store.readEntries(["all"]);
+      for (const row of rows) expect(row).not.toHaveProperty("v3RestoreIntent");
+    });
+
+    it.runIf(protocol === "v3")("reconciles a deleted batch when another peer wins one restore during commit", async () => {
+      const { a, selected } = await deletedBatch(["won.md", "lost.md"]);
+      const peer = await setup(undefined, { remote: a.remote });
+      const gate = a.device.network.holdNextCommit();
+      const restore = a.runtime.restoreDeletedEntries(selected);
+      try {
+        await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
+        expect(await peer.runtime.restoreDeletedEntries([selected[1]])).toEqual({ restored: 1, failures: [] });
+      } finally {
+        gate.release();
+      }
+      expect(await restore).toMatchObject({ restored: 1, failures: [{ entryId: selected[1].entryId }] });
+      expect(restoreBatchSizes(a)).toEqual([2]);
+      expect(await a.store.getCursor()).toBe(6);
+    });
+
     it.runIf(protocol === "v3").each([5, 8 * MiB + 1])(
       "restores retained whole and v3 versions of %i bytes without uploading content", async size => {
         const { a, name, before, current, versions, source } = await restorePair(size);

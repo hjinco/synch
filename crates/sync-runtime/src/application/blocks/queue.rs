@@ -35,17 +35,17 @@ pub struct Page {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Listed {
+pub(super) struct Listed {
     #[serde(deserialize_with = "crate::safe_integer")]
     updated_seq: u64,
-    entry_id: Id,
-    revision: u64,
-    deleted: bool,
+    pub(super) entry_id: Id,
+    pub(super) revision: u64,
+    pub(super) deleted: bool,
     // Only historical v2 deletions use this field as authenticated data.
-    blob_id: Option<String>,
-    content_ref: Option<ContentRef<Id>>,
+    pub(super) blob_id: Option<String>,
+    pub(super) content_ref: Option<ContentRef<Id>>,
     root_cipher_bytes: Option<u64>,
-    encrypted_metadata: String,
+    pub(super) encrypted_metadata: String,
     updated_at: f64,
 }
 
@@ -83,6 +83,20 @@ impl Listed {
 }
 
 impl Page {
+    pub(super) fn restore_page(
+        self,
+        request: &mut Request,
+        floor: u64,
+    ) -> Result<Vec<Listed>, &'static str> {
+        self.validate(request, floor)?;
+        if self.has_more && request.entry_ids.is_some() {
+            return Err("Incomplete restore snapshot");
+        }
+        request.target_cursor = Some(self.target_cursor);
+        request.after = self.next_after;
+        Ok(self.entries)
+    }
+
     pub(super) fn single_live(mut self, request: &Request) -> Result<Remote, &'static str> {
         self.validate(request, 0)?;
         if self.has_more || self.entries.len() != 1 {
@@ -188,20 +202,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
 }
 
 #[derive(Default)]
-struct Paths(Vec<String>);
+pub(super) struct Paths(Vec<String>);
 
 impl Paths {
-    fn add(&mut self, path: &str) -> bool {
-        let key = rules::path_alias_key(path);
-        let overlaps = |a: &str, b: &str| {
-            a.strip_prefix(b)
+    pub(super) fn overlap(a: &str, b: &str) -> bool {
+        let under = |path: &str, root: &str| {
+            path.strip_prefix(root)
                 .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
         };
-        if self
-            .0
-            .iter()
-            .any(|p| overlaps(p, &key) || overlaps(&key, p))
-        {
+        under(a, b) || under(b, a)
+    }
+
+    pub(super) fn add(&mut self, path: &str) -> bool {
+        let key = rules::path_alias_key(path);
+        if self.0.iter().any(|p| Self::overlap(p, &key)) {
             return false;
         }
         self.0.push(key);

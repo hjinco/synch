@@ -945,6 +945,31 @@ On acceptance, check the source version and revision in the reply and
 [pull the result](../crates/sync-runtime/src/application/blocks/session.rs).
 Advancing the local base clears the request in the same transaction.
 
+### Restoring deleted files
+
+[Batch restore](../crates/sync-runtime/src/application/blocks/restore/deleted.rs)
+checks current revisions by entry ID. Authenticate the selected deletion
+and the most recent retained file version. A v2 deletion can include a
+rename, so use the authenticated name at deletion. Check local ownership,
+storage and competing selections. When the device is behind, check live
+paths in pages of metadata from its cursor through the same server snapshot.
+This check neither downloads bodies nor advances the cursor. Another
+device can still claim a path after that snapshot, so installation must
+also check the destination.
+
+Journal each eligible request before sending up to 100 mutations together.
+A device that never installed the file can keep the request without
+claiming the path. An ordinary pull can pass the original deletion
+without submitting the request or forgetting its ID. A missing response
+triggers a read of the current revision. Match the exact encrypted metadata,
+reference and revision before treating it as accepted. An explicit retry
+can reuse an unresolved request against the same deletion. After expiry,
+require the same retained version before issuing a new request.
+
+Use ordinary pull and its memory reservations for all confirmed restores.
+Check each installed base before counting it as restored. Report failures
+by entry ID, including accepted files still waiting for local installation.
+
 ### Competing moves
 
 [Compare each name and content change](../crates/sync-runtime/src/application/blocks/queue/changes/plan.rs)
