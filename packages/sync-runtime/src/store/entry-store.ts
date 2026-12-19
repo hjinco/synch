@@ -26,14 +26,18 @@ const local = [
 ] as const;
 // Only reconciliation needs to detect and validate v3 edit bases.
 const v3BaseFields = ["baseV3", "baseRevision", "baseDeleted", "baseBlobId", "baseHash"] as const;
+// These optional fields default to None in Rust. Keep V3 fields separate:
+// a present but null revision must still fail validation.
+const nullablePending = [
+  "pendingMutationId", "pendingOp", "pendingStatus", "pendingBaseRevision", "pendingBaseBlobId",
+  "pendingBaseHash", "pendingBlobId", "pendingHash", "pendingEncryptedMetadata", "pendingCreatedAt",
+] as const;
+const withoutPending: (keyof EntryRecord)[] = [...remote, ...local, "dirty", "pendingV3", "pendingBaseV3"];
 const scanFields = {
   remotePaths: [...remotePaths],
   remote: [...remote],
   local: ["entryId", ...local],
-  reconcile: [
-    ...remote, ...local, "dirty", "pendingMutationId", "pendingOp", "pendingStatus", "pendingBaseRevision",
-    "pendingV3", "pendingBaseV3", "pendingBaseBlobId", "pendingBaseHash", "pendingBlobId", "pendingHash", "pendingEncryptedMetadata", "pendingCreatedAt",
-  ],
+  reconcile: [...withoutPending, ...nullablePending],
 } satisfies Record<EntryScanFields, (keyof EntryRecord)[]>;
 
 /**
@@ -53,8 +57,11 @@ export abstract class EntryStore implements SyncEntryTables {
   }
 
   async scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void): Promise<void> {
-    const keys = scanFields[fields];
     return this.forEachEntryPage((rows, total) => {
+      // Keep the full projection for mixed pages, including partial edits.
+      const compact = fields === "reconcile" && rows.every(row =>
+        !row.dirty && nullablePending.every(key => row[key] == null));
+      const keys = compact ? withoutPending : scanFields[fields];
       // A JSON property list also filters nested fields. Preserve complete
       // revision objects for Rust to reject unexpected or conflicting data.
       const nested = rows.some(r => r.remoteV3 !== undefined || r.localV3 !== undefined

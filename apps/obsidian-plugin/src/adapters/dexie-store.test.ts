@@ -76,6 +76,10 @@ describe("DexieSyncStore", () => {
       scanner: { listFiles: async () => [] },
     });
     const ref = { rootKind: "block", rootId: "00000000-0000-4000-8000-000000000002" };
+    for (const key of ["pendingV3", "pendingBaseV3"]) {
+      await db.table("entries").put({ ...createEmptyEntryRecord(entryId), [key]: null });
+      await expect(scan.reconcileOnce()).rejects.toThrow("Invalid sync entry batch");
+    }
     for (const localV3 of [
       null,
       [9, ref, 7, 1],

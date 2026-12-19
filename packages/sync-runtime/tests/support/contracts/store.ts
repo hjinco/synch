@@ -33,6 +33,27 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       expect(seen).toEqual(ids);
     });
 
+    it("omits empty pending fields on clean pages and preserves edits on mixed pages", async () => {
+      const store = await open();
+      await applyLocalState(store, { ...local, localMtime: 12.25 });
+      const scan = async () => {
+        const rows: Record<string, unknown>[] = [];
+        await store.scanEntries("reconcile", json => rows.push(...JSON.parse(json)));
+        return rows;
+      };
+      const [clean] = await scan();
+      expect(clean).toMatchObject({ entryId: file.entryId, localMtime: 12.25, dirty: false });
+      expect(clean).not.toHaveProperty("pendingMutationId");
+      expect(clean).not.toHaveProperty("pendingEncryptedMetadata");
+      await queueMutation(store, { ...file, entryId: "edited", mutationId: "edit", path: "edit.md" });
+      const mixed = await scan();
+      expect(mixed).toHaveLength(2);
+      expect(mixed.find(row => row.entryId === "edited")).toMatchObject({
+        dirty: true, pendingMutationId: "edit", pendingEncryptedMetadata: expect.any(String),
+      });
+      expect(mixed.find(row => row.entryId === file.entryId)).toMatchObject(clean);
+    });
+
     it("pages only size warnings in queue order after exclusions", async () => {
       const store = await open();
       await applyReconcileEntryUpdates(store, ["path", "early", "b", "a"].map((entryId, index) => ({
