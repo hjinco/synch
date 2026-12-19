@@ -45,8 +45,10 @@ export class SyncRuntime {
     restoreDeletedEntries(entries: import('../types').RestorableEntry[]): Promise<import('../types').SyncDeletedEntriesRestoreResult>;
     restoreEntryVersionForPath(path: string, version: import('../types').EntryVersion): Promise<void>;
     resumeScheduledSync(): Promise<void>;
-    setPresenceWatchEntryIds(ids: string[]): void;
-    setPresenceWatching(enabled: boolean): void;
+    /**
+     * Pass an empty list to watch availability only, or null to unsubscribe.
+     */
+    setPresenceWatch(ids?: string[] | null): void;
     setStorageStatusWatching(enabled: boolean): void;
     shouldSyncPath(path: string): boolean;
     startAutoSync(): Promise<boolean>;
@@ -242,8 +244,7 @@ export interface InitOutput {
     readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_resumeScheduledSync: (a: number) => unknown;
-    readonly syncruntime_setPresenceWatchEntryIds: (a: number, b: number, c: number) => [number, number];
-    readonly syncruntime_setPresenceWatching: (a: number, b: number) => [number, number];
+    readonly syncruntime_setPresenceWatch: (a: number, b: number, c: number) => [number, number];
     readonly syncruntime_setStorageStatusWatching: (a: number, b: number) => [number, number];
     readonly syncruntime_shouldSyncPath: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_startAutoSync: (a: number) => unknown;

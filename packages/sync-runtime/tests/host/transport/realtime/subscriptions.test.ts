@@ -34,6 +34,22 @@ describe("Realtime subscriptions", () => {
     expect(storageStatuses).toEqual([{ storageUsedBytes: 12_000_000, storageLimitBytes: 1_000_000_000 }]);
   });
 
+  it("distinguishes an empty presence watch from unsubscribing and sends only changed sets", async () => {
+    const { socket, session } = await openRealtimeSession();
+    session.setPresenceWatch([]);
+    session.setPresenceWatch(["  ", "a", " b ", "a"]);
+    session.setPresenceWatch(["b", "a"]);
+    session.setPresenceWatch(null);
+    session.setPresenceWatch(null);
+    session.setPresenceWatch([]);
+    expect(socket.sent).toHaveLength(5);
+    expect(socket.sentMessageAt(1)).toMatchObject({ type: "watch_presence", entryIds: [] });
+    expect(socket.sentMessageAt(2)).toMatchObject({ type: "watch_presence", entryIds: ["a", "b"] });
+    expect(socket.sentMessageAt(3)).toMatchObject({ type: "unwatch_presence" });
+    expect(socket.sentMessageAt(4)).toMatchObject({ type: "watch_presence", entryIds: [] });
+    session.stopAutoSync();
+  });
+
   it("forwards presence updates", async () => {
     const updates: PresenceUpdatedPush[] = [];
     const cleared: string[] = [];
@@ -52,8 +68,7 @@ describe("Realtime subscriptions", () => {
       },
     });
 
-    session.setPresenceWatchEntryIds(["entry-1", "entry-2"]);
-    session.setPresenceWatching(true);
+    session.setPresenceWatch(["entry-1", "entry-2"]);
     socket.emitMessage({ type: "presence_availability", enabled: true });
     const selection = { anchor: { line: 1, ch: 2 }, head: { line: 3, ch: 4 } };
     session.updatePresence("entry-1", selection);

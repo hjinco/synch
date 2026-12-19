@@ -7,7 +7,7 @@ import type { SyncStore } from "./store";
 export type SyncRuntimeDeps = Omit<SyncEngineDeps, "shouldDeferSyncWork" | "onLocalChangeQueued">;
 
 export type SyncPresence = Pick<SyncEngine,
-  "setPresenceWatchEntryIds" | "setPresenceWatching" | "updatePresence" | "clearPresence"
+  "setPresenceWatch" | "updatePresence" | "clearPresence"
 >;
 export type SyncHistory = Pick<SyncEngine,
   "listEntryVersionsForPath" | "previewEntryVersionForPath" | "restoreEntryVersionForPath" |

@@ -611,12 +611,8 @@ export class SynchPluginController implements SynchSettingsController {
     this.syncController.setPresenceRelay(relay);
   }
 
-  watchPresence(entryIds: string[]): void {
-    this.syncController.watchPresence(entryIds);
-  }
-
-  unwatchPresence(): void {
-    this.syncController.unwatchPresence();
+  setPresenceWatch(entryIds: string[] | null): void {
+    this.syncController.setPresenceWatch(entryIds);
   }
 
   updatePresence(entryId: string, selection: PresenceSelection): void {

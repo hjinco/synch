@@ -1,4 +1,5 @@
 import { expect, vi } from "bun:test";
+import { useTestTimers } from "../../support/clock/timers";
 import { it, observeSessions } from "./helpers";
 
 it("forwards policy and presence callbacks and resets host state on disconnect", async ({ sync }) => {
@@ -27,14 +28,22 @@ it("forwards policy and presence callbacks and resets host state on disconnect",
   expect(reset).toHaveBeenCalledOnce();
 });
 
-it("forwards the original JS subscription error", async ({ sync }) => {
+it("forwards the original JS subscription error and restores the watch on reconnect", async ({ sync }) => {
+  useTestTimers();
   const error = new Error("watch failed");
   const onError = vi.fn();
-  const { realtimeClient } = observeSessions(session => {
-    session.watchPresence = () => { throw error; };
+  const { realtimeClient, sessions } = observeSessions(session => {
+    session.watchPresence = sessions.length === 0 ? () => { throw error; } : vi.fn();
   });
   const runtime = await sync.create({ realtimeClient, onError });
-  runtime.setPresenceWatching(true);
+  runtime.setPresenceWatch([]);
   await runtime.startAutoSync();
   expect(onError).toHaveBeenCalledExactlyOnceWith(error);
+  runtime.setPresenceWatch(["note"]);
+  await vi.advanceTimersToNextTimerAsync();
+  expect(sessions).toHaveLength(2);
+  const restoredWatch = sessions[1]!.watchPresence;
+  expect(restoredWatch).toHaveBeenCalledExactlyOnceWith(["note"]);
+  runtime.setPresenceWatch(["note"]);
+  expect(restoredWatch).toHaveBeenCalledOnce();
 });

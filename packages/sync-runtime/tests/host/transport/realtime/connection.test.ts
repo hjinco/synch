@@ -48,14 +48,14 @@ describe("SyncRealtimeClient connection health", () => {
 
   it("keeps negotiated presence on an open connection after detach fails", async () => {
     const { socket, session } = await openRealtimeSession();
-    session.setPresenceWatching(true);
+    session.setPresenceWatch([]);
     socket.emitMessage({ type: "presence_availability", enabled: true });
     const pending = session.detachLocalVaultFromServer();
     await waitForSentMessage(socket, 2);
     socket.emitMessage({ type: "session_error", code: "detach_failed", message: "retry" });
     await expect(pending).rejects.toMatchObject({ code: "detach_failed" });
     expect(socket.closed).toBe(false);
-    session.setPresenceWatchEntryIds(["entry-1"]);
+    session.setPresenceWatch(["entry-1"]);
     expect(socket.sentMessageAt(3)).toMatchObject({ type: "watch_presence", entryIds: ["entry-1"] });
     session.stopAutoSync();
   });

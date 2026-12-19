@@ -264,13 +264,8 @@ export class SyncController {
     this.presenceRelay = relay;
   }
 
-  watchPresence(entryIds: string[]): void {
-    this.syncRuntime.presence.setPresenceWatchEntryIds(entryIds);
-    this.syncRuntime.presence.setPresenceWatching(true);
-  }
-
-  unwatchPresence(): void {
-    this.syncRuntime.presence.setPresenceWatching(false);
+  setPresenceWatch(entryIds: string[] | null): void {
+    this.syncRuntime.presence.setPresenceWatch(entryIds);
   }
 
   async getEntryIdForPath(path: string): Promise<string | null> {

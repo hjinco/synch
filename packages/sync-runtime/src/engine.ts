@@ -37,7 +37,7 @@ export type SyncEngine = Pick<WasmRuntime,
   | "getEntryIdForPath" | "getPathForEntryId" | "listEntryVersionsForPath" | "listDeletedEntries"
   | "previewEntryVersionForPath" | "restoreEntryVersionForPath" | "previewDeletedEntry"
   | "restoreDeletedEntries" | "purgeDeletedEntries"
-  | "setPresenceWatching" | "setPresenceWatchEntryIds" | "updatePresence" | "clearPresence"
+  | "setPresenceWatch" | "updatePresence" | "clearPresence"
   | "setStorageStatusWatching"
 >;
 

@@ -31,8 +31,7 @@ export interface SynchPresenceHost {
   hasConnectedRemoteVault(): boolean;
   getPresenceEntryId(path: string): Promise<string | null>;
   getPresencePath(entryId: string): Promise<string | null>;
-  watchPresence(entryIds: string[]): void;
-  unwatchPresence(): void;
+  setPresenceWatch(entryIds: string[] | null): void;
   updatePresence(entryId: string, selection: PresenceSelection): void;
   clearPresence(): void;
   setPresenceRelay(relay: PresenceRelay | null): void;
@@ -44,7 +43,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
   private publishGeneration = 0;
   private watchGeneration = 0;
   private rosterGeneration = 0;
-  private readonly watchedEntryIds = new Set<string>();
+  private watchedEntryIds = new Set<string>();
   private readonly peerRequestTokens = new Map<
     string,
     { token: symbol; entryId: string }
@@ -157,11 +156,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
     this.watchGeneration = generation;
     const workspace = this.plugin.app.workspace as unknown as PresenceWorkspace;
     const paths = collectOpenMarkdownPresencePaths(workspace);
-    const entryIds = uniquePresenceEntryIds(
-      (await Promise.all(
-        paths.map(async (path) => await this.host.getPresenceEntryId(path)),
-      )).filter((entryId): entryId is string => entryId !== null),
-    );
+    const entryIds = await Promise.all(paths.map(path => this.host.getPresenceEntryId(path)));
     if (
       generation !== this.watchGeneration ||
       !this.started ||
@@ -203,10 +198,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
     }
     try {
       if (update) {
-        this.applyPresenceWatch([
-          update.entryId,
-          ...[...this.watchedEntryIds].filter((entryId) => entryId !== update.entryId),
-        ]);
+        this.applyPresenceWatch([update.entryId, ...this.watchedEntryIds]);
         this.host.updatePresence(update.entryId, update.selection);
       } else {
         this.host.clearPresence();
@@ -226,7 +218,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
     }
     if (this.started) {
       await this.publishEmpty();
-      this.host.unwatchPresence();
+      this.host.setPresenceWatch(null);
     }
     this.started = false;
     this.watchedEntryIds.clear();
@@ -274,37 +266,31 @@ export class SynchOpenFilePresence implements PresenceRelay {
     return this.host.hasAuthenticatedSession();
   }
 
-  private applyPresenceWatch(entryIds: string[]): boolean {
-    const nextEntryIds = uniquePresenceEntryIds(entryIds);
-    const nextWatchedEntryIds = new Set(nextEntryIds);
-    let changed = nextWatchedEntryIds.size !== this.watchedEntryIds.size;
-    if (!changed) {
-      for (const entryId of this.watchedEntryIds) {
-        if (!nextWatchedEntryIds.has(entryId)) {
-          changed = true;
-          break;
-        }
-      }
+  private applyPresenceWatch(entryIds: Array<string | null>): boolean {
+    const next = new Set<string>();
+    for (const entryId of entryIds) {
+      const id = entryId?.trim();
+      if (id) next.add(id);
+      if (next.size === 100) break;
     }
-
+    const ids = [...next];
+    const changed = next.size !== this.watchedEntryIds.size || ids.some(id => !this.watchedEntryIds.has(id));
     if (changed) {
-      this.watchedEntryIds.clear();
-      for (const entryId of nextEntryIds) {
-        this.watchedEntryIds.add(entryId);
-      }
+      this.watchedEntryIds = next;
       for (const [presenceId, peer] of this.roster) {
-        if (!nextWatchedEntryIds.has(peer.entryId)) {
+        if (!next.has(peer.entryId)) {
           this.roster.delete(presenceId);
         }
       }
       for (const [presenceId, request] of this.peerRequestTokens) {
-        if (!nextWatchedEntryIds.has(request.entryId)) {
+        if (!next.has(request.entryId)) {
           this.peerRequestTokens.delete(presenceId);
         }
       }
       this.render();
     }
-    this.host.watchPresence(nextEntryIds);
+    // Rust deduplicates successful sends and retries a failed watch on the next refresh.
+    this.host.setPresenceWatch(ids);
     return changed;
   }
 
@@ -400,15 +386,4 @@ export class SynchOpenFilePresence implements PresenceRelay {
       }
     }
   }
-}
-
-function uniquePresenceEntryIds(entryIds: Array<string | null>): string[] {
-  return [
-    ...new Set(
-      entryIds
-        .filter((entryId): entryId is string => entryId !== null)
-        .map((entryId) => entryId.trim())
-        .filter(Boolean),
-    ),
-  ].slice(0, 100);
 }

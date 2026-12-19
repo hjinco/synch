@@ -242,14 +242,11 @@ impl SyncRuntime {
         self.engine
             .subscription(&self.run()?, Change::Storage(enabled))
     }
-    #[wasm_bindgen(js_name=setPresenceWatching)]
-    pub fn watch_presence(&self, enabled: bool) -> Result<(), JsValue> {
+    /// Pass an empty list to watch availability only, or null to unsubscribe.
+    #[wasm_bindgen(js_name=setPresenceWatch)]
+    pub fn watch_presence(&self, ids: Option<Vec<String>>) -> Result<(), JsValue> {
         self.engine
-            .subscription(&self.run()?, Change::Watching(enabled))
-    }
-    #[wasm_bindgen(js_name=setPresenceWatchEntryIds)]
-    pub fn presence_entries(&self, ids: Vec<String>) -> Result<(), JsValue> {
-        self.engine.subscription(&self.run()?, Change::Entries(ids))
+            .subscription(&self.run()?, Change::Presence(ids))
     }
     #[wasm_bindgen(js_name=updatePresence)]
     pub fn publish_presence(

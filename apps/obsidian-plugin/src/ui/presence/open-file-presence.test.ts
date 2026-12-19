@@ -41,12 +41,12 @@ describe("open file presence", () => {
       host: { getPresenceEntryId: async () => entryId },
     });
     await vi.advanceTimersByTimeAsync(400);
-    expect(host.watchPresence).toHaveBeenLastCalledWith([]);
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith([]);
 
     entryId = "entry-a";
     await presence.syncSession();
     await flushPromises();
-    expect(host.watchPresence).toHaveBeenLastCalledWith(["entry-a"]);
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith(["entry-a"]);
     await vi.advanceTimersByTimeAsync(400);
     expect(host.updatePresence).toHaveBeenCalledExactlyOnceWith("entry-a", {
       anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 0 },
@@ -71,10 +71,27 @@ describe("open file presence", () => {
     });
     await flushPromises();
 
-    expect(host.watchPresence).toHaveBeenLastCalledWith([
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith([
       "entry-active",
       "entry-other",
     ]);
+  });
+
+  it("limits watches after dropping missing, blank and duplicate IDs", async () => {
+    const paths = Array.from({ length: 101 }, (_, i) => `note-${i}.md`);
+    const { host } = startPresence({
+      paths: ["missing.md", "blank.md", "alias.md", ...paths],
+      host: {
+        getPresenceEntryId: async path => {
+          if (path === "missing.md") return null;
+          if (path === "blank.md") return " ";
+          if (path === "alias.md") return " note-0.md ";
+          return path;
+        },
+      },
+    });
+    await flushPromises();
+    expect(host.setPresenceWatch).toHaveBeenCalledExactlyOnceWith(paths.slice(0, 100));
   });
 
   it("clears remote decorations when the watched entry changes", async () => {
@@ -98,7 +115,7 @@ describe("open file presence", () => {
       carets: [],
       selections: [],
     });
-    expect(host.watchPresence).toHaveBeenLastCalledWith(["entry-b"]);
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith(["entry-b"]);
   });
 
   it("does not restore a peer after it is cleared during path lookup", async () => {
@@ -138,8 +155,7 @@ function createHost(
     hasConnectedRemoteVault: () => true,
     getPresenceEntryId: vi.fn(async () => null),
     getPresencePath: vi.fn(async () => null),
-    watchPresence: vi.fn(),
-    unwatchPresence: vi.fn(),
+    setPresenceWatch: vi.fn(),
     updatePresence: vi.fn(),
     clearPresence: vi.fn(),
     setPresenceRelay: vi.fn(),

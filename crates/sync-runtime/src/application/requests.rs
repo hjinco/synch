@@ -310,7 +310,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     }
     pub(super) fn clear_subscriptions(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
         self.links.change(h, Change::Storage(false))?;
-        self.links.change(h, Change::Watching(false))?;
+        self.links.change(h, Change::Presence(None))?;
         h.clear_storage()
     }
 }
