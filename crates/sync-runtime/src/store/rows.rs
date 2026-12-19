@@ -45,6 +45,22 @@ pub struct BaseRow {
     pub deleted: bool,
 }
 
+impl BaseRow {
+    /// A v2 exclusion may have released the remote spelling while the
+    /// installed base still owns its original local path.
+    pub(crate) fn matches_live_source(&self, previous: &RemoteRow) -> bool {
+        !self.deleted
+            && !previous.deleted
+            && self.revision > 0
+            && previous.entry_id == self.entry_id
+            && previous.revision == self.revision
+            && previous.hash == self.hash
+            && previous.v3 == self.v3
+            && previous.blob_id == self.blob_id
+            && (previous.path == self.path || previous.path.is_none() && self.v3.is_none())
+    }
+}
+
 /// A remote row with the local timestamps, from the local side when known.
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]

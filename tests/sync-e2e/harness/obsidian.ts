@@ -343,6 +343,91 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(await peer.store.getCursor()).toBe(3);
     });
 
+    it.runIf(protocol === "v3").each(["replace", "manifest", "rename", "delete", "scheduled replacement"])(
+      "rescans a watcher-late save before %s without losing its original base", async operation => {
+        const source = "edit.md";
+        const to = "moved.md";
+        const original = encode("initial");
+        const saved = encode(operation === "rename" ? "a longer save" : "edited!");
+        const sender = await setup();
+        await sender.vault.save(source, original);
+        expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+        const peer = await setup(undefined, { remote: sender.remote });
+        await peer.runtime.pullOnlyOnce();
+        await peer.vault.save(source, original);
+        await peer.runtime.reconcileOnce();
+        const [[base]] = await peer.store.readEntries(["all"]);
+        if (operation === "rename") {
+          const adapter = sender.vault.adapter;
+          await sender.vault.save(to, original);
+          await sender.vault.remove(source);
+          await sender.device.change({
+            operation: "rename", oldPath: source, path: to, fromIncluded: true,
+            file: { stat: await adapter.statFile(to), currentStat: () => adapter.statFile(to), readBytes: () => adapter.readBytes(to) },
+          });
+        } else if (operation === "delete") {
+          await sender.vault.remove(source);
+        } else {
+          await sender.vault.save(source, operation === "manifest" ? new Uint8Array(9 * MiB).fill(65) : encode("remote"));
+        }
+        expect((await sender.runtime.syncOnce(undefined)).complete, String(sender.device.errors)).toBe(true);
+        const files = peer.vault.adapter;
+        // Bypass the watcher and leave the indexed timestamp unchanged.
+        let edited = false;
+        const save = async () => {
+          edited = true;
+          if (saved.length === original.length) await files.writeBinary(source, saved);
+          else await peer.vault.save(source, saved);
+        };
+        if (operation === "rename" || operation === "delete") {
+          peer.vault.duringNextMove(save);
+        } else {
+          const replace = files.writeTextIfUnchanged.bind(files);
+          files.writeTextIfUnchanged = async (...args) => { await save(); return replace(...args); };
+        }
+        if (operation === "scheduled replacement") {
+          // A follow-up pull can resolve the conflict in this same sync.
+          // Only the independent copy should reach the upload queue.
+          expect((await peer.runtime.syncOnce(undefined)).complete, String(peer.device.errors)).toBe(true);
+          expect(edited).toBe(true);
+          expect(peer.device.errors).toEqual([]);
+          expect(peer.device.network.uploads).toHaveLength(1);
+          expect(await peer.store.deferredFiles.list()).toEqual([]);
+          expect(await peer.store.listDirtyEntries()).toEqual([]);
+          const [rows] = await peer.store.readEntries(["all"]);
+          expect(rows).toHaveLength(2);
+          expect(rows.find(r => r.entryId === base.entryId)).toMatchObject({ localPath: source, baseRevision: 2 });
+          const copy = rows.find(r => r.entryId !== base.entryId);
+          expect(copy).toMatchObject({ localHash: hash(saved), baseRevision: 1 });
+          const copyPath = copy?.localPath;
+          if (!copyPath) throw new Error("Missing conflict copy");
+          expect(copyPath).toMatch(/^edit \(conflict .+\)\.md$/);
+          const fresh = await setup(undefined, { remote: peer.remote });
+          await fresh.runtime.pullOnlyOnce();
+          for (const adapter of [files, fresh.vault.adapter]) {
+            expect(await adapter.readBytes(source)).toEqual(encode("remote"));
+            expect(await adapter.readBytes(copyPath)).toEqual(saved);
+          }
+          return;
+        }
+        await expect(peer.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+        expect(await peer.store.listDirtyEntries()).toEqual([]);
+        expect(edited).toBe(true);
+        expect(await files.readBytes(source)).toEqual(saved);
+        expect(await files.exists(to)).toBe(false);
+        expect(await peer.store.getCursor()).toBe(1);
+        await peer.close();
+        const resumed = await setup(undefined, peer);
+        await resumed.runtime.reconcileOnce();
+        const [rows] = await resumed.store.readEntries(["all"]);
+        expect(rows).toMatchObject([{
+          entryId: base.entryId, localPath: source, localHash: hash(saved), pendingOp: "upsert",
+          pendingBaseHash: hash(original), pendingBaseRevision: 1, pendingBaseV3: base.baseV3,
+        }]);
+        expect(resumed.device.network.uploads).toHaveLength(0);
+      },
+    );
+
     it.runIf(protocol === "v3")("preserves local edits while replaying a rename into a re-included folder", async () => {
       const sender = await setup();
       const bytes = Uint8Array.of(1, 2, 3);
@@ -375,6 +460,32 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(await peer.vault.adapter.exists(path)).toBe(false);
       expect(await peer.vault.adapter.readBytes(to)).toEqual(bytes);
       expect(await peer.store.deferredFiles.list()).toEqual([]);
+    });
+
+    it.runIf(protocol === "v3")("keeps the v2 base after a watcher-late save during deletion", async () => {
+      const { seedLegacy } = await import("../fixed/legacy");
+      const peer = await setup();
+      const original = encode("original");
+      const saved = encode("modified");
+      await seedLegacy(server.baseUrl, peer.remote, { [path]: original }, {
+        path,
+        async beforeDelete(entryId, blobId) {
+          await peer.vault.save(path, original);
+          await peer.store.upsertEntry({
+            entryId, path, revision: 1, blobId, hash: hash(original), deleted: false, updatedAt: 1,
+          });
+          await peer.store.setCursor(1);
+        },
+      });
+      peer.vault.duringNextMove(() => peer.vault.adapter.writeBinary(path, saved));
+      await expect(peer.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+      expect(await peer.vault.adapter.readBytes(path)).toEqual(saved);
+      expect(await peer.store.getCursor()).toBe(1);
+      await peer.runtime.reconcileOnce();
+      expect(await peer.store.readEntries(["all"])).toMatchObject([[{
+        pendingOp: "upsert", pendingBaseRevision: 1, pendingBaseHash: hash(original),
+        localHash: hash(saved), remoteRevision: 1,
+      }]]);
     });
 
     it.runIf(protocol === "v3")("rechecks a v2 deletion in trash after upgrading without a recorded size", async () => {

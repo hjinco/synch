@@ -35,6 +35,13 @@ pub enum Op {
     /// Restore a pull group while its coordinator locks are held.
     #[serde(skip)]
     Restore(Vec<(String, Option<Record>)>),
+    /// Retract one failed conditional publication without changing its
+    /// edit base, pending mutation, or any fields owned by the host.
+    #[serde(skip)]
+    RestoreSource {
+        observed: Box<super::StateRow>,
+        previous: Box<RemoteRow>,
+    },
     Ensure(String),
     ApplyRemote(RemoteRow),
     /// A skipped pull records the revision but cannot displace another path owner.
@@ -261,6 +268,16 @@ impl Plan {
                 Reads::for_entries("reconcile", updates.iter().map(|u| id(&u.entry_id)))
             }
             Op::Restore(rows) => Reads::for_entries("restore", rows.iter().map(|(key, _)| id(key))),
+            Op::RestoreSource { observed, .. } => {
+                let mut keys = vec![id(&observed.entry_id)];
+                if let Some(path) = &observed.base.path {
+                    keys.extend([
+                        Lookup::RemotePath(path.clone()),
+                        Lookup::LocalPath(path.clone()),
+                    ]);
+                }
+                Reads::for_entries("restore", keys)
+            }
             Op::CommitPush(writes) => commit_push::reads(writes),
             Op::Defer(files) => Reads::for_entries("defer", files.iter().map(|f| id(&f.entry_id))),
             Op::Ensure(key) => single("ensure", key),
@@ -352,6 +369,24 @@ impl Plan {
                     return Ok(None);
                 }
             }
+            Op::RestoreSource { observed, previous } => {
+                let key = &observed.entry_id;
+                let Some(record) = draft.get(key) else {
+                    return Ok(None);
+                };
+                if record.state() != **observed
+                    || draft.before.values().flatten().any(|r| &r.entry_id != key)
+                {
+                    return Ok(None);
+                }
+                if !observed.base.matches_live_source(previous) {
+                    return Err(Invalid("Invalid source restoration".into()));
+                }
+                draft.update(key, |r| {
+                    r.set_remote(previous);
+                    r.local_mtime = None;
+                });
+            }
             Op::Restore(rows) => {
                 for (id, record) in rows {
                     draft.set(id, record.clone());
@@ -422,7 +457,10 @@ impl Plan {
             }
         }
         draft
-            .finish(blobs, matches!(self.0, Op::Restore(_)))
+            .finish(
+                blobs,
+                matches!(self.0, Op::Restore(_) | Op::RestoreSource { .. }),
+            )
             .map(Some)
     }
 }

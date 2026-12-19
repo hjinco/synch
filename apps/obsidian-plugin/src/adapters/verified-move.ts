@@ -34,10 +34,12 @@ export async function moveVerified(
     }
 
     let restore = starting;
+    let captured = false;
     try {
       if (starting) {
         if (!allowed()) return false;
         await storage.rename(from, capture);
+        captured = true;
         if (!await matches(capture)) return false;
       }
       if (await storage.exists(from) || !allowed()) return false;
@@ -54,8 +56,9 @@ export async function moveVerified(
         if (!await matches(to) || !await matches(capture)) return false;
       }
       // Cancellation after publication leaves only the entry commit to retry.
+      if (await storage.exists(from)) return false;
       restore = false;
-      return !await storage.exists(from) && !signal?.aborted;
+      return !signal?.aborted;
     } catch (error) {
       // An adapter may report failure after moving or copying every byte.
       // Leave a verified capture in place so the next pull can finish it.
@@ -63,8 +66,14 @@ export async function moveVerified(
           && (to === null || !await storage.exists(to) || await matches(to))) restore = false;
       throw error;
     } finally {
-      if (restore && !await storage.exists(from) && await storage.exists(capture)) {
-        await copyIfAbsent(storage, capture, from);
+      if (restore && await storage.exists(capture)) {
+        if (!await storage.exists(from)) await copyIfAbsent(storage, capture, from);
+        if (captured && await storage.exists(from)) {
+          // This capture no longer represents a pending move. Preserve it
+          // for open handles without blocking a retry of the same revision.
+          const saved = ".trash/synch-restored-" + crypto.randomUUID();
+          if (!await storage.exists(saved)) await storage.rename(capture, saved);
+        }
       }
     }
   } catch (error) {

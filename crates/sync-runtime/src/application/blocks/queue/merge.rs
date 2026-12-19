@@ -147,10 +147,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let owner = attempt.ownership(remote.entry_id, &[path]).await?;
         if owner.has_other_owner
             || owner.state.as_ref() != Some(state)
-            || !host.fits_verification(path).await?
             || !host.writer().exists(path).await?
         {
             return Ok(Some(Action::Defer));
+        }
+        if !host.fits_verification(path).await? {
+            return Ok(Some(Action::recheck(Rescan::source(state.clone()))));
         }
         let current = attempt
             .stage(ResourceStage::Disk, host.source(path))
@@ -159,7 +161,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if file.length != length
             || state.local.as_ref().and_then(|r| r.hash.as_ref()) != Some(&digest(&file.sha256))
         {
-            return Ok(Some(Action::Defer));
+            return Ok(Some(Action::recheck(Rescan::source(state.clone()))));
         }
         let merged = attempt
             .stage(ResourceStage::Cpu, async {
@@ -200,21 +202,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         let _events = self.events.hold([path.as_str()]);
         attempt.admit(path, true).await?;
-        if !host.writes(path).replace_text
-            || attempt
-                .stage(
-                    ResourceStage::Disk,
-                    host.writer().replace_held(
-                        path,
-                        &comparison.expected(&current),
-                        &text,
-                        attempt.grant()?.hold(0)?,
-                    ),
-                )
-                .await?
-                != Some(true)
-        {
+        if !host.writes(path).replace_text || !attempt.still_owned(&journal, &[path]).await? {
             return Ok(Some(Action::Defer));
+        }
+        attempt.check(path, true)?;
+        if attempt
+            .stage(
+                ResourceStage::Disk,
+                host.writer().replace_held(
+                    path,
+                    &comparison.expected(&current),
+                    &text,
+                    attempt.grant()?.hold(0)?,
+                ),
+            )
+            .await?
+            != Some(true)
+        {
+            return Ok(Some(Action::recheck(Rescan::source(journal))));
         }
         if attempt
             .stage(

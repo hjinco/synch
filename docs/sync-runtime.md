@@ -654,7 +654,31 @@ A deletion keeps the capture in trash. A rename also keeps it so that edits
 through an open handle remain recoverable. If a save races capture, restore
 into a vacant source path without overwriting a recreated file. On restart,
 check the capture and destination before committing the entry. Adapter
-operations are separate calls. Exercise these races on real devices in V09.
+operations are separate calls. After restoring a failed capture or finding
+a recreated source, keep the captured bytes under a fresh trash name so
+another attempt at the same revision can proceed. Exercise these races
+on real devices in V09.
+
+### Saves during publication
+
+Check the tracked identity after writing an install intent and compare
+the source inside the conditional writer. If a save races publication,
+keep the cursor before that change. For a live source still owned by the
+same entry, [retract the attempt](../crates/sync-runtime/src/store/ops.rs)
+only if the journal and original base still match. Invalidate the cached
+timestamp in that transaction so even a same-size save needs a fresh hash.
+An absent source might still be in a private capture. Retain its journal
+without queuing a deletion. If the writer reported success and the
+live digest then changed, retain the journal for post-install recovery.
+
+Release the first reservation before [rescanning the path](../crates/sync-runtime/src/application/blocks/rescan.rs).
+Price the current size and recheck ownership after admission. Scheduled
+v3 sync records a changed digest as an upsert against the original base.
+Mark the newer remote revision for replay so the following push skips
+that edit until pull reconciles it. A follow-up pull in the same sync
+can resolve a conflict and upload the saved bytes as a separate copy.
+A download-only pull queues no uploads. Legacy rows and edits that
+exceed the reader limit remain available to the next full scan.
 
 ### Obsidian snapshots
 

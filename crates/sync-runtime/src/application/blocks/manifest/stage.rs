@@ -172,6 +172,9 @@ where
             if !managed && !rules::auto_merge(path) {
                 return Err(H::invalid("Conditional binary replacement unavailable"));
             }
+            if !host.fits_verification(path).await? {
+                return Ok(false);
+            }
             let current = host.source(path).await?;
             let writes = host.writes(path);
             if (!managed && !writes.replace_text)

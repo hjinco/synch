@@ -311,6 +311,31 @@ fn saves_during_metadata_commits_survive_receipts_and_authenticated_echoes() {
 }
 
 #[test]
+fn rescan_after_an_unseen_rename_and_deletion_ignores_the_reused_name() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    let (sender, reader) = pair();
+    sender.change(Some((MOVED, b"initial")));
+    block_on(sender.queue().push(vec![], || false)).unwrap();
+    sender.change(None);
+    block_on(sender.queue().push(vec![], || false)).unwrap();
+    reader.edit_at(id(666), MOVED, b"unrelated");
+    sender.0.server.page(35, true);
+    let queue = reader.queue();
+    reader.0.tables.faults.pause(Point::EntryStored, 1);
+    let mut pull = Box::pin(queue.pull(None));
+    assert!(pull.as_mut().now_or_never().is_none());
+    reader.0.tables.faults.assert_paused(Point::EntryStored);
+    reader.write(b"editor");
+    reader.0.tables.faults.resume();
+    block_on(pull).unwrap();
+    assert_rescanned(&reader, b"editor");
+    assert_eq!(reader.writer().files.borrow()[MOVED], b"unrelated");
+    // The listing coalesces the move into the unresolved deletion at 35.
+    assert_eq!(reader.0.cursor.get(), 34);
+}
+
+#[test]
 fn unseen_rename_before_delete_only_removes_the_installed_file() {
     let (a, b) = pair();
     a.change(Some((MOVED, b"initial")));
@@ -344,6 +369,110 @@ fn unseen_rename_before_delete_only_removes_the_installed_file() {
     assert_eq!(b.0.cursor.get(), 35);
 }
 
+fn assert_rescanned(client: &Client, bytes: &[u8]) {
+    let state = client.state();
+    assert!(state.editable_v3());
+    let pending = state.dirty.unwrap();
+    assert!(pending.queued_block);
+    assert_eq!(pending.op, Operation::Upsert);
+    assert_eq!(pending.base_revision, 1);
+    assert_eq!(
+        pending.base_hash,
+        Some(digest(&FileDigest::of(b"initial").sha256))
+    );
+    assert_eq!(pending.base_v3, state.base.v3);
+    assert_eq!(pending.hash, Some(digest(&FileDigest::of(bytes).sha256)));
+    assert_eq!(state.remote.unwrap().revision, 1);
+}
+
+#[test]
+fn a_new_owner_between_journal_and_publication_is_untouched() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    for operation in ["replace", "rename", "delete"] {
+        let (sender, reader) = pair();
+        reader.writer().compare_bytes.set(true);
+        if operation == "replace" {
+            sender.push(1, b"remote").unwrap();
+        } else {
+            sender.change((operation == "rename").then_some((MOVED, b"initial")));
+            block_on(sender.queue().push(vec![], || false)).unwrap();
+        }
+        sender.0.server.page(34, true);
+        let queue = reader.queue();
+        reader.0.tables.faults.pause(Point::EntryStored, 1);
+        let mut pull = Box::pin(queue.pull(None));
+        assert!(pull.as_mut().now_or_never().is_none());
+        reader.0.tables.faults.assert_paused(Point::EntryStored);
+        let key = reader.state().entry_id;
+        block_on(store::run(&reader.0.tables, Op::Restore(vec![(key, None)]))).unwrap();
+        reader.edit_at(id(666), PATH, b"initial");
+        reader.0.tables.faults.resume();
+        block_on(pull).unwrap();
+        assert_eq!(reader.received(), b"initial");
+        assert!(!reader.writer().files.borrow().contains_key(MOVED));
+        assert_eq!(reader.0.cursor.get(), 33);
+    }
+}
+
+#[test]
+fn an_outgrown_rescan_leaves_the_installed_base_editable() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    let (sender, reader) = pair();
+    reader.writer().compare_bytes.set(true);
+    reader.0.upload_limit.set(7);
+    sender.push(1, b"remote").unwrap();
+    sender.0.server.page(34, true);
+    let queue = reader.queue();
+    reader.0.tables.faults.pause(Point::EntryStored, 1);
+    let mut pull = Box::pin(queue.pull(None));
+    assert!(pull.as_mut().now_or_never().is_none());
+    reader.0.tables.faults.assert_paused(Point::EntryStored);
+    reader.write(b"a much larger save");
+    reader.0.tables.faults.resume();
+    block_on(pull).unwrap();
+    let state = reader.state();
+    assert!(state.editable_v3());
+    assert!(state.dirty.is_none());
+    assert_eq!(state.local.unwrap().local_mtime, None);
+    assert_eq!(state.remote.unwrap().revision, 1);
+    reader.0.upload_limit.set(u64::MAX);
+    reader.edit(&reader.received());
+    assert_rescanned(&reader, b"a much larger save");
+}
+
+#[test]
+fn rescans_an_unreported_save_during_conditional_replacement() {
+    use crate::test_support::faults::Point;
+    use futures_util::FutureExt;
+    for bytes in [b"edited!".as_slice(), b"longer than the original"] {
+        let (sender, reader) = pair();
+        reader.writer().compare_bytes.set(true);
+        sender.push(1, b"remote").unwrap();
+        sender.0.server.page(34, true);
+        let queue = reader.queue();
+        reader.0.tables.faults.pause(Point::EntryStored, 1);
+        let mut pull = Box::pin(queue.pull(None));
+        assert!(pull.as_mut().now_or_never().is_none());
+        reader.0.tables.faults.assert_paused(Point::EntryStored);
+        reader.write(bytes);
+        reader.0.tables.faults.resume();
+        block_on(pull).unwrap();
+        assert_eq!(reader.received(), bytes);
+        assert_rescanned(&reader, bytes);
+        assert_eq!(reader.0.cursor.get(), 33);
+        // A push in the same drain must not submit this known-stale base.
+        assert_eq!(
+            block_on(queue.push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            0
+        );
+        assert_rescanned(&reader, bytes);
+    }
+}
+
 #[test]
 fn vault_writer_rechecks_edits_and_collisions_after_journaling() {
     use crate::test_support::faults::Point;
@@ -368,8 +497,10 @@ fn vault_writer_rechecks_edits_and_collisions_after_journaling() {
         assert_eq!(b.writer().files.borrow()[changed], b"editor");
         if changed == MOVED {
             assert_eq!(b.received(), b"initial");
+            assert!(b.state().dirty.is_none());
         } else {
             assert!(!b.writer().files.borrow().contains_key(MOVED));
+            assert_rescanned(&b, b"editor");
         }
         assert_eq!(b.state().base.revision, 1);
         assert_eq!(b.0.cursor.get(), 33);

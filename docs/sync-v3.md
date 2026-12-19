@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E06** alongside
+[engine integration TODO](#engine-integration-todo) at **E07** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -102,11 +102,14 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   the current cursor. The [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts)
   cover v2 content, binary themes, private paths, concurrent edits and
   disabling a category during an active transfer on both host profiles.
-- [ ] **E06. Protect unrecorded local saves.** Recheck identity and live
-  bytes at the [vault writer](#local-file-reads) even when the watcher
-  has yet to report an edit. Inject a save between verification and
-  replacement, rename or deletion. Preserve the save and original edit
-  base, then rescan without creating a spurious deletion.
+- [x] **E06. Protect unrecorded local saves.** Recheck ownership and
+  live bytes before replacement, rename and deletion. [Rescan the source](../crates/sync-runtime/src/application/blocks/rescan.rs)
+  against its original edit base after a conditional write loses a race.
+  [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/changes.rs)
+  cover a new owner, late edits and a save larger than the reader limit.
+  [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts) include delayed
+  watcher events, unchanged timestamps, v2 bases and restart on both
+  simulated platforms. Repeat on real devices in V09.
 - [ ] **E07. Honor the device conflict policy.** After verifying both
   sides and attempting a clean merge, apply the [selected policy](../crates/sync-runtime/src/conflict.rs)
   to unresolved conflicts. Test overlapping Markdown edits and binary

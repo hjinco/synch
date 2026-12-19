@@ -36,7 +36,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         prior_length: Option<u64>,
         replay: bool,
         guard: crate::coordinator::Guard,
-    ) -> Result<bool, H::Error> {
+    ) -> Result<Installation, H::Error> {
         let path = &target.path;
         let mut row = target.row.clone();
         let resources = target.resources();
@@ -47,7 +47,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .unwrap_or_else(|| store::Record::empty(row.entry_id.clone()).state());
         let expected = if self.host.writer().exists(path).await? {
             if !replay && intent.local.is_none() {
-                return Ok(false);
+                return Ok(Installation::Deferred);
             }
             let hash = self
                 .stage(ResourceStage::ReadAndHash, self.host.local_hash(path))
@@ -60,22 +60,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     && intent.base.path == row.path
                     && intent.base.hash == local.hash
             }) {
-                return Ok(false);
+                return Ok(Installation::changed(old));
             }
             Some(hash)
         } else {
             if intent.local.is_some() {
-                return Ok(false);
+                return Ok(Installation::Deferred);
             }
             None
         };
         self.check(path, false)?;
         if !self.can_install(&row, prior_length) {
-            return Ok(false);
+            return Ok(Installation::Deferred);
         }
         // A private manifest stage needs its recovery record before transfer.
         // Snapshots can wait until allocation, authentication and text decoding
         // succeed. Otherwise a failed allocation could hide a newer revision.
+        let previous = intent.remote.clone();
         let mut observed = old;
         let journal_early = matches!(target.payload, Payload::Manifest(_))
             && !matches!(self.host.reader(), Some(Reader::Snapshot { .. }));
@@ -122,17 +123,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Changed manifest destination"));
         }
         if !self.can_install(&row, prior_length) {
-            return Ok(false);
+            return Ok(Installation::Deferred);
         }
         intent.remote = Some(row.clone());
         if expected.is_none() {
             vault::parents(self.host.writer(), path).await?;
             self.admit(path, false).await?;
             if !self.can_install(&row, None) {
-                return Ok(false);
+                return Ok(Installation::Deferred);
             }
         }
         let operation = self.host.uuid()?;
+        let mut journaled = journal_early || replay;
+        let mut published = false;
         if !self
             .stage(ResourceStage::ReadAndHash, async {
                 self.admit(path, false).await?;
@@ -141,9 +144,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
                 let journal = async {
                     if !replay && !journal_early {
-                        self.persist(observed, intent.clone().into()).await?;
+                        self.persist(observed.clone(), intent.clone().into())
+                            .await?;
+                        journaled = true;
                         self.admit(path, false).await?;
                     }
+                    if expected.is_some() && !self.still_owned(&intent, &[path]).await? {
+                        return Ok(false);
+                    }
+                    self.check(path, false)?;
                     Ok(self.can_install(&row, prior_length))
                 };
                 let applied = match stage {
@@ -161,6 +170,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 if !applied {
                     return Ok(false);
                 }
+                published = true;
                 if matches!(self.host.writes(path).manifest, Some(Sink::Private { .. })) {
                     return Ok(true);
                 }
@@ -168,14 +178,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             })
             .await?
         {
-            return Ok(false);
+            // After a successful publication an unexpected digest is
+            // ambiguous. Preserve its intent for post-install recovery.
+            return Ok(if published {
+                Installation::Deferred
+            } else if journaled {
+                Installation::retry(previous.and_then(|r| Rescan::declined(intent, r)))
+            } else {
+                Installation::changed(observed)
+            });
         }
         self.admit(path, false).await?;
         self.persist(Some(intent), installed(row)).await?;
         if expected.is_some() {
             self.host.finish_download(operation).await?;
         }
-        Ok(true)
+        Ok(Installation::Applied)
     }
 }
 

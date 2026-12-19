@@ -20,8 +20,7 @@
 - On v3 vaults, when you include a folder or file type again, Synch picks up changes made while it was excluded, even after a restart.
 - On v3 vaults, Synch continues downloading other files when one file needs an unavailable key or is waiting for another file to move. It retries the pending file on the next sync.
 - On v3 vaults, Synch now applies deletions made by v2 clients. It checks that the local file still matches the synced copy before moving it to the vault trash.
-- On v3 vaults, Synch preserves edits made during a download, rename or deletion. It keeps the original in the vault trash during remote renames and deletions and leaves incomplete copies pending.
-
+- On v3 vaults, Synch picks up edits saved just before a remote replacement, rename or deletion, even when Obsidian reports the save late. It keeps the original in the vault trash during remote renames and deletions and leaves incomplete copies pending.
 - On v3 vaults, Synch discards an unfinished download if its read lease expires during verification and starts fresh on the next sync.
 - On v2 vaults, Synch now rechecks file size and modification time before and after reading a file for upload. If either changes, Synch skips that upload and continues syncing other files.
 - Synch retries a scan if a listed settings file or hidden file disappears during the scan, preventing accidental deletions.

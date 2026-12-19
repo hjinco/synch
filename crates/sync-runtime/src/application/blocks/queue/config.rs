@@ -84,22 +84,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         target: Target,
         mode: Mode,
     ) -> Result<bool, H::Error> {
+        let revision = target.revision;
+        let result = self.install_setting(remote, target, mode).await?;
+        self.finish_install(result, revision, self.read_only || mode != Mode::Pull)
+            .await
+    }
+
+    async fn install_setting(
+        &self,
+        remote: &Remote,
+        target: Target,
+        mode: Mode,
+    ) -> Result<Installation, H::Error> {
         let path = &target.path;
         let entry = remote.entry_id;
         let blocks = &self.blocks;
         let host = &blocks.host;
         if host.config_path(path)? != ConfigPath::Enabled || self.excluded(path).await? {
-            return Ok(false);
+            return Ok(Installation::Deferred);
         }
         blocks.admit(path, false).await?;
         let mut resources = target.resources();
         let Some(owners) = self.config_owners(entry, path).await? else {
-            return Ok(false);
+            return Ok(Installation::Deferred);
         };
         let Owners { current, draft } = &owners;
         if let Some(old) = current {
             if old.dirty.is_some() && (mode != Mode::Pull || self.read_only) {
-                return Ok(false);
+                return Ok(Installation::Deferred);
             }
             let same = changes::same_revision(&old.base, &target.row).map_err(H::invalid)?;
             if same
@@ -109,7 +121,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         .as_ref()
                         .is_some_and(|l| !l.deleted && l.hash == target.row.hash))
             {
-                return Ok(true);
+                return Ok(Installation::Applied);
             }
             if old
                 .remote
@@ -121,7 +133,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         if let Some(local) = draft {
             if self.read_only || mode != Mode::Pull {
-                return Ok(false);
+                return Ok(Installation::Deferred);
             }
             resources.entries.push(local.entry_id.clone());
         }
@@ -136,18 +148,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             || !matches!(host.writes(path).manifest, Some(manifest::Sink::Buffered))
             || matches!(target.payload, Payload::Whole(obj) if !host.can_read_whole(obj))
         {
-            return Ok(false);
+            return Ok(Installation::Deferred);
         }
         let previous = if exists {
             let Some(size) = host.verification_size(path).await? else {
-                return Ok(false);
+                return Ok(Installation::Deferred);
             };
             Some(size)
         } else {
             None
         };
         let Some(cost) = blocks.download_cost(&target, previous, Purpose::Other) else {
-            return Ok(false);
+            return Ok(Installation::Deferred);
         };
         let mut attempt = blocks
             .reserved(
@@ -176,11 +188,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let verify_only =
             exists && local.map_or(self.read_only, |l| l.deleted || l.hash != expected);
         if verify_only && target.row.hash.is_some() && target.row.hash != expected {
-            return Ok(false);
+            return Ok(Installation::changed(owners.current));
         }
         let (stage, hash) = blocks.prepare_replacement(remote, &target).await?;
         if verify_only && expected.as_ref() != Some(&hash) {
-            return Ok(false);
+            return Ok(Installation::changed(owners.current));
         }
         let mut row = target.row.clone();
         row.hash = Some(hash.clone());
@@ -188,7 +200,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         self.check()?;
         blocks.admit(path, false).await?;
         if self.config_owners(entry, path).await?.as_ref() != Some(&owners) {
-            return Ok(false);
+            return Ok(Installation::Deferred);
         }
         let _events = self.events.hold([path.as_str()]);
         if expected.as_ref() != Some(&hash) {
@@ -201,7 +213,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     let ready = async {
                         self.check()?;
                         blocks.admit(path, false).await?;
-                        Ok(blocks.host.config_path(path)? == ConfigPath::Enabled)
+                        Ok(
+                            self.config_owners(entry, path).await?.as_ref() == Some(&owners)
+                                && blocks.host.config_path(path)? == ConfigPath::Enabled,
+                        )
                     };
                     let host = &blocks.host;
                     match stage {
@@ -218,7 +233,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 })
                 .await?;
             if !applied {
-                return Ok(false);
+                return Ok(Installation::changed(owners.current));
             }
         } else {
             drop(stage);
@@ -230,7 +245,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             )
             .await?
         {
-            return Ok(false);
+            return Ok(Installation::changed(owners.current));
         }
         blocks.admit(path, false).await?;
         let Owners { current, draft } = owners;
@@ -239,9 +254,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             writes.push(PushWrite::retire_config_draft(draft));
         }
         writes.push(PushWrite::observed(current, installed(row), false));
-        store::run(blocks.tables, Op::CommitPush(writes))
-            .await
-            .map_err(Into::into)
+        Ok(
+            if store::run(blocks.tables, Op::CommitPush(writes))
+                .await
+                .map_err(Into::into)?
+            {
+                Installation::Applied
+            } else {
+                Installation::Deferred
+            },
+        )
     }
 
     async fn config_owners(&self, entry: Id, path: &str) -> Result<Option<Owners>, H::Error> {

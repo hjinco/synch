@@ -3,6 +3,7 @@ import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { expect, it, vi } from "vitest";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
+import { moveVerified } from "./verified-move";
 
 const from = "note.md";
 const target = "moved.md";
@@ -48,6 +49,24 @@ it.each([target, null])("restores a larger save racing capture for %s without re
   expect(await storage.read(from)).toBe("larger save");
 });
 
+it.each([target, null])("can retry %s with the restored edit and keeps the old capture", async to => {
+  const { storage, move } = await setup();
+  const rename = storage.rename.bind(storage);
+  vi.spyOn(storage, "rename").mockImplementationOnce(async (source, capture) => {
+    await storage.write(source, "edit");
+    await rename(source, capture);
+  });
+  expect(await move(to)).toBe(false);
+  expect(await storage.read(from)).toBe("edit");
+  const { files } = await storage.list(".trash");
+  expect(files).toHaveLength(1);
+  const changed = await hashBytes(new TextEncoder().encode("edit"));
+  expect(await moveVerified(storage, from, to, changed, 4, operation)).toBe(true);
+  expect(await storage.exists(from)).toBe(false);
+  expect(await storage.read(files[0])).toBe("edit");
+  if (to) expect(await storage.read(to)).toBe("edit");
+});
+
 it("preserves both a changed capture and a recreated source", async () => {
   const { storage, move } = await setup();
   const rename = storage.rename.bind(storage);
@@ -58,7 +77,12 @@ it("preserves both a changed capture and a recreated source", async () => {
   });
   expect(await move(null)).toBe(false);
   expect(await storage.read(from)).toBe("new");
-  expect(await storage.read((await storage.list(dir)).files[0])).toBe("edit");
+  const [saved] = (await storage.list(".trash")).files;
+  expect(await storage.read(saved)).toBe("edit");
+  const hash = await hashBytes(new TextEncoder().encode("new"));
+  expect(await moveVerified(storage, from, null, hash, 3, operation)).toBe(true);
+  expect(await storage.read(saved)).toBe("edit");
+  expect(await storage.read((await storage.list(dir)).files[0])).toBe("new");
 });
 
 it.each(["before", "after"])("preserves a competing destination saved %s the rename copy", async when => {

@@ -5,6 +5,8 @@ mod download;
 mod legacy;
 pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
 mod pricing;
+mod rescan;
+use rescan::{Installation, Rescan};
 mod retained;
 mod stages;
 pub use pricing::{snapshot_fits, upload_purpose};
@@ -514,6 +516,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             state: record.map(|r| r.state()),
             has_other_owner: rows.flatten().any(|r| r.entry_id != entry),
         })
+    }
+
+    // A durable journal can yield to a store change. Check the identity
+    // again at publication, before the host compares the actual bytes.
+    async fn still_owned(&self, expected: &StateRow, paths: &[&str]) -> Result<bool, H::Error> {
+        let id = expected.entry_id.parse().map_err(H::invalid)?;
+        let owner = self.ownership(id, paths).await?;
+        self.check_generation()?;
+        Ok(!owner.has_other_owner && owner.state.as_ref() == Some(expected))
     }
 
     async fn persist(&self, expected: Option<StateRow>, next: StateInput) -> Result<(), H::Error> {

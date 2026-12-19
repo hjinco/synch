@@ -1,12 +1,20 @@
 //! A path change first records its authenticated remote revision. If the
 //! process stops after the file operation, retry checks the same destination.
 use super::*;
+use crate::{application::pull::PullStore, pull::Marker};
 use download::RevisionMetadata;
 
 pub(super) enum Action {
     Install,
     Done,
     Defer,
+    Rescan(Box<Rescan>),
+}
+
+impl Action {
+    pub(super) fn recheck(scan: Option<Box<Rescan>>) -> Self {
+        scan.map_or(Self::Defer, Self::Rescan)
+    }
 }
 
 enum Incoming<'a> {
@@ -15,18 +23,13 @@ enum Incoming<'a> {
     LegacyDeletion { marked: bool },
 }
 
-impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
-    Queue<'_, H, T, S>
-{
+impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     pub(super) async fn apply_tombstone(
         &self,
         item: Listed,
         replay: &mut selection::Replay,
         settings_only: bool,
-    ) -> Result<bool, H::Error>
-    where
-        S: crate::application::pull::PullStore,
-    {
+    ) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
         if !item.deleted {
             return Err(H::invalid("Expected a tombstone"));
@@ -116,16 +119,72 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .await?
         {
             Action::Done => Ok(true),
-            Action::Defer => Ok(false),
+            Action::Defer | Action::Rescan(_) => Ok(false),
             Action::Install => {
-                blocks
+                let revision = target.revision;
+                let result = blocks
                     .install_authenticated(&remote, target, self.read_only)
-                    .await
+                    .await?;
+                self.finish_install(result, revision, self.read_only).await
             }
         }
     }
 
+    pub(super) async fn finish_install(
+        &self,
+        result: Installation,
+        revision: Revision,
+        read_only: bool,
+    ) -> Result<bool, H::Error> {
+        match result {
+            Installation::Applied => Ok(true),
+            Installation::Deferred => Ok(false),
+            Installation::Recheck(scan) => {
+                self.rescan(*scan, revision, read_only).await?;
+                Ok(false)
+            }
+        }
+    }
+
+    async fn rescan(
+        &self,
+        scan: Rescan,
+        revision: Revision,
+        read_only: bool,
+    ) -> Result<(), H::Error> {
+        if let Some(path) = self.blocks.rescan_source(scan, read_only).await? {
+            // This edit has a known newer remote. Keep it out of the
+            // following push until pull has reconciled the two versions.
+            self.check()?;
+            self.store
+                .save_selection(&[Marker {
+                    entry_id: revision.entry_id.to_string(),
+                    path,
+                    revision: revision.revision,
+                }])
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn resolve(
+        &self,
+        revision: Revision,
+        row: RemoteRow,
+        envelope: &str,
+        incoming: Incoming<'_>,
+    ) -> Result<Action, H::Error> {
+        let action = self
+            .resolve_inner(revision, row, envelope, incoming)
+            .await?;
+        if let Action::Rescan(scan) = action {
+            self.rescan(*scan, revision, self.read_only).await?;
+            return Ok(Action::Defer);
+        }
+        Ok(action)
+    }
+
+    async fn resolve_inner(
         &self,
         revision: Revision,
         mut row: RemoteRow,
@@ -366,16 +425,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .hash
             .clone()
             .ok_or_else(|| H::invalid("Missing local digest"))?;
-        if exists && !host.fits_verification(&source).await? {
-            return Ok(Action::Defer);
-        }
         if exists
-            && blocks
-                .stage(ResourceStage::ReadAndHash, host.local_hash(&source))
-                .await?
-                != hash
+            && (!host.fits_verification(&source).await?
+                || blocks
+                    .stage(ResourceStage::ReadAndHash, host.local_hash(&source))
+                    .await?
+                    != hash)
         {
-            return Ok(Action::Defer);
+            return Ok(Action::recheck(Rescan::source(state)));
         }
         if let Some(to) = destination {
             blocks.admit(to, false).await?;
@@ -405,6 +462,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             None
         };
         let conflict = draft.is_some();
+        let previous = state.remote.clone();
         if !replay {
             let old = state.clone();
             // A v2 install may have no size. Preserve the verified bound
@@ -448,9 +506,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                         if let Some(to) = destination {
                             blocks.admit(to, false).await?;
                         }
-                        if !supported() {
+                        if !supported() || !blocks.still_owned(&state, &[&source, path]).await? {
                             return Ok(false);
                         }
+                        blocks.check(&source, false)?;
                         host.move_checked(&source, destination, &hash, revision)
                             .await
                     })
@@ -458,7 +517,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
         };
         if !applied {
-            return Ok(Action::Defer);
+            return Ok(Action::recheck(
+                previous.and_then(|r| Rescan::declined(state, r)),
+            ));
         }
         self.check()?;
         let next = resolved(&state, &row, !conflict);

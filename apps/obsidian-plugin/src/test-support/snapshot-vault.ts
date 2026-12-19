@@ -26,6 +26,14 @@ export function snapshotVault(mobile: boolean) {
   vault.getFiles = () => [...index.values()];
   const reads: Array<{ api: "vault" | "adapter"; size: number }> = [];
   const binary = storage.readBinary.bind(storage);
+  const rename = storage.rename.bind(storage);
+  let onMove: (() => Promise<void>) | undefined;
+  storage.rename = async (from, to) => {
+    const callback = onMove;
+    onMove = undefined;
+    await callback?.();
+    await rename(from, to);
+  };
   let onRead: (() => Promise<void>) | undefined;
   async function read(api: "vault" | "adapter", path: string) {
     const bytes = await binary(path);
@@ -52,6 +60,7 @@ export function snapshotVault(mobile: boolean) {
     },
     get bypasses() { return bypasses; },
     restore() { Object.assign(Platform, original); },
+    duringNextMove(callback: () => Promise<void>) { onMove = callback; },
     duringNextRead(callback: () => Promise<void>) { onRead = callback; },
     async save(path: string, bytes: Uint8Array, replace = false) {
       await adapter.writeBinary(path, bytes);
