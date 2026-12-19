@@ -53,7 +53,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         target: &Target,
     ) -> Result<Option<Action>, H::Error> {
         let blocks = &self.blocks;
-        let path = &target.path;
+        let base_path = state.base.path.as_deref().unwrap_or(&target.path);
+        let source = state
+            .local
+            .as_ref()
+            .and_then(|l| l.path.as_deref())
+            .unwrap_or(base_path);
+        let path = if target.path == base_path {
+            source
+        } else {
+            &target.path
+        };
+        let replay = state.remote.as_ref() == Some(&target.row);
         // A different root at the very next revision proves that a
         // dispatched write lost the race. A later revision cannot.
         let eligible = state.dirty.as_ref().is_some_and(|p| {
@@ -61,9 +72,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 || p.base_revision.checked_add(1) == Some(remote.revision)
                     && p.v3.as_ref().and_then(|v| v.content_ref) != Some(remote.content_ref)
         });
-        if !eligible || !rules::auto_merge(path) || state.remote.as_ref() == Some(&target.row) {
+        if !eligible
+            || ![source, path, base_path].into_iter().all(rules::auto_merge)
+            || replay && source == path
+        {
             return Ok(None);
         }
+        blocks.admit(source, false).await?;
         blocks.admit(path, false).await?;
         let Some(base) = self
             .retained_base(remote.entry_id, state.base.revision)
@@ -136,31 +151,57 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         let incoming = Box::pin(attempt.verified_bytes(remote, target)).await?;
         let host = &attempt.host;
-        let _guard = attempt
-            .coordinator
-            .acquire(&target.resources(), &[])
-            .await
-            .unwrap();
+        let paths = [base_path, source, path];
+        let mut resources = target.resources();
+        for name in paths {
+            if !resources.paths.iter().any(|p| p == name) {
+                resources.paths.push(name.to_owned());
+            }
+        }
+        let _guard = attempt.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
-        attempt.admit(path, false).await?;
-        let owner = attempt.ownership(remote.entry_id, &[path]).await?;
-        if owner.has_other_owner
-            || owner.state.as_ref() != Some(state)
-            || !host.writer().exists(path).await?
+        for name in paths {
+            attempt.admit(name, false).await?;
+        }
+        let owner = attempt.ownership(remote.entry_id, &paths).await?;
+        if owner.has_other_owner || owner.state.as_ref() != Some(state) {
+            return Ok(Some(Action::Defer));
+        }
+        let source_exists = host.writer().exists(source).await?;
+        if !source_exists && !replay {
+            return Ok(Some(Action::Defer));
+        }
+        if source != path && source_exists && host.writer().exists(path).await?
+            || source != base_path
+                && target.path == base_path
+                && host.writer().exists(base_path).await?
         {
             return Ok(Some(Action::Defer));
         }
-        if !host.fits_verification(path).await? {
-            return Ok(Some(Action::recheck(Rescan::source(state.clone()))));
+        let live = if source_exists { source } else { path };
+        if !source_exists && !host.writer().exists(path).await? {
+            return Ok(None); // Replay a conflict copy or trash capture.
+        }
+        if !host.fits_verification(live).await? {
+            return Ok(if replay {
+                None
+            } else {
+                Some(Action::recheck(Rescan::source(state.clone())))
+            });
         }
         let current = attempt
-            .stage(ResourceStage::Disk, host.source(path))
+            .stage(ResourceStage::Disk, host.source(live))
             .await?;
-        let file = FileDigest::from_buffer(&current);
-        if file.length != length
-            || state.local.as_ref().and_then(|r| r.hash.as_ref()) != Some(&digest(&file.sha256))
+        let local_file = FileDigest::from_buffer(&current);
+        let local_hash = digest(&local_file.sha256);
+        if local_file.length != length
+            || state.local.as_ref().and_then(|r| r.hash.as_ref()) != Some(&local_hash)
         {
-            return Ok(Some(Action::recheck(Rescan::source(state.clone()))));
+            return Ok(if replay {
+                None
+            } else {
+                Some(Action::recheck(Rescan::source(state.clone())))
+            });
         }
         let merged = attempt
             .stage(ResourceStage::Cpu, async {
@@ -179,7 +220,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let file = FileDigest::of(&merged);
         let mut row = target.row.clone();
         row.hash = Some(digest(&FileDigest::of(&incoming).sha256));
-        let mut next = installed(row);
+        let mut next = installed(row.clone());
         let dirty = merged != incoming;
         if dirty {
             attempt
@@ -201,9 +242,68 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             let write = PushWrite::observed(Some(state.clone()), journal.clone().into(), false);
             attempt.write_block(write.queue_block()).await?;
         }
-        let _events = self.events.hold([path.as_str()]);
+        let _events = self.events.hold(paths);
+        if live != path {
+            // Only move once both edits have a clean, admitted merge. Keep
+            // the old edit base until the conditional write also succeeds.
+            if !host.writes(live).rename || !host.writes(path).rename {
+                return Ok(Some(Action::Defer));
+            }
+            let previous = journal.remote.clone();
+            if !replay {
+                let old = journal.clone();
+                journal.remote = Some(row.clone());
+                attempt.persist(Some(old), journal.clone().into()).await?;
+            }
+            attempt.admit(live, false).await?;
+            attempt.admit(path, false).await?;
+            if !attempt.still_owned(&journal, &paths).await?
+                || host.writer().exists(path).await?
+                || !attempt
+                    .stage(
+                        ResourceStage::ReadAndHash,
+                        host.move_checked(live, Some(path), &local_hash, target.revision),
+                    )
+                    .await?
+            {
+                return Ok(Some(Action::recheck(
+                    previous.and_then(|r| Rescan::declined(journal, r)),
+                )));
+            }
+        }
+        if source != path {
+            // The move and conditional write are separate operations. If
+            // the second one loses a race or its receipt, the next scan
+            // must find the editable bytes at the new name on the old base.
+            let mut prior = original.row;
+            prior.hash = state.base.hash.clone();
+            if !replay && let Some(previous) = state.remote.clone() {
+                prior = previous;
+            }
+            let mut aligned = installed(prior);
+            attempt
+                .draft_edit(&mut aligned, remote.entry_id, path, local_file)
+                .await?;
+            let mutation = aligned.dirty.as_ref().map(|p| p.mutation_id.clone());
+            attempt.admit(path, true).await?;
+            if !attempt.still_owned(&journal, &paths).await? {
+                return Ok(Some(Action::Defer));
+            }
+            attempt
+                .write_block(PushWrite::observed(Some(journal), aligned, false).queue_block())
+                .await?;
+            let Some(moved) = attempt.owned(remote.entry_id, &paths).await? else {
+                return Ok(Some(Action::Defer));
+            };
+            if !moved.editable_v3()
+                || moved.dirty.as_ref().map(|p| &p.mutation_id) != mutation.as_ref()
+            {
+                return Ok(Some(Action::Defer));
+            }
+            journal = moved;
+        }
         attempt.admit(path, true).await?;
-        if !host.writes(path).replace_text || !attempt.still_owned(&journal, &[path]).await? {
+        if !host.writes(path).replace_text || !attempt.still_owned(&journal, &paths).await? {
             return Ok(Some(Action::Defer));
         }
         attempt.check(path, true)?;
@@ -233,6 +333,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             return Ok(Some(Action::Defer));
         }
         attempt.admit(path, true).await?;
+        if !dirty && path != target.path {
+            return Ok(Some(attempt.finish_moved(journal, row, path).await?));
+        }
         let write = PushWrite::observed(Some(journal), next, false);
         attempt
             .write_block(if dirty { write.queue_block() } else { write })

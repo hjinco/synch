@@ -35,11 +35,11 @@ impl Rescan {
     pub(super) fn declined(observed: StateRow, previous: RemoteRow) -> Option<Box<Self>> {
         let base = &observed.base;
         let local = observed.local.as_ref()?;
-        // No replay of an ambiguous earlier install, unsent rename or
-        // dispatched upload. Only the original path can still be edited.
+        // A queued rename owns the new local name. Never reopen an
+        // ambiguous earlier install or a dispatched upload.
         if !base.matches_live_source(&previous)
             || local.deleted
-            || local.path != base.path
+            || local.path != base.path && observed.dirty.is_none()
             || local.hash.is_none()
             || observed
                 .dirty
@@ -61,12 +61,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         read_only: bool,
     ) -> Result<Option<String>, H::Error> {
         let Rescan { observed, previous } = scan;
-        let Some(path) = observed.base.path.clone() else {
+        let Some(path) = observed.local.as_ref().and_then(|l| l.path.clone()) else {
             return Ok(None);
         };
         let path = path.as_str();
         let entry = observed.entry_id.parse().map_err(H::invalid)?;
+        let base = observed.base.path.clone();
         let mut paths = vec![path];
+        if let Some(base) = base.as_deref()
+            && base != path
+        {
+            paths.push(base);
+        }
         // A tombstone can follow an unseen rename. Its final name no
         // longer belongs to this entry and may already have a new owner.
         if let Some(to) = observed
@@ -74,7 +80,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .as_ref()
             .filter(|r| !r.deleted)
             .and_then(|r| r.path.as_deref())
-            && to != path
+            && !paths.contains(&to)
         {
             paths.push(to);
         }
@@ -133,7 +139,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         attempt.host.limit_verification(cost.verification_limit);
         let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         attempt.admit(path, false).await?;
-        let owner = attempt.ownership(entry, &[path]).await?;
+        let owner = attempt
+            .ownership(entry, &[path, base.as_deref().unwrap_or(path)])
+            .await?;
         if owner.has_other_owner
             || owner.state.as_ref() != Some(&restored)
             || !attempt.host.writer().exists(path).await?

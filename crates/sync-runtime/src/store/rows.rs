@@ -142,7 +142,15 @@ impl StateRow {
     // A replay and an intervening scan must agree on the same file name
     // even when the final entry transaction has not committed.
     pub(crate) fn conflict_path(&self) -> Option<String> {
-        let path = self.local.as_ref()?.path.as_deref()?;
+        self.conflict_path_for(self.remote.as_ref()?)
+    }
+
+    pub(crate) fn conflict_path_for(&self, remote: &RemoteRow) -> Option<String> {
+        let path = if remote.deleted {
+            self.local.as_ref()?.path.as_deref()?
+        } else {
+            remote.path.as_deref()?
+        };
         let mutation = self
             .dirty
             .as_ref()?

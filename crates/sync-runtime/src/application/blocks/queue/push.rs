@@ -1,10 +1,8 @@
 use super::*;
-use crate::pull::PathFilter;
+use crate::{application::pull::PullStore, pull::PathFilter};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 
-impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
-    Queue<'_, H, T, S>
-{
+impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     pub(in crate::application::blocks) async fn push(
         &self,
         priority: Vec<String>,
@@ -31,6 +29,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         };
         (self.report)(progress)?;
         let mut skip = HashSet::new();
+        let mut claims = None;
         let mut priority = priority.into_iter();
         'drain: loop {
             self.check()?;
@@ -40,7 +39,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             let lookups: Vec<_> = priority.by_ref().take(PAGE).map(Lookup::Id).collect();
             let regular = lookups.is_empty();
-            let Some(edits) = self.pending(lookups, &mut skip).await? else {
+            let Some(edits) = self.pending(lookups, &mut skip, &mut claims).await? else {
                 if regular {
                     break;
                 }
@@ -184,6 +183,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         &self,
         lookups: Vec<Lookup>,
         skip: &mut HashSet<String>,
+        claims: &mut Option<HashSet<String>>,
     ) -> Result<Option<Vec<StateRow>>, H::Error> {
         let lookups = if lookups.is_empty() {
             vec![Lookup::Pending {
@@ -244,6 +244,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 // Leave the original intent in the store. The skip set lets
                 // this drain continue to later pages without retrying it.
                 let path = local.unwrap_or_default();
+                // Only new names can collide with another deferred ID.
+                // Load the claims at most once for this drain, and never
+                // block a move away from an occupied path.
+                if self.store.deferred() && state.base.path.as_deref() != Some(path) {
+                    if claims.is_none() {
+                        *claims = Some(
+                            self.store
+                                .markers()
+                                .await?
+                                .into_iter()
+                                .map(|m| m.path)
+                                .collect(),
+                        );
+                    }
+                    if claims.as_ref().is_some_and(|paths| paths.contains(path)) {
+                        continue;
+                    }
+                }
                 if self.blocks.upload_cost(path, length).is_none() {
                     continue;
                 }

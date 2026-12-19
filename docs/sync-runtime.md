@@ -925,6 +925,33 @@ stage charged while checking the live source and verifying the move.
 For either policy, create the verified remote file only in a vacancy.
 A failed read never authorizes moving the local edit.
 
+### Competing moves
+
+[Compare each name and content change](../crates/sync-runtime/src/application/blocks/queue/changes/plan.rs)
+against the same entry ID and authenticated edit base. For ordinary files,
+apply these rules when a newer revision arrives during a local change.
+
+- If both replicas rename the file, use the first name committed to the
+  server. If only one replica renames it and the other edits it, keep
+  the edit under the new name. [Queue a metadata-only rename](../crates/sync-runtime/src/application/blocks/queue/moves.rs)
+  when the verified bytes already match the current remote revision.
+- If both edit the file, identical edits need no merge. For different
+  edits, try a [three-way merge](#history-and-merges) at the selected
+  name. Verify the original revision at its original path. If the base
+  is missing or the edits overlap, apply the device conflict policy
+  and keep the remote version at its committed name.
+- If the rename commits first, a deletion based on the old name leaves
+  the renamed file intact. If the deletion commits first, keep the
+  original ID deleted. Preserve the local rename as a new conflict copy
+  by default or in vault trash with `prefer-remote`.
+
+Recheck ownership of the original, local and incoming paths under lock.
+An unrelated occupant blocks the move. [Hold the competing upload](../crates/sync-runtime/src/application/blocks/queue/push.rs)
+until the path is free and allow unrelated uploads to continue.
+Record the incoming revision before moving the source. If the app stops
+between moving and merging, verify the bytes at the new path before
+resuming the same revision.
+
 ### Legacy reads
 
 A v3 listing can include [v2 deletions](../crates/sync-runtime/src/application/blocks/legacy.rs).

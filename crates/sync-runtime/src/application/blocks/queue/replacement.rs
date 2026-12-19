@@ -15,9 +15,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         &self,
         remote: &Remote,
         target: &Target,
+        path: &str,
     ) -> Result<(Replacement<H::Bytes, impl Stage<H>, impl Stage<H>>, String), H::Error> {
-        let path = &target.path;
-        self.admit(path, false).await?;
+        self.admit(&target.path, false).await?;
+        if path != target.path {
+            self.admit(path, false).await?;
+        }
         let stage = match target.payload {
             Payload::Direct(block) => {
                 let plain = self.fetch(remote, path, block).await?.into_bytes();
@@ -67,36 +70,61 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         {
             return Ok(Action::Defer);
         }
-        self.admit(path, false).await?;
-        let applied = self
-            .stage(ResourceStage::ReadAndHash, async {
-                let writer = self.host.writer();
-                if writer.exists(path).await? {
-                    return Ok(false);
-                }
-                vault::parents(writer, path).await?;
-                let op = self.host.uuid()?;
-                let journal = async {
-                    self.admit(path, false).await?;
-                    Ok(self.can_install(&row, None) && !writer.exists(path).await?)
-                };
-                let created = match stage {
-                    Replacement::Direct(s) => {
-                        s.publish(&self.host, path, None, op, journal).await?
-                    }
-                    Replacement::Manifest(s) => {
-                        s.publish(&self.host, path, None, op, journal).await?
-                    }
-                    Replacement::Whole(s) => s.publish(&self.host, path, None, op, journal).await?,
-                };
-                Ok(created && self.verified_install(&row, path).await?)
-            })
-            .await?;
-        if !applied {
+        if !self
+            .create_replacement(stage, &row, path, &intent, &[path])
+            .await?
+        {
             return Ok(Action::Defer);
         }
         self.admit(path, false).await?;
         self.persist(Some(intent), installed(row)).await?;
         Ok(Action::Done)
+    }
+
+    pub(super) fn can_create_at(&self, row: &RemoteRow, path: &str) -> bool {
+        let Some(info) = row.v3.as_ref() else {
+            return false;
+        };
+        info.length.is_some_and(|length| {
+            self.host.writes(path).installs(
+                path,
+                info.content_ref,
+                length,
+                None,
+                self.host.reader(),
+            )
+        })
+    }
+
+    pub(super) async fn create_replacement(
+        &self,
+        stage: Replacement<H::Bytes, impl Stage<H>, impl Stage<H>>,
+        row: &RemoteRow,
+        path: &str,
+        intent: &StateRow,
+        paths: &[&str],
+    ) -> Result<bool, H::Error> {
+        self.admit(path, false).await?;
+        self.stage(ResourceStage::ReadAndHash, async {
+            let writer = self.host.writer();
+            if writer.exists(path).await? {
+                return Ok(false);
+            }
+            vault::parents(writer, path).await?;
+            let op = self.host.uuid()?;
+            let journal = async {
+                self.admit(path, false).await?;
+                Ok(self.can_create_at(row, path)
+                    && self.still_owned(intent, paths).await?
+                    && !writer.exists(path).await?)
+            };
+            let created = match stage {
+                Replacement::Direct(s) => s.publish(&self.host, path, None, op, journal).await?,
+                Replacement::Manifest(s) => s.publish(&self.host, path, None, op, journal).await?,
+                Replacement::Whole(s) => s.publish(&self.host, path, None, op, journal).await?,
+            };
+            Ok(created && self.verified_install(row, path).await?)
+        })
+        .await
     }
 }

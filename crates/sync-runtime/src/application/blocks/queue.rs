@@ -15,6 +15,7 @@ mod config;
 mod intent;
 mod merge;
 mod metadata;
+mod moves;
 mod pull;
 mod push;
 mod replacement;

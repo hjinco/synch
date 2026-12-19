@@ -276,6 +276,14 @@ impl Plan {
                         Lookup::LocalPath(path.clone()),
                     ]);
                 }
+                if let Some(path) = observed.local.as_ref().and_then(|l| l.path.as_ref())
+                    && Some(path) != observed.base.path.as_ref()
+                {
+                    keys.extend([
+                        Lookup::RemotePath(path.clone()),
+                        Lookup::LocalPath(path.clone()),
+                    ]);
+                }
                 Reads::for_entries("restore", keys)
             }
             Op::CommitPush(writes) => commit_push::reads(writes),

@@ -498,6 +498,7 @@ fn incomplete_live_roots_and_tombstones_with_content_reject_the_page() {
 }
 
 mod changes;
+mod moves;
 mod scan;
 
 #[test]

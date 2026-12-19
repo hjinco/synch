@@ -3,6 +3,8 @@
 use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
 use download::RevisionMetadata;
+mod plan;
+use plan::{Plan, plan_change};
 
 pub(super) enum Action {
     Install,
@@ -109,7 +111,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         target: Target,
     ) -> Result<bool, H::Error> {
         let blocks = &self.blocks;
-        match self
+        let revision = target.revision;
+        let path = target.path.clone();
+        let applied = match self
             .resolve(
                 target.revision,
                 target.row.clone(),
@@ -118,16 +122,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             )
             .await?
         {
-            Action::Done => Ok(true),
-            Action::Defer | Action::Rescan(_) => Ok(false),
+            Action::Done => true,
+            Action::Defer | Action::Rescan(_) => false,
             Action::Install => {
-                let revision = target.revision;
                 let result = blocks
                     .install_authenticated(&remote, target, self.read_only)
                     .await?;
-                self.finish_install(result, revision, self.read_only).await
+                self.finish_install(result, revision, self.read_only)
+                    .await?
+            }
+        };
+        // The server cannot see encrypted paths. A pending create or
+        // rename here must not publish a second claim during the gap.
+        if !applied && !self.read_only && self.store.deferred() {
+            let local = store::local_at(blocks.tables, &path)
+                .await
+                .map_err(Into::into)?;
+            if local.is_none_or(|r| r.entry_id != revision.entry_id.to_string()) {
+                blocks.admit(&path, false).await?;
+                if blocks.host.writer().exists(&path).await? {
+                    self.hold_edit(revision, path).await?;
+                }
             }
         }
+        Ok(applied)
     }
 
     pub(super) async fn finish_install(
@@ -241,10 +259,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     ) -> Result<Action, H::Error> {
         let blocks = &self.blocks;
         let host = &blocks.host;
-        let path = row
+        let remote_path = row
             .path
-            .as_deref()
+            .clone()
             .ok_or_else(|| H::invalid("Missing revision path"))?;
+        let path = remote_path.as_str();
         let config_delete = row.deleted
             && state.base.path.as_deref() == Some(path)
             && host.config_path(path)? == rules::ConfigPath::Enabled;
@@ -253,14 +272,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Incoming::File(remote, target) => Some((remote, target)),
             Incoming::Deletion | Incoming::LegacyDeletion { .. } => None,
         };
+        let base = state.base.path.as_deref().unwrap_or(path).to_owned();
+        let source = state
+            .local
+            .as_ref()
+            .and_then(|l| l.path.clone())
+            .unwrap_or_else(|| base.clone());
+        let moved = base != source || !row.deleted && base != path;
+        if moved
+            && (host.config_path(&source)? != rules::ConfigPath::Ordinary
+                || host.config_path(&base)? != rules::ConfigPath::Ordinary
+                || !row.deleted && host.config_path(path)? != rules::ConfigPath::Ordinary)
+        {
+            return Ok(Action::Defer);
+        }
         if matches!(plan, Plan::Conflict(_))
             && let Some((remote, target)) = incoming
             && let Some(result) = Box::pin(self.try_merge(&state, remote, target)).await?
         {
             return Ok(result);
         }
-        let replacing =
-            !row.deleted && matches!(plan, Plan::Conflict(_) | Plan::Acknowledge { same: false });
+        let replacing = !row.deleted
+            && matches!(
+                plan,
+                Plan::Conflict(_) | Plan::ReplaceMoved | Plan::Acknowledge { same: false }
+            );
         let candidate = match plan {
             Plan::Finish(action) => return Ok(action),
             Plan::AdvanceDeletion => {
@@ -273,17 +309,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Plan::Conflict(ref name) => Some((host.uuid()?, name.clone())),
             _ => None,
         };
-        let source = state.base.path.as_deref().unwrap_or(path).to_owned();
         // A tombstone can follow an unseen rename. Its final spelling may
         // already belong to another entry. Only touch the installed source.
         let path = if row.deleted { source.as_str() } else { path };
-        let replay = state.remote.as_ref() == Some(&row);
+        // The remote revision always retains its authenticated path. If
+        // only this device renamed the file, install the new content at
+        // the local name and queue a rename of that exact revision.
+        let keep_name =
+            matches!(plan, Plan::KeepName | Plan::ReplaceMoved) && base == path && source != base;
+        let install_path = if keep_name { source.as_str() } else { path };
+        let owned_paths = [base.as_str(), source.as_str(), path];
         let mut resources = Resources {
             entries: vec![row.entry_id.clone()],
             paths: vec![source.clone()],
         };
-        if path != source {
-            resources.paths.push(path.into());
+        for name in [base.as_str(), path] {
+            if !resources.paths.iter().any(|p| p == name) {
+                resources.paths.push(name.into());
+            }
         }
         if let Some((id, name)) = &candidate {
             resources.entries.push(id.to_string());
@@ -293,7 +336,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         // Verify the replacement before moving a pending edit or clearing
         // a pending delete. It stays staged until ownership is durable.
         let replacement = incoming.filter(|_| replacing);
-        if replacing && !blocks.can_install(&row, None) {
+        if replacing && !blocks.can_create_at(&row, install_path) {
             return Ok(Action::Defer);
         }
         let reservation = if matches!(plan, Plan::Acknowledge { .. }) {
@@ -302,7 +345,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             None
         };
         let (bytes, purpose, limit, kind) = if let Some((_, target)) = replacement {
-            let local = if candidate.is_some() {
+            let local = if candidate.is_some() || matches!(plan, Plan::ReplaceMoved) {
                 let Some(size) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
                     return Ok(Action::Defer);
                 };
@@ -310,7 +353,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             } else {
                 0
             };
-            let Some(cost) = blocks.replacement_cost(target, local) else {
+            let check = if moved
+                && state
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.revision == row.revision)
+            {
+                local.max(target.length())
+            } else {
+                local
+            };
+            let Some(cost) = blocks.replacement_cost(target, check) else {
                 return Ok(Action::Defer);
             };
             (
@@ -358,13 +411,15 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let blocks = &attempt;
         let host = &blocks.host;
         let ready = if let Some((remote, target)) = replacement {
-            let (ready, hash) = Box::pin(blocks.prepare_replacement(remote, target)).await?;
+            let (ready, hash) =
+                Box::pin(blocks.prepare_replacement(remote, target, install_path)).await?;
             row.hash = Some(hash);
             Some(ready)
         } else {
             None
         };
-        let can_replace_conflict = || !replacing || blocks.can_install(&row, None);
+        let replay = state.remote.as_ref() == Some(&row);
+        let can_replace_conflict = || !replacing || blocks.can_create_at(&row, install_path);
         if !can_replace_conflict() {
             return Ok(Action::Defer);
         }
@@ -372,9 +427,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         self.check()?;
         blocks.admit(&source, false).await?;
         blocks.admit(path, false).await?;
-        let owner = blocks
-            .ownership(revision.entry_id, &[path, &source])
-            .await?;
+        if base != source && base != path {
+            blocks.admit(&base, false).await?;
+        }
+        let owner = blocks.ownership(revision.entry_id, &owned_paths).await?;
         if owner.has_other_owner {
             return Ok(Action::Defer);
         }
@@ -398,6 +454,44 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let writer = host.writer();
         let exists = writer.exists(&source).await?;
+        if keep_name && writer.exists(&base).await? {
+            return Ok(Action::Defer);
+        }
+        // An unrelated destination must remain untouched, even if it has
+        // the same bytes. Only a journal can prove a previous publication.
+        if replacing
+            && source != install_path
+            && writer.exists(install_path).await?
+            && (!replay || exists)
+        {
+            return Ok(Action::Defer);
+        }
+        if moved
+            && replacing
+            && replay
+            && (!matches!(plan, Plan::Conflict(_)) || source == install_path)
+            && writer.exists(install_path).await?
+            && blocks.matches_incoming(&row, install_path).await?
+        {
+            if let Some((id, name)) = candidate {
+                // A published replacement can be visible at the old local
+                // name while its conflict copy still lacks an entry.
+                blocks.admit(&name, false).await?;
+                if writer.exists(&name).await? {
+                    let Some(hash) = state.local.as_ref().and_then(|l| l.hash.as_deref()) else {
+                        return Ok(Action::Defer);
+                    };
+                    let Some(copy) = blocks.copy_draft(id, &name, hash, limit, true).await? else {
+                        return Ok(Action::Defer);
+                    };
+                    blocks
+                        .commit_move(state, installed(row), Some(copy))
+                        .await?;
+                    return Ok(Action::Done);
+                }
+            }
+            return blocks.finish_moved(state, row, install_path).await;
+        }
         if let Plan::Acknowledge { same } = plan {
             if !same && exists
                 || same
@@ -412,6 +506,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         ) != row.hash)
             {
                 return Ok(Action::Defer);
+            }
+            if moved && let Some(stage) = ready {
+                let _hold = self.events.hold(resources.paths.iter().map(String::as_str));
+                if !replay {
+                    let old = state.clone();
+                    state.remote = Some(row.clone());
+                    blocks.persist(Some(old), state.clone().into()).await?;
+                }
+                if !blocks
+                    .create_replacement(stage, &row, path, &state, &owned_paths)
+                    .await?
+                {
+                    return Ok(Action::Defer);
+                }
+                return blocks.finish_moved(state, row, path).await;
             }
             let next = resolved(&state, &row, same);
             blocks.persist(Some(state), next).await?;
@@ -443,6 +552,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     != hash)
         {
             return Ok(Action::recheck(Rescan::source(state)));
+        }
+        if matches!(plan, Plan::KeepName) {
+            if !exists {
+                return Ok(Action::Defer);
+            }
+            return blocks.finish_moved(state, row, &source).await;
+        }
+        if matches!(plan, Plan::CarryEdit) && source == path {
+            return blocks
+                .carry_edit(state, row, revision.entry_id, length, &hash)
+                .await;
         }
         // The staged replacement and the live source have both been
         // checked. Finish an already published copy even if the device
@@ -484,23 +604,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
         }
         let draft = if let Some((id, name)) = &copy {
-            blocks.admit(name, true).await?;
-            let copy_owner = blocks.ownership(*id, &[name]).await?;
-            if copy_owner.has_other_owner || copy_owner.state.is_some() {
+            let Some(draft) = blocks.copy_draft(*id, name, &hash, length, false).await? else {
                 return Ok(Action::Defer);
-            }
-            Some(
-                blocks
-                    .new_draft(
-                        *id,
-                        name,
-                        FileDigest {
-                            length,
-                            sha256: crate::mutation::parse_digest(&hash).map_err(H::invalid)?,
-                        },
-                    )
-                    .await?,
-            )
+            };
+            Some(draft)
         } else {
             None
         };
@@ -548,7 +655,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         if let Some(to) = destination {
                             blocks.admit(to, false).await?;
                         }
-                        if !supported() || !blocks.still_owned(&state, &[&source, path]).await? {
+                        if !supported() || !blocks.still_owned(&state, &owned_paths).await? {
+                            return Ok(false);
+                        }
+                        if replacing
+                            && exists
+                            && install_path != source
+                            && writer.exists(install_path).await?
+                        {
                             return Ok(false);
                         }
                         blocks.check(&source, false)?;
@@ -564,19 +678,34 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             ));
         }
         self.check()?;
+        if matches!(plan, Plan::CarryEdit) {
+            return blocks
+                .carry_edit(state, row, revision.entry_id, length, &hash)
+                .await;
+        }
+        if moved && let Some(stage) = ready {
+            let published = replay
+                && writer.exists(install_path).await?
+                && blocks.matches_incoming(&row, install_path).await?;
+            if !published
+                && !blocks
+                    .create_replacement(stage, &row, install_path, &state, &owned_paths)
+                    .await?
+            {
+                return Ok(Action::Defer);
+            }
+            if let Some(copy) = draft {
+                blocks
+                    .commit_move(state, installed(row.clone()), Some(copy))
+                    .await?;
+                return Ok(Action::Done);
+            }
+            return blocks.finish_moved(state, row, install_path).await;
+        }
         // Moving the edit to a copy or trash only vacates the source.
         // The remote file is installed after this transaction commits.
         let next = resolved(&state, &row, !replacing);
-        let mut writes = vec![PushWrite::observed(Some(state), next, false)];
-        if let Some(copy) = draft {
-            writes.push(copy);
-        }
-        if !store::run(blocks.tables, Op::CommitPush(writes))
-            .await
-            .map_err(Into::into)?
-        {
-            return Err(H::invalid("Remote change journal changed"));
-        }
+        blocks.commit_move(state, next, draft).await?;
         match ready {
             Some(stage) => Box::pin(blocks.publish_replacement(stage, row)).await,
             None => Ok(Action::Done),
@@ -595,160 +724,6 @@ fn resolved(state: &StateRow, row: &RemoteRow, installed_live: bool) -> StateInp
         remote: Some(row.clone()),
         dirty: None,
     }
-}
-
-enum Plan {
-    Finish(Action),
-    AdvanceDeletion,
-    Acknowledge { same: bool },
-    Move,
-    Conflict(String),
-}
-
-// Resolve identities before acquiring path locks. The exact snapshot is
-// checked again under those locks before any filesystem changes.
-fn plan_change(
-    state: &StateRow,
-    row: &RemoteRow,
-    path: &str,
-    incoming: &Incoming<'_>,
-    config_delete: bool,
-) -> Result<Plan, &'static str> {
-    let base = &state.base;
-    if row.revision <= base.revision {
-        same_revision(base, row)?;
-        return Ok(Plan::Finish(Action::Done));
-    }
-    let source = base.path.as_deref().unwrap_or(path);
-    let replay = state.remote.as_ref() == Some(row);
-    // Publication may have stopped after the local edit was safely
-    // detached. A newer revision can fill the same vacancy. The install
-    // path rechecks ownership and never overwrites an occupied path.
-    if source == path
-        && state.local.is_none()
-        && state.dirty.is_none()
-        && state.remote.as_ref().is_some_and(|r| {
-            !r.deleted
-                && r.path == row.path
-                && r.v3.is_some()
-                && base.revision < r.revision
-                && r.revision < row.revision
-        })
-    {
-        return Ok(if row.deleted {
-            Plan::Acknowledge { same: false }
-        } else {
-            Plan::Finish(Action::Install)
-        });
-    }
-    // V2 released the remote path when recording an excluded move.
-    // Only a marked legacy deletion can use the still-installed source.
-    // The clean v2 identity and source bytes must still match below.
-    let released = matches!(incoming, Incoming::LegacyDeletion { marked: true })
-        && base.v3.is_none()
-        && state.dirty.is_none();
-    if !replay
-        && state.remote.as_ref().is_some_and(|r| {
-            r.revision != base.revision
-                || r.path != base.path && !(released && r.path.is_none())
-                || r.v3 != base.v3
-                || r.blob_id != base.blob_id
-                || r.hash != base.hash
-                || r.deleted != base.deleted
-        })
-    {
-        return Ok(Plan::Finish(Action::Defer));
-    }
-    // A restore and a second deletion can both happen between pulls.
-    if row.deleted
-        && base.deleted
-        && base.revision > 0
-        && state.dirty.is_none()
-        && state.local.as_ref().is_none_or(|local| local.deleted)
-    {
-        return Ok(Plan::AdvanceDeletion);
-    }
-    if !row.deleted
-        && source == path
-        && (state.dirty.is_none()
-            || state.dirty.as_ref().is_some_and(|p| {
-                !p.queued_block
-                    && p.op == Operation::Upsert
-                    && p.v3 == row.v3
-                    && p.hash == row.hash
-                    && p.base_revision.checked_add(1) == Some(row.revision)
-            }))
-    {
-        return Ok(Plan::Finish(Action::Install));
-    }
-    if base.deleted
-        || state.remote.is_none()
-        // v2 can seal the new name after an unsent local rename. v3
-        // always seals the installed name for a direct successor.
-        || matches!(incoming, Incoming::Deletion) && source != path && row.revision == base.revision + 1
-    {
-        return Ok(Plan::Finish(Action::Defer));
-    }
-    let Some(local) = &state.local else {
-        return Ok(Plan::Finish(Action::Defer));
-    };
-    // A pre-upgrade base has no v3 descriptor. Only a clean, fully
-    // identified v2 installation can authorize a deletion.
-    if base.v3.is_none()
-        && (!row.deleted
-            || base.revision == 0
-            || base.path.is_none()
-            || state.dirty.is_some()
-            || local.legacy_identity().is_none()
-            || local.blob_id != base.blob_id)
-    {
-        return Ok(Plan::Finish(Action::Defer));
-    }
-    let same = local.path == row.path && local.hash == row.hash && !row.deleted;
-    let conflict = state.dirty.is_some() && !local.deleted && !same;
-    if let Some(p) = &state.dirty {
-        if p.blocked.is_some()
-            || p.v3.is_none()
-            || p.v3 != local.v3
-            || p.hash != local.hash
-            || p.base_revision != base.revision
-            || p.base_v3 != base.v3
-            || p.base_hash != base.hash
-            || (p.op == Operation::Delete) != local.deleted
-            || !same && !local.deleted && local.path.as_deref() != Some(source)
-        {
-            return Ok(Plan::Finish(Action::Defer));
-        }
-    } else if config_delete && local.deleted && state.editable_v3() {
-        // An unsent deletion was canceled while this category was disabled.
-        // Verify the path is still absent before accepting the remote deletion.
-        return Ok(Plan::Acknowledge { same: false });
-    } else if local.deleted
-        || local.path != base.path
-        || local.hash != base.hash
-        || local.v3 != base.v3
-    {
-        return Ok(Plan::Finish(Action::Defer));
-    }
-    if !row.deleted
-        && source != path
-        && !same
-        && (conflict || local.deleted || row.v3 != base.v3 || row.hash != base.hash)
-    {
-        return Ok(Plan::Finish(Action::Defer));
-    }
-
-    if local.deleted || same {
-        return Ok(Plan::Acknowledge { same });
-    }
-    // Settings prefer the remote revision. Keep the verified edit in
-    // trash instead of publishing a conflict file under a plugin directory.
-    if conflict && !config_delete {
-        return Ok(Plan::Conflict(
-            state.conflict_path().ok_or("Missing conflict path")?,
-        ));
-    }
-    Ok(Plan::Move)
 }
 
 pub(super) fn same_revision(base: &BaseRow, row: &RemoteRow) -> Result<bool, &'static str> {

@@ -730,7 +730,7 @@ fn markdown_pair() -> (Client, Client, Vec<u8>) {
     markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n")
 }
 
-fn markdown_edits(original: &[u8], local: &[u8]) -> (Client, Client, Vec<u8>) {
+pub(super) fn markdown_edits(original: &[u8], local: &[u8]) -> (Client, Client, Vec<u8>) {
     let server = Rc::<Server>::default();
     let sender = Client::new(&server);
     sender.push(0, original).unwrap();

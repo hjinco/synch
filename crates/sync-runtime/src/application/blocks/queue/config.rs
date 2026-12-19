@@ -190,7 +190,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if verify_only && target.row.hash.is_some() && target.row.hash != expected {
             return Ok(Installation::changed(owners.current));
         }
-        let (stage, hash) = blocks.prepare_replacement(remote, &target).await?;
+        let (stage, hash) = blocks
+            .prepare_replacement(remote, &target, &target.path)
+            .await?;
         if verify_only && expected.as_ref() != Some(&hash) {
             return Ok(Installation::changed(owners.current));
         }

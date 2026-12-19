@@ -137,6 +137,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !self.store.deferred() {
             return Ok(false);
         }
+        let local = record.and_then(|row| row.local_path.as_deref());
         let excluded = if self.excluded(path).await? {
             path
         } else if let Some(row) = record
@@ -146,6 +147,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && self.excluded(source).await?
         {
             source
+        } else if let Some(local) = local
+            && local != path
+            && record.and_then(|r| r.base_path.as_deref()) != Some(local)
+            && self.excluded(local).await?
+        {
+            local
         } else {
             return Ok(false);
         };

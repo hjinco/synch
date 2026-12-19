@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E08** alongside
+[engine integration TODO](#engine-integration-todo) at **E09** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -118,11 +118,13 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   cover both policies, binary edits and a restart after publication.
   The existing conflict pane recognizes synced v3 copies. See
   [history and merges](sync-runtime.md#history-and-merges).
-- [ ] **E08. Reconcile competing moves and edits.** Track the entry ID
-  through concurrent renames, rename plus edit, rename plus deletion and
-  an occupied destination. Test both arrival orders on two replicas.
-  Preserve unrelated occupants and use the [metadata-only path](#v3-write-paths)
-  only when the content is unchanged.
+- [x] **E08. Reconcile competing moves and edits.** [Resolve names and edits](../crates/sync-runtime/src/application/blocks/queue/changes/plan.rs)
+  by entry ID. Reuse the [current content](#v3-write-paths) for a rename
+  only after verification. [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/moves.rs)
+  cover late saves, occupied paths and interrupted moves and merges.
+  [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts) exercise both
+  arrival orders for renames, edits, deletions and competing destinations
+  on two replicas. See [competing moves](sync-runtime.md#competing-moves).
 - [ ] **E09. Reconcile stale uploads before retry.** On a stale revision,
   fetch the affected entry, recheck the original base and reconcile any
   newer local save before [retrying the push](../crates/sync-runtime/src/application/blocks/queue/push.rs).
