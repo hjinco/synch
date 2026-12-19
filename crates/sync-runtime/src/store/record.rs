@@ -239,6 +239,7 @@ pub fn count<'a>(records: impl IntoIterator<Item = &'a Record>) -> Progress {
 
 impl Record {
     pub(crate) const RESTORE_INTENT: &'static str = "v3RestoreIntent";
+    pub(super) const UPLOAD_ATTEMPT: &'static str = "v3UploadAttempt";
     pub(super) const QUEUED_BLOCK: &'static str = "queuedBlockMutationId";
 
     pub fn empty(entry_id: String) -> Self {
@@ -315,6 +316,7 @@ impl Record {
 
     pub(super) fn clear_pending(&mut self) {
         self.extra.remove(Self::QUEUED_BLOCK);
+        self.extra.remove(Self::UPLOAD_ATTEMPT);
         self.dirty = false;
         self.pending_mutation_id = None;
         self.pending_op = None;
@@ -334,6 +336,7 @@ impl Record {
     }
 
     fn set_pending_fields(&mut self, mutation: &Mutation) {
+        self.extra.remove(Self::UPLOAD_ATTEMPT);
         let blocked = mutation.status == Some(Status::Blocked);
         self.dirty = true;
         self.pending_mutation_id = Some(mutation.mutation_id.clone());

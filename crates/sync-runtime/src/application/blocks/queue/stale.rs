@@ -16,6 +16,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let Some(p) = &state.dirty else {
             return Ok(true);
         };
+        if !state.matches_upload(self.blocks.vault) {
+            return Ok(false);
+        }
         if row.revision <= state.base.revision {
             return Ok(true);
         }
@@ -36,7 +39,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(true);
         }
         let mut draft = state.clone();
-        draft.dirty.as_mut().unwrap().queued_block = true;
+        draft.dirty.as_mut().unwrap().reopen();
         if !draft.editable_v3() {
             return Ok(true);
         }
@@ -73,7 +76,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 .await?;
             replay.protect(entry, marker);
             self.selection.remember(true);
-            if !direct {
+            if !direct && !state.sending() {
                 // A newer head can hide our accepted revision. A replay is
                 // safe only with the original request inside the receipt window.
                 match self

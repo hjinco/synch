@@ -105,6 +105,45 @@ it("keeps a note moving when the manifest journal runs out of space", async () =
   peer.check();
 });
 
+it("persists an unsent attempt before the Wasm snapshot and replans a later save on restart", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const first = await wasm(server.baseUrl, remote);
+  const { vault, store } = first;
+  const path = "fits.png";
+  const bytes = sample();
+  vault.seedFile(path, bytes);
+  const read = vault.readBytes.bind(vault);
+  const interrupt = vi.spyOn(vault, "readBytes").mockImplementation(async name => {
+    const [rows] = await store.readEntries(["all"]);
+    if (rows.some(row => row.localPath === path && "v3UploadAttempt" in row)) {
+      first.budget.dispose(new Error("Interrupted upload scan"));
+    }
+    return read(name);
+  });
+  expect((await first.device.runtime.syncOnce(undefined)).complete).toBe(false);
+  interrupt.mockRestore();
+  const [[attempt]] = await store.readEntries(["all"]);
+  expect(attempt).toMatchObject({
+    localPath: path, dirty: true, baseRevision: 0, pendingHash: digest(bytes),
+    queuedBlockMutationId: attempt.pendingMutationId,
+    v3UploadAttempt: { operation: attempt.pendingMutationId, partition: 1 },
+  });
+  expect(first.device.network.uploads).toHaveLength(0);
+  await first.close();
+  const changed = bytes.slice();
+  changed[0] ^= 1;
+  vault.seedFile(path, changed);
+  const next = await wasm(server.baseUrl, remote, vault, store);
+  expect((await next.device.runtime.syncOnce(undefined)).complete, String(next.device.errors)).toBe(true);
+  const [[synced]] = await store.readEntries(["all"]);
+  expect(synced).toMatchObject({ baseRevision: 1, baseHash: digest(changed), dirty: false });
+  expect(synced).not.toHaveProperty("v3UploadAttempt");
+  next.check();
+  const receiver = await wasm(server.baseUrl, remote);
+  expect((await receiver.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(digest(await receiver.vault.readBytes(path))).toBe(digest(changed));
+});
+
 it("replays the same declaration after losing the server reply before the first PUT", async () => {
   const remote = await createVault(server.baseUrl, session.cookie);
   const first = await wasm(server.baseUrl, remote);

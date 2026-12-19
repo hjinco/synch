@@ -188,6 +188,7 @@ impl blocks::Host for Direct {
     }
     fn transfer_closed(error: &Self::Error) -> bool {
         transfer_error(error, 409., "upload_closed")
+            || transfer_error(error, 409., "upload_expired")
     }
     fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
         self.policy.host.live.retry_cache()

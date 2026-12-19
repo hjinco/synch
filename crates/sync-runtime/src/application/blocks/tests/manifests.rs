@@ -660,7 +660,11 @@ fn corrupt_previous_manifest_releases_lease_and_keeps_the_base() {
     let root = *old.base.v3.as_ref().unwrap().content_ref.unwrap().root_id();
     s.manifest.objects.borrow_mut().get_mut(&root).unwrap()[20] ^= 1;
     assert!(a.push(1, &bytes).is_err());
-    assert_eq!(a.state(), old);
+    let interrupted = a.state();
+    assert_eq!(interrupted.base, old.base);
+    assert_eq!(interrupted.remote, old.remote);
+    assert!(interrupted.editable_v3());
+    assert!(interrupted.dirty.unwrap().upload_attempt.is_some());
     assert!(s.manifest.lease.borrow().is_none());
     assert_eq!(s.manifest.writes.borrow().len(), 3);
 }

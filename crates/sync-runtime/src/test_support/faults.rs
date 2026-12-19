@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Point {
+    UploadScan,
     JournalSaved,
     FileWritten,
     FileRemoved,

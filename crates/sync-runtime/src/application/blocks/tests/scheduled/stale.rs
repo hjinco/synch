@@ -211,10 +211,12 @@ fn a_crash_after_the_hold_cannot_resend_the_rejected_request() {
     let server = &a.0.server;
     b.edit(b"edit");
     server.reject_once.set(Some("stale_revision"));
-    b.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+    // Save the scan, dispatch and commit, then fail while reopening.
+    b.0.tables.faults.fail(Point::BeforeEntryCommit, 4);
     assert!(push(&b).is_err());
     assert_eq!(b.0.markers.borrow()[0].revision, 2);
     assert!(!b.state().dirty.unwrap().queued_block);
+    b.write(b"later save");
     let next = restart(&b);
     assert_eq!(push(&next).unwrap().mutations_pushed, 0);
     assert_eq!(server.commits.borrow().len(), 2);
@@ -227,7 +229,7 @@ fn a_crash_after_the_hold_cannot_resend_the_rejected_request() {
             .files
             .borrow()
             .values()
-            .any(|bytes| bytes == b"edit")
+            .any(|bytes| bytes == b"later save")
     );
     assert!(next.0.markers.borrow().is_empty());
 }

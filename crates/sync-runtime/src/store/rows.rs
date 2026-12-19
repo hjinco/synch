@@ -89,6 +89,9 @@ pub struct PendingRow {
     /// A local edit queued behind an acknowledgement, never dispatched.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queued_block: bool,
+    /// Internal snapshot guard stored in the entry's extra fields.
+    #[serde(skip)]
+    pub(crate) upload_attempt: Option<Value>,
     pub mutation_id: String,
     pub entry_id: String,
     pub op: Operation,
@@ -136,6 +139,25 @@ pub struct StateRow {
     pub base: BaseRow,
     pub local: Option<Row>,
     pub dirty: Option<PendingRow>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum UploadPhase {
+    Planning,
+    Sending,
+    Committing,
+}
+
+impl PendingRow {
+    pub(crate) fn upload_phase(&self) -> Option<UploadPhase> {
+        serde_json::from_value(self.upload_attempt.as_ref()?["phase"].clone()).ok()
+    }
+
+    pub(crate) fn reopen(&mut self) {
+        self.queued_block = true;
+        self.upload_attempt = None;
+    }
 }
 
 impl StateRow {
@@ -336,6 +358,7 @@ impl Record {
         }
         let status = self.pending_status?;
         Some(PendingRow {
+            upload_attempt: self.extra.get(Record::UPLOAD_ATTEMPT).cloned(),
             queued_block: self.extra.get(Record::QUEUED_BLOCK).and_then(Value::as_str)
                 == self.pending_mutation_id.as_deref(),
             mutation_id: self.pending_mutation_id.clone()?,

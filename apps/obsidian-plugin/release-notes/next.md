@@ -16,7 +16,7 @@
 
 - Synch loads its sync engine faster on devices with built-in Base64 decoding for byte arrays.
 - After a vault upgrades to v3, Synch resumes unsent edits, renames and deletions. It also retries files blocked by the old file size limit.
-- On v3 vaults, Synch can resume interrupted attachment uploads without resending blocks the server already received.
+- On v3 vaults, if Obsidian closes while preparing an upload, Synch checks for your latest save when it restarts. It resumes interrupted transfers without resending blocks the server confirmed it received.
 - On v3 vaults, Synch can now reuse unchanged blocks when a large attachment is replaced with a smaller file, even if the previous version had more than 4,096 blocks.
 - On v2 and v3 vaults, Synch can scan, upload and update files that exceed the usual sync memory budget. Large files may use extra memory and temporarily pause other transfers.
 

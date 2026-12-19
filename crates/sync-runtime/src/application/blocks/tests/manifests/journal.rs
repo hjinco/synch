@@ -193,3 +193,58 @@ fn a_save_before_or_during_resumption_is_editable_after_confirmed_cancellation()
         );
     }
 }
+
+#[test]
+fn a_cursor_from_another_attempt_cannot_resume_declarations() {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    let bytes = sample();
+    server.manifest.lose_declaration.set(true);
+    assert_eq!(client.push(0, &bytes), Err("lost declaration".into()));
+    let state = client.state();
+    let p = state.dirty.as_ref().unwrap();
+    let key = (
+        state.entry_id.clone(),
+        p.mutation_id.clone(),
+        "cursor".into(),
+    );
+    let mut parts = client.0.tables.uploads.borrow_mut();
+    let cursor = parts.get_mut(&key).unwrap();
+    let mut saved: Value = serde_json::from_str(cursor).unwrap();
+    assert_eq!(saved["attempt"], *p.upload_attempt.as_ref().unwrap());
+    saved["attempt"]["operation"] = json!(id(999));
+    *cursor = saved.to_string();
+    drop(parts);
+    assert_eq!(
+        client.push(0, &bytes),
+        Err("Mismatched manifest journal".into())
+    );
+    assert_eq!(client.state(), state);
+    assert!(server.manifest.writes.borrow().is_empty());
+    assert!(server.commit.borrow().is_null());
+}
+
+#[test]
+fn a_transient_rescan_failure_keeps_the_declared_transfer() {
+    let server = Rc::default();
+    let first = Client::new(&server);
+    use crate::test_support::faults::Point;
+    let bytes = sample();
+    server.manifest.lose_declaration.set(true);
+    assert!(first.push(0, &bytes).is_err());
+    let original = first.state();
+    let next = Client::new(&server);
+    first.0.tables.reopen_into(&next.0.tables);
+    next.0.tables.faults.fail(Point::UploadScan, 1);
+    assert_eq!(
+        next.push(0, &bytes),
+        Err("injected failure at UploadScan".into())
+    );
+    assert_eq!(next.state(), original);
+    assert!(!server.cancelled.get());
+    assert_eq!(next.push(0, &bytes), Ok(33));
+    assert_eq!(
+        server.commit.borrow()["mutationId"],
+        original.dirty.unwrap().mutation_id
+    );
+}

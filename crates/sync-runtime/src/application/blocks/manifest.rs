@@ -19,45 +19,41 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) async fn push_manifest(
         &self,
         target: File,
-        old: Option<StateRow>,
+        old: StateRow,
         manifest: Manifest,
         origins: Vec<Origin>,
         mut source: impl Source<Error = H::Error, Bytes = H::Bytes>,
     ) -> Result<u64, H::Error> {
-        let path = &target.path;
-        let entry = target.revision.entry_id;
         let Some(ContentRef::Manifest(id)) = target.revision.content_ref else {
             return Err(H::invalid("Manifest root required"));
         };
         let cipher = self.host.cipher().v3(self.vault, self.version);
         let transfer = http::Upload {
-            transfer: self.host.uuid()?,
+            transfer: old.upload_id().map_err(H::invalid)?,
             root: id,
         };
         let sealed = self
             .crypto(cipher.seal_for_commit(target.revision, &target.metadata()))
             .await?;
-        let resources = target.edit_resources(old.as_ref());
-        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.admit(path, true).await?;
-        if self.edit_snapshot(entry, path, old.as_ref()).await? != old {
-            return Err(H::invalid("Manifest edit changed"));
-        }
-        self.stage(ResourceStage::Disk, source.check_open()).await?;
-        let (pending, fresh) = self
-            .journal(&target, old, transfer.transfer, &sealed)
-            .await?;
-        drop(guard);
-        let journal = journal::Journal::new(self, transfer, &sealed);
+        let resources = target.edit_resources(Some(&old));
+        let (write, mut pending) = self.dispatch(&target, old.clone(), transfer.transfer, &sealed);
+        let fresh = upload::Fresh { legacy: None };
+        let journal = journal::Journal::new(self, transfer, &sealed, &pending);
         let mut upload = Transfer::new(self, &target, transfer, &manifest, journal, &source);
-        // Before BEGIN there can be no remote receipt or outstanding PUT.
-        let plan = match Box::pin(upload.prepare(origins, &fresh)).await {
+        // Parts are still owned by an editable draft. Only publish the
+        // dispatch marker once the entire declaration is durable.
+        let plan = match Box::pin(upload.prepare(origins)).await {
             Ok(plan) => plan,
             Err(error) => {
-                self.restore_fresh(&target, &pending, fresh).await?;
+                self.restore_fresh(&target, &old, fresh).await?;
                 return Err(error);
             }
         };
+        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.verify_plan(&target, &old).await?;
+        self.stage(ResourceStage::Disk, source.check_open()).await?;
+        self.write_block(write).await?;
+        drop(guard);
         let result = Box::pin(upload.run(plan)).await;
         source.release_bytes();
         if let Err(error) = result {
@@ -71,35 +67,27 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             return Err(error);
         }
-        self.publish_manifest(&target, transfer, &sealed, &pending, &source, Some(fresh))
-            .await?
-            .map_err(|e| self.host.rejected(e))
+        self.publish_upload(
+            &target,
+            transfer,
+            &sealed,
+            &mut pending,
+            &source,
+            Some(fresh),
+        )
+        .await?
+        .map_err(|e| self.host.rejected(e))
     }
 
     pub(super) async fn recover_manifest(
         &self,
         target: &File,
         transfer: http::Upload,
-        pending: &StateRow,
+        pending: &mut StateRow,
         scope: Scope,
     ) -> Result<Option<u64>, H::Error> {
         let path = &target.path;
-        let p = pending
-            .dirty
-            .as_ref()
-            .ok_or_else(|| H::invalid("Missing manifest journal"))?;
-        let cipher = self.host.cipher().v3(self.vault, self.version);
-        let (sealed, meta) = self
-            .crypto(cipher.reopen_for_commit(target.revision, &p.encrypted_metadata))
-            .await?;
-        let row = target.row(p.created_at);
-        if meta != target.metadata()
-            || p.hash != row.hash
-            || p.v3 != row.v3
-            || !self.receipt_valid(p.created_at)
-        {
-            return Err(H::invalid("Reconcile pending manifest revision"));
-        }
+        let sealed = self.reopen_upload(target, pending).await?;
         let request = transfer.status(None, None).map_err(H::invalid)?;
         self.admit(path, true).await?;
         let mut unfinished = None;
@@ -109,6 +97,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Ok(Reply::Json(status)) if transfer::matches_root(&status, transfer) => {
                 match status["phase"].as_str() {
                     Some("sealed") if transfer::complete(&status, transfer) => {}
+                    Some("open") if pending.committing() => {
+                        return Err(H::invalid("Unexpected open transfer after commit"));
+                    }
                     Some("open") if transfer::complete(&status, transfer) => {
                         // The manifest PUT completed before the connection closed.
                         let Reply::Json(reply) =
@@ -129,47 +120,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
             _ => return Err(H::invalid("Wrong manifest transfer")),
         };
-        let mut journal = journal::Journal::new(self, transfer, &sealed);
+        let mut journal = journal::Journal::new(self, transfer, &sealed, pending);
         let saved = if unfinished.is_some() {
             journal.restore(target).await?
         } else {
             None
         };
-        // Only a missing root on an open transfer proves we can roll back.
-        // Never discard an ambiguous sealed mutation or a receipt lookup.
-        let rollback = if unfinished.is_some() {
+        // Older journals need proof of an open transfer. New journals
+        // distinguish a sealed upload from a possibly submitted commit.
+        let rollback = if unfinished.is_some() || pending.sending() {
             journal.rollback(pending).await?
         } else {
             None
         };
-        let mut source = match self
-            .stage(
-                ResourceStage::Disk,
-                self.host.upload_source(self.grant()?, path, target.file),
-            )
-            .await
-        {
-            Ok(source) => source,
-            Err(error) => {
-                if let Some(fresh) = rollback {
-                    self.cancel_fresh(target, transfer, pending, fresh).await?;
-                }
-                return Err(error);
-            }
+        let Some(mut source) = self.resume_source(target, scope).await? else {
+            return self
+                .recover_changed(target, transfer, &sealed, pending, rollback)
+                .await;
         };
-        let plan = self
-            .stage(ResourceStage::ReadAndHash, source.plan(scope, None))
-            .await;
-        if !matches!(&plan, Ok(root @ plan::Root::Manifest { .. }) if root.file() == target.file) {
-            source.release_bytes();
-            if let Some(fresh) = rollback {
-                self.cancel_fresh(target, transfer, pending, fresh).await?;
-            }
-            return Err(plan
-                .err()
-                .unwrap_or_else(|| H::invalid("Manifest source changed")));
-        }
-        drop(plan);
+        self.verify_plan(target, pending).await?;
         if let Some(status) = unfinished {
             let result = if let Some((manifest, saved)) = saved {
                 let upload = Transfer::new(self, target, transfer, &manifest, journal, &source);
@@ -200,60 +169,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         source.release_bytes();
         match self
-            .publish_manifest(target, transfer, &sealed, pending, &source, rollback)
+            .publish_upload(target, transfer, &sealed, pending, &source, rollback)
             .await?
         {
             Ok(cursor) => Ok(Some(cursor)),
-            Err(e) if receipt_only && e.code == "invalid_upload" => Ok(None),
+            Err(e) if receipt_only && self.rejected_upload(pending, &e) => Ok(None),
             Err(e) => Err(self.host.rejected(e)),
         }
-    }
-
-    async fn publish_manifest(
-        &self,
-        target: &File,
-        transfer: http::Upload,
-        sealed: &SealedRevision,
-        pending: &StateRow,
-        source: &impl Source<Error = H::Error>,
-        fresh: Option<upload::Fresh>,
-    ) -> Result<Result<u64, ServerRejection>, H::Error> {
-        let path = &target.path;
-        let resources = target.edit_resources(Some(pending));
-        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-        self.admit(path, true).await?;
-        if self
-            .edit_snapshot(target.revision.entry_id, path, Some(pending))
-            .await?
-            .as_ref()
-            != Some(pending)
-        {
-            return Err(H::invalid("Manifest edit changed"));
-        }
-        if let Err(e) = self.stage(ResourceStage::ReadAndHash, source.check()).await {
-            drop(guard);
-            if let Some(fresh) = fresh {
-                self.cancel_fresh(target, transfer, pending, fresh).await?;
-            }
-            return Err(e);
-        }
-        self.check(path, true)?;
-        drop(guard);
-        let accepted = self
-            .commit_transfer(transfer.transfer, sealed, pending)
-            .await?;
-        if accepted.is_ok() {
-            let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
-            self.admit(path, true).await?;
-            self.acknowledge(
-                pending.clone(),
-                target.row(self.host.now()),
-                target.revision.entry_id,
-                true,
-            )
-            .await?;
-        }
-        Ok(accepted)
     }
 
     pub(super) async fn plan_upload(

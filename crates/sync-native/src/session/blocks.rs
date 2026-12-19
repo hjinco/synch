@@ -96,7 +96,7 @@ impl blocks::Host for Direct {
         matches!(error, Error::Remote{status:Some(404),code,realtime:false,..} if code=="upload_not_found")
     }
     fn transfer_closed(error: &Self::Error) -> bool {
-        matches!(error, Error::Remote{status:Some(409),code,realtime:false,..} if code=="upload_closed")
+        matches!(error, Error::Remote{status:Some(409),code,realtime:false,..} if code=="upload_closed" || code=="upload_expired")
     }
     fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
         self.policy.host.live.retry_cache()

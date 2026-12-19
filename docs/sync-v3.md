@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E16** alongside
+[engine integration TODO](#engine-integration-todo) at **E17** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -184,12 +184,13 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts) also cover a
   [restore](../crates/sync-runtime/src/application/blocks/restore.rs)
   selected from a v2 listing and a reconnect with only a size warning.
-- [ ] **E16. Recover interrupted planning and dispatch.** Persist operation
-  ID, source identity, base revision, key versions and partition version
-  before scanning the upload source. Bind the [declaration journal](#client-declaration-journal)
-  to that attempt. Interrupt scanning, declaration and commit separately.
-  Reject late results if the source, reference or key version no longer
-  matches. Verify that a retry reuses only confirmed work.
+- [x] **E16. Recover interrupted planning and dispatch.** The [upload attempt](../crates/sync-runtime/src/application/blocks/attempt.rs)
+  pins the source, base, keys, partition version and operation before scanning.
+  The [declaration journal](#client-declaration-journal) belongs to that operation.
+  [Restart tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/attempts.rs)
+  interrupt scanning, dispatch and commit. [Declaration tests](../crates/sync-runtime/src/application/blocks/tests/manifests/journal.rs)
+  cover lost replies and mismatched cursors. A [Wasm restart](../tests/sync-e2e/fixed/transfers.test.ts)
+  checks a same-size save with an unchanged timestamp.
 - [ ] **E17. Recover installations outside the next listing.** Reopen
   [pending installs, moves and conflict copies](#interruption-and-installation)
   when the next page omits the entry or a newer revision supersedes it.
@@ -240,8 +241,9 @@ and [Obsidian](../apps/obsidian-plugin/src/adapters/dexie-store/plan-index.ts)
 scratch indexes belong to a single attempt. Obsidian removes them after
 planning and reclaims abandoned scans after 24 hours on the next scratch open.
 
-Resume at a committed block boundary only after revalidating the source.
-Defer unknown format versions without touching the installed file.
+Restart an interrupted scan from byte zero. Resume a transfer only after
+revalidating the source and checking the server’s progress. Defer unknown
+format or partition versions without touching the installed file.
 
 ### E2EE
 
@@ -342,8 +344,20 @@ pressure and cancellation on real devices during [V09](sync-runtime.md#phase-2-i
 checks the transfer and revalidates the source. For an open transfer with
 a missing root, the [journal](#client-declaration-journal) identifies the
 next work. A changed file can return to the edit queue after cancellation.
-A complete root can be sealed. A sealed transfer or a receipt lookup keeps
-the original mutation ID and encrypted metadata.
+A complete root can be sealed. If the source changed while the attempt
+was still sending, cancel the previous transfer before replacing the edit.
+Once a commit could have been sent, keep the original mutation ID and
+encrypted metadata until an acknowledgement, authenticated echo or
+definitive rejection resolves it.
+
+If the source changed after the commit marker was written, first cancel
+the transfer. [Cancellation](../apps/api/src/server/engine/application/transfers/session.ts)
+preserves completed commits. After cancellation succeeds, replay the exact
+request within the receipt window. The [server](../apps/api/src/server/engine/application/entries/commit-v3.ts)
+checks the receipt first. An accepted receipt advances the base and keeps
+the later save queued. An identity-checked `invalid_upload` or
+`upload_expired` rejection within that window reopens the edit. If
+cancellation or receipt lookup is inconclusive, keep the original journal.
 
 If the server still needs a previously attempted object, retry only the
 original ciphertext after checking its length and digest. If those bytes
@@ -378,15 +392,32 @@ its logical length when known. Manifest size cannot predict assembled size.
 
 ### Client declaration journal
 
-Before opening a transfer, the [journal](../crates/sync-runtime/src/application/blocks/manifest/journal.rs)
+The [entry transaction](../crates/sync-runtime/src/store/ops/commit_push.rs)
+records three phases in the local `v3UploadAttempt` field. The guard binds
+the operation to the vault, entry, source path, length and digest, base
+revision, references, sealed metadata, key versions and partition version.
+The guard stays local and detects mismatches across restarts.
+Replaying a revision still requires authenticating the encrypted metadata.
+
+1. **Planning** starts before opening the source for partitioning. The draft
+   remains editable. A new scan uses a new ID and discards unfinished parts.
+   The next file scan rechecks the digest even when size and mtime match.
+2. **Sending** starts after the final root and any declaration parts are
+   durable. A conditional write replaces the provisional reference and
+   keeps the same ID. A newer edit prevents the old plan from dispatching.
+3. **Committing** starts after verifying the live file and before sending
+   the first commit. A lost reply follows [receipt recovery](#upload-retry-and-commit).
+   Treat older dispatched records without a phase as potentially committed.
+
+Before opening a manifest transfer, the [journal](../crates/sync-runtime/src/application/blocks/manifest/journal.rs)
 stores each parent separately in [SQLite](../crates/sync-native/src/store/schema.sql)
 or [Dexie](../apps/obsidian-plugin/src/adapters/dexie-store/database.ts).
 Each part is limited to 384 KiB. The plan records the encoded indexes,
 reuse decisions, sorted child IDs, kinds, lengths, creation intent and new
 page counts. The last write binds the plan checksums to the vault, transfer,
-root and sealed metadata. Replacing or clearing the pending mutation retires
-its parts in the same transaction. A failed preparation restores the local
-edit before any upload request.
+root, sealed metadata and sending attempt. Replacing or clearing the pending
+mutation retires its parts in the same transaction. A failed preparation
+restores the local edit before any upload request.
 
 The [uploader](../crates/sync-runtime/src/application/blocks/manifest/transfer.rs)
 declares children in batches of 256 before the first object PUT. It can

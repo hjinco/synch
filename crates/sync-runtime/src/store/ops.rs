@@ -116,6 +116,11 @@ impl Draft {
         }
         let mut record = record.map(Record::normalized);
         if let Some(next) = &mut record
+            && !next.has_pending()
+        {
+            next.extra.remove(Record::UPLOAD_ATTEMPT);
+        }
+        if let Some(next) = &mut record
             && self
                 .get(id)
                 .is_some_and(|old| next.base_revision > old.base_revision)
@@ -216,10 +221,11 @@ impl Draft {
             writes.progress.add(Progress::delta(previous, next));
             let Some(previous) = previous else { continue };
             if let Some(mutation) = &previous.pending_mutation_id
-                && matches!(
-                    previous.pending_v3.as_ref().and_then(|v| v.content_ref),
-                    Some(sync_content::ContentRef::Manifest(_))
-                )
+                && (previous.extra.contains_key(Record::UPLOAD_ATTEMPT)
+                    || matches!(
+                        previous.pending_v3.as_ref().and_then(|v| v.content_ref),
+                        Some(sync_content::ContentRef::Manifest(_))
+                    ))
                 && (next.and_then(|r| r.pending_mutation_id.as_ref()) != Some(mutation)
                     || next
                         .and_then(|r| r.extra.get(Record::QUEUED_BLOCK))

@@ -222,7 +222,7 @@ impl Host for Client {
         error == "upload_not_found"
     }
     fn transfer_closed(error: &String) -> bool {
-        error == "upload_closed"
+        error == "upload_closed" || error == "upload_expired"
     }
     fn cache(&self) -> Result<Rc<crate::memory::RetryCache<Vec<u8>, String>>, String> {
         Ok(self.0.cache.clone())
@@ -368,6 +368,14 @@ impl Host for Client {
         }
         manifests::Sink::open(self, grant, file)
     }
+    async fn yield_upload(&self) -> Result<(), String> {
+        self.0
+            .tables
+            .faults
+            .hit(crate::test_support::faults::Point::UploadScan)
+            .await?;
+        self.budget().check()
+    }
     async fn upload_source(
         &self,
         grant: &crate::memory::ContentReservation<Self::Bytes, Self::Error>,
@@ -432,6 +440,11 @@ impl Host for Client {
             ack["restoredFromVersionId"] = m["versionId"].clone();
         }
         s.commit.replace(m);
+        self.0
+            .tables
+            .faults
+            .hit(crate::test_support::faults::Point::ServerCommitted)
+            .await?;
         if let Some(status) = s.manifest_status.take() {
             s.status.replace(status);
         }
@@ -684,14 +697,39 @@ fn missing_block_reuses_only_the_original_ciphertext() {
     let a = Client::new(&s);
     assert!(a.push(0, b"note").is_err());
     let bytes = s.body.borrow().clone();
-    let b = Client::new(&s);
-    a.0.tables.reopen_into(&b.0.tables);
-    assert!(b.push(0, b"note").is_err());
     assert_eq!(s.puts.get(), 1);
     s.open.set(false);
     assert_eq!(a.push(0, b"note"), Ok(33));
     assert_eq!(s.puts.get(), 2);
     assert_eq!(*s.body.borrow(), bytes);
+}
+
+#[test]
+fn an_open_block_without_retry_bytes_requires_confirmed_cancellation_and_fresh_ids() {
+    let s = Rc::<Server>::default();
+    s.open.set(true);
+    let a = Client::new(&s);
+    assert!(a.push(0, b"note").is_err());
+    let old = a.state();
+    let bytes = s.body.borrow().clone();
+    let b = Client::new(&s);
+    a.0.tables.reopen_into(&b.0.tables);
+    b.0.next.set(500);
+    s.open.set(false);
+    s.cancel_error.set(true);
+    assert_eq!(b.push(0, b"note"), Err("lost cancellation".into()));
+    assert_eq!(b.state(), old);
+    assert_eq!(s.puts.get(), 1);
+    s.cancel_error.set(false);
+    assert_eq!(b.push(0, b"note"), Ok(33));
+    assert!(s.cancelled.get());
+    assert_eq!(s.puts.get(), 2);
+    assert_ne!(
+        s.commit.borrow()["mutationId"],
+        old.upload_id().unwrap().to_string()
+    );
+    assert_ne!(b.state().base.v3, old.dirty.unwrap().v3);
+    assert_ne!(*s.body.borrow(), bytes);
 }
 
 #[test]
@@ -770,7 +808,11 @@ fn missing_transfer_needs_a_definitive_rejection_before_changing_ids() {
         s.status_error.set(Some("upload_not_found"));
         s.reject_once.set(Some("mutation_conflict"));
         assert_eq!(b.push(0, &bytes), Err("mutation_conflict".into()));
-        assert_eq!(b.state().dirty.unwrap(), old);
+        let mut lookup = b.state().dirty.unwrap();
+        assert_eq!(lookup.upload_phase(), Some(store::UploadPhase::Committing));
+        // Only the phase guard changed. Replay keeps the exact wire request.
+        lookup.upload_attempt.clone_from(&old.upload_attempt);
+        assert_eq!(lookup, old);
         assert_eq!(s.puts.get(), 1);
         s.reject_once.set(Some("invalid_upload"));
         assert_eq!(b.push(0, &bytes), Ok(33));

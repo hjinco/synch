@@ -11,6 +11,8 @@ pub struct PushWrite {
     #[serde(skip)]
     queue_block: bool,
     #[serde(skip)]
+    upload_attempt: Option<Value>,
+    #[serde(skip)]
     retire: bool,
     /// The snapshot the write was prepared from, or `null` for a new entry.
     #[serde(deserialize_with = "Expected::from_host")]
@@ -63,6 +65,7 @@ impl PushWrite {
     pub(crate) fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
         Self {
             queue_block: false,
+            upload_attempt: None,
             retire: false,
             expected: Expected::Observed(expected.map(Box::new)),
             next,
@@ -94,6 +97,27 @@ impl PushWrite {
             Self::observed(Some(expected), next, false).queue_block(),
             state,
         )
+    }
+
+    /// Keep the projection used for the next CAS identical to the entry
+    /// written by apply, including the unsent -> dispatched transition.
+    pub(crate) fn upload(
+        expected: Option<StateRow>,
+        next: StateInput,
+        phase: crate::store::UploadPhase,
+        vault: sync_content::v3::Id,
+    ) -> (Self, StateRow) {
+        let mut state = Record::from_state(&next).state();
+        let mut write = Self::observed(expected, next, false);
+        write.queue_block = phase == crate::store::UploadPhase::Planning;
+        state.dirty.as_mut().unwrap().queued_block = write.queue_block;
+        write.upload_attempt = Some(
+            state
+                .upload_binding(vault, phase)
+                .expect("complete upload edit"),
+        );
+        state.dirty.as_mut().unwrap().upload_attempt = write.upload_attempt.clone();
+        (write, state)
     }
 
     // The expected snapshot is checked inside the transaction. An unchanged
@@ -170,6 +194,15 @@ pub(super) fn apply(
         }
         // Both native and JS stores preserve extra fields. Bind this marker to
         // one mutation so unrelated writes can never mark a later upload unsent.
+        let replaced = record.pending_mutation_id.as_ref()
+            != current.and_then(|r| r.pending_mutation_id.as_ref());
+        if let Some(attempt) = &write.upload_attempt {
+            record
+                .extra
+                .insert(Record::UPLOAD_ATTEMPT.into(), attempt.clone());
+        } else if replaced || write.queue_block {
+            record.extra.remove(Record::UPLOAD_ATTEMPT);
+        }
         if write.queue_block {
             let id = record
                 .pending_mutation_id
@@ -178,9 +211,7 @@ pub(super) fn apply(
             record
                 .extra
                 .insert(Record::QUEUED_BLOCK.into(), Value::String(id.clone()));
-        } else if record.pending_mutation_id.as_ref()
-            != current.and_then(|r| r.pending_mutation_id.as_ref())
-        {
+        } else if replaced || write.upload_attempt.is_some() {
             record.extra.remove(Record::QUEUED_BLOCK);
         }
         draft.set(&write.next.entry_id, Some(record));

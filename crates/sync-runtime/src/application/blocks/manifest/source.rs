@@ -82,7 +82,7 @@ pub trait SnapshotHost: Host {
 }
 
 /// A host-admitted snapshot. The planner verifies its digest against the
-/// queued edit before any journal write or content transfer.
+/// queued edit before any declaration or content transfer.
 pub struct Buffered<H: SnapshotHost> {
     host: H,
     path: String,
@@ -272,7 +272,7 @@ where
                 closed?;
                 return Ok(root);
             }
-            // No journal or declaration exists yet. Discard every provisional
+            // The attempt is still an unsent draft. Discard every provisional
             // decision and partition the same snapshot without a base.
             closed?;
             self.pages = Pages::default();

@@ -110,12 +110,7 @@ impl<
         Ok(plan)
     }
 
-    pub(super) async fn prepare(
-        &mut self,
-        origins: Vec<Origin>,
-        fresh: &upload::Fresh,
-    ) -> Result<Plan, H::Error> {
-        self.journal.backup(fresh).await?;
+    pub(super) async fn prepare(&mut self, origins: Vec<Origin>) -> Result<Plan, H::Error> {
         let mut hashes = Vec::new();
         let mut objects = 1; // root
         let children = match self.manifest.members() {

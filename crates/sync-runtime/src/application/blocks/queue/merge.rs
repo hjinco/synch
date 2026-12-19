@@ -203,7 +203,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if let Some(p) = journal.dirty.as_mut()
             && !p.queued_block
         {
-            p.queued_block = true;
+            p.reopen();
             let write = PushWrite::observed(Some(state.clone()), journal.clone().into(), false);
             attempt.write_block(write.queue_block()).await?;
         }

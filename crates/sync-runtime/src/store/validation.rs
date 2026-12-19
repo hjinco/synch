@@ -1,10 +1,54 @@
 //! Reject ambiguous v3 state before a host publishes it. Old rows can
 //! still be incomplete and are read under the legacy rules.
+use super::UploadPhase;
 use super::{Invalid, Mutation, Reconcile, Record, RevisionInfo, StateInput, StateRow};
 use crate::Operation;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sync_content::v3::{EncryptedRevision, Id, KeyVersion};
 
 impl StateRow {
+    /// Bind only stable source and revision fields. A host may refresh its
+    /// stat cache independently of the upload. The sealed revision is still
+    /// authenticated separately before any replay.
+    pub(super) fn upload_binding(
+        &self,
+        vault: Id,
+        phase: UploadPhase,
+    ) -> Option<serde_json::Value> {
+        let p = self.dirty.as_ref()?;
+        let local = self.local.as_ref()?;
+        if p.queued_block != (phase == UploadPhase::Planning) {
+            return None;
+        }
+        let partition = sync_content::v3::PARTITION_VERSION;
+        // A concurrent pull can journal a newer remote head while this
+        // draft still names the old base. Only a push requires them to match.
+        let snapshot = serde_json::to_vec(&(
+            vault,
+            partition,
+            phase,
+            &self.base,
+            &local.path,
+            &local.hash,
+            &local.v3,
+            local.deleted,
+            p,
+        ))
+        .ok()?;
+        Some(serde_json::json!({
+            "phase": phase, "partition": partition, "operation": p.mutation_id,
+            "snapshot": STANDARD.encode(sync_content::v3::FileDigest::of(&snapshot).sha256),
+        }))
+    }
+
+    pub(crate) fn matches_upload(&self, vault: Id) -> bool {
+        let Some(p) = self.dirty.as_ref().filter(|p| p.upload_attempt.is_some()) else {
+            return true;
+        };
+        p.upload_phase()
+            .is_some_and(|phase| self.upload_binding(vault, phase) == p.upload_attempt)
+    }
+
     // Valid records from a newer client must remain readable in the store.
     // Check every revision involved before replacing a draft or replaying it.
     pub(crate) fn keys_available(&self, key: KeyVersion) -> bool {
@@ -31,7 +75,10 @@ impl StateRow {
             return false;
         };
         if let Some(p) = &self.dirty {
-            if !p.queued_block
+            if p.upload_attempt
+                .as_ref()
+                .is_some_and(|a| a["partition"] != sync_content::v3::PARTITION_VERSION)
+                || !p.queued_block
                 || p.blocked.is_some()
                 || (p.op == Operation::Delete) != local.deleted
                 || local.deleted != local.path.is_none()

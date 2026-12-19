@@ -761,9 +761,12 @@ again when indexing their records.
   pages can use the in-memory index.
 
 Scratch contains no file bodies and cannot authorize a retry. Both hosts
-persist the [declaration journal](sync-v3.md#client-declaration-journal)
-before opening a manifest transfer. A journal quota failure defers that
-file. Each transfer sends one object at a time and yields between blocks.
+record the [upload attempt](sync-v3.md#client-declaration-journal) before
+scanning the source and finish the declaration journal before opening a
+manifest transfer. An interrupted scan starts over with a fresh ID. An
+interrupted transfer retains its ID while the client checks server progress.
+A journal quota failure defers that file. Each transfer sends one object
+at a time and yields between blocks.
 Verify each missing block against the plan before encryption and revalidate
 the live source before commit.
 Network speed must never affect cuts, IDs, key scope or [retry rules](sync-v3.md#upload-retry-and-commit).

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 pub use ops::{Deferred, Op, Plan, PushWrite, Reconcile};
 pub use query::Query;
 pub use record::{Mutation, Progress, Record, Status, count};
+pub(crate) use rows::UploadPhase;
 pub mod connection;
 pub use rows::{BaseRow, EntryRow, PendingRow, ReconcileState, RemoteRow, StateInput, StateRow};
 

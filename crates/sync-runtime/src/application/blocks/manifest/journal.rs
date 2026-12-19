@@ -59,6 +59,8 @@ struct Cursor {
     transfer: Id,
     root: Id,
     metadata: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempt: Option<serde_json::Value>,
     plan: String,
     legacy: Option<String>,
     remaining: usize,
@@ -81,6 +83,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
         engine: &'a Blocks<'t, H, T>,
         upload: http::Upload,
         sealed: &SealedRevision,
+        pending: &StateRow,
     ) -> Self {
         Self {
             engine,
@@ -91,6 +94,10 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
                 transfer: upload.transfer,
                 root: upload.root,
                 metadata: checksum(sealed.wire()),
+                attempt: pending
+                    .dirty
+                    .as_ref()
+                    .and_then(|p| p.upload_attempt.clone()),
                 plan: String::new(),
                 legacy: None,
                 remaining: 0,
@@ -192,13 +199,6 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
         ))
     }
 
-    pub async fn backup(&mut self, fresh: &upload::Fresh) -> Result<(), H::Error> {
-        if let Some(record) = &fresh.legacy {
-            self.cursor.legacy = Some(self.store("legacy", record).await?);
-        }
-        Ok(())
-    }
-
     // Roll back only a definitively open, never committed upload. Legacy
     // migrations must keep the original authenticated local intent.
     pub async fn rollback(&self, pending: &StateRow) -> Result<Option<upload::Fresh>, H::Error> {
@@ -237,6 +237,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
             || cursor.transfer != self.cursor.transfer
             || cursor.root != self.cursor.root
             || cursor.metadata != self.cursor.metadata
+            || cursor.attempt != self.cursor.attempt
         {
             return Err(invalid());
         }

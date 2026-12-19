@@ -1,4 +1,5 @@
 use super::*;
+mod attempts;
 mod conversion;
 mod deferred;
 mod keys;
@@ -597,7 +598,16 @@ fn growth_after_queueing_preserves_the_edit_without_a_retry_loop() {
     let result = block_on(a.queue().push(vec![], || false)).unwrap();
     assert!(!result.has_more);
     assert_eq!(result.mutations_pushed, 0);
-    assert_eq!(a.state(), before);
+    let attempt = a.state();
+    assert!(attempt.editable_v3());
+    let mut original = before.local.unwrap();
+    original.local_mtime = None;
+    assert_eq!(attempt.local, Some(original));
+    assert_eq!(attempt.base, before.base);
+    assert_eq!(
+        attempt.dirty.unwrap().encrypted_metadata,
+        before.dirty.unwrap().encrypted_metadata
+    );
     assert_eq!(a.received(), b"now too large");
     assert_eq!(a.budget().usage().reserved, 0.);
 }

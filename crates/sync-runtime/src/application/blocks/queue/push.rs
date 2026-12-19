@@ -256,6 +256,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 || incompatible
                 || self.blocks.coordinator.recovery_pending(&state.entry_id)
                 || !state.keys_available(self.blocks.version)
+                || !state.matches_upload(self.blocks.vault)
                 || self
                     .edit_excluded(local, state.base.path.as_deref())
                     .await?
