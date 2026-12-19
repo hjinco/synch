@@ -51,7 +51,7 @@ export interface SyncControllerDeps {
   plugin: Plugin;
   runtime: Pick<ObsidianSyncRuntimeDeps,
     "getApiBaseUrl" | "getSyncToken" | "invalidateSyncToken" | "getRemoteVaultKey" |
-    "getSyncFileRules" | "getConflictPolicy" | "getVaultConfigSyncRules" |
+    "immutableRuleSnapshots" | "getSyncFileRules" | "getConflictPolicy" | "getVaultConfigSyncRules" |
     "getSyncIntervalMs" | "hasActiveRemoteVaultSession"
   >;
   hasConnectedRemoteVault: () => boolean;

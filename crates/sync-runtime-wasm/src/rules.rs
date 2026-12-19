@@ -1,9 +1,33 @@
 use js_sys::{Array, JsString, Object};
+use std::{cell::RefCell, rc::Rc};
+use sync_runtime::operations::FileSelection;
 use sync_runtime::{application::SessionFiles, operations::FileOperation, rules as core};
 use wasm_bindgen::prelude::*;
 
 use crate::{local::decode, scheduler::Run};
 pub(crate) type Policy = FileOperation<Run>;
+
+// Keep the previous JSON string on the host. JS string equality checks its
+// value without copying unchanged settings into Wasm for every path.
+#[derive(Default)]
+pub(crate) struct RuleCache(RefCell<Option<(JsValue, Rc<FileSelection>)>>);
+
+impl RuleCache {
+    pub(crate) fn get(&self, key: JsValue) -> Result<Rc<FileSelection>, JsValue> {
+        if let Some((previous, rules)) = self.0.borrow().as_ref()
+            && previous == &key
+        {
+            return Ok(rules.clone());
+        }
+        let invalid = || js_sys::Error::new("Invalid path rules");
+        let json = key.as_string().ok_or_else(invalid)?;
+        let rules = Rc::new(FileSelection::new(
+            serde_json::from_str(&json).map_err(|_| invalid())?,
+        ));
+        self.0.replace(Some((key, rules.clone())));
+        Ok(rules)
+    }
+}
 
 #[wasm_bindgen]
 extern "C" {

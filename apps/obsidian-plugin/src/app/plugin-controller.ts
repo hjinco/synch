@@ -184,6 +184,7 @@ export class SynchPluginController implements SynchSettingsController {
         this.clearSyncTokenState();
       },
       getRemoteVaultKey: () => this.getActiveRemoteVaultKey(),
+      immutableRuleSnapshots: true,
       getSyncFileRules: () => this.getSyncFileRules(),
       getVaultConfigSyncRules: () => this.getVaultConfigSyncRules(),
       getSyncIntervalMs: () => this.getSyncIntervalMs(),

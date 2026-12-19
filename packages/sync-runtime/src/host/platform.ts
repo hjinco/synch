@@ -47,6 +47,8 @@ export interface SyncEngineDeps extends SyncAccess {
   createWebSocket?: WebSocketFactory["create"];
   getRemoteVaultKey: () => Uint8Array;
   getConflictPolicy?: () => SyncConflictPolicy;
+  /** Both rule getters return new objects when any value (including nested folders) changes. */
+  immutableRuleSnapshots?: boolean;
   getSyncFileRules: () => SyncFileRules;
   getVaultConfigSyncRules: () => VaultConfigSyncRules;
   diagnostics: SyncDiagnostics;

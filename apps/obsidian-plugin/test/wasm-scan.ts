@@ -51,6 +51,7 @@ async function measure(excluded: number) {
   const engine = createSyncEngine({
     vaultAdapter: new ObsidianSyncVaultAdapter(plugin, () => rules),
     vaultConfigSource: { listFiles: async () => [] }, changeSource: { start() {} },
+    immutableRuleSnapshots: true,
     getSyncFileRules: () => rules, getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
     getConfigDir: () => plugin.app.vault.configDir, getRemoteVaultKey: () => new Uint8Array(32),
     getApiBaseUrl: unexpected, getSyncToken: unexpected, authorizedRequests: { request: unexpected },

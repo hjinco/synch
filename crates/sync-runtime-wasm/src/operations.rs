@@ -52,6 +52,7 @@ impl SyncRuntime {
             session: Rc::downgrade(&session),
             live,
             engine: engine.clone(),
+            rules: Default::default(),
             app,
             vault: io.vault(),
             io,
@@ -147,11 +148,7 @@ impl LocalHost for Run {
 impl Runtime for Run {
     type Error = JsValue;
     fn current_rules(&self) -> Result<Rc<operations::FileSelection>, JsValue> {
-        let key = self.io.rules()?.as_string().unwrap_or_default();
-        Ok(self
-            .engine
-            .rules(key)
-            .map_err(|_| js_sys::Error::new("Invalid path rules"))?)
+        self.rules.get(self.io.rules()?)
     }
     fn changed(&self) -> JsValue {
         self.io.changed()

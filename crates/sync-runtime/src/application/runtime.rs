@@ -1,7 +1,7 @@
 use crate::{
     SessionStore,
     coordinator::Coordinator,
-    operations::{FileOperation, FileSelection, Operations, PullMode, ScanHost, queue_scan},
+    operations::{FileOperation, Operations, PullMode, ScanHost, queue_scan},
     pull::{Options, PullService, Workspace},
     scheduler::{
         self, Tick, Timer,
@@ -184,7 +184,6 @@ pub struct SyncRuntime<S: Socket, T> {
     uploads: crate::push::adapter::Uploads,
     pub(crate) links: Connections<S>,
     pub(crate) activities: RefCell<super::activity::Activities>,
-    rules: RefCell<Option<(String, Rc<FileSelection>)>>,
     store: RefCell<Option<(T, Coordinator)>>,
 }
 
@@ -196,7 +195,6 @@ impl<S: Socket, T> Default for SyncRuntime<S, T> {
             uploads: Default::default(),
             links: Connections::default(),
             activities: RefCell::default(),
-            rules: RefCell::default(),
             store: RefCell::new(None),
         }
     }
@@ -242,18 +240,6 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         self.session.invalidate();
         self.activities.borrow_mut().invalidate();
         self.core.change_store();
-    }
-
-    // Settings can change in place. Cache the parsed snapshot by value.
-    pub fn rules(&self, key: String) -> Result<Rc<FileSelection>, serde_json::Error> {
-        if let Some((previous, rules)) = self.rules.borrow().as_ref()
-            && previous == &key
-        {
-            return Ok(rules.clone());
-        }
-        let rules = Rc::new(FileSelection::new(serde_json::from_str(&key)?));
-        self.rules.replace(Some((key, rules.clone())));
-        Ok(rules)
     }
 
     /// Reserve synchronously so another caller cannot start a session before

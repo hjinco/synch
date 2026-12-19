@@ -108,3 +108,37 @@ it("matches the JS alias key for composed, decomposed and context-sensitive name
   }
   expect(() => vaultPathAliasKey("notes/\uD800")).toThrow("Invalid Unicode in vault path");
 });
+
+it("reuses immutable snapshots until file rules, config settings or the config directory change", async () => {
+  let serializations = 0;
+  let fileRules = {
+    ...rules.fileRules, excludedFolders: ["Private"],
+    toJSON() {
+      serializations++;
+      return { ...rules.fileRules, excludedFolders: this.excludedFolders };
+    },
+  };
+  let config = rules.vaultConfigRules;
+  let dir = ".obsidian";
+  const runtime = createSyncEngine(testPlatform({
+    immutableRuleSnapshots: true,
+    getSyncFileRules: () => fileRules,
+    getVaultConfigSyncRules: () => config,
+    getConfigDir: () => dir,
+  }));
+  try {
+    expect(runtime.shouldSyncPath("Private/note.md")).toBe(false);
+    expect(runtime.shouldSyncPath(".obsidian/app.json")).toBe(false);
+    expect(serializations).toBe(1);
+    fileRules = { ...fileRules, excludedFolders: [] };
+    expect(runtime.shouldSyncPath("Private/note.md")).toBe(true);
+    config = { ...config, enabled: true, mainSettings: true };
+    expect(runtime.shouldSyncPath(".obsidian/app.json")).toBe(true);
+    dir = ".settings";
+    expect(runtime.shouldSyncPath(".obsidian/app.json")).toBe(false);
+    expect(runtime.shouldSyncPath(".settings/app.json")).toBe(true);
+    expect(serializations).toBe(4);
+  } finally {
+    await runtime.dispose();
+  }
+});

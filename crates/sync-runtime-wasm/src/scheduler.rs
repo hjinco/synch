@@ -47,6 +47,7 @@ pub(crate) struct Run {
     pub(crate) session: std::rc::Weak<std::cell::RefCell<Option<Run>>>,
     pub(crate) live: Rc<Live>,
     pub(crate) engine: Rc<Engine>,
+    pub(crate) rules: Rc<crate::rules::RuleCache>,
     pub(crate) app: crate::app::App,
     pub(crate) vault: crate::platform::Vault,
     pub(crate) io: Io,
