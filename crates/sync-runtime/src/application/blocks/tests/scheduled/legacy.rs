@@ -105,10 +105,7 @@ fn retained_whole_is_verified_before_consumers_and_never_installed() {
     assert_eq!(output, plain);
     assert_eq!(
         *server.last_get.borrow(),
-        format!(
-            "/v1/sync/roots/{root}/objects/{root}?entryId={entry}&revision=7&maxBytes={}",
-            sealed.len()
-        )
+        format!("/v1/sync/roots/{root}/objects/{root}?entryId={entry}&revision=7")
     );
     assert!(reader.writer().files.borrow().is_empty());
     assert!(reader.0.tables.get(&entry.to_string()).is_none());

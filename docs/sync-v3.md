@@ -133,12 +133,16 @@ Before enabling v3 writes, verify [legacy reads](sync-runtime.md#legacy-reads)
 for current and retained revisions, including [exclusive admission](sync-runtime.md#exclusive-admission)
 on Obsidian. These reads remain necessary after the v2 server grace period.
 
+The direct object GET identifies the root in the path and takes only
+`entryId` and `revision` in the query. The server sets `Content-Length`
+from the blob catalog and checks the byte count while streaming. It rejects
+any chunk that would exceed the recorded size and detects a short read at EOF.
+
 The CLI streams into private staging. Obsidian uses `requestUrl()` on both
-platforms. For buffered reads include `maxBytes` on the direct object GET
-with the expected ciphertext length. Reject an oversized object before
-opening storage and enforce its recorded size while streaming. The plugin
-cannot stop the initial host allocation. It checks exact length, the final
-authentication tag and any available digest before exposing plaintext.
+platforms. The plugin checks the returned length against `rootCipherBytes`
+before decryption, after the host has buffered the response. Both clients
+verify the final authentication tag and any available digest before
+exposing plaintext.
 
 ## 5. Transfer protocol
 

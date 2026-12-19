@@ -63,8 +63,9 @@ or paths. Confirm actual memory peaks on devices.
   reserve. Ineligible operations must cause zero reads. Temporary contention
   must wait and recheck the file before reading.
 - **Legacy downloads (V07).** Exercise current and retained revisions via
-  `requestUrl()`. Check rejection before storage opens, short and oversized
-  responses, incorrect final tags, cancellation and restart from byte zero.
+  `requestUrl()`. Check that a missing ciphertext size prevents a GET and
+  that short and oversized responses fail before decryption. Test incorrect
+  final tags, cancellation and restart from byte zero.
   Never expose unverified bytes or modify the edit base on failure.
 - **Exclusive admission (V07.1).** For one eligible file above its allowance
   on an idle device, drain other grants, record the full cost and any

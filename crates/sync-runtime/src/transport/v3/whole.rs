@@ -65,12 +65,11 @@ impl Whole {
             download::object_path(self.root, self.entry, self.revision),
         );
         request.download_limit = Some(self.stored as usize);
-        request.path.push_str(&format!("&maxBytes={}", self.stored));
         Ok(request)
     }
 
-    /// Obsidian buffers the response before returning it. Ask the server to
-    /// check the admitted length before opening storage and recheck locally.
+    /// Obsidian buffers the response before returning it. Check the exact
+    /// ciphertext length against the admitted size before decryption.
     pub(crate) async fn buffered<H: Host>(
         self,
         host: &H,

@@ -17,7 +17,7 @@ const page = { parentId: uuid.optional(), after: cursor.optional() };
 const pagePath = { pageId: uuid.optional() };
 const revision = z.strictObject({ entryId: uuid, revision: z.int().positive() });
 const objectPath = z.union([
-	z.strictObject({ entryId: uuid, revision: decimal, maxBytes: decimal.optional() }),
+	z.strictObject({ entryId: uuid, revision: decimal }),
 	z.strictObject({ readId: uuid, ...pagePath }),
 ]);
 
@@ -180,9 +180,7 @@ function registerDownloads(routes: Routes, { downloads, admissions }: TransferOp
 		const path = parse(z.object({ rootId: uuid, objectId: uuid }), c.req.param());
 		const input = query(c.req.raw, objectPath);
 		if ("readId" in input) c.get("arrival").check(input.readId, path.rootId);
-		const { maxBytes, ...reference } = "readId" in input ? { ...input, maxBytes: undefined } : input;
-		const { body, sizeBytes } = await downloads.get(c.get("author"), { ...path, ...reference }, c.req.raw.signal,
-			maxBytes === undefined ? undefined : { kind: "direct", maxBytes });
+		const { body, sizeBytes } = await downloads.get(c.get("author"), { ...path, ...input }, c.req.raw.signal);
 		return new Response(body, { headers: {
 			"Content-Type": "application/octet-stream",
 			"Content-Length": String(sizeBytes),

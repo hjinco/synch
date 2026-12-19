@@ -399,7 +399,9 @@ it("reads original v2 envelopes through v3 on Wasm and streams a larger one on t
   expect(await mobile.vault.exists("large.png")).toBe(false);
   expect(await mobile.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
   expect(urls.some(url => url.includes("/blobs/"))).toBe(false);
-  expect(urls.filter(url => url.includes("/objects/"))).toEqual([expect.stringContaining("&maxBytes=" + (note.length + 33))]);
+  const objects = urls.filter(url => url.includes("/objects/"));
+  expect(objects).toHaveLength(1);
+  expect([...new URL(objects[0]).searchParams.keys()].sort()).toEqual(["entryId", "revision"]);
   const receiver = await cli(server.baseUrl, session.bearer, remote.id);
   expect(await receiver.sync()).toMatchObject({ cursor: 2 });
   expect(await receiver.note()).toBe("before cutover");

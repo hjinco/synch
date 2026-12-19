@@ -148,11 +148,12 @@ These tasks cover client resource safety. The other v3 release checks still appl
 - [x] **V07. Authenticate legacy downloads.** The [shared reader](../crates/sync-runtime/src/application/blocks/legacy.rs)
   authenticates current and retained revisions before installation or
   consumption. The [CLI](../crates/sync-native/src/session/blocks/download/legacy.rs)
-  uses 256 KiB windows and private staging. The plugin uses a server-limited
-  GET and keeps the buffered file cap until V07.2. [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/legacy.rs)
+  uses 256 KiB windows and private staging. The plugin checks the buffered
+  response against the admitted length and keeps the file cap until V07.2.
+  [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/legacy.rs)
   cover missing digests, damaged tags, retained reads and v2 bases.
-  [Both servers](../apps/api/test/helpers/v3-transfer-checks.ts) enforce
-  the requested limit. [Fixed tests](../tests/sync-e2e/fixed/transfers.test.ts)
+  [Both servers](../apps/api/test/helpers/v3-transfer-checks.ts) serve
+  the exact requested revision. [Fixed tests](../tests/sync-e2e/fixed/transfers.test.ts)
   cover genuine v2 uploads, cancellation during GET and WebCrypto, and retry.
 - [ ] **V07.1. Admit one oversized operation.** Implement [exclusive
   admission](#exclusive-admission) in the shared budget. Test fairness,
@@ -744,9 +745,10 @@ a zero length from missing metadata.
 
 - **CLI.** Stream the envelope through incremental GCM verification into
   private staging with bounded buffers and reserved disk space.
-- **Obsidian desktop and mobile.** `requestUrl()` returns a complete
-  response. Ask the server to enforce the admitted ciphertext limit before
-  opening storage. Check the exact returned length before decryption.
+- **Obsidian desktop and mobile.** Reserve memory from `rootCipherBytes`
+  before the GET. The server [checks the stream](../apps/api/src/server/engine/application/downloads/response.ts)
+  against its stored ciphertext length. `requestUrl()` buffers the full
+  response before the plugin can check its exact length and decrypt it.
   A noncompliant server can still cause an initial host allocation. Charge
   the full response, bridge copies, plaintext and verification peak. Use
   [snapshot rules](#obsidian-snapshots) for local reads on both platforms.

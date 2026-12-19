@@ -159,7 +159,19 @@ it.each(["staged", "deleting"] as const)("rejects a %s legacy key even with reta
 	expect(f.pinRows()).toEqual([]);
 });
 
-it.each(["open", "absent", "truncated", "extra", "body"] as const)("releases after a storage failure at %s", async failure => {
+it.each(["whole", "block"] as const)("enforces the recorded %s size through EOF", async kind => {
+	const f = await directFixture(kind);
+	for (const actual of [63, 65]) {
+		f.blobStorage.download.mockResolvedValueOnce(new Response(new Uint8Array(actual)).body);
+		const { body, sizeBytes } = await f.get();
+		expect(sizeBytes).toBe(64);
+		await expect(new Response(body).arrayBuffer()).rejects.toThrow("size_mismatch");
+		expect(f.pinRows()).toEqual([]);
+		expect(f.usage()).toBe(64);
+	}
+});
+
+it.each(["open", "absent", "body"] as const)("releases after a storage failure at %s", async failure => {
 	const f = await directFixture("block");
 	const get = f.blobStorage.download;
 	if (failure === "open") get.mockRejectedValueOnce(new Error("backend offline"));
@@ -167,9 +179,6 @@ it.each(["open", "absent", "truncated", "extra", "body"] as const)("releases aft
 	if (failure === "body") get.mockResolvedValueOnce(new ReadableStream({
 		pull(controller) { controller.error(new Error("read failed")); },
 	}));
-	if (failure === "truncated" || failure === "extra") {
-		get.mockResolvedValueOnce(new Response(new Uint8Array(failure === "extra" ? 65 : 63)).body);
-	}
 	await expect(f.get().then(({ body }) => new Response(body).arrayBuffer())).rejects.toThrow();
 	expect(f.pinRows()).toEqual([]);
 	expect(f.usage()).toBe(64);
