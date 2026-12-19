@@ -12,6 +12,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "scripts/build-sync-wasm.mjs"
+      - "scripts/test-setup.mjs"
       - ".github/actions/setup-sync-wasm/**"
       - ".bun-version"
       - "package.json"
@@ -34,6 +35,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "scripts/build-sync-wasm.mjs"
+      - "scripts/test-setup.mjs"
       - ".github/actions/setup-sync-wasm/**"
       - ".bun-version"
       - "package.json"
@@ -66,7 +68,7 @@ jobs:
           package-dir: apps/obsidian-plugin
           full-run-paths: >-
             crates Cargo.toml Cargo.lock rust-toolchain.toml scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm
-            .oxlintrc.json eslint.config.mjs scripts/check-sync-bundle.mjs
+            .oxlintrc.json eslint.config.mjs scripts/check-sync-bundle.mjs scripts/test-setup.mjs
             .github/workflows/obsidian-plugin-ci.yml .github/actions/detect-affected/action.yml
 
       - uses: actions/setup-node@v6
@@ -108,7 +110,7 @@ jobs:
         if: steps.affected.outputs.affected == 'true'
         env:
           SINCE_FILTER: ${{ steps.affected.outputs.since-filter }}
-        run: pnpm -r --if-present ${SINCE_FILTER:+"$SINCE_FILTER"} --filter '!@synch/api' run test --run
+        run: pnpm -r --parallel --if-present ${SINCE_FILTER:+"$SINCE_FILTER"} --filter '!@synch/api' run test
 
       - name: Build without local environment configuration
         if: steps.affected.outputs.affected == 'true'

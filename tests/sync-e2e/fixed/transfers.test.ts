@@ -1,5 +1,5 @@
 import { seedLegacy } from "./legacy";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "bun:test";
 import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { cli } from "./cli";
@@ -332,7 +332,7 @@ it("passes the admitted size and revision to the verified Wasm move callback", a
   sender.vault.seedText("a.md", "note");
   await sender.device.runtime.syncOnce(undefined);
   const vault = new SnapshotVault();
-  const move = vi.fn(async (from: string, to: string | null) => {
+  const move = vi.fn(async (from: string, to: string | null, _hash: string, _limit: number, _operation: string) => {
     if (to === null) await vault.remove(from);
     else await vault.rename(from, to);
     return true;

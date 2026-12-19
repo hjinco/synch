@@ -3,7 +3,7 @@ import { createBytesInFlightBudget, SyncContentRuntime } from "@synch/sync-runti
 import { createFixedBudget } from "@synch/sync-runtime/testing";
 import { createVault, signUp } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "bun:test";
 import { snapshotVault } from "../../../apps/obsidian-plugin/src/test-support/snapshot-vault";
 import { VaultDevice } from "./device";
 import { sample } from "./sample";
@@ -778,8 +778,8 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       await vault.save(path, bytes);
       const gate = device.network.holdNextCommit();
       const sync = runtime.syncOnce(undefined);
-      const upload = { api: "adapter", size: bytes.length };
-      const expected = [{ api: "vault", size: bytes.length }, upload];
+      const upload = { api: "adapter", size: bytes.length } as const;
+      const expected: typeof vault.reads = [{ api: "vault", size: bytes.length }, upload];
       try {
         await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
         // V3 plans both blocks from one buffer, then verifies the live file.

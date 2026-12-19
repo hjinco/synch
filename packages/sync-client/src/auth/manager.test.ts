@@ -1,5 +1,5 @@
 /// <reference lib="es2024.promise" />
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 import type { HttpClient } from "@synch/sync-transport/http";
 import { AuthClient, type DeviceAuthorizationStart } from "./client";
 import { AuthManager, type AuthNoticeEvent } from "./manager";

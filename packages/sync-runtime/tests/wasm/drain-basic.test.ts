@@ -1,5 +1,5 @@
 import { SyncBlobUploadError } from "../../src/transport/transfer/blob-client";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { queueMutation, queueNewFile } from "../support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";

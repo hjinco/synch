@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { SyncAccessClient } from "./client";

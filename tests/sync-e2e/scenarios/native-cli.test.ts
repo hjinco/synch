@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import { createVault, signUp } from "@synch/sync-testkit/account";
 import { startServer, testEmail, type TestServer } from "@synch/sync-testkit/server";
 import { Device } from "../harness/device";

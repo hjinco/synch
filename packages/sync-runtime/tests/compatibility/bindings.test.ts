@@ -1,4 +1,4 @@
-import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
+import { afterEach, expect, expectTypeOf, it, onTestFinished, vi } from "bun:test";
 import type { SyncRuntime as WasmRuntime } from "../../src/wasm/bindings.js";
 import type { SyncRuntime } from "@synch/sync-runtime";
 import type { SyncEngine } from "@synch/sync-runtime/testing";
@@ -19,7 +19,8 @@ afterEach(() => {
 
 it.each(["function", "constructor"])("loads the embedded module once on first %s use", async first => {
   vi.resetModules();
-  const decode = vi.spyOn(globalThis, "atob");
+  const bytes = Uint8Array as Uint8ArrayConstructor & { fromBase64(text: string): Uint8Array };
+  const decode = vi.spyOn(bytes, "fromBase64");
   const { isImagePath } = await import("@synch/sync-runtime/rules");
   const { testSessionRuntime } = await import("../support/platform");
   expect(decode).not.toHaveBeenCalled();
@@ -27,6 +28,19 @@ it.each(["function", "constructor"])("loads the embedded module once on first %s
   if (first === "function") expect(isImagePath("photo.png")).toBe(true);
   const runtime = testSessionRuntime();
   await runtime.dispose();
+  expect(isImagePath("note.md")).toBe(false);
+  expect(decode).toHaveBeenCalledTimes(1);
+});
+
+it("loads the embedded module once on webviews without Uint8Array.fromBase64", async () => {
+  vi.resetModules();
+  const native = Object.getOwnPropertyDescriptor(Uint8Array, "fromBase64")!;
+  onTestFinished(() => { Object.defineProperty(Uint8Array, "fromBase64", native); });
+  Object.defineProperty(Uint8Array, "fromBase64", { value: undefined });
+  const decode = vi.spyOn(globalThis, "atob");
+  const { isImagePath } = await import("@synch/sync-runtime/rules");
+  expect(decode).not.toHaveBeenCalled();
+  expect(isImagePath("photo.png")).toBe(true);
   expect(isImagePath("note.md")).toBe(false);
   expect(decode).toHaveBeenCalledTimes(1);
 });

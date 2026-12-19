@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import type { App } from "obsidian";
 
 import { getCreatedElements, getCreatedElementTexts, resetObsidianMocks } from "../../test-stubs/obsidian";

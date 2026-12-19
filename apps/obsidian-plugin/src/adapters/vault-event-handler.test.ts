@@ -1,5 +1,5 @@
 import { TFile, type Plugin, type TAbstractFile } from "obsidian";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { hashBytes } from "@synch/sync-runtime/content";

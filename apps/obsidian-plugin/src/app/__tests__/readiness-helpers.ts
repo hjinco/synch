@@ -1,7 +1,7 @@
 import { SyncController } from "../sync-controller";
 import { SynchPluginController, type SynchPluginControllerDeps } from "../plugin-controller";
 import type { Plugin } from "obsidian";
-import { vi } from "vitest";
+import { vi } from "bun:test";
 
 import { encodeBase64 } from "@synch/vault-crypto";
 import { ObsidianAuthSessionTokenStore } from "../../adapters/auth-session-storage";

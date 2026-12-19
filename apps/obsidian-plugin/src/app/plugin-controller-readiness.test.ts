@@ -2,7 +2,7 @@ import { TFile, WorkspaceLeaf } from "obsidian";
 import { WasmRuntime } from "@synch/sync-runtime/testing";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { SynchVersionHistoryView } from "../ui/version-history/version-history-view";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import {
   getNotices,
@@ -125,16 +125,22 @@ describe("SynchPluginController readiness reconciliation", () => {
       leaf.view = view;
       await view.onOpen();
       await controller.ensureAutoSyncState();
-      await vi.waitFor(() => expect(getCreatedElementTexts()).toContain(t("sync.paused")));
+      expect(getCreatedElementTexts()).toContain(t("sync.paused"));
       expect(controller.isSyncEnabled()).toBe(false);
       expect(list).not.toHaveBeenCalled();
       expect(openSocket).not.toHaveBeenCalled();
 
       const page = view.refresh("manual");
       await pageRequested.promise;
-      const pause = vi.spyOn(syncRuntime, "stopAutoSyncAndMarkPaused");
+      const paused = Promise.withResolvers<void>();
+      const stop = syncRuntime.stopAutoSyncAndMarkPaused;
+      const pause = vi.spyOn(syncRuntime, "stopAutoSyncAndMarkPaused").mockImplementation(function (this: SyncController) {
+        stop.call(this);
+        paused.resolve();
+      });
       controller.queueAutoSyncResume();
-      await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
+      await paused.promise;
+      expect(pause).toHaveBeenCalledOnce();
       sendPage.resolve();
       await page;
       expect(getCreatedElementTexts()).toContain(t("version.empty"));

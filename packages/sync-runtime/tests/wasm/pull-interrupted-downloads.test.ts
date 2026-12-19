@@ -2,7 +2,7 @@ import { testPull } from "../support/operations";
 import * as crypto from "node:crypto";
 import { decryptSyncBlob } from "../support/crypto";
 import { encodeBase64 } from "@synch/vault-crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
 import {

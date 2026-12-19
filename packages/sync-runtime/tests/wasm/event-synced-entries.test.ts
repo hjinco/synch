@@ -1,6 +1,6 @@
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { createDeferred } from "../support/clock/deferred";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { syncedEntry, testFile } from "../support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";

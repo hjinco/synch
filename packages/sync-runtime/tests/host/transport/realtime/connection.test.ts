@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../support/clock/deferred";
+import { describe, expect, it, vi } from "bun:test";
 import { socketIO } from "../../../../src/host/connection";
 import { createToken } from "../../../support/fixtures/sync";
 import { testSession } from "../../../support/remote/realtime-session";
@@ -135,7 +136,11 @@ describe("SyncRealtimeClient connection health", () => {
 
   it("uses the negotiated URL, protocols and stored cursor and aborts a pending hello", async () => {
     const socket = new MockWebSocket();
-    const create = vi.fn(() => socket);
+    const created = createDeferred();
+    const create = vi.fn(() => {
+      created.resolve();
+      return socket;
+    });
     const store = createTestSyncStore();
     await store.setCursor(frames.hello.lastKnownCursor);
     const runtime = createSyncEngine(testPlatform({
@@ -145,7 +150,8 @@ describe("SyncRealtimeClient connection health", () => {
     }));
     await runtime.attachVault(store, "vault-1");
     const opening = runtime.startAutoSync();
-    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+    await created.promise;
+    expect(create).toHaveBeenCalledOnce();
     expect(create).toHaveBeenCalledWith(frames.url, frames.protocols);
     socket.emit("open", undefined);
     await waitForSentMessage(socket, 0);

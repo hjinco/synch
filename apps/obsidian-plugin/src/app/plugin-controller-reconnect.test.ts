@@ -1,7 +1,7 @@
 import { decryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
 import { SyncTokenManager } from "@synch/sync-client/remote";
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createDexieSyncStore, readDexieSyncStoreConnection } from "../adapters/dexie-store";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
 import { t } from "../i18n";

@@ -1,5 +1,6 @@
+import { createDeferred } from "../support/clock/deferred";
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";
 import { SyncStateChangedError } from "../../src/errors";
 import { getLocalStateByPath } from "../support/entries";
@@ -25,11 +26,16 @@ describe("Reconcile queueing", () => {
     const path = "growing.bin";
     const stale = { ...localFile(path, new Uint8Array(1)), readBytes: vi.fn(async () => new Uint8Array(2)) };
     const fresh = localFile(path, new Uint8Array(2));
-    const listFiles = vi.fn(async () => [fresh]).mockResolvedValueOnce([stale]);
+    const listed = createDeferred();
+    const listFiles = vi.fn(async () => [fresh]).mockImplementationOnce(async () => {
+      listed.resolve();
+      return [stale];
+    });
     const scan = createScan(store, {
       contentRuntime: runtime, scanner: { listFiles, statFile: async () => fresh },
     }).reconcileOnce();
-    await vi.waitFor(() => expect(listFiles).toHaveBeenCalled());
+    await listed.promise;
+    expect(listFiles).toHaveBeenCalled();
     await release();
     await expect(scan).resolves.toMatchObject({ filesQueuedForUpsert: 1 });
     expect(stale.readBytes).not.toHaveBeenCalled();

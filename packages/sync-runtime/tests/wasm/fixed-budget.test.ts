@@ -1,6 +1,6 @@
 import { createBytesInFlightBudget } from "@synch/sync-runtime/content";
 import { createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { testPlatform } from "../support/platform";
 
@@ -90,7 +90,9 @@ it("shares one fixed queue across engines, including a consumer created at full 
     });
     await expect(second.hashFile(11, read)).rejects.toThrow("exceeds");
     const pending = second.hashFile(1, read);
-    await vi.waitFor(() => expect(peer.admissionMetrics()?.admissionWaits).toBe(1));
+    // Wasm polls each submitted hash in a microtask and registers its budget wait.
+    await Promise.resolve();
+    expect(peer.admissionMetrics()?.admissionWaits).toBe(1);
     expect(read).not.toHaveBeenCalled();
     await release();
     await pending;

@@ -15,7 +15,7 @@
     "release-notes:reset": "node scripts/reset-release-notes.mjs",
     "sync:metadata": "node scripts/sync-release-metadata.mjs",
     "release:prepare": "pnpm run sync:metadata && pnpm run build",
-    "test": "vitest --config vitest.config.mts",
+    "test": "bun test --preload ../../scripts/test-setup.mjs --parallel=4 --tsconfig-override ./tsconfig.test.json --preload ./test/environment.mjs --preload ./test/setup.ts ./src",
     "typecheck": "pnpm run typecheck:src && pnpm run typecheck:tests",
     "typecheck:src": "bun check --noEmit --skipLibCheck",
     "typecheck:tests": "bun check --noEmit -p tsconfig.test.json"
@@ -33,7 +33,7 @@
     "obsidian": "^1.13.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.75.0",
-    "vitest": "^5.1.2"
+    "bun-types": "1.5.0"
   },
   "dependencies": {
     "@synch/sync-client": "workspace:*",

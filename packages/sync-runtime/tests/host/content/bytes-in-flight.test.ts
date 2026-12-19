@@ -1,5 +1,5 @@
 import { createBytesInFlightBudget } from "@synch/sync-runtime/content";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { createTestContentRuntime, holdFileRead } from "../../support/fixtures/content-runtime";
 
 it("rejects queued and future file reads with the original JS disposal error", async () => {

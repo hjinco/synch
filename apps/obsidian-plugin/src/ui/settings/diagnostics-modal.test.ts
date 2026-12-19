@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import * as diagnostics from "../../app/diagnostics";
 import { createTestPlugin } from "../../test-support/test-plugin";
 import {
   createMockPlugin, findLatestButton, getNotices, getOpenModals, getTextComponents, resetObsidianMocks, setLanguage,
@@ -7,7 +8,11 @@ import { openConnectedSettingsTab } from "./__tests__/settings-tab-helpers";
 import { DiagnosticsModal } from "./diagnostics-modal";
 
 const report = () => getTextComponents().at(-1)!.inputEl;
-const ready = () => vi.waitFor(() => expect(findLatestButton("Copy report")).toBeTruthy());
+const runDiagnostics = vi.spyOn(diagnostics, "runDiagnostics");
+async function ready() {
+  await runDiagnostics.mock.results[0].value;
+  expect(findLatestButton("Copy report")).toBeTruthy();
+}
 
 describe("diagnostics viewer", () => {
   beforeEach(resetObsidianMocks);
@@ -108,7 +113,8 @@ describe("diagnostics viewer", () => {
     const old = report();
     modal.close();
     resume();
-    await vi.waitFor(() => expect(getOpenModals()).toHaveLength(0));
+    await runDiagnostics.mock.results[0].value;
+    expect(getOpenModals()).toHaveLength(0);
     expect(old.value).toBe("Running checks…");
     expect(findLatestButton("Copy report")).toBeFalsy();
   });

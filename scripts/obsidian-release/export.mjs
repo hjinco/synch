@@ -135,6 +135,7 @@ function exportWorkspace(original, source) {
     "Cargo.lock",
     "rust-toolchain.toml",
     "scripts/build-sync-wasm.mjs",
+    "scripts/test-setup.mjs",
     "pnpm-workspace.yaml",
     "pnpm-lock.yaml",
     "tsconfig.base.json",
@@ -172,7 +173,7 @@ function exportWorkspace(original, source) {
     "build:wasm": workspace.scripts["build:wasm"],
     lint: `${workspace.scripts.lint} && pnpm lint:obsidian`,
     "lint:obsidian": workspace.scripts["lint:obsidian"],
-    test: "pnpm -r --if-present run test --run",
+    test: "pnpm -r --parallel --if-present run test",
     typecheck: "pnpm -r --if-present run typecheck",
   };
   writeJson(join(source, "package.json"), workspace);

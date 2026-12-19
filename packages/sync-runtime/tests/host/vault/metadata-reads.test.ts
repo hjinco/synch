@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { LocalFilesChangedError } from "../../../src/errors";
 import { listing, openEvent } from "../../../src/host/local";
 import { fileReads } from "../../../src/host/files";

@@ -4,7 +4,7 @@ import { useTestTimers } from "../support/clock/timers";
 import { DEFAULT_SYNC_FILE_RULES, shouldSyncPath } from "@synch/sync-runtime/rules";
 import { DeviceFileRulesChangedError } from "../../src/rules/device-file-rules-version";
 import type { SyncBlobClient } from "../../src/transport/transfer/blob-client";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
 import {
@@ -228,7 +228,7 @@ describe("device file selection", () => {
     const { commit, pull, fileRules, vault } = setup();
     fileRules.excludedFolders = ["Café"];
     const path = "cafe\u0301/note.md";
-    const resolve = vi.fn(async () => {
+    const resolve = vi.fn(async (_path: string) => {
       fileRules.excludedFolders = [];
       return "Café/note.md";
     });

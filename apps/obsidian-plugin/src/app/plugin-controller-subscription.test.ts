@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { resetObsidianMocks } from "../test-stubs/obsidian";
 import {
@@ -11,7 +11,7 @@ import {
 const starterPlan = {
   planId: "starter", billingInterval: "monthly", active: true, status: "active",
   cancelAtPeriodEnd: false, periodEnd: "2026-05-09T00:00:00.000Z",
-};
+} as const;
 
 describe("SynchPluginController subscription status", () => {
   beforeEach(() => {

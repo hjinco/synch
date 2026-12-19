@@ -1,5 +1,5 @@
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createManager, remoteVaultSummary } from "./__tests__/manager";
 import type { RemoteVaultBootstrapResponse, RemoteVaultSummaryResponse, StoredRemoteVaultKeySecret } from "./types";
 

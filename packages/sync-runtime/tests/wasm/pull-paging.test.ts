@@ -3,7 +3,7 @@ import { syncOnce } from "./sync-session";
 import { testSession } from "../support/remote/realtime-session";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { createDeferred } from "../support/clock/deferred";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { testFile } from "../support/fixtures/sync";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";

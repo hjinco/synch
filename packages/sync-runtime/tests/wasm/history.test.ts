@@ -1,5 +1,5 @@
 import { attachTestStore } from "../support/platform";
-import { describe, expect, onTestFinished, vi } from "vitest";
+import { describe, expect, onTestFinished, vi } from "bun:test";
 import { createDeferred } from "../support/clock/deferred";
 import { encryptedBlobs } from "../support/remote/blob-client";
 import { testSession } from "../support/remote/realtime-session";

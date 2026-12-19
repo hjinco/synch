@@ -1,5 +1,5 @@
 import { pushWithConcurrentEdit } from "../fixtures/acceptance";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import type { RemoteWriteIntent, SyncStore } from "@synch/sync-runtime/store";
 import { decryptPendingMetadata, queueMutation, TEST_VAULT_KEY } from "../fixtures/sync";
 import { applyLocalState, applyReconcileEntryUpdates, applyRemoteState, clearDirtyEntryByMutationId, clearLocalState, clearRemoteState, commitPushEntries, getEntryStateById, getLocalStateById, getLocalStateByPath, getRemoteStateById, getRemoteStateByPath, readPushEntries } from "../entries";
@@ -109,6 +109,7 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       await applyLocalState(store, { ...local, path: "moved.md" });
       await queueMutation(store, { ...file, path: "moved.md", mutationId: "move", baseRevision: 1 });
       const former = await getEntryStateById(store, file.entryId);
+      if (!former) throw new Error("Expected former owner");
       const replacement = { ...local, entryId: "replacement" };
       await applyLocalState(store, replacement);
       const [expected] = await readPushEntries(store, [replacement.entryId]);

@@ -1,6 +1,6 @@
 import { hashBytes } from "@synch/sync-runtime/content";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { moveVerified } from "./verified-move";

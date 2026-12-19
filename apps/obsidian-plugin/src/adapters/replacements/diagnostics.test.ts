@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DataAdapter, Stat } from "obsidian";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "bun:test";
 import { createTestPlugin } from "../../test-support/test-plugin";
 import { checkReplacements } from "./diagnostics";
 import { PROBES } from "./files";

@@ -1,5 +1,5 @@
 import { App } from "obsidian";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 import type { VaultKeyRequest } from "@synch/sync-client/remote";
 import {
   buttonTexts,

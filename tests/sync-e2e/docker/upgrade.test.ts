@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { freePort, testEmail } from "@synch/sync-testkit/server";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "bun:test";
 import { createVault, signUp } from "@synch/sync-testkit/account";
 import { Device } from "../harness/device";
 
@@ -11,7 +11,7 @@ async function docker(...args: string[]) {
   return stdout.trim();
 }
 
-it("reads and edits an existing encrypted note after upgrading the API image", async ({ onTestFinished }) => {
+it("reads and edits an existing encrypted note after upgrading the API image", async () => {
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const volume = await docker("volume", "create");

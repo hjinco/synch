@@ -1,5 +1,5 @@
 import { createDeferred } from "../clock/deferred";
-import { afterEach } from "vitest";
+import { afterEach } from "bun:test";
 import { SyncContentRuntime, type SyncContentRuntimeOptions } from "@synch/sync-runtime/content";
 
 const runtimes = new Set<SyncContentRuntime>();

@@ -8,7 +8,7 @@
     "./transport": "./src/transport.ts"
   },
   "scripts": {
-    "test": "vitest run",
+    "test": "bun test --preload ../../scripts/test-setup.mjs --isolate ./src",
     "typecheck": "bun check --noEmit"
   },
   "devDependencies": {
@@ -19,7 +19,7 @@
     "@types/node": "^25.6.0",
     "@types/ws": "^8.18.1",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.2",
+    "bun-types": "1.5.0",
     "ws": "^8.20.0"
   }
 }

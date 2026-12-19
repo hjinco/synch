@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import { it } from "../../../support/memory/store-test";
 import { SyncRealtimeError } from "../../../../src/transport/realtime/contracts";
 import { wireRuntime } from "../../../support/remote/socket";

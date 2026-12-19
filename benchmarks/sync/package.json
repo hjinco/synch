@@ -5,15 +5,15 @@
   "scripts": {
     "bench": "tsx src/cli.ts",
     "compare": "tsx src/compare.ts",
-    "test": "vitest run",
+    "test": "bun test --preload ../../scripts/test-setup.mjs --isolate --path-ignore-patterns '**/*.integration.test.ts' ./src",
     "typecheck": "bun check --noEmit",
-    "test:lifecycle": "vitest run --config vitest.integration.config.ts"
+    "test:lifecycle": "bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 ./src/lifecycle.integration.test.ts"
   },
   "devDependencies": {
     "@synch/sync-runtime": "workspace:*",
     "@synch/sync-transport": "workspace:*",
     "@types/node": "^25.6.0",
-    "vitest": "^5.1.2",
+    "bun-types": "1.5.0",
     "@synch/sync-testkit": "workspace:*",
     "tsx": "^4.23.15"
   }

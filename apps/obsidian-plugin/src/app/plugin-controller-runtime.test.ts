@@ -1,5 +1,5 @@
 import { TFile } from "obsidian";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
 import { t } from "../i18n";
@@ -70,7 +70,7 @@ it("silently persists disabled sync after the server pauses sync and keeps the v
     expect(key).toBeTruthy();
     const notices = getNotices();
     await controller.ensureAutoSyncState();
-    await vi.waitFor(() => expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false }));
+    expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
     expect(controller.isSyncEnabled()).toBe(false);
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(key);
     tokenRequests.mockClear();
@@ -90,11 +90,11 @@ it("stops without reconnecting when a live socket closes with 4406", async () =>
     peer.hello.resolve();
     peer.page.resolve();
     await controller.ensureAutoSyncState();
-    await vi.waitFor(() => expect(controller.getSyncState()).toBe("up_to_date"));
+    expect(controller.getSyncState()).toBe("up_to_date");
 
     const socket = peer.sockets[0]!;
     socket.emit("close", { code: 4406, reason: "update_required" });
-    await vi.waitFor(() => expect(controller.getSyncState()).toBe("update_required"));
+    expect(controller.getSyncState()).toBe("update_required");
     await controller.ensureAutoSyncState();
     await expect(controller.listActiveFileVersions(null, 25, "automatic"))
       .rejects.toThrow(t("plugin.latestAvailable"));
@@ -114,7 +114,8 @@ it("records 4406 during paused history and blocks subsequent manual requests", a
     await controller.ensureAutoSyncState();
     const message = t("plugin.latestAvailable");
     const page = controller.listDeletedFiles(null, 25);
-    await vi.waitFor(() => expect(peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    await peer.helloSent;
+    expect(peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
     peer.sockets[0]!.emit("close", { code: 4406, reason: "" });
 
     await expect(page).rejects.toMatchObject({ message, cause: { code: "update_required" } });
@@ -138,7 +139,7 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
   peer.page.resolve();
   try {
     await controller.ensureAutoSyncState();
-    await vi.waitFor(() => expect(getNotices().map(notice => notice.message)).toContain(t("storage.quotaExceeded")));
+    expect(getNotices().map(notice => notice.message)).toContain(t("storage.quotaExceeded"));
     expect(controller.getStorageDisplayState()).toBe("needs_more_storage");
     expect(visibleSyncSettings).toContain(false);
     expect(upload).toHaveBeenCalledOnce();
@@ -148,7 +149,7 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
 
     quotaExceeded = false;
     await controller.setSyncEnabled(true);
-    await vi.waitFor(() => expect(controller.getSyncState()).toBe("up_to_date"));
+    expect(controller.getSyncState()).toBe("up_to_date");
     expect(upload).toHaveBeenCalledTimes(2);
     expect(controller.getStorageDisplayState()).toBe("normal");
   } finally { await controller.stop(); }
@@ -158,13 +159,14 @@ it("publishes granular UI events for a sync that discovers an oversized note", a
   const { controller, peer, emitUiEvent, refreshUi } = await openVault({ note: "oversized note", maxFileSizeBytes: 1 });
   const started = controller.ensureAutoSyncState();
   try {
-    await vi.waitFor(() => expect(peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    await peer.helloSent;
+    expect(peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
     refreshUi.mockClear();
     emitUiEvent.mockClear();
     peer.hello.resolve();
     peer.page.resolve();
     await started;
-    await vi.waitFor(async () => expect(await controller.listBlockedSyncFiles()).toMatchObject([{ path: "note.md" }]));
+    expect(await controller.listBlockedSyncFiles()).toMatchObject([{ path: "note.md" }]);
     expect(emitUiEvent).toHaveBeenCalledWith({ type: "sync-status-changed" });
     expect(emitUiEvent).toHaveBeenCalledWith({ type: "storage-status-changed" });
     expect(emitUiEvent).toHaveBeenCalledWith({ type: "file-size-blocked-changed" });

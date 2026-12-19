@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import vector from "../fixtures/wrap-key.json";
 import { decodeBase64, toArrayBuffer } from "./bytes";

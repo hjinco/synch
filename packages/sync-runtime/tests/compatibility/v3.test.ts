@@ -1,5 +1,5 @@
 import { decodeBase64 } from "@synch/vault-crypto";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { webCryptoHost } from "../../src/crypto/web-crypto";
 import { SyncCipher, partitionV3 } from "../wasm/crypto-fixtures.js";
 import vectors from "../fixtures/v3.json";

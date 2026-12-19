@@ -1,5 +1,5 @@
 import type { PluginSettingTab } from "obsidian";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -21,9 +21,10 @@ it.each(["unavailable", "compile"])("shows restart guidance without technical de
   if (mode === "unavailable") {
     vi.stubGlobal("WebAssembly", undefined);
   } else {
-    vi.spyOn(WebAssembly, "Module").mockImplementation(function () {
-      throw new WebAssembly.CompileError("simulated failure");
-    });
+    class FailingModule {
+      constructor() { throw new WebAssembly.CompileError("simulated failure"); }
+    }
+    vi.stubGlobal("WebAssembly", Object.create(WebAssembly, { Module: { value: FailingModule } }));
   }
 
   await plugin.onload();

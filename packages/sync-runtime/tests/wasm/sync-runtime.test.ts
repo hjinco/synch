@@ -2,7 +2,7 @@ import { createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing
 import { testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { createDeferred } from "../support/clock/deferred";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
 import { InMemoryVaultAdapter } from "../support/memory/in-memory-vault-adapter";

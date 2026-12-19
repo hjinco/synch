@@ -1,7 +1,7 @@
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import { App, Setting, type SettingControl, type SettingDefinitionItem, type SettingGroup } from "obsidian";
 import { createMockPlugin } from "../../../test-stubs/obsidian";
-import { vi } from "vitest";
+import { vi } from "bun:test";
 
 import { getStorageDisplayState as resolveStorageDisplayState } from "../../../adapters/storage-warning";
 import type { SynchDeletedFile } from "../../contracts";

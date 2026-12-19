@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { syncedEntry } from "../support/fixtures/sync";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";

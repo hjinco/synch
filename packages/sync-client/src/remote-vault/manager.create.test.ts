@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { createManager } from "./__tests__/manager";

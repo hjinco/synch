@@ -1,7 +1,7 @@
 import { SyncAccessClient } from "@synch/sync-client/remote";
 import { ApiRequestError } from "@synch/sync-client/http";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import {
   getNotices,

@@ -1,7 +1,7 @@
 import { createTestSyncStore } from "@synch/sync-runtime/testing";
 import { createVault, signUpSession, type TestVault } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "bun:test";
 import { sample } from "../harness/sample";
 import { cli } from "./cli";
 import { seedLegacy } from "./legacy";

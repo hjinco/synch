@@ -1,5 +1,5 @@
 import { isSyncPausedError } from "../../../../src/transport/sync-pause";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { SyncBlobClient } from "../../../../src/transport/transfer/blob-client";

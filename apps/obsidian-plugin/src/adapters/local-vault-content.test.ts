@@ -1,5 +1,5 @@
 import type { App } from "obsidian";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { hasExistingVaultFiles } from "./local-vault-content";
 
 function app(files: string[], entries: Record<string, { files: string[]; folders: string[] }>) {

@@ -1,8 +1,10 @@
 import { MockWebSocket } from "@synch/sync-runtime/testing/integration";
-import { vi } from "vitest";
+import { vi } from "bun:test";
 
 export function createPeer(cursor = 0, maxFileSizeBytes = 100000) {
   const sockets: MockWebSocket[] = [];
+  const helloSent = Promise.withResolvers<void>();
+  const pageRequested = Promise.withResolvers<void>();
   const hello = Promise.withResolvers<void>();
   const page = Promise.withResolvers<void>();
   class PeerSocket extends MockWebSocket {
@@ -11,12 +13,14 @@ export function createPeer(cursor = 0, maxFileSizeBytes = 100000) {
       sockets.push(this);
       this.onSend = frame => {
         if (frame.type === "hello") {
+          helloSent.resolve();
           void hello.promise.then(() => this.emitMessage({
             type: "hello_ack", apiVersion: "2026.12.13", requestId: frame.requestId, cursor,
             policy: { storageLimitBytes: 1000000, maxFileSizeBytes },
             storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
           }));
         } else if (frame.type === "list_entry_states") {
+          pageRequested.resolve();
           void page.promise.then(() => this.emitMessage({
             type: "entry_states_listed", requestId: frame.requestId, targetCursor: cursor,
             entries: [], hasMore: false, nextAfter: null,
@@ -34,5 +38,5 @@ export function createPeer(cursor = 0, maxFileSizeBytes = 100000) {
     }
   }
   vi.stubGlobal("WebSocket", PeerSocket);
-  return { sockets, hello, page };
+  return { sockets, hello, page, helloSent: helloSent.promise, pageRequested: pageRequested.promise };
 }

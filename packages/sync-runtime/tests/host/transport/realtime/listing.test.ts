@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import { it } from "../../../support/memory/store-test";
 import { encryptTestMetadata, syncedEntry, testFile } from "../../../support/fixtures/sync";
 import { waitForSentMessage, wireRuntime } from "../../../support/remote/socket";

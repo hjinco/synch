@@ -1,6 +1,6 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { t } from "../../i18n";
 import { getCreatedElementTexts, resetObsidianMocks } from "../../test-stubs/obsidian";
@@ -92,8 +92,10 @@ describe("SynchVersionHistoryController", () => {
     expect(getCreatedElementTexts()).toContain(t("version.loadingHistory"));
     expect(listVersions).not.toHaveBeenCalled();
 
+    const refresh = vi.spyOn(view, "refresh");
     controller.updateStoreAvailability("ready");
-    await vi.waitFor(() => expect(getCreatedElementTexts()).toContain(t("loadMore")));
+    await refresh.mock.results[0].value;
+    expect(getCreatedElementTexts()).toContain(t("loadMore"));
     await controller.listActiveFileVersions(cursor, 25);
     controller.updateStoreAvailability("unavailable");
     controller.updateStoreAvailability("ready");
@@ -118,14 +120,15 @@ describe("SynchVersionHistoryController", () => {
     leaf.view = view;
     await view.onOpen();
 
+    const refresh = vi.spyOn(view, "refresh");
     controller.updateStoreAvailability("unavailable");
-    await vi.waitFor(() => {
-      expect(getCreatedElementTexts()).toContain("Connect and sign in before viewing version history.");
-    });
+    await refresh.mock.results[0].value;
+    expect(getCreatedElementTexts()).toContain("Connect and sign in before viewing version history.");
     expect(listVersions).not.toHaveBeenCalled();
 
     controller.updateStoreAvailability("ready");
-    await vi.waitFor(() => expect(getCreatedElementTexts()).toContain("This file has not synced yet."));
+    await refresh.mock.results[1].value;
+    expect(getCreatedElementTexts()).toContain("This file has not synced yet.");
     expect(listVersions).toHaveBeenCalledExactlyOnceWith(file.path, null, 25);
   });
 

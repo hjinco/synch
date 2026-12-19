@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { testFile } from "../support/fixtures/sync";
 import { hashBytes } from "@synch/sync-runtime/content";

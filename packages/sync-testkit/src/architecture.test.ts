@@ -2,7 +2,7 @@ import { existsSync, globSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 
 const src = resolve(dirname(fileURLToPath(import.meta.url)), "../../sync-runtime/src");
 const apps = resolve(src, "../../../apps");

@@ -1,4 +1,4 @@
-import { describe, expect } from "vitest";
+import { describe, expect } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { queueMutation, syncedEntry } from "../support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";

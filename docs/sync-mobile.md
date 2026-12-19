@@ -16,7 +16,7 @@ build. The fixed suite builds v3 separately.
 
 ```sh
 pnpm build:wasm
-pnpm -C tests/sync-e2e exec vitest run scenarios/obsidian.test.ts
+pnpm -C tests/sync-e2e exec bun test --preload ../../scripts/test-setup.mjs --isolate --timeout 120000 --preload ./setup.mjs ./scenarios/obsidian.test.ts
 pnpm -C tests/sync-e2e test:fixed
 ```
 

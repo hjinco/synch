@@ -1,5 +1,5 @@
-// @vitest-environment jsdom
-import { expect, it } from "vitest";
+/** @jest-environment jsdom */
+import { expect, it } from "bun:test";
 
 it("creates native HTML elements and installs helpers on existing jsdom nodes", () => {
   const root = document.body.createEl("div");

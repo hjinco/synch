@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import type { SyncStore } from "@synch/sync-runtime/store";
 import { createPullService, createVaultAdapter, encryptedBlobs, remoteCommit, singlePageSession } from "../scenarios/pull";
 import { getRemoteStateById } from "../entries";

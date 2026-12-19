@@ -1,7 +1,7 @@
-// @vitest-environment jsdom
+/** @jest-environment jsdom */
 import { createPeer } from "../test/sync-peer";
 import type { Command } from "obsidian";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { ObsidianSyncDiagnostics } from "./adapters/sync-diagnostics";
 import { ObsidianAuthSessionTokenStore } from "./adapters/auth-session-storage";
 import { writeStoredRemoteVaultKeySecret } from "./adapters/remote-vault-device-storage";
@@ -13,7 +13,7 @@ import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  createMockPlugin, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
+  Notice, createMockPlugin, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
 } from "./test-stubs/obsidian";
 import type { SynchSettingTab } from "./ui/settings/settings-tab";
 
@@ -66,6 +66,13 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
 
   const peer = createPeer(cursor);
   const auth = Promise.withResolvers<unknown>();
+  const noticeHidden = Promise.withResolvers<void>();
+  const hide = Notice.prototype.hide;
+  vi.spyOn(Notice.prototype, "hide").mockImplementation(function (this: Notice) {
+    hide.call(this);
+    noticeHidden.resolve();
+  });
+  const bootstrapRequested = Promise.withResolvers<void>();
   const bootstrap = Promise.withResolvers<unknown>();
   const paths: string[] = [];
   setRequestUrlMock(async (input) => {
@@ -73,7 +80,9 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
     paths.push(path);
     switch (path) {
       case "/v1/auth/get-session": return auth.promise;
-      case "/v1/vaults/vault-1/bootstrap": return bootstrap.promise;
+      case "/v1/vaults/vault-1/bootstrap":
+        bootstrapRequested.resolve();
+        return bootstrap.promise;
       case "/v1/sync/token": return {
         status: 200,
         json: { token: "test-token", expiresAt: Math.floor(Date.now() / 1000) + 120, vaultId: "vault-1", localVaultId },
@@ -91,7 +100,10 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
     { name: t("authentication"), desc: t("loading") },
   ]);
   expect(paths).toEqual(["/v1/auth/get-session"]);
-  return { plugin, statusBar, commands, layout, auth, bootstrap, paths, peer, syncNow };
+  return {
+    plugin, statusBar, commands, layout, auth, bootstrap, paths, peer, syncNow,
+    noticeHidden: noticeHidden.promise, bootstrapRequested: bootstrapRequested.promise,
+  };
 }
 
 const verified = { status: 200, json: { user: { id: "user", email: "test@example.com" } } };
@@ -108,11 +120,13 @@ it("shows the startup notice before layout and hides it when the first sync fini
     app.layout.resolve();
     app.auth.resolve(verified);
     app.bootstrap.resolve(bootstrapResponse());
-    await vi.waitFor(() => expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    await app.peer.helloSent;
+    expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
     expect(getNotices()).toEqual([startupNotice]);
     app.peer.hello.resolve();
     app.peer.page.resolve();
-    await vi.waitFor(() => expect(getNotices()).toEqual([]));
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([]);
   } finally {
     app.peer.hello.resolve();
     app.peer.page.resolve();
@@ -127,11 +141,13 @@ it("keeps the notice during realtime transfer after startup and hides it when sy
     app.layout.resolve();
     app.auth.resolve(verified);
     app.bootstrap.resolve(bootstrapResponse());
-    await vi.waitFor(() => expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading")));
+    await app.peer.pageRequested;
+    expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading"));
     expect(getNotices()).toEqual([startupNotice]);
 
     app.peer.sockets[0]!.emit("close", { code: 1006, reason: "network lost" });
-    await vi.waitFor(() => expect(getNotices()).toEqual([]));
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([]);
   } finally {
     app.plugin.onunload();
   }
@@ -183,7 +199,8 @@ it("loads the UI during authentication and shares vault restoration with a queue
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(app.paths).toHaveLength(1);
   app.layout.resolve();
-  await vi.waitFor(() => expect(app.paths).toContain("/v1/vaults/vault-1/bootstrap"));
+  await app.bootstrapRequested;
+  expect(app.paths).toContain("/v1/vaults/vault-1/bootstrap");
   expect(manualFinished).toBe(false);
   app.bootstrap.resolve({
     status: 200, json: { vault: { id: "vault-1", name: "Test", activeKeyVersion: 1 }, wrappers: [] },
@@ -201,12 +218,14 @@ it("sends the plugin version in hello and surfaces 4406 without an HTTP version 
     app.layout.resolve();
     app.auth.resolve(verified);
     app.bootstrap.resolve(bootstrapResponse());
-    await vi.waitFor(() => expect(app.peer.sockets[0]?.sentMessageAt(0)).toEqual({
+    await app.peer.helloSent;
+    expect(app.peer.sockets[0]?.sentMessageAt(0)).toEqual({
       type: "hello", lastKnownCursor: 0, requestId: expect.any(String),
       clientType: "obsidian-plugin", clientVersion: app.plugin.manifest.version,
-    }));
+    });
     app.peer.sockets[0]!.emit("close", { code: 4406, reason: "update_required" });
-    await vi.waitFor(() => expect(getNotices()).toEqual([{ message: t("plugin.latestAvailable"), timeout: 0 }]));
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([{ message: t("plugin.latestAvailable"), timeout: 0 }]);
     expect(app.paths.some(path => path.endsWith("/version-check"))).toBe(false);
     expect(app.peer.sockets).toHaveLength(1);
   } finally {
@@ -220,14 +239,16 @@ it.each([undefined, "2026.12.12"])("syncs without a server minimum for hello_ack
     app.layout.resolve();
     app.auth.resolve(verified);
     app.bootstrap.resolve(bootstrapResponse());
-    await vi.waitFor(() => expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    await app.peer.helloSent;
+    expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
     const socket = app.peer.sockets[0]!;
     socket.emitMessage({
       type: "hello_ack", requestId: socket.sentMessageAt(0).requestId, apiVersion, cursor: 1,
       policy: { storageLimitBytes: 1000000, maxFileSizeBytes: 100000 },
       storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
     });
-    await vi.waitFor(() => expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading")));
+    await app.peer.pageRequested;
+    expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading"));
     expect(socket.closed).toBe(false);
   } finally {
     app.peer.page.resolve();
@@ -242,12 +263,14 @@ it("shows the runtime's minimum server version in the update notice", async () =
     app.layout.resolve();
     app.auth.resolve(verified);
     app.bootstrap.resolve(bootstrapResponse());
-    await vi.waitFor(() => expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    await app.peer.helloSent;
+    expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
     const socket = app.peer.sockets[0]!;
     socket.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
-    await vi.waitFor(() => expect(getNotices()).toEqual([{
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([{
       message: t("plugin.serverUpdateRequired", { version: "2026.12.13" }), timeout: 0,
-    }]));
+    }]);
     expect(socket.sent).toHaveLength(1);
     expect(socket.closed).toBe(true);
   } finally {
@@ -260,7 +283,8 @@ it("ignores a vault restore response received after unload", async () => {
   app.layout.resolve();
   app.auth.resolve(verified);
   const manual = app.syncNow();
-  await vi.waitFor(() => expect(app.paths).toContain("/v1/vaults/vault-1/bootstrap"));
+  await app.bootstrapRequested;
+  expect(app.paths).toContain("/v1/vaults/vault-1/bootstrap");
   app.plugin.onunload();
   app.bootstrap.resolve({ status: 404, json: { error: "not_found" } });
   await manual;

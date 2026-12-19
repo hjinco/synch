@@ -1,6 +1,7 @@
+import { createDeferred } from "../../support/clock/deferred";
 import { Buffer } from "node:buffer";
 import { createTestContentRuntime } from "../../support/fixtures/content-runtime";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { encodeUtf8, Sha256WorkerPool, type Sha256WorkerLike } from "@synch/sync-runtime/content";
 
 type HashMessage = { id: number; buffer: ArrayBuffer };
@@ -11,6 +12,7 @@ type MessageListener = (event: MessageEvent<HashResponse>) => void;
 type ErrorListener = (event: ErrorEvent | MessageEvent) => void;
 
 interface WorkerTracker {
+  posted?: () => void;
   active: number;
   maxActive: number;
 }
@@ -28,6 +30,7 @@ class FakeHashWorker implements Sha256WorkerLike {
     }
 
     this.pending.push(structuredClone(message, { transfer }));
+    this.tracker.posted?.();
     this.tracker.active += 1;
     this.tracker.maxActive = Math.max(this.tracker.maxActive, this.tracker.active);
   }
@@ -125,11 +128,14 @@ function workerPool(concurrency: number) {
 describe("Sha256WorkerPool", () => {
   it("keeps detached inputs charged until the worker returns or terminates", async () => {
     for (const shutdown of [false, true]) {
-      const { workers, pool } = workerPool(1);
+      const { tracker, workers, pool } = workerPool(1);
+      const posted = createDeferred();
+      tracker.posted = posted.resolve;
       const runtime = createTestContentRuntime({ maxBytesInFlight: 3, hasher: pool });
       const bytes = encodeUtf8("one");
       const first = runtime.hashFile(3, async () => bytes);
-      await vi.waitFor(() => expect(bytes.byteLength).toBe(0));
+      await posted.promise;
+      expect(bytes.byteLength).toBe(0);
       const read = vi.fn(async () => encodeUtf8("two"));
       const queued = runtime.hashFile(3, read);
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -139,9 +145,12 @@ describe("Sha256WorkerPool", () => {
         await expect(first).rejects.toThrow("disposed");
         await expect(queued).rejects.toThrow("disposed");
       } else {
+        const next = createDeferred();
+        tracker.posted = next.resolve;
         await workers[0]?.completeNext();
         await first;
-        await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+        await next.promise;
+        expect(read).toHaveBeenCalledOnce();
         await workers[0]?.completeNext();
         await queued;
         pool.dispose();

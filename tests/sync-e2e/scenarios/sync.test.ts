@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, aroundEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 import { createVault, signUp, type TestVault } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { Device } from "../harness/device";
@@ -20,12 +20,16 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
     a = await device("A", remote.key);
     b = await device("B", await remote.unlock());
   });
-  afterEach(async context => {
-    if (context.task.result?.state === "fail") {
-      console.error(JSON.stringify(await Promise.all(devices.map(device => device.debug())), null, 2));
-      console.error(server.logs());
+  aroundEach(async (runTest, context) => {
+    try {
+      await runTest();
+      if (context.task.result.state === "fail") {
+        console.error(JSON.stringify(await Promise.all(devices.map(device => device.debug())), null, 2));
+        console.error(server.logs());
+      }
+    } finally {
+      await Promise.all(devices.map(device => device.close()));
     }
-    await Promise.all(devices.map(device => device.close()));
   });
   async function device(name: string, key: Uint8Array) {
     const value = new Device(name, server.baseUrl, remote, key);
@@ -288,7 +292,7 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
       expect(await second.runtime.getPathForEntryId(entryId!)).toBe(canonicalPath);
       const contents = await Promise.all((await second.vault.listFiles()).map(file => second.vault.readText(file.path)));
       expect(contents.sort()).toEqual(["edited during rename\n", "one\ntwo\nthree\n"]);
-      expect((await first.vault.listFiles()).map(file => file.path)).toEqual([canonicalPath]);
+      expect((await first.vault.listFiles()).map(file => file.path)).toEqual([canonicalPath!]);
       await stable();
     });
   }

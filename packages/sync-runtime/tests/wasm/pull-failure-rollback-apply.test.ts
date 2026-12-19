@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, vi } from "bun:test";
 import { failEntryOp } from "../support/memory/entry-ops";
 import { it } from "../support/memory/store-test";
 import { markEntryDirty } from "../support/entries";

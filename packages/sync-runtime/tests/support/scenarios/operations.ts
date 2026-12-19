@@ -1,5 +1,5 @@
 import { pushNow } from "../scheduler";
-import { onTestFinished } from "vitest";
+import { onTestFinished } from "bun:test";
 import { testPush, testScan, type PushDeps, type ScanDeps } from "../operations";
 import { createTestContentRuntime } from "../fixtures/content-runtime";
 import { createToken, TEST_VAULT_KEY } from "../fixtures/sync";

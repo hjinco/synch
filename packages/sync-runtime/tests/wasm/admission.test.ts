@@ -1,5 +1,5 @@
 import { createBytesInFlightBudget } from "@synch/sync-runtime/content";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import expected from "../fixtures/admission.json";
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { testSessionRuntime } from "../support/platform";
@@ -26,10 +26,12 @@ it("matches native admission counts across shared readers and isolates other ses
       content.hashFile(512 * 1024 ** 2, read),
       other.hashFile(1, read),
     ]);
-    await vi.waitFor(() => expect(peer.admissionMetrics()?.admissionWaits).toBe(2));
+    // Wasm polls each submitted hash in a microtask and registers its budget wait.
+    await Promise.resolve();
+    expect(peer.admissionMetrics()?.admissionWaits).toBe(2);
     const reason = new Error("private path.md");
     budget.dispose(reason);
-    expect(await waiting).toEqual(Array(2).fill({ status: "rejected", reason }));
+    expect(await waiting).toEqual([{ status: "rejected", reason }, { status: "rejected", reason }]);
     expect(read).not.toHaveBeenCalled();
     expect(runtime.admissionMetrics()).toStrictEqual(expected);
     expect(peer.admissionMetrics()).toStrictEqual(expected);

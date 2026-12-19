@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import fixture from "../fixtures/legacy-envelopes.json";
 import { decodeBase64, encodeBase64, encryptVaultKeyForReceiver, decryptTransferredVaultKey, keyTransferVerificationCode, wrapRemoteVaultKeyWithPassword, unwrapRemoteVaultKeyWithPassword } from "./index";
 import { TRANSFER_ALGORITHM, TRANSFER_VERSION } from "./key-transfer-format";
@@ -11,7 +11,7 @@ it("opens pre-migration password wrappers and a pending transfer", async () => {
   expect(await unwrapRemoteVaultKeyWithPassword(password, fixture.v1)).toEqual(key);
   expect(await unwrapRemoteVaultKeyWithPassword(password, fixture.v2, binding)).toEqual(key);
   const transfer = { version: TRANSFER_VERSION, algorithm: TRANSFER_ALGORITHM, ciphertext: fixture.transfer.ciphertext } as const;
-  expect(transfer).toEqual(fixture.transfer);
+  expect(fixture.transfer).toEqual(transfer);
   expect(await decryptTransferredVaultKey(transfer, receiver.privateKey, context)).toEqual(key);
   expect(await keyTransferVerificationCode(receiver.publicKey, context)).toBe(fixture.code);
 });

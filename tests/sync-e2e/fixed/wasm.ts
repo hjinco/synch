@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { SyncContentRuntime } from "@synch/sync-runtime/content";
 import { createFixedBudget, createTestSyncStore, InMemoryVaultAdapter } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
-import { expect, onTestFinished } from "vitest";
+import { expect, onTestFinished } from "bun:test";
 import { Device } from "../harness/device";
 
 export const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");

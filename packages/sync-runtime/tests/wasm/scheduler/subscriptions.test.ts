@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, vi } from "bun:test";
 import { it, observeSessions } from "./helpers";
 
 it("forwards policy and presence callbacks and resets host state on disconnect", async ({ sync }) => {

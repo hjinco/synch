@@ -1,7 +1,7 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { SyncStateChangedError } from "@synch/sync-runtime/vault";
 import { TFile } from "obsidian";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";

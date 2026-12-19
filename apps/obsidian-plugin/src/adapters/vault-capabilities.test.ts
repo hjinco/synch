@@ -3,7 +3,7 @@ import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { createFixedBudget } from "@synch/sync-runtime/testing";
 import { fileReads, listing, vaultFiles } from "@synch/sync-runtime/testing/integration";
 import { Platform, TFile } from "obsidian";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
@@ -59,6 +59,6 @@ it.each([
   const operations = ["create", "replaceText", "rename", "remove", "read"];
   expect(operations.every(blockAccess)).toBe(true);
   Object.assign(plugin.app.vault.adapter, { [method]: undefined });
-  expect(operations.filter(op => !blockAccess(op))).toEqual(unavailable);
+  expect(operations.filter(op => !blockAccess(op))).toEqual([...unavailable]);
   expect(blockAccess("range")).toBe(false);
 });

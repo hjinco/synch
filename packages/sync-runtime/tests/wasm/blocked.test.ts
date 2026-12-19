@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, vi } from "bun:test";
 import { createEmptyEntryRecord } from "@synch/sync-runtime/store";
 import { createSyncEngine } from "@synch/sync-runtime/testing";
 import { it } from "../support/memory/store-test";

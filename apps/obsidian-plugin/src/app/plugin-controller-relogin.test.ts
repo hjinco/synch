@@ -1,7 +1,7 @@
 import { AuthClient } from "@synch/sync-client/auth";
 import { hashBytes } from "@synch/sync-runtime/content";
 import { SyncTokenManager } from "@synch/sync-client/remote";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import * as browser from "../adapters/external-browser";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";

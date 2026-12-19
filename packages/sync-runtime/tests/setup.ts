@@ -1,5 +1,2 @@
-import { vi } from "vitest";
-
-// Reload the Wasm bindings and test fixture hooks for each file in a reused worker.
-vi.resetModules();
-vi.useRealTimers();
+// Match Node's lack of browser workers. Worker pool tests inject their own workers.
+Reflect.deleteProperty(globalThis, "Worker");

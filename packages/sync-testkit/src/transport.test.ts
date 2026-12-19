@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createTransport } from "./transport";
 afterEach(() => vi.unstubAllGlobals());
 it("keeps blob responses binary and lets E2E explicitly capture before corruption", async () => {

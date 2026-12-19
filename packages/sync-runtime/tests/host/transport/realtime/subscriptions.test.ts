@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import type { PresenceUpdatedPush } from "../../../../src/transport/realtime/contracts";
+import { describe, expect, it } from "bun:test";
 import { openRealtimeSession } from "../../../support/remote/socket";
 
 describe("Realtime subscriptions", () => {
@@ -34,12 +35,7 @@ describe("Realtime subscriptions", () => {
   });
 
   it("forwards presence updates", async () => {
-    const updates: Array<{
-      presenceId: string;
-      userId: string;
-      displayName: string;
-      selection: { anchor: { line: number; ch: number }; head: { line: number; ch: number } };
-    }> = [];
+    const updates: PresenceUpdatedPush[] = [];
     const cleared: string[] = [];
     const availability: boolean[] = [];
     const { socket, session } = await openRealtimeSession({

@@ -1,6 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "types": ["bun-types/test"],
     "target": "ES2020",
     "module": "ESNext",
     "moduleResolution": "Bundler",

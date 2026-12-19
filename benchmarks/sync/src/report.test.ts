@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { median, assertComparable, validateReport, renderReport, successful, type Report } from "./report";
 import { scenarios, selectScenarios } from "./profiles";
 import { options } from "./cli";

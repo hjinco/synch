@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { signUp } from "@synch/sync-testkit/account";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { startServer } from "@synch/sync-testkit/server";
 import { Worker } from "./worker";
 import { runSample } from "./runner";

@@ -1,6 +1,6 @@
 import { testPull, type PullDeps } from "../support/operations";
 import { decodeBase64 } from "@synch/vault-crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { createDeferred } from "../support/clock/deferred";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
@@ -210,10 +210,16 @@ describe("local edits overlapping remote sync", () => {
     });
     const edit = test.recorder.edit("note.md", encode(test.local));
     await saving.promise;
-    const read = vi.spyOn(test.adapter, "readBytes");
+    const reading = createDeferred();
+    const readBytes = test.adapter.readBytes.bind(test.adapter);
+    const read = vi.spyOn(test.adapter, "readBytes").mockImplementationOnce((...args) => {
+      reading.resolve();
+      return readBytes(...args);
+    });
     const pull = test.pull.pullOnce(test.session());
     try {
-      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      await reading.promise;
+      expect(read).toHaveBeenCalled();
       // Another writer on the same store still proceeds on a separate file.
       // One runtime's own vault events run in order, so use a second recorder.
       await testEvents(test.deps).edit("other.txt", encode("independent"));

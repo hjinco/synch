@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncAccessClientLike } from "./token-manager";
 import { SyncTokenManager } from "./token-manager";

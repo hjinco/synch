@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";
 

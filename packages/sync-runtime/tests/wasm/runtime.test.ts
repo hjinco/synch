@@ -1,6 +1,6 @@
 import { createTestSyncStore } from "../support";
 import { SyncRealtimeClient, createRealtimeSession } from "../support/integration";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { SyncRuntime, type SyncRuntimeDeps } from "@synch/sync-runtime";
 import { testPlatform } from "../support/platform";
 

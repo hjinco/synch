@@ -1,5 +1,5 @@
 import type { Setting as ObsidianSetting, SettingGroup, SettingDefinitionItem } from "obsidian";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import { t } from "../../i18n";
 import {
@@ -223,12 +223,22 @@ describe("SynchSettingTab", () => {
       .mockResolvedValueOnce({ status: 200, json: health })
       .mockRejectedValueOnce(new Error("offline"));
     setRequestUrlMock(request);
+    const loaded = Promise.withResolvers<void>();
+    const offline = Promise.withResolvers<void>();
+    const setDesc = Setting.prototype.setDesc;
+    const spy = vi.spyOn(Setting.prototype, "setDesc").mockImplementation(function (this: Setting, value) {
+      if (value === "2026.12.13.1") loaded.resolve();
+      if (value === t("server.versionUnknown")) offline.resolve();
+      return setDesc.call(this, value);
+    });
+    onTestFinished(() => { spy.mockRestore(); });
     const tab = createConnectedSettingsTab({ getApiBaseUrl: () => "https://custom.test/api/" });
     tab.getSettingDefinitions();
     expect(request).not.toHaveBeenCalled();
     tab.open();
     expect(getSettingNames()).toContain(t("server.version"));
-    await vi.waitFor(() => expect(getSettingDescriptions()).toContain("2026.12.13.1"));
+    await loaded.promise;
+    expect(getSettingDescriptions()).toContain("2026.12.13.1");
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: "https://custom.test/api/health" }));
     tab.refresh();
     expect(request).toHaveBeenCalledTimes(1);
@@ -236,7 +246,8 @@ describe("SynchSettingTab", () => {
     tab.hide();
     tab.open();
     expect(request).toHaveBeenCalledTimes(2);
-    await vi.waitFor(() => expect(getSettingDescriptions()).toContain(t("server.versionUnknown")));
+    await offline.promise;
+    expect(getSettingDescriptions()).toContain(t("server.versionUnknown"));
     tab.hide();
     tab.open();
     expect(request).toHaveBeenCalledTimes(3);

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 import type { SharingManager, SharingOrganization } from "@synch/sync-client/remote";
 import { OrganizationApiUnavailableError } from "@synch/sync-client/remote";
 import { ApiRequestError } from "@synch/sync-client/http";

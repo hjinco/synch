@@ -1,8 +1,5 @@
 import {
   checkInterruptedDownload,
-  checkPlanIndex,
-  checkPlanScan,
-  checkPriorPlan,
   createPullService,
   createVaultAdapter,
   pushWithConcurrentEdit,
@@ -22,9 +19,9 @@ import {
   type TextMergeIntent,
 } from "@synch/sync-runtime/store";
 import { SyncDexieDatabase, syncStoreDbName, METADATA_ID } from "./dexie-store/database";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "bun:test";
 
-import { createTestPlugin } from "../test-support/test-plugin";
+import { createPlugin, openTestStore } from "./__tests__/dexie-store";
 
 import {
   clearDexieSyncStore,
@@ -41,111 +38,7 @@ function storedEntry(entry: Pick<SyncEntryRow, "entryId" | "path" | "revision"> 
   return { blobId: null, hash: null, deleted: false, updatedAt: 1, localMtime: null, localSize: null, ...entry };
 }
 
-async function openTestStore() {
-  const store = await createDexieSyncStore(createPlugin());
-  onTestFinished(() => store.close());
-  return store;
-}
-
 describe("DexieSyncStore", () => {
-  it("scopes temporary Wasm block lookups to one scan and removes abandoned plans", async () => {
-    const store = await openTestStore();
-    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
-    onTestFinished(() => db.close());
-    await db.planObjects.bulkAdd([
-      { plan: "abandoned", id: "", expiresAt: 1 },
-      { plan: "abandoned:pages", id: "old-page", records: new Uint8Array([1]) },
-      { plan: "abandoned", id: "old-block", fingerprint: "previous", verified: true },
-    ]);
-    const withIndex = store.withPlanIndex?.bind(store);
-    if (!withIndex) throw new Error("Missing disk index");
-    await withIndex(async index => {
-      await checkPlanIndex(index);
-      await withIndex(async separate => {
-        expect(await separate.isEmpty()).toBe(true);
-        await checkPlanScan(separate);
-        expect(await index.isEmpty()).toBe(false);
-      });
-    });
-    expect(await db.planObjects.count()).toBe(0);
-    const closed = await withIndex(async index => index);
-    await expect(closed.find("stale")).rejects.toThrow("Expired plan");
-    await expect(withIndex(async index => {
-      await index.reserve([{ id: "page" }]);
-      throw new Error("cancelled");
-    })).rejects.toThrow("cancelled");
-    expect(await db.planObjects.count()).toBe(0);
-  });
-
-  it("reuses a late block across nine prior pages and discards the Wasm scratch", async () => {
-    const store = await openTestStore();
-    const scratch = await store.openPlanScratch!();
-    const remember = vi.spyOn(scratch, "rememberPage");
-    const load = vi.spyOn(scratch, "loadPage");
-    await checkPriorPlan(scratch);
-    expect(remember).toHaveBeenCalledTimes(9);
-    expect(load).toHaveBeenCalledTimes(9);
-    await expect(scratch.loadPage(remember.mock.calls[0]![0])).rejects.toThrow("Expired plan");
-    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
-    onTestFinished(() => db.close());
-    expect(await db.planObjects.count()).toBe(0);
-  }, 30_000);
-
-  it("cleans up failed Wasm plans without discarding a concurrent scan", async () => {
-    const store = await openTestStore();
-    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
-    onTestFinished(() => db.close());
-    const active = await store.openPlanScratch!();
-    await active.rememberPage("page", new Uint8Array([1]));
-    const failed = await store.openPlanScratch!();
-    vi.spyOn(failed, "loadPage").mockRejectedValueOnce(new Error("interrupted"));
-    await expect(checkPriorPlan(failed)).rejects.toThrow("interrupted");
-    await expect.poll(() => db.planObjects.count()).toBe(2);
-    expect(await active.loadPage("page")).toEqual(new Uint8Array([1]));
-    await active.close();
-    expect(await db.planObjects.count()).toBe(0);
-  });
-
-  it("unwraps scratch quota failures while preserving mixed bulk failures", async () => {
-    const store = await openTestStore();
-    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
-    onTestFinished(() => db.close());
-    const { openPlanScratch } = await import("./dexie-store/plan-index");
-    const scratch = await openPlanScratch(db);
-    const quota = new DOMException("full", "QuotaExceededError");
-    const mixed = new Dexie.BulkError("mixed", { 0: quota, 1: new Error("conflict") });
-    const insert = vi.spyOn(db.planObjects, "bulkAdd");
-    insert.mockRejectedValueOnce(new Dexie.BulkError("full", { 0: quota }));
-    await expect(scratch.reserve([{ id: "first" }])).rejects.toMatchObject({ name: "QuotaExceededError" });
-    insert.mockRejectedValueOnce(mixed);
-    await expect(scratch.reserve([{ id: "next" }])).rejects.toMatchObject({ name: "BulkError" });
-    await scratch.close();
-  });
-
-  it("keeps a read-only reuse scan live across cleanup but expires an idle handle", async () => {
-    const store = await openTestStore();
-    const withIndex = store.withPlanIndex?.bind(store);
-    if (!withIndex) throw new Error("Missing disk index");
-    let time = Date.now();
-    const now = vi.spyOn(Date, "now").mockImplementation(() => time);
-    onTestFinished(() => { now.mockRestore(); });
-    const hour = 60 * 60 * 1000;
-    const block = { id: "verified", fingerprint: "existing", verified: true };
-    await withIndex(async active => {
-      await active.reserve([block]);
-      await withIndex(async idle => {
-        for (let i = 0; i < 25; i++) {
-          time += hour;
-          expect(await active.find(block.fingerprint)).toEqual(block);
-        }
-        await withIndex(async next => { expect(await next.isEmpty()).toBe(true); });
-        await expect(idle.isEmpty()).rejects.toThrow("Expired plan index");
-        expect(await active.find(block.fingerprint)).toEqual(block);
-        await active.reserve([{ id: "new-manifest" }]);
-      });
-    });
-  });
-
   it("protects a v3 edit base after clearing the remote during a legacy scan", async () => {
     const store = await openTestStore();
     const entryId = "00000000-0000-4000-8000-00000000000b";
@@ -196,7 +89,7 @@ describe("DexieSyncStore", () => {
       await db.table("entries").put(row);
       await expect(store.getEntryById(entryId)).rejects.toThrow();
       await expect(scan.reconcileOnce()).rejects.toThrow("Invalid sync entry batch");
-      expect(await db.entries.get(entryId)).toEqual(row);
+      expect(await db.table<typeof row>("entries").get(entryId)).toEqual(row);
     }
   });
 
@@ -969,11 +862,5 @@ describe("DexieSyncStore", () => {
   });
 
 });
-
-function createPlugin() {
-  const plugin = createTestPlugin({ configDir: ".obsidian" });
-  plugin.saveData = async () => { throw new Error("dexie sync store should not write plugin data"); };
-  return plugin;
-}
 
 testSyncStore(openTestStore);
