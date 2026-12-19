@@ -158,6 +158,9 @@ impl blocks::Host for Direct {
         })
         .await
     }
+    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
+        Ok(self.writer().file_stat(path)?.map(|stat| stat.size as u64))
+    }
     async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
         let vault = self.writer().clone();
         let path = path.to_owned();

@@ -5,8 +5,11 @@ import { createSyncCryptoContext } from "@synch/sync-runtime/testing/crypto";
 import { blobPath, socketDefaults, socketUrl } from "@synch/sync-runtime/testing";
 import { digest } from "./wasm";
 
-// Commit real v2 envelopes before either v3 device attaches.
-export async function seedLegacy(base: string, remote: TestVault, files: Record<string, Uint8Array>) {
+// A v2 peer can stay online while a v3 reader installs its first revision.
+export async function seedLegacy(
+  base: string, remote: TestVault, files: Record<string, Uint8Array>,
+  deletion?: { path: string; beforeDelete(entryId: string, blobId: string): Promise<void> },
+) {
   const { token } = await remote.token(crypto.randomUUID());
   const { protocol, authPrefix } = socketDefaults();
   const net = createTransport();
@@ -42,6 +45,14 @@ export async function seedLegacy(base: string, remote: TestVault, files: Record<
       expect(put.status).toBe(201);
       const mutation = { entryId, mutationId: crypto.randomUUID(), baseRevision: 0, op, blobId, encryptedMetadata };
       expect(await request("commit_mutations", { mutations: [mutation] })).toMatchObject({ results: [{ status: "accepted" }] });
+      if (deletion?.path === path) {
+        await deletion.beforeDelete(entryId, mutation.blobId);
+        const op = "delete";
+        const blobId = null;
+        const encryptedMetadata = await cipher.encryptMetadata({ path, hash: null }, { entryId, revision: 2, op, blobId });
+        const remove = { entryId, mutationId: crypto.randomUUID(), baseRevision: 1, op, blobId, encryptedMetadata };
+        expect(await request("commit_mutations", { mutations: [remove] })).toMatchObject({ results: [{ status: "accepted" }] });
+      }
     }
   } finally {
     cipher.dispose();

@@ -37,6 +37,8 @@ struct Listed {
     entry_id: Id,
     revision: u64,
     deleted: bool,
+    // Only historical v2 deletions use this field as authenticated data.
+    blob_id: Option<String>,
     content_ref: Option<ContentRef<Id>>,
     root_cipher_bytes: Option<u64>,
     encrypted_metadata: String,
@@ -78,7 +80,8 @@ impl Page {
         for item in &self.entries {
             let id = item.entry_id.to_string();
             let key = (item.updated_seq, id.clone());
-            if item.deleted != item.content_ref.is_none()
+            if !(1..=crate::MAX_SAFE_INTEGER).contains(&item.revision)
+                || item.deleted != item.content_ref.is_none()
                 || (item.deleted != item.root_cipher_bytes.is_none()
                     && !matches!(item.content_ref, Some(ContentRef::WholeV2(_))))
                 || item.updated_seq <= request.since_cursor

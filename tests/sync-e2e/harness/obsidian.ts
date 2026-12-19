@@ -64,6 +64,70 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       return { device, vault, runtime, store, content, budget, remote, close };
     }
 
+    it.runIf(protocol === "v3")("applies an authenticated v2 deletion and leaves a new path owner alone", async () => {
+      const { seedLegacy } = await import("../fixed/legacy");
+      const peer = await setup();
+      const bytes = new TextEncoder().encode("original");
+      await seedLegacy(server.baseUrl, peer.remote, { [path]: bytes }, {
+        path,
+        async beforeDelete() {
+          await peer.runtime.pullOnlyOnce();
+          expect(await peer.vault.adapter.readBytes(path)).toEqual(bytes);
+          expect(await peer.store.getCursor()).toBe(1);
+        },
+      });
+      expect((await peer.runtime.syncOnce(undefined)).complete, String(peer.device.errors)).toBe(true);
+      expect(await peer.vault.adapter.exists(path)).toBe(false);
+      expect(await peer.store.getCursor()).toBe(2);
+      const [rows] = await peer.store.readEntries(["all"]);
+      expect(rows).toMatchObject([{ baseDeleted: true, baseRevision: 2, baseBlobId: null, baseV3: { contentRef: null } }]);
+
+      // A fresh replica sees only the tombstone. Even identical bytes at
+      // the same path do not establish that this device installed the file.
+      const fresh = await setup(undefined, { remote: peer.remote });
+      await fresh.vault.save(path, bytes);
+      await fresh.runtime.pullOnlyOnce();
+      expect(await fresh.vault.adapter.readBytes(path)).toEqual(bytes);
+      expect(await fresh.store.readEntries(["all"])).toEqual([[]]);
+      expect(await fresh.store.getCursor()).toBe(2);
+    });
+
+    it.runIf(protocol === "v3")("rechecks a v2 deletion in trash after upgrading without a recorded size", async () => {
+      const { seedLegacy } = await import("../fixed/legacy");
+      const old = await setup();
+      const files = old.vault.adapter;
+      const bytes = new TextEncoder().encode("before upgrade");
+      await seedLegacy(server.baseUrl, old.remote, { [path]: bytes }, {
+        path,
+        async beforeDelete(entryId, blobId) {
+          await old.vault.save(path, bytes);
+          await old.store.upsertEntry({
+            entryId, path, revision: 1, blobId, hash: hash(bytes), deleted: false, updatedAt: 1, localSize: null,
+          });
+          await old.store.setCursor(1);
+        },
+      });
+      await old.close();
+      const move = files.moveVerifiedFile.bind(files);
+      files.moveVerifiedFile = async (...args) => {
+        expect(await move(...args)).toBe(true);
+        return false; // The process stopped before recording completion.
+      };
+      const first = await setup(undefined, old);
+      await expect(first.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+      expect(await files.exists(path)).toBe(false);
+      expect(await first.store.getCursor()).toBe(1);
+      expect(await first.store.readEntries(["all"])).toMatchObject([[{ baseRevision: 1, localSize: bytes.length }]]);
+      await first.close();
+      files.moveVerifiedFile = move;
+      const retry = await setup(undefined, first);
+      const reads = retry.vault.reads.length;
+      await retry.runtime.pullOnlyOnce();
+      expect(retry.vault.reads.slice(reads)).toContainEqual({ api: "adapter", size: bytes.length });
+      expect(await retry.store.getCursor()).toBe(2);
+      expect(await retry.store.readEntries(["all"])).toMatchObject([[{ baseRevision: 2, baseDeleted: true }]]);
+    });
+
     it.runIf(protocol === "v3")("merges against a retained whole base after a constrained restart", async () => {
       const { seedLegacy } = await import("../fixed/legacy");
       const sender = await setup();

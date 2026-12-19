@@ -16,6 +16,7 @@
 
 ## Fixed
 
+- On v3 vaults, Synch now applies deletions made by v2 clients. It checks that the local file still matches the synced copy before moving it to the vault trash.
 - On v3 vaults, Synch preserves edits made during a download, rename or deletion. It keeps the original in the vault trash during remote renames and deletions and leaves incomplete copies pending.
 
 - On v3 vaults, Synch discards an unfinished download if its read lease expires during verification and starts fresh on the next sync.

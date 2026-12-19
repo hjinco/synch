@@ -169,3 +169,23 @@ it("rejects pending edits before acquiring credentials for an isolated pull", as
   expect(await store.listDirtyEntries()).toEqual(pending);
   expect(await store.getCursor()).toBe(0);
 });
+
+it("authenticates a v2 deletion on CLI pull and preserves a local edit until retry", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  if (!session.bearer) throw new Error("Missing local test session");
+  const native = await cli(server.baseUrl, session.bearer, remote.id);
+  const path = "note.md";
+  await seedLegacy(server.baseUrl, remote, { [path]: new TextEncoder().encode("original") }, {
+    path,
+    async beforeDelete() {
+      expect(await native.pull()).toBe(1);
+      expect(await native.note()).toBe("original");
+      await native.write(path, "modified");
+    },
+  });
+  expect(await native.pull("Pull incomplete")).toBe(1);
+  expect(await native.note()).toBe("modified");
+  await native.write(path, "original");
+  expect(await native.pull()).toBe(2);
+  await expect(native.note()).rejects.toMatchObject({ code: "ENOENT" });
+});

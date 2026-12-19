@@ -9,6 +9,12 @@ pub(super) enum Action {
     Defer,
 }
 
+enum Incoming<'a> {
+    File(&'a Remote, &'a Target),
+    Deletion,
+    LegacyDeletion,
+}
+
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
@@ -17,10 +23,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if !item.deleted {
             return Err(H::invalid("Expected a tombstone"));
         }
-        let Ok(envelope) = EncryptedRevision::parse(&item.encrypted_metadata) else {
-            // A legacy tombstone needs its own authenticated decoder.
-            return Ok(false);
-        };
         if !crate::is_safe_size(item.updated_at) {
             return Err(H::invalid("Invalid tombstone timestamp"));
         }
@@ -30,18 +32,36 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             op: Operation::Delete,
             content_ref: None,
         };
-        let meta = blocks
-            .crypto(
-                blocks
-                    .host
-                    .cipher()
-                    .v3(blocks.vault, blocks.version)
-                    .open_revision(revision, &envelope),
-            )
-            .await?;
+        let entry_id = item.entry_id.to_string();
+        let (path, incoming) =
+            if let Ok(envelope) = EncryptedRevision::parse(&item.encrypted_metadata) {
+                let metadata = blocks
+                    .crypto(
+                        blocks
+                            .host
+                            .cipher()
+                            .v3(blocks.vault, blocks.version)
+                            .open_revision(revision, &envelope),
+                    )
+                    .await?;
+                (metadata.path, Incoming::Deletion)
+            } else {
+                let Some(path) = blocks
+                    .legacy_deletion(
+                        &entry_id,
+                        item.revision,
+                        item.blob_id.as_deref(),
+                        &item.encrypted_metadata,
+                    )
+                    .await?
+                else {
+                    return Ok(false);
+                };
+                (path, Incoming::LegacyDeletion)
+            };
         let row = RemoteRow {
-            entry_id: item.entry_id.to_string(),
-            path: Some(meta.path),
+            entry_id,
+            path: Some(path),
             revision: item.revision,
             v3: Some(Box::new(RevisionInfo {
                 metadata_key_version: blocks.version,
@@ -55,7 +75,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             updated_at: item.updated_at,
         };
         Ok(matches!(
-            self.resolve(revision, row, &item.encrypted_metadata, None)
+            self.resolve(revision, row, &item.encrypted_metadata, incoming)
                 .await?,
             Action::Done
         ))
@@ -72,7 +92,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 target.revision,
                 target.row.clone(),
                 &remote.encrypted_metadata,
-                Some((&remote, &target)),
+                Incoming::File(&remote, &target),
             )
             .await?
         {
@@ -91,7 +111,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         revision: Revision,
         mut row: RemoteRow,
         envelope: &str,
-        incoming: Option<(&Remote, &Target)>,
+        incoming: Incoming<'_>,
     ) -> Result<Action, H::Error> {
         let blocks = &self.blocks;
         let host = &blocks.host;
@@ -110,13 +130,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 Action::Install
             });
         };
+        // A partial v2 pending record would lose its dirty flag in state().
+        if record.dirty && !record.has_pending() {
+            return Ok(Action::Defer);
+        }
         let mut state = record.state();
         // An edit may have arrived after the initial pending-change check.
         // Never turn it into a merge or a conflict copy on a replica.
         if self.read_only && state.dirty.is_some() {
             return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
         }
-        let plan = plan_change(&state, &row, path).map_err(H::invalid)?;
+        let plan = plan_change(&state, &row, path, &incoming).map_err(H::invalid)?;
+        let incoming = match incoming {
+            Incoming::File(remote, target) => Some((remote, target)),
+            Incoming::Deletion | Incoming::LegacyDeletion => None,
+        };
         if matches!(plan, Plan::Conflict(_))
             && let Some((remote, target)) = incoming
             && let Some(result) = Box::pin(self.try_merge(&state, remote, target)).await?
@@ -127,6 +155,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             !row.deleted && matches!(plan, Plan::Conflict(_) | Plan::Acknowledge { same: false });
         let copy = match plan {
             Plan::Finish(action) => return Ok(action),
+            Plan::AdvanceDeletion => {
+                // Nothing remains installed for this ID. A different ID may
+                // already own either path, so only compare and update the row.
+                self.check()?;
+                blocks.persist(Some(state), installed(row)).await?;
+                return Ok(Action::Done);
+            }
             Plan::Conflict(ref name) => Some((host.uuid()?, name.clone())),
             _ => None,
         };
@@ -185,8 +220,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                     (cost.bytes, upload_purpose(path), cost.verification_limit)
                 })
             } else {
-                let Some(size) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
+                let Some(local) = &state.local else {
                     return Ok(Action::Defer);
+                };
+                let size = match pricing::previous_length(local) {
+                    Some(size) => size,
+                    None => {
+                        blocks.admit(&source, false).await?;
+                        let Some(size) = host.verification_size(&source).await? else {
+                            return Ok(Action::Defer);
+                        };
+                        size
+                    }
                 };
                 let Some(bytes) = blocks.move_cost(size) else {
                     return Ok(Action::Defer);
@@ -273,9 +318,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .local
             .as_ref()
             .ok_or_else(|| H::invalid("Missing local source"))?;
-        let Some(length) = local.v3.as_ref().and_then(|v| v.length) else {
-            return Ok(Action::Defer);
-        };
+        // Both moves and conflict copies reserve the source length above.
+        let length = limit;
         let destination = copy
             .as_ref()
             .map(|(_, p)| p.as_str())
@@ -339,6 +383,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let conflict = draft.is_some();
         if !replay {
             let old = state.clone();
+            // A v2 install may have no size. Preserve the verified bound
+            // so a retry can check the trash capture after the source moved.
+            if let Some(local) = &mut state.local
+                && local.v3.is_none()
+            {
+                local.local_size = Some(length as f64);
+            }
             state.remote = Some(row.clone());
             blocks.persist(Some(old), state.clone().into()).await?;
         }
@@ -419,6 +470,7 @@ fn resolved(state: &StateRow, row: &RemoteRow, installed_live: bool) -> StateInp
 
 enum Plan {
     Finish(Action),
+    AdvanceDeletion,
     Acknowledge { same: bool },
     Move,
     Conflict(String),
@@ -426,12 +478,18 @@ enum Plan {
 
 // Resolve identities before acquiring path locks. The exact snapshot is
 // checked again under those locks before any filesystem changes.
-fn plan_change(state: &StateRow, row: &RemoteRow, path: &str) -> Result<Plan, &'static str> {
+fn plan_change(
+    state: &StateRow,
+    row: &RemoteRow,
+    path: &str,
+    incoming: &Incoming<'_>,
+) -> Result<Plan, &'static str> {
     let base = &state.base;
     if row.revision <= base.revision {
         // A replica upgraded in place may still identify this exact
         // revision by its v2 blob ID.
         let same_root = match (&base.v3, &row.v3) {
+            (None, Some(_)) if base.deleted && row.deleted => true,
             (None, Some(info)) => matches!(info.content_ref, Some(ContentRef::WholeV2(root))
                 if base.blob_id.as_ref() == Some(&root.to_string())),
             _ => row.v3 == base.v3,
@@ -473,11 +531,21 @@ fn plan_change(state: &StateRow, row: &RemoteRow, path: &str) -> Result<Plan, &'
             r.revision != base.revision
                 || r.path != base.path
                 || r.v3 != base.v3
+                || r.blob_id != base.blob_id
                 || r.hash != base.hash
                 || r.deleted != base.deleted
         })
     {
         return Ok(Plan::Finish(Action::Defer));
+    }
+    // A restore and a second deletion can both happen between pulls.
+    if row.deleted
+        && base.deleted
+        && base.revision > 0
+        && state.dirty.is_none()
+        && state.local.as_ref().is_none_or(|local| local.deleted)
+    {
+        return Ok(Plan::AdvanceDeletion);
     }
     if !row.deleted
         && source == path
@@ -492,16 +560,29 @@ fn plan_change(state: &StateRow, row: &RemoteRow, path: &str) -> Result<Plan, &'
     {
         return Ok(Plan::Finish(Action::Install));
     }
-    if base.v3.is_none()
-        || base.deleted
+    if base.deleted
         || state.remote.is_none()
-        || row.deleted && source != path && row.revision == base.revision + 1
+        // v2 can seal the new name after an unsent local rename. v3
+        // always seals the installed name for a direct successor.
+        || matches!(incoming, Incoming::Deletion) && source != path && row.revision == base.revision + 1
     {
         return Ok(Plan::Finish(Action::Defer));
     }
     let Some(local) = &state.local else {
         return Ok(Plan::Finish(Action::Defer));
     };
+    // A pre-upgrade base has no v3 descriptor. Only a clean, fully
+    // identified v2 installation can authorize a deletion.
+    if base.v3.is_none()
+        && (!row.deleted
+            || base.revision == 0
+            || base.path.is_none()
+            || state.dirty.is_some()
+            || local.legacy_identity().is_none()
+            || local.blob_id != base.blob_id)
+    {
+        return Ok(Plan::Finish(Action::Defer));
+    }
     let same = local.path == row.path && local.hash == row.hash && !row.deleted;
     let conflict = state.dirty.is_some() && !local.deleted && !same;
     if let Some(p) = &state.dirty {

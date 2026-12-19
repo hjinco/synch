@@ -831,6 +831,15 @@ a fresh identity and create the verified file only in a vacant destination.
 
 ### Legacy reads
 
+A v3 listing can include [v2 deletions](../crates/sync-runtime/src/application/blocks/legacy.rs).
+Authenticate the entry ID, revision, delete operation and optional historical
+blob ID without fetching content. An unknown ID cannot authorize a local
+move. A v2 client may have renamed the file before sending the deletion.
+Verify ownership and the digest at the installed path, leaving any other
+owner of the final name alone. If the v2 record lacks a size, stat the
+source before reserving the verification buffers. Save the verified size
+with the pending deletion so a restart can recheck the copy in trash.
+
 The [v2 estimates](../crates/sync-content/src/blob/size.rs) reserve plaintext
 plus three encrypted lengths for upload and three envelope lengths for
 download. A v3 revision can still reference one original v2 envelope.

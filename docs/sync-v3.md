@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E02** alongside
+[engine integration TODO](#engine-integration-todo) at **E03** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -67,12 +67,14 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   commits, untracked files, pending edits, cancellation and store switches.
   A [late local edit](../crates/sync-runtime/src/application/blocks/tests/scheduled/changes.rs)
   cannot trigger a merge or conflict copy. A deferred revision leaves the
-  v3 pull incomplete and the cursor before the gap. Legacy deletions
-  remain pending until E02.
-- [ ] **E02. Authenticate legacy deletions.** Extend [tombstone handling](../crates/sync-runtime/src/application/blocks/queue/changes.rs)
-  to v2 metadata on a v3 listing. Bind the deletion to its entry, revision
-  and operation. Test a valid deletion, swapped metadata, an unknown ID
-  and a path now owned by another entry. Only remove a verified local match.
+  v3 pull incomplete and the cursor before the gap.
+- [x] **E02. Authenticate legacy deletions.** The [pull queue](../crates/sync-runtime/src/application/blocks/queue/changes.rs)
+  authenticates v2 deletions by entry, revision, operation and any historical
+  blob ID. It verifies the installed file before moving it to trash.
+  [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/legacy.rs)
+  cover swapped metadata, unknown IDs, path reuse and repeated deletions.
+  [CLI](../tests/sync-e2e/fixed/replica.test.ts) and [Obsidian](../tests/sync-e2e/harness/obsidian.ts)
+  tests cover local edits and interrupted deletion across an upgrade.
 - [ ] **E03. Keep independent entries moving.** In the [pull queue](../crates/sync-runtime/src/application/blocks/queue/pull.rs),
   distinguish an entry awaiting resources, a key or host support from an
   invalid page or a cancelled session. Put a blocked attachment before a

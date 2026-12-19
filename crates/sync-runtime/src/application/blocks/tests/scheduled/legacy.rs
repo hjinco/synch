@@ -182,21 +182,8 @@ fn failed_whole_read_cannot_hide_a_newer_revision_over_a_v2_base() {
             reader.0.upload_limit.set(8 << 20);
         }
         let entry = id(2).to_string();
-        let previous = id(4).to_string();
         let old = b"installed by a v2 client";
-        let mut initial = installed(RemoteRow {
-            entry_id: entry.clone(),
-            path: Some(PATH.into()),
-            revision: 1,
-            v3: None,
-            blob_id: Some(previous.clone()),
-            deleted: false,
-            updated_at: 1.,
-            hash: Some(digest(&FileDigest::of(old).sha256)),
-        });
-        initial.base.blob_id = Some(previous);
-        reader.write(old);
-        block_on(reader.blocks().persist(None, initial)).unwrap();
+        install_v2(&reader, old);
         let before = reader.state();
         for revision in [2, 3] {
             let root = id(5 + revision as u32).to_string();
@@ -235,4 +222,245 @@ fn failed_whole_read_cannot_hide_a_newer_revision_over_a_v2_base() {
             }
         }
     }
+}
+
+fn install_v2(reader: &Client, bytes: &[u8]) {
+    let blob = id(5).to_string();
+    let mut state = installed(RemoteRow {
+        entry_id: id(2).to_string(),
+        path: Some(PATH.into()),
+        revision: 1,
+        v3: None,
+        blob_id: Some(blob.clone()),
+        deleted: false,
+        updated_at: 1.,
+        hash: Some(digest(&FileDigest::of(bytes).sha256)),
+    });
+    state.base.blob_id = Some(blob);
+    reader.write(bytes);
+    block_on(reader.blocks().persist(None, state)).unwrap();
+}
+
+fn v2_replica() -> Client {
+    let reader = Client::new(&Rc::default());
+    install_v2(&reader, b"original");
+    reader.0.cursor.set(1);
+    reader
+}
+
+fn deletion(reader: &Client, entry: Id, revision: u64, path: &str, blob: Option<Id>) -> Value {
+    let blob = blob.map(|id| id.to_string());
+    let envelope = block_on(Local(reader).encrypt(
+        path,
+        None,
+        mutation::Context {
+            entry_id: &entry.to_string(),
+            revision,
+            op: Operation::Delete,
+            blob_id: blob.as_deref(),
+        },
+    ))
+    .unwrap();
+    json!({
+        "entryId":entry,"updatedSeq":revision,"updatedAt":8,"deleted":true,"revision":revision,
+        "blobId":blob,"encryptedMetadata":envelope,"contentRef":null,"rootCipherBytes":null
+    })
+}
+
+fn pull_deletion(reader: &Client, item: &Value) -> Result<(), String> {
+    reader.0.server.pages.borrow_mut().push_back(json!({
+        "targetCursor":item["updatedSeq"],"hasMore":false,"entries":[item]
+    }));
+    block_on(reader.queue().pull(None))
+}
+
+#[test]
+fn legacy_deletion_authenticates_optional_blob_without_retaining_content() {
+    for blob in [None, Some(id(5))] {
+        let reader = v2_replica();
+        let item = deletion(&reader, id(2), 2, PATH, blob);
+        for _ in 0..2 {
+            reader.0.cursor.set(1);
+            pull_deletion(&reader, &item).unwrap();
+            assert_eq!(reader.0.cursor.get(), 2);
+            assert!(reader.writer().files.borrow().is_empty());
+            let state = reader.state();
+            assert!(state.local.is_none());
+            assert!(state.base.deleted);
+            assert_eq!(state.base.revision, 2);
+            assert!(state.base.blob_id.is_none());
+            assert!(state.base.v3.unwrap().content_ref.is_none());
+            assert!(state.remote.unwrap().blob_id.is_none());
+            assert_eq!(reader.0.server.gets.get(), 0);
+        }
+    }
+}
+
+#[test]
+fn legacy_deletion_rejects_swapped_context_and_live_metadata_before_touching_disk() {
+    let reader = v2_replica();
+    let before = reader.state();
+    let entry = id(2).to_string();
+    for (other, revision, op, blob, hash) in [
+        (id(3), 2, Operation::Delete, None, None),
+        (id(2), 3, Operation::Delete, None, None),
+        (id(2), 2, Operation::Upsert, None, None),
+        (id(2), 2, Operation::Delete, Some(id(5)), None),
+        (id(2), 2, Operation::Delete, None, Some("unexpected")),
+    ] {
+        let blob = blob.map(|id| id.to_string());
+        let mut item = deletion(&reader, id(2), 2, PATH, None);
+        item["encryptedMetadata"] = json!(
+            block_on(Local(&reader).encrypt(
+                PATH,
+                hash,
+                mutation::Context {
+                    entry_id: &other.to_string(),
+                    revision,
+                    op,
+                    blob_id: blob.as_deref()
+                },
+            ))
+            .unwrap()
+        );
+        assert!(pull_deletion(&reader, &item).is_err());
+        assert_eq!(reader.0.cursor.get(), 1);
+        assert_eq!(reader.0.tables.get(&entry).unwrap().state(), before);
+        assert_eq!(reader.received(), b"original");
+    }
+}
+
+#[test]
+fn legacy_deletion_authenticates_unknown_ids_without_touching_their_paths() {
+    let reader = v2_replica();
+    let before = reader.state();
+    let mut unknown = deletion(&reader, id(3), 2, PATH, None);
+    unknown["entryId"] = json!(id(4));
+    assert!(pull_deletion(&reader, &unknown).is_err());
+    assert_eq!(reader.0.cursor.get(), 1);
+    unknown["entryId"] = json!(id(3));
+    pull_deletion(&reader, &unknown).unwrap();
+    assert_eq!(reader.0.cursor.get(), 2);
+    assert!(reader.0.tables.get(&id(3).to_string()).is_none());
+    assert_eq!(reader.state(), before);
+    assert_eq!(reader.received(), b"original");
+}
+
+#[test]
+fn legacy_deletion_after_a_rename_only_checks_the_installed_source() {
+    // v2 may have sent the rename separately or deleted before pushing it.
+    for revision in [2, 3] {
+        let reader = v2_replica();
+        let reused = "reused.md";
+        reader.edit_at(id(4), reused, b"original");
+        let owner = reader.0.tables.get(&id(4).to_string()).unwrap().state();
+        let item = deletion(&reader, id(2), revision, reused, None);
+        pull_deletion(&reader, &item).unwrap();
+        assert_eq!(reader.0.cursor.get(), revision);
+        assert!(!reader.writer().files.borrow().contains_key(PATH));
+        assert_eq!(reader.writer().files.borrow()[reused], b"original");
+        assert_eq!(
+            reader.0.tables.get(&id(4).to_string()).unwrap().state(),
+            owner
+        );
+    }
+}
+
+#[test]
+fn legacy_deletion_after_an_unseen_restore_advances_without_touching_the_new_owner() {
+    let reader = v2_replica();
+    pull_deletion(&reader, &deletion(&reader, id(2), 2, PATH, None)).unwrap();
+    reader.edit_at(id(4), PATH, b"original");
+    let owner = reader.0.tables.get(&id(4).to_string()).unwrap().state();
+    pull_deletion(&reader, &deletion(&reader, id(2), 4, PATH, None)).unwrap();
+    assert_eq!(reader.0.cursor.get(), 4);
+    assert_eq!(reader.state().base.revision, 4);
+    assert!(reader.state().base.deleted);
+    assert_eq!(reader.received(), b"original");
+    assert_eq!(
+        reader.0.tables.get(&id(4).to_string()).unwrap().state(),
+        owner
+    );
+}
+
+#[test]
+fn legacy_deletion_needs_a_complete_matching_v2_identity() {
+    for blob in [None, Some(id(6).to_string())] {
+        let reader = v2_replica();
+        let previous = reader.state();
+        let mut incomplete = previous.clone();
+        incomplete.local.as_mut().unwrap().blob_id = blob;
+        block_on(
+            reader
+                .blocks()
+                .persist(Some(previous), incomplete.clone().into()),
+        )
+        .unwrap();
+        pull_deletion(&reader, &deletion(&reader, id(2), 2, PATH, None)).unwrap();
+        assert_eq!(reader.0.cursor.get(), 1);
+        assert_eq!(reader.state(), incomplete);
+        assert_eq!(reader.received(), b"original");
+    }
+}
+
+#[test]
+fn legacy_deletion_already_recorded_by_v2_is_idempotent_after_upgrade() {
+    let reader = Client::new(&Rc::default());
+    let row = RemoteRow {
+        entry_id: id(2).to_string(),
+        path: Some(PATH.into()),
+        revision: 2,
+        v3: None,
+        blob_id: None,
+        deleted: true,
+        updated_at: 8.,
+        hash: None,
+    };
+    let mut old = installed(row.clone());
+    old.local = Some(Row {
+        revision: None,
+        ..Row::from(row)
+    });
+    block_on(reader.blocks().persist(None, old)).unwrap();
+    let before = reader.state();
+    reader.write(b"untracked");
+    pull_deletion(&reader, &deletion(&reader, id(2), 2, PATH, None)).unwrap();
+    assert_eq!(reader.0.cursor.get(), 2);
+    assert_eq!(reader.state(), before);
+    pull_deletion(&reader, &deletion(&reader, id(2), 4, PATH, None)).unwrap();
+    assert_eq!(reader.0.cursor.get(), 4);
+    assert_eq!(reader.state().base.revision, 4);
+    assert_eq!(reader.received(), b"untracked");
+}
+
+#[test]
+fn legacy_deletion_prices_an_unrecorded_size_and_replays_after_capture() {
+    let reader = v2_replica();
+    reader.0.upload_limit.set(8);
+    let before = reader.state();
+    assert_eq!(before.local.as_ref().unwrap().local_size, None);
+    let item = deletion(&reader, id(2), 2, PATH, None);
+    reader.write(b"modified");
+    pull_deletion(&reader, &item).unwrap();
+    assert_eq!(reader.received(), b"modified");
+    assert_eq!(reader.state(), before);
+    assert_eq!(reader.0.cursor.get(), 1);
+    reader.write(b"original");
+    reader
+        .0
+        .tables
+        .faults
+        .fail(crate::test_support::faults::Point::BeforeEntryCommit, 2);
+    assert!(pull_deletion(&reader, &item).is_err());
+    assert!(reader.writer().files.borrow().is_empty());
+    assert_eq!(reader.state().local.unwrap().local_size, Some(8.));
+    assert_eq!(reader.0.cursor.get(), 1);
+    let restarted = Client::new(&reader.0.server);
+    reader.0.tables.reopen_into(&restarted.0.tables);
+    restarted.0.upload_limit.set(8);
+    restarted.0.cursor.set(1);
+    pull_deletion(&restarted, &item).unwrap();
+    assert!(restarted.state().base.deleted);
+    assert_eq!(restarted.0.cursor.get(), 2);
+    assert_eq!(restarted.budget().usage().reserved, 0.);
 }

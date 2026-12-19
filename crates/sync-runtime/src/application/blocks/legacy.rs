@@ -70,6 +70,41 @@ pub trait WholeStage<H: Host>: manifest::Stage<H> {
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    /// Old senders sometimes included a blob ID in the authenticated
+    /// context of a delete. It never grants access to content.
+    pub(super) async fn legacy_deletion(
+        &self,
+        entry_id: &str,
+        revision: u64,
+        blob_id: Option<&str>,
+        wire: &str,
+    ) -> Result<Option<String>, H::Error> {
+        #[derive(Deserialize)]
+        struct Envelope {
+            version: f64,
+        }
+        // Select only legacy metadata v1. Leave unknown formats pending.
+        if !serde_json::from_str::<Envelope>(wire).is_ok_and(|env| env.version == 1.) {
+            return Ok(None);
+        }
+        if let Some(id) = blob_id {
+            id.parse::<Id>().map_err(H::invalid)?;
+        }
+        let context = crate::mutation::Context {
+            entry_id,
+            revision,
+            op: Operation::Delete,
+            blob_id,
+        };
+        let meta = self
+            .crypto(self.host.cipher().decrypt_metadata(wire, &context))
+            .await?;
+        if meta.hash.is_some() || meta.path.contains('\0') {
+            return Err(H::invalid("Invalid legacy deletion metadata"));
+        }
+        Ok(Some(meta.path))
+    }
+
     pub(super) async fn authenticate_whole(
         &self,
         remote: &Remote,
