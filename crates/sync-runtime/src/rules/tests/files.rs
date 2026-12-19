@@ -156,6 +156,31 @@ fn conflict_copies_are_excluded_and_map_back_to_the_original() {
 }
 
 #[test]
+fn v3_conflict_copies_pair_with_the_original_and_still_sync() {
+    let mut files = rules().file_rules;
+    files.include_other_files = true;
+    let id = "00000000-0000-4000-8000-000000000123";
+    for (name, original) in [
+        (format!("한글/a.b (conflict {id}).md"), "한글/a.b.md"),
+        (format!("a.b/photo (conflict {id}).png"), "a.b/photo.png"),
+        (format!("notes/raw (conflict {id})"), "notes/raw"),
+    ] {
+        assert_eq!(conflict_original(&name).as_deref(), Some(original));
+        assert!(files.includes(&name, ""));
+    }
+    for name in [
+        "a (conflict someone).md".to_owned(),
+        format!("a (conflict {id}).tar.gz"),
+        format!("a (conflict {id}).md/note"),
+        format!(" (conflict {id}).md"),
+        format!("a (conflict {id})."),
+        format!("a.md (conflict {id})"),
+    ] {
+        assert_eq!(conflict_original(&name), None);
+    }
+}
+
+#[test]
 fn incomplete_or_ambiguous_markers_are_not_conflict_copies() {
     for path in [
         "note.md",

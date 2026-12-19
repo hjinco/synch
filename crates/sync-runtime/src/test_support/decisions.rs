@@ -42,7 +42,10 @@ fn shared_merge_vectors() {
             Expected::Clean { text } => Some(text),
             Expected::Conflict => None,
         };
-        assert_eq!(merge_text3(&case.base, &case.local, &case.remote), expected);
+        assert_eq!(
+            merge_text3(&case.base, &case.local, &case.remote).ok(),
+            expected
+        );
     }
 }
 

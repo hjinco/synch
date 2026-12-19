@@ -726,12 +726,14 @@ fn interrupted_small_note_reopens_even_when_a_bulk_slot_cannot_fit() {
     assert_eq!(next.0.cursor.get(), 33);
 }
 
-#[test]
-fn interrupted_merge_of_a_dispatched_edit_can_be_rescanned_and_rebased() {
-    use crate::test_support::faults::Point;
+fn markdown_pair() -> (Client, Client, Vec<u8>) {
+    markdown_edits(b"a\nb\nc\n", b"mine\nb\nc\n")
+}
+
+fn markdown_edits(original: &[u8], local: &[u8]) -> (Client, Client, Vec<u8>) {
     let server = Rc::<Server>::default();
     let sender = Client::new(&server);
-    sender.push(0, b"a\nb\nc\n").unwrap();
+    sender.push(0, original).unwrap();
     let base = server.remote();
     let body = server.body.borrow().clone();
     server.history.replace(Some(json!({
@@ -746,7 +748,177 @@ fn interrupted_merge_of_a_dispatched_edit_can_be_rescanned_and_rebased() {
     first.0.next.set(300);
     server.page(33, true);
     block_on(first.queue().pull(None)).unwrap();
-    first.edit(b"mine\nb\nc\n");
+    first.edit(local);
+    (sender, first, body)
+}
+
+#[test]
+fn a_clean_merge_takes_precedence_over_either_conflict_policy() {
+    for prefer in [false, true] {
+        for overlap in [false, true] {
+            let (sender, peer, body) = markdown_pair();
+            let server = &sender.0.server;
+            let incoming = if overlap {
+                b"theirs\nb\nc\n"
+            } else {
+                b"a\nb\ntheirs\n"
+            };
+            sender.push(1, incoming).unwrap();
+            peer.0.prefer_remote.set(prefer);
+            server.retained.replace(Some(body));
+            server.page(34, true);
+            block_on(peer.queue().pull(None)).unwrap();
+            assert_eq!(peer.0.cursor.get(), 34);
+            assert_eq!(peer.state().base.revision, 2);
+            assert_eq!(peer.state().dirty.is_some(), !overlap);
+            let files = peer.writer().files.borrow();
+            if overlap {
+                assert_eq!(files[PATH], incoming);
+                assert_eq!(files.values().any(|b| b == b"mine\nb\nc\n"), !prefer);
+            } else {
+                assert_eq!(files[PATH], b"mine\nb\ntheirs\n");
+            }
+            assert_eq!(files.len(), if overlap && !prefer { 2 } else { 1 });
+        }
+    }
+}
+
+fn assert_held(peer: &Client, before: &StateRow) {
+    assert_eq!(peer.0.cursor.get(), 33);
+    assert_eq!(&peer.state(), before);
+    assert_eq!(
+        block_on(peer.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        0
+    );
+    assert_eq!(&peer.state(), before);
+}
+
+#[test]
+fn unavailable_writer_or_merge_capacity_is_not_a_conflict() {
+    for prefer in [false, true] {
+        for large in [false, true] {
+            let middle = "same\n".repeat(if large { 1500 } else { 1 });
+            let base = format!("a\n{middle}c\n");
+            let local = format!("mine\n{middle}c\n");
+            let remote = format!("a\n{middle}theirs\n");
+            let (sender, peer, body) = markdown_edits(base.as_bytes(), local.as_bytes());
+            let server = &sender.0.server;
+            peer.0.prefer_remote.set(prefer);
+            let before = peer.state();
+            sender.push(1, remote.as_bytes()).unwrap();
+            if !large {
+                peer.0.writes.update(|w| manifest::Writes {
+                    replace_text: false,
+                    ..w
+                });
+            }
+            server.retained.replace(Some(body.clone()));
+            server.page(34, true);
+            block_on(peer.queue().pull(None)).unwrap();
+            assert_eq!(peer.received(), local.as_bytes());
+            assert_eq!(peer.writer().files.borrow().len(), 1);
+            assert_held(&peer, &before);
+            if !large {
+                peer.0.writes.update(|w| manifest::Writes {
+                    replace_text: true,
+                    ..w
+                });
+                server.retained.replace(Some(body));
+                server.page(34, true);
+                block_on(peer.queue().pull(None)).unwrap();
+                assert_eq!(peer.received(), b"mine\nsame\ntheirs\n");
+                assert!(peer.0.markers.borrow().is_empty());
+                assert_eq!(
+                    block_on(peer.queue().push(vec![], || false))
+                        .unwrap()
+                        .mutations_pushed,
+                    1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_save_outgrowing_the_rescan_cannot_dispatch_a_stale_edit() {
+    let (sender, peer) = pair();
+    peer.edit(b"mine");
+    peer.write(b"edit");
+    peer.0.upload_limit.set(4);
+    peer.0.grow_after_stat.set(true);
+    sender.push(1, b"new").unwrap();
+    sender.0.server.page(34, true);
+    block_on(peer.queue().pull(None)).unwrap();
+    assert_eq!(peer.received(), b"an even longer save");
+    let state = peer.state();
+    assert!(state.dirty.is_some());
+    assert_eq!(state.base.revision, 1);
+    assert_eq!(peer.0.markers.borrow().len(), 1);
+    assert_held(&peer, &state);
+}
+
+#[test]
+fn failed_conflict_reads_keep_the_original_edit_under_either_policy() {
+    for prefer in [false, true] {
+        let (sender, peer) = pair();
+        let server = &sender.0.server;
+        peer.edit(b"mine");
+        peer.0.prefer_remote.set(prefer);
+        let before = peer.state();
+        sender.push(1, b"theirs").unwrap();
+        let original = server.body.borrow().clone();
+        for local in [false, true] {
+            server.page(34, true);
+            if local {
+                peer.0.fail_read.set(true);
+            } else {
+                *server.body.borrow_mut().last_mut().unwrap() ^= 1;
+            }
+            assert!(block_on(peer.queue().pull(None)).is_err());
+            assert_eq!(peer.state(), before);
+            assert_eq!(peer.0.cursor.get(), 33);
+            assert_eq!(peer.received(), b"mine");
+            assert_eq!(peer.writer().files.borrow().len(), 1);
+            server.body.replace(original.clone());
+        }
+        server.page(34, true);
+        block_on(peer.queue().pull(None)).unwrap();
+        assert_eq!(peer.received(), b"theirs");
+        assert_eq!(
+            peer.writer().files.borrow().len(),
+            if prefer { 1 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn prefer_remote_applies_a_verified_deletion_without_uploading_a_copy() {
+    let (sender, peer) = pair();
+    peer.edit(b"mine");
+    peer.0.prefer_remote.set(true);
+    sender.change(None);
+    block_on(sender.queue().push(vec![], || false)).unwrap();
+    sender.0.server.page(34, true);
+    block_on(peer.queue().pull(None)).unwrap();
+    assert!(peer.state().base.deleted);
+    assert!(peer.state().dirty.is_none());
+    assert!(peer.writer().files.borrow().is_empty());
+    assert_eq!(peer.0.cursor.get(), 34);
+    assert_eq!(
+        block_on(peer.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        0
+    );
+}
+
+#[test]
+fn interrupted_merge_of_a_dispatched_edit_can_be_rescanned_and_rebased() {
+    use crate::test_support::faults::Point;
+    let (sender, first, body) = markdown_pair();
+    let server = &sender.0.server;
     let edit = first.state();
     let mut dispatched = edit.clone();
     dispatched.dirty.as_mut().unwrap().mutation_id = id(800).to_string();
@@ -761,7 +933,7 @@ fn interrupted_merge_of_a_dispatched_edit_can_be_rescanned_and_rebased() {
     assert!(first.state().editable_v3());
     assert_eq!(first.state().base.revision, 1);
     assert_eq!(first.0.cursor.get(), 33);
-    let next = Client::new(&server);
+    let next = Client::new(server);
     next.writer().compare_bytes.set(true);
     next.0.next.set(500);
     first.0.tables.reopen_into(&next.0.tables);
@@ -813,22 +985,24 @@ fn newer_revision_can_fill_a_vacancy_after_interrupted_conflict_resolution() {
 
 #[test]
 fn conflicts_stay_in_place_if_the_incoming_copy_cannot_fit() {
-    let server = Rc::default();
-    let sender = Client::new(&server);
-    sender.push(0, b"base").unwrap();
-    let reader = Client::with_budget(&server, pricing::mobile(48 << 20));
-    reader.0.upload_limit.set(4096);
-    server.page(33, true);
-    block_on(reader.queue().pull(None)).unwrap();
-    reader.edit(b"edit");
-    let before = reader.state();
-    sender.push(1, &manifests::sample()).unwrap();
-    server.page(34, true);
-    block_on(reader.queue().pull(None)).unwrap();
-    assert_eq!(reader.received(), b"edit");
-    assert_eq!(reader.writer().files.borrow().len(), 1);
-    assert_eq!(reader.state(), before);
-    assert_eq!(reader.0.cursor.get(), 33);
+    for prefer in [false, true] {
+        let server = Rc::default();
+        let sender = Client::new(&server);
+        sender.push(0, b"base").unwrap();
+        let reader = Client::with_budget(&server, pricing::mobile(48 << 20));
+        reader.0.upload_limit.set(4096);
+        server.page(33, true);
+        block_on(reader.queue().pull(None)).unwrap();
+        reader.edit(b"edit");
+        reader.0.prefer_remote.set(prefer);
+        let before = reader.state();
+        sender.push(1, &manifests::sample()).unwrap();
+        server.page(34, true);
+        block_on(reader.queue().pull(None)).unwrap();
+        assert_eq!(reader.received(), b"edit");
+        assert_eq!(reader.writer().files.borrow().len(), 1);
+        assert_held(&reader, &before);
+    }
 }
 
 #[test]

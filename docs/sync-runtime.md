@@ -899,11 +899,31 @@ incoming revision on the server. Retry at the same cursor gap. Publish
 a clean merge only if the original bytes still match, then verify the
 result before rebasing any remaining edit.
 
-If history lacks the base or the edits overlap, use the existing conflict
-copy policy. [Stage the complete incoming file](../crates/sync-runtime/src/application/blocks/queue/replacement.rs)
+If the merge exceeds the comparison table limit or a clean merge cannot
+be written conditionally, leave the edit pending. The table limit is
+fixed, so retrying unchanged inputs alone cannot clear that limit.
+A [replay marker](../crates/sync-runtime/src/application/blocks/queue/changes.rs)
+keeps an edit with a known newer remote revision out of the following
+push until pull resolves it. Other files can continue.
+
+For overlapping edits, a missing historical base, binary changes or a
+remote deletion of an edited file, consult the current device policy.
+[Stage and verify the incoming content](../crates/sync-runtime/src/application/blocks/queue/replacement.rs)
 before moving the local file or clearing a pending deletion. Keep that
-stage charged while verifying the move. Record the conflict copy under
-a fresh identity and create the verified file only in a vacant destination.
+stage charged while checking the live source and verifying the move.
+
+- With `conflict-copy` (the default, including the CLI), derive the copy
+  name from the local mutation ID. A retry rechecks an already published
+  copy even if the setting changed. Register it under a fresh entry ID.
+  The [conflict pane](../apps/obsidian-plugin/src/ui/conflicts/conflict-files.ts)
+  pairs it with the original. V3 copies sync as ordinary files. Timestamped
+  v2 copies remain local.
+- With `prefer-remote`, Obsidian keeps the verified local bytes in vault
+  trash and publishes no conflict copy. Managed settings retain their
+  separate remote-first rules.
+
+For either policy, create the verified remote file only in a vacancy.
+A failed read never authorizes moving the local edit.
 
 ### Legacy reads
 

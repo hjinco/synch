@@ -247,6 +247,12 @@ impl blocks::Host for Direct {
             .comparable(&text, path)?
             .then_some(blocks::Comparison::Text(text)))
     }
+    fn conflict_policy(&self) -> Result<sync_runtime::conflict::Policy> {
+        let io: &crate::pull::Host = self.policy.host.vault.as_ref();
+        Ok(sync_runtime::conflict::conflict_policy(
+            io.policy()?.as_deref().unwrap_or_default(),
+        ))
+    }
     fn config_path(&self, path: &str) -> Result<sync_runtime::rules::ConfigPath> {
         self.policy.config_path(path)
     }

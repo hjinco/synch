@@ -1,4 +1,4 @@
-use crate::{Operation, rules};
+use crate::{Operation, rules, text_merge::MergeFailure};
 pub fn conflict_policy(value: &str) -> Policy {
     match value {
         "prefer-remote" => Policy::PreferRemote,
@@ -102,13 +102,15 @@ pub(crate) fn pending_attempts(input: PendingConflict) -> Vec<Attempt> {
 }
 
 /// Invalid UTF-8 falls back to the conflict policy. Preserve BOMs as content.
-pub(crate) fn merge_bytes(base: &[u8], local: &[u8], remote: &[u8]) -> Option<Vec<u8>> {
-    crate::merge_text3(
-        std::str::from_utf8(base).ok()?,
-        std::str::from_utf8(local).ok()?,
-        std::str::from_utf8(remote).ok()?,
-    )
-    .map(String::into_bytes)
+pub(crate) fn merge_bytes(
+    base: &[u8],
+    local: &[u8],
+    remote: &[u8],
+) -> Result<Vec<u8>, MergeFailure> {
+    let [Ok(base), Ok(local), Ok(remote)] = [base, local, remote].map(std::str::from_utf8) else {
+        return Err(MergeFailure::Conflict);
+    };
+    crate::merge_text3(base, local, remote).map(String::into_bytes)
 }
 
 #[cfg(test)]

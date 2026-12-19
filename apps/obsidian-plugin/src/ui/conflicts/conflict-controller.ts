@@ -97,10 +97,8 @@ export class SynchConflictController implements ConflictViewController {
         continue;
       }
 
-      // Deliberately NOT filtered with `shouldSyncPath`: that predicate excludes
-      // `.sync-conflict-*` paths from syncing, which is precisely the set being
-      // looked for here. Hidden folders are skipped by hand instead, so a copy
-      // inside `.obsidian` is not presented as a user-facing conflict.
+      // V2 copies are local and v3 copies sync. Show both, but skip
+      // hidden folders such as the Obsidian configuration directory.
       if (file.path.split("/").some((segment) => segment.startsWith("."))) {
         continue;
       }

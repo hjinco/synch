@@ -153,18 +153,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         read_only: bool,
     ) -> Result<(), H::Error> {
         if let Some(path) = self.blocks.rescan_source(scan, read_only).await? {
-            // This edit has a known newer remote. Keep it out of the
-            // following push until pull has reconciled the two versions.
-            self.check()?;
-            self.store
-                .save_selection(&[Marker {
-                    entry_id: revision.entry_id.to_string(),
-                    path,
-                    revision: revision.revision,
-                }])
-                .await?;
+            self.hold_edit(revision, path).await?;
         }
         Ok(())
+    }
+
+    // Keep a known stale edit out of push until a later pull reconciles it.
+    async fn hold_edit(&self, revision: Revision, path: String) -> Result<(), H::Error> {
+        self.check()?;
+        self.store
+            .save_selection(&[Marker {
+                entry_id: revision.entry_id.to_string(),
+                path,
+                revision: revision.revision,
+            }])
+            .await
     }
 
     async fn resolve(
@@ -174,25 +177,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         envelope: &str,
         incoming: Incoming<'_>,
     ) -> Result<Action, H::Error> {
-        let action = self
-            .resolve_inner(revision, row, envelope, incoming)
-            .await?;
-        if let Action::Rescan(scan) = action {
-            self.rescan(*scan, revision, self.read_only).await?;
-            return Ok(Action::Defer);
-        }
-        Ok(action)
-    }
-
-    async fn resolve_inner(
-        &self,
-        revision: Revision,
-        mut row: RemoteRow,
-        envelope: &str,
-        incoming: Incoming<'_>,
-    ) -> Result<Action, H::Error> {
         let blocks = &self.blocks;
-        let host = &blocks.host;
         let path = row
             .path
             .as_deref()
@@ -212,12 +197,54 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if record.dirty && !record.has_pending() {
             return Ok(Action::Defer);
         }
-        let mut state = record.state();
+        let state = record.state();
         // An edit may have arrived after the initial pending-change check.
         // Never turn it into a merge or a conflict copy on a replica.
         if self.read_only && state.dirty.is_some() {
             return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
         }
+        let pending =
+            (state.dirty.is_some() && row.revision > state.base.revision).then(|| path.to_owned());
+        let action = match self
+            .resolve_inner(state, revision, row, envelope, incoming)
+            .await
+        {
+            Err(e) if blocks.host.deferred_snapshot(&e) || H::staging_full(&e) => Action::Defer,
+            other => other?,
+        };
+        match action {
+            Action::Defer | Action::Rescan(_) => {
+                // Protect an existing edit before another read can outgrow
+                // its reservation. A clean source may instead become dirty
+                // for the first time during the rescan.
+                if let Some(path) = pending {
+                    self.hold_edit(revision, path).await?;
+                    if let Action::Rescan(scan) = action {
+                        blocks.rescan_source(*scan, self.read_only).await?;
+                    }
+                } else if let Action::Rescan(scan) = action {
+                    self.rescan(*scan, revision, self.read_only).await?;
+                }
+                Ok(Action::Defer)
+            }
+            other => Ok(other),
+        }
+    }
+
+    async fn resolve_inner(
+        &self,
+        mut state: StateRow,
+        revision: Revision,
+        mut row: RemoteRow,
+        envelope: &str,
+        incoming: Incoming<'_>,
+    ) -> Result<Action, H::Error> {
+        let blocks = &self.blocks;
+        let host = &blocks.host;
+        let path = row
+            .path
+            .as_deref()
+            .ok_or_else(|| H::invalid("Missing revision path"))?;
         let config_delete = row.deleted
             && state.base.path.as_deref() == Some(path)
             && host.config_path(path)? == rules::ConfigPath::Enabled;
@@ -234,7 +261,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let replacing =
             !row.deleted && matches!(plan, Plan::Conflict(_) | Plan::Acknowledge { same: false });
-        let copy = match plan {
+        let candidate = match plan {
             Plan::Finish(action) => return Ok(action),
             Plan::AdvanceDeletion => {
                 // Nothing remains installed for this ID. A different ID may
@@ -258,7 +285,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if path != source {
             resources.paths.push(path.into());
         }
-        if let Some((id, name)) = &copy {
+        if let Some((id, name)) = &candidate {
             resources.entries.push(id.to_string());
             resources.paths.push(name.clone());
         }
@@ -275,7 +302,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             None
         };
         let (bytes, purpose, limit, kind) = if let Some((_, target)) = replacement {
-            let local = if copy.is_some() {
+            let local = if candidate.is_some() {
                 let Some(size) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
                     return Ok(Action::Defer);
                 };
@@ -400,25 +427,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .local
             .as_ref()
             .ok_or_else(|| H::invalid("Missing local source"))?;
-        // Both moves and conflict copies reserve the source length above.
         let length = limit;
-        let destination = copy
-            .as_ref()
-            .map(|(_, p)| p.as_str())
-            .or((!row.deleted).then_some(path));
-        let supported = || {
-            let writes = host.writes(&source);
-            let authorized = match destination {
-                // A completed rename can be verified without writing again.
-                Some(_) if !exists && replay => true,
-                Some(to) => writes.rename && host.writes(to).rename,
-                None => writes.remove,
-            };
-            authorized
-                && host.reader().is_some_and(|r| r.verifies(length))
-                && can_replace_conflict()
-        };
-        if !supported() {
+        if !host.reader().is_some_and(|r| r.verifies(length)) {
             return Ok(Action::Defer);
         }
         let hash = local
@@ -433,6 +443,39 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     != hash)
         {
             return Ok(Action::recheck(Rescan::source(state)));
+        }
+        // The staged replacement and the live source have both been
+        // checked. Finish an already published copy even if the device
+        // setting changed during a restart. The move verifies it below.
+        let copy = if let Some((id, name)) = candidate {
+            let published = if !exists && replay {
+                blocks.admit(&name, false).await?;
+                writer.exists(&name).await?
+            } else {
+                false
+            };
+            (published || host.conflict_policy()?.preserve_copy(true)).then_some((id, name))
+        } else {
+            None
+        };
+        let destination = copy
+            .as_ref()
+            .map(|(_, p)| p.as_str())
+            .or((!row.deleted && !replacing).then_some(path));
+        let supported = || {
+            let writes = host.writes(&source);
+            let authorized = match destination {
+                // A completed rename can be verified without writing again.
+                Some(_) if !exists && replay => true,
+                Some(to) => writes.rename && host.writes(to).rename,
+                None => writes.remove,
+            };
+            authorized
+                && host.reader().is_some_and(|r| r.verifies(length))
+                && can_replace_conflict()
+        };
+        if !supported() {
+            return Ok(Action::Defer);
         }
         if let Some(to) = destination {
             blocks.admit(to, false).await?;
@@ -461,7 +504,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         } else {
             None
         };
-        let conflict = draft.is_some();
         let previous = state.remote.clone();
         if !replay {
             let old = state.clone();
@@ -522,7 +564,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             ));
         }
         self.check()?;
-        let next = resolved(&state, &row, !conflict);
+        // Moving the edit to a copy or trash only vacates the source.
+        // The remote file is installed after this transaction commits.
+        let next = resolved(&state, &row, !replacing);
         let mut writes = vec![PushWrite::observed(Some(state), next, false)];
         if let Some(copy) = draft {
             writes.push(copy);

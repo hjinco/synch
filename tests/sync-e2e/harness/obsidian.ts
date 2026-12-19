@@ -343,6 +343,68 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(await peer.store.getCursor()).toBe(3);
     });
 
+    it.runIf(protocol === "v3").each([
+      ["note.md", "conflict-copy"], ["note.md", "prefer-remote"],
+      ["photo.png", "conflict-copy"], ["photo.png", "prefer-remote"],
+    ] as const)("resolves simultaneous edits to %s with %s", async (name, policy) => {
+      const bytes = (value: number) => name.endsWith(".md")
+        ? encode(`first\nline ${value}\nlast\n`) : Uint8Array.of(255, 0, value);
+      const sender = await setup();
+      await sender.vault.save(name, bytes(1));
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+      let peer = await setup(undefined, { remote: sender.remote });
+      await peer.runtime.pullOnlyOnce();
+      await peer.vault.save(name, bytes(2));
+      await peer.runtime.reconcileOnce();
+      expect(await peer.store.listDirtyEntries()).toHaveLength(1);
+      await sender.vault.save(name, bytes(3));
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+      // The policy can change after the editor queued the local version.
+      peer.device.conflictPolicy = policy;
+      if (name.endsWith(".png")) {
+        // Lose the receipt after a real capture and restart before the
+        // entry commit. A published copy must survive a policy change.
+        const files = peer.vault.adapter;
+        const move = files.moveVerifiedFile.bind(files);
+        let captured = false;
+        files.moveVerifiedFile = async (...args) => {
+          if (!await move(...args)) return false;
+          captured = true;
+          throw new Error("Interrupted after capture");
+        };
+        await peer.close();
+        peer = await setup(undefined, peer);
+        peer.device.conflictPolicy = policy;
+        await peer.runtime.syncOnce(undefined);
+        expect(captured).toBe(true);
+        expect(await files.exists(name)).toBe(false);
+        expect(await peer.store.getCursor()).toBe(1);
+        expect(peer.device.network.uploads).toHaveLength(0);
+        files.moveVerifiedFile = move;
+        await peer.close();
+        peer = await setup(undefined, peer);
+        peer.device.conflictPolicy = "prefer-remote";
+      }
+      expect((await peer.runtime.syncOnce(undefined)).complete, String(peer.device.errors)).toBe(true);
+      expect(peer.device.errors).toEqual([]);
+      expect(await peer.store.listDirtyEntries()).toEqual([]);
+      const copy = policy === "conflict-copy";
+      expect(peer.device.network.uploads).toHaveLength(copy ? 1 : 0);
+      const fresh = await setup(undefined, { remote: peer.remote });
+      await fresh.runtime.pullOnlyOnce();
+      for (const replica of [peer, fresh]) {
+        const [rows] = await replica.store.readEntries(["all"]);
+        expect(rows).toHaveLength(copy ? 2 : 1);
+        expect(await replica.vault.adapter.readBytes(name)).toEqual(bytes(3));
+        if (copy) {
+          const saved = rows.find(r => r.localPath !== name)?.localPath;
+          if (!saved) throw new Error("Missing conflict copy");
+          expect(saved).toContain(" (conflict ");
+          expect(await replica.vault.adapter.readBytes(saved)).toEqual(bytes(2));
+        }
+      }
+    });
+
     it.runIf(protocol === "v3").each(["replace", "manifest", "rename", "delete", "scheduled replacement"])(
       "rescans a watcher-late save before %s without losing its original base", async operation => {
         const source = "edit.md";

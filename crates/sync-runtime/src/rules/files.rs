@@ -108,9 +108,32 @@ fn conflict_parts(name: &str) -> Option<(&str, &str)> {
     })
 }
 
+// V3 copies are synced files. Recognize their stable mutation ID for
+// the conflict pane without applying the v2 file exclusion to them.
+fn synced_conflict_original(path: &str) -> Option<String> {
+    let (prefix, suffix) = path.rsplit_once(" (conflict ")?;
+    let (id, ext) = suffix.split_once(')')?;
+    id.parse::<sync_content::v3::Id>().ok()?;
+    let stem = basename(prefix);
+    if stem.is_empty() || stem.starts_with('.') {
+        return None;
+    }
+    if ext.is_empty() {
+        if stem.contains('.') {
+            return None;
+        }
+    } else if ext.strip_prefix('.')?.contains(['.', '/']) {
+        return None;
+    }
+    let original = format!("{prefix}{ext}");
+    (super::portable(&original) && normalize(&original) == original).then_some(original)
+}
+
 pub fn conflict_original(path: &str) -> Option<String> {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let (stem, ext) = conflict_parts(name)?;
+    let Some((stem, ext)) = conflict_parts(name) else {
+        return synced_conflict_original(path);
+    };
     if stem.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
         return None;
     }

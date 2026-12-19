@@ -79,6 +79,9 @@ struct Device {
     digest_limit: Cell<u64>,
     upload_limit: Cell<u64>,
     writes: Cell<manifest::Writes>,
+    prefer_remote: Cell<bool>,
+    fail_read: Cell<bool>,
+    grow_after_stat: Cell<bool>,
     revoke_on_read: Cell<bool>,
     reader_unavailable: Cell<bool>,
     server: Rc<Server>,
@@ -117,6 +120,9 @@ impl Client {
             snapshot_reads: Cell::default(),
             digest_limit: Cell::default(),
             upload_limit: Cell::new(u64::MAX),
+            prefer_remote: Cell::default(),
+            fail_read: Cell::default(),
+            grow_after_stat: Cell::default(),
             revoke_on_read: Cell::default(),
             reader_unavailable: Cell::default(),
             writes: Cell::new(manifest::Writes {
@@ -267,6 +273,9 @@ impl Host for Client {
         ))
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>, String> {
+        if self.0.fail_read.take() {
+            return Err("Read failed".into());
+        }
         let bytes = self.writer().read(path).await?;
         if self.0.revoke_on_read.take() {
             self.0.writes.set(manifest::Writes::default());
@@ -277,12 +286,16 @@ impl Host for Client {
         Ok(bytes)
     }
     async fn verification_size(&self, path: &str) -> Result<Option<u64>, String> {
-        Ok(self
+        let size = self
             .writer()
             .files
             .borrow()
             .get(path)
-            .map(|bytes| bytes.len() as u64))
+            .map(|bytes| bytes.len() as u64);
+        if self.0.grow_after_stat.take() {
+            self.write_at(path, b"an even longer save");
+        }
+        Ok(size)
     }
     fn staging_full(error: &String) -> bool {
         *error == Self::buffer_unavailable()
@@ -300,6 +313,13 @@ impl Host for Client {
         Some(match self.0.upload_limit.get() {
             u64::MAX => manifest::Reader::Ranges,
             limit => manifest::Reader::Snapshot { limit },
+        })
+    }
+    fn conflict_policy(&self) -> Result<crate::conflict::Policy, String> {
+        Ok(if self.0.prefer_remote.get() {
+            crate::conflict::Policy::PreferRemote
+        } else {
+            crate::conflict::Policy::ConflictCopy
         })
     }
     fn writes(&self, _: &str) -> manifest::Writes {

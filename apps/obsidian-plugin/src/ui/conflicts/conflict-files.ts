@@ -12,16 +12,8 @@ export interface ConflictVaultFile {
 }
 
 /**
- * Finds conflict copies in the vault and pairs each with the file it was made
- * from.
- *
- * A `.sync-conflict-<timestamp>` copy *is* the conflict record: it holds the
- * content sync could not merge, sitting next to the original. There is no
- * separate store to consult, so this is the whole "what conflicts exist?"
- * question.
- *
- * The original may be missing — a path collision can leave the copy as the only
- * surviving version — so `originalExists` is reported rather than assumed.
+ * Pair local v2 copies and synced v3 copies with their original paths.
+ * A remote deletion can leave the copy as the only surviving version.
  */
 export function findConflictFiles(
   files: readonly ConflictVaultFile[],

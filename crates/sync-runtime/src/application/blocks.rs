@@ -120,6 +120,10 @@ pub trait Host: Clone + 'static {
     fn decode_replacement(bytes: &Self::Bytes) -> Result<WriterText<Self>, Self::Error> {
         Self::Writer::decode(bytes).ok_or_else(|| Self::invalid("Binary replacement unavailable"))
     }
+    /// Read the device setting only for an unresolved, verified conflict.
+    fn conflict_policy(&self) -> Result<crate::conflict::Policy, Self::Error> {
+        Ok(crate::conflict::Policy::ConflictCopy)
+    }
     fn config_path(&self, _path: &str) -> Result<rules::ConfigPath, Self::Error> {
         Ok(rules::ConfigPath::Ordinary)
     }

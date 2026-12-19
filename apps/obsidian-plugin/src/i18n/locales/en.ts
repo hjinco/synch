@@ -304,7 +304,7 @@ export const en = {
     "conflict.viewName": "Conflicts",
     "conflict.header": "Sync conflicts",
     "conflict.openPane": "Open conflict view",
-    "conflict.empty": "No conflict copies found. Conflicted files are saved next to the original as “*.sync-conflict-*”.",
+    "conflict.empty": "No conflict copies found. Synch saves conflict copies next to the original files.",
     "conflict.loading": "Looking for conflict copies...",
     "conflict.count": ({ count }: { count: number }) => `${count} conflict ${count === 1 ? "copy" : "copies"}`,
     "conflict.copyPath": ({ path }: { path: string }) => `Copy: ${path}`,

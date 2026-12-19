@@ -10,8 +10,14 @@ pub(crate) fn scratch_bytes(input_bytes: u64) -> u64 {
     (MAX_LCS_CELLS * size_of::<u32>()) as u64 + lines * size_of::<&str>() as u64
 }
 
-/// None means that the caller must use its conflict policy.
-pub fn merge_text3(base: &str, local: &str, remote: &str) -> Option<String> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MergeFailure {
+    Conflict,
+    Capacity,
+}
+
+pub(crate) fn merge_text3(base: &str, local: &str, remote: &str) -> Result<String, MergeFailure> {
+    use MergeFailure::Conflict;
     // Moving the BOM to a newly inserted first line is not an edit to the old line.
     let bom = if local.starts_with(BOM) == base.starts_with(BOM) {
         remote.starts_with(BOM)
@@ -50,16 +56,20 @@ pub fn merge_text3(base: &str, local: &str, remote: &str) -> Option<String> {
                 (None, None) => break,
                 (Some(a), Some(b)) if a.range == b.range => {
                     if a.lines != b.lines {
-                        return None;
+                        return Err(Conflict);
                     }
                     right.next();
-                    left.next()?
+                    left.next().ok_or(Conflict)?
                 }
-                (Some(a), Some(b)) if a.range.end <= b.range.start => left.next()?,
-                (Some(a), Some(b)) if b.range.end <= a.range.start => right.next()?,
-                (Some(_), Some(_)) => return None,
-                (Some(_), None) => left.next()?,
-                (None, Some(_)) => right.next()?,
+                (Some(a), Some(b)) if a.range.end <= b.range.start => {
+                    left.next().ok_or(Conflict)?
+                }
+                (Some(a), Some(b)) if b.range.end <= a.range.start => {
+                    right.next().ok_or(Conflict)?
+                }
+                (Some(_), Some(_)) => return Err(Conflict),
+                (Some(_), None) => left.next().ok_or(Conflict)?,
+                (None, Some(_)) => right.next().ok_or(Conflict)?,
             };
             output.extend(base[cursor..next.range.start].iter().copied());
             output.extend(next.lines.iter().copied());
@@ -67,12 +77,14 @@ pub fn merge_text3(base: &str, local: &str, remote: &str) -> Option<String> {
         }
         output.extend(base[cursor..].iter().copied());
     }
-    Some(output)
+    Ok(output)
 }
 
-fn line_count_below(text: &str, limit: usize) -> Option<usize> {
+fn line_count_below(text: &str, limit: usize) -> Result<usize, MergeFailure> {
     let count = lines(text).take(limit).count();
-    (count < limit).then_some(count)
+    (count < limit)
+        .then_some(count)
+        .ok_or(MergeFailure::Capacity)
 }
 
 // Keep each terminator, including CRLF as one unit, so unchanged text round-trips.

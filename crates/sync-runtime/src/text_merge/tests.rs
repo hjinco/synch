@@ -1,4 +1,6 @@
-use super::merge_text3 as merge;
+fn merge(base: &str, local: &str, remote: &str) -> Option<String> {
+    super::merge_text3(base, local, remote).ok()
+}
 
 #[test]
 fn independent_edits_and_shared_insertions() {

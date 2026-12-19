@@ -301,7 +301,7 @@ export const ko = {
     "conflict.viewName": "충돌",
     "conflict.header": "동기 충돌",
     "conflict.openPane": "충돌 보기 열기",
-    "conflict.empty": "충돌 복사본을 찾지 못했습니다. 충돌한 파일은 원본 옆에 “*.sync-conflict-*” 형식으로 저장됩니다.",
+    "conflict.empty": "충돌 복사본을 찾지 못했습니다. 충돌 복사본은 원본 파일과 같은 폴더에 저장됩니다.",
     "conflict.loading": "충돌 복사본을 찾는 중...",
     "conflict.count": ({ count }: { count: number }) => `충돌 복사본 ${count}개`,
     "conflict.copyPath": ({ path }: { path: string }) => `복사본: ${path}`,

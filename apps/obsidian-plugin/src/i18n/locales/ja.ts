@@ -306,7 +306,7 @@ export const ja = {
     "conflict.viewName": "競合",
     "conflict.header": "同期の競合",
     "conflict.openPane": "競合ビューを開く",
-    "conflict.empty": "競合コピーは見つかりませんでした。競合したファイルは元のファイルの隣に「*.sync-conflict-*」として保存されます。",
+    "conflict.empty": "競合コピーは見つかりませんでした。競合コピーは元のファイルと同じフォルダーに保存されます。",
     "conflict.loading": "競合コピーを探しています...",
     "conflict.count": ({ count }: { count: number }) => `競合コピー ${count} 件`,
     "conflict.copyPath": ({ path }: { path: string }) => `コピー: ${path}`,

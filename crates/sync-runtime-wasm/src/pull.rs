@@ -71,7 +71,7 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn stale(this: &Host) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn policy(this: &Host) -> Result<Option<String>, JsValue>;
+    pub(crate) fn policy(this: &Host) -> Result<Option<String>, JsValue>;
 
 }
 

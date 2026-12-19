@@ -8,6 +8,7 @@
 - On v3 vaults, Synch verifies local files before applying remote renames and deletions, including for files larger than 8 MiB. Renaming a file no longer uploads unchanged contents.
 - On v3 vaults, you can preview earlier versions of files and deleted notes, including versions saved with v2.
 - On v3 vaults, Synch can merge edits to different lines of a Markdown note when the original version is still available.
+- On v3 vaults, Synch now uses your device’s conflict setting when it cannot merge edits. By default, it syncs a copy of your edits and shows it in the conflicts pane. With “Prefer remote”, it keeps your edits in the vault trash and applies the remote change.
 
 ## Changed
 

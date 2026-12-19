@@ -1,5 +1,5 @@
 import { createSyncAccess } from "@synch/sync-transport/access";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, type SyncConflictPolicy } from "@synch/sync-runtime/rules";
 import type { SyncVaultAdapter } from "@synch/sync-runtime/vault";
 import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
@@ -11,6 +11,7 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   private configRules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES };
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
 
+  conflictPolicy: SyncConflictPolicy = "conflict-copy";
   readonly network = new DeviceNetwork();
   readonly diagnostics = new InMemorySyncDiagnostics("sync-e2e");
   readonly errors: unknown[] = [];
@@ -39,6 +40,7 @@ export class VaultDevice<V extends SyncVaultAdapter> {
         invalidateSyncToken() {},
       }),
       getRemoteVaultKey: () => this.key, getConfigDir: () => ".obsidian",
+      getConflictPolicy: () => this.conflictPolicy,
       getSyncFileRules: () => this.fileRules, getVaultConfigSyncRules: () => this.configRules,
       shouldDeferSyncWork: () => false, hasActiveRemoteVaultSession: () => true, isOffline: () => false,
       diagnostics: this.diagnostics, onSyncError: error => { this.errors.push(error); },

@@ -320,7 +320,7 @@ export const zhTw = {
     "conflict.viewName": "衝突",
     "conflict.header": "同步衝突",
     "conflict.openPane": "開啟衝突檢視器",
-    "conflict.empty": "沒有找到衝突副本。發生衝突的檔案會以「*.sync-conflict-*」的形式儲存在原檔案旁。",
+    "conflict.empty": "沒有找到衝突副本。衝突副本會儲存在原始檔案所在的資料夾中。",
     "conflict.loading": "正在尋找衝突副本...",
     "conflict.count": ({ count }: { count: number }) => `${count} 個衝突副本`,
     "conflict.copyPath": ({ path }: { path: string }) => `副本：${path}`,

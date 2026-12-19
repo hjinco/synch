@@ -320,7 +320,7 @@ export const zhCn = {
     "conflict.viewName": "冲突",
     "conflict.header": "同步冲突",
     "conflict.openPane": "打开冲突视图",
-    "conflict.empty": "没有找到冲突副本。发生冲突的文件会以“*.sync-conflict-*”的形式保存在原文件旁。",
+    "conflict.empty": "没有找到冲突副本。冲突副本保存在原文件所在的文件夹中。",
     "conflict.loading": "正在查找冲突副本...",
     "conflict.count": ({ count }: { count: number }) => `${count} 个冲突副本`,
     "conflict.copyPath": ({ path }: { path: string }) => `副本：${path}`,

@@ -323,7 +323,7 @@ export const de = {
     "conflict.viewName": "Konflikte",
     "conflict.header": "Sync-Konflikte",
     "conflict.openPane": "Konfliktansicht öffnen",
-    "conflict.empty": "Keine Konfliktkopien gefunden. Konfliktbehaftete Dateien werden neben dem Original als „*.sync-conflict-*“ gespeichert.",
+    "conflict.empty": "Keine Konfliktkopien gefunden. Synch speichert Konfliktkopien im selben Ordner wie die Originaldateien.",
     "conflict.loading": "Konfliktkopien werden gesucht...",
     "conflict.count": ({ count }: { count: number }) => `${count} Konfliktkopie${count === 1 ? "" : "n"}`,
     "conflict.copyPath": ({ path }: { path: string }) => `Kopie: ${path}`,

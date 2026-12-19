@@ -25,6 +25,13 @@ describe("findConflictFiles", () => {
     ]);
   });
 
+  it("pairs a synced v3 copy with the original attachment", () => {
+    const copyPath = "Notes/drawing (conflict 00000000-0000-4000-8000-000000000123).png";
+    expect(findConflictFiles([file("Notes/drawing.png"), file(copyPath)])).toMatchObject([
+      { copyPath, originalPath: "Notes/drawing.png", originalExists: true },
+    ]);
+  });
+
   it("ignores files that are not conflict copies", () => {
     expect(
       findConflictFiles([file("a.md"), file("b.md"), file("folder/c.md")]),

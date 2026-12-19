@@ -72,9 +72,9 @@ fn fallback_only_copies_upserts_under_copy_policy() {
 fn invalid_utf8_never_reaches_even_the_exact_match_fast_path() {
     for inputs in [[255, 1, 1], [1, 255, 1], [1, 1, 255]] {
         let [a, b, c] = inputs;
-        assert_eq!(merge_bytes(&[a], &[b], &[c]), None);
+        assert_eq!(merge_bytes(&[a], &[b], &[c]), Err(MergeFailure::Conflict));
     }
-    assert_eq!(merge_bytes(b"note", b"", b"note"), Some(vec![]));
+    assert_eq!(merge_bytes(b"note", b"", b"note"), Ok(vec![]));
     let bom = b"\xef\xbb\xbf";
-    assert_eq!(merge_bytes(b"", bom, b""), Some(bom.to_vec()));
+    assert_eq!(merge_bytes(b"", bom, b""), Ok(bom.to_vec()));
 }

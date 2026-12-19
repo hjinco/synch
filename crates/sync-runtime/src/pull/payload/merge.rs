@@ -70,7 +70,7 @@ impl<H: Host> Payloads<H> {
                 ) as f64)?;
         }
         let local_text = local.to_vec();
-        let Some(merged) = merge_bytes(&base_bytes.to_vec(), &local_text, &remote.to_vec()) else {
+        let Ok(merged) = merge_bytes(&base_bytes.to_vec(), &local_text, &remote.to_vec()) else {
             return Ok(None);
         };
         if std::str::from_utf8(&local_text).is_err() {

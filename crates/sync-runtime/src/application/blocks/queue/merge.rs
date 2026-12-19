@@ -1,8 +1,11 @@
 //! Merge only against the exact, authenticated revision the user edited.
-//! A missing capture uses conflict copies. A failed read or a changed local
-//! file leaves the original intent intact for another attempt.
+//! Missing history or overlapping edits use the device policy. A failed
+//! read, a changed source or insufficient capacity leaves the edit pending.
 use super::{changes::Action, *};
-use crate::history::{Cursor, Version};
+use crate::{
+    history::{Cursor, Version},
+    text_merge::MergeFailure,
+};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
@@ -58,11 +61,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 || p.base_revision.checked_add(1) == Some(remote.revision)
                     && p.v3.as_ref().and_then(|v| v.content_ref) != Some(remote.content_ref)
         });
-        if !eligible
-            || !rules::auto_merge(path)
-            || state.remote.as_ref() == Some(&target.row)
-            || !blocks.host.writes(path).replace_text
-        {
+        if !eligible || !rules::auto_merge(path) || state.remote.as_ref() == Some(&target.row) {
             return Ok(None);
         }
         blocks.admit(path, false).await?;
@@ -172,8 +171,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 ))
             })
             .await?;
-        let Some(merged) = merged else {
-            return Ok(None);
+        let merged = match merged {
+            Ok(merged) if host.writes(path).replace_text => merged,
+            Err(MergeFailure::Conflict) => return Ok(None),
+            Ok(_) | Err(MergeFailure::Capacity) => return Ok(Some(Action::Defer)),
         };
         let file = FileDigest::of(&merged);
         let mut row = target.row.clone();
