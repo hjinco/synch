@@ -132,7 +132,10 @@ fn buffered_install_keeps_the_full_destination_slot() {
     sender.push(1, b"edit").unwrap();
     block_on(receiver.blocks().install(&server.remote())).unwrap();
     assert_eq!(receiver.received(), b"edit");
-    assert_eq!(budget.metrics().unwrap().peak_charged, (SLOT + 8) as f64);
+    assert_eq!(
+        budget.metrics().unwrap().peak_charged,
+        (SLOT + 2 * b"longer previous note".len() as u64) as f64
+    );
     assert_eq!(budget.usage().reserved, 0.);
 }
 

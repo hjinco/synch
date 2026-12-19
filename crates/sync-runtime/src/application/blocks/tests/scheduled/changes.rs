@@ -531,3 +531,75 @@ fn losing_a_reader_in_the_admission_queue_keeps_the_edit_retryable() {
         1
     );
 }
+
+#[test]
+fn small_replacement_cannot_borrow_an_oversized_base_on_restart() {
+    for (length, budget) in [(4 << 20, 48 << 20), ((8 << 20) + 1, 64 << 20)] {
+        let server = Rc::default();
+        let sender = Client::new(&server);
+        let old = vec![b'a'; length];
+        sender.push(0, &old).unwrap();
+        let reader = Client::with_budget(&server, pricing::mobile(budget));
+        reader.0.upload_limit.set(u32::MAX.into());
+        reader.writer().compare_bytes.set(true);
+        sender.0.tables.reopen_into(&reader.0.tables);
+        reader.write(&old);
+        reader.0.cursor.set(33);
+        sender.push(1, b"x").unwrap();
+        let before = server.gets.get();
+        server.page(34, true);
+        block_on(reader.queue().pull(None)).unwrap();
+        assert_eq!(server.gets.get(), before);
+        assert_eq!(reader.received(), old);
+        assert_eq!(reader.state().base.revision, 1);
+        assert_eq!(reader.0.cursor.get(), 33);
+        assert_eq!(reader.budget().usage().reserved, 0.);
+    }
+}
+
+#[test]
+fn interrupted_small_note_reopens_even_when_a_bulk_slot_cannot_fit() {
+    let server = Rc::default();
+    Client::new(&server).push(0, b"note").unwrap();
+    let open = || {
+        let client = Client::with_budget(&server, pricing::mobile(8 << 20));
+        client.0.upload_limit.set(u32::MAX.into());
+        client
+    };
+    let first = open();
+    first
+        .0
+        .tables
+        .faults
+        .fail(crate::test_support::faults::Point::BeforeEntryCommit, 2);
+    server.page(33, true);
+    assert!(block_on(first.queue().pull(None)).is_err());
+    assert_eq!(first.received(), b"note");
+    let next = open();
+    first.0.tables.reopen_into(&next.0.tables);
+    next.write(&first.received());
+    server.page(33, true);
+    block_on(next.queue().pull(None)).unwrap();
+    assert_eq!(server.gets.get(), 1);
+    assert_eq!(next.0.cursor.get(), 33);
+}
+
+#[test]
+fn conflicts_stay_in_place_if_the_incoming_copy_cannot_fit() {
+    let server = Rc::default();
+    let sender = Client::new(&server);
+    sender.push(0, b"base").unwrap();
+    let reader = Client::with_budget(&server, pricing::mobile(48 << 20));
+    reader.0.upload_limit.set(u32::MAX.into());
+    server.page(33, true);
+    block_on(reader.queue().pull(None)).unwrap();
+    reader.edit(b"edit");
+    let before = reader.state();
+    sender.push(1, &manifests::sample()).unwrap();
+    server.page(34, true);
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), b"edit");
+    assert_eq!(reader.writer().files.borrow().len(), 1);
+    assert_eq!(reader.state(), before);
+    assert_eq!(reader.0.cursor.get(), 33);
+}

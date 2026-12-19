@@ -3,7 +3,7 @@ import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { cli } from "./cli";
 import { sample } from "../harness/sample";
-import { digest, wasm } from "./wasm";
+import { digest, SnapshotVault, wasm } from "./wasm";
 
 let server: TestServer;
 let session: Awaited<ReturnType<typeof signUpSession>>;
@@ -283,4 +283,96 @@ it("discards a late missing result from a stopped watcher", async () => {
   await device.runtime.drain();
   expect(await store.listDirtyEntries(10)).toEqual([]);
   expect(await vault.readText(path)).toBe("original");
+});
+
+it.each(["complete", "partial", "edited"])("rechecks the %s destination after an ambiguous Wasm copy", async outcome => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const sender = await wasm(server.baseUrl, remote);
+  const path = "copy.md";
+  const text = "uploaded";
+  sender.vault.seedText(path, text);
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  await sender.close();
+
+  const first = await wasm(server.baseUrl, remote);
+  const { vault, store } = first;
+  const live = outcome === "partial" ? "up" : outcome === "edited" ? "new edit" : text;
+  const copy = vi.spyOn(vault, "writeBytesIfAbsent").mockImplementationOnce(async dest => {
+    vault.seedText(dest, live);
+    const interrupted = new Error("Copy interrupted");
+    first.budget.dispose(interrupted);
+    throw interrupted;
+  });
+  await first.device.runtime.syncOnce(undefined);
+  expect(copy).toHaveBeenCalledOnce();
+  expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 0 });
+  await first.close();
+
+  const next = await wasm(server.baseUrl, remote, vault, store);
+  await next.device.runtime.syncOnce(undefined);
+  expect(copy).toHaveBeenCalledOnce();
+  expect(await vault.readText(path)).toBe(live);
+  const revision = outcome === "complete" ? 1 : 0;
+  expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: revision });
+  const [rows] = await store.readEntries(["all"]);
+  expect(rows).toMatchObject([{ baseRevision: revision, remoteRevision: 1 }]);
+  expect(next.device.network.uploads).toHaveLength(0);
+});
+
+it("passes the admitted size and revision to the verified Wasm move callback", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const sender = await wasm(server.baseUrl, remote);
+  sender.vault.seedText("a.md", "note");
+  await sender.device.runtime.syncOnce(undefined);
+  const vault = new SnapshotVault();
+  const move = vi.fn(async (from: string, to: string | null) => {
+    if (to === null) await vault.remove(from);
+    else await vault.rename(from, to);
+    return true;
+  });
+  Object.assign(vault, { blockWrites: { create: true, rename: true, remove: true }, moveVerifiedFile: move });
+  const reader = await wasm(server.baseUrl, remote, vault);
+  await reader.device.runtime.syncOnce(undefined);
+  await sender.device.rename("a.md", "b.md");
+  await sender.device.runtime.syncOnce(undefined);
+  await reader.device.runtime.syncOnce(undefined);
+  expect(await vault.readText("b.md")).toBe("note");
+  await sender.device.remove("b.md");
+  await sender.device.runtime.syncOnce(undefined);
+  await reader.device.runtime.syncOnce(undefined);
+  const hash = digest(new TextEncoder().encode("note"));
+  expect(move.mock.calls).toEqual([
+    ["a.md", "b.md", hash, 4, expect.stringMatching(/-2$/)],
+    ["b.md", null, hash, 4, expect.stringMatching(/-3$/)],
+  ]);
+  expect(await vault.exists("b.md")).toBe(false);
+  expect(await reader.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 3 });
+});
+
+it("keeps the old base when an external save follows a successful conditional replacement", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const sender = await wasm(server.baseUrl, remote);
+  sender.vault.seedText("a.md", "long base");
+  await sender.device.runtime.syncOnce(undefined);
+  const vault = new SnapshotVault();
+  const replace = vi.fn(async (path: string, previous: Uint8Array, next: string) => {
+    expect(new TextDecoder().decode(previous)).toBe("long base");
+    await vault.writeText(path, next);
+    await vault.writeText(path, "edit");
+    return true;
+  });
+  Object.assign(vault, {
+    blockWrites: { create: true, replaceText: true },
+    canCompareTextForWrite: () => true, writeTextIfUnchanged: replace,
+  });
+  const reader = await wasm(server.baseUrl, remote, vault);
+  await reader.device.runtime.syncOnce(undefined);
+  await sender.device.write("a.md", "x");
+  await sender.device.runtime.syncOnce(undefined);
+  await reader.device.runtime.syncOnce(undefined);
+  expect(replace).toHaveBeenCalledOnce();
+  expect(await vault.readText("a.md")).toBe("edit");
+  expect(await reader.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
+  const [rows] = await reader.store.readEntries(["all"]);
+  expect(rows).toMatchObject([{ baseRevision: 1, remoteRevision: 2 }]);
 });

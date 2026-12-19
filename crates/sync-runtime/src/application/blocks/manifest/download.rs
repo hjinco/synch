@@ -25,17 +25,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             .unwrap_or_else(|| store::Record::empty(row.entry_id.clone()).state());
         let expected = if self.host.writer().exists(path).await? {
             if !replay && intent.local.is_none() {
-                return Err(H::invalid("Occupied manifest destination"));
+                return Ok(false);
             }
             let hash = self
                 .stage(ResourceStage::ReadAndHash, self.host.local_hash(path))
                 .await?;
-            if replay && row.hash.as_ref() == Some(&hash) {
-                // A crash after publication may leave only the state write pending.
-                self.admit(path, false).await?;
-                self.persist(old, installed(row)).await?;
-                return Ok(true);
-            }
             if !intent.local.as_ref().is_some_and(|local| {
                 !local.deleted
                     && local.path == row.path
@@ -44,12 +38,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     && intent.base.path == row.path
                     && intent.base.hash == local.hash
             }) {
-                return Err(H::invalid("Occupied or edited manifest destination"));
+                return Ok(false);
             }
             Some(hash)
         } else {
             if intent.local.is_some() {
-                return Err(H::invalid("Local file was removed"));
+                return Ok(false);
             }
             None
         };
@@ -99,16 +93,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 if !self.can_install(&row, intent.local.as_ref()) {
                     return Ok(false);
                 }
-                stage
+                if !stage
                     .publish(&self.host, path, expected.as_deref(), operation)
-                    .await
+                    .await?
+                {
+                    return Ok(false);
+                }
+                if matches!(self.host.writes(path).manifest, Some(Sink::Private { .. })) {
+                    return Ok(true);
+                }
+                self.verified_install(&row, path).await
             })
             .await?
         {
-            if !self.can_install(&row, intent.local.as_ref()) {
-                return Ok(false);
-            }
-            return Err(H::invalid("Conditional manifest installation declined"));
+            return Ok(false);
         }
         self.admit(path, false).await?;
         self.persist(Some(intent), installed(row)).await?;

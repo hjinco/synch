@@ -142,6 +142,23 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect((await plugin.app.vault.adapter.list(plugin.manifest.dir!)).files).toEqual([]);
   });
 
+  it("leaves a changed private copy intact, including when its ID is reused", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    const copy = storage.copy.bind(storage);
+    vi.spyOn(storage, "copy").mockImplementationOnce(async (source, path) => {
+      await copy(source, path);
+      await adapter.writeText(source, "edit");
+    });
+    const data = new TextEncoder().encode("note");
+    expect(await adapter.writeBytesIfAbsent("a.md", data, "same")).toBe(true);
+    expect(await adapter.writeBytesIfAbsent("b.md", data, "same")).toBe(false);
+    const { files } = await storage.list(plugin.manifest.dir!);
+    expect(files).toHaveLength(1);
+    expect(await storage.read(files[0])).toBe("edit");
+    expect(await storage.exists("b.md")).toBe(false);
+  });
+
   it("discards a short private write without copying it to the destination", async () => {
     const { plugin, adapter } = createAdapter();
     const storage = plugin.app.vault.adapter;

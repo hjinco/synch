@@ -142,14 +142,16 @@ export function vaultFiles(vault: SyncVaultAccess) {
         case "create": return writes?.create === true && typeof vault.writeBytesIfAbsent === "function";
         case "replaceText": return writes?.replaceText === true && typeof vault.writeTextIfUnchanged === "function"
           && typeof vault.canCompareTextForWrite === "function";
-        case "rename": return writes?.rename === true && typeof vault.rename === "function";
-        case "remove": return writes?.remove === true && typeof vault.remove === "function";
+        case "rename": return writes?.rename === true && typeof vault.moveVerifiedFile === "function";
+        case "remove": return writes?.remove === true && typeof vault.moveVerifiedFile === "function";
         default: return false;
       }
     },
+    moveVerifiedFile: vault.moveVerifiedFile?.bind(vault),
     kind,
     folder: async (path: string) => !vault.statKind || await vault.statKind(path) === "folder",
     exists: (path: string) => vault.exists(path),
+    verificationSize: async (path: string) => await kind(path) === "file" ? vault.getFileSize(path) : null,
     size: (path: string) => vault.getFileSize(path),
     comparable: (text: Uint8Array, path: string) => vault.canCompareTextForWrite?.(text, path) !== false,
     atomicWrites: !!vault.atomicWrites,

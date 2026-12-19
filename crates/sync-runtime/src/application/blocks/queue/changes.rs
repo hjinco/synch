@@ -129,7 +129,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let length = row.v3.as_ref().and_then(|v| v.length).unwrap_or(0);
         // A conflict copy must not displace the original for a download
         // this device cannot install.
-        if copy.is_some() && !row.deleted && !blocks.can_install(&row, None) {
+        let can_replace_conflict = || {
+            copy.is_none()
+                || row.deleted
+                || (blocks.can_install(&row, None) && blocks.install_cost(length, None).is_some())
+        };
+        if !can_replace_conflict() {
             return Ok(Action::Defer);
         }
         let reservation = if matches!(plan, Plan::Acknowledge { .. }) {
@@ -137,10 +142,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         } else {
             None
         };
-        let (bytes, purpose) = reservation.map_or((SLOT, Purpose::Other), |cost| {
-            (cost.bytes, upload_purpose(path))
-        });
-        let blocks = &blocks
+        let (bytes, purpose, limit) = if matches!(plan, Plan::Acknowledge { .. }) {
+            reservation.map_or((SLOT, Purpose::Other, 0), |cost| {
+                (cost.bytes, upload_purpose(path), cost.verification_limit)
+            })
+        } else if let Some((bytes, limit)) = blocks.install_cost(0, state.local.as_ref()) {
+            (bytes, Purpose::Other, limit)
+        } else {
+            return Ok(Action::Defer);
+        };
+        let mut attempt = blocks
             .reserved(
                 path,
                 bytes,
@@ -148,6 +159,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 stages::OperationKind::Metadata { upload: false },
             )
             .await?;
+        attempt.host.limit_verification(limit);
+        let blocks = &attempt;
         let host = &blocks.host;
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
@@ -225,7 +238,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             };
             authorized
                 && host.reader().is_some_and(|r| r.verifies(length))
-                && (copy.is_none() || row.deleted || blocks.can_install(&row, None))
+                && can_replace_conflict()
         };
         if !supported() {
             return Ok(Action::Defer);
@@ -234,6 +247,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .hash
             .clone()
             .ok_or_else(|| H::invalid("Missing local digest"))?;
+        if exists && !host.fits_verification(&source).await? {
+            return Ok(Action::Defer);
+        }
         if exists
             && blocks
                 .stage(ResourceStage::ReadAndHash, host.local_hash(&source))
@@ -286,7 +302,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         // the conflict copy's new identity. Cancellation drops the hold.
         let _hold = self.events.hold(resources.paths.iter().map(String::as_str));
         let applied = match destination {
-            Some(to) if !exists && replay => {
+            Some(to)
+                if !exists
+                    && replay
+                    && !matches!(host.reader(), Some(manifest::Reader::Snapshot { .. })) =>
+            {
                 writer.exists(to).await?
                     && blocks
                         .stage(ResourceStage::ReadAndHash, host.local_hash(to))

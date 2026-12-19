@@ -134,6 +134,7 @@ impl Vault {
     /// source. A crash after installing the replacement can leave both
     /// names behind. A later editor save always wins the destination.
     pub fn recover_writes(&self) -> Result<()> {
+        self.recover_downloads()?;
         self.recover_directory(MERGES)?;
         self.recover_directory(REPLACEMENTS)
     }

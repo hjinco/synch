@@ -327,10 +327,16 @@ streaming writer. Qualify conditional binary replacement separately.
 
 For a new CLI manifest file, [copy the verified stage](../crates/sync-native/src/vault/staging.rs)
 under the reserved `.synch/downloads-v1/cli` directory on the target
-volume. Recheck length and hash before a no-clobber move. A crash during
-this copy can leave a private file. Never infer ownership from its name.
-V06 covers interrupted publication, including an Obsidian adapter that
-reports a copy error after writing some destination bytes.
+volume. Recheck length and hash before a no-clobber move. The CLI keeps
+a [receipt](../crates/sync-native/src/vault/staging/recovery.rs) in the replica
+state directory outside the vault. Recovery checks the reserved path, file
+identity and full digest or last verified prefix. A partial copy also needs a
+creation timestamp. Leave unknown, replaced or unverified files untouched.
+
+On Obsidian, [verify the live result](sync-runtime.md#download) after
+publication and on retry. A copy error can leave a complete file, a prefix
+or a later save. Only a matching digest finishes the journal. A remote
+rename or deletion keeps the captured original in vault trash.
 
 Recover pending installs that fall outside the next incremental
 [listing](../crates/sync-runtime/src/application/blocks/queue/pull.rs).

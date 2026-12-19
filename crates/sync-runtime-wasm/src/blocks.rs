@@ -28,6 +28,7 @@ type Result<T> = std::result::Result<T, JsValue>;
 #[derive(Clone)]
 struct Direct {
     grant: Option<ContentReservation<JsBytes, JsValue>>,
+    verification_limit: u64,
     policy: FileOperation<Run>,
     socket: Socket,
     cipher: SyncCipher,
@@ -60,6 +61,7 @@ impl blocks::Session for Run {
             vault,
             Direct {
                 grant: None,
+                verification_limit: MAX_BLOCK as u64,
                 policy,
                 socket,
                 cipher: crypto::open_cipher(local)?,
@@ -204,9 +206,19 @@ impl blocks::Host for Direct {
             .grant
             .as_ref()
             .ok_or_else(|| invalid("Missing block read grant"))?;
-        let limit = MAX_BLOCK as u64;
+        let limit = self.verification_limit;
         self.read_snapshot(path, limit, grant.hold(limit)?, false)
             .await
+    }
+    fn limit_verification(&mut self, bytes: u64) {
+        self.verification_limit = bytes.min(MAX_BLOCK as u64);
+    }
+    async fn fits_verification(&self, path: &str) -> Result<bool> {
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let size = crate::platform::wait(files.verification_size(path)).await?;
+        Ok(size
+            .as_f64()
+            .is_some_and(|n| n >= 0. && n.fract() == 0. && n <= self.verification_limit as f64))
     }
     fn deferred_snapshot(&self, error: &JsValue) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
@@ -236,7 +248,7 @@ impl blocks::Host for Direct {
         self.read_snapshot(path, limit, hold, true).await
     }
     async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
-        self.upload_digest(path, MAX_BLOCK as u64).await
+        self.upload_digest(path, self.verification_limit).await
     }
     async fn upload_digest(&self, path: &str, limit: u64) -> Result<(String, u64)> {
         let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
@@ -254,6 +266,44 @@ impl blocks::Host for Direct {
             return Err(invalid("File exceeds snapshot limit"));
         }
         Ok((hash, u64::from(length)))
+    }
+    async fn move_checked(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        revision: sync_content::v3::Revision,
+    ) -> Result<bool> {
+        if let Some(path) = to {
+            sync_runtime::vault::parents(self.writer(), path).await?;
+            self.policy.check_block(path, false)?;
+        }
+        self.policy.check_block(from, false)?;
+        self.budget().check()?;
+        if !self.supports(if to.is_some() { "rename" } else { "remove" }) || !self.supports("read")
+        {
+            return Ok(false);
+        }
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let operation = format!("{}-{}", revision.entry_id, revision.revision);
+        let hold = self
+            .grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing move grant"))?
+            .hold(self.verification_limit)?;
+        crate::platform::boolean(
+            crate::platform::wait_held(
+                files.move_verified(
+                    from,
+                    to.map_or(JsValue::NULL, JsValue::from_str),
+                    hash,
+                    self.verification_limit as u32,
+                    &operation,
+                ),
+                hold,
+            )
+            .await?,
+        )
     }
     async fn begin_download(
         &self,

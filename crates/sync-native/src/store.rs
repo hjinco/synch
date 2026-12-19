@@ -115,7 +115,7 @@ impl Store {
             return Err(Error::Local("Sync requires the replica writer lock".into()));
         }
         let replica = &self.0.replica;
-        let vault = Vault::new(&replica.root, &replica.state_dir().join("sync.sqlite"))?;
+        let vault = Vault::new(&replica.root, replica.state_dir())?;
         replica.check_root()?;
         Ok(vault)
     }

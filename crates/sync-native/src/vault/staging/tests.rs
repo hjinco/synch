@@ -185,3 +185,49 @@ fn private_install_directory_cannot_redirect_to_another_folder() {
     assert!(Staging::download(&vault, "file.bin", 4, false).is_err());
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn restart_reclaims_only_recorded_install_copies_on_both_mount_paths() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("docs")).unwrap();
+    let vault = Vault::new(dir.path(), state.path()).unwrap();
+    let hash = format!("{:x}", Sha256::digest(b"data"));
+    for adjacent in [false, true] {
+        let crash = |bytes: &[u8]| {
+            let mut stage = Staging::download(&vault, "docs/file.bin", 4, adjacent).unwrap();
+            let mut receipt = recovery::JournalEntry::record(&stage, &hash).unwrap();
+            let mut tmp = stage.tmp.take().unwrap();
+            receipt.copy(bytes, tmp.as_file_mut(), &|| Ok(())).unwrap();
+            tmp.disable_cleanup(true);
+            receipt.abandon();
+            tmp.path().to_owned()
+        };
+        let partial = crash(b"da");
+        let has_created = partial.metadata().unwrap().created().is_ok();
+        let complete = crash(b"data");
+        let edited = crash(b"edit");
+        let truncated = crash(b"data");
+        fs::write(&truncated, b"xx").unwrap();
+        let replaced = crash(b"da");
+        fs::rename(&replaced, replaced.with_extension("old")).unwrap();
+        fs::write(&replaced, b"ok").unwrap();
+        let foreign = partial.with_file_name(".synch-write-unclaimed");
+        fs::write(&foreign, b"data").unwrap();
+        let published = dir.path().join("docs/file.bin");
+        fs::rename(crash(b"data"), &published).unwrap();
+        let reopened = Vault::new(dir.path(), state.path()).unwrap();
+        reopened.recover_writes().unwrap();
+        reopened.recover_writes().unwrap();
+        assert_eq!(partial.exists(), !has_created);
+        assert!(!complete.exists());
+        assert_eq!(fs::read(edited).unwrap(), b"edit");
+        assert_eq!(fs::read(truncated).unwrap(), b"xx");
+        assert_eq!(fs::read(replaced).unwrap(), b"ok");
+        assert_eq!(fs::read(foreign).unwrap(), b"data");
+        assert_eq!(fs::read(&published).unwrap(), b"data");
+        fs::remove_file(published).unwrap();
+        assert_eq!(fs::read_dir(&vault.download_journal).unwrap().count(), 0);
+    }
+}

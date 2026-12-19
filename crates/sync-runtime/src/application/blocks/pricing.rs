@@ -18,6 +18,28 @@ pub(super) struct UploadCost {
 }
 
 impl<H: Host, T> Blocks<'_, H, T> {
+    /// The slot covers block processing and text conversion. The snapshot
+    /// and its bridge copy can be as large as either side of a replacement.
+    pub(super) fn install_cost(&self, length: u64, previous: Option<&Row>) -> Option<(u64, u64)> {
+        let limit = previous
+            .and_then(|r| r.v3.as_ref()?.length)
+            .unwrap_or(0)
+            .max(length);
+        let bytes = match self.host.reader() {
+            Some(manifest::Reader::Snapshot { limit: max }) => {
+                if limit > max.min(MAX_BLOCK as u64) {
+                    return None;
+                }
+                SLOT + 2 * limit
+            }
+            _ => SLOT,
+        };
+        self.host
+            .budget()
+            .fits_bulk(bytes)
+            .then_some((bytes, limit))
+    }
+
     pub(super) fn upload_cost(&self, path: &str, length: u64) -> Option<UploadCost> {
         let budget = self.host.budget();
         let reader = self.host.reader()?;

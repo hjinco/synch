@@ -43,7 +43,7 @@ export async function ensureDirectory(adapter: DataAdapter, root: string): Promi
 export async function digest(adapter: DataAdapter, path: string, limit = Infinity): Promise<string | null> {
   const before = await adapter.stat(path);
   if (!before && !await adapter.exists(path)) return null;
-  if (before?.type !== "file" || before.size > limit) throw new StorageCheckError("FILE_CHANGED");
+  if (before?.type !== "file" || !Number.isSafeInteger(before.size) || before.size < 0 || before.size > limit) throw new StorageCheckError("FILE_CHANGED");
   const bytes = new Uint8Array(await adapter.readBinary(path));
   const hash = await hashBytes(bytes);
   const after = await adapter.stat(path);

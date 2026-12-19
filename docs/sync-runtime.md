@@ -138,12 +138,13 @@ These tasks cover client resource safety. The other v3 release checks still appl
   [CLI and Wasm tests](../tests/sync-e2e/fixed/transfers.test.ts) check a
   48 MiB download under a 44 MiB CLI budget, three disk failures and the
   [buffered fallback](#download). No partial download reaches publication.
-- [ ] **V06. Protect installation and moves.** Budget for the full existing
-  file when Obsidian must verify it. Test a small incoming file replacing
-  an oversized local one. Race creation, replacement, rename and deletion
-  against an external save. Preserve edits and unresolved sequences on restart.
-  Reconcile interrupted installation copies in reserved CLI directories and
-  ambiguous Obsidian copy failures. Delete only proven operation-owned files.
+- [x] **V06. Protect installation and moves.** [Admission tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/changes.rs)
+  cover small updates to oversized files and conflict copies that cannot fit.
+  [Obsidian tests](../apps/obsidian-plugin/src/adapters/verified-move.test.ts)
+  race saves against moves and deletions. [Wasm tests](../tests/sync-e2e/fixed/transfers.test.ts)
+  check installation, interrupted copies and the first unresolved sequence.
+  [CLI recovery](../crates/sync-native/src/vault/staging/recovery.rs) checks
+  file identity and contents before removing an interrupted installation copy.
 - [ ] **V07. Bound legacy reads before enabling v3 writes.** Implement
   [legacy reads](#legacy-reads) for current and historical objects. Run
   existing vectors, corrupt the final tag, interrupt verification and
@@ -191,7 +192,7 @@ Production defaults follow the baseline at `21494f11`. Fixed profiles remain opt
 | --- | --- | --- |
 | [Device policy](../crates/sync-resources/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
 | [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Measure [local work](#scans-and-local-events) on both Obsidian platforms in V09. |
-| [Block admission](../crates/sync-runtime/src/application/blocks.rs) | Production reserves 36 MiB per block operation. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Fixed profiles use [size-based upload costs](#byte-accounting). | Keep the full destination allowance for buffered installs until replacement and staging costs are verified. |
+| [Block admission](../crates/sync-runtime/src/application/blocks.rs) | Production reserves 36 MiB per block operation. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Fixed profiles use [size-based upload costs](#byte-accounting). | Measure the [buffered installation allowance](#download) on both Obsidian platforms in V09. |
 | [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Fixed profiles overlap independent entries within a bounded window and yield between blocks. Production drains remain serial. | Measure contention on devices. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) still has its own limit. |
 
 ## Runtime ownership
@@ -552,9 +553,14 @@ limit. A verified installation or rename recovered from its journal can
 finish without repeating the write. Keep the first unresolved sequence
 pending while processing later independent entries.
 
-Obsidian checks the source digest and destination absence before a rename.
-Its adapter cannot combine those checks and a rename or deletion into one
-atomic operation. V06 covers external saves in that interval on real devices.
+The [Obsidian move handler](../apps/obsidian-plugin/src/adapters/verified-move.ts)
+captures the source under a fresh name in a revision-specific vault trash
+folder. It checks the captured bytes before copying to an absent destination.
+A deletion keeps the capture in trash. A rename also keeps it so that edits
+through an open handle remain recoverable. If a save races capture, restore
+into a vacant source path without overwriting a recreated file. On restart,
+check the capture and destination before committing the entry. Adapter
+operations are separate calls. Exercise these races on real devices in V09.
 
 ### Obsidian snapshots
 
@@ -668,9 +674,16 @@ continue independent work.
 Only a verified file enters [conditional publication](sync-v3.md#interruption-and-installation).
 Obsidian keeps the [buffered sink](../crates/sync-runtime/src/application/blocks/manifest/stage.rs)
 on both platforms. It admits up to 8 MiB, subject to the byte budget and
-writer capabilities. A short [private write](../apps/obsidian-plugin/src/adapters/vault-adapter.test.ts)
-never starts a destination copy. A failure during the copy itself requires
-separate reconciliation in V06.
+writer capabilities. For buffered replacements, [reserve](../crates/sync-runtime/src/application/blocks/pricing.rs)
+36 MiB plus twice the larger of the recorded local and incoming lengths.
+Stat the live destination before fetching. If it has outgrown that allowance,
+defer without reading it. Moves and deletions use the local length. A new
+small note keeps its smaller reservation when replaying an interrupted create.
+
+A short [private write](../apps/obsidian-plugin/src/adapters/vault-adapter.test.ts)
+never starts a destination copy. Before advancing the base, hash the live
+result. A retry can accept an exact match without another GET. Preserve a
+partial destination or an external save and leave its sequence pending.
 
 ### Legacy reads
 

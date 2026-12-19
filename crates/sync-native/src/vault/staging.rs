@@ -9,6 +9,9 @@ use sync_runtime::{
 };
 use tempfile::{Builder, NamedTempFile};
 
+mod recovery;
+const PRIVATE: &str = ".synch/downloads-v1/cli";
+
 struct Staging<'a> {
     vault: &'a Vault,
     path: &'a str,
@@ -53,7 +56,12 @@ impl Vault {
         loop {
             source.rewind()?;
             let mut stage = Staging::download(self, path, length, adjacent)?;
-            let written = io::copy(&mut *source, stage.tmp.as_mut().unwrap().as_file_mut())?;
+            let mut receipt = recovery::JournalEntry::record(&stage, hash)?;
+            let written = receipt.copy(
+                &mut *source,
+                stage.tmp.as_mut().unwrap().as_file_mut(),
+                check,
+            )?;
             if written != length {
                 return Err(Error::StaleLocal);
             }
@@ -90,7 +98,6 @@ impl<'a> Staging<'a> {
     // beside a user's notes. Keep this copy under a reserved, never-scanned
     // directory on the same volume, including nested mounts.
     fn download(vault: &'a Vault, path: &'a str, expected: u64, adjacent: bool) -> Result<Self> {
-        const PRIVATE: &str = ".synch/downloads-v1/cli";
         let target = vault.target(path)?;
         let destination = volume(target.parent().ok_or(Error::StaleLocal)?)?;
         if !adjacent && volume(&vault.root)?.id == destination.id {

@@ -60,6 +60,10 @@ impl Capture {
         Ok(Self { file, before })
     }
 
+    pub(super) fn file(&self) -> &fs::File {
+        self.file.as_file()
+    }
+
     pub(super) fn check(&self, path: &Path) -> Result<()> {
         let after = self.file.as_file().metadata()?;
         if after.len() != self.before.len() || after.modified()? != self.before.modified()? {

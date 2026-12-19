@@ -66,6 +66,17 @@ extern "C" {
     pub type VaultFiles;
     #[wasm_bindgen(method, catch, js_name = blockAccess)]
     pub(crate) fn block_access(this: &VaultFiles, operation: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = verificationSize)]
+    pub(crate) fn verification_size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = moveVerifiedFile)]
+    pub(crate) fn move_verified(
+        this: &VaultFiles,
+        from: &str,
+        to: JsValue,
+        hash: &str,
+        limit: u32,
+        operation: &str,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = yieldUpload)]
     pub(crate) async fn yield_upload(this: &VaultFiles) -> Result<(), JsValue>;
     #[wasm_bindgen(method, js_name = deferredSnapshot)]

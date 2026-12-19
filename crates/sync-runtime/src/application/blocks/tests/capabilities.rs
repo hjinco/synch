@@ -23,7 +23,8 @@ fn buffered_publication_requires_the_specific_operation_and_a_verifiable_base() 
             ..create
         };
         assert!(!Writes::default().installs(PATH, root, 0, None, snapshot));
-        assert!(create.installs(PATH, root, limit, None, None));
+        assert!(!create.installs(PATH, root, limit, None, None));
+        assert!(create.installs(PATH, root, limit, None, snapshot));
         assert!(!create.installs(PATH, root, limit + 1, None, snapshot));
         assert!(!create.installs(PATH, root, 1, Some(0), snapshot));
         assert!(!replace.installs(PATH, root, 1, None, snapshot));

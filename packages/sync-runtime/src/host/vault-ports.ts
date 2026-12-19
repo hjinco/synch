@@ -58,6 +58,8 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
     readonly rename?: boolean;
     readonly remove?: boolean;
   };
+  /** Capture the original and verify the outcome, including after a restart. */
+  moveVerifiedFile?(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean>;
   /** Count all siblings, including hidden or excluded files, before renaming a parent. */
   isOnlyChild?(path: string): Promise<boolean>;
   /** Content writes leave either the previous or the complete new file on disk. */

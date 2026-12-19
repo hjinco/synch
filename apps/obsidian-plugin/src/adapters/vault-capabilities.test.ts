@@ -48,9 +48,10 @@ it.each([false, true])("uses readBinary for scans, uploads and live verification
 });
 
 it.each([
-  ["copy", ["create"]], ["writeBinary", ["create"]], ["process", ["replaceText"]],
-  ["rename", ["rename"]], ["remove", ["create", "remove"]],
-  ["stat", ["read"]], ["readBinary", ["read"]],
+  ["copy", ["create", "rename", "remove"]], ["writeBinary", ["create"]], ["process", ["replaceText"]],
+  ["rename", ["rename", "remove"]], ["remove", ["create"]],
+  ["list", ["rename", "remove"]], ["mkdir", ["rename", "remove"]],
+  ["stat", ["create", "rename", "remove", "read"]], ["readBinary", ["create", "rename", "remove", "read"]],
 ] as const)("checks dependencies when the storage adapter loses %s", (method, unavailable) => {
   const plugin = createTestPlugin();
   const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);

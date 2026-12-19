@@ -68,6 +68,12 @@ pub trait Host: Clone + 'static {
     fn for_grant(&self, _grant: &Grant<Self>) -> Self {
         self.clone()
     }
+    /// Cap repeated live reads at the size priced before taking the path lock.
+    fn limit_verification(&mut self, _bytes: u64) {}
+    /// A snapshot reader can reject growth before fetching a replacement.
+    async fn fits_verification(&self, _path: &str) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
     fn cipher(&self) -> &Cipher<Self::Crypto>;
     fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession, Self::Error>;
     /// Byte-preserving comparison is required for conditional text updates.

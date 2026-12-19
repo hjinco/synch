@@ -24,6 +24,7 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
 pub struct Vault {
     root: PathBuf,
+    download_journal: PathBuf,
     root_handle: Arc<same_file::Handle>,
     pub(crate) rules: Arc<PathRules>,
     unsupported_replacements: Arc<Mutex<HashSet<String>>>,
@@ -66,7 +67,7 @@ pub fn local_time() -> LocalTime {
     }
 }
 impl Vault {
-    pub(crate) fn new(root: &Path, _database: &Path) -> Result<Self> {
+    pub(crate) fn new(root: &Path, state_dir: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
         if !root.is_dir() {
             return Err(Error::Local("Expected a vault directory".into()));
@@ -74,11 +75,12 @@ impl Vault {
         #[cfg(target_os = "macos")]
         let store_device = {
             use std::os::unix::fs::MetadataExt;
-            _database.metadata()?.dev()
+            state_dir.metadata()?.dev()
         };
         Ok(Self {
             #[cfg(target_os = "macos")]
             store_device,
+            download_journal: state_dir.join("downloads-v1"),
             root_handle: Arc::new(same_file::Handle::from_path(&root)?),
             root,
             unsupported_replacements: Default::default(),

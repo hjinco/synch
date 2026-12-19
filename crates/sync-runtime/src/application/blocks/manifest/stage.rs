@@ -48,6 +48,7 @@ impl Writes {
             _ => return false,
         }
         length <= MAX_BLOCK as u64
+            && reader.is_some_and(|reader| reader.verifies(length))
             && match previous {
                 None => self.create,
                 Some(old) => {
@@ -151,7 +152,7 @@ where
             if digest(&FileDigest::from_buffer(&current).sha256) != hash
                 || !host.comparable(path, &current)?
             {
-                return Err(H::invalid("Changed manifest destination"));
+                return Ok(false);
             }
             let text = H::Writer::decode(&bytes)
                 .ok_or_else(|| H::invalid("Binary replacement unavailable"))?;

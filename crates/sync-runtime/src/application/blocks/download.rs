@@ -107,18 +107,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<bool, H::Error> {
         let path = &target.path;
         self.admit(path, false).await?;
-        // Only an unowned direct create has no previous contents to
-        // verify. Under the path lock it must still be a create.
+        let observed = store::by_id(self.tables, remote.entry_id.to_string())
+            .await
+            .map_err(Into::into)?
+            .map(|record| record.state());
         let length = target.file.length;
-        let new_note = self.host.stages().is_some()
+        let previous = observed.as_ref().and_then(|s| s.local.as_ref());
+        let new_note = observed.as_ref().is_none_or(|state| {
+            state.base.revision == 0 && state.local.is_none() && state.dirty.is_none()
+        }) && self.host.stages().is_some()
             && rules::auto_merge(path)
             && matches!(remote.content_ref, ContentRef::Block(_))
-            && length <= sync_content::v3::MIN_BLOCK as u64
-            && store::by_id(self.tables, remote.entry_id.to_string())
-                .await
-                .map_err(Into::into)?
-                .is_none();
-        let (bytes, purpose) = if new_note {
+            && length <= sync_content::v3::MIN_BLOCK as u64;
+        let (bytes, purpose, limit) = if new_note {
             // Include full buffer copies even for a streaming host.
             let reader = manifest::Reader::Snapshot {
                 limit: u32::MAX.into(),
@@ -128,18 +129,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .reservation(length, true)
                     .ok_or_else(|| H::invalid("Invalid direct length"))?,
                 Purpose::Note,
+                length,
             )
+        } else if observed.as_ref().is_some_and(|state| state.dirty.is_some()) {
+            // An authenticated echo only acknowledges an existing upload.
+            self.upload_cost(path, length)
+                .map_or((SLOT, Purpose::Other, 0), |cost| {
+                    (cost.bytes, upload_purpose(path), cost.verification_limit)
+                })
+        } else if let Some((bytes, limit)) = self.install_cost(length, previous) {
+            (bytes, Purpose::Other, limit)
         } else {
-            // Echoes and replacements can have a much larger existing file.
-            let bytes = self
-                .host
-                .reader()
-                .and_then(|reader| reader.reservation(length, false))
-                .filter(|&bytes| self.host.budget().fits_bulk(bytes))
-                .unwrap_or(SLOT);
-            (bytes, Purpose::Other)
+            return Ok(false);
         };
-        let attempt = self
+        let mut attempt = self
             .reserved(
                 path,
                 bytes,
@@ -149,10 +152,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 },
             )
             .await?;
+        attempt.host.limit_verification(limit);
         attempt
             .grant()?
             .hold(0)?
-            .scope(Box::pin(attempt.install_reserved(remote, target, new_note)))
+            .scope(Box::pin(attempt.install_reserved(remote, target, observed)))
             .await
     }
 
@@ -176,7 +180,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         &self,
         remote: &Remote,
         target: File,
-        create_only: bool,
+        observed: Option<StateRow>,
     ) -> Result<bool, H::Error> {
         let path = &target.path;
         let row = target.row(remote.updated_at);
@@ -184,7 +188,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
         self.admit(path, false).await?;
         let old = self.snapshot(remote.entry_id, path).await?;
-        if create_only && old.is_some() {
+        if old != observed {
             return Ok(false);
         }
         let replay = old
@@ -243,26 +247,36 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 return Ok(true);
             }
         }
-        // Acknowledging our own revision needs no download sink.
+        // An interrupted copy can leave the complete file, a short prefix
+        // or an unrelated edit. Only an exact match can finish the journal.
         let previous = old.as_ref().and_then(|state| state.local.as_ref());
-        if !self.can_install(&row, previous) {
-            // A crash after publication only needs a verified state write.
-            // Losing the sink must not force another write or download.
+        let available = self.can_install(&row, previous);
+        if (available || replay) && self.host.writer().exists(path).await? {
+            if (!replay && previous.is_none()) || !self.host.fits_verification(path).await? {
+                return Ok(false);
+            }
             if replay
                 && self
                     .host
                     .reader()
                     .is_some_and(|r| r.verifies(target.file.length))
-                && self.host.writer().exists(path).await?
-                && Some(
-                    self.stage(ResourceStage::ReadAndHash, self.host.local_hash(path))
-                        .await?,
-                ) == row.hash
             {
-                self.admit(path, false).await?;
-                self.persist(old, installed(row)).await?;
-                return Ok(true);
+                let hash = self
+                    .stage(ResourceStage::ReadAndHash, self.host.local_hash(path))
+                    .await?;
+                if row.hash.as_ref() == Some(&hash) {
+                    self.admit(path, false).await?;
+                    self.persist(old, installed(row)).await?;
+                    return Ok(true);
+                }
+                if previous.and_then(|r| r.hash.as_ref()) != Some(&hash) {
+                    return Ok(false);
+                }
+            } else if previous.is_none() {
+                return Ok(false);
             }
+        }
+        if !available {
             return Ok(false);
         }
         if matches!(remote.content_ref, ContentRef::Manifest(_)) {
@@ -283,6 +297,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             self.publish(path, old, row, replay, (content, plain)),
         )
         .await
+    }
+
+    /// Buffered hosts can complete a write after another editor has saved.
+    /// Verify the live result before acknowledging this revision.
+    pub(super) async fn verified_install(
+        &self,
+        row: &RemoteRow,
+        path: &str,
+    ) -> Result<bool, H::Error> {
+        match self.host.reader() {
+            None => return Ok(false),
+            Some(manifest::Reader::Snapshot { .. }) => {}
+            Some(_) => return Ok(true),
+        }
+        self.admit(path, false).await?;
+        Ok(self.host.writer().exists(path).await?
+            && self.host.fits_verification(path).await?
+            && row.hash.as_ref() == Some(&self.host.local_hash(path).await?))
     }
 
     async fn publish(
@@ -306,7 +338,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let mut previous = None;
         if writer.exists(path).await? {
             if !replay && expected.is_none() {
-                return Err(H::invalid("Occupied download path"));
+                return Ok(false);
             }
             let current = self.host.source(path).await?;
             let hash = digest(&FileDigest::from_buffer(&current).sha256);
@@ -324,10 +356,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             {
                 previous = Some(self.grant()?.track(current)?);
             } else {
-                return Err(H::invalid("Unresolved block replacement"));
+                return Ok(false);
             }
         } else if expected.is_some() {
-            return Err(H::invalid("Local file was removed"));
+            return Ok(false);
         }
         self.admit(path, false).await?;
         if !already_installed && !self.can_install(&row, expected) {
@@ -351,8 +383,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .create_held(path, content.bytes(), &self.host.uuid()?.to_string(), hold)
                     .await?
             };
-            if result != Some(true) {
-                return Err(H::invalid("Conditional block installation declined"));
+            if result != Some(true) || !self.verified_install(&row, path).await? {
+                return Ok(false);
             }
         }
         self.admit(path, false).await?;
