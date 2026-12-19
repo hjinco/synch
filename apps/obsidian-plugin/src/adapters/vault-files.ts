@@ -1,25 +1,5 @@
-import { type SyncFileRules, normalizeVaultPath, shouldSyncPath } from "@synch/sync-runtime/rules";
 import { SyncStateChangedError, type SyncVaultFile } from "@synch/sync-runtime/vault";
-import { type DataAdapter, type Stat, TAbstractFile, TFile } from "obsidian";
-
-export function asSyncableFile(
-  file: TAbstractFile,
-  rules: SyncFileRules,
-  configDir = "",
-): TFile | null {
-  return file instanceof TFile && isSyncableVaultPath(file.path, rules, configDir)
-    ? file
-    : null;
-}
-
-export function isSyncableVaultPath(
-  path: string,
-  rules: SyncFileRules,
-  configDir = "",
-): boolean {
-  const normalized = normalizeVaultPath(path);
-  return !!normalized && shouldSyncPath(normalized, rules, configDir);
-}
+import type { DataAdapter, Stat } from "obsidian";
 
 export async function readAdapterBytes(adapter: DataAdapter, path: string): Promise<Uint8Array> {
   return new Uint8Array(await adapter.readBinary(path));

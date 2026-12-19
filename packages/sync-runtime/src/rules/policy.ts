@@ -12,6 +12,7 @@ export {
   normalizeVaultPath,
   pathHasHiddenSegment,
   isReservedSyncPath,
+  isSyncableVaultPath,
   shouldSyncPath,
   shouldSyncVaultConfigPath,
   vaultPathAliasKey,

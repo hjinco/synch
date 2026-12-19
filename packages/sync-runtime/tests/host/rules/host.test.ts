@@ -5,6 +5,7 @@ import {
   filterSyncPaths,
   getConflictOriginalPath,
   isReservedSyncPath,
+  isSyncableVaultPath,
   normalizeSyncConflictPolicy,
   normalizeSyncFileRules,
   normalizeVaultConfigSyncRules,
@@ -53,9 +54,12 @@ it("filters a listing exactly like individually normalized vault paths", () => {
     const normalized = normalizeVaultPath(name);
     return Number(!!normalized && shouldSyncPath(normalized, files, rules.configDir));
   });
+  expect(paths.map(path => Number(isSyncableVaultPath(path, files, rules.configDir)))).toEqual(expected);
   expect([...filterSyncPaths(paths, files, rules.configDir)]).toEqual(expected);
   expect(filterSyncPaths([], files, rules.configDir).length).toBe(0);
   for (const invalid of ["\uD800", "\uDFFF"]) {
+    expect(() => isSyncableVaultPath(invalid, files, rules.configDir)).toThrow("Invalid Unicode");
+    expect(() => isSyncableVaultPath("note.md", files, invalid)).toThrow("Invalid Unicode");
     expect(() => filterSyncPaths([...paths, invalid], files, rules.configDir)).toThrow("Invalid Unicode");
     expect(() => filterSyncPaths(paths, files, invalid)).toThrow("Invalid Unicode");
   }

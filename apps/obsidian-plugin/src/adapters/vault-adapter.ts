@@ -1,6 +1,8 @@
 import { hashBytes } from "@synch/sync-runtime/content";
-import { type SyncFileRules, filterSyncPaths, isForbiddenVaultPath, vaultPathAliasKey } from "@synch/sync-runtime/rules";
-import type { Plugin, TAbstractFile, TFile } from "obsidian";
+import {
+  type SyncFileRules, filterSyncPaths, isForbiddenVaultPath, isSyncableVaultPath, vaultPathAliasKey,
+} from "@synch/sync-runtime/rules";
+import type { Plugin, TFile } from "obsidian";
 
 import { toArrayBuffer } from "@synch/vault-crypto";
 
@@ -10,7 +12,7 @@ import {
   type SyncVaultAdapter,
   type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
-import { adapterFile, asSyncableFile, isSyncableVaultPath, readAdapterBytes, scanAdapterFolder } from "./vault-files";
+import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
 import { finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
 import { moveVerified } from "./verified-move";
 import { copyIfAbsent } from "./replacements/files";
@@ -54,8 +56,8 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     };
   }
 
-  asSyncableFile(file: TAbstractFile): TFile | null {
-    return asSyncableFile(file, this.getSyncFileRules(), this.configDir());
+  filterSyncPaths(paths: readonly string[]): Uint8Array {
+    return filterSyncPaths(paths, this.getSyncFileRules(), this.configDir());
   }
 
   isSyncablePath(path: string): boolean {
@@ -84,7 +86,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     for (let offset = 0; offset < files.length; offset += batchSize) {
       if (offset > 0) await yieldIfNeeded();
       const paths = files.slice(offset, offset + batchSize).map(file => file.path);
-      const included = filterSyncPaths(paths, this.getSyncFileRules(), this.configDir());
+      const included = this.filterSyncPaths(paths);
       for (let i = 0; i < paths.length; i++) {
         if (included[i]) byPath.set(paths[i], files[offset + i]);
       }

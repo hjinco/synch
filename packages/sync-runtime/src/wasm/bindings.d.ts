@@ -116,6 +116,8 @@ export function isReservedSyncPath(path: string, dir?: string | null): boolean;
 
 export function isServerPause(code?: string | null, api_message?: string | null): boolean;
 
+export function isSyncableVaultPath(name: string, rules: import('../rules/types').SyncFileRules, dir: string): boolean;
+
 export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
 
 export function minimumApiVersion(): string | undefined;
@@ -185,6 +187,7 @@ export interface InitOutput {
     readonly isPortableVaultPath: (a: unknown) => [number, number, number];
     readonly isReservedSyncPath: (a: unknown, b: number) => [number, number, number];
     readonly isServerPause: (a: number, b: number, c: number, d: number) => number;
+    readonly isSyncableVaultPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly memoryBudget: (a: number, b: number, c: number) => number;
     readonly minimumApiVersion: () => [number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
