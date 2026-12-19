@@ -239,17 +239,31 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             };
             let path = &target.path;
             self.admit(path, false).await?;
-            let (bytes, _) = self
-                .install_cost(object.length(), None)
+            if !self.host.can_read_whole(object) {
+                return Err(H::invalid("Legacy download unavailable"));
+            }
+            let cost = self
+                .download_cost(&target, None, Purpose::Other)
                 .ok_or_else(|| H::invalid("Legacy read exceeds budget"))?;
             let attempt = self
                 .reserved(
                     path,
-                    bytes,
-                    Purpose::Other,
-                    stages::OperationKind::Download { manifest: false },
+                    cost.bytes,
+                    cost.purpose,
+                    stages::OperationKind::Download {
+                        manifest: false,
+                        snapshot: cost.snapshot,
+                    },
                 )
                 .await?;
+            if cost.snapshot
+                != matches!(
+                    attempt.host.reader(),
+                    Some(manifest::Reader::Snapshot { .. })
+                )
+            {
+                return Err(H::invalid("Legacy reader changed"));
+            }
             let (stage, file) = attempt.fetch_whole(object, path, WholeUse::History).await?;
             attempt.admit(path, false).await?;
             attempt

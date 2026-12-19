@@ -633,7 +633,7 @@ fn late_growth_past_the_block_limit_is_editable_after_receipt_or_echo() {
 #[test]
 fn unsupported_manifest_installation_does_not_journal_or_block_a_later_note() {
     let reader = Client::scheduled_reader();
-    reader.0.upload_limit.set(12 << 20);
+    reader.0.upload_limit.set(8 << 20);
     let revision = Revision {
         entry_id: id(3),
         revision: 1,
@@ -702,4 +702,31 @@ fn a_legacy_edit_with_unknown_length_waits_without_probing_the_server() {
     assert!(!result.has_more);
     assert!(s.requests.borrow().is_empty());
     assert_eq!(a.state(), before);
+}
+
+#[test]
+fn failed_snapshot_allocation_does_not_block_a_newer_revision() {
+    let server = Rc::default();
+    let sender = Client::new(&server);
+    let reader = Client::with_budget(&server, pricing::mobile(32 << 20));
+    reader.0.upload_limit.set(u32::MAX.into());
+    reader.writer().compare_bytes.set(true);
+    sender.push(0, b"original").unwrap();
+    server.page(1, true);
+    crate::test_support::run_ready(reader.queue().pull(None)).unwrap();
+    let original = reader.state();
+    sender.push(1, &manifests::sample()).unwrap();
+    server.buffer_unavailable.set(true);
+    server.page(2, true);
+    crate::test_support::run_ready(reader.queue().pull(None)).unwrap();
+    assert!(!server.buffer_unavailable.get());
+    assert_eq!(reader.state(), original);
+    assert_eq!(reader.0.cursor.get(), 1);
+    assert_eq!(reader.budget().usage().reserved, 0.);
+    assert_eq!(reader.received(), b"original");
+    sender.push(2, b"latest").unwrap();
+    server.page(3, true);
+    crate::test_support::run_ready(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), b"latest");
+    assert_eq!(reader.0.cursor.get(), 3);
 }

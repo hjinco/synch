@@ -207,7 +207,11 @@ impl blocks::manifest::Stage<Direct> for Active {
         path: &str,
         expected: Option<&str>,
         operation: Id,
+        journal: impl Future<Output = Result<bool>>,
     ) -> Result<bool> {
+        if !journal.await? {
+            return Ok(false);
+        }
         let vault = host.writer().clone();
         let path = path.to_owned();
         let expected = expected.map(str::to_owned);

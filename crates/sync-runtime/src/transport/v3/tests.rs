@@ -270,10 +270,16 @@ fn legacy_buffer_limit_counts_the_original_envelope_header() {
     let entry = id(1);
     let root = ContentRef::WholeV2(id(2));
     let size = sync_content::crypto::encrypted_blob_size;
-    for n in [0, MAX_BLOCK - 1, MAX_BLOCK] {
+    for n in [0, MAX_BLOCK - 1, MAX_BLOCK, MAX_BLOCK + 1, 10 << 20] {
         let request = direct(root, entry, 1, size(n)).unwrap();
         assert_eq!(request.download_limit(), Some(size(n)));
     }
     assert!(direct(root, entry, 1, size(0) - 1).is_err());
-    assert!(direct(root, entry, 1, size(MAX_BLOCK + 1)).is_err());
+    assert!(direct(root, entry, 1, u32::MAX as usize).is_ok());
+    assert!(
+        !Whole::new(entry, 1, id(2), u32::MAX as u64 + 1, None)
+            .unwrap()
+            .fits_buffer()
+    );
+    assert!(direct(ContentRef::Block(id(2)), entry, 1, MAX_BLOCK + OVERHEAD + 1).is_err());
 }

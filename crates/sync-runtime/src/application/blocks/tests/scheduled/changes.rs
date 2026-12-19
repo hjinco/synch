@@ -534,8 +534,8 @@ fn losing_a_reader_in_the_admission_queue_keeps_the_edit_retryable() {
 }
 
 #[test]
-fn small_replacement_cannot_borrow_an_oversized_base_on_restart() {
-    for (length, budget) in [(4 << 20, 48 << 20), ((8 << 20) + 1, 64 << 20)] {
+fn small_replacement_prices_the_entire_base_on_restart() {
+    for (length, budget) in [(4 << 20, 48 << 20), ((8 << 20) + 1, 32 << 20)] {
         let server = Rc::default();
         let sender = Client::new(&server);
         let old = vec![b'a'; length];
@@ -547,13 +547,23 @@ fn small_replacement_cannot_borrow_an_oversized_base_on_restart() {
         reader.write(&old);
         reader.0.cursor.set(33);
         sender.push(1, b"x").unwrap();
+        reader.budget().enable_metrics();
         let before = server.gets.get();
         server.page(34, true);
         block_on(reader.queue().pull(None)).unwrap();
-        assert_eq!(server.gets.get(), before);
-        assert_eq!(reader.received(), old);
-        assert_eq!(reader.state().base.revision, 1);
-        assert_eq!(reader.0.cursor.get(), 33);
+        assert_eq!(server.gets.get(), before + 1);
+        assert_eq!(reader.received(), b"x");
+        assert_eq!(reader.state().base.revision, 2);
+        assert_eq!(reader.0.cursor.get(), 34);
+        let metrics = reader.budget().metrics().unwrap();
+        let scratch = SLOT - 4 * (sync_content::v3::MAX_BLOCK + sync_content::v3::OVERHEAD) as u64;
+        let peak = scratch + 3 + 5 * length as u64;
+        assert_eq!(metrics.peak_charged, peak as f64);
+        assert_eq!(
+            metrics.peak_exclusive_overage,
+            peak.saturating_sub(budget) as f64
+        );
+        assert_eq!(metrics.peak_legacy_overage, 0.);
         assert_eq!(reader.budget().usage().reserved, 0.);
     }
 }

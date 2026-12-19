@@ -1,6 +1,7 @@
 //! Private staging for authenticated blocks. Drop discards the attempt.
 //! Publication is conditional even after the complete file digest matches.
 use super::*;
+use std::collections::BTreeMap;
 use sync_content::v3::MAX_BLOCK;
 
 /// The manifest sink is independent of the local reader. Private stages
@@ -44,16 +45,16 @@ impl Writes {
                 Some(Sink::Buffered) => {}
                 None => return false,
             },
-            Some(ContentRef::Block(_)) => {}
+            Some(ContentRef::Block(_)) if length <= MAX_BLOCK as u64 => {}
             _ => return false,
         }
-        length <= MAX_BLOCK as u64
+        // Native direct publication still uses its one-block source reader.
+        let snapshot = matches!(reader, Some(Reader::Snapshot { .. }));
+        (snapshot || length.max(previous.unwrap_or(0)) <= MAX_BLOCK as u64)
             && reader.is_some_and(|reader| reader.verifies(length))
             && match previous {
                 None => self.create,
-                Some(old) => {
-                    old <= MAX_BLOCK as u64 && self.replace_text && rules::auto_merge(path)
-                }
+                Some(_) => self.replace_text && rules::auto_merge(path),
             }
     }
 }
@@ -63,24 +64,29 @@ pub trait Stage<H: Host>: Sized {
     /// Check repeated IDs across pages without retaining the entire index in memory.
     async fn index(self, records: &[Block]) -> Result<Self, H::Error>;
     async fn append(self, bytes: H::Bytes) -> Result<Self, H::Error>;
+    /// Await the journal after preparing the output and before any vault write.
+    /// If the operation is no longer supported, return false without writing.
     async fn publish(
         self,
         host: &H,
         path: &str,
         expected: Option<&str>,
         operation: Id,
+        journal: impl Future<Output = Result<bool, H::Error>>,
     ) -> Result<bool, H::Error>;
 }
 
-/// Hosts lacking a private streaming sink can only accept an inline file
-/// that fits in one bounded window.
+/// Allocate the complete output once, after the peak has been admitted.
 pub trait DownloadBuffer: Bytes {
-    fn allocate(length: usize) -> Self;
+    fn allocate(length: usize) -> Option<Self>;
     fn copy_at(&mut self, start: usize, bytes: Self);
 }
 impl DownloadBuffer for Vec<u8> {
-    fn allocate(length: usize) -> Self {
-        vec![0; length]
+    fn allocate(length: usize) -> Option<Self> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).ok()?;
+        bytes.resize(length, 0);
+        Some(bytes)
     }
     fn copy_at(&mut self, start: usize, bytes: Self) {
         self[start..start + bytes.len()].copy_from_slice(&bytes);
@@ -90,25 +96,29 @@ impl DownloadBuffer for Vec<u8> {
 pub struct BufferedDownload<B> {
     bytes: B,
     filled: usize,
+    index: BTreeMap<Id, Block>,
     hold: Hold,
 }
 impl<B: DownloadBuffer + 'static> BufferedDownload<B> {
     pub(in crate::application::blocks) fn complete(bytes: B, hold: Hold) -> Self {
         Self {
             filled: bytes.len(),
+            index: BTreeMap::new(),
             bytes,
             hold,
         }
     }
     pub fn new<H: Host<Bytes = B>>(grant: &Grant<H>, file: FileDigest) -> Result<Self, H::Error> {
-        if file.length > MAX_BLOCK as u64 {
-            return Err(H::invalid("Streaming manifest installation unavailable"));
-        }
-        let buffer = grant.allocate(file.length, || Ok(B::allocate(file.length as usize)))?;
+        let length =
+            u32::try_from(file.length).map_err(|_| H::invalid("Manifest exceeds buffer range"))?;
+        let buffer = grant.allocate(file.length, || {
+            B::allocate(length as usize).ok_or_else(H::buffer_unavailable)
+        })?;
         let (bytes, hold) = buffer.into_parts();
         Ok(Self {
             bytes,
             filled: 0,
+            index: BTreeMap::new(),
             hold,
         })
     }
@@ -118,8 +128,21 @@ impl<H: Host> Stage<H> for BufferedDownload<H::Bytes>
 where
     H::Bytes: DownloadBuffer,
 {
-    async fn index(self, _: &[Block]) -> Result<Self, H::Error> {
-        Err(H::invalid("Paged downloads require a streaming sink"))
+    async fn index(mut self, records: &[Block]) -> Result<Self, H::Error> {
+        // Authenticated pages enforce the minimum cut except at EOF.
+        // A u32 snapshot therefore needs at most 4096 distinct records.
+        let max = self.bytes.len().div_ceil(sync_content::v3::MIN_BLOCK);
+        for &block in records {
+            if self
+                .index
+                .insert(block.id, block)
+                .is_some_and(|old| old != block)
+                || self.index.len() > max
+            {
+                return Err(H::invalid("Invalid cross-page block index"));
+            }
+        }
+        Ok(self)
     }
     async fn append(mut self, bytes: H::Bytes) -> Result<Self, H::Error> {
         let start = self.filled;
@@ -136,10 +159,12 @@ where
         path: &str,
         expected: Option<&str>,
         operation: Id,
+        journal: impl Future<Output = Result<bool, H::Error>>,
     ) -> Result<bool, H::Error> {
         if self.filled != self.bytes.len() {
             return Err(H::invalid("Incomplete download"));
         }
+        drop(self.index);
         let bytes = self.bytes;
         let writer = host.writer();
         let result = if let Some(hash) = expected {
@@ -156,21 +181,27 @@ where
             {
                 return Ok(false);
             }
-            if digest(&FileDigest::from_buffer(&current).sha256) != hash
-                || !host.comparable(path, &current)?
-            {
+            if digest(&FileDigest::from_buffer(&current).sha256) != hash {
                 return Ok(false);
             }
-            let text = H::Writer::decode(&bytes)
-                .ok_or_else(|| H::invalid("Binary replacement unavailable"))?;
+            let Some(comparison) = host.comparison(path, &current)? else {
+                return Ok(false);
+            };
+            let text = H::decode_replacement(&bytes)?;
+            if !journal.await? {
+                return Ok(false);
+            }
             host.budget().check()?;
             if host.session(path, false)?.protocol != SyncProtocol::V3 {
                 return Err(H::invalid("Expected v3 block session"));
             }
             writer
-                .replace_held(path, &vault::Expected::Bytes(&current), &text, self.hold)
+                .replace_held(path, &comparison.expected(&current), &text, self.hold)
                 .await?
         } else {
+            if !journal.await? {
+                return Ok(false);
+            }
             writer
                 .create_held(path, &bytes, &operation.to_string(), self.hold)
                 .await?

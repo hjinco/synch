@@ -418,8 +418,9 @@ edges. With 255 shared 4 MiB blocks, a new 4 KiB tail per edit and assumed
 ## 11. Plugin-only mobile support
 
 Apply the same partition rule and block format on every device. A root
-block can reach 8 MiB. The temporary buffered file cap is tracked separately
-in [V07.2](sync-runtime.md#implementation-todo). Follow the [shared plugin checks](sync-mobile.md)
+block can reach 8 MiB. For larger files, the plugin [prices the full
+download](sync-runtime.md#download) and runs it alone when its estimated
+peak exceeds the idle allowance. Follow the [shared plugin checks](sync-mobile.md)
 and [operation matrix](sync-runtime.md#host-capabilities)
 without requiring a companion service or native extension. Test large
 [streaming downloads](sync-runtime.md#download) independently of upload

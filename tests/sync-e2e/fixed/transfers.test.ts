@@ -6,6 +6,8 @@ import { cli } from "./cli";
 import { sample } from "../harness/sample";
 import { digest, SnapshotVault, wasm } from "./wasm";
 
+const MiB = 1024 ** 2;
+const scratch = 36 * MiB - 4 * (8 * MiB + 32);
 let server: TestServer;
 let session: Awaited<ReturnType<typeof signUpSession>>;
 beforeAll(async () => {
@@ -41,14 +43,14 @@ it("syncs a note within a 44 MiB budget during a 48 MiB CLI transfer and recover
   expect(await constrained.sync()).toMatchObject({ pending: false, cursor: 2 });
   expect(await constrained.digest()).toBe(original);
 
-  // The mobile peer can install sequence 1, but cannot buffer sequence 2.
+  // The output and its verification copy exceed the mobile ceiling.
   const mobile = await wasm(server.baseUrl, remote);
   await mobile.device.connect();
   await mobile.device.sync();
-  mobile.check();
+  mobile.check(scratch + 2 * 48 * MiB - 64 * MiB);
   expect(await mobile.vault.readText("note.md")).toBe("independent");
-  expect(await mobile.vault.exists("large.png")).toBe(false);
-  expect(await mobile.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
+  expect(digest(await mobile.vault.readBytes("large.png"))).toBe(original);
+  expect(await mobile.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
 });
 
 it("round-trips a Wasm manifest and note while deferring an oversized snapshot before reading", async () => {
@@ -350,14 +352,14 @@ it("passes the admitted size and revision to the verified Wasm move callback", a
   expect(await reader.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 3 });
 });
 
-it("keeps the old base when an external save follows a successful conditional replacement", async () => {
+it.each([1, 8 * MiB + 1])("keeps an external save after a %i-byte conditional replacement", async length => {
   const remote = await createVault(server.baseUrl, session.cookie);
   const sender = await wasm(server.baseUrl, remote);
   sender.vault.seedText("a.md", "long base");
   await sender.device.runtime.syncOnce(undefined);
   const vault = new SnapshotVault();
-  const replace = vi.fn(async (path: string, previous: Uint8Array, next: string) => {
-    expect(new TextDecoder().decode(previous)).toBe("long base");
+  const replace = vi.fn(async (path: string, previous: string, next: string) => {
+    expect(previous).toBe("long base");
     await vault.writeText(path, next);
     await vault.writeText(path, "edit");
     return true;
@@ -366,23 +368,25 @@ it("keeps the old base when an external save follows a successful conditional re
     blockWrites: { create: true, replaceText: true },
     canCompareTextForWrite: () => true, writeTextIfUnchanged: replace,
   });
-  const reader = await wasm(server.baseUrl, remote, vault);
+  const limit = 32 * MiB;
+  const reader = await wasm(server.baseUrl, remote, vault, undefined, limit);
   await reader.device.runtime.syncOnce(undefined);
-  await sender.device.write("a.md", "x");
+  await sender.device.write("a.md", "x".repeat(length));
   await sender.device.runtime.syncOnce(undefined);
   await reader.device.runtime.syncOnce(undefined);
   expect(replace).toHaveBeenCalledOnce();
+  reader.check(length > 8 * MiB ? 36 * MiB + length - limit : 0);
   expect(await vault.readText("a.md")).toBe("edit");
   expect(await reader.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
   const [rows] = await reader.store.readEntries(["all"]);
   expect(rows).toMatchObject([{ baseRevision: 1, remoteRevision: 2 }]);
 });
 
-it("reads original v2 envelopes through v3 on Wasm and streams a larger one on the CLI", async () => {
+it("installs large original v2 envelopes over v3 on both Wasm and CLI", async () => {
   const remote = await createVault(server.baseUrl, session.cookie);
   if (!session.bearer) throw new Error("Missing local test session");
   const note = new TextEncoder().encode("before cutover");
-  const large = new Uint8Array(9 * 1024 ** 2).fill(73);
+  const large = new Uint8Array(10 * MiB).fill(73);
   await seedLegacy(server.baseUrl, remote, { "note.md": note, "large.png": large });
   const mobile = await wasm(server.baseUrl, remote);
   const urls: string[] = [];
@@ -396,11 +400,11 @@ it("reads original v2 envelopes through v3 on Wasm and streams a larger one on t
   await mobile.device.sync();
   mobile.check();
   expect(await mobile.vault.readText("note.md")).toBe("before cutover");
-  expect(await mobile.vault.exists("large.png")).toBe(false);
-  expect(await mobile.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
+  expect(digest(await mobile.vault.readBytes("large.png"))).toBe(digest(large));
+  expect(await mobile.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
   expect(urls.some(url => url.includes("/blobs/"))).toBe(false);
   const objects = urls.filter(url => url.includes("/objects/"));
-  expect(objects).toHaveLength(1);
+  expect(objects).toHaveLength(2);
   expect([...new URL(objects[0]).searchParams.keys()].sort()).toEqual(["entryId", "revision"]);
   const receiver = await cli(server.baseUrl, session.bearer, remote.id);
   expect(await receiver.sync()).toMatchObject({ cursor: 2 });
@@ -410,14 +414,15 @@ it("reads original v2 envelopes through v3 on Wasm and streams a larger one on t
 
 it("restarts a cancelled whole GET and rejects a damaged final tag before installing", async () => {
   const remote = await createVault(server.baseUrl, session.cookie);
-  const bytes = sample();
+  const bytes = new Uint8Array(8 * MiB + 1).fill(43);
+  const limit = 16 * MiB;
   await seedLegacy(server.baseUrl, remote, { "fits.png": bytes });
-  const first = await wasm(server.baseUrl, remote);
+  const first = await wasm(server.baseUrl, remote, undefined, undefined, limit);
   const { vault, store } = first;
   const urls: string[] = [];
   for (const failure of ["cancel", "tag", null]) {
     const before = urls.length;
-    const peer = failure === "cancel" ? first : await wasm(server.baseUrl, remote, vault, store);
+    const peer = failure === "cancel" ? first : await wasm(server.baseUrl, remote, vault, store, limit);
     const http = peer.device.network.httpClient;
     const request = http.request.bind(http);
     http.request = async input => {
@@ -439,7 +444,7 @@ it("restarts a cancelled whole GET and rejects a damaged final tag before instal
     expect(result.complete).toBe(failure === null);
     expect(await vault.exists("fits.png")).toBe(failure === null);
     expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: failure ? 0 : 1 });
-    if (!failure) peer.check();
+    if (!failure) peer.check(scratch + 2 * (bytes.length + 33) + bytes.length - limit);
     await peer.close();
   }
   expect(new Set(urls).size).toBe(1);
@@ -474,4 +479,87 @@ it("holds a cancelled whole download until the WebCrypto operation settles", asy
     await peer.close();
   }
   expect(await peer.vault.exists("note.md")).toBe(false);
+});
+
+it("prices an exclusive Markdown replacement from the larger installed base and verifies the smaller result", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const sender = await wasm(server.baseUrl, remote);
+  const base = new Uint8Array(10 * MiB).fill(65);
+  sender.vault.seedFile("a.md", base);
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  const vault = new SnapshotVault();
+  const replace = vi.fn(async (path: string, previous: string, next: string) => {
+    expect(typeof previous).toBe("string");
+    expect(digest(new TextEncoder().encode(previous))).toBe(digest(base));
+    await vault.writeText(path, next);
+    return true;
+  });
+  Object.assign(vault, {
+    blockWrites: { create: true, replaceText: true },
+    canCompareTextForWrite: () => true, writeTextIfUnchanged: replace,
+  });
+  const initial = await wasm(server.baseUrl, remote, vault);
+  expect((await initial.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(digest(await vault.readBytes("a.md"))).toBe(digest(base));
+  initial.check();
+  await initial.close();
+  await sender.device.write("a.md", "x");
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  const limit = 32 * MiB;
+  const reader = await wasm(server.baseUrl, remote, vault, initial.store, limit);
+  expect((await reader.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  reader.check(scratch + 3 + 5 * base.length - limit);
+  expect(replace).toHaveBeenCalledOnce();
+  expect(await vault.readText("a.md")).toBe("x");
+  expect(await reader.store.readSyncConnection()).toMatchObject({ lastPulledCursor: 2 });
+});
+
+it.each(["original", "replacement"])("defers a string allocation failure for the %s without pinning a stale manifest", async side => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const sender = await wasm(server.baseUrl, remote);
+  const original = "a".repeat(1729);
+  sender.vault.seedText("a.md", original);
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  const reader = await wasm(server.baseUrl, remote);
+  const { vault, store, device } = reader;
+  Object.assign(vault, {
+    blockWrites: { create: true, replaceText: true },
+    canCompareTextForWrite: (expected: string) => expected === original,
+    writeTextIfUnchanged: async (path: string, expected: string, next: string) => {
+      expect(expected).toBe(original);
+      await vault.writeText(path, next);
+      return true;
+    },
+  });
+  expect((await device.runtime.syncOnce(undefined)).complete).toBe(true);
+  const length = 8 * MiB + 1;
+  await sender.device.write("a.md", new Uint8Array(length).fill(65));
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  await sender.device.write("b.md", "independent");
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  let rejected = false;
+  const decode = TextDecoder.prototype.decode;
+  const decoder = vi.spyOn(TextDecoder.prototype, "decode").mockImplementation(function (this: TextDecoder, input, options) {
+    if (input?.byteLength === (side === "original" ? original.length : length)) {
+      rejected = true;
+      throw new RangeError("String too long");
+    }
+    return decode.call(this, input, options);
+  });
+  try {
+    await device.runtime.syncOnce(undefined);
+  } finally {
+    decoder.mockRestore();
+  }
+  expect(rejected).toBe(true);
+  reader.check();
+  expect(await vault.readText("a.md")).toBe(original);
+  expect(await vault.readText("b.md")).toBe("independent");
+  expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
+  await sender.device.write("a.md", "latest");
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect((await device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(await vault.readText("a.md")).toBe("latest");
+  expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 4 });
+  reader.check();
 });

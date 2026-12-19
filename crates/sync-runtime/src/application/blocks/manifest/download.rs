@@ -12,11 +12,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         target: &Target,
         remote: &Remote,
         old: Option<StateRow>,
-        mut row: RemoteRow,
+        prior_length: Option<u64>,
         replay: bool,
         guard: crate::coordinator::Guard,
     ) -> Result<bool, H::Error> {
         let path = &target.path;
+        let mut row = target.row.clone();
         let resources = target.resources();
         let entry = target.revision.entry_id;
         self.admit(path, false).await?;
@@ -48,13 +49,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             None
         };
         self.check(path, false)?;
-        if !self.can_install(&row, intent.local.as_ref()) {
+        if !self.can_install(&row, prior_length) {
             return Ok(false);
         }
-        // A failed legacy GET must not leave a pending installation that
-        // hides a newer revision. Journal it only after authentication.
+        // A private manifest stage needs its recovery record before transfer.
+        // Snapshots can wait until allocation, authentication and text decoding
+        // succeed. Otherwise a failed allocation could hide a newer revision.
         let mut observed = old;
-        if !replay && matches!(target.payload, Payload::Manifest(_)) {
+        let journal_early = matches!(target.payload, Payload::Manifest(_))
+            && !matches!(self.host.reader(), Some(Reader::Snapshot { .. }));
+        if !replay && journal_early {
             intent.remote = Some(row.clone());
             self.persist(observed, intent.clone().into()).await?;
             observed = Some(intent.clone());
@@ -102,13 +106,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if self.snapshot(entry, path).await? != observed {
             return Err(H::invalid("Changed manifest destination"));
         }
-        if !self.can_install(&row, intent.local.as_ref()) {
+        if !self.can_install(&row, prior_length) {
             return Ok(false);
         }
-        if !replay && matches!(target.payload, Payload::Whole(_)) {
-            intent.remote = Some(row.clone());
-            self.persist(observed, intent.clone().into()).await?;
-        }
+        intent.remote = Some(row.clone());
         if expected.is_none() {
             vault::parents(self.host.writer(), path).await?;
             self.admit(path, false).await?;
@@ -120,18 +121,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !self
             .stage(ResourceStage::ReadAndHash, async {
                 self.admit(path, false).await?;
-                if !self.can_install(&row, intent.local.as_ref()) {
+                if !self.can_install(&row, prior_length) {
                     return Ok(false);
                 }
+                let journal = async {
+                    if !replay && !journal_early {
+                        self.persist(observed, intent.clone().into()).await?;
+                        self.admit(path, false).await?;
+                    }
+                    Ok(self.can_install(&row, prior_length))
+                };
                 let applied = match stage {
                     Ready::Manifest(stage) => {
                         stage
-                            .publish(&self.host, path, expected.as_deref(), operation)
+                            .publish(&self.host, path, expected.as_deref(), operation, journal)
                             .await?
                     }
                     Ready::Whole(stage) => {
                         stage
-                            .publish(&self.host, path, expected.as_deref(), operation)
+                            .publish(&self.host, path, expected.as_deref(), operation, journal)
                             .await?
                     }
                 };

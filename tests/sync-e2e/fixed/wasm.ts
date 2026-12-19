@@ -26,8 +26,8 @@ export class SnapshotVault extends InMemoryVaultAdapter {
   }
 }
 
-export async function wasm(baseUrl: string, remote: TestVault, vault = new SnapshotVault(), store = createTestSyncStore(undefined, null)) {
-  const budget = createFixedBudget(true, undefined, {}, {});
+export async function wasm(baseUrl: string, remote: TestVault, vault = new SnapshotVault(), store = createTestSyncStore(undefined, null), limit = 64 * 1024 ** 2) {
+  const budget = createFixedBudget(true, undefined, {}, { bytes: limit });
   const content = new SyncContentRuntime({ byteBudget: budget });
   const device = new Device("snapshot", baseUrl, remote, remote.key, vault, store, content);
   device.runtime.enableAdmissionMetrics();
@@ -51,11 +51,11 @@ export async function wasm(baseUrl: string, remote: TestVault, vault = new Snaps
   }
   onTestFinished(close);
   await device.initialize(remote);
-  function check() {
+  function check(overage = 0) {
     const metrics = device.runtime.admissionMetrics()!;
-    expect(metrics.peakChargedBytes).toBeLessThanOrEqual(64 * 1024 ** 2);
+    expect(metrics.peakChargedBytes).toBeLessThanOrEqual(limit + overage);
     expect(metrics.peakLegacyOverageBytes).toBe(0);
-    expect(metrics.peakExclusiveOverageBytes).toBe(0);
+    expect(metrics.peakExclusiveOverageBytes).toBe(overage);
     expect(metrics.stageTimings?.http.calls).toBeGreaterThan(0);
     expect(device.errors).toEqual([]);
   }

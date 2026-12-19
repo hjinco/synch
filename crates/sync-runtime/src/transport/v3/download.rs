@@ -13,8 +13,8 @@ pub(super) fn object_path(root: Id, entry: Id, revision: u64) -> String {
     format!("roots/{root}/objects/{root}?entryId={entry}&revision={revision}")
 }
 
-/// Whole-file and block roots have no device lease. A large legacy envelope
-/// requires a separate streaming decoder and cannot enter this buffered path.
+/// Whole-file and block roots have no device lease. The block limit applies
+/// only to v3 blocks. A whole envelope must fit the admitted host buffer.
 pub fn direct(
     reference: ContentRef<Id>,
     entry: Id,

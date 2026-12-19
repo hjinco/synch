@@ -99,7 +99,7 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     pub(crate) fn comparable(
         this: &VaultFiles,
-        text: &Uint8Array,
+        text: &JsValue,
         path: &str,
     ) -> Result<bool, JsValue>;
 

@@ -11,6 +11,7 @@ fn buffered_publication_requires_the_specific_operation_and_a_verifiable_base() 
     for root in [
         Some(ContentRef::Block(id(1))),
         Some(ContentRef::Manifest(id(2))),
+        Some(ContentRef::WholeV2(id(3))),
     ] {
         let create = Writes {
             create: true,
@@ -25,11 +26,22 @@ fn buffered_publication_requires_the_specific_operation_and_a_verifiable_base() 
         assert!(!Writes::default().installs(PATH, root, 0, None, snapshot));
         assert!(!create.installs(PATH, root, limit, None, None));
         assert!(create.installs(PATH, root, limit, None, snapshot));
-        assert!(!create.installs(PATH, root, limit + 1, None, snapshot));
+        assert_eq!(
+            create.installs(PATH, root, limit + 1, None, snapshot),
+            !matches!(root, Some(ContentRef::Block(_)))
+        );
+        assert!(!create.installs(PATH, root, u32::MAX as u64 + 1, None, snapshot));
         assert!(!create.installs(PATH, root, 1, Some(0), snapshot));
         assert!(!replace.installs(PATH, root, 1, None, snapshot));
         assert!(!replace.installs(PATH, root, 1, Some(0), None));
-        assert!(!replace.installs(PATH, root, 1, Some(limit + 1), snapshot));
+        assert!(replace.installs(PATH, root, 1, Some(limit + 1), snapshot));
+        assert!(!replace.installs(
+            PATH,
+            root,
+            1,
+            Some(limit + 1),
+            Some(Reader::Snapshot { limit })
+        ));
         assert!(!replace.installs("file.bin", root, 1, Some(0), snapshot));
         assert!(replace.installs(PATH, root, limit, Some(limit), snapshot));
     }
@@ -41,14 +53,18 @@ fn a_private_stage_grants_neither_local_ranges_nor_unconditional_publication() {
     let size = MAX_BLOCK as u64 + 1;
     let snapshot = Reader::Snapshot { limit: size };
     assert_eq!(snapshot.reservation(size, true), Some(SLOT + 2 * size));
-    assert!(!snapshot.verifies(size));
+    assert!(snapshot.verifies(size));
+    assert!(!snapshot.verifies(size + 1));
     for (create, replace) in [(true, false), (false, true), (false, false)] {
         let writes = Writes {
             manifest: Some(Sink::Private { create, replace }),
             ..Writes::default()
         };
         assert_eq!(writes.installs(PATH, root, size, None, None), create);
-        assert!(!writes.installs(PATH, root, size, Some(size), Some(snapshot)));
+        assert_eq!(
+            writes.installs(PATH, root, size, Some(size), Some(snapshot)),
+            replace
+        );
         assert!(!writes.installs(PATH, Some(ContentRef::Block(id(2))), 1, None, None));
         for reader in [Reader::Sequential, Reader::Ranges] {
             assert_eq!(reader.reservation(size, true), Some(SLOT));
@@ -71,7 +87,12 @@ fn revoking_writes_during_a_live_check_prevents_publication_or_a_move() {
     let stage = block_on(Stage::<Client>::append(stage, b"new".to_vec())).unwrap();
     let writes = client.0.writes.get();
     client.0.revoke_on_read.set(true);
-    assert!(!block_on(stage.publish(&client, PATH, Some(&hash), id(3))).unwrap());
+    assert!(
+        !block_on(stage.publish(&client, PATH, Some(&hash), id(3), async {
+            panic!("unexpected journal")
+        }))
+        .unwrap()
+    );
     for to in [Some("other.md"), None] {
         client.0.writes.set(writes);
         client.0.revoke_on_read.set(true);

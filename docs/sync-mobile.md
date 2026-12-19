@@ -34,12 +34,19 @@ without retries, expect these whole-file reads.
 | v2 | 1 for discovery | 1 for upload |
 | v3 | 1 for discovery | 1 shared by both blocks, 1 before commit, 1 after receipt |
 
-The current bounded-only cases set the bulk allowance so a 1 MiB attachment fits
+The upload cases set the bulk allowance so a 1 MiB attachment fits
 exactly. One byte more must trigger zero reads while a note still syncs.
 The suite also checks pending attachments that outgrow the budget,
 changes while queued or reading, disappearance during a scan and a
 cancelled read that retains its grant until it settles. A v3 save of the
 same length during commit must survive receipt processing.
+
+For v3 downloads, the shared suite installs a 10 MiB v2 envelope on both
+simulated platforms and verifies the destination through `readBinary`.
+The [fixed transfer suite](../tests/sync-e2e/fixed/transfers.test.ts)
+checks a 48 MiB multi-block download, a small update over a 10 MiB base,
+cancellation and retry. Check [peak charges](sync-runtime.md#download)
+for normal and exclusive admission.
 
 These checks measure calls and charged bytes. A file can grow between
 the last stat and `readBinary`, so the host may allocate more than the

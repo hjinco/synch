@@ -53,7 +53,7 @@ impl Whole {
         file.length == self.length() && self.expected.is_none_or(|d| d == file.sha256)
     }
     pub fn fits_buffer(self) -> bool {
-        self.length() <= MAX_BLOCK as u64
+        u32::try_from(self.stored).is_ok()
     }
 
     pub(super) fn buffered_request(self) -> Result<Request> {

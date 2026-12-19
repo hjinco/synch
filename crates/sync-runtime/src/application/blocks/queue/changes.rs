@@ -141,7 +141,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let can_replace_conflict = || {
             copy.is_none()
                 || row.deleted
-                || (blocks.can_install(&row, None) && blocks.install_cost(length, None).is_some())
+                || (blocks.can_install(&row, None) && blocks.change_cost(length, None).is_some())
         };
         if !can_replace_conflict() {
             return Ok(Action::Defer);
@@ -155,7 +155,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             reservation.map_or((SLOT, Purpose::Other, 0), |cost| {
                 (cost.bytes, upload_purpose(path), cost.verification_limit)
             })
-        } else if let Some((bytes, limit)) = blocks.install_cost(0, state.local.as_ref()) {
+        } else if let Some((bytes, limit)) = blocks.change_cost(0, state.local.as_ref()) {
             (bytes, Purpose::Other, limit)
         } else {
             return Ok(Action::Defer);

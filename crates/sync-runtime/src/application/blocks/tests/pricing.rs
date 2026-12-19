@@ -119,7 +119,7 @@ fn a_small_save_during_commit_is_queued_inside_the_grant() {
 }
 
 #[test]
-fn buffered_install_keeps_the_full_destination_slot() {
+fn small_direct_install_uses_the_peak_instead_of_a_full_block_slot() {
     let server = Rc::default();
     let sender = Client::new(&server);
     let budget = mobile(64 << 20);
@@ -134,7 +134,7 @@ fn buffered_install_keeps_the_full_destination_slot() {
     assert_eq!(receiver.received(), b"edit");
     assert_eq!(
         budget.metrics().unwrap().peak_charged,
-        (SLOT + 2 * b"longer previous note".len() as u64) as f64
+        ((4 << 20) + 4 * b"edit".len()) as f64
     );
     assert_eq!(budget.usage().reserved, 0.);
 }

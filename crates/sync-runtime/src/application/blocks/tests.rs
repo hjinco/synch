@@ -31,6 +31,7 @@ struct Server {
     puts: Cell<u32>,
     gets: Cell<u32>,
     last_get: RefCell<String>,
+    buffer_unavailable: Cell<bool>,
     lose_put: Cell<bool>,
     stall_put: Cell<bool>,
     invalidate_put: Cell<bool>,
@@ -251,6 +252,17 @@ impl Host for Client {
         }
         Ok(bytes)
     }
+    async fn verification_size(&self, path: &str) -> Result<Option<u64>, String> {
+        Ok(self
+            .writer()
+            .files
+            .borrow()
+            .get(path)
+            .map(|bytes| bytes.len() as u64))
+    }
+    fn staging_full(error: &String) -> bool {
+        *error == Self::buffer_unavailable()
+    }
     fn journal_full(error: &String) -> bool {
         error == "Upload journal full"
     }
@@ -302,6 +314,9 @@ impl Host for Client {
         file: FileDigest,
         _replacing: bool,
     ) -> Result<impl manifest::Stage<Self>, String> {
+        if self.0.server.buffer_unavailable.take() {
+            return Err(Self::buffer_unavailable());
+        }
         manifests::Sink::open(self, grant, file)
     }
     async fn upload_source(

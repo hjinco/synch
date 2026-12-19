@@ -43,6 +43,23 @@ const SLOT: u64 = 36 * 1024 * 1024;
 
 pub type Cache<B, E> = std::rc::Rc<crate::memory::RetryCache<B, E>>;
 
+type WriterText<H> = <<H as Host>::Writer as Writer>::Text;
+
+/// An atomic writer can compare raw bytes or a strictly decoded original.
+/// Keep the prepared text across the journal write to avoid a second decode.
+pub enum Comparison<T> {
+    Bytes,
+    Text(T),
+}
+impl<T> Comparison<T> {
+    fn expected<'a, B>(&'a self, bytes: &'a B) -> vault::Expected<'a, B, T> {
+        match self {
+            Self::Bytes => vault::Expected::Bytes(bytes),
+            Self::Text(text) => vault::Expected::Text(text),
+        }
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Host: Clone + 'static {
     type Error: Clone;
@@ -73,6 +90,10 @@ pub trait Host: Clone + 'static {
     }
     /// Cap repeated live reads at the size priced before taking the path lock.
     fn limit_verification(&mut self, _bytes: u64) {}
+    /// Legacy installed rows can lack a size. Stat them before admission.
+    async fn verification_size(&self, _path: &str) -> Result<Option<u64>, Self::Error> {
+        Ok(None)
+    }
     /// A snapshot reader can reject growth before fetching a replacement.
     async fn fits_verification(&self, _path: &str) -> Result<bool, Self::Error> {
         Ok(true)
@@ -80,8 +101,15 @@ pub trait Host: Clone + 'static {
     fn cipher(&self) -> &Cipher<Self::Crypto>;
     fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession, Self::Error>;
     /// Byte-preserving comparison is required for conditional text updates.
-    fn comparable(&self, _path: &str, _current: &Self::Bytes) -> Result<bool, Self::Error> {
-        Ok(true)
+    fn comparison(
+        &self,
+        _path: &str,
+        _current: &Self::Bytes,
+    ) -> Result<Option<Comparison<WriterText<Self>>>, Self::Error> {
+        Ok(Some(Comparison::Bytes))
+    }
+    fn decode_replacement(bytes: &Self::Bytes) -> Result<WriterText<Self>, Self::Error> {
+        Self::Writer::decode(bytes).ok_or_else(|| Self::invalid("Binary replacement unavailable"))
     }
     async fn allowed(&self, path: &str) -> Result<bool, Self::Error>;
     /// No reader or publication guarantees are inferred from the platform.
@@ -91,7 +119,7 @@ pub trait Host: Clone + 'static {
     fn writes(&self, _path: &str) -> manifest::Writes {
         manifest::Writes::default()
     }
-    /// Verify a buffered destination within MAX_BLOCK. Snapshot adapters
+    /// Verify a buffered destination within the admitted limit. Snapshot adapters
     /// check size before the read and reject growth after allocation.
     async fn source(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
     /// A stat-checked whole-file read may discover growth after allocation.
@@ -179,8 +207,17 @@ pub trait Host: Clone + 'static {
     fn staging_full(_error: &Self::Error) -> bool {
         false
     }
+    fn buffer_unavailable() -> Self::Error {
+        Self::invalid("Download buffer unavailable")
+    }
     fn can_read_whole(&self, object: http::Whole) -> bool {
         object.fits_buffer()
+            && match self.reader() {
+                Some(reader @ manifest::Reader::Snapshot { .. }) => {
+                    reader.verifies(object.length())
+                }
+                _ => object.length() <= sync_content::v3::MAX_BLOCK as u64,
+            }
     }
     async fn read_whole(
         &self,

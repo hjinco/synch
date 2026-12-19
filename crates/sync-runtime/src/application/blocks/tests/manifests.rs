@@ -806,9 +806,12 @@ impl manifest::Stage<Client> for Sink {
         path: &str,
         expected: Option<&str>,
         operation: Id,
+        journal: impl Future<Output = Result<bool, String>>,
     ) -> Result<bool, String> {
         match self {
-            Self::Small(s, _) => manifest::Stage::publish(s, host, path, expected, operation).await,
+            Self::Small(s, _) => {
+                manifest::Stage::publish(s, host, path, expected, operation, journal).await
+            }
             Self::Counting(n) => {
                 assert_eq!(n, MIN_BLOCK * COUNT);
                 Err("declined after full verification".into())
@@ -1164,4 +1167,61 @@ fn membership_pagination_is_scoped_to_the_declaring_page() {
     );
     assert_eq!(*store.requests.borrow(), [root, page_id, id(1000)]);
     assert!(store.lease.borrow().is_none());
+}
+
+#[test]
+fn snapshot_manifests_cross_the_block_limit_and_restart_exclusively() {
+    for length in [MAX_BLOCK - 1, MAX_BLOCK, MAX_BLOCK + 1, 10 << 20] {
+        let server = Rc::default();
+        let sender = Client::new(&server);
+        let mut bytes = sample();
+        bytes.resize(length, 0);
+        sender.push(0, &bytes).unwrap();
+        let remote = server.remote();
+        assert!(matches!(remote.content_ref, ContentRef::Manifest(_)));
+        let exclusive = length > MAX_BLOCK;
+        let budget = pricing::mobile(if exclusive { 32 << 20 } else { 64 << 20 });
+        let reader = Client::with_budget(&server, budget.clone());
+        reader.0.upload_limit.set(u32::MAX.into());
+        if exclusive {
+            let first = Client::with_budget(&server, pricing::mobile(32 << 20));
+            first.0.upload_limit.set(u32::MAX.into());
+            server.manifest.cancel_at.set(2);
+            assert_eq!(
+                crate::test_support::run_ready(first.blocks().install(&remote)),
+                Err("cancelled".into())
+            );
+            assert!(first.writer().files.borrow().is_empty());
+            assert!(server.manifest.lease.borrow().is_none());
+            assert_eq!(first.budget().usage().reserved, 0.);
+            first.0.tables.reopen_into(&reader.0.tables);
+            reader.0.next.set(1000);
+        }
+        budget.enable_metrics();
+        crate::test_support::run_ready(reader.blocks().install(&remote)).unwrap();
+        let peak = (4 << 20) + length + 4 * length.min(MAX_BLOCK);
+        assert_eq!(budget.metrics().unwrap().peak_charged, peak as f64);
+        assert_eq!(budget.usage().reserved, 0.);
+        assert_eq!(reader.state().base, sender.state().base);
+        assert_eq!(reader.writer().files.borrow()[PATH], bytes);
+    }
+}
+
+#[test]
+fn buffered_pages_reject_conflicting_descriptors_for_the_same_block() {
+    let reader = Client::new(&Rc::default());
+    let grant = block_on(reader.budget().request_bulk(SLOT)).unwrap();
+    let stage = manifest::BufferedDownload::new::<Client>(&grant, FileDigest::of(b"x")).unwrap();
+    let block = Block {
+        id: id(1),
+        length: 1,
+        sha256: [1; 32],
+    };
+    let stage = block_on(manifest::Stage::<Client>::index(stage, &[block])).unwrap();
+    let stage = block_on(manifest::Stage::<Client>::index(stage, &[block])).unwrap();
+    let changed = Block {
+        sha256: [2; 32],
+        ..block
+    };
+    assert!(block_on(manifest::Stage::<Client>::index(stage, &[changed])).is_err());
 }

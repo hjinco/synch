@@ -1,5 +1,4 @@
-//! Admit one complete upload before taking path locks. The planner, block
-//! transfer and final live read run in sequence under the same reservation.
+//! Price the peak of a complete attempt before taking path locks.
 use super::*;
 use sync_content::v3::{MAX_BLOCK, OVERHEAD, plan};
 
@@ -17,23 +16,139 @@ pub(super) struct UploadCost {
     pub verification_limit: u64,
 }
 
-// Old v2 rows can predate size tracking. Reserve the full buffered
-// verification window in that case. Snapshot readers stat the live file
-// against this allowance before GET, native staged writes hash in windows.
-pub(super) fn previous_limit(row: &Row) -> u64 {
+// Leave the existing allowance for crypto, indexes and worker scratch.
+const SCRATCH: u64 = SLOT - 4 * (MAX_BLOCK + OVERHEAD) as u64;
+
+pub(super) struct DownloadCost {
+    pub bytes: u64,
+    pub purpose: Purpose,
+    pub verification_limit: u64,
+    pub snapshot: bool,
+}
+
+pub(super) fn previous_length(row: &Row) -> Option<u64> {
     if let Some(info) = &row.v3 {
-        return info.length.unwrap_or(u64::MAX);
+        return Some(info.length.unwrap_or(u64::MAX));
     }
     row.local_size
         .filter(|&n| crate::is_safe_size(n))
-        .map_or(MAX_BLOCK as u64, |n| n as u64)
+        .map(|n| n as u64)
+}
+
+impl Target {
+    /// All lengths are checked against the 32-bit snapshot adapter before
+    /// multiplication. Each phase releases its temporary copies before the next.
+    pub(super) fn buffered_peak(&self, previous: Option<u64>) -> Option<u64> {
+        let length = self.length();
+        u32::try_from(length.max(previous.unwrap_or(0))).ok()?;
+        let transfer = match self.payload {
+            // Response, WebCrypto input and authenticated output.
+            Payload::Whole(object) => 2 * object.stored() + length,
+            // Four framed copies cover transport and decryption. Only a
+            // manifest needs the assembled output alongside the block.
+            Payload::Direct(_) => 4 * (length + OVERHEAD as u64),
+            Payload::Manifest(_) => length + 4 * (length.min(MAX_BLOCK as u64) + OVERHEAD as u64),
+        };
+        let publish = match previous {
+            // Output plus a full read of the private copy.
+            None => 2 * length,
+            // Two byte buffers, decoded replacement and expected text,
+            // and the current text supplied by the conditional writer.
+            Some(old) => 3 * length + 5 * old,
+        };
+        let verify = 2 * length.max(previous.unwrap_or(0));
+        Some(SCRATCH + transfer.max(publish).max(verify))
+    }
 }
 
 impl<H: Host, T> Blocks<'_, H, T> {
-    /// The slot covers block processing and text conversion. The snapshot
-    /// and its bridge copy can be as large as either side of a replacement.
-    pub(super) fn install_cost(&self, length: u64, previous: Option<&Row>) -> Option<(u64, u64)> {
-        let limit = previous.map_or(0, previous_limit).max(length);
+    pub(super) async fn install_cost(
+        &self,
+        target: &Target,
+        observed: Option<&StateRow>,
+    ) -> Result<Option<DownloadCost>, H::Error> {
+        let path = &target.path;
+        let length = target.length();
+        if observed.is_some_and(|state| state.dirty.is_some()) {
+            // An authenticated echo can only acknowledge the existing upload.
+            let cost = self.upload_cost(path, length);
+            return Ok(Some(DownloadCost {
+                bytes: cost.map_or(SLOT, |c| c.bytes),
+                purpose: cost.map_or(Purpose::Other, |_| upload_purpose(path)),
+                verification_limit: cost.map_or(0, |c| c.verification_limit),
+                snapshot: false,
+            }));
+        }
+        let new_note = observed
+            .is_none_or(|state| state.base.revision == 0 && state.local.is_none())
+            && self.host.stages().is_some()
+            && rules::auto_merge(path)
+            && matches!(target.payload, Payload::Direct(_))
+            && length <= sync_content::v3::MIN_BLOCK as u64;
+        let purpose = if new_note {
+            Purpose::Note
+        } else {
+            Purpose::Other
+        };
+        let previous = if let Some(row) = observed.and_then(|s| s.local.as_ref()) {
+            // Installed v2 rows may predate length tracking. Never guess a
+            // snapshot size from the protocol block limit.
+            match previous_length(row) {
+                Some(n) => Some(n),
+                None if matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })) => {
+                    let Some(size) = self.host.verification_size(path).await? else {
+                        return Ok(None);
+                    };
+                    Some(size)
+                }
+                None => Some(MAX_BLOCK as u64),
+            }
+        } else {
+            None
+        };
+        Ok(self.download_cost(target, previous, purpose))
+    }
+
+    pub(super) fn download_cost(
+        &self,
+        target: &Target,
+        previous: Option<u64>,
+        purpose: Purpose,
+    ) -> Option<DownloadCost> {
+        let budget = self.host.budget();
+        let verification_limit = previous.unwrap_or_else(|| target.length());
+        let (bytes, snapshot) =
+            if let Some(reader @ manifest::Reader::Snapshot { .. }) = self.host.reader() {
+                if !reader.verifies(target.length().max(verification_limit)) {
+                    return None;
+                }
+                let bytes = target.buffered_peak(previous)?;
+                budget
+                    .fits_whole_file(bytes, purpose)
+                    .then_some((bytes, true))?
+            } else {
+                // Native staging streams. A protected direct note still needs a
+                // smaller grant to run alongside a large transfer.
+                let bytes = if matches!(purpose, Purpose::Note) {
+                    target.buffered_peak(previous)?
+                } else {
+                    SLOT
+                };
+                budget.fits_for(bytes, purpose).then_some((bytes, false))?
+            };
+        Some(DownloadCost {
+            bytes,
+            purpose,
+            verification_limit,
+            snapshot,
+        })
+    }
+
+    /// Moves and conflict copies retain their existing limits until V07.3/V08.
+    pub(super) fn change_cost(&self, length: u64, previous: Option<&Row>) -> Option<(u64, u64)> {
+        let limit = previous
+            .map_or(0, |row| previous_length(row).unwrap_or(MAX_BLOCK as u64))
+            .max(length);
         let bytes = match self.host.reader() {
             Some(manifest::Reader::Snapshot { limit: max }) => {
                 if limit > max.min(MAX_BLOCK as u64) {
@@ -93,7 +208,6 @@ impl manifest::Reader {
         // Keep the full slot's allowance for prior manifests, bounded
         // indexes and crypto scratch, even when a large file became tiny.
         // Allow four framed copies for plaintext, sealing and transport.
-        const SCRATCH: u64 = SLOT - 4 * (MAX_BLOCK + OVERHEAD) as u64;
         let block = length.min(MAX_BLOCK as u64);
         let transfer = 4 * (block + OVERHEAD as u64);
         let partition = plan::partition_window(length) as u64;

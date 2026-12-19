@@ -6,7 +6,7 @@ use sync_content::v3::{MAX_BLOCK, OVERHEAD};
 
 pub(super) enum OperationKind {
     Upload { length: u64, interactive: bool },
-    Download { manifest: bool },
+    Download { manifest: bool, snapshot: bool },
     Metadata { upload: bool },
 }
 
@@ -41,6 +41,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         purpose: Purpose,
         kind: OperationKind,
     ) -> Result<Blocks<'_, H, T>, H::Error> {
+        let whole = matches!(kind, OperationKind::Download { snapshot: true, .. });
         let (pipeline, grant) = if let Some(queue) = self.host.stages() {
             use OperationKind::*;
             let upload = matches!(kind, Upload { .. } | Metadata { upload: true });
@@ -52,7 +53,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 Upload {
                     interactive: true, ..
                 } => Priority::Interactive,
-                Download { manifest: true } => Priority::Bulk,
+                Download { manifest: true, .. } => Priority::Bulk,
                 Upload { length, .. } if length > MAX_BLOCK as u64 => Priority::Bulk,
                 _ if matches!(purpose, Purpose::Note | Purpose::Control) => Priority::Note,
                 _ => Priority::Attachment,
@@ -67,7 +68,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     .ok_or_else(|| H::invalid("Invalid block cost"))?,
             };
             let queued = self.host.now();
-            let pipeline = queue.start(self.generation()?, work, send).await?;
+            let pipeline = if whole {
+                queue
+                    .start_whole_file(self.generation()?, work, send)
+                    .await?
+            } else {
+                queue.start(self.generation()?, work, send).await?
+            };
             // Admission can outlive a change of rules or reader capabilities.
             pipeline
                 .stage(work.stage, async |_, _| {
@@ -77,6 +84,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .await?;
             let grant = pipeline.reservation().clone();
             (Some(pipeline), grant)
+        } else if whole {
+            (
+                None,
+                self.host
+                    .budget()
+                    .request_whole_file(bytes, purpose)
+                    .await?,
+            )
         } else {
             (None, self.host.budget().request_for(bytes, purpose).await?)
         };

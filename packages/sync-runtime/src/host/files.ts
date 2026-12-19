@@ -153,7 +153,7 @@ export function vaultFiles(vault: SyncVaultAccess) {
     exists: (path: string) => vault.exists(path),
     verificationSize: async (path: string) => await kind(path) === "file" ? vault.getFileSize(path) : null,
     size: (path: string) => vault.getFileSize(path),
-    comparable: (text: Uint8Array, path: string) => vault.canCompareTextForWrite?.(text, path) !== false,
+    comparable: (text: string | Uint8Array, path: string) => vault.canCompareTextForWrite?.(text, path) !== false,
     atomicWrites: !!vault.atomicWrites,
     captureReplacements: !!(vault.replaceAttachment && vault.finishReplacement && vault.recoverInterruptedWrites),
     replaceAttachment: vault.replaceAttachment?.bind(vault),

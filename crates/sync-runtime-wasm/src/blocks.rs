@@ -8,7 +8,7 @@ use crate::{
     vault::Writer,
 };
 use std::rc::Rc;
-use sync_content::v3::{Id, MAX_BLOCK};
+use sync_content::v3::Id;
 use sync_resources::memory::{ByteBudget, ContentReservation, Hold};
 use sync_runtime::{
     application::blocks,
@@ -61,7 +61,7 @@ impl blocks::Session for Run {
             vault,
             Direct {
                 grant: None,
-                verification_limit: MAX_BLOCK as u64,
+                verification_limit: 0,
                 policy,
                 socket,
                 cipher: crypto::open_cipher(local)?,
@@ -108,9 +108,23 @@ fn transfer_error(error: &JsValue, status: f64, code: &str) -> bool {
         && get("code").and_then(|s| s.as_string()).as_deref() == Some(code)
 }
 
+thread_local! {
+    static BUFFER_UNAVAILABLE: JsValue = invalid("Download buffer unavailable");
+}
+
+// JS allocation can fail even for a valid, fully reserved typed-array length.
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name = Uint8Array)]
+    type OutputBuffer;
+    #[wasm_bindgen(constructor, catch, js_class = Uint8Array)]
+    fn new(length: u32) -> Result<OutputBuffer>;
+}
+
 impl blocks::manifest::DownloadBuffer for JsBytes {
-    fn allocate(length: usize) -> Self {
-        Self(js_sys::Uint8Array::new_with_length(length as u32))
+    fn allocate(length: usize) -> Option<Self> {
+        let buffer = OutputBuffer::new(u32::try_from(length).ok()?).ok()?;
+        Some(Self(buffer.unchecked_into()))
     }
     fn copy_at(&mut self, start: usize, bytes: Self) {
         self.0.set(&bytes.0, start as u32);
@@ -118,6 +132,12 @@ impl blocks::manifest::DownloadBuffer for JsBytes {
 }
 
 impl blocks::Host for Direct {
+    fn buffer_unavailable() -> JsValue {
+        BUFFER_UNAVAILABLE.with(Clone::clone)
+    }
+    fn staging_full(error: &JsValue) -> bool {
+        BUFFER_UNAVAILABLE.with(|full| full == error)
+    }
     fn journal_full(error: &JsValue) -> bool {
         crate::store::JOURNAL_FULL.with(|full| full == error)
     }
@@ -191,9 +211,28 @@ impl blocks::Host for Direct {
         self.policy.check_block(path, upload)?;
         self.socket.negotiated()
     }
-    fn comparable(&self, path: &str, bytes: &JsBytes) -> Result<bool> {
+    fn decode_replacement(bytes: &JsBytes) -> Result<js_sys::JsString> {
+        crate::vault::decode_utf8(bytes).map_err(|error| {
+            if error.is_instance_of::<js_sys::RangeError>() {
+                Self::buffer_unavailable()
+            } else {
+                invalid("Binary replacement unavailable")
+            }
+        })
+    }
+    fn comparison(
+        &self,
+        path: &str,
+        bytes: &JsBytes,
+    ) -> Result<Option<blocks::Comparison<js_sys::JsString>>> {
+        let Ok(text) = crate::vault::decode_utf8(bytes) else {
+            // Invalid UTF-8 or a string size limit prevents an exact comparison.
+            return Ok(None);
+        };
         let files: &VaultFiles = self.policy.host.vault.as_ref();
-        files.comparable(&bytes.0, path)
+        Ok(files
+            .comparable(&text, path)?
+            .then_some(blocks::Comparison::Text(text)))
     }
     async fn allowed(&self, path: &str) -> Result<bool> {
         Ok(
@@ -211,14 +250,21 @@ impl blocks::Host for Direct {
             .await
     }
     fn limit_verification(&mut self, bytes: u64) {
-        self.verification_limit = bytes.min(MAX_BLOCK as u64);
+        self.verification_limit = bytes;
     }
-    async fn fits_verification(&self, path: &str) -> Result<bool> {
+    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
         let size = crate::platform::wait(files.verification_size(path)).await?;
         Ok(size
             .as_f64()
-            .is_some_and(|n| n >= 0. && n.fract() == 0. && n <= self.verification_limit as f64))
+            .filter(|n| (0.0..=u32::MAX as f64).contains(n) && n.fract() == 0.)
+            .map(|n| n as u64))
+    }
+    async fn fits_verification(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .verification_size(path)
+            .await?
+            .is_some_and(|n| n <= self.verification_limit))
     }
     fn deferred_snapshot(&self, error: &JsValue) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();

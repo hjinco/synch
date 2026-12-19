@@ -43,6 +43,13 @@ extern "C" {
     fn decode(this: &TextDecoder, bytes: &Uint8Array) -> Result<JsString, JsValue>;
 }
 
+pub(crate) fn decode_utf8(bytes: &JsBytes) -> Result<JsString, JsValue> {
+    let options = Object::new();
+    Reflect::set(&options, &"fatal".into(), &JsValue::TRUE)?;
+    Reflect::set(&options, &"ignoreBOM".into(), &JsValue::TRUE)?;
+    TextDecoder::new("utf-8", &options)?.decode(&bytes.0)
+}
+
 impl vault::Writer for Writer {
     type Error = JsValue;
     type Bytes = JsBytes;
@@ -57,13 +64,7 @@ impl vault::Writer for Writer {
         Ok(check.call1(self, &path.into())?.is_truthy())
     }
     fn decode(bytes: &JsBytes) -> Option<JsString> {
-        let options = Object::new();
-        Reflect::set(&options, &"fatal".into(), &JsValue::TRUE).ok()?;
-        Reflect::set(&options, &"ignoreBOM".into(), &JsValue::TRUE).ok()?;
-        TextDecoder::new("utf-8", &options)
-            .ok()?
-            .decode(&bytes.0)
-            .ok()
+        decode_utf8(bytes).ok()
     }
     async fn exists(&self, path: &str) -> Result<bool, JsValue> {
         boolean(self.exists(path).await?)

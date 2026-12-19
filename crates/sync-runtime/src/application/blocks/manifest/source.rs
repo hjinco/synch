@@ -19,11 +19,11 @@ pub enum Reader {
 }
 
 impl Reader {
-    // An existing destination or move source must fit the block slot.
+    // A snapshot must fit the adapter and the JS typed array boundary.
     // Streamed verification does not retain the complete file.
     pub(in crate::application::blocks) fn verifies(self, length: u64) -> bool {
         match self {
-            Self::Snapshot { limit } => length <= limit.min(MAX_BLOCK as u64),
+            Self::Snapshot { limit } => length <= limit.min(u32::MAX as u64),
             Self::Sequential | Self::Ranges => length <= sync_content::v3::MAX_FILE,
         }
     }

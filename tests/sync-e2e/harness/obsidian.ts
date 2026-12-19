@@ -50,7 +50,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
         }
       });
       await device.initialize(remote);
-      return { device, vault, runtime, store, content, budget };
+      return { device, vault, runtime, store, content, budget, remote };
     }
 
     it("reads once per snapshot across discovery, upload and live verification", async () => {
@@ -233,6 +233,21 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
         expect(rows).toMatchObject([{ baseRevision: 1, baseHash: hash(bytes), dirty: false }]);
       });
     } else {
+      it("installs a large v2 envelope through the Obsidian adapter and checks the live file", async () => {
+        const { seedLegacy } = await import("../fixed/legacy");
+        const { remote, runtime, vault, store, budget } = await setup(4 * MiB);
+        const bytes = new Uint8Array(10 * MiB).fill(74);
+        await seedLegacy(server.baseUrl, remote, { [path]: bytes });
+        expect((await runtime.syncOnce(undefined)).complete).toBe(true);
+        expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 1 });
+        expect(vault.reads).toContainEqual({ api: "adapter", size: bytes.length });
+        expect(hash(await vault.adapter.readBytes(path))).toBe(hash(bytes));
+        const metrics = runtime.admissionMetrics()!;
+        expect(metrics.peakExclusiveOverageBytes).toBeGreaterThan(0);
+        expect(metrics.peakChargedBytes).toBe(budget.limit! + metrics.peakExclusiveOverageBytes);
+        expect(metrics.peakLegacyOverageBytes).toBe(0);
+      });
+
       it("observes a same-length save while the commit is in flight", async () => {
         const { device, runtime, store, vault } = await setup();
         await vault.save(path, Uint8Array.of(1, 2, 3));

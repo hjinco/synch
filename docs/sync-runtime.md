@@ -99,7 +99,7 @@ Keep production defaults and wire behavior stable during this phase.
 - [x] **F11. Prove the fixed policy end to end.** The [Phase 1 exit check](#phase-1-exit-check)
   covers both directions, cancellation, restart, digests and disposal on a
   local server. A CLI note completes during a transfer larger than its
-  budget. Wasm round-trips a fitting manifest and defers oversized files.
+  budget. Wasm round-trips a fitting manifest and defers oversized local uploads.
 
 ### Phase 2. Integrate v3
 
@@ -149,7 +149,7 @@ These tasks cover client resource safety. The other v3 release checks still appl
   authenticates current and retained revisions before installation or
   consumption. The [CLI](../crates/sync-native/src/session/blocks/download/legacy.rs)
   uses 256 KiB windows and private staging. The plugin checks the buffered
-  response against the admitted length and keeps the file cap until V07.2.
+  response against the admitted length before decryption.
   [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/legacy.rs)
   cover missing digests, damaged tags, retained reads and v2 bases.
   [Both servers](../apps/api/test/helpers/v3-transfer-checks.ts) serve
@@ -160,10 +160,12 @@ These tasks cover client resource safety. The other v3 release checks still appl
   [Scheduler tests](../crates/sync-resources/tests/stages/exclusive.rs)
   cover both queues, watcher and pipeline progress, cancellation, late
   completions, session restart and separate overage peaks.
-- [ ] **V07.2. Price whole-file installation and verification.** Replace
-  the temporary 8 MiB file cap for plugin downloads with the [peak cost
-  of the operation](#download). Test legacy and multi-block files, including
-  a small update over a large base, with normal and exclusive grants.
+- [x] **V07.2. Price whole-file installation and verification.** Obsidian
+  [prices downloads by phase](#download) for both original v2 envelopes
+  and v3 blocks. [Manifest tests](../crates/sync-runtime/src/application/blocks/tests/manifests.rs)
+  cover 8 MiB ± 1 byte, cancellation and restart. [Wasm tests](../tests/sync-e2e/fixed/transfers.test.ts)
+  exercise a 48 MiB download, a 1-byte update over a 10 MiB note,
+  allocation failure and recovery with a newer revision.
 - [ ] **V07.3. Cover subsequent local operations.** Apply the same decision
   to discovery, hashing, upload, change detection, replacement, moves,
   deletion and recovery. Round-trip a large file after a restart on both
@@ -377,7 +379,8 @@ the next scan. Never wait for a larger grant while holding the path lock.
 ### Exclusive admission
 
 The shared budget supports required Obsidian whole-file operations across
-protocols. V07.2 connects downloads and V07.3 connects local operations.
+protocols. The v3 download path uses it for both root formats. Local
+operations are tracked in V07.3.
 Use [`ByteBudget::request_whole_file`](../crates/sync-resources/src/memory/shared.rs)
 for byte-only work and [`StageQueue::start_whole_file`](../crates/sync-resources/src/memory/pipeline.rs)
 for a pipeline. Both require an explicit choice by the host. Fixed CLI
@@ -606,8 +609,8 @@ before publishing a download or applying a path change.
 Buffered creation requires a copy to an absent destination and cleanup of
 the private copy. For a Markdown replacement, verify the installed hash
 and require a byte-preserving comparison in the conditional text writer.
-Until V07.2 both files must fit the temporary 8 MiB buffered limit.
-Price the incoming file and installed base separately when removing it.
+[Price the incoming file and installed base separately](#download).
+A missing size on a legacy base requires a fresh stat before admission.
 A verified installation or rename recovered from its journal can
 finish without repeating the write. Keep the first unresolved sequence
 pending while processing later independent entries.
@@ -733,19 +736,35 @@ continue independent work.
 
 Only a verified file enters [conditional publication](sync-v3.md#interruption-and-installation).
 Obsidian keeps the [buffered sink](../crates/sync-runtime/src/application/blocks/manifest/stage.rs)
-on both platforms. It currently admits up to 8 MiB, subject to the byte budget and
-writer capabilities. For buffered replacements, [reserve](../crates/sync-runtime/src/application/blocks/pricing.rs)
-36 MiB plus twice the larger of the recorded local and incoming lengths.
-Stat the live destination before fetching. If it has outgrown that allowance,
-defer without reading it. Moves and deletions use the local length. A new
-small note keeps its smaller reservation when replaying an interrupted create.
+on both platforms. The 8 MiB limit applies to each v3 block. An assembled
+file and a legacy ciphertext must each fit the host's 32-bit buffer length.
+Actual allocation and string limits can be lower.
 
-In V07.2 keep the 8 MiB **block** limit and remove its use as a file limit.
-Price each phase using actual lengths and concurrent copies, including
-assembled output, HTTP ciphertext, JS/Wasm buffers, crypto scratch,
-conditional text comparisons and live verification. Reserve the largest
-simultaneous sum. Release obsolete buffers between phases. Recheck the
-live base before reading and requeue if the price no longer covers it.
+[Reserve](../crates/sync-runtime/src/application/blocks/pricing.rs) the largest
+applicable phase below plus 4 MiB minus 128 bytes of scratch, preserving the
+36 MiB allowance for a full framed block. All figures are bytes. Let `n` be
+the incoming plaintext length, `p` the installed length (zero for creation)
+and `c` the stored v2 envelope length.
+
+| Phase | Simultaneous buffers |
+| --- | --- |
+| Direct block | `4 × (n + 32)` for transport and decryption |
+| Manifest | `n + 4 × (min(n, 8 MiB) + 32)` including assembled output |
+| Original v2 envelope | `2 × c + n` for the response, crypto input and plaintext |
+| Create | `2 × n` for output and the private copy verification read |
+| Replace Markdown | `3 × n + 5 × p` for both byte buffers and worst-case UTF-16 replacement, expected and live text |
+| Verify or replay | `2 × max(n, p)` for a live read and bridge copy |
+
+Use [exclusive admission](#exclusive-admission) if the peak exceeds the idle
+allowance. Stat the destination before fetching and check each live read
+against the priced length. Replay may see either version. After writing,
+release the output and verify against the incoming length. When the host
+cannot allocate the assembled output or decode either Markdown version,
+leave that sequence pending. Decode the original once and reuse the exact
+text for the conditional write. Record a fresh buffered installation only
+after preparing the output, so a failed allocation cannot strand a later
+revision. Moves and deletions retain their 8 MiB verification limit until
+V07.3. Conflict copies are tracked in V08.
 
 A short [private write](../apps/obsidian-plugin/src/adapters/vault-adapter.test.ts)
 never starts a destination copy. Before advancing the base, hash the live
@@ -888,8 +907,9 @@ v3. The regular CLI and plugin keep their release policy.
   skips an 11 MiB input before reading it and commits a note and a
   4,764,300-byte two-block file. A separate test cancels during a block
   PUT or GET and reopens the same in-memory store. A mobile peer receiving
-  the CLI data installs the note and keeps the cursor before the 48 MiB
-  attachment, which exceeds its buffered installation limit.
+  the CLI data installs the note and the 48 MiB attachment. The attachment
+  runs alone, with a charged peak of 100 MiB minus 128 bytes and an excess
+  of 36 MiB minus 128 bytes. The cursor reaches sequence 2.
 - Check SHA-256 after transfer, cursor gaps, peak charged bytes, zero
   legacy and exclusive overage for ordinary work, and release of
   reservations, queued admissions, payloads and stage permits. These are admission measurements. Process RSS,

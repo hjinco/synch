@@ -61,6 +61,16 @@ impl<B: Bytes + Clone, E> ByteBudget<B, E> {
         }
     }
 
+    /// Check eligibility without enqueueing or mistaking contention for
+    /// an impossible request on a strict budget.
+    pub fn fits_whole_file(&self, bytes: u64, purpose: Purpose) -> bool {
+        let policy = self.whole_file_policy(bytes, purpose);
+        self.inner
+            .borrow()
+            .validate_request(bytes as f64, policy)
+            .is_ok()
+    }
+
     /// Preflight with the same protected allowance as a scheduled stage.
     pub fn fits_for(&self, bytes: u64, purpose: Purpose) -> bool {
         let policy = self.policy(bytes, purpose);
