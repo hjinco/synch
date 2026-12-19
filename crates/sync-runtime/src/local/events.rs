@@ -166,7 +166,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
             .prepare(io, None)
             .await?
             .into();
-            return Ok(Recording::Queue(Op::reconcile([&update])));
+            return Ok(Recording::Queue(Op::reconcile([update])));
         }
         Event::Write {
             hash,
@@ -233,7 +233,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     .prepare(io, Some(require_base_blob))
     .await?
     .into();
-    Ok(Recording::Queue(Op::reconcile([&update])))
+    Ok(Recording::Queue(Op::reconcile([update])))
 }
 
 mod change;

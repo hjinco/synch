@@ -26,3 +26,13 @@ it("never starts a transfer for an explicit local suite", () => {
   expect(() => options(["--suite", "reconcile", "--scenario", "push-mixed-no-delay"])).toThrow("Cannot mix");
   expect(() => options(["--suite", "quick", "--scenario", "initial-notes-1k"])).toThrow("Cannot mix");
 });
+
+it("sweeps one scan limit at a time on an identical fixture", () => {
+  const { groups } = options(["--suite", "reconcile-tuning"]);
+  expect(new Set(groups.map(g => g.scenario.id)).size).toBe(10);
+  for (const { scenario } of groups) {
+    expect(scenario.widths?.hash === 8 || scenario.widths?.metadata === 8).toBe(true);
+    expect(scenario.fixture).toBe("initial-notes-10k");
+    expect(options(["--scenario", scenario.id]).groups[0].scenario).toEqual(scenario);
+  }
+});

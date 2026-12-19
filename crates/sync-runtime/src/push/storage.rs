@@ -100,7 +100,7 @@ impl<B: Backend> Entries for B {
         self.run(Op::ClearLocal(id.into())).await.map(drop)
     }
     async fn apply(&self, update: Update) -> Result<(), B::Error> {
-        self.run(Op::reconcile([&update])).await.map(drop)
+        self.run(Op::reconcile([update])).await.map(drop)
     }
     async fn replace(
         &self,

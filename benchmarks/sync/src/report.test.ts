@@ -124,7 +124,7 @@ describe("offline reconcile results", () => {
     const sample = group.samples[0];
     sample.policy = null;
     const reopen = id === "reopen-unchanged-10k";
-    const files = reopen ? 10000 : 1000;
+    const files = id.endsWith("10k") ? 10000 : 1000;
     const changed = reopen ? 0 : files;
     sample.fixture = { fingerprint: "d".repeat(64), files, bytes: files * 4096, changedBytes: changed * 4096 };
     sample.metrics = {
@@ -155,6 +155,20 @@ describe("offline reconcile results", () => {
     expect(text).not.toContain("First note event");
     expect(renderReport(offline("reopen-unchanged-10k"))).toContain("| Run | 100000.0 | 0.0 | 0.0 |");
   });
+  it("checks tuning limits and reports overlapping scan latencies separately", () => {
+    const report = offline("initial-notes-10k");
+    const group = report.scenarios[0];
+    const [scenario] = selectScenarios("reconcile-tuning");
+    group.scenario = structuredClone(scenario);
+    const metrics = group.samples[0].metrics!;
+    metrics.readSumMs = 250;
+    expect(() => validateReport(report)).toThrow();
+    Object.assign(metrics, { preStatSumMs: 60, postStatSumMs: 40, digestSumMs: 200 });
+    expect(renderReport(report)).toContain(`| ${scenario.id} | Run | 60.0 | 250.0 | 200.0 | 40.0 |`);
+    group.scenario.widths!.hash++;
+    expect(() => validateReport(report)).toThrow();
+  });
+
   it("takes the median of residuals computed from each sample", () => {
     const value = offline();
     const group = value.scenarios[0];

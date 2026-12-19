@@ -151,7 +151,7 @@ fn scan_can_replace_or_cancel_an_unsent_conflict_copy() {
                 delete_entry: true,
                 ..Default::default()
             };
-            assert!(block_on(store::run(&b.0.tables, Op::reconcile([&stale]))).is_err());
+            assert!(block_on(store::run(&b.0.tables, Op::reconcile([stale]))).is_err());
         }
         let result = block_on(b.queue().push(vec![], || false)).unwrap();
         assert_eq!(result.mutations_pushed, usize::from(!remove));

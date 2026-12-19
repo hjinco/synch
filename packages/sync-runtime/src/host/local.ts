@@ -49,9 +49,13 @@ export type ReconcileOnceResult = ScanResult;
 /** Give the renderer a task boundary during large scans. A resolved promise
  * alone still runs in the same turn. Never yield inside a database transaction. */
 export function createScanYield() {
+  return typeof document === "undefined" ? async () => {} : taskYield(12);
+}
+
+function taskYield(intervalMs: number) {
   let last = performance.now();
   return async () => {
-    if (typeof document === "undefined" || typeof MessageChannel === "undefined" || performance.now() - last < 12) return;
+    if (typeof MessageChannel === "undefined" || performance.now() - last < intervalMs) return;
     await new Promise<void>(resolve => {
       const { port1, port2 } = new MessageChannel();
       port1.onmessage = () => {
@@ -75,18 +79,16 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
     async list(): Promise<ScanIO> {
       const listed = await scanner.listFiles();
       const config = await configFiles?.() ?? [];
-      const yieldIfNeeded = createScanYield();
+      const yieldIfNeeded = taskYield(8);
       // Each lookup may return a different receiver for the same spelling.
       // Keep the exact handle Rust selects until hashing completes.
-      const handles: Array<(limit?: number) => Promise<string>> = [];
+      const handles: SyncVaultFile[] = [];
+      const snapshots: Listed[] = [];
       const describe = (file: SyncVaultFile) => {
-        const snapshot = { path: wasmPath(file.path), mtime: file.mtime, size: file.size };
-        const handle = handles.push(async (limit) => {
-          if (file.size !== snapshot.size || file.mtime !== snapshot.mtime) throw new SyncStateChangedError();
-          const result = await hashVaultFile(deps.contentRuntime, scanner, snapshot.path, () => file.readBytes(), snapshot, limit);
-          return result.hash;
-        }) - 1;
-        return { ...snapshot, handle };
+        const snapshot = { path: wasmPath(file.path), mtime: file.mtime, size: file.size, handle: handles.length };
+        handles.push(file);
+        snapshots.push(snapshot);
+        return snapshot;
       };
       const vaultFiles = listed.map(describe);
       const settings = config.map(describe);
@@ -102,7 +104,12 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
           const file = await scanner.lookupFile?.(path);
           return file ? describe(file) : null;
         },
-        hashListed: (handle, limit) => handles[handle](limit),
+        async hashListed(handle, limit) {
+          const file = handles[handle], snapshot = snapshots[handle];
+          if (file.size !== snapshot.size || file.mtime !== snapshot.mtime) throw new SyncStateChangedError();
+          const result = await hashVaultFile(deps.contentRuntime, scanner, snapshot.path, () => file.readBytes(), snapshot, limit);
+          return result.hash;
+        },
       };
     },
   };

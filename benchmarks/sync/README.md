@@ -45,3 +45,21 @@ pending mutations. Compare only complete, passing runs.
 - Node filesystem traversal and an in-memory store differ from Obsidian's
   indexed file listing and Dexie. Event loop delays here describe the Node
   worker and cannot predict renderer frame times.
+
+## Profiling initial scans
+
+```sh
+pnpm bench:sync -- --suite reconcile-tuning --warmup 1 --iterations 3 --output "$PWD/benchmark-results/reconcile-tuning.json"
+```
+
+Each scenario uses the 10k notes fixture. In `tune-10k-h16-m8`, up to 16 file
+reads with hashing can be in progress, and the metadata preparation group
+size is eight. The sweep changes one limit at a time. The runtime still
+enforces its resource budget. Overrides require a test Wasm build with both
+hooks. Use the regular reconcile suite for comparisons with older builds.
+
+The hash breakdown records the elapsed time of each pre-read stat, file
+read, digest and post-read stat. The report takes the median of each sum
+across runs. The sums include scheduling and queue delays. Several files
+can be in progress together, so use the **Hashing** wall time when comparing
+throughput across concurrency levels.

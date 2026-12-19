@@ -28,6 +28,12 @@ extern "C" {
     #[cfg(feature = "test-support")]
     #[wasm_bindgen(method, getter, catch, js_name = reconcilePhase)]
     pub(crate) fn reconcile_phase(this: &Store) -> Result<Option<js_sys::Function>, JsValue>;
+    #[cfg(feature = "test-support")]
+    #[wasm_bindgen(method, getter, js_name = scanMetadataConcurrency)]
+    pub(crate) fn scan_metadata_concurrency(this: &Store) -> Option<u32>;
+    #[cfg(feature = "test-support")]
+    #[wasm_bindgen(method, getter, js_name = scanHashConcurrency)]
+    pub(crate) fn scan_hash_concurrency(this: &Store) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
     pub(crate) async fn close(this: &Store) -> Result<(), JsValue>;
 

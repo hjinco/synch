@@ -1,28 +1,54 @@
 import { createSyncAccess } from "@synch/sync-transport/access";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { benchmarkSelection } from "./selection";
-import { createSyncEngine, InMemorySyncStore } from "@synch/sync-runtime/testing";
+import { createSyncEngine, InMemorySyncStore, SyncContentRuntime } from "@synch/sync-runtime/testing";
+import type { ScanWidths } from "./profiles";
 import type { Fixture } from "./fixtures";
 import { SyncMetrics } from "./metrics";
 import { FilesystemVault } from "./vault";
 
+// The sum of individual operation latencies includes overlap between files.
+class TimedContent extends SyncContentRuntime {
+  digestSumMs = 0;
+  override async hashAndReturnBytes(bytes: Uint8Array) {
+    const start = performance.now();
+    const value = await super.hashAndReturnBytes(bytes);
+    this.digestSumMs += performance.now() - start;
+    return value;
+  }
+}
+
 class ScanVault extends FilesystemVault {
+  private listing = false;
+  private readonly read = new Set<string>();
+  readonly times = { preStatSumMs: 0, readSumMs: 0, postStatSumMs: 0 };
   readonly counters = { listMs: 0, readCalls: 0, readBytes: 0, statCalls: 0 };
 
   override async listFiles() {
     const start = performance.now();
+    this.listing = true;
     const files = await super.listFiles();
+    this.listing = false;
     this.counters.listMs += performance.now() - start;
     return files;
   }
 
   override async statFile(path: string) {
     this.counters.statCalls++;
-    return super.statFile(path);
+    if (this.listing) return super.statFile(path);
+    const start = performance.now();
+    const info = await super.statFile(path);
+    const elapsed = performance.now() - start;
+    if (this.read.delete(path)) this.times.postStatSumMs += elapsed;
+    else this.times.preStatSumMs += elapsed;
+    return info;
   }
 
   override async readBytes(path: string) {
+    const start = performance.now();
     const bytes = await super.readBytes(path);
+    this.times.readSumMs += performance.now() - start;
+    this.read.add(path);
     this.counters.readCalls++;
     this.counters.readBytes += bytes.byteLength;
     return bytes;
@@ -30,6 +56,23 @@ class ScanVault extends FilesystemVault {
 }
 
 class ScanStore extends InMemorySyncStore {
+  constructor(private readonly widths?: ScanWidths) { super(); }
+  private hashConfigured = false;
+  private metadataConfigured = false;
+  get scanHashConcurrency() {
+    this.hashConfigured = true;
+    return this.widths?.hash;
+  }
+  get scanMetadataConcurrency() {
+    this.metadataConfigured = true;
+    return this.widths?.metadata;
+  }
+  verifyConfiguration() {
+    if (this.widths && !(this.hashConfigured && this.metadataConfigured)) {
+      throw new Error("Rebuild the test Wasm module to use scan concurrency overrides");
+    }
+  }
+
   private readonly ids = new Set<string>();
   readonly counters = { storeTransactions: 0, storeRowsWritten: 0, storeWriteMs: 0 };
   readonly phases: Record<string, number> = {};
@@ -113,14 +156,16 @@ async function verifyEntries(store: ScanStore, fixture: Fixture, reopen: boolean
   if (remaining.size) throw new Error("Missing local entries after reconcile");
 }
 
-export async function measureReconcile(directory: string, fixture: Fixture) {
+export async function measureReconcile(directory: string, fixture: Fixture, widths?: ScanWidths) {
   const started = performance.now();
   const reopen = fixture.kind === "reopen-unchanged-10k";
   const vault = new ScanVault(directory);
-  const store = new ScanStore();
+  const store = new ScanStore(widths);
   if (reopen) await seedClean(store, directory, fixture);
   const key = crypto.getRandomValues(new Uint8Array(32));
+  const contentRuntime = new TimedContent();
   const runtime = createSyncEngine({
+    contentRuntime,
     ...createSyncAccess({
       getApiBaseUrl: () => "https://offline.invalid", getSyncToken: unexpected,
       invalidateSyncToken: unexpected, httpClient: { request: unexpected },
@@ -159,14 +204,16 @@ export async function measureReconcile(directory: string, fixture: Fixture) {
         result.filesQueuedForUpsert !== (reopen ? 0 : fixture.entries.length)) {
       throw new Error("Unexpected reconcile scan counts");
     }
+    store.verifyConfiguration();
     await verifyEntries(store, fixture, reopen);
     const { totalMs, sampledRssIncreaseBytes, peakSampledRssBytes, peakArrayBuffersBytes, peakHeapUsedBytes } = metrics.snapshot();
     return {
       preparationMs, verificationMs: performance.now() - verification,
       totalMs, sampledRssIncreaseBytes, peakSampledRssBytes, peakArrayBuffersBytes, peakHeapUsedBytes,
+      ...vault.times, digestSumMs: contentRuntime.digestSumMs,
       maxEventLoopDelayMs, filesApplied: 0, ...result, ...vault.counters, ...store.counters, ...store.phases,
     };
   } finally {
-    await runtime.dispose();
+    try { await runtime.dispose(); } finally { await contentRuntime.dispose(); }
   }
 }

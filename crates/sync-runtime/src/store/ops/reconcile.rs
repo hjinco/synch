@@ -38,8 +38,8 @@ pub struct Reconcile {
 }
 
 /// Scans, watcher events, uploads and recovery share this mapping.
-impl From<&Update> for Reconcile {
-    fn from(update: &Update) -> Self {
+impl From<Update> for Reconcile {
+    fn from(update: Update) -> Self {
         Self {
             queue_block: update.delete_entry
                 && update.local.as_ref().is_some_and(|l| l.v3.is_some())
@@ -47,9 +47,9 @@ impl From<&Update> for Reconcile {
                     .dirty
                     .as_ref()
                     .is_some_and(|d| d.pending.v3.is_some()),
-            entry_id: update.entry_id.clone(),
-            local: update.local.clone(),
-            dirty: update.dirty.as_ref().map(|d| Some(Mutation::from(d))),
+            entry_id: update.entry_id,
+            local: update.local,
+            dirty: update.dirty.map(|d| Some(Mutation::from(d))),
             clear_dirty: update.clear_dirty,
             delete_entry: update.delete_entry,
             require_base_blob: update.require_base_blob.unwrap_or_default(),
@@ -58,7 +58,7 @@ impl From<&Update> for Reconcile {
 }
 
 impl Op {
-    pub(crate) fn reconcile<'a>(updates: impl IntoIterator<Item = &'a Update>) -> Self {
+    pub(crate) fn reconcile(updates: impl IntoIterator<Item = Update>) -> Self {
         Self::Reconcile(updates.into_iter().map(Reconcile::from).collect())
     }
 

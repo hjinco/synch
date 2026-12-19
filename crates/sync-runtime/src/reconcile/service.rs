@@ -88,6 +88,10 @@ pub trait Scan {
     type Error;
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
+    /// Native writers can complete synchronously. Async hosts can overlap independent seals.
+    fn metadata_concurrency(&self) -> usize {
+        1
+    }
     /// Phase starts for the isolated benchmark host. The final marker closes the commit.
     #[cfg(feature = "test-support")]
     fn phase(&self, _name: &str) -> Result<(), Self::Error> {
@@ -354,6 +358,7 @@ pub(crate) async fn attempt<S: Scan>(
     #[cfg(feature = "test-support")]
     io.phase("selectionMs")?;
     let mut changes = Changes::default();
+    let initial = entries.is_empty();
     let entries = protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
     check()?;
     let entries = selection::select(
@@ -372,6 +377,10 @@ pub(crate) async fn attempt<S: Scan>(
     let mut requested = vec![];
     let mut possible_rename = false;
     for file in files.ordered() {
+        if summary.files_scanned != 0 && summary.files_scanned % BATCH == 0 {
+            io.yield_if_needed().await?;
+            check()?;
+        }
         summary.files_scanned += 1;
         let (existing, current) = owners.rows(&entries, &file.path);
         if !owners.pending_delete(&entries, &file.path)
@@ -410,7 +419,18 @@ pub(crate) async fn attempt<S: Scan>(
         }
     }
     let mut reused = HashSet::new();
-    for (file, hash) in requested.iter().zip(hashes) {
+    // Existing owners, rename candidates and deletions stay strictly sequential.
+    let width = if initial {
+        io.metadata_concurrency().clamp(1, 32)
+    } else {
+        1
+    };
+    let mut pending = Vec::with_capacity(if width > 1 { width } else { 0 });
+    for (index, (file, hash)) in requested.iter().zip(hashes).enumerate() {
+        if index != 0 && index % 128 == 0 {
+            io.yield_if_needed().await?;
+            check()?;
+        }
         let path = &file.path;
         let (existing, current) = owners.rows(&entries, path);
         if let Some(row) = existing
@@ -440,8 +460,8 @@ pub(crate) async fn attempt<S: Scan>(
         }
         let previous = existing.or_else(|| renamed?.local.as_ref());
         let base = renamed.and_then(|e| e.remote.as_ref()).or(current);
-        let target = match local::alias(io.local(), path, existing, base).await? {
-            Some(remote) => {
+        let alias = match local::alias(io.local(), path, existing, base).await? {
+            Some(remote) => Some(
                 local::spelling(
                     io.local(),
                     remote,
@@ -449,33 +469,44 @@ pub(crate) async fn attempt<S: Scan>(
                         .tracked(&entries, path)
                         .and_then(|e| e.dirty.as_ref()),
                 )
-                .await?
-            }
-            None => path.clone(),
+                .await?,
+            ),
+            None => None,
         };
         let id = match previous.or(base) {
             Some(r) => r.entry_id.clone(),
             None => io.local().uuid()?,
         };
-        let edit = Edit::Upsert {
-            local_path: path,
-            hash: &hash,
-            previous: previous.or_else(|| base.filter(|b| b.v3.is_some())),
-            stat: Some(file.stat),
-        };
-        changes.push(
+        let prepare = async move {
             mutation::EditIntent {
                 entry_id: &id,
-                remote_path: &target,
+                remote_path: alias.as_ref().unwrap_or(path),
                 base,
-                edit,
+                edit: Edit::Upsert {
+                    local_path: path,
+                    hash: &hash,
+                    previous: previous.or_else(|| base.filter(|b| b.v3.is_some())),
+                    stat: Some(file.stat),
+                },
             }
             .prepare(io.local(), Some(requires_base(path, base)))
-            .await?
-            .into(),
-        );
+            .await
+        };
+        // Complete the first seal alone to populate the shared derived-key cache.
+        if width == 1 || index == 0 {
+            changes.push(prepare.await?.into());
+        } else {
+            pending.push(prepare);
+            if pending.len() == width || index + 1 == requested.len() {
+                // Drain the whole group even on failure and preserve scan order.
+                for result in futures_util::future::join_all(pending.drain(..)).await {
+                    changes.push(result?.into());
+                }
+            }
+        }
         summary.files_queued_for_upsert += 1;
     }
+    drop(pending);
     for i in owners.missing {
         // A rename may also change the length. Until unowned paths can
         // be inspected, absence alone is insufficient evidence of deletion.
@@ -512,7 +543,16 @@ pub(crate) async fn attempt<S: Scan>(
             changes.clear_pending(e);
         }
     }
+    drop(requested);
+    if summary.files_scanned >= BATCH {
+        io.yield_if_needed().await?;
+        check()?;
+    }
     let plan = changes.plan(&entries);
+    if summary.files_scanned >= BATCH {
+        io.yield_if_needed().await?;
+        check()?;
+    }
     #[cfg(feature = "test-support")]
     io.phase("commitMs")?;
     summary.canceled_deletes = plan

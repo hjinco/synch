@@ -45,7 +45,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
       const worker = new Worker();
       workers.add(worker);
       type Result = Awaited<ReturnType<typeof import("./reconcile").measureReconcile>>;
-      const { preparationMs, verificationMs, ...metrics } = await worker.call<Result>({ type: "reconcile", directory, fixture });
+      const { preparationMs, verificationMs, ...metrics } = await worker.call<Result>({ type: "reconcile", directory, fixture, widths: scenario.widths });
       measured = true;
       sample.preparationMs = preparationPhasesMs.fixture! + preparationMs;
       const seconds = metrics.totalMs / 1000;

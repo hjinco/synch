@@ -688,11 +688,7 @@ async fn queue_restore(device: &Device, owner: &str, path: &str) {
     .await
     .unwrap();
     let update = mutation::Update::from(edit);
-    device
-        .disk()
-        .commit(Op::reconcile([&update]))
-        .await
-        .unwrap();
+    device.disk().commit(Op::reconcile([update])).await.unwrap();
 }
 
 #[test]

@@ -86,6 +86,10 @@ for (const id of ["initial-notes-1k", "reopen-unchanged-10k"]) {
       readBytes: initial ? 4096000 : 0,
     });
     expect(sample.metrics?.totalMs).toBeGreaterThan(0);
+    for (const key of ["preStatSumMs", "readSumMs", "digestSumMs", "postStatSumMs"] as const) {
+      if (initial) expect(sample.metrics?.[key]).toBeGreaterThan(0);
+      else expect(sample.metrics?.[key]).toBe(0);
+    }
     expect(sample.metrics?.hashingMs).toBeDefined();
     expect(sample.metrics?.commitMs).toBeDefined();
   });

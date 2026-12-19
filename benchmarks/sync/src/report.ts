@@ -1,4 +1,4 @@
-import { isMemoryScenario, reconcileIds, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
+import { isMemoryScenario, reconcileIds, tuningScenarios, smokeIds, type Client, type Scenario, type Runtime } from "./profiles.ts";
 import type { SyncMetrics } from "./metrics";
 const reconcileFields = [
   "filesScanned", "filesQueuedForUpsert", "filesQueuedForDelete", "filesPerSec", "effectiveMiBPerSec",
@@ -6,7 +6,8 @@ const reconcileFields = [
 ] as const;
 // Earlier comparison checkouts lack the Rust phase timers.
 const phaseFields = ["loadEntriesMs", "selectionMs", "hashingMs", "prepareChangesMs", "commitMs"] as const;
-type ReconcileFields = typeof reconcileFields[number] | typeof phaseFields[number];
+const hashTimings = ["preStatSumMs", "readSumMs", "digestSumMs", "postStatSumMs"] as const;
+type ReconcileFields = typeof hashTimings[number] | typeof reconcileFields[number] | typeof phaseFields[number];
 type Metrics = Partial<Record<ReconcileFields, number>> & Pick<ReturnType<SyncMetrics["snapshot"]>, "totalMs" | "filesApplied"> & Partial<ReturnType<SyncMetrics["snapshot"]>> & { pageRequests?: number; downloadRequests?: number; downloadedBytes?: number; scanMs?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
 const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup"] as const;
 export type PreparationTimings = Partial<Record<typeof preparationPhases[number], number>>;
@@ -96,9 +97,15 @@ export function validateReport(input: unknown): asserts input is Report | Compar
     const reconcile = scenario.operation === "reconcile";
     const delays = ["pageDelayMs", "downloadDelayMs", "uploadDelayMs", "commitDelayMs", "attachmentDelayMs"];
     if (scenario.version !== 1 || reconcile !== (options.isolation === "fresh-process/local-store")) fail();
+    const tuning = tuningScenarios.find(s => s.id === scenario.id);
+    if (tuning) {
+      const widths = record(scenario.widths);
+      if (!reconcile || scenario.fixture !== tuning.fixture ||
+        widths.hash !== tuning.widths?.hash || widths.metadata !== tuning.widths?.metadata) fail();
+    } else if (scenario.widths !== undefined) fail();
     if (reconcile) {
       if (value.runtime !== "node" || group.client !== "node-wasm"
-        || !reconcileIds.some(id => scenario.id === id) || scenario.fixture !== scenario.id
+        || (!tuning && (!reconcileIds.some(id => scenario.id === id) || scenario.fixture !== scenario.id))
         || scenario.bandwidth !== undefined || delays.some(k => scenario[k] !== 0)) fail();
     } else if (!oneOf(scenario.fixture, ["bulk", "notes", "mixed", "large", "large-batch"])
       || !oneOf(scenario.operation, ["pull", "push", "incremental"])
@@ -132,6 +139,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         const reopen = scenario.id === "reopen-unchanged-10k";
         if (reconcileFields.some(k => !nonnegative(metrics[k]))
           || phaseFields.some(k => metrics[k] !== undefined && !nonnegative(metrics[k]))
+          || (hashTimings.some(k => metrics[k] !== undefined) && !hashTimings.every(k => nonnegative(metrics[k])))
           || !Number.isSafeInteger(fixture.files) || !fixture.files || metrics.filesApplied !== 0
           || metrics.filesScanned !== fixture.files || metrics.filesQueuedForDelete !== 0
           || metrics.filesQueuedForUpsert !== (reopen ? 0 : fixture.files)
@@ -163,6 +171,7 @@ function renderReconcile(reports: Report[]) {
   let text = "\n### Median reconcile durations (ms)\n\n";
   text += "| Scenario | Run | List | Load entries | Selection | Hashing | Prepare changes | Commit | Other | Store transactions |\n";
   text += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+  let hashing = "\n| Scenario | Run | Pre-read stat | Read | Digest | Post-read stat |\n| --- | --- | ---: | ---: | ---: | ---: |\n";
   let resources = "\n| Scenario | Run | Files/s | Read MiB/s | Reads | Stats | Transactions | Rows written | RSS increase (MiB) | Max event loop delay (ms) |\n";
   resources += "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
   for (const [index, report] of reports.entries()) {
@@ -175,6 +184,7 @@ function renderReconcile(reports: Report[]) {
         return value === null ? "—" : (value / divisor).toFixed(1);
       };
       const row = `| ${scenario.id} | ${label} |`;
+      hashing += `${row} ${hashTimings.map(k => format(k)).join(" | ")} |\n`;
       const phases = phaseFields.map(k => format(k)).join(" | ");
       text += `${row} ${format("listMs")} | ${phases} | ${format("otherMs")} | ${format("storeWriteMs")} |\n`;
       const values = [
@@ -186,7 +196,8 @@ function renderReconcile(reports: Report[]) {
     }
   }
   text += "\nOther covers time outside listing and the five Rust phases, including file metadata transfer and filtering. It is calculated per sample before taking the median.\n";
-  return text + "\nStore transactions include reads and can overlap the commit phase. Missing phase measurements appear as —.\n" + resources;
+  text += "\nStore transactions include reads and can overlap the commit phase. Missing phase measurements appear as —.\n";
+  return text + "\nMedian sums of per-file latencies (ms). Concurrent operations overlap, so these sums can exceed elapsed hashing time.\n" + hashing + resources;
 }
 
 export function renderReport(input: Report | Comparison): string {

@@ -38,7 +38,7 @@ impl Client {
         )
         .unwrap()
         .into();
-        assert!(block_on(store::run(&self.0.tables, Op::reconcile([&update]))).unwrap());
+        assert!(block_on(store::run(&self.0.tables, Op::reconcile([update]))).unwrap());
     }
 }
 

@@ -161,7 +161,7 @@ where
         {
             return Err(H::invalid("Invalid sync update"));
         }
-        writer.run(Op::reconcile([&change])).await
+        writer.run(Op::reconcile([change])).await
     }
     async fn installed(&self, path: &str) -> Result<(), H::Error> {
         self.files

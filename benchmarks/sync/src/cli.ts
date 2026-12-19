@@ -31,7 +31,7 @@ export function options(args: string[], compare = false): BenchmarkOptions {
   const runtime = values.server ?? values.runtime ?? "node";
   if (runtime !== "node" && runtime !== "cloudflare") throw new Error(`Unknown server: ${runtime}`);
   const scenarios = selectScenarios(values.suite ?? "smoke", values.scenario);
-  if (values.suite && values.scenario && (values.suite === "reconcile") !== (scenarios[0].operation === "reconcile")) {
+  if (values.suite && values.scenario && (values.suite === "reconcile" || values.suite === "reconcile-tuning") !== (scenarios[0].operation === "reconcile")) {
     throw new Error("Cannot mix reconcile and transfer scenarios");
   }
   if (runtime !== "node" && scenarios.some(s => s.operation === "reconcile")) throw new Error("Reconcile runs locally with Node/Wasm");

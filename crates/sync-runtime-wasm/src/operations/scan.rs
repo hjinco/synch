@@ -47,11 +47,14 @@ impl sync_runtime::operations::ScanHost for Run {
     > {
         let scan = Scan::from(self.vault.clone());
         let cipher = crate::crypto::open_cipher(&scan)?;
+        let width = scan.workers();
+        #[cfg(feature = "test-support")]
+        let width = store.scan_hash_concurrency().or(width);
         let mut options = sync_runtime::reconcile::Options::new(
             scan.lookup(),
             scan.aliases(),
             scan.check_hidden(),
-            scan.workers(),
+            width,
         );
         let stages =
             sync_resources::memory::LocalStages::new(self.live.stages.as_ref(), js_sys::Date::now);

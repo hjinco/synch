@@ -274,6 +274,13 @@ type Scanner = Io<Listing>;
 impl Scan for Scanner {
     type Error = JsValue;
     type Local = Self;
+    fn metadata_concurrency(&self) -> usize {
+        #[cfg(feature = "test-support")]
+        if let Some(width) = self.tables.scan_metadata_concurrency() {
+            return width as usize;
+        }
+        8
+    }
     #[cfg(feature = "test-support")]
     fn phase(&self, name: &str) -> Result<(), JsValue> {
         if let Some(mark) = self.tables.reconcile_phase()? {

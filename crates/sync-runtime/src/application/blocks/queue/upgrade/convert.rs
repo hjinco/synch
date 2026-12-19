@@ -39,7 +39,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         // The digest establishes the length, not a reusable mtime.
         draft.local.local_mtime = None;
         next.local = Some(draft.local);
-        next.dirty = Some((&draft.dirty).into());
+        next.dirty = Some(draft.dirty.into());
         self.admit(path, true).await?;
         if let Some(name) = state.base.path.as_deref().filter(|name| *name != path) {
             self.admit(name, true).await?;

@@ -4,7 +4,7 @@ import { Device } from "./device";
 import type { Scenario } from "./profiles";
 
 export type Command =
-  | { type: "reconcile"; directory: string; fixture: Fixture }
+  | { type: "reconcile"; directory: string; fixture: Fixture; widths?: Scenario["widths"] }
   | { type: "init"; directory: string; baseUrl: string; cookie: string; vaultId: string; key: number[] }
   | { type: "queue"; paths: string[] }
   | { type: "sync" }
@@ -24,7 +24,7 @@ async function handle(command: Command) {
   }
   if (command.type === "reconcile") {
     const { measureReconcile } = await import("./reconcile");
-    return measureReconcile(command.directory, command.fixture);
+    return measureReconcile(command.directory, command.fixture, command.widths);
   }
   if (command.type === "close") {
     await device?.close();

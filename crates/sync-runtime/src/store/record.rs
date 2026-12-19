@@ -143,26 +143,26 @@ pub struct Mutation {
     pub created_at: f64,
 }
 
-impl From<&crate::mutation::Dirty> for Mutation {
-    fn from(dirty: &crate::mutation::Dirty) -> Self {
-        let pending = &dirty.pending;
+impl From<crate::mutation::Dirty> for Mutation {
+    fn from(dirty: crate::mutation::Dirty) -> Self {
+        let pending = dirty.pending;
         let blocked = dirty.blocked.as_ref();
         Self {
-            mutation_id: dirty.mutation_id.clone(),
-            entry_id: pending.entry_id.clone(),
+            mutation_id: dirty.mutation_id,
+            entry_id: pending.entry_id,
             op: pending.op,
             status: blocked.map(|b| b.status),
             blocked_reason: blocked.map(|b| b.blocked_reason.as_str().into()),
             blocked_encrypted_size_bytes: blocked.map(|b| b.blocked_encrypted_size_bytes),
             blocked_max_file_size_bytes: blocked.map(|b| b.blocked_max_file_size_bytes),
             base_revision: pending.base_revision,
-            base_v3: dirty.base_v3.clone(),
-            base_blob_id: dirty.base_blob_id.clone(),
-            base_hash: dirty.base_hash.clone(),
-            v3: pending.v3.clone(),
-            blob_id: pending.blob_id.clone(),
-            hash: pending.hash.clone(),
-            encrypted_metadata: pending.encrypted_metadata.clone(),
+            base_v3: dirty.base_v3,
+            base_blob_id: dirty.base_blob_id,
+            base_hash: dirty.base_hash,
+            v3: pending.v3,
+            blob_id: pending.blob_id,
+            hash: pending.hash,
+            encrypted_metadata: pending.encrypted_metadata,
             created_at: dirty.created_at,
         }
     }

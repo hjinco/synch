@@ -1,3 +1,6 @@
+import { webCryptoHost } from "../../src/crypto/web-crypto";
+import { listing } from "../../src/host/local";
+import { attachTestStore, testSessionRuntime } from "../support/platform";
 import { createDeferred } from "../support/clock/deferred";
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { describe, expect, vi } from "bun:test";
@@ -23,6 +26,60 @@ describe("Reconcile queueing", () => {
     await scan.reconcileOnce();
     expect(marks).toEqual(["loadEntriesMs", "selectionMs", "hashingMs", "read", "prepareChangesMs", "commitMs", "done"]);
     expect(await store.listDirtyEntries()).toHaveLength(1);
+  });
+
+  it.for(["success", "failure"])("drains bounded initial seals in listing order (%s)", async (kind, { store, onTestFinished }) => {
+    const files = Array.from({ length: 12 }, (_, i) => localFile(`${i}.md`, encodeUtf8(String(i))));
+    const contentRuntime = createTestContentRuntime();
+    const gate = createDeferred();
+    const started = createDeferred();
+    let calls = 0, active = 0, peak = 0;
+    const failure = new Error("seal failed");
+    const runtime = testSessionRuntime({
+      contentRuntime,
+      vault: {
+        ...listing({ contentRuntime, scanner: { listFiles: async () => files } }),
+        async seal(...args) {
+          const index = calls++;
+          peak = Math.max(peak, ++active);
+          try {
+            if (index === 1) await gate.promise;
+            if (index === 2) {
+              started.resolve();
+              if (kind === "failure") throw failure;
+            }
+            return await webCryptoHost.seal(...args);
+          } finally {
+            active--;
+          }
+        },
+      },
+    });
+    onTestFinished(() => runtime.dispose());
+    await attachTestStore(runtime, store);
+    const scan = runtime.reconcileOnce();
+    try {
+      await Promise.race([started.promise, scan]);
+      expect(peak).toBeGreaterThan(1);
+      expect(await store.readEntries(["all"])).toEqual([[]]);
+    } finally {
+      gate.resolve();
+    }
+    if (kind === "failure") {
+      await expect(scan).rejects.toBe(failure);
+      expect(calls).toBe(9);
+      expect(await store.readEntries(["all"])).toEqual([[]]);
+    } else {
+      expect((await scan).filesQueuedForUpsert).toBe(files.length);
+      const [rows] = await store.readEntries(["all"]);
+      expect(rows.map(row => row.localPath)).toEqual(files.map(file => file.path));
+      for (const mutation of await store.listDirtyEntries()) {
+        const row = rows.find(r => r.entryId === mutation.entryId)!;
+        expect(await decryptPendingMetadata(mutation)).toEqual({ path: row.localPath!, hash: row.localHash! });
+      }
+    }
+    expect(active).toBe(0);
+    expect(peak).toBeLessThanOrEqual(8);
   });
 
   it("passes only numeric stat fields from a host file to Wasm", async ({ store }) => {
