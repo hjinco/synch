@@ -89,7 +89,7 @@ impl mutation::Writer for Local<'_> {
 }
 
 impl Client {
-    fn queue(&self) -> queue::Queue<'_, Self, Memory, Self> {
+    pub(super) fn queue(&self) -> queue::Queue<'_, Self, Memory, Self> {
         queue::Queue {
             read_only: false,
             blocked: Default::default(),
@@ -545,6 +545,7 @@ fn incomplete_live_roots_and_tombstones_with_content_reject_the_page() {
 
 mod changes;
 mod moves;
+mod recovery;
 mod scan;
 
 #[test]

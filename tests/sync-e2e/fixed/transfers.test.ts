@@ -331,15 +331,13 @@ it("discards a late missing result from a stopped watcher", async () => {
   expect(await vault.readText(path)).toBe("original");
 });
 
-it.each(["complete", "partial", "edited"])("rechecks the %s destination after an ambiguous Wasm copy", async outcome => {
+it.each(["complete", "partial", "edited", "omitted", "superseded"])("rechecks the %s destination after an ambiguous Wasm copy", async outcome => {
   const remote = await createVault(server.baseUrl, session.cookie);
   const sender = await wasm(server.baseUrl, remote);
   const path = "copy.md";
   const text = "uploaded";
   sender.vault.seedText(path, text);
   expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
-  await sender.close();
-
   const first = await wasm(server.baseUrl, remote);
   const { vault, store } = first;
   const live = outcome === "partial" ? "up" : outcome === "edited" ? "new edit" : text;
@@ -354,14 +352,32 @@ it.each(["complete", "partial", "edited"])("rechecks the %s destination after an
   expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: 0 });
   await first.close();
 
+  // The installation journal can outlive the incremental listing.
+  const superseded = outcome === "superseded";
+  if (superseded) {
+    await sender.device.write(path, "latest");
+    expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+    Object.assign(vault, {
+      blockWrites: { create: true, replaceText: true },
+      canCompareTextForWrite: () => true,
+      writeTextIfUnchanged: async (name: string, expected: string, replacement: string) => {
+        if (await vault.readText(name) !== expected) return false;
+        await vault.writeText(name, replacement);
+        return true;
+      },
+    });
+  }
+  await sender.close();
+  const head = superseded ? 2 : 1;
+  if (outcome === "omitted" || superseded) await store.setCursor(head);
   const next = await wasm(server.baseUrl, remote, vault, store);
   await next.device.runtime.syncOnce(undefined);
   expect(copy).toHaveBeenCalledOnce();
-  expect(await vault.readText(path)).toBe(live);
-  const revision = outcome === "complete" ? 1 : 0;
+  expect(await vault.readText(path)).toBe(superseded ? "latest" : live);
+  const revision = live === text ? head : 0;
   expect(await store.readSyncConnection()).toMatchObject({ lastPulledCursor: revision });
   const [rows] = await store.readEntries(["all"]);
-  expect(rows).toMatchObject([{ baseRevision: revision, remoteRevision: 1 }]);
+  expect(rows).toMatchObject([{ baseRevision: revision, remoteRevision: head }]);
   expect(next.device.network.uploads).toHaveLength(0);
 });
 

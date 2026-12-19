@@ -49,6 +49,8 @@ export type EntryLookup =
   /** The record whose visible remote path, `remotePathKey`, is this one. */
   | { remotePath: string }
   | { mutationId: string }
+  /** V3 remote revisions ahead of their installed base, ordered by entry ID. */
+  | { installing: { after: string; limit: number } }
   /** Status "pending", ordered by `pendingCreatedAt` and entry ID. Skip `exclude`, then apply `limit`. */
   | { pending: { limit: number | null; exclude: string[] } }
   /** Page v2 size warnings in pending order, including records that predate reasons. */

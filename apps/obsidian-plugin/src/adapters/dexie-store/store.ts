@@ -17,6 +17,7 @@ import {
   METADATA_ID,
   MIN_PENDING_CREATED_AT,
   SyncDexieDatabase,
+  indexEntry,
   syncStoreDbName,
 } from "./database";
 import { openPlanScratch } from "./plan-index";
@@ -170,7 +171,7 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
         ).delete();
       }
       if (writes.remove.length) await this.db.entries.bulkDelete(writes.remove);
-      if (writes.put.length) await this.db.entries.bulkPut(writes.put);
+      if (writes.put.length) await this.db.entries.bulkPut(writes.put.map(indexEntry));
       if (writes.blobs.length) await this.db.blobs.bulkPut(writes.blobs);
       await this.applyProgressDelta(writes.progress);
       return true;
@@ -219,6 +220,10 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     const { entries } = this.db;
     const one = (row: EntryRecord | undefined) => row ? [row] : [];
     if (lookup === "all") return await entries.toArray();
+    if ("installing" in lookup) {
+      const { after, limit } = lookup.installing;
+      return await entries.where("installingId").above(after).limit(limit).toArray();
+    }
     if ("id" in lookup) return one(await entries.get(lookup.id));
     if ("localPath" in lookup) return one(await entries.where("localPathKey").equals(lookup.localPath).first());
     if ("remotePath" in lookup) return one(await entries.where("remotePathKey").equals(lookup.remotePath).first());

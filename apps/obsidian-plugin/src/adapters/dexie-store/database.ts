@@ -14,6 +14,21 @@ const V1_ENTRIES_SCHEMA =
 export const METADATA_ID = "sync";
 export const MIN_PENDING_CREATED_AT = 0;
 
+const entriesV4 = "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]";
+
+// A sparse index keeps each incremental pull independent of vault size.
+type IndexedEntry = EntryRecord & { installingId?: string };
+
+function installing(row: EntryRecord): boolean {
+  return row.remoteKnown && row.remoteV3 != null && row.remoteRevision > row.baseRevision;
+}
+
+export function indexEntry(row: IndexedEntry): IndexedEntry {
+  if (installing(row)) row.installingId = row.entryId;
+  else delete row.installingId;
+  return row;
+}
+
 export class SyncDexieDatabase extends Dexie {
   uploadParts!: Table<{ entryId: string; mutation: string; part: string; value: string }, [string, string, string]>;
   planObjects!: Table<ScratchRow, [string, string]>;
@@ -48,12 +63,15 @@ export class SyncDexieDatabase extends Dexie {
     this.version(2).stores({ deferredFiles: "&entryId" });
     this.version(3).stores({ textMerges: "&entryId" });
     this.version(4).stores({
-      entries: "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]",
+      entries: entriesV4,
       blobs: "&blobId",
     });
     // Optional v3 entry fields need no eager rewrite of existing records.
     this.version(5).stores({ planObjects: "[plan+id],[plan+fingerprint],expiresAt" });
     this.version(6).stores({ uploadParts: "[entryId+mutation+part]" });
+    this.version(7).stores({ entries: entriesV4 + ",installingId" }).upgrade(async tx => {
+      await tx.table<IndexedEntry>("entries").filter(installing).modify(row => { indexEntry(row); });
+    });
   }
 }
 

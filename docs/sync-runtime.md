@@ -654,6 +654,13 @@ A verified installation or rename recovered from its journal can
 finish without repeating the write. Keep the first unresolved sequence
 pending while processing later independent entries.
 
+On v3, [recover pending installations](sync-v3.md#interruption-and-installation)
+from the entry index even if the incremental listing is empty. Before
+settling a superseded installation, persist the newer revision in the
+deferred file store. This protects the interval between two entry commits
+when the cursor already covers both. V2 host write recovery remains
+separate. The CLI retains completed trash captures until manual cleanup.
+
 The [Obsidian move handler](../apps/obsidian-plugin/src/adapters/verified-move.ts)
 captures the source under a fresh name in a revision-specific vault trash
 folder. It checks the captured bytes before copying to an absent destination.

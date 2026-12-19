@@ -236,6 +236,25 @@ impl Host for Client {
     fn now(&self) -> f64 {
         self.0.now.get() as f64
     }
+    async fn restore_capture(
+        &self,
+        path: &str,
+        hash: &str,
+        revision: Revision,
+    ) -> Result<bool, String> {
+        let capture = format!(".trash/synch-{}-{}", revision.entry_id, revision.revision);
+        let files = self.writer().files.borrow();
+        let Some(bytes) = files.get(&capture) else {
+            return Ok(false);
+        };
+        if files.contains_key(path) || digest(&FileDigest::of(bytes).sha256) != hash {
+            return Ok(false);
+        }
+        let bytes = bytes.clone();
+        drop(files);
+        self.write_at(path, &bytes);
+        Ok(true)
+    }
     fn writer(&self) -> &MemoryWriter {
         &self.0.writer
     }

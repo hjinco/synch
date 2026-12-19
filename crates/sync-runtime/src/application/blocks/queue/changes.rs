@@ -4,6 +4,7 @@ use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
 use download::RevisionMetadata;
 mod plan;
+mod recovery;
 use plan::{Plan, plan_change};
 
 pub(super) enum Action {
@@ -22,6 +23,7 @@ impl Action {
 enum Incoming<'a> {
     File(&'a Remote, &'a Target),
     Deletion,
+    Recorded,
     LegacyDeletion { marked: bool },
 }
 
@@ -242,7 +244,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if record.dirty && !record.has_pending() {
             return Ok(Action::Defer);
         }
-        let state = record.state();
+        let mut state = record.state();
         // An edit may have arrived after the initial pending-change check.
         // Never turn it into a merge or a conflict copy on a replica.
         if self.read_only && state.dirty.is_some() {
@@ -250,6 +252,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         if !state.keys_available(blocks.version) {
             return Ok(Action::Defer);
+        }
+        // A move may leave a durable vacancy. Resolve that vacancy under
+        // a fresh snapshot before handing the head to the ordinary planner.
+        while let Some(old) = state.remote.as_ref().filter(|old| {
+            old.v3.is_some() && state.base.revision < old.revision && old.revision < row.revision
+        }) {
+            if !Box::pin(self.recover_install(&state, old, &row)).await? {
+                return Ok(Action::Defer);
+            }
+            let Some(current) = store::by_id(blocks.tables, &row.entry_id)
+                .await
+                .map_err(Into::into)?
+            else {
+                return Ok(Action::Defer);
+            };
+            if current.remote_revision == old.revision
+                && current.base_revision < old.revision
+                && (state.local.is_none() || current.local_known || current.dirty)
+            {
+                return Ok(Action::Defer);
+            }
+            state = current.state();
+            if !state.keys_available(blocks.version)
+                || current.dirty && (!current.has_pending() || self.read_only)
+            {
+                return Ok(Action::Defer);
+            }
         }
         let pending =
             (state.dirty.is_some() && row.revision > state.base.revision).then(|| path.to_owned());
@@ -298,9 +327,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && state.base.path.as_deref() == Some(path)
             && host.config_path(path)? == rules::ConfigPath::Enabled;
         let plan = plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?;
+        let recorded = matches!(incoming, Incoming::Recorded);
         let incoming = match incoming {
             Incoming::File(remote, target) => Some((remote, target)),
-            Incoming::Deletion | Incoming::LegacyDeletion { .. } => None,
+            Incoming::Deletion | Incoming::LegacyDeletion { .. } | Incoming::Recorded => None,
         };
         let base = state.base.path.as_deref().unwrap_or(path).to_owned();
         let source = state
@@ -498,6 +528,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         if moved
             && replacing
+            && !recorded
             && replay
             && (!matches!(plan, Plan::Conflict(_)) || source == install_path)
             && writer.exists(install_path).await?
@@ -521,6 +552,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 }
             }
             return blocks.finish_moved(state, row, install_path).await;
+        }
+        if recorded && exists {
+            return Ok(Action::Defer);
         }
         if let Plan::Acknowledge { same } = plan {
             if !same && exists

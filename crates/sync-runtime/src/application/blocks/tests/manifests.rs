@@ -911,13 +911,20 @@ fn lease_expiry_during_an_append_discards_the_attempt_even_after_the_last_get() 
         assert_eq!(reader.state().base.revision, 0);
         assert_eq!(reader.budget().usage().reserved, 0.);
         store.stall_append_at.set(0);
-        crate::test_support::run_ready(reader.blocks().install(&remote)).unwrap();
+        let restarted = Client::with_budget(&s, pricing::mobile(64 << 20));
+        reader.0.tables.reopen_into(&restarted.0.tables);
+        restarted.0.next.set(600);
+        assert_eq!(restarted.state().remote.unwrap().revision, 1);
+        s.page(12, false);
+        s.page(12, true);
+        crate::test_support::run_ready(restarted.queue().pull(None)).unwrap();
+        assert_eq!(restarted.0.cursor.get(), 12);
         assert_eq!(
             store.requests.borrow()[request],
             *remote.content_ref.root_id()
         );
         assert_ne!(store.reads.borrow()[0], store.reads.borrow()[1]);
-        assert_eq!(reader.writer().files.borrow()[PATH], bytes);
+        assert_eq!(restarted.writer().files.borrow()[PATH], bytes);
     }
 }
 

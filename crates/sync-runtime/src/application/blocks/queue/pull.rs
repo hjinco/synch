@@ -1,11 +1,15 @@
 use super::{selection::Replay, *};
 use crate::{application::pull::PullStore, pull::SelectionStore};
 use futures_util::{StreamExt, stream};
+use std::collections::BTreeMap;
 
 struct Pull {
     target: Option<u64>,
     replay: Replay,
     progress: Progress,
+    // Only IDs and lower bounds survive the bounded local lookup.
+    installs: BTreeMap<String, u64>,
+    install_gap: Option<u64>,
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
@@ -21,6 +25,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let cursor = self.store.cursor().await?;
         let mut run = Pull {
             target: None,
+            installs: if ids.is_none() {
+                self.pending_installs().await?
+            } else {
+                BTreeMap::new()
+            },
+            install_gap: None,
             replay: Replay::load(self, ids.is_none()).await?,
             progress: Progress {
                 total_known: false,
@@ -38,6 +48,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             }
         } else {
             let deferred = self.pages(cursor, None, &mut run).await?;
+            self.replay_installs(cursor, &mut run).await?;
+            let deferred = deferred.into_iter().chain(run.install_gap).min();
             if !run.replay.missing.is_empty() {
                 return Err(H::invalid("Missing deferred file in v3 snapshot"));
             }
@@ -57,6 +69,66 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         (self.report)(run.progress)
     }
 
+    async fn pending_installs(&self) -> Result<BTreeMap<String, u64>, H::Error> {
+        let mut installs = BTreeMap::new();
+        let mut after = String::new();
+        loop {
+            self.check()?;
+            let lookup = Lookup::Installing {
+                after: after.clone(),
+                limit: PAGE as u32,
+            };
+            let rows = store::read_checked(self.blocks.tables, &[lookup])
+                .await
+                .map_err(Into::into)?
+                .pop()
+                .unwrap();
+            let count = rows.len();
+            for row in rows {
+                if count > PAGE
+                    || row.entry_id <= after
+                    || !row.remote_known
+                    || row.remote_v3.is_none()
+                    || row.remote_revision <= row.base_revision
+                {
+                    return Err(H::invalid("Invalid installation index"));
+                }
+                after.clone_from(&row.entry_id);
+                installs.insert(row.entry_id, row.remote_revision);
+            }
+            if count < PAGE {
+                return Ok(installs);
+            }
+        }
+    }
+
+    // Wait for the entire incremental listing. A later page can carry the
+    // current head, so do not fetch or publish the same revision twice.
+    async fn replay_installs(&self, cursor: u64, run: &mut Pull) -> Result<(), H::Error> {
+        while !run.installs.is_empty() {
+            self.check()?;
+            let ids: Vec<_> = run.installs.keys().take(PAGE).cloned().collect();
+            let request = Request {
+                since_cursor: 0,
+                target_cursor: run.target,
+                after: None,
+                limit: PAGE,
+                entry_ids: Some(ids.clone()),
+            };
+            let page = self.list(&request, cursor).await?;
+            if page.has_more || page.entries.len() != ids.len() {
+                // An absent ID is not a tombstone. Its verified source must
+                // remain protected until a server revision can settle it.
+                return Err(H::invalid("Missing installation in v3 snapshot"));
+            }
+            self.apply_page(page.entries, &mut None, run).await?;
+            if ids.iter().any(|id| run.installs.contains_key(id)) {
+                return Err(H::invalid("Incomplete installation replay"));
+            }
+        }
+        Ok(())
+    }
+
     fn applied(
         &self,
         entry: Id,
@@ -70,6 +142,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             Err(e) if self.blocks.host.deferred_snapshot(&e) || H::staging_full(&e) => false,
             result => result?,
         };
+        if !run.installs.is_empty() && run.installs.remove(&entry.to_string()).is_some() && !applied
+        {
+            run.install_gap = Some(run.install_gap.map_or(seq, |first| first.min(seq)));
+        }
         if !applied {
             // Completions can arrive out of order. Keep the earliest gap.
             *deferred = Some(deferred.map_or(seq, |first| first.min(seq)));
@@ -205,6 +281,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             self.check()?;
             let seq = item.updated_seq;
             let entry = item.entry_id;
+            if !run.installs.is_empty()
+                && run
+                    .installs
+                    .get(&entry.to_string())
+                    .is_some_and(|&rev| item.revision < rev)
+            {
+                return Err(H::invalid("Stale installation revision"));
+            }
             if self.blocks.coordinator.recovery_pending(&entry.to_string()) {
                 self.applied(entry, seq, Ok(false), deferred, run)?;
                 continue;

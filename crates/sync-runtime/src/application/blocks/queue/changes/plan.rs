@@ -34,25 +34,11 @@ pub(super) fn plan_change(
     }
     let base_path = base.path.as_deref().unwrap_or(path);
     let replay = state.remote.as_ref() == Some(row);
-    // Publication may have stopped after the local edit was safely
-    // detached. A newer revision can fill the same vacancy. The install
-    // path rechecks ownership and never overwrites an occupied path.
-    if base_path == path
-        && state.local.is_none()
-        && state.dirty.is_none()
-        && state.remote.as_ref().is_some_and(|r| {
-            !r.deleted
-                && r.path == row.path
-                && r.v3.is_some()
-                && base.revision < r.revision
-                && r.revision < row.revision
-        })
+    // A journaled vacancy can follow a move. The install path rechecks
+    // ownership and never overwrites an occupied destination.
+    if replay && !row.deleted && row.v3.is_some() && state.local.is_none() && state.dirty.is_none()
     {
-        return Ok(if row.deleted {
-            Plan::Acknowledge { same: false }
-        } else {
-            Plan::Finish(Action::Install)
-        });
+        return Ok(Plan::Finish(Action::Install));
     }
     // V2 released the remote path when recording an excluded move.
     // Only a marked legacy deletion can use the still-installed source.

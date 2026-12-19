@@ -33,6 +33,14 @@ export async function moveVerified(
           || !await matches(capture)) return false;
     }
 
+    // A superseded replacement may need the locally chosen name back.
+    // Keep the original for writes through handles opened before capture.
+    if (to === from) {
+      return !starting && allowed() && !signal?.aborted
+        && await copyIfAbsent(storage, capture, from)
+        && await matches(from) && await matches(capture);
+    }
+
     let restore = starting;
     let captured = false;
     try {

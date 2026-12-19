@@ -137,6 +137,11 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
     const rows = [...this.entries.values()];
     const where = (match: (row: EntryRecord) => boolean) => rows.filter(match).map((row) => structuredClone(row));
     if (lookup === "all") return where(() => true);
+    if ("installing" in lookup) {
+      const { after, limit } = lookup.installing;
+      return where(row => row.entryId > after && row.remoteKnown && row.remoteV3 != null && row.remoteRevision > row.baseRevision)
+        .sort((a, b) => a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0).slice(0, limit);
+    }
     if ("id" in lookup) return where((row) => row.entryId === lookup.id);
     if ("localPath" in lookup) return where((row) => row.localPathKey === lookup.localPath);
     if ("remotePath" in lookup) return where((row) => row.remotePathKey === lookup.remotePath);

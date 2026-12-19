@@ -101,9 +101,10 @@ impl Vault {
         revision: sync_content::v3::Revision,
     ) -> Result<bool> {
         let source = self.target(from)?;
+        let restore = to == Some(from);
         let destination = match to {
-            Some(path) => self.target(path)?,
-            None => {
+            Some(path) if !restore => self.target(path)?,
+            _ => {
                 let dir = self.path(".trash")?;
                 if !dir.try_exists()? {
                     crate::app_data::private_dir(&dir)?;
@@ -115,6 +116,16 @@ impl Vault {
                 ))?
             }
         };
+        // Restore only this journal's original into an absent name. A
+        // concurrent save stays at the live name or in the capture.
+        if restore {
+            return Ok(!source.try_exists()?
+                && regular_file(&destination)?
+                && source::captured_hash(&destination)? == hash
+                && moves::move_if_absent(&destination, &source)?
+                && regular_file(&source)?
+                && source::captured_hash(&source)? == hash);
+        }
         if !regular_file(&source)? {
             return Ok(!source.try_exists()?
                 && regular_file(&destination)?
@@ -562,6 +573,7 @@ mod tests {
         fs::remove_file(&to).unwrap();
         assert!(!rename(&hash(b"previous")));
         assert_eq!(fs::read(&from).unwrap(), b"original");
+        let mut handle = fs::OpenOptions::new().append(true).open(&from).unwrap();
         assert!(rename(&expected));
         assert!(rename(&expected));
         for _ in 0..2 {
@@ -571,14 +583,55 @@ mod tests {
             );
         }
         assert!(!to.exists());
-        assert_eq!(
-            fs::read(
-                temp.path()
-                    .join(format!(".trash/synch-{}-2", revision.entry_id))
-            )
-            .unwrap(),
-            b"original"
+        let capture = temp
+            .path()
+            .join(format!(".trash/synch-{}-2", revision.entry_id));
+        assert_eq!(fs::read(&capture).unwrap(), b"original");
+        assert!(
+            !v.move_checked("other.md", Some("other.md"), &hash(b"wrong"), revision)
+                .unwrap()
         );
+        fs::write(&to, b"new occupant").unwrap();
+        assert!(
+            !v.move_checked("other.md", Some("other.md"), &expected, revision)
+                .unwrap()
+        );
+        assert_eq!(fs::read(&to).unwrap(), b"new occupant");
+        fs::remove_file(&to).unwrap();
+        assert!(
+            v.move_checked("other.md", Some("other.md"), &expected, revision)
+                .unwrap()
+        );
+        assert_eq!(fs::read(&to).unwrap(), b"original");
+        assert!(
+            v.move_checked("other.md", None, &expected, revision)
+                .unwrap()
+        );
+        // A handle opened before the rename can still change the capture.
+        std::io::Write::write_all(&mut handle, b" late save").unwrap();
+        drop(handle);
+        let other = temp.path().join(".trash/keep");
+        fs::write(&other, b"unrelated").unwrap();
+        let reopened = Vault::new(temp.path(), temp.path()).unwrap();
+        for _ in 0..2 {
+            reopened.recover_writes().unwrap();
+            assert_eq!(fs::read(&capture).unwrap(), b"original late save");
+            assert!(
+                !reopened
+                    .move_checked("other.md", None, &expected, revision)
+                    .unwrap()
+            );
+        }
+        // User cleanup is final. Missing proof cannot authorize a replay.
+        fs::remove_file(&capture).unwrap();
+        reopened.recover_writes().unwrap();
+        assert!(
+            !reopened
+                .move_checked("other.md", None, &expected, revision)
+                .unwrap()
+        );
+        assert!(!capture.exists());
+        assert_eq!(fs::read(other).unwrap(), b"unrelated");
     }
 
     fn staged(vault: &Vault, path: &str, captured: &[u8], expected: &[u8]) -> PathBuf {

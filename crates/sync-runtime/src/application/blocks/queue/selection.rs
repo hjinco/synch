@@ -141,6 +141,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !self.store.deferred() {
             return Ok(false);
         }
+        let install = record.filter(|row| {
+            row.remote_known && row.remote_v3.is_some() && row.remote_revision > row.base_revision
+        });
         let local = record.and_then(|row| row.local_path.as_deref());
         let excluded = if self.excluded(path).await? {
             path
@@ -157,7 +160,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && self.excluded(local).await?
         {
             local
+        } else if let Some(old) = install
+            .filter(|r| !r.remote_deleted)
+            .and_then(|r| r.remote_path.as_deref())
+            && old != path
+            && Some(old) != local
+            && self.excluded(old).await?
+        {
+            old
         } else {
+            // Finishing an older move can clear its installation index
+            // before the new head is durable. Keep a separate retry across
+            // that window, even when the cursor already covers this head.
+            if install.is_some_and(|old| old.remote_revision < revision.revision) {
+                let marker = Marker {
+                    entry_id: revision.entry_id.to_string(),
+                    path: path.into(),
+                    revision: revision.revision,
+                };
+                self.store
+                    .save_selection(std::slice::from_ref(&marker))
+                    .await?;
+                replay.protect(revision.entry_id, marker);
+                self.selection.remember(true);
+            }
             return Ok(false);
         };
         if record.is_some_and(|row| row.base_revision > revision.revision) {

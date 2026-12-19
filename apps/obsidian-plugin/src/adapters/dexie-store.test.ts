@@ -126,6 +126,9 @@ describe("DexieSyncStore", () => {
 
     const reopened = await createDexieSyncStore(plugin);
     onTestFinished(() => reopened.close());
+    const installing = (after = "") => reopened.readEntries([{ installing: { after, limit: 1 } }]);
+    expect(await installing()).toMatchObject([[{ entryId, remoteRevision: 42 }]]);
+    expect(await installing(entryId)).toEqual([[]]);
     expect(await reopened.getEntryById("legacy")).toEqual(legacy);
     expect(await getEntryStateById(reopened, entryId)).toMatchObject({
       remote: { v3: manifest }, base: { path, v3: baseV3 }, local: { v3 }, dirty: mutation,
@@ -143,6 +146,8 @@ describe("DexieSyncStore", () => {
     expect(cleared).not.toHaveProperty("pendingV3");
     expect(cleared).not.toHaveProperty("pendingBaseV3");
     expect(cleared.baseV3).toEqual(baseV3);
+    await clearRemoteState(reopened, entryId);
+    expect(await installing()).toEqual([[]]);
   });
 
   it("keeps upload parts across reopen and retires them with their pending mutation", async () => {
@@ -367,6 +372,30 @@ describe("DexieSyncStore", () => {
       base: before?.base, local: before?.local, dirty: before?.dirty, remote: { revision: 1 },
     });
     expect(await store.deferredFiles?.get(original.entryId)).toEqual(marker);
+  });
+
+  it("indexes unfinished v3 installations on upgrade without claiming v2 or completed entries", async () => {
+    const plugin = createPlugin();
+    const name = syncStoreDbName(getOrCreateLocalVaultId(plugin));
+    const old = new Dexie(name);
+    old.version(6).stores({
+      entries: "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]",
+      metadata: "&id", blobs: "&blobId", deferredFiles: "&entryId", textMerges: "&entryId",
+      planObjects: "[plan+id],[plan+fingerprint],expiresAt", uploadParts: "[entryId+mutation+part]",
+    });
+    const entryId = "00000000-0000-4000-8000-00000000000b";
+    const pending = {
+      ...createEmptyEntryRecord(entryId), remoteKnown: true, remoteRevision: 3, remoteDeleted: true,
+      remoteV3: { metadataKeyVersion: 1, contentKeyVersion: null, length: null, contentRef: null },
+    };
+    await old.table("entries").bulkPut([
+      pending, { ...pending, entryId: "complete", baseRevision: 3 },
+      { ...pending, entryId: "v2", remoteV3: null },
+    ]);
+    old.close();
+    const db = new SyncDexieDatabase(name);
+    onTestFinished(() => db.close());
+    expect(await db.entries.orderBy("installingId").primaryKeys()).toEqual([entryId]);
   });
 
   it("preserves the v1 checkpoint and persists deferred files independently of applied revisions", async () => {

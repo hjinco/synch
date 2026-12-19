@@ -208,6 +208,13 @@ pub(super) fn lookups(db: &Connection, lookups: &[Lookup]) -> Result<Vec<Vec<Rec
                     limit.map(i64::from).unwrap_or(-1).into(),
                 ],
             ),
+            Lookup::Installing { after, limit } => (
+                select_record!(
+                    "WHERE remote_known=1 AND remote_v3 IS NOT NULL
+                    AND remote_revision>base_revision AND id>? ORDER BY id LIMIT ?"
+                ),
+                vec![after.clone().into(), i64::from(*limit).into()],
+            ),
             Lookup::All => (select_record!("ORDER BY id"), vec![]),
         };
         let mut statement = db.prepare_cached(query)?;

@@ -59,10 +59,20 @@ impl Memory {
                 record.pending_status == Some(Status::Blocked)
                     && record.pending_blocked_reason.as_ref() == Some(reason)
             }
+            Lookup::Installing { after, .. } => {
+                record.entry_id > *after
+                    && record.remote_known
+                    && record.remote_v3.is_some()
+                    && record.remote_revision > record.base_revision
+            }
             Lookup::All => true,
         };
         let mut found: Vec<Record> = entries.values().filter(matches).cloned().collect();
         let limit = match lookup {
+            Lookup::Installing { limit, .. } => {
+                found.truncate(*limit as usize);
+                return found;
+            }
             Lookup::Pending { limit, .. } => *limit,
             Lookup::SizeBlocked { limit, .. } => Some(*limit),
             _ => return found,

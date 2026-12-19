@@ -186,6 +186,20 @@ fn v3_references_survive_lookups_scans_and_overwrites() {
     put(&db, std::slice::from_ref(&record)).unwrap();
     let found = lookups(&db, &[Lookup::Id(id.into())]).unwrap();
     assert_eq!(found[0], std::slice::from_ref(&record));
+    let installs = |after: &str| {
+        lookups(
+            &db,
+            &[Lookup::Installing {
+                after: after.into(),
+                limit: 1,
+            }],
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+    };
+    assert_eq!(installs(""), std::slice::from_ref(&record));
+    assert!(installs(id).is_empty());
     let mut scanned = scan(&db).unwrap();
     let entry = scanned.pop().unwrap();
     assert_eq!(entry.local.unwrap().v3, record.local_v3);
@@ -196,6 +210,7 @@ fn v3_references_survive_lookups_scans_and_overwrites() {
         ..edited_file()
     };
     put(&db, std::slice::from_ref(&legacy)).unwrap();
+    assert!(installs("").is_empty());
     assert_eq!(lookups(&db, &[Lookup::All]).unwrap()[0], [legacy]);
     for invalid in [
         "null",

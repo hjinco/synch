@@ -222,6 +222,17 @@ pub trait Host: Clone + 'static {
         }
         Ok(!writer.exists(from).await?)
     }
+    /// An interrupted replacement may have captured a local rename before
+    /// installing any bytes. Equal paths request recovery into a vacant
+    /// source. Hosts without a verified capture must decline the operation.
+    async fn restore_capture(
+        &self,
+        path: &str,
+        hash: &str,
+        revision: Revision,
+    ) -> Result<bool, Self::Error> {
+        self.move_checked(path, Some(path), hash, revision).await
+    }
     /// Only a failure before publication can defer an individual download.
     fn staging_full(_error: &Self::Error) -> bool {
         false
@@ -515,7 +526,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 || [
                     r.local_path.as_deref(),
                     r.remote_path.as_deref().filter(|_| !r.remote_deleted),
-                    r.base_path.as_deref(),
+                    // Once a move has durably detached the source, a
+                    // pending create owns only the remote destination.
+                    r.base_path.as_deref().filter(|_| {
+                        r.local_known
+                            || r.dirty
+                            || r.remote_v3.is_none()
+                            || r.remote_revision <= r.base_revision
+                    }),
                 ]
                 .into_iter()
                 .flatten()

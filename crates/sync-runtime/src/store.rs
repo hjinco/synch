@@ -94,6 +94,11 @@ pub enum Lookup {
     },
     /// Blocked mutations with this reason.
     Blocked(String),
+    /// Unfinished v3 installations, ordered by entry ID after an exclusive bound.
+    Installing {
+        after: String,
+        limit: u32,
+    },
     All,
 }
 

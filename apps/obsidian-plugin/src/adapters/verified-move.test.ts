@@ -144,3 +144,20 @@ it("keeps an ambiguous partial rename copy and restores the original without rep
   expect(await storage.read(from)).toBe("base");
   expect(await storage.read(target)).toBe("ba");
 });
+
+it("restores a captured local rename only to its vacant name", async () => {
+  const { storage, move } = await setup();
+  expect(await move(null)).toBe(true);
+  const { files } = await storage.list(dir);
+  await storage.write(from, "new");
+  expect(await move(from)).toBe(false);
+  expect(await storage.read(from)).toBe("new");
+  await storage.remove(from);
+  await storage.write(files[0], "edit");
+  expect(await move(from)).toBe(false);
+  expect(await storage.exists(from)).toBe(false);
+  await storage.write(files[0], "base");
+  expect(await move(from)).toBe(true);
+  expect(await storage.read(from)).toBe("base");
+  expect(await storage.read(files[0])).toBe("base");
+});

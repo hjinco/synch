@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E17** alongside
+[engine integration TODO](#engine-integration-todo) at **E18** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -191,13 +191,13 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   interrupt scanning, dispatch and commit. [Declaration tests](../crates/sync-runtime/src/application/blocks/tests/manifests/journal.rs)
   cover lost replies and mismatched cursors. A [Wasm restart](../tests/sync-e2e/fixed/transfers.test.ts)
   checks a same-size save with an unchanged timestamp.
-- [ ] **E17. Recover installations outside the next listing.** Reopen
-  [pending installs, moves and conflict copies](#interruption-and-installation)
-  when the next page omits the entry or a newer revision supersedes it.
-  Test an expired lease, a partial destination and a later external save.
-  Publish at most once, avoid duplicate copies and keep the cursor before
-  the first unresolved change.
-  Define and test retention and cleanup for recovered CLI files in `.trash`.
+- [x] **E17. Recover installations outside the next listing.** The
+  [installation journal](#interruption-and-installation) reopens omitted
+  entries and reconciles superseded revisions. [Restart tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/recovery.rs)
+  cover interrupted moves, conflict copies, partial writes, later saves
+  and a second interruption between revisions. [Manifest tests](../crates/sync-runtime/src/application/blocks/tests/manifests.rs)
+  exercise lease expiry. [CLI tests](../crates/sync-native/src/vault/conditional.rs)
+  cover trash retention, late writes and manual cleanup.
 - [ ] **E18. Verify the integrated engine.** Extend the [fixed suite](../tests/sync-e2e/fixed/transfers.test.ts)
   with a CLI and an Obsidian peer sharing a vault. Start on v2, take one
   peer offline, switch to v3, reconnect and interrupt a transfer. After
@@ -542,17 +542,35 @@ publication and on retry. A copy error can leave a complete file, a prefix
 or a later save. Only a matching digest finishes the journal. A remote
 rename or deletion keeps the captured original in vault trash.
 
-Recover pending installs that fall outside the next incremental
-[listing](../crates/sync-runtime/src/application/blocks/queue/pull.rs).
-Reconcile revisions that are no longer available. Retry individual failed
-block GETs only under a valid lease.
+For v3 the local entry is the journal. A known v3 remote revision ahead of
+the installed base marks an unfinished operation. [SQLite](../crates/sync-native/src/store/schema.sql)
+and [Dexie](../apps/obsidian-plugin/src/adapters/dexie-store/database.ts)
+index those entries. A full [pull](../crates/sync-runtime/src/application/blocks/queue/pull.rs)
+reads the index in batches of 100. After the last incremental page, request
+only the missing IDs against the same snapshot. An absent ID or an older
+revision cannot clear an intent. Keep the checkpoint before the first
+unresolved sequence and retry older work even at an unchanged cursor.
 
-Recover interrupted moves and conflict copies when the server has already
-advanced beyond the revision recorded in the entry. Integrate them with the
-[installation journal](../crates/sync-runtime/src/recovery/host/install.rs)
-and [crash recovery](../crates/sync-runtime/src/recovery/host/replay.rs).
-Exercise saves through open file handles and scans between the move and the
-entry transaction on actual devices.
+When a newer authenticated head supersedes an intent, save a retry marker
+before settling the old revision. [Recovery](../crates/sync-runtime/src/application/blocks/queue/changes/recovery.rs)
+checks ownership, paths and live digests under the resource budget. An
+unchanged source can retry against the new head. Finish a verified move
+or publication once and adopt a matching conflict copy in the same entry
+transaction. A locally renamed file may need its verified original back
+from trash before applying the new edit. Restore it only into a vacant
+name. Leave a partial destination, an external save or a changed capture
+untouched. Clear the marker after the new head is applied.
+
+The [CLI](../crates/sync-native/src/vault/conditional.rs) retains completed
+captures at `.trash/synch-<entry-id>-<revision>` until manual cleanup.
+A writer with an open handle can still save there after a move. Inspect
+these files after sync finishes before emptying trash. A missing capture
+cannot prove completion of an interrupted move. Test open handles and scans
+between publication and the entry transaction on actual devices in V09.
+
+An expired read lease discards the private stage. Restart the transfer with
+a fresh lease. [Resuming a verified prefix](sync-download-resume.md) remains
+separate work.
 
 ## 10. Scaling metadata independently of bytes
 
