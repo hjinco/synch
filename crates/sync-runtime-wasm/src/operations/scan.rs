@@ -16,8 +16,21 @@ extern "C" {
     fn workers(this: &Scan) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
     fn list(this: &Scan) -> Result<js_sys::Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(super) fn deleted(this: &Scan, paths: Vec<String>) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, getter, js_name = scanEvents)]
+    fn scan_events(this: &Scan) -> Option<crate::diagnostics::Sink>;
+}
+
+impl Scan {
+    pub(super) fn deleted(&self, paths: Vec<String>) -> Result<(), JsValue> {
+        if let Some(sink) = self.scan_events() {
+            for path in paths {
+                sink.emit(&serde_json::json!({
+                    "type": "local_file_queued", "operation": "delete", "source": "scan", "path": path
+                }))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl sync_runtime::operations::ScanHost for Run {

@@ -1,5 +1,5 @@
 //! Direct callbacks on the application object supplied by Obsidian or the CLI.
-use crate::{connection::Io, local::encode, scheduler::Run};
+use crate::{connection::Io, diagnostics::Sink, scheduler::Run};
 use js_sys::{Function, Promise};
 use sync_runtime::scheduler::status::Notice;
 use wasm_bindgen::prelude::*;
@@ -19,10 +19,7 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name=onSyncError)]
     pub(crate) fn error(this: &App, error: &JsValue, phase: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter)]
-    fn diagnostics(this: &App) -> Diagnostics;
-    type Diagnostics;
-    #[wasm_bindgen(method, catch)]
-    fn record(this: &Diagnostics, event: JsValue) -> Result<(), JsValue>;
+    fn diagnostics(this: &App) -> Sink;
     #[wasm_bindgen(method)]
     fn offline(this: &Io) -> bool;
     #[wasm_bindgen(method, getter, js_name=onSyncTerminalStop)]
@@ -51,7 +48,7 @@ impl App {
     }
 
     pub(crate) fn record(&self, event: &impl serde::Serialize) -> Result<(), JsValue> {
-        self.diagnostics().record(encode(event)?)
+        self.diagnostics().emit(event)
     }
 
     pub(crate) fn send(&self, callback: Option<Function>, value: &JsValue) -> Result<(), JsValue> {

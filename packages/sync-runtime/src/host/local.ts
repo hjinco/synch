@@ -41,7 +41,7 @@ export interface SyncResult {
 export interface ScanDeps extends SyncContentRuntimeDeps {
   hashConcurrency?: number;
   scanner: SyncVaultScanner;
-  diagnostics?: Pick<SyncDiagnostics, "record">;
+  diagnostics?: Pick<SyncDiagnostics, "record" | "recordFormatted">;
 }
 
 export type ReconcileOnceResult = ScanResult;
@@ -71,11 +71,7 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
     ...pathAccess(scanner),
     lookup: !!scanner.lookupFile,
     hashConcurrency: deps.hashConcurrency,
-    deleted(paths: string[]) {
-      for (const path of paths) {
-        deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
-      }
-    },
+    scanEvents: deps.diagnostics,
     async list(): Promise<ScanIO> {
       const listed = await scanner.listFiles();
       const config = await configFiles?.() ?? [];

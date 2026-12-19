@@ -26,6 +26,7 @@ export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentR
   const timers = hostTimers();
   const events = {
     record: (event: SyncDiagnosticEvent) => deps.diagnostics.record(event),
+    ...(deps.diagnostics.recordFormatted && { recordFormatted: deps.diagnostics.recordFormatted.bind(deps.diagnostics) }),
     flush: async () => { await deps.diagnostics.flush?.(); },
   };
   const lookupFile = vault.lookupFile?.bind(vault);

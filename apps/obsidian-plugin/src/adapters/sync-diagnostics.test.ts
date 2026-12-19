@@ -3,6 +3,29 @@ import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncDiagnostics } from "./sync-diagnostics";
 
 describe("persistent sync diagnostics", () => {
+  it("persists formatted records in order alongside JS events", async () => {
+    const plugin = createTestPlugin();
+    const logs = new ObsidianSyncDiagnostics(plugin);
+    await logs.initialize();
+    const listener = vi.fn();
+    logs.subscribe(listener);
+    logs.recordFormatted({ level: "info", event: "file_sync_completed", details: { path: "노트.md", revision: 3 } });
+    logs.record({ type: "sync_completed", source: "manual" });
+    expect(listener).toHaveBeenCalledTimes(2);
+    await logs.close();
+    const reopened = new ObsidianSyncDiagnostics(plugin);
+    try {
+      await reopened.initialize();
+      const text = reopened.getSnapshot().text;
+      expect(text).toContain('path="노트.md" revision=3');
+      expect(text.match(/session_started|file_sync_completed|sync_completed/g)).toEqual([
+        "session_started", "file_sync_completed", "sync_completed", "session_started",
+      ]);
+    } finally {
+      await reopened.close();
+    }
+  });
+
   it("restores committed records before orderly shutdown and clears pending and saved records", async () => {
     const plugin = createTestPlugin();
     plugin.manifest.version = "test";

@@ -1,4 +1,5 @@
 import { createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
+import { formatDiagnosticEvent, type SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 import { testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
@@ -333,6 +334,44 @@ describe("SyncRuntime", () => {
       await syncRuntime.dispose();
       open.mockRestore();
       download.mockRestore();
+    }
+  });
+
+  it("delivers formatted application and transfer records once, flushing before download", async ({ store }) => {
+    const path = "노트.md";
+    const diagnostics = testPlatform().diagnostics;
+    const raw = vi.spyOn(diagnostics, "record");
+    const records: Omit<SyncDiagnosticRecord, "timestamp">[] = [];
+    const order: string[] = [];
+    diagnostics.recordFormatted = function (row) {
+      expect(this).toBe(diagnostics);
+      records.push(row);
+      if (row.details.stage === "download") order.push(String(row.details.status));
+    };
+    diagnostics.flush = async () => { order.push("flush"); };
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { diagnostics });
+    const page = await remotePage(1, [{ entryId: "note", revision: 1, blobId: "blob", path, text: "remote" }]);
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(page);
+    const download = vi.spyOn(SyncBlobClient.prototype, "downloadBlob").mockImplementation(async () => {
+      order.push("read");
+      return encryptTestBlob("blob", encodeUtf8("remote"));
+    });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      await syncRuntime.startAutoSync();
+      expect(await syncRuntime.syncNow()).toBe(true);
+      expect(raw).not.toHaveBeenCalled();
+      expect(records.some(row => row.event === "connection_state_changed")).toBe(true);
+      expect(order).toEqual(["started", "flush", "read", "completed"]);
+      const completed = records.filter(row => row.event === "file_sync_completed");
+      expect(completed).toHaveLength(1);
+      expect({ timestamp: "t", ...completed[0] }).toEqual(formatDiagnosticEvent({
+        type: "file_sync_completed", operation: "upsert", direction: "download", path, revision: 1,
+      }, "t"));
+    } finally {
+      open.mockRestore();
+      download.mockRestore();
+      await syncRuntime.dispose();
     }
   });
 

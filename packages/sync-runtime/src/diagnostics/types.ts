@@ -137,6 +137,8 @@ export interface SyncDiagnosticsSnapshot {
 
 export interface SyncDiagnostics {
   record(event: SyncDiagnosticEvent): void;
+  /** Opt in to Rust-formatted events. The sink adds its own timestamp. */
+  recordFormatted?(record: Omit<SyncDiagnosticRecord, "timestamp">): void;
   recordError(input: SyncDiagnosticError): void;
   flush?(): Promise<void>;
   clear(): void | Promise<void>;

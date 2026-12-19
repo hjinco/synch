@@ -91,6 +91,23 @@ describe("Reconcile queueing", () => {
     });
   });
 
+  it("delivers each formatted scan deletion once in snapshot order", async ({ store }) => {
+    for (const name of ["b", "a"]) {
+      await store.upsertEntry(syncedEntry({ ...testFile(name), hash: "old-hash" }));
+    }
+    const record = vi.fn();
+    const recordFormatted = vi.fn();
+    const service = createScan(store, {
+      diagnostics: { record, recordFormatted },
+      scanner: { listFiles: async () => [], lookupFile: async () => null },
+    });
+    expect((await service.reconcileOnce()).filesQueuedForDelete).toBe(2);
+    expect(record).not.toHaveBeenCalled();
+    expect(recordFormatted.mock.calls).toEqual(["Folder/a.md", "Folder/b.md"].map(path => [{
+      event: "local_file_queued", level: "info", details: { operation: "delete", path, source: "scan" },
+    }]));
+  });
+
   it.for(["same", "distinct"])("shares scan invalidation by store object identity (%s)", async (kind, { store, onTestFinished }) => {
     const writer = kind === "same" ? store : createTestSyncStore(await store.readLocalVaultId());
     if (writer !== store) onTestFinished(() => writer.close());
