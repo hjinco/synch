@@ -1,5 +1,8 @@
 import type { App } from "obsidian";
-import { isReservedSyncPath, isPortableVaultPath, vaultPathAliasKey } from "@synch/sync-runtime/rules";
+import {
+  DEFAULT_VAULT_CONFIG_SYNC_RULES, isForbiddenVaultPath, isPortableVaultPath, isReservedSyncPath,
+  shouldSyncVaultConfigPath, vaultPathAliasKey,
+} from "@synch/sync-runtime/rules";
 import { ensureDirectory } from "./files";
 import { operationId, requireCopy, ROOT } from "./host-files";
 import { ReplacementFiles, type Replacement } from "./transaction";
@@ -27,12 +30,28 @@ function exclusive<T>(app: App, run: () => Promise<T>): Promise<T> {
   return next;
 }
 
+// Recovery may have to return a captured original even after the user
+// disables the category. Only the managed settings allowlist is eligible.
+const allSettings = {
+  ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true,
+  communityPluginList: true, communityPluginFiles: true, communityPluginData: true,
+};
+
+function validPath(path: string, dir: string, config: unknown): boolean {
+  const key = vaultPathAliasKey(path);
+  const root = vaultPathAliasKey(dir);
+  if (config === undefined) return !isReservedSyncPath(key, root);
+  if (config !== true) return false;
+  const original = path.split("/")[0];
+  return !isForbiddenVaultPath(key, vaultPathAliasKey(original)) && shouldSyncVaultConfigPath(path, allSettings, original);
+}
+
 function valid(app: App, record: unknown): record is Replacement {
   if (!record || typeof record !== "object") return false;
-  const { id, path, expected, target, started, phase } = record as Partial<Replacement>;
+  const { id, path, expected, target, started, phase, config } = record as Partial<Replacement>;
   return typeof id === "string" && operationId.test(id) &&
     typeof path === "string" && isPortableVaultPath(path) &&
-    !isReservedSyncPath(vaultPathAliasKey(path), vaultPathAliasKey(app.vault.configDir)) &&
+    validPath(path, app.vault.configDir, config) &&
     typeof expected === "string" && /^[a-f0-9]{64}$/.test(expected) &&
     typeof target === "string" && /^[a-f0-9]{64}$/.test(target) &&
     typeof started === "number" && Number.isFinite(new Date(started).getTime()) &&
@@ -51,6 +70,12 @@ function pending(app: App): Replacement[] {
   return records;
 }
 
+// Keep a previous config directory's journal dormant until the user
+// switches back. It cannot authorize a write in the current vault layout.
+function activeRecords(app: App): Replacement[] {
+  return pending(app).filter(r => !r.config || r.path.startsWith(app.vault.configDir + "/"));
+}
+
 function update(app: App, id: string, value?: Replacement): void {
   const records = pending(app).filter(record => record.id !== id);
   if (value) records.push(value);
@@ -58,7 +83,7 @@ function update(app: App, id: string, value?: Replacement): void {
   const saved = pending(app);
   if (saved.length !== records.length || records.some((r, i) => {
     const actual = saved[i];
-    return actual.id !== r.id || actual.path !== r.path || actual.expected !== r.expected ||
+    return actual.id !== r.id || actual.config !== r.config || actual.path !== r.path || actual.expected !== r.expected ||
       actual.target !== r.target || actual.started !== r.started || actual.phase !== r.phase;
   })) throw new Error("Cannot persist attachment recovery state");
 }
@@ -110,12 +135,12 @@ async function largestRecoveryFile(app: App, records: Replacement[]): Promise<nu
 }
 
 export function recoverySize(app: App): Promise<number | null> {
-  return exclusive(app, () => largestRecoveryFile(app, pending(app)));
+  return exclusive(app, () => largestRecoveryFile(app, activeRecords(app)));
 }
 
 export function recoverReplacements(app: App, limit?: number): Promise<void> {
   return exclusive(app, async () => {
-    const records = pending(app);
+    const records = activeRecords(app);
     // Signed-out startup precedes the runtime. It can still serialize
     // recovery and bound reads to the sizes observed on this pass.
     const bound = limit ?? await largestRecoveryFile(app, records);
@@ -126,16 +151,21 @@ export function recoverReplacements(app: App, limit?: number): Promise<void> {
 
 export function finishReplacement(app: App, id: string, limit?: number): Promise<void> {
   return exclusive(app, async () => {
-    const record = pending(app).find(item => item.id === id);
+    const record = activeRecords(app).find(item => item.id === id);
     if (record) await finish(app, record, undefined, limit);
   });
 }
 
 export function replaceAttachment(
   app: App, id: string, path: string, expected: string, target: string, bytes: Uint8Array, signal?: AbortSignal, sourceLimit?: number,
+  configAllowed?: () => boolean,
 ): Promise<boolean> {
   return exclusive(app, async () => {
     const record: Replacement = { id, path, expected, target, started: Date.now(), phase: "staging" };
+    if (configAllowed) {
+      if (!path.startsWith(app.vault.configDir + "/") || !configAllowed()) return false;
+      record.config = true;
+    }
     if (!valid(app, record)) throw new Error("Invalid attachment replacement");
     const key = vaultPathAliasKey(path);
     let records = pending(app);
@@ -158,7 +188,8 @@ export function replaceAttachment(
     try {
       await files.prepare(bytes);
       remember(app, path);
-      if (signal?.aborted || !await files.capture(sourceLimit) || signal?.aborted) return false;
+      if (signal?.aborted || !await files.capture(sourceLimit, configAllowed) || signal?.aborted) return false;
+      if (configAllowed && !configAllowed()) return false;
       installed = await files.publish(bytes.length);
       return installed;
     } finally {

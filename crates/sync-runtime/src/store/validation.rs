@@ -46,6 +46,8 @@ impl StateRow {
             && self.base.hash == remote.hash
             && self.base.path == remote.path
             && (self.dirty.is_some()
+                // A canceled deletion can be edited again when the file is recreated.
+                || local.deleted && local.path.is_none() && local.v3.as_ref().is_some_and(|v| v.content_ref.is_none())
                 || !local.deleted
                     && local.path == remote.path
                     && local.v3 == remote.v3

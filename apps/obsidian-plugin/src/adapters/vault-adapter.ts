@@ -1,3 +1,4 @@
+import { hashBytes } from "@synch/sync-runtime/content";
 import { type SyncFileRules, isForbiddenVaultPath, vaultPathAliasKey } from "@synch/sync-runtime/rules";
 import type { Plugin, TAbstractFile, TFile } from "obsidian";
 
@@ -19,7 +20,16 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     private readonly plugin: Plugin,
     private readonly getSyncFileRules: () => SyncFileRules,
     private readonly connection?: () => AbortSignal | null,
+    private readonly syncConfig?: (path: string) => boolean,
   ) {}
+
+  // A rule change may arrive while Obsidian is verifying a private copy.
+  private allowed(path: string): boolean {
+    const dir = vaultPathAliasKey(this.configDir());
+    const key = vaultPathAliasKey(path);
+    return !key.startsWith(dir + "/") ||
+      (!isForbiddenVaultPath(key, dir) && this.syncConfig?.(path) === true);
+  }
 
   // Desktop and mobile share the stat-checked readBinary path, even if
   // the storage adapter also exposes desktop-specific methods.
@@ -222,7 +232,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     const changed = new Error("Vault file changed during merge.");
     try {
       await this.plugin.app.vault.adapter.process(path, (current) => {
-        if (current !== expectedText) throw changed;
+        if (current !== expectedText || !this.allowed(path)) throw changed;
         return replacement;
       });
       return true;
@@ -234,6 +244,18 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async writeBinary(path: string, content: Uint8Array): Promise<void> {
     await this.plugin.app.vault.adapter.writeBinary(path, toArrayBuffer(content));
+  }
+
+  async replaceConfigIfUnchanged(
+    path: string, expected: string, bytes: Uint8Array, id: string, limit: number,
+  ): Promise<boolean> {
+    const allowed = () => this.syncConfig?.(path) === true && this.allowed(path);
+    if (!allowed()) return false;
+    const installed = await replaceAttachment(
+      this.plugin.app, id, path, expected, await hashBytes(bytes), bytes, this.connection?.() ?? undefined, limit, allowed,
+    );
+    if (installed) await this.finishReplacement(id, Math.max(limit, bytes.length));
+    return installed;
   }
 
   replaceAttachment(id: string, path: string, expected: string, target: string, bytes: Uint8Array, sourceLimit?: number): Promise<boolean> {
@@ -271,7 +293,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     try {
       await this.writeBinary(scratch, bytes);
       written = true;
-      if (!await ownsScratch()) return false;
+      if (!await ownsScratch() || !this.allowed(path)) return false;
       return await copyIfAbsent(adapter, scratch, path);
     } finally {
       // A failed write can leave a prefix. A later edit or a replaced file
@@ -293,7 +315,8 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async moveVerifiedFile(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean> {
     if (this.isProtectedVaultPath(from) || (to !== null && this.isProtectedVaultPath(to))) return false;
-    return moveVerified(this.plugin.app.vault.adapter, from, to, hash, limit, operation, this.connection?.());
+    return moveVerified(this.plugin.app.vault.adapter, from, to, hash, limit, operation, this.connection?.(),
+      () => this.allowed(from) && (to === null || this.allowed(to)));
   }
 
   async rename(oldPath: string, newPath: string): Promise<void> {

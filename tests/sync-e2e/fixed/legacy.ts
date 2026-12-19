@@ -9,6 +9,7 @@ import { digest } from "./wasm";
 export async function seedLegacy(
   base: string, remote: TestVault, files: Record<string, Uint8Array>,
   deletion?: { path: string; finalPath?: string; beforeDelete(entryId: string, blobId: string): Promise<void> },
+  options: { replace?: { entryId: string; revision: number }; omitHash?: boolean } = {},
 ) {
   const { token } = await remote.token(crypto.randomUUID());
   const { protocol, authPrefix } = socketDefaults();
@@ -33,24 +34,25 @@ export async function seedLegacy(
     }
     expect(await request("hello", { lastKnownCursor: 0 })).toMatchObject({ type: "hello_ack" });
     for (const [path, bytes] of Object.entries(files)) {
-      const entryId = crypto.randomUUID();
+      const entryId = options.replace?.entryId ?? crypto.randomUUID();
+      const baseRevision = options.replace?.revision ?? 0;
       const blobId = crypto.randomUUID();
       const op = "upsert";
-      const encryptedMetadata = await cipher.encryptMetadata({ path, hash: digest(bytes) }, { entryId, revision: 1, op, blobId });
+      const encryptedMetadata = await cipher.encryptMetadata({ path, hash: options.omitHash ? null : digest(bytes) }, { entryId, revision: baseRevision + 1, op, blobId });
       const body = await cipher.encryptBlob(bytes, { blobId });
       const put = await net.httpClient.request({
         url: base + blobPath(remote.id, blobId), method: "PUT", body: body.slice().buffer,
         headers: { authorization: "Bearer " + token, "x-blob-size": String(body.length) },
       });
       expect(put.status).toBe(201);
-      const mutation = { entryId, mutationId: crypto.randomUUID(), baseRevision: 0, op, blobId, encryptedMetadata };
+      const mutation = { entryId, mutationId: crypto.randomUUID(), baseRevision, op, blobId, encryptedMetadata };
       expect(await request("commit_mutations", { mutations: [mutation] })).toMatchObject({ results: [{ status: "accepted" }] });
       if (deletion?.path === path) {
         await deletion.beforeDelete(entryId, mutation.blobId);
         const op = "delete";
         const blobId = null;
-        const encryptedMetadata = await cipher.encryptMetadata({ path: deletion.finalPath ?? path, hash: null }, { entryId, revision: 2, op, blobId });
-        const remove = { entryId, mutationId: crypto.randomUUID(), baseRevision: 1, op, blobId, encryptedMetadata };
+        const encryptedMetadata = await cipher.encryptMetadata({ path: deletion.finalPath ?? path, hash: null }, { entryId, revision: baseRevision + 2, op, blobId });
+        const remove = { entryId, mutationId: crypto.randomUUID(), baseRevision: baseRevision + 1, op, blobId, encryptedMetadata };
         expect(await request("commit_mutations", { mutations: [remove] })).toMatchObject({ results: [{ status: "accepted" }] });
       }
     }

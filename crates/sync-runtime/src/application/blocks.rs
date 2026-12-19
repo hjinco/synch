@@ -118,6 +118,9 @@ pub trait Host: Clone + 'static {
     fn decode_replacement(bytes: &Self::Bytes) -> Result<WriterText<Self>, Self::Error> {
         Self::Writer::decode(bytes).ok_or_else(|| Self::invalid("Binary replacement unavailable"))
     }
+    fn config_path(&self, _path: &str) -> Result<rules::ConfigPath, Self::Error> {
+        Ok(rules::ConfigPath::Ordinary)
+    }
     async fn exclusion(&self, path: &str) -> Result<rules::Exclusion, Self::Error>;
     /// No reader or publication guarantees are inferred from the platform.
     fn reader(&self) -> Option<manifest::Reader> {

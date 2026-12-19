@@ -38,6 +38,57 @@ async function setup() {
   return { app, host, storage, id, source, stage, expected, target, replace, finish, copies, interrupt };
 }
 
+describe("managed settings replacement", () => {
+  it("restores a captured theme asset when the category is disabled before publication", async () => {
+    const t = await setup();
+    const dir = t.app.vault.configDir;
+    await t.host.mkdir(dir);
+    await t.host.mkdir(dir + "/themes");
+    const asset = dir + "/themes/image.bin";
+    await t.host.writeBinary(asset, original);
+    let enabled = true;
+    const rename = t.storage.rename.bind(t.storage);
+    vi.spyOn(t.storage, "rename").mockImplementation(async (from, to) => {
+      await rename(from, to);
+      if (from === asset) enabled = false;
+    });
+    expect(await replaceAttachment(t.app, t.id, asset, t.expected, t.target, incoming,
+      undefined, original.length, () => enabled)).toBe(false);
+    expect(enabled).toBe(false);
+    expect(await t.host.readBytes(asset)).toEqual(original);
+    expect(await t.host.interruptedWriteSize()).toBeNull();
+  });
+
+  it("leaves a previous settings directory dormant while recovering an attachment", async () => {
+    const t = await setup();
+    await t.interrupt("prepared");
+    const previous = {
+      id: crypto.randomUUID(), path: ".previous/themes/image.bin", config: true,
+      expected: t.expected, target: t.target, phase: "prepared", started: 1000,
+    };
+    t.app.saveLocalStorage(key, [...t.app.loadLocalStorage(key), previous]);
+    const stat = vi.spyOn(t.storage, "stat");
+    await recoverReplacements(t.app);
+    expect(stat).not.toHaveBeenCalledWith(previous.path);
+    expect(await t.host.readBytes(path)).toEqual(original);
+    expect(t.app.loadLocalStorage(key)).toEqual([previous]);
+  });
+
+  it.each(["Workspace.json", "plugins/SYNCH/data.json", "themes/.git/config"])(
+    "refuses private recovery paths even with a settings flag on %s", async relative => {
+      const t = await setup();
+      const record = {
+        id: t.id, config: true, path: t.app.vault.configDir + "/" + relative,
+        expected: t.expected, target: t.target, phase: "prepared", started: 1000,
+      };
+      t.app.saveLocalStorage(key, [record]);
+      const read = vi.spyOn(t.storage, "readBinary");
+      await expect(recoverReplacements(t.app)).rejects.toThrow("Invalid local attachment recovery record");
+      expect(read).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("attachment replacement", () => {
   it("prices private files again after a recovery read exceeds its limit", async () => {
     const t = await setup();

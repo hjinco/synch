@@ -210,7 +210,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             if item.deleted {
                 self.install_batch(&mut batch, deferred, run).await?;
                 paths = Paths::default();
-                let result = self.apply_tombstone(item, &mut run.replay).await;
+                let result = self.apply_tombstone(item, &mut run.replay, false).await;
                 self.applied(entry, seq, result, deferred, run)?;
                 continue;
             }
@@ -259,6 +259,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 .await?
             {
                 self.applied(entry, seq, Ok(true), deferred, run)?;
+                continue;
+            }
+            if self.blocks.host.config_path(&target.path)? == rules::ConfigPath::Enabled
+                && record
+                    .as_ref()
+                    .is_none_or(|r| r.base_path.as_ref().is_none_or(|p| p == &target.path))
+            {
+                self.install_batch(&mut batch, deferred, run).await?;
+                paths = Paths::default();
+                let result = self
+                    .install_config(&remote, target, config::Mode::Pull)
+                    .await;
+                self.applied(entry, seq, result, deferred, run)?;
                 continue;
             }
             if let Some(delayed) = &mut run.replay.delayed

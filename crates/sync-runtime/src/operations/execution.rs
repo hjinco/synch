@@ -241,8 +241,16 @@ impl<H: FileHost> FileOperation<H> {
 }
 
 impl<H: FileHost> crate::reconcile::ScanRules<H::Error> for FileOperation<H> {
+    fn managed_config(&self, path: &str) -> Result<bool, H::Error> {
+        Ok(matches!(
+            self.config_path(path)?,
+            crate::rules::ConfigPath::Enabled | crate::rules::ConfigPath::Disabled
+        ))
+    }
     fn included(&self, path: &str) -> Result<bool, H::Error> {
-        Ok(self.select(path, false)?.included)
+        let rules = self.host.current_rules()?;
+        Ok(rules.rules.select(path, false).included
+            && rules.rules.config_path(path) != crate::rules::ConfigPath::Private)
     }
     fn device(&self, path: &str) -> Result<bool, H::Error> {
         self.device(path)

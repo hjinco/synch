@@ -168,12 +168,13 @@ where
         let bytes = self.bytes;
         let writer = host.writer();
         let result = if let Some(hash) = expected {
-            if !rules::auto_merge(path) {
+            let managed = host.config_path(path)? == rules::ConfigPath::Enabled;
+            if !managed && !rules::auto_merge(path) {
                 return Err(H::invalid("Conditional binary replacement unavailable"));
             }
             let current = host.source(path).await?;
             let writes = host.writes(path);
-            if !writes.replace_text
+            if (!managed && !writes.replace_text)
                 || writes.manifest != Some(Sink::Buffered)
                 || !host
                     .reader()
@@ -184,10 +185,17 @@ where
             if digest(&FileDigest::from_buffer(&current).sha256) != hash {
                 return Ok(false);
             }
-            let Some(comparison) = host.comparison(path, &current)? else {
-                return Ok(false);
+            let comparison = host.comparison(path, &current)?;
+            let text = if comparison.is_none() {
+                if !managed {
+                    return Ok(false);
+                }
+                None
+            } else if managed {
+                H::Writer::decode(&bytes)
+            } else {
+                Some(H::decode_replacement(&bytes)?)
             };
-            let text = H::decode_replacement(&bytes)?;
             if !journal.await? {
                 return Ok(false);
             }
@@ -195,9 +203,29 @@ where
             if host.session(path, false)?.protocol != SyncProtocol::V3 {
                 return Err(H::invalid("Expected v3 block session"));
             }
-            writer
-                .replace_held(path, &comparison.expected(&current), &text, self.hold)
-                .await?
+            match (comparison, text) {
+                (Some(comparison), Some(text)) if writes.replace_text => {
+                    writer
+                        .replace_held(path, &comparison.expected(&current), &text, self.hold)
+                        .await?
+                }
+                _ if managed && writes.rename && writes.create => {
+                    let limit =
+                        u32::try_from(current.len()).map_err(|_| H::buffer_unavailable())?;
+                    drop(current);
+                    writer
+                        .replace_config_held(
+                            path,
+                            hash,
+                            &bytes,
+                            &operation.to_string(),
+                            limit,
+                            self.hold,
+                        )
+                        .await?
+                }
+                _ => return Ok(false),
+            }
         } else {
             if !journal.await? {
                 return Ok(false);

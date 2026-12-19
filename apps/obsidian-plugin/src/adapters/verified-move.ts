@@ -5,7 +5,7 @@ import { copyIfAbsent, digest, ensureDirectory, StorageCheckError } from "./repl
 // trash name. A write through an open handle remains recoverable there.
 export async function moveVerified(
   storage: DataAdapter, from: string, to: string | null, hash: string,
-  limit: number, operation: string, signal?: AbortSignal | null,
+  limit: number, operation: string, signal?: AbortSignal | null, allowed: () => boolean = () => true,
 ): Promise<boolean> {
   if (!/^[a-f0-9-]+$/.test(operation) || !Number.isSafeInteger(limit) || limit < 0) return false;
   const dir = ".trash/synch-" + operation;
@@ -36,10 +36,11 @@ export async function moveVerified(
     let restore = starting;
     try {
       if (starting) {
+        if (!allowed()) return false;
         await storage.rename(from, capture);
         if (!await matches(capture)) return false;
       }
-      if (await storage.exists(from)) return false;
+      if (await storage.exists(from) || !allowed()) return false;
       if (to !== null) {
         if (await storage.exists(to)) {
           if (starting) return false;
@@ -48,7 +49,7 @@ export async function moveVerified(
             restore = false;
             return false;
           }
-          if (!await copyIfAbsent(storage, capture, to)) return false;
+          if (!allowed() || !await copyIfAbsent(storage, capture, to)) return false;
         }
         if (!await matches(to) || !await matches(capture)) return false;
       }

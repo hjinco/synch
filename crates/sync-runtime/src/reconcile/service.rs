@@ -76,6 +76,9 @@ pub enum FileSource {
 
 #[allow(async_fn_in_trait)]
 pub trait ScanRules<E> {
+    fn managed_config(&self, _path: &str) -> Result<bool, E> {
+        Ok(false)
+    }
     fn included(&self, path: &str) -> Result<bool, E>;
     fn device(&self, path: &str) -> Result<bool, E>;
     async fn excluded_alias(&self, path: &str) -> Result<Exclusion, E>;
@@ -165,6 +168,8 @@ async fn protect_transfers<S: Scan>(
     io: &S,
     mut entries: Vec<Entry>,
     files: &mut owners::Files,
+    rules: &impl ScanRules<S::Error>,
+    changes: &mut Changes,
 ) -> Result<Vec<Entry>, S::Error> {
     let mut kept = 0;
     for i in 0..entries.len() {
@@ -200,11 +205,38 @@ async fn protect_transfers<S: Scan>(
                 if e.local.is_some() && e.remote.is_none() && e.dirty.is_none() {
                     return Err(S::Local::invalid("Unresolved local v3 file"));
                 }
-                let pending = if e.dirty.is_some() {
+                // A canceled settings deletion leaves a local tombstone.
+                // Rebuild its restore candidate across process restarts.
+                let setting = if let Some(path) = e
+                    .remote
+                    .as_ref()
+                    .filter(|r| !r.deleted)
+                    .and_then(|r| r.path.as_deref())
+                    && e.local.as_ref().is_some_and(|l| l.deleted)
+                    && rules.managed_config(path)?
+                {
+                    Some(path)
+                } else {
+                    None
+                };
+                let pending = if e.dirty.is_some() || setting.is_some() {
                     io.local().query(read::state(e.entry_id.clone())).await?
                 } else {
                     None
                 };
+                if let Some(path) = setting
+                    && let Some(state) = pending.as_ref()
+                    && state.editable_v3()
+                {
+                    if state.dirty.is_some() && !rules.included(path)? {
+                        changes.cancel_config_delete(state);
+                        continue;
+                    }
+                    if state.dirty.is_none() && !files.contains(path) {
+                        changes.cancel_delete(e);
+                        continue;
+                    }
+                }
                 if pending.as_ref().is_some_and(|s| s.editable_v3()) {
                     // An unsent draft is already represented by its local side.
                     // Exclusion rules must never clear its pending mutation.
@@ -273,7 +305,11 @@ pub(crate) async fn attempt<S: Scan>(
             }
             offset += batch.len();
             for file in batch {
-                files.insert(file);
+                // A config source may have listed files before a category
+                // was disabled. The live policy owns the final decision.
+                if source == FileSource::Vault || rules.included(&file.path)? {
+                    files.insert(file);
+                }
             }
         }
     }
@@ -281,9 +317,9 @@ pub(crate) async fn attempt<S: Scan>(
     check()?;
     let entries = io.entries().await?;
     check()?;
-    let entries = protect_transfers(io, entries, &mut files).await?;
-    check()?;
     let mut changes = Changes::default();
+    let entries = protect_transfers(io, entries, &mut files, rules, &mut changes).await?;
+    check()?;
     let entries = selection::select(
         io,
         rules,

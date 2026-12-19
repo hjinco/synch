@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 
 mod changes;
+mod config;
 mod intent;
 mod merge;
 mod metadata;

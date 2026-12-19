@@ -137,6 +137,9 @@ impl blocks::Host for Direct {
         self.policy.check_block(path, upload)?;
         self.socket.negotiated()
     }
+    fn config_path(&self, path: &str) -> Result<sync_runtime::rules::ConfigPath> {
+        self.policy.config_path(path)
+    }
     async fn exclusion(&self, path: &str) -> Result<sync_runtime::rules::Exclusion> {
         let decision = self.policy.excluded(path).await?;
         if !decision.excluded() && self.writer().excluded(path)? {

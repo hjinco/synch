@@ -3,7 +3,7 @@
 use super::{Host, Id, KeyVersion, Remote, SyncProtocol};
 use crate::{
     application::TransferHost,
-    operations::{FileOperation, LocalHost},
+    operations::{FileOperation, LocalHost, Runtime},
     scheduler::connection::Socket,
 };
 use sync_content::v3::FileDigest;
@@ -26,6 +26,83 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
         policy: FileOperation<Self::Files<'a>>,
         upload: bool,
     ) -> Result<(Id, impl Host<Error = Self::Error>), Self::Error>;
+
+    /// An explicit settings restore can precede the next scan. Recover
+    /// selected current revisions without acknowledging unrelated changes.
+    async fn reapply_settings(&self, socket: Self::Socket) -> Result<usize, Self::Error> {
+        use crate::{
+            application::pull::PullStore,
+            rules::ConfigPath,
+            store::{ScanFields, Tables},
+        };
+        socket.require_protocol(SyncProtocol::V3)?;
+        let engine = self.runtime();
+        let bound = engine.attachment()?;
+        let files = self.files();
+        let policy = bound.file_operation(&files, "settings restore")?;
+        let check = || {
+            policy.check("settings restore")?;
+            socket.require_protocol(SyncProtocol::V3)
+        };
+        let rules = files.current_rules()?;
+        if !rules.rules.vault_config_rules.enabled {
+            return Ok(0);
+        }
+        files.replay_files(&bound).await?;
+        let mut ids = std::collections::BTreeSet::new();
+        // The explicit restore can run on every category change. Project only
+        // unresolved identities and leave installed settings to incremental pull.
+        let candidates = bound
+            .store
+            .tables()
+            .scan(ScanFields::Reconcile, |r| {
+                if !r.remote_known
+                    || r.dirty
+                    || (r.local_known
+                        && r.local_deleted == r.remote_deleted
+                        && r.local_hash == r.remote_hash
+                        && r.local_v3 == r.remote_v3
+                        && r.local_blob_id == r.remote_blob_id
+                        && r.local_path == r.remote_path)
+                    || r.remote_deleted && !r.local_known
+                {
+                    return None;
+                }
+                Some((r.entry_id.clone(), r.remote_path.clone()?))
+            })
+            .await
+            .map_err(Into::into)?;
+        for (id, path) in candidates {
+            if rules.rules.config_path(&path) == ConfigPath::Enabled {
+                ids.insert(id);
+            }
+        }
+        for marker in bound.store.markers().await? {
+            if rules.rules.config_path(&marker.path) == ConfigPath::Enabled {
+                ids.insert(marker.entry_id);
+            }
+        }
+        check()?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let (vault, host) = self
+            .open_block(socket.clone(), policy.clone(), false)
+            .await?;
+        check()?;
+        let queue = Queue {
+            read_only: false,
+            events: engine.event_gate(),
+            blocks: bound.blocks(host, vault, KeyVersion::MIN),
+            store: &bound.store,
+            selection: policy.selection(),
+            check: &check,
+            report: &|_| Ok(()),
+        };
+        queue
+            .restore_settings(&ids.into_iter().collect::<Vec<_>>(), false)
+            .await
+    }
 
     /// Use the history socket, which can be isolated from scheduled sync.
     async fn preview_retained<R>(
@@ -78,9 +155,18 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
 }
 
 impl<H: crate::operations::FileHost> FileOperation<H> {
+    pub fn config_path(&self, path: &str) -> Result<crate::rules::ConfigPath, H::Error> {
+        Ok(self.host.current_rules()?.rules.config_path(path))
+    }
+
     pub fn check_block(&self, path: &str, upload: bool) -> Result<(), H::Error> {
         let selection = self.select(path, false)?;
-        if !selection.included || selection.managed_config || (!upload && !selection.accept_remote)
+        if !selection.included
+            || (!upload && !selection.accept_remote)
+            || matches!(
+                self.config_path(path)?,
+                crate::rules::ConfigPath::Disabled | crate::rules::ConfigPath::Private
+            )
         {
             return Err(self.host.changed());
         }
@@ -93,6 +179,7 @@ impl<H: crate::operations::FileHost> FileOperation<H> {
 }
 
 use super::queue::Queue;
+use crate::SessionStore;
 use crate::{
     operations::{Attachment, PullMode},
     push::adapter::Policy,
@@ -164,9 +251,20 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
                 .await;
         }
         Drain::Pull(PullMode::Recover(ids)) => queue.pull(Some(ids)).await?,
-        Drain::Pull(PullMode::Scheduled | PullMode::History) | Drain::Replica(_) => {
-            queue.pull(None).await?
+        Drain::Pull(PullMode::Scheduled) => {
+            queue.pull(None).await?;
+            check()?;
+            if engine.core.pending_config(&files)? {
+                let rules = files.current_rules()?;
+                engine
+                    .core
+                    .after_pull(&rules.rules, async |ids| {
+                        queue.restore_settings(&ids, true).await.map(drop)
+                    })
+                    .await?;
+            }
         }
+        Drain::Pull(PullMode::History) | Drain::Replica(_) => queue.pull(None).await?,
     }
     Ok(PushResult::default())
 }

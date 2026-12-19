@@ -1,4 +1,5 @@
-import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
+import { ObsidianVaultConfigSource } from "../adapters/vault-config-source";
+import { DEFAULT_SYNC_FILE_RULES, type VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import { Platform, TFile } from "obsidian";
 import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
 import { createTestPlugin } from "./test-plugin";
@@ -10,7 +11,10 @@ export function snapshotVault(mobile: boolean) {
   const plugin = createTestPlugin({ configDir: ".obsidian" });
   const vault = plugin.app.vault;
   const storage = vault.adapter;
-  const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+  let config: ObsidianVaultConfigSource | undefined;
+  const adapter = new ObsidianSyncVaultAdapter(
+    plugin, () => DEFAULT_SYNC_FILE_RULES, undefined, path => config?.isSyncablePath(path) ?? false,
+  );
   const index = new Map<string, TFile>();
   let clock = 1;
   const stat = storage.stat.bind(storage);
@@ -42,6 +46,10 @@ export function snapshotVault(mobile: boolean) {
   Object.assign(adapter, { readBlock: forbidden });
   return {
     adapter, reads,
+    configSource(this: void, rules: () => VaultConfigSyncRules) {
+      config = new ObsidianVaultConfigSource(plugin, rules);
+      return config;
+    },
     get bypasses() { return bypasses; },
     restore() { Object.assign(Platform, original); },
     duringNextRead(callback: () => Promise<void>) { onRead = callback; },

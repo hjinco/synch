@@ -247,6 +247,9 @@ impl blocks::Host for Direct {
             .comparable(&text, path)?
             .then_some(blocks::Comparison::Text(text)))
     }
+    fn config_path(&self, path: &str) -> Result<sync_runtime::rules::ConfigPath> {
+        self.policy.config_path(path)
+    }
     async fn exclusion(&self, path: &str) -> Result<sync_runtime::rules::Exclusion> {
         let decision = self.policy.excluded(path).await?;
         if !decision.excluded() && self.primitives().hidden(path).await? {

@@ -109,6 +109,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     where
         H: ApplicationHost<S> + crate::operations::Runtime<Error = S::Error>,
     {
+        // Vault settings use a separate save path from ordinary file rules.
+        // Invalidate old admissions and the cache of deferred paths as well.
+        self.core.invalidate();
         let _task = self.core.scheduler.session_task();
         let epoch = self.session.epoch.get();
         self.session.scans.forget();

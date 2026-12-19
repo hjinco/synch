@@ -828,6 +828,34 @@ never starts a destination copy. Before advancing the base, hash the live
 result. A retry can accept an exact match without another GET. Preserve a
 partial destination or an external save and leave its sequence pending.
 
+### Managed Obsidian settings
+
+Use the active configuration directory and [category rules](../crates/sync-runtime/src/rules/config.rs)
+on both Obsidian profiles. Disabled categories retain replay markers.
+Workspace state, Synch’s own files and reserved paths stay private,
+including case aliases. A rule change invalidates work admitted under
+the previous selection.
+
+[Settings restore](../crates/sync-runtime/src/application/blocks/queue/config.rs)
+uses an authenticated v3 snapshot of selected IDs without advancing the
+incremental cursor. Explicit restore runs before the new scan. Scheduled
+pull can recover a missing setting after its unsent deletion was canceled
+while sync was disabled. Rebuild these candidates from local tombstones
+on restart. Leave dispatched mutations for acknowledgement.
+
+Use the normal download budget for direct blocks, manifests and legacy
+v2 files. An enabled setting prefers the remote revision over a recorded
+local edit. Check the live file against the observed edit before applying
+it. A newly saved file or a change in ownership stops publication. Use
+conditional text replacement when possible and the [recoverable capture](../apps/obsidian-plugin/src/adapters/replacements/index.ts)
+for binary assets. If the vault configuration directory changes, keep
+its recovery records dormant until the original directory is active again.
+Recheck selection before writing. Verify the result
+before committing the new base and retiring any first-scan draft in the
+same transaction. After an interrupted commit, accept a local file only
+when its digest matches the authenticated download, even if v2 metadata
+omitted the digest. A remote deletion moves the verified file to trash.
+
 ### History and merges
 
 Authenticate the retained source revision and its root before reading

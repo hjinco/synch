@@ -2,6 +2,7 @@
 
 ## Added
 
+- On v3 vaults, Synch can sync selected Obsidian settings, themes and plugins. Re-enabling a category restores skipped updates even when no other files have changed.
 - Download-only sync on v3 vaults now supports both new files and files uploaded with v2. If an untracked local file is in the way, Synch keeps it and reports the download as incomplete.
 - On v3 vaults, Synch can download files larger than 8 MiB, including files originally uploaded with v2.
 - On v3 vaults, Synch verifies local files before applying remote renames and deletions, including for files larger than 8 MiB. Renaming a file no longer uploads unchanged contents.

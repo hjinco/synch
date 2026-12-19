@@ -10,6 +10,8 @@ use serde_json::Value;
 pub struct PushWrite {
     #[serde(skip)]
     queue_block: bool,
+    #[serde(skip)]
+    retire: bool,
     /// The snapshot the write was prepared from, or `null` for a new entry.
     #[serde(deserialize_with = "Expected::from_host")]
     expected: Expected,
@@ -61,10 +63,19 @@ impl PushWrite {
     pub(crate) fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
         Self {
             queue_block: false,
+            retire: false,
             expected: Expected::Observed(expected.map(Box::new)),
             next,
             blob,
         }
+    }
+
+    /// Retire an offline setting only in the same transaction that installs
+    /// its authenticated remote owner. Never release a server-backed row.
+    pub(crate) fn retire_config_draft(draft: StateRow) -> Self {
+        let mut write = Self::observed(Some(draft.clone()), draft.into(), false);
+        write.retire = true;
+        write
     }
 
     pub(crate) fn queue_block(mut self) -> Self {
@@ -106,6 +117,27 @@ pub(super) fn apply(
         let current = draft.get(&write.next.entry_id);
         if !write.expected.matches(current) {
             return Ok(false);
+        }
+        if write.retire {
+            let Some(record) = current else {
+                return Ok(false);
+            };
+            if record.base_revision != 0
+                || record.remote_known
+                || !record.has_pending()
+                || !writes.iter().any(|other| {
+                    !other.retire
+                        && other
+                            .next
+                            .local
+                            .as_ref()
+                            .is_some_and(|row| row.path.is_some() && row.path == record.local_path)
+                })
+            {
+                return Ok(false);
+            }
+            draft.set(&write.next.entry_id, None);
+            continue;
         }
         write.next.validate_v3_entry()?;
         let mut record = Record::from_state(&write.next);

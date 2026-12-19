@@ -8,6 +8,7 @@ import type { TestVault } from "@synch/sync-testkit/account";
 import { DeviceNetwork } from "./network";
 
 export class VaultDevice<V extends SyncVaultAdapter> {
+  private configRules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES };
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
 
   readonly network = new DeviceNetwork();
@@ -24,10 +25,11 @@ export class VaultDevice<V extends SyncVaultAdapter> {
     readonly vault: V,
     readonly store = createTestSyncStore(undefined, null),
     contentRuntime?: SyncEngineDeps["contentRuntime"],
+    configSource?: (rules: () => typeof DEFAULT_VAULT_CONFIG_SYNC_RULES) => SyncEngineDeps["vaultConfigSource"],
   ) {
     this.key = key;
     this.runtime = createSyncEngine({
-      contentRuntime, vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },
+      contentRuntime, vaultAdapter: this.vault, vaultConfigSource: configSource?.(() => this.configRules) ?? { listFiles: async () => [] },
       changeSource: { start: context => { this.events = context; } },
       createWebSocket: this.network.createWebSocket,
       ...createSyncAccess({
@@ -37,7 +39,7 @@ export class VaultDevice<V extends SyncVaultAdapter> {
         invalidateSyncToken() {},
       }),
       getRemoteVaultKey: () => this.key, getConfigDir: () => ".obsidian",
-      getSyncFileRules: () => this.fileRules, getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
+      getSyncFileRules: () => this.fileRules, getVaultConfigSyncRules: () => this.configRules,
       shouldDeferSyncWork: () => false, hasActiveRemoteVaultSession: () => true, isOffline: () => false,
       diagnostics: this.diagnostics, onSyncError: error => { this.errors.push(error); },
       notifySyncConflict: event => { this.conflicts.push(event); },
@@ -49,6 +51,10 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   async initialize(remote: TestVault) {
     this.localVaultId = await this.runtime.attachVault(this.store, remote.id);
     this.runtime.registerVaultEvents();
+  }
+  updateConfigRules(changes: Partial<typeof this.configRules>) {
+    this.configRules = { ...this.configRules, ...changes };
+    this.runtime.invalidateDeviceFileRules();
   }
   updateFileRules(changes: Partial<typeof this.fileRules>) {
     this.fileRules = { ...this.fileRules, ...changes };

@@ -161,6 +161,28 @@ impl Runtime for Run {
     }
 
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, JsValue> {
+        use sync_runtime::{
+            application::{AuxiliaryHost, blocks::Session},
+            realtime::{RELEASE_ROLLOUT, SyncProtocol},
+            scheduler::connection::Socket as _,
+        };
+        if ids.is_none()
+            && self.current_rules()?.rules.vault_config_rules.enabled
+            && (self.engine.active_protocol() == Some(SyncProtocol::V3)
+                || self.engine.active_protocol().is_none() && RELEASE_ROLLOUT.is_some())
+        {
+            let restored = self
+                .with_history(async |socket| {
+                    if socket.negotiated()?.protocol == SyncProtocol::V3 {
+                        return self.reapply_settings(socket).await.map(Some);
+                    }
+                    Ok(None)
+                })
+                .await?;
+            if let Some(count) = restored {
+                return Ok(count);
+            }
+        }
         self.clone()
             .local(false, async |runtime| {
                 crate::config::restore(runtime, runtime.vault.clone().into(), ids).await

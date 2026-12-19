@@ -7,6 +7,7 @@ import { isReplacementPath, requireCopy, ROOT } from "./host-files";
 
 export interface Replacement {
   id: string;
+  config?: true;
   path: string;
   expected: string;
   target: string;
@@ -58,11 +59,12 @@ export class ReplacementFiles {
     }
   }
 
-  async capture(limit = Infinity): Promise<boolean> {
+  async capture(limit = Infinity, allowed?: () => boolean): Promise<boolean> {
     const { path, expected } = this.record;
     const stat = await this.adapter.stat(path);
     if (stat?.type !== "file" || stat.size > limit) return false;
     if (await this.adapter.exists(this.source)) throw new Error("Capture path in use");
+    if (allowed && !allowed()) return false;
     this.setPhase("prepared");
     await this.adapter.rename(path, this.source);
     return await this.digest(this.source, limit) === expected;

@@ -36,6 +36,9 @@ extern "C" {
     #[wasm_bindgen(method, catch, getter, js_name = writeTextIfUnchanged)]
     fn replace_method(this: &Writer) -> Result<Option<Function>, JsValue>;
 
+    #[wasm_bindgen(method, catch, getter, js_name = replaceConfigIfUnchanged)]
+    fn config_method(this: &Writer) -> Result<Option<Function>, JsValue>;
+
     type TextDecoder;
     #[wasm_bindgen(constructor, catch)]
     fn new(label: &str, options: &Object) -> Result<TextDecoder, JsValue>;
@@ -121,6 +124,27 @@ impl vault::Writer for Writer {
     ) -> Result<Option<bool>, JsValue> {
         self.replace_held(path, expected, text, Hold::current())
             .await
+    }
+    async fn replace_config_held(
+        &self,
+        path: &str,
+        expected: &str,
+        bytes: &JsBytes,
+        operation: &str,
+        source_limit: u32,
+        hold: Hold,
+    ) -> Result<Option<bool>, JsValue> {
+        let Some(replace) = self.config_method()? else {
+            return Ok(None);
+        };
+        let args = js_sys::Array::new();
+        args.push(&path.into());
+        args.push(&expected.into());
+        args.push(&bytes.0);
+        args.push(&operation.into());
+        args.push(&source_limit.into());
+        let result = replace.apply(self, &args)?;
+        boolean(wait_held(Ok(Promise::resolve(&result)), hold).await?).map(Some)
     }
     async fn replace_held(
         &self,

@@ -63,6 +63,16 @@ pub fn classify(path: &str, config_dir: &str) -> PathClass {
     }
 }
 
+/// V3 keeps disabled settings for replay. Private paths must never enter
+/// the transfer queue, including aliases on case-insensitive storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigPath {
+    Ordinary,
+    Enabled,
+    Disabled,
+    Private,
+}
+
 pub fn forbidden(path: &str, config_dir: &str) -> bool {
     classify(path, config_dir) == PathClass::ReservedNeverSync || config::denied(path, config_dir)
 }
@@ -86,6 +96,38 @@ pub struct Selection {
 }
 
 impl PathRules {
+    pub fn config_path(&self, path: &str) -> ConfigPath {
+        let root = path.split('/').next().unwrap_or_default();
+        // Avoid Unicode normalization on every ordinary file in a large vault.
+        if root.is_empty() {
+            return ConfigPath::Ordinary;
+        }
+        if root != self.config_dir {
+            let alias = if root.is_ascii() && self.config_dir.is_ascii() {
+                root.eq_ignore_ascii_case(&self.config_dir)
+            } else {
+                path_alias_key(root) == path_alias_key(&self.config_dir)
+            };
+            return if alias {
+                ConfigPath::Private
+            } else {
+                ConfigPath::Ordinary
+            };
+        }
+        let key = path_alias_key(path);
+        let dir = path_alias_key(root);
+        if forbidden(&key, &dir) {
+            return ConfigPath::Private;
+        }
+        if self.vault_config_rules.includes(path, &self.config_dir)
+            && self.vault_config_rules.includes(&key, &dir)
+        {
+            ConfigPath::Enabled
+        } else {
+            ConfigPath::Disabled
+        }
+    }
+
     pub fn needs_polling(&self) -> bool {
         !self.file_rules.included_hidden_folders.is_empty() || self.vault_config_rules.enabled
     }

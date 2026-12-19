@@ -31,14 +31,15 @@ export function createObsidianSyncRuntime(
   deps: ObsidianSyncRuntimeDeps,
 ): SyncRuntime {
   const { plugin, vaultEvents, invalidateSyncToken, getApiBaseUrl, getSyncToken, ...runtime } = deps;
+  const vaultConfigSource = new ObsidianVaultConfigSource(
+    plugin,
+    deps.getVaultConfigSyncRules,
+  );
   const vaultAdapter = new ObsidianSyncVaultAdapter(
     plugin,
     deps.getSyncFileRules,
     () => vaultEvents.activeConnection,
-  );
-  const vaultConfigSource = new ObsidianVaultConfigSource(
-    plugin,
-    deps.getVaultConfigSyncRules,
+    path => vaultConfigSource.isSyncablePath(path),
   );
 
   return new SyncRuntime({

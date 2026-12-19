@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E05** alongside
+[engine integration TODO](#engine-integration-todo) at **E06** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -95,11 +95,13 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
 
 #### Managed settings and conflicts
 
-- [ ] **E05. Sync managed Obsidian settings.** Apply [path rules](../crates/sync-runtime/src/rules/mod.rs)
-  to scan, upload and download. Extend [settings restore](../crates/sync-runtime/src/operations/config.rs)
-  to verified v3 reads. Test automatic recovery of missing settings,
-  explicit restore, deletion and a local edit during download. Disabling
-  a category must prevent a pending write. Never sync reserved private files.
+- [x] **E05. Sync managed Obsidian settings.** Apply [category rules](../crates/sync-runtime/src/rules/mod.rs)
+  during scan, upload, pull and [settings restore](../crates/sync-runtime/src/application/blocks/queue/config.rs).
+  Recheck local ownership, bytes and selection before publication. Recover
+  canceled deletions across restarts and replay newly enabled categories at
+  the current cursor. The [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts)
+  cover v2 content, binary themes, private paths, concurrent edits and
+  disabling a category during an active transfer on both host profiles.
 - [ ] **E06. Protect unrecorded local saves.** Recheck identity and live
   bytes at the [vault writer](#local-file-reads) even when the watcher
   has yet to report an edit. Inject a save between verification and

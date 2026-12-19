@@ -22,6 +22,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         &self,
         item: Listed,
         replay: &mut selection::Replay,
+        settings_only: bool,
     ) -> Result<bool, H::Error>
     where
         S: crate::application::pull::PullStore,
@@ -63,6 +64,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let record = store::by_id(blocks.tables, entry_id.clone())
             .await
             .map_err(Into::into)?;
+        if settings_only
+            && (blocks.host.config_path(&path)? != rules::ConfigPath::Enabled
+                || record
+                    .as_ref()
+                    .is_some_and(|r| r.dirty || r.base_path.as_deref() != Some(&path)))
+        {
+            return Ok(false);
+        }
         if self
             .skip_excluded(replay, revision, &path, record.as_ref())
             .await?
@@ -150,7 +159,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if self.read_only && state.dirty.is_some() {
             return Err(H::invalid(crate::application::runtime::PENDING_CHANGES));
         }
-        let plan = plan_change(&state, &row, path, &incoming).map_err(H::invalid)?;
+        let config_delete = row.deleted
+            && state.base.path.as_deref() == Some(path)
+            && host.config_path(path)? == rules::ConfigPath::Enabled;
+        let plan = plan_change(&state, &row, path, &incoming, config_delete).map_err(H::invalid)?;
         let incoming = match incoming {
             Incoming::File(remote, target) => Some((remote, target)),
             Incoming::Deletion | Incoming::LegacyDeletion { .. } => None,
@@ -495,26 +507,12 @@ fn plan_change(
     row: &RemoteRow,
     path: &str,
     incoming: &Incoming<'_>,
+    config_delete: bool,
 ) -> Result<Plan, &'static str> {
     let base = &state.base;
     if row.revision <= base.revision {
-        // A replica upgraded in place may still identify this exact
-        // revision by its v2 blob ID.
-        let same_root = match (&base.v3, &row.v3) {
-            (None, Some(_)) if base.deleted && row.deleted => true,
-            (None, Some(info)) => matches!(info.content_ref, Some(ContentRef::WholeV2(root))
-                if base.blob_id.as_ref() == Some(&root.to_string())),
-            _ => row.v3 == base.v3,
-        };
-        if row.revision == base.revision
-            && same_root
-            && row.hash == base.hash
-            && row.path == base.path
-            && row.deleted == base.deleted
-        {
-            return Ok(Plan::Finish(Action::Done));
-        }
-        return Err("Stale or conflicting remote revision");
+        same_revision(base, row)?;
+        return Ok(Plan::Finish(Action::Done));
     }
     let source = base.path.as_deref().unwrap_or(path);
     let replay = state.remote.as_ref() == Some(row);
@@ -616,6 +614,10 @@ fn plan_change(
         {
             return Ok(Plan::Finish(Action::Defer));
         }
+    } else if config_delete && local.deleted && state.editable_v3() {
+        // An unsent deletion was canceled while this category was disabled.
+        // Verify the path is still absent before accepting the remote deletion.
+        return Ok(Plan::Acknowledge { same: false });
     } else if local.deleted
         || local.path != base.path
         || local.hash != base.hash
@@ -634,10 +636,35 @@ fn plan_change(
     if local.deleted || same {
         return Ok(Plan::Acknowledge { same });
     }
-    if conflict {
+    // Settings prefer the remote revision. Keep the verified edit in
+    // trash instead of publishing a conflict file under a plugin directory.
+    if conflict && !config_delete {
         return Ok(Plan::Conflict(
             state.conflict_path().ok_or("Missing conflict path")?,
         ));
     }
     Ok(Plan::Move)
+}
+
+pub(super) fn same_revision(base: &BaseRow, row: &RemoteRow) -> Result<bool, &'static str> {
+    if row.revision <= base.revision {
+        // A replica upgraded in place may still identify this exact
+        // revision by its v2 blob ID.
+        let same_root = match (&base.v3, &row.v3) {
+            (None, Some(_)) if base.deleted && row.deleted => true,
+            (None, Some(info)) => matches!(info.content_ref, Some(ContentRef::WholeV2(root))
+                if base.blob_id.as_ref() == Some(&root.to_string())),
+            _ => row.v3 == base.v3,
+        };
+        if row.revision == base.revision
+            && same_root
+            && row.hash == base.hash
+            && row.path == base.path
+            && row.deleted == base.deleted
+        {
+            return Ok(true);
+        }
+        return Err("Stale or conflicting remote revision");
+    }
+    Ok(false)
 }

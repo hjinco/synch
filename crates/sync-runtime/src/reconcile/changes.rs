@@ -5,13 +5,14 @@ use crate::{
     coordinator::{Resources, Watch},
     local::events::Events,
     mutation::{Row, Update},
-    store::Op,
+    store::{Op, PushWrite, StateRow},
 };
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct Changes {
     updates: Vec<Update>,
+    canceled_settings: Vec<PushWrite>,
     clear_local: Vec<String>,
     canceled: Vec<(String, String)>,
     baselines: Vec<Update>,
@@ -31,6 +32,13 @@ impl Entry {
 impl Changes {
     pub(super) fn push(&mut self, update: Update) {
         self.updates.push(update);
+    }
+
+    pub(super) fn cancel_config_delete(&mut self, state: &StateRow) {
+        let mut next = state.clone();
+        next.dirty = None;
+        self.canceled_settings
+            .push(PushWrite::observed(Some(state.clone()), next.into(), false));
     }
 
     pub(super) fn cancel_delete(&mut self, entry: &Entry) {
@@ -110,8 +118,15 @@ impl Changes {
         }
         batches.extend(remaining.chunks(BATCH).map(Op::reconcile));
         let updates = self.baselines.iter().chain(&remaining);
-        let ids: HashSet<_> = updates.clone().map(|u| &u.entry_id).collect();
+        let mut ids: HashSet<_> = updates.clone().map(|u| u.entry_id.clone()).collect();
         let mut paths = self.displaced_paths;
+        for write in &self.canceled_settings {
+            ids.insert(write.next.entry_id.clone());
+            paths.extend(write.next.base.path.iter().cloned());
+        }
+        if !self.canceled_settings.is_empty() {
+            batches.push(Op::CommitPush(self.canceled_settings));
+        }
         if !ids.is_empty() {
             for entry in entries.iter().filter(|e| ids.contains(&e.entry_id)) {
                 paths.extend(entry.paths().cloned());
@@ -120,7 +135,7 @@ impl Changes {
         }
         WritePlan {
             resources: Resources {
-                entries: ids.into_iter().cloned().collect(),
+                entries: ids.into_iter().collect(),
                 paths,
             },
             clear_local: self.clear_local,

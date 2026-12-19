@@ -17,6 +17,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if !rules::portable(path) || rules::normalize(path) != path {
             return Err(H::invalid("Invalid block path"));
         }
+        if matches!(
+            self.blocks.host.config_path(path)?,
+            rules::ConfigPath::Disabled | rules::ConfigPath::Private
+        ) {
+            return Ok(true);
+        }
         let decision = self.blocks.host.exclusion(path).await?;
         self.check()?;
         Ok(self.selection.excluded(decision))
@@ -125,6 +131,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         path: &str,
         record: Option<&store::Record>,
     ) -> Result<bool, H::Error> {
+        if self.blocks.host.config_path(path)? == rules::ConfigPath::Private {
+            return Ok(true);
+        }
         if !self.store.deferred() {
             return Ok(false);
         }

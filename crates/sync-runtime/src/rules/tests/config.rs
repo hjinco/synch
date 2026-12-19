@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn settings_aliases_cannot_override_a_private_path_or_disabled_category() {
+    let mut rules = rules();
+    rules.vault_config_rules.main_settings = false;
+    for file in [
+        ".Settings/app.json",
+        ".settings/WORKSPACE.json",
+        ".settings/plugins/Synch/data.json",
+        ".settings/themes/.GIT/config",
+        ".settings/app.SYNC-CONFLICT-2026.json",
+    ] {
+        assert_eq!(rules.config_path(file), ConfigPath::Private, "{file}");
+    }
+    assert_eq!(
+        rules.config_path(".settings/APP.json"),
+        ConfigPath::Disabled
+    );
+    assert_eq!(
+        rules.config_path(".settings/graph.json"),
+        ConfigPath::Enabled
+    );
+    assert_eq!(rules.config_path("notes/app.json"), ConfigPath::Ordinary);
+}
+
+#[test]
 fn config_categories_only_apply_inside_the_active_config_directory() {
     let mut config = rules().vault_config_rules;
     for file in [

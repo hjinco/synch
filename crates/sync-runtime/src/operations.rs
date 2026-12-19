@@ -106,7 +106,7 @@ impl Operations {
         Ok(!candidates.is_empty() && candidates.pending(&host.current_rules()?.rules))
     }
 
-    async fn after_pull<E>(
+    pub(crate) async fn after_pull<E>(
         &self,
         rules: &PathRules,
         apply: impl AsyncFnOnce(Vec<String>) -> Result<(), E>,
