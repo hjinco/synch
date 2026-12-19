@@ -1987,15 +1987,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync-rules"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "icu_casemap",
+ "icu_locale_core",
+ "icu_normalizer",
+ "serde",
+ "serde_json",
+ "sync-content",
+ "sync-platform",
+]
+
+[[package]]
 name = "sync-runtime"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures-util",
- "icu_casemap",
- "icu_locale_core",
- "icu_normalizer",
  "serde",
  "serde_json",
  "sha2",
@@ -2004,6 +2015,7 @@ dependencies = [
  "sync-native",
  "sync-platform",
  "sync-resources",
+ "sync-rules",
  "zeroize",
 ]
 

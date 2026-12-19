@@ -29,8 +29,8 @@ enum Layer {
 
 fn layer(module: &str) -> Layer {
     match module {
-        "checkpoint" | "coordinator" | "memory" | "mutation" | "realtime" | "rules"
-        | "text_merge" | "transport" => Layer::Foundation,
+        "checkpoint" | "coordinator" | "memory" | "mutation" | "realtime" | "text_merge"
+        | "transport" => Layer::Foundation,
         "conflict" | "diagnostics" | "store" | "vault" => Layer::Domain,
         "local" | "recovery" => Layer::Local,
         "pull" | "push" | "reconcile" => Layer::Transfer,

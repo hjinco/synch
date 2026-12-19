@@ -40,7 +40,7 @@ pub fn path_alias_key(path: &str) -> String {
 }
 
 pub fn normalize(path: &str) -> &str {
-    crate::trim_js(path).trim_matches('/')
+    sync_platform::trim_js(path).trim_matches('/')
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

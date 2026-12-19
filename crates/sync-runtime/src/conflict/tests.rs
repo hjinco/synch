@@ -1,6 +1,17 @@
 use super::{Attempt::*, *};
 use serde_json::{Value, from_value, json};
 
+#[test]
+fn unknown_conflict_settings_preserve_a_copy() {
+    assert!(matches!(
+        conflict_policy("prefer-remote"),
+        Policy::PreferRemote
+    ));
+    for value in ["conflict-copy", "", "unknown"] {
+        assert!(matches!(conflict_policy(value), Policy::ConflictCopy));
+    }
+}
+
 fn conflict() -> Value {
     json!({
         "pending":{"entryId":"a","op":"upsert","path":"a.MD","hash":"h"},

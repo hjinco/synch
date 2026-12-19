@@ -100,18 +100,6 @@ fn inactive_config_folders_follow_the_hidden_folder_allowlist() {
 }
 
 #[test]
-fn unknown_conflict_settings_preserve_a_copy() {
-    use crate::conflict::{Policy, conflict_policy};
-    assert!(matches!(
-        conflict_policy("prefer-remote"),
-        Policy::PreferRemote
-    ));
-    for value in ["conflict-copy", "", "unknown"] {
-        assert!(matches!(conflict_policy(value), Policy::ConflictCopy));
-    }
-}
-
-#[test]
 fn polling_tracks_both_hidden_folders_and_config() {
     let mut rules = rules();
     rules.vault_config_rules.enabled = false;

@@ -17,7 +17,6 @@ pub mod push;
 pub mod realtime;
 pub mod reconcile;
 pub mod recovery;
-pub mod rules;
 pub mod scheduler;
 pub mod store;
 mod text_merge;
@@ -29,6 +28,7 @@ pub use store::SessionStore;
 pub use sync_content::{Operation, blob, crypto, transfer};
 use sync_platform::trim_js;
 pub use sync_platform::{MAX_SAFE_INTEGER, reply};
+pub use sync_rules as rules;
 use text_merge::merge_text3;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
