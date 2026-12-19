@@ -33,9 +33,9 @@ extern "C" {
     #[derive(Clone)]
     pub type Primitives;
     #[wasm_bindgen(method, catch, js_name=hidden)]
-    async fn js_hidden(this: &Primitives, path: &str) -> Result<JsValue, JsValue>;
+    fn js_hidden(this: &Primitives, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name=same)]
-    async fn js_same(this: &Primitives, a: &str, b: &str) -> Result<JsValue, JsValue>;
+    fn js_same(this: &Primitives, a: &str, b: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name=exists)]
     async fn js_exists(this: &Primitives, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, getter)]
@@ -101,10 +101,10 @@ pub(crate) fn boolean(value: JsValue) -> Result<bool, JsValue> {
 
 impl Primitives {
     pub(crate) async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
-        boolean(self.js_hidden(path).await?)
+        boolean(wait_held(self.js_hidden(path), Hold::default()).await?)
     }
     pub(crate) async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
-        boolean(self.js_same(a, b).await?)
+        boolean(wait_held(self.js_same(a, b), Hold::default()).await?)
     }
     pub(crate) async fn exists(&self, path: &str) -> Result<bool, JsValue> {
         boolean(self.js_exists(path).await?)

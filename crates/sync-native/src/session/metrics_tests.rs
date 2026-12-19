@@ -137,3 +137,70 @@ async fn fixed_stage_permits_are_shared_but_disposal_only_revokes_this_session()
     assert_eq!(budget.usage().reserved, 0.);
     second.dispose(false).await
 }
+
+#[tokio::test]
+async fn scan_and_watcher_share_a_digest_window_and_cancel_queued_work() -> Result<()> {
+    use futures_util::FutureExt;
+    use sync_resources::memory::LocalStages;
+    use sync_runtime::{
+        local::events::{FileRead, Observer},
+        operations::ScanHost,
+        reconcile::{FileSource, Scan},
+    };
+    let root = tempfile::tempdir()?;
+    let executor = Executor::default();
+    let budget = ByteBudget::fixed(
+        FixedProfile::Cli,
+        None,
+        ResourceLimits {
+            disk_reads: 1,
+            ..Default::default()
+        },
+        Default::default(),
+        invalid,
+    )?;
+    let run = open(root.path(), &executor, "files", Some(budget.clone())).await?;
+    std::fs::write(
+        root.path().join("files/note.md"),
+        vec![1; Vault::DIGEST_WINDOW * 3],
+    )?;
+    run.enable_admission_metrics();
+    let (_, list) = run.prepare_listing(run.store.clone())?;
+    let listing = list().await?;
+    let file = listing.files(FileSource::Vault, 0, 1).await?.pop().unwrap();
+    let hash = listing.hash(&(), &file).await?;
+    let watcher = local::LocalIo {
+        run: run.clone(),
+        store: run.store.clone(),
+        source: file.path.clone(),
+        stages: LocalStages::new(run.live.stages.as_ref(), local::now),
+    };
+    let reservation = watcher.reserve(0.).await?;
+    let FileRead::Ready(content) = watcher.read_file(&reservation).await? else {
+        panic!("missing content")
+    };
+    assert_eq!(content.hash, hash);
+    drop(reservation);
+    let metrics = run.admission_metrics().unwrap();
+    assert_eq!(metrics.peak_charged, Vault::DIGEST_WINDOW as f64);
+    let times = metrics.stage_timings.unwrap();
+    assert_eq!((times.disk.calls, times.read_and_hash.calls), (1, 2));
+
+    std::fs::write(root.path().join("files/restored.md"), "restored")?;
+    assert!(matches!(
+        listing.lookup("restored.md").await,
+        Err(Error::StaleLocal)
+    ));
+    assert!(listing.lookup("missing.md").await?.is_none());
+    let hold = budget.request_hash(1).await?;
+    let mut scan = Box::pin(list());
+    assert!(scan.as_mut().now_or_never().is_none());
+    assert_eq!(budget.pending(), 1);
+    run.live.stages.as_ref().unwrap().invalidate();
+    assert!(scan.await.is_err());
+    assert!(listing.hash(&(), &file).await.is_err());
+    drop(hold);
+    assert!(budget.is_idle());
+    drop(list);
+    run.dispose(false).await
+}

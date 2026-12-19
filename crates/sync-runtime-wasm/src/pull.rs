@@ -170,7 +170,7 @@ impl PullPlatform for Session {
     ) -> Result<impl sync_runtime::local::events::Events<Error = JsValue>, JsValue> {
         Ok(crate::local::Io::with_cipher(
             self.host.clone().into(),
-            files.store.clone().into(),
+            files.store.clone(),
             self.cipher()?,
             &files.policy.host.live.budget,
         ))

@@ -1,5 +1,7 @@
 use super::*;
 use std::time::UNIX_EPOCH;
+use sync_resources::memory::LocalStages;
+use sync_runtime::application::blocks::upload_purpose;
 use sync_runtime::{
     local::{Paths, events::Events},
     mutation::{self, Context, Pending, Row, Writer},
@@ -16,6 +18,7 @@ pub(super) fn now() -> f64 {
 pub struct LocalIo<S = ()> {
     pub run: Run,
     pub source: S,
+    pub(super) stages: LocalStages<Vec<u8>, Error>,
     pub(super) store: Store,
 }
 
@@ -31,6 +34,7 @@ impl Run {
             run: self.clone(),
             source: (),
             store: self.store.clone(),
+            stages: LocalStages::new(None, now),
         }
     }
 }
@@ -73,11 +77,15 @@ impl<S> Writer for LocalIo<S> {
         metadata: &sync_content::v3::Metadata,
     ) -> Result<String> {
         let vault = self.access.vault.parse().map_err(invalid)?;
-        self.cipher
-            .v3(vault, sync_content::v3::KeyVersion::MIN)
-            .seal_revision(revision, metadata)
+        self.stages
+            .metadata(async {
+                self.cipher
+                    .v3(vault, sync_content::v3::KeyVersion::MIN)
+                    .seal_revision(revision, metadata)
+                    .await
+                    .map_err(cipher_error)
+            })
             .await
-            .map_err(cipher_error)
     }
     async fn encrypt(
         &self,
@@ -85,24 +93,30 @@ impl<S> Writer for LocalIo<S> {
         hash: Option<&str>,
         context: Context<'_>,
     ) -> Result<String> {
-        self.run.encrypt(path, hash, context).await
+        self.stages
+            .metadata(self.run.encrypt(path, hash, context))
+            .await
     }
 }
 impl<S> Paths for LocalIo<S> {
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
-        self.vault.same(a, b)
+        self.stages.disk(async |_| self.vault.same(a, b)).await
     }
     async fn decrypt(&self, p: &Pending) -> Result<String> {
-        Ok(self
-            .cipher
-            .decrypt_metadata(
-                &p.encrypted_metadata,
-                &p.context()
-                    .ok_or_else(|| invalid("Invalid pending revision"))?,
-            )
+        self.stages
+            .metadata(async {
+                Ok(self
+                    .cipher
+                    .decrypt_metadata(
+                        &p.encrypted_metadata,
+                        &p.context()
+                            .ok_or_else(|| invalid("Invalid pending revision"))?,
+                    )
+                    .await
+                    .map_err(cipher_error)?
+                    .path)
+            })
             .await
-            .map_err(cipher_error)?
-            .path)
     }
 }
 impl<S> Events for LocalIo<S> {
@@ -113,6 +127,7 @@ impl<S> Events for LocalIo<S> {
         store::query(&self.store, q).await
     }
     async fn commit(&self, op: Op) -> Result<()> {
+        self.stages.check()?;
         store::run(&self.store, op).await.map(drop)
     }
 }
@@ -134,6 +149,13 @@ impl Scan for Listing {
     fn stale(&self) -> Error {
         Error::StaleLocal
     }
+    fn file_count(&self, source: FileSource) -> Result<usize> {
+        Ok(if source == FileSource::Config {
+            0
+        } else {
+            self.files.len()
+        })
+    }
     async fn files(&self, source: FileSource, offset: usize, count: usize) -> Result<Vec<Listed>> {
         if source == FileSource::Config {
             return Ok(vec![]);
@@ -152,29 +174,67 @@ impl Scan for Listing {
             .collect())
     }
     async fn hidden(&self, path: &str) -> Result<bool> {
-        self.io.vault.excluded(path)
+        self.io
+            .stages
+            .disk(async |_| self.io.vault.excluded(path))
+            .await
     }
     async fn lookup(&self, path: &str) -> Result<Option<Listed>> {
-        let Some(physical) = self.io.vault.physical(path)? else {
-            return Ok(None);
-        };
-        Ok(self
-            .files
-            .binary_search_by(|(p, _)| p.cmp(&physical))
-            .ok()
-            .map(|i| Listed {
-                handle: i,
-                path: self.files[i].0.clone(),
-                stat: self.files[i].1,
-            }))
+        self.io
+            .stages
+            .disk(async |_| {
+                let vault = &self.io.vault;
+                let Some(physical) = vault.physical(path)? else {
+                    return Ok(None);
+                };
+                let Ok(i) = self.files.binary_search_by(|(p, _)| p.cmp(&physical)) else {
+                    // A file restored after enumeration must not become a deletion.
+                    if vault.rules.select(&physical, false).included
+                        && !vault.excluded(&physical)?
+                        && vault.file_stat(&physical)?.is_some()
+                    {
+                        return Err(Error::StaleLocal);
+                    }
+                    return Ok(None);
+                };
+                Ok(Some(Listed {
+                    handle: i,
+                    path: physical,
+                    stat: self.files[i].1,
+                }))
+            })
+            .await
+    }
+    fn can_hash(&self, f: &Listed) -> bool {
+        self.io.can_digest(&f.path)
     }
     async fn hash(&self, _: &(), f: &Listed) -> Result<String> {
         let vault = self.io.vault.clone();
         let path = f.path.clone();
         let stat = f.stat;
-        blocking_read(move |check| vault.digest(&path, Some(stat), check))
+        self.io
+            .stages
+            .hash(
+                upload_purpose(&f.path),
+                Vault::DIGEST_WINDOW as u64,
+                async move |hold| {
+                    blocking_read_held(&self.io.tasks, hold, move |check| {
+                        vault.digest(&path, Some(stat), check)
+                    })
+                    .await
+                },
+            )
             .await
             .map(|(hash, _)| hash)
+    }
+}
+impl<S> LocalIo<S> {
+    pub(super) fn can_digest(&self, path: &str) -> bool {
+        self.live.stages.is_none()
+            || self
+                .live
+                .budget
+                .fits_for(Vault::DIGEST_WINDOW as u64, upload_purpose(path))
     }
 }
 impl operations::Runtime for Run {
@@ -233,20 +293,28 @@ impl operations::ScanHost for Run {
         sync_runtime::reconcile::Options,
         impl AsyncFn() -> Result<Listing>,
     )> {
-        Ok((
-            sync_runtime::reconcile::Options::new(true, true, true, None),
-            async move || {
-                let vault = self.vault.clone();
-                Ok(Listing {
-                    io: LocalIo {
-                        run: self.clone(),
-                        source: (),
-                        store: store.clone(),
-                    },
-                    files: blocking(move || vault.list()).await?,
-                })
-            },
-        ))
+        let stages = LocalStages::new(self.live.stages.as_ref(), now);
+        let mut options = sync_runtime::reconcile::Options::new(true, true, true, None);
+        options.concurrency = stages.scan_width(options.concurrency);
+        Ok((options, async move || {
+            let vault = self.vault.clone();
+            Ok(Listing {
+                io: LocalIo {
+                    run: self.clone(),
+                    source: (),
+                    store: store.clone(),
+                    stages: stages.clone(),
+                },
+                files: stages
+                    .disk(async |hold| {
+                        blocking_read_held(&self.tasks, hold, move |check| {
+                            vault.list_checked(check)
+                        })
+                        .await
+                    })
+                    .await?,
+            })
+        }))
     }
     fn stale_listing(&self, e: &Error) -> bool {
         matches!(e, Error::StaleLocal)

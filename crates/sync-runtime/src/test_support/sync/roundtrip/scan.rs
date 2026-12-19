@@ -46,25 +46,10 @@ impl Disk {
 pub(crate) struct Scanner<'a> {
     disk: &'a Disk,
 }
-impl<'a> reconcile::Scan for Scanner<'a> {
-    type Error = String;
-    type Local = &'a Disk;
-    fn local(&self) -> &Self::Local {
-        &self.disk
-    }
-
-    fn stale(&self) -> String {
-        "stale".into()
-    }
-    async fn files(
-        &self,
-        source: reconcile::FileSource,
-        offset: usize,
-        count: usize,
-    ) -> Result<Vec<reconcile::Listed>> {
+impl Scanner<'_> {
+    fn paths(&self, source: reconcile::FileSource) -> Vec<String> {
         let rules = self.disk.identity.as_ref().unwrap().rules.borrow();
-        let mut paths: Vec<_> = self
-            .disk
+        self.disk
             .writer
             .files
             .borrow()
@@ -76,7 +61,30 @@ impl<'a> reconcile::Scan for Scanner<'a> {
                     && selection.managed_config == (source == reconcile::FileSource::Config)
             })
             .cloned()
-            .collect();
+            .collect()
+    }
+}
+impl<'a> reconcile::Scan for Scanner<'a> {
+    type Error = String;
+    type Local = &'a Disk;
+    fn local(&self) -> &Self::Local {
+        &self.disk
+    }
+
+    fn stale(&self) -> String {
+        "stale".into()
+    }
+    fn file_count(&self, source: reconcile::FileSource) -> Result<usize> {
+        Ok(self.paths(source).len())
+    }
+
+    async fn files(
+        &self,
+        source: reconcile::FileSource,
+        offset: usize,
+        count: usize,
+    ) -> Result<Vec<reconcile::Listed>> {
+        let mut paths = self.paths(source);
         paths.sort();
         Ok(paths
             .into_iter()

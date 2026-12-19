@@ -159,11 +159,7 @@ impl Io {
             policy,
             vault,
         } = upload;
-        let writer = local::Io::new(
-            self.clone().into(),
-            store.clone().into(),
-            &runtime.live.budget,
-        );
+        let writer = local::Io::new(self.clone().into(), store.clone(), &runtime.live.budget);
         let context = runtime.live.upload_content(socket, vault, policy)?;
         let uploads = JsUploads {
             js: self.clone(),

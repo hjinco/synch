@@ -112,7 +112,7 @@ impl blocks::Host for Direct {
         self.policy.host.tasks.spawn(task)
     }
     fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
-        self.policy.host.live.stages.as_ref()
+        self.policy.host.live.stages.as_deref()
     }
     fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
         &self.policy.host.live.budget

@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use sync_resources::memory::{ContentReservation, Hold, LocalStages};
+use sync_runtime::application::blocks::upload_purpose;
 use sync_runtime::{
     local::events::{
         self, Change, FileRead, Observer, Outcome,
@@ -63,6 +65,7 @@ impl Changes {
     }
 }
 struct Modified {
+    stages: LocalStages<Vec<u8>, Error>,
     run: Run,
     path: String,
 }
@@ -70,6 +73,7 @@ impl Source for Modified {
     type Error = Error;
     type File = ();
     fn current(&self) -> Result<bool> {
+        self.stages.check()?;
         Ok(self.run.watcher.borrow().is_some())
     }
     fn kind(&self) -> Result<Kind> {
@@ -83,33 +87,58 @@ impl Source for Modified {
         Err(invalid("Unexpected rename in content notification"))
     }
     async fn inspect(&self) -> Result<Inspection<()>> {
-        let vault = &self.run.vault;
-        if vault.excluded(&self.path)?
-            || !vault.rules.select(&self.path, false).included
-            || vault.file_stat(&self.path)?.is_none()
-        {
-            return Ok(Inspection::Ignore);
-        }
-        Ok(Inspection::File(()))
+        self.stages
+            .disk(async |_| {
+                let vault = &self.run.vault;
+                if vault.excluded(&self.path)?
+                    || !vault.rules.select(&self.path, false).included
+                    || vault.file_stat(&self.path)?.is_none()
+                {
+                    return Ok(Inspection::Ignore);
+                }
+                Ok(Inspection::File(()))
+            })
+            .await
     }
 }
 impl Observer for LocalIo<String> {
-    type Reservation = ();
-    async fn reserve(&self, _: f64) -> Result<()> {
-        Ok(())
+    type Reservation = Option<ContentReservation<Vec<u8>, Error>>;
+    fn can_read(&self, _: f64) -> bool {
+        self.can_digest(&self.source)
     }
-    async fn read_file(&self, _: &()) -> Result<FileRead> {
+    async fn reserve(&self, _: f64) -> Result<Self::Reservation> {
+        if self.live.stages.is_none() {
+            return Ok(None);
+        }
+        self.stages
+            .guard(
+                self.live
+                    .budget
+                    .request_for(Vault::DIGEST_WINDOW as u64, upload_purpose(&self.source)),
+            )
+            .await
+            .map(Some)
+    }
+    async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead> {
+        let hold = match reservation {
+            Some(grant) => grant.hold(Vault::DIGEST_WINDOW as u64)?,
+            None => Hold::default(),
+        };
         let vault = self.vault.clone();
         let path = self.source.clone();
-        blocking_read(move |check| {
-            let stat = vault.file_stat(&path)?.ok_or(Error::StaleLocal)?;
-            let (hash, _) = vault.digest(&path, Some(stat), check)?;
-            Ok(FileRead::Ready(events::Content {
-                hash,
-                stat: Some(stat),
-            }))
-        })
-        .await
+        self.stages
+            .event(
+                upload_purpose(&path),
+                blocking_read_held(&self.tasks, hold, move |check| {
+                    let stat = vault.file_stat(&path)?.ok_or(Error::StaleLocal)?;
+                    let (hash, _) = vault.digest(&path, Some(stat), check)?;
+                    Ok(FileRead::Ready(events::Content {
+                        hash,
+                        stat: Some(stat),
+                    }))
+                }),
+            )
+            .await
     }
 }
 impl EventHost for Run {
@@ -128,6 +157,7 @@ impl EventHost for Run {
                 let io = LocalIo {
                     run: self.clone(),
                     source,
+                    stages: LocalStages::new(self.live.stages.as_ref(), local::now),
                     store: store.clone(),
                 };
                 Ok((store, io, true))
@@ -193,6 +223,7 @@ impl Run {
                 break;
             }
             let change = Modified {
+                stages: LocalStages::new(self.live.stages.as_ref(), local::now),
                 run: self.clone(),
                 path,
             };

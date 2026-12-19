@@ -156,7 +156,7 @@ impl blocks::Host for Direct {
         wasm_bindgen_futures::spawn_local(task)
     }
     fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
-        self.policy.host.live.stages.as_ref()
+        self.policy.host.live.stages.as_deref()
     }
     fn budget(&self) -> &ByteBudget<JsBytes, JsValue> {
         &self.policy.host.live.budget

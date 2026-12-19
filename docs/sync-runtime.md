@@ -106,10 +106,12 @@ Keep production defaults and wire behavior stable during this phase.
 Extend the fixed policy across the [v3 engine](sync-v3.md#2-engine-integration).
 These tasks cover client resource safety. The other v3 release checks still apply.
 
-- [ ] **V01. Cover scans and local events.** Route watcher, offline draft,
-  hashing and reconciliation reads through the same admission policy.
-  Test a growing queued file, an interrupted scan and an offline restart
-  with pending edits. An incomplete listing must never cause a deletion.
+- [x] **V01. Cover scans and local events.** Fixed profiles schedule
+  [local work](#scans-and-local-events) on the transfer budget.
+  [Native tests](../crates/sync-native/src/session/metrics_tests.rs) check
+  the digest window and cancellation. [Wasm tests](../tests/sync-e2e/fixed/transfers.test.ts)
+  cover a growing queued file, an interrupted listing, a late watcher
+  result and an offline restart with a pending edit.
 - [ ] **V02. Verify Obsidian snapshots on both platforms.** Exercise the
   [same reader](#obsidian-snapshots) for v2 and v3. Assert zero reads on
   failed preflight, one read per snapshot and a fresh read for required
@@ -178,7 +180,7 @@ Production defaults follow the baseline at `21494f11`. Fixed profiles remain opt
 | Component | Existing behavior | Change needed |
 | --- | --- | --- |
 | [Device policy](../crates/sync-resources/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
-| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Extend coverage to scans and local events in V01. |
+| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Verify [local work](#scans-and-local-events) on both Obsidian platforms in V02. |
 | [Block admission](../crates/sync-runtime/src/application/blocks.rs) | Production reserves 36 MiB per block operation. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Fixed profiles use [size-based upload costs](#byte-accounting). | Keep the full destination allowance for buffered installs until replacement and staging costs are verified. |
 | [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Fixed profiles overlap independent entries within a bounded window and yield between blocks. Production drains remain serial. | Measure contention on devices. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) still has its own limit. |
 
@@ -347,6 +349,34 @@ grants. Recheck the queue after each release or cancellation. Bounded
 and bulk grants can run together. Retiring the v2 exceptions leaves
 Obsidian's whole-file reader in place. Keep old journals readable across
 cutover.
+
+### Scans and local events
+
+[Local stages](../crates/sync-resources/src/memory/local.rs) share the
+session generation and the budget's CPU and disk limits. Directory
+listing, file lookup and watcher inspection use a disk permit. Scan
+hashes acquire bytes and both permits together. Cap outstanding hashes
+per scan at `min(host_workers, min(cpu_jobs, disk_reads) + lookahead)`.
+
+A watcher reserves bytes before taking the path lock, then takes the read
+and hash permits. If a queued file grows, release the lock and reservation
+before retrying.
+Cancellation discards stale results. A running host promise or native
+worker keeps its permits until it finishes.
+
+- The [CLI](../crates/sync-native/src/session/local.rs) charges one 16 KiB
+  digest window regardless of file length. A file that reappears after
+  enumeration invalidates the listing.
+- [Wasm](../crates/sync-runtime-wasm/src/local.rs) checks whether the file
+  can fit the v3 upload plan even before connecting on a fixed profile.
+  Hashing reserves twice the file size for the snapshot and bridge copy.
+  Metadata encryption uses a CPU permit. Offline v3 drafts use the
+  attached store's remote vault ID without fetching a token.
+- [Reconciliation](../crates/sync-runtime/src/reconcile/service.rs)
+  checks page lengths against the completed vault and configuration
+  listings before preparing deletions. Hosts must report enumeration
+  errors, including [unresolved listed files](../apps/obsidian-plugin/src/adapters/vault-files.ts).
+  A page count cannot detect omissions in the original host listing.
 
 ### Buffer ownership
 

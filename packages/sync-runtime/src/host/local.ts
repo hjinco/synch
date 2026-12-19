@@ -24,6 +24,7 @@ type Listed = LocalFileStat & { path: string; handle: number };
 type ScanIO = LocalReader & {
   canSnapshot: boolean;
   yieldIfNeeded(): Promise<void>;
+  fileCount(config: boolean): number;
   files(config: boolean, offset: number, count: number): Promise<Listed[]>;
   lookup(path: string): Promise<Listed | null>;
 }
@@ -96,6 +97,7 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
       return {
         canSnapshot: !!blockReader(scanner),
         yieldIfNeeded,
+        fileCount: config => (config ? settings : vaultFiles).length,
         async files(config, offset, count) {
           await yieldIfNeeded();
           return (config ? settings : vaultFiles).slice(offset, offset + count);

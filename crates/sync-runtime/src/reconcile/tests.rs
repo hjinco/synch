@@ -17,6 +17,7 @@ struct Vault {
     disabled: HashSet<String>,
     excluded_aliases: HashSet<String>,
     fail_lookup: bool,
+    truncated: Option<FileSource>,
     deferred: HashSet<String>,
     files: Vec<(String, f64)>,
     config: Vec<(String, f64)>,
@@ -47,6 +48,13 @@ impl Scan for Vault {
     }
     fn stale(&self) -> &'static str {
         "stale"
+    }
+    fn file_count(&self, source: FileSource) -> Result<usize> {
+        let count = match source {
+            FileSource::Vault => self.files.len(),
+            FileSource::Config => self.config.len(),
+        };
+        Ok(count + usize::from(self.truncated == Some(source)))
     }
     async fn files(&self, source: FileSource, offset: usize, count: usize) -> Result<Vec<Listed>> {
         self.listing.wait().await;
@@ -200,6 +208,27 @@ fn run(v: &Vault) -> Summary {
 }
 
 mod paths;
+
+#[test]
+fn short_page_in_either_listing_aborts_before_reads_or_deletions() {
+    for source in [FileSource::Vault, FileSource::Config] {
+        let mut v = vault(&["new"], vec![entry("id", "missing", 1)]);
+        v.truncated = Some(source);
+        let result = attempt(
+            &v,
+            &v,
+            options(&v),
+            crate::coordinator::Coordinator::default().watch(),
+            || Ok(()),
+            || panic!("partial listing reached write phase"),
+        )
+        .now_or_never()
+        .unwrap();
+        assert!(matches!(result, Err("stale")));
+        assert!(v.reads.borrow().is_empty());
+        assert!(v.log.updates.borrow().is_empty());
+    }
+}
 
 #[test]
 fn later_sources_replace_handles_without_reordering_paths_across_pages() {

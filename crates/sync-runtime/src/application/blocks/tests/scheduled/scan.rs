@@ -47,6 +47,13 @@ impl Scan for Local<'_> {
     fn stale(&self) -> String {
         "stale".into()
     }
+    fn file_count(&self, source: FileSource) -> Result<usize, String> {
+        Ok(if source == FileSource::Config {
+            0
+        } else {
+            self.0.writer().files.borrow().len()
+        })
+    }
     async fn files(
         &self,
         source: FileSource,

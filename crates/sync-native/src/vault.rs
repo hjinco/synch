@@ -180,12 +180,20 @@ impl Vault {
             Err(e) => Err(e.into()),
         }
     }
+    #[cfg(test)]
     pub fn list(&self) -> Result<Vec<(String, Stat)>> {
+        self.list_checked(&|| Ok(()))
+    }
+    pub(crate) fn list_checked(
+        &self,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Vec<(String, Stat)>> {
         let mut queue = vec![String::new()];
         let mut files = Vec::new();
         while let Some(folder) = queue.pop() {
             let dir = self.path(&folder)?;
             for entry in fs::read_dir(dir)? {
+                check()?;
                 let entry = entry?;
                 let name = entry
                     .file_name()
@@ -211,8 +219,8 @@ impl Vault {
                 } else if ty.is_file()
                     && self.rules.select(&path, false).included
                     && !self.excluded(&path)?
-                    && let Some(stat) = self.file_stat(&path)?
                 {
+                    let stat = self.file_stat(&path)?.ok_or(Error::StaleLocal)?;
                     files.push((path, stat));
                 }
             }

@@ -69,5 +69,5 @@ export async function wasm(baseUrl: string, remote: TestVault, vault = new Snaps
     expect(metrics.stageTimings?.http.calls).toBeGreaterThan(0);
     expect(device.errors).toEqual([]);
   }
-  return { device, vault, store, budget, close, check };
+  return { device, vault, store, budget, content, close, check };
 }

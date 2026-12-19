@@ -63,20 +63,23 @@ export class Device {
     await this.runtime.drain();
     if (this.errors.length) throw new AggregateError(this.errors, `${this.name}: sync failed`);
   }
+  change(event: Parameters<SyncChangeSourceContext["handleLocalChange"]>[0]) {
+    return this.events.handleLocalChange(event);
+  }
   async write(path: string, content: string | Uint8Array) {
     const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
     await this.vault.writeBinary(path, bytes);
-    await this.events.handleLocalChange({ operation: "modify", path, file: { readBytes: () => this.vault.readBytes(path) } });
+    await this.change({ operation: "modify", path, file: { readBytes: () => this.vault.readBytes(path) } });
   }
   async rename(from: string, to: string) {
     await this.vault.rename(from, to);
-    await this.events.handleLocalChange({
+    await this.change({
       operation: "rename", oldPath: from, path: to, fromIncluded: true, file: { readBytes: () => this.vault.readBytes(to) },
     });
   }
   async remove(path: string) {
     await this.vault.remove(path);
-    await this.events.handleLocalChange({ operation: "delete", path });
+    await this.change({ operation: "delete", path });
   }
   async snapshot() {
     const files = await this.vault.listFiles();

@@ -399,3 +399,13 @@ fn idle_includes_zero_byte_reservations_and_detached_stage_permits() {
         idle(&memory);
     }
 }
+
+#[test]
+fn scan_bounds_outstanding_hashes_even_with_unlimited_host_workers() {
+    let queue = std::rc::Rc::new(mobile(2).stages().unwrap());
+    let stages = LocalStages::new(Some(&queue), || 0.);
+    assert_eq!(stages.scan_width(1), 1);
+    assert_eq!(stages.scan_width(usize::MAX), 3); // one reader and two waiting
+    let legacy = LocalStages::<Vec<u8>, String>::new(None, || 0.);
+    assert_eq!(legacy.scan_width(8), 8);
+}

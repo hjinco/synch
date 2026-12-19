@@ -8,6 +8,8 @@ pub use schedule::{Priority, Purpose, Stage, Work};
 use schedule::{Schedule, Waiter};
 mod pipeline;
 pub use pipeline::{Pipeline, PipelineUsage};
+mod local;
+pub use local::LocalStages;
 mod stages;
 pub use stages::{StageGrant, StageQueue};
 mod admission;

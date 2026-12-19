@@ -1,6 +1,9 @@
 pub(crate) mod change;
 
+use crate::operations::Store;
 use crate::platform::wait_held;
+use sync_resources::memory::LocalStages;
+
 use crate::{
     crypto::SyncCipher,
     memory::{ByteBudget, ContentReservation},
@@ -21,6 +24,8 @@ use sync_runtime::{
     store::{Op, read::Read},
 };
 use wasm_bindgen::prelude::*;
+
+type Stages = LocalStages<crate::crypto::JsBytes, JsValue>;
 
 pub(crate) fn encode<T: Serialize + ?Sized>(value: &T) -> Result<JsValue, JsValue> {
     JSON::parse(&serde_json::to_string(value).map_err(|_| Error::new("Invalid sync update"))?)
@@ -47,6 +52,8 @@ extern "C" {
     #[derive(Clone)]
     pub type Host;
     pub type Listing;
+    #[wasm_bindgen(method, catch, js_name = fileCount)]
+    fn file_count(this: &Listing, config: bool) -> Result<f64, JsValue>;
     #[wasm_bindgen(method, getter, js_name = canSnapshot)]
     fn can_snapshot(this: &Listing) -> bool;
     #[wasm_bindgen(method, catch, js_name=yieldIfNeeded)]
@@ -59,7 +66,7 @@ extern "C" {
         count: f64,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn lookup(this: &Listing, path: &str) -> Result<JsValue, JsValue>;
+    fn lookup(this: &Listing, path: &str) -> Result<Promise, JsValue>;
     pub type EventFile;
     #[wasm_bindgen(method)]
     fn stale(this: &Host) -> JsValue;
@@ -67,18 +74,20 @@ extern "C" {
 
 pub(crate) struct Io<P = ()> {
     budget: ByteBudget,
-    v3: bool,
+    snapshot: bool,
+    stages: Stages,
     source: P,
     host: Host,
-    tables: crate::store::Tables,
+    tables: Store,
     cipher: crate::crypto::OperationCipher,
 }
 
 impl Io {
-    pub(crate) fn new(host: Host, tables: crate::store::Tables, budget: &ByteBudget) -> Self {
+    pub(crate) fn new(host: Host, tables: Store, budget: &ByteBudget) -> Self {
         Self {
             budget: budget.clone(),
-            v3: false,
+            snapshot: false,
+            stages: Stages::new(None, js_sys::Date::now),
             source: (),
             host,
             tables,
@@ -87,13 +96,14 @@ impl Io {
     }
     pub(crate) fn with_cipher(
         host: Host,
-        tables: crate::store::Tables,
+        tables: Store,
         cipher: SyncCipher,
         budget: &ByteBudget,
     ) -> Self {
         Self {
             budget: budget.clone(),
-            v3: false,
+            snapshot: false,
+            stages: Stages::new(None, js_sys::Date::now),
             source: (),
             host,
             tables,
@@ -103,10 +113,14 @@ impl Io {
     pub(crate) fn with_source<T>(
         self,
         source: T,
+        stages: Stages,
         protocol: Option<sync_runtime::realtime::SyncProtocol>,
     ) -> Io<T> {
         Io {
-            v3: protocol == Some(sync_runtime::realtime::SyncProtocol::V3),
+            // An offline scan can precede the first protocol negotiation.
+            snapshot: self.budget.fixed_limits().is_some()
+                || protocol == Some(sync_runtime::realtime::SyncProtocol::V3),
+            stages,
             budget: self.budget,
             host: self.host,
             tables: self.tables,
@@ -117,7 +131,7 @@ impl Io {
 }
 impl<P> Io<P> {
     fn can_snapshot(&self, purpose: Purpose, size: f64) -> bool {
-        !self.v3
+        !self.snapshot
             || (size >= 0.
                 && size.fract() == 0.
                 && snapshot_fits(&self.budget, purpose, size as u64))
@@ -129,7 +143,7 @@ impl<P> Io<P> {
         purpose: Purpose,
         size: f64,
     ) -> Result<ContentReservation, JsValue> {
-        if self.v3 {
+        if self.snapshot {
             // Charge the snapshot and the bridge copy before calling the host.
             budget.request_for(2 * byte_count(size)?, purpose).await
         } else {
@@ -158,18 +172,23 @@ impl<P> Writer for Io<P> {
         revision: sync_content::v3::Revision,
         metadata: &sync_content::v3::Metadata,
     ) -> Result<String, JsValue> {
-        let blobs: &crate::blob::BlobFetch = self.host.as_ref();
-        let vault = blobs
-            .vault_id("upload")
+        // Drafts are local work. The attached store already binds the vault.
+        let vault = sync_runtime::store::connection::Store::read(&self.tables)
             .await?
+            .ok_or_else(|| Self::invalid("Missing vault attachment"))?
+            .remote_vault_id
             .parse()
             .map_err(Self::invalid)?;
-        self.cipher()?
-            .inner()
-            .v3(vault, sync_content::v3::KeyVersion::MIN)
-            .seal_revision(revision, metadata)
+        self.stages
+            .metadata(async {
+                self.cipher()?
+                    .inner()
+                    .v3(vault, sync_content::v3::KeyVersion::MIN)
+                    .seal_revision(revision, metadata)
+                    .await
+                    .map_err(crate::crypto_host::error)
+            })
             .await
-            .map_err(crate::crypto_host::error)
     }
     async fn encrypt(
         &self,
@@ -181,23 +200,29 @@ impl<P> Writer for Io<P> {
             path: path.into(),
             hash: hash.map(Into::into),
         };
-        self.cipher()?.seal(&metadata, &context).await
+        self.stages
+            .metadata(self.cipher()?.seal(&metadata, &context))
+            .await
     }
 }
 
 impl<P> Paths for Io<P> {
     async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
-        self.host.same(a, b).await
+        self.stages.disk(async |_| self.host.same(a, b).await).await
     }
     async fn decrypt(&self, pending: &Pending) -> Result<String, JsValue> {
         let context = pending
             .context()
             .ok_or_else(|| Error::new("Invalid pending revision"))?;
-        Ok(self
-            .cipher()?
-            .open(&pending.encrypted_metadata, &context)
-            .await?
-            .path)
+        self.stages
+            .metadata(async {
+                Ok(self
+                    .cipher()?
+                    .open(&pending.encrypted_metadata, &context)
+                    .await?
+                    .path)
+            })
+            .await
     }
 }
 
@@ -209,6 +234,7 @@ impl<P> Events for Io<P> {
         self.tables.query(query).await
     }
     async fn commit(&self, op: Op) -> Result<(), JsValue> {
+        self.stages.check()?;
         self.tables.run(op).await.map(drop)
     }
 }
@@ -229,6 +255,10 @@ impl Scan for Scanner {
             })
             .await?)
     }
+    fn file_count(&self, source: FileSource) -> Result<usize, JsValue> {
+        let count = self.source.file_count(source == FileSource::Config)?;
+        usize::try_from(byte_count(count)?).map_err(|_| Self::invalid("Invalid listing length"))
+    }
     fn local(&self) -> &Self {
         self
     }
@@ -245,21 +275,38 @@ impl Scan for Scanner {
         )
     }
     async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
-        self.host.hidden(path).await
+        self.stages
+            .disk(async |_| self.host.hidden(path).await)
+            .await
     }
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, JsValue> {
-        decode(self.source.lookup(path).await?)
+        self.stages
+            .disk(async |hold| decode(wait_held(self.source.lookup(path), hold).await?))
+            .await
     }
     type Budget = ByteBudget;
     fn budget(&self) -> ByteBudget {
         self.budget.clone()
     }
     fn can_hash(&self, file: &Listed) -> bool {
-        (!self.v3 || self.source.can_snapshot())
+        (!self.snapshot || self.source.can_snapshot())
             && self.can_snapshot(upload_purpose(&file.path), file.stat.size)
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         let size = file.stat.size;
+        if budget.fixed_limits().is_some() {
+            return self
+                .stages
+                .hash(
+                    upload_purpose(&file.path),
+                    2 * byte_count(size)?,
+                    async |hold| {
+                        let task = self.source.hash_listed(file.handle, Some(size));
+                        local_hash(wait_held(task, hold).await?)
+                    },
+                )
+                .await;
+        }
         read::hash_listed(
             size,
             async |bytes| {
@@ -270,7 +317,7 @@ impl Scan for Scanner {
                 let hold = grant.hold(byte_count(size)?)?;
                 let task = self
                     .source
-                    .hash_listed(file.handle, self.v3.then_some(size));
+                    .hash_listed(file.handle, self.snapshot.then_some(size));
                 local_hash(wait_held(task, hold).await?)
             },
         )
@@ -313,7 +360,7 @@ pub async fn hash_local_file(
     let budget = shared.budget();
     budget.check()?;
     let bytes = byte_count(size)?;
-    let grant = budget.request_bounded(bytes).await?;
+    let grant = budget.request_hash(bytes).await?;
     let hold = grant.hold(bytes)?;
     local_hash(wait_held(io.hash_listed(0, Some(size)), hold).await?)
 }
@@ -333,7 +380,8 @@ impl Observer for Io<EventSource> {
         let size = self.source.file.initial_size().max(minimum);
         Ok((
             size,
-            self.reserve_hash(&self.budget, self.source.purpose, size)
+            self.stages
+                .guard(self.reserve_hash(&self.budget, self.source.purpose, size))
                 .await?,
         ))
     }
@@ -341,7 +389,20 @@ impl Observer for Io<EventSource> {
         &self,
         reservation: &Self::Reservation,
     ) -> Result<events::FileRead, JsValue> {
-        let hold = reservation.1.hold(byte_count(reservation.0)?)?;
-        decode(wait_held(self.source.file.hash_current(reservation.0, self.v3), hold).await?)
+        let bytes = byte_count(reservation.0)?;
+        let hold = reservation
+            .1
+            .hold(if self.snapshot { 2 * bytes } else { bytes })?;
+        self.stages
+            .event(self.source.purpose, async {
+                decode(
+                    wait_held(
+                        self.source.file.hash_current(reservation.0, self.snapshot),
+                        hold,
+                    )
+                    .await?,
+                )
+            })
+            .await
     }
 }

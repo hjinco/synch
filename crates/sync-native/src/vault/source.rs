@@ -178,6 +178,8 @@ impl Vault {
             .map(|(hash, _)| hash)
     }
 
+    pub(crate) const DIGEST_WINDOW: usize = 16 * 1024;
+
     pub(crate) fn digest(
         &self,
         path: &str,
@@ -185,7 +187,7 @@ impl Vault {
         check: impl Fn() -> Result<()>,
     ) -> Result<(String, u64)> {
         let mut digest = Sha256::new();
-        let mut buffer = [0; 16 * 1024];
+        let mut buffer = [0; Self::DIGEST_WINDOW];
         check()?;
         let len = read_chunks(&mut self.source(path, expected)?, &mut buffer, |bytes| {
             check()?;

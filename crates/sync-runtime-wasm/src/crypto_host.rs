@@ -1,5 +1,6 @@
 use js_sys::{Error, Promise, Uint8Array};
 use sync_platform::{AES_GCM_NONCE_BYTES, Bytes, Crypto};
+use sync_resources::memory::Hold;
 use sync_runtime::crypto;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
@@ -69,9 +70,14 @@ fn array(bytes: &[u8]) -> Uint8Array {
     Uint8Array::from(bytes)
 }
 
-async fn bytes(promise: Result<Promise, JsValue>) -> Result<JsBytes, JsValue> {
-    sync_resources::memory::Hold::current()
+async fn wait_crypto(promise: Result<Promise, JsValue>) -> Result<JsValue, JsValue> {
+    Hold::current()
         .until(JsFuture::from(promise?), wasm_bindgen_futures::spawn_local)
+        .await
+}
+
+async fn bytes(promise: Result<Promise, JsValue>) -> Result<JsBytes, JsValue> {
+    wait_crypto(promise)
         .await?
         .dyn_into()
         .map(JsBytes)
@@ -85,7 +91,7 @@ impl Crypto for CryptoHost {
     type Key = JsValue;
 
     async fn derive_aes_key(&self, secret: &JsValue, info: &str) -> Result<JsValue, JsValue> {
-        JsFuture::from(self.js_derive_aes_key(secret, info)?).await
+        wait_crypto(self.js_derive_aes_key(secret, info)).await
     }
     async fn seal(
         &self,

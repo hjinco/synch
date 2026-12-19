@@ -181,6 +181,38 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         self.request_with(bytes as f64, Policy::Bounded)
     }
 
+    /// Standalone readers have no session generation. They share the fixed
+    /// disk and CPU limits and keep the bounded reader's full byte ceiling.
+    pub async fn request_hash(&self, bytes: u64) -> Result<ContentReservation<B, E>, E> {
+        use super::{Priority, Stage, Work};
+        if self.fixed_limits().is_none() {
+            return self.request_bounded(bytes).await;
+        }
+        self.check()?;
+        let work = Work {
+            stage: Stage::ReadAndHash,
+            priority: Priority::Background,
+            purpose: Purpose::Other,
+            bytes,
+        };
+        let lease = Budget::enqueue(
+            &self.inner,
+            bytes as f64,
+            Policy::Bounded,
+            Some(work),
+            false,
+        )
+        .map_err(self.invalid)?
+        .expect("standalone hash");
+        let ready = lease.ready().await;
+        self.check()?;
+        debug_assert!(ready);
+        Ok(ContentReservation {
+            lease,
+            budget: self.clone(),
+        })
+    }
+
     /// Bounded work that cannot consume bytes protected for notes and metadata.
     pub fn request_bulk(
         &self,

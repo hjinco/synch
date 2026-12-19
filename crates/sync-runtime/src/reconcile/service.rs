@@ -100,6 +100,8 @@ pub trait Scan {
             .collect())
     }
     fn stale(&self) -> Self::Error;
+    /// Number of handles in the completed listing, before paging.
+    fn file_count(&self, source: FileSource) -> Result<usize, Self::Error>;
     async fn files(
         &self,
         source: FileSource,
@@ -260,12 +262,14 @@ pub(crate) async fn attempt<S: Scan>(
     let mut files = owners::Files::default();
     // Configuration files override ordinary listings at the same exact path.
     for source in [FileSource::Vault, FileSource::Config] {
+        let total = io.file_count(source)?;
         let mut offset = 0;
-        loop {
-            let batch = io.files(source, offset, BATCH).await?;
+        while offset < total {
+            let count = BATCH.min(total - offset);
+            let batch = io.files(source, offset, count).await?;
             check()?;
-            if batch.is_empty() {
-                break;
+            if batch.len() != count {
+                return Err(io.stale());
             }
             offset += batch.len();
             for file in batch {

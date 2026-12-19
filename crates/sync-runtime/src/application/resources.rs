@@ -25,7 +25,7 @@ pub trait JournalSource<H: FileHost>: 'static {
 
 pub struct LiveSession<S: Socket, A: Abort, D: transfer::Host, B> {
     pub budget: ByteBudget<B, S::Error>,
-    pub stages: Option<StageQueue<B, S::Error>>,
+    pub stages: Option<Rc<StageQueue<B, S::Error>>>,
     pub transfers: transfer::Driver<D>,
     pub connections: Lifetimes<S, A>,
     executor: D,
@@ -40,7 +40,7 @@ where
     pub fn open(budget: ByteBudget<B, S::Error>, driver: D) -> Result<Rc<Self>, S::Error> {
         budget.check()?;
         Ok(Rc::new(Self {
-            stages: budget.stages(),
+            stages: budget.stages().map(Rc::new),
             budget,
             transfers: transfer::Driver::new(driver.clone()),
             executor: driver,

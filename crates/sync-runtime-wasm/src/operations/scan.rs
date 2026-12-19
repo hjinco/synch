@@ -15,7 +15,7 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name=hashConcurrency)]
     fn workers(this: &Scan) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
-    async fn list(this: &Scan) -> Result<crate::local::Listing, JsValue>;
+    fn list(this: &Scan) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(super) fn deleted(this: &Scan, paths: Vec<String>) -> Result<(), JsValue>;
 }
@@ -34,21 +34,30 @@ impl sync_runtime::operations::ScanHost for Run {
     > {
         let scan = Scan::from(self.vault.clone());
         let cipher = crate::crypto::open_cipher(&scan)?;
-        let options = sync_runtime::reconcile::Options::new(
+        let mut options = sync_runtime::reconcile::Options::new(
             scan.lookup(),
             scan.aliases(),
             scan.check_hidden(),
             scan.workers(),
         );
+        let stages =
+            sync_resources::memory::LocalStages::new(self.live.stages.as_ref(), js_sys::Date::now);
+        options.concurrency = stages.scan_width(options.concurrency);
         Ok((options, async move || {
-            let listing = scan.list().await?;
+            let listing = stages
+                .disk(async |hold| {
+                    Ok(crate::platform::wait_held(scan.list(), hold)
+                        .await?
+                        .unchecked_into::<crate::local::Listing>())
+                })
+                .await?;
             Ok(crate::local::Io::with_cipher(
                 scan.clone().into(),
-                store.clone().into(),
+                store.clone(),
                 cipher.clone(),
                 &self.live.budget,
             )
-            .with_source(listing, self.engine.active_protocol()))
+            .with_source(listing, stages.clone(), self.engine.active_protocol()))
         }))
     }
     fn stale_listing(&self, error: &JsValue) -> bool {
