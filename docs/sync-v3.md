@@ -129,8 +129,16 @@ for v2 and v3 in the device rollout decision.
 
 ### Legacy reads
 
-Complete [bounded legacy reads](sync-runtime.md#legacy-reads) for current
-and historical objects before enabling v3 writes.
+Before enabling v3 writes, verify [legacy reads](sync-runtime.md#legacy-reads)
+for current and retained revisions, including [exclusive admission](sync-runtime.md#exclusive-admission)
+on Obsidian. These reads remain necessary after the v2 server grace period.
+
+The CLI streams into private staging. Obsidian uses `requestUrl()` on both
+platforms. For buffered reads include `maxBytes` on the direct object GET
+with the expected ciphertext length. Reject an oversized object before
+opening storage and enforce its recorded size while streaming. The plugin
+cannot stop the initial host allocation. It checks exact length, the final
+authentication tag and any available digest before exposing plaintext.
 
 ## 5. Transfer protocol
 
@@ -406,7 +414,8 @@ edges. With 255 shared 4 MiB blocks, a new 4 KiB tail per edit and assumed
 ## 11. Plugin-only mobile support
 
 Apply the same partition rule and block format on every device. A root
-block can reach 8 MiB. Follow the [shared plugin checks](sync-mobile.md)
+block can reach 8 MiB. The temporary buffered file cap is tracked separately
+in [V07.2](sync-runtime.md#implementation-todo). Follow the [shared plugin checks](sync-mobile.md)
 and [operation matrix](sync-runtime.md#host-capabilities)
 without requiring a companion service or native extension. Test large
 [streaming downloads](sync-runtime.md#download) independently of upload
@@ -594,7 +603,8 @@ and Node. A physical 1 TB test vault is unnecessary.
   Include a multi-cut file under 8 MiB and a larger attachment that fits
   the plugin budget. Compare cuts, digests, root kind and reuse decisions.
   Exercise paged manifests with synthetic records in Wasm and verify
-  oversized local files stay pending without a read.
+  ineligible local files stay pending without a read. Verify eligible
+  oversized snapshots run alone after V07.3.
 - Interrupt real uploads during verification, cancellation and commit.
   Check that a concurrent save survives restart and a lost response.
   Exercise expiry with outstanding storage I/O.

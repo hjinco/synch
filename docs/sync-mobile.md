@@ -34,7 +34,7 @@ without retries, expect these whole-file reads.
 | v2 | 1 for discovery | 1 for upload |
 | v3 | 1 for discovery | 1 shared by both blocks, 1 before commit, 1 after receipt |
 
-The boundary cases set the bulk allowance so a 1 MiB attachment fits
+The current bounded-only cases set the bulk allowance so a 1 MiB attachment fits
 exactly. One byte more must trigger zero reads while a note still syncs.
 The suite also checks pending attachments that outgrow the budget,
 changes while queued or reading, disappearance during a scan and a
@@ -60,18 +60,28 @@ or paths. Confirm actual memory peaks on devices.
   require a helper process for oversized files.
 - **Admission.** Test a file at the operation's byte limit and one byte
   above. Include bridge and transport copies, verification and the note
-  reserve. With bounded admission, a permanent overrun must cause zero
-  reads. Temporary contention must wait and recheck the file before reading.
+  reserve. Ineligible operations must cause zero reads. Temporary contention
+  must wait and recheck the file before reading.
+- **Legacy downloads (V07).** Exercise current and retained revisions via
+  `requestUrl()`. Check rejection before storage opens, short and oversized
+  responses, incorrect final tags, cancellation and restart from byte zero.
+  Never expose unverified bytes or modify the edit base on failure.
+- **Exclusive admission (V07.1).** For one eligible file above its allowance
+  on an idle device, drain other grants, record the full cost and any
+  excess, and check that no second file starts until late completions settle.
+  Verify normal scheduling resumes after success, cancellation or failure.
 - **Lifetime.** Verify one read per snapshot even with many blocks. Track
   the backing buffer through hashing, worker transfer, encryption and
   cancellation. A live verification must observe a fresh snapshot.
 - **Races.** Grow, truncate, replace or remove the file while queued and
   during the read. Reject stale bytes and retain newer edits. Simulate an
   interrupted scan and verify it cannot trigger a deletion.
-- **Installation.** Test a large new download separately from replacing,
-  moving or deleting an existing file. If an existing file, backup or
-  stage cannot be verified within budget, preserve it and defer the
-  dependent operation. Test disk exhaustion and background termination.
+- **Installation (V07.2–V07.3).** Test 8 MiB ± 1 byte and 10 MiB legacy
+  and multi-block downloads. Cover creation, a smaller replacement over
+  a large base, rescan, edit, upload, move and deletion after restart.
+  Verify the live result with a fresh snapshot. Preserve existing files,
+  backups and stages when safe verification is unavailable. Test disk
+  exhaustion and background termination.
 - **Recovery.** Interrupt v2 and v3 transfers and restart with a changed
   source. Reconcile uncertain commits. Check that deferred attachments do
   not prevent unrelated notes from syncing or advance the applied cursor

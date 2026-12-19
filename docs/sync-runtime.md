@@ -145,10 +145,21 @@ These tasks cover client resource safety. The other v3 release checks still appl
   check installation, interrupted copies and the first unresolved sequence.
   [CLI recovery](../crates/sync-native/src/vault/staging/recovery.rs) checks
   file identity and contents before removing an interrupted installation copy.
-- [ ] **V07. Bound legacy reads before enabling v3 writes.** Implement
-  [legacy reads](#legacy-reads) for current and historical objects. Run
-  existing vectors, corrupt the final tag, interrupt verification and
-  check that previews and merges receive no unauthenticated bytes.
+- [ ] **V07. Authenticate legacy downloads.** Implement [legacy reads](#legacy-reads)
+  for current and retained revisions on the CLI and both plugin platforms.
+  Verify request limits, existing vectors, corrupt tags, interruption and
+  recovery. Keep the current buffered installation limit until V07.2.
+- [ ] **V07.1. Admit one oversized operation.** Implement [exclusive
+  admission](#exclusive-admission) in the shared budget. Test fairness,
+  cancellation, late releases, restart and overage accounting.
+- [ ] **V07.2. Price whole-file installation and verification.** Replace
+  the temporary 8 MiB file cap for plugin downloads with the [peak cost
+  of the operation](#download). Test legacy and multi-block files, including
+  a small update over a large base, with normal and exclusive grants.
+- [ ] **V07.3. Cover subsequent local operations.** Apply the same decision
+  to discovery, hashing, upload, change detection, replacement, moves,
+  deletion and recovery. Round-trip a large file after a restart on both
+  protocols. Preserve concurrent edits and the first unresolved cursor.
 - [ ] **V08. Cover remaining consumers.** Audit history, preview, merge,
   configuration, conflict copies and journal replay. Exercise each with
   insufficient capacity and restart. Keep both versions and the original
@@ -278,7 +289,8 @@ an HTTP permit. The v3 transfer loops share this pipeline on fixed profiles.
 Start with one ordered writer per destination. CPU jobs include hashing,
 partitioning and crypto across workers. Reduce counts to host capacity.
 A count is an upper bound, never a promise of available bytes. Reject
-invalid overrides and defer an impossible operation before reading.
+invalid overrides. Check [exclusive eligibility](#exclusive-admission)
+before deferring an operation that cannot fit.
 
 **Snapshot compatibility matters.** With the current v3 estimate, a desktop
 attachment can use at most `(160 − 24 − 36) / 2 = 50 MiB` in the test profile.
@@ -352,14 +364,33 @@ fresh snapshot up to the greater of 4 KiB and the committed length, capped
 by the reader’s limit. If a save exceeds that allowance, preserve it for
 the next scan. Never wait for a larger grant while holding the path lock.
 
-During the [grace period](sync-v3.md#self-hosted-upgrade-grace-period),
-only v2 compatibility grants allow oversized exclusive work or growth
-after allocation. When the head of the queue needs the other policy,
-new requests wait until all active grants drain, including zero-byte
-grants. Recheck the queue after each release or cancellation. Bounded
-and bulk grants can run together. Retiring the v2 exceptions leaves
-Obsidian's whole-file reader in place. Keep old journals readable across
-cutover.
+### Exclusive admission
+
+The following policy is the V07.1–V07.3 target. Today only the v2
+compatibility grant can exceed the ceiling. Retire its growth after
+allocation with the [grace period](sync-v3.md#self-hosted-upgrade-grace-period).
+Keep prepriced exclusive admission for required Obsidian whole-file
+operations across protocols, including old roots still referenced by v3.
+
+1. Use the normal allowance when the operation fits on an idle device.
+   Wait for temporary contention and recheck size and identity before I/O.
+2. If one required snapshot or buffered operation exceeds its normal
+   allowance even when idle, enqueue one exclusive request for the full
+   estimated peak. Prefer streaming where available. Never use this for
+   speculative work, unknown lengths or unsupported operations.
+3. When it reaches the queue head, stop admitting new content work, evict
+   idle caches and drain all active grants including zero-byte grants.
+   Hold no path locks while waiting. Recheck after each cancellation or
+   release. Run one file with one grant covering all overlapping stages.
+4. Record the full charge and excess above the ceiling. Resume ordinary
+   scheduling only after the final consumer and any cancelled host calls
+   settle. Reprice changed inputs before retry. Preserve recovery state
+   across restart and avoid automatic retry loops after host termination.
+
+Exclusive work can delay notes and exhaust real device memory. It never
+overrides platform allocation limits, missing keys, authentication, disk
+space, quota or conditional write requirements. Keep such failures pending
+with a reason and retry when that condition changes.
 
 ### Scans and local events
 
@@ -378,7 +409,7 @@ worker keeps its permits until it finishes.
 - The [CLI](../crates/sync-native/src/session/local.rs) charges one 16 KiB
   digest window regardless of file length. A file that reappears after
   enumeration invalidates the listing.
-- [Wasm](../crates/sync-runtime-wasm/src/local.rs) checks whether the file
+- Until V07.3, [Wasm](../crates/sync-runtime-wasm/src/local.rs) checks whether the file
   fits the upload budget before reading it on a fixed profile. Use the
   negotiated protocol or the build default before connecting. For v2,
   charge plaintext and three copies of the [encrypted body](../crates/sync-content/src/blob/size.rs)
@@ -523,10 +554,10 @@ again on resume. A platform name or the presence of a method alone is insufficie
 
 | Operation | Required capability | Safe fallback |
 | --- | --- | --- |
-| Obsidian scan, hash, upload or local verification | [Whole-file snapshot](#obsidian-snapshots) on desktop and mobile | Preserve the edit and defer when the operation cannot fit |
+| Obsidian scan, hash, upload or local verification | [Whole-file snapshot](#obsidian-snapshots) on desktop and mobile | Try exclusive admission when eligible, otherwise preserve the edit and defer |
 | CLI scan, hash or upload | Repeatable bounded reads, EOF and identity checks, live verification | Defer if the source cannot be verified |
 | CLI selective reread | Exact ranges on the verified source | Repeat the bounded sequential pass |
-| Download to a new path | Private staging and creation that cannot overwrite another file | Verified buffered create if it fits, otherwise show pending metadata |
+| Download to a new path | Private staging and creation that cannot overwrite another file | Verified buffered create with normal or exclusive admission, otherwise show pending metadata |
 | Replace a file | Verify the installed base and publish conditionally | Supported conditional text update or preserve both versions |
 | Rename or delete | Verify ownership and unchanged bytes at the operation boundary | Preserve existing paths and defer |
 
@@ -548,8 +579,9 @@ before publishing a download or applying a path change.
 Buffered creation requires a copy to an absent destination and cleanup of
 the private copy. For a Markdown replacement, verify the installed hash
 and require a byte-preserving comparison in the conditional text writer.
-Both the incoming file and the installed base must fit the 8 MiB buffered
-limit. A verified installation or rename recovered from its journal can
+Until V07.2 both files must fit the temporary 8 MiB buffered limit.
+Price the incoming file and installed base separately when removing it.
+A verified installation or rename recovered from its journal can
 finish without repeating the write. Keep the first unresolved sequence
 pending while processing later independent entries.
 
@@ -646,10 +678,11 @@ Network speed must never affect cuts, IDs, key scope or [retry rules](sync-v3.md
 ### Download
 
 On both plugin platforms, assess network streaming and staged writes
-independently of local reads. A new download can exceed the upload limit
-only when creation and verification need no oversized reread. Include any
-existing destination, staging file or backup that must be read in full.
-If verification cannot fit, preserve the destination and defer the update.
+independently of local reads. Price creation and verification before GET,
+including any existing destination, staging file or backup read in full.
+Use [exclusive admission](#exclusive-admission) for required whole-file
+reads that exceed the ordinary allowance. Preserve the destination when
+verification or conditional publication is unavailable.
 
 The [manifest reader](../crates/sync-runtime/src/application/blocks/manifest/download.rs)
 authenticates the revision, checks membership under each parent and verifies
@@ -673,12 +706,19 @@ continue independent work.
 
 Only a verified file enters [conditional publication](sync-v3.md#interruption-and-installation).
 Obsidian keeps the [buffered sink](../crates/sync-runtime/src/application/blocks/manifest/stage.rs)
-on both platforms. It admits up to 8 MiB, subject to the byte budget and
+on both platforms. It currently admits up to 8 MiB, subject to the byte budget and
 writer capabilities. For buffered replacements, [reserve](../crates/sync-runtime/src/application/blocks/pricing.rs)
 36 MiB plus twice the larger of the recorded local and incoming lengths.
 Stat the live destination before fetching. If it has outgrown that allowance,
 defer without reading it. Moves and deletions use the local length. A new
 small note keeps its smaller reservation when replaying an interrupted create.
+
+In V07.2 keep the 8 MiB **block** limit and remove its use as a file limit.
+Price each phase using actual lengths and concurrent copies, including
+assembled output, HTTP ciphertext, JS/Wasm buffers, crypto scratch,
+conditional text comparisons and live verification. Reserve the largest
+simultaneous sum. Release obsolete buffers between phases. Recheck the
+live base before reading and requeue if the price no longer covers it.
 
 A short [private write](../apps/obsidian-plugin/src/adapters/vault-adapter.test.ts)
 never starts a destination copy. Before advancing the base, hash the live
@@ -689,14 +729,25 @@ partial destination or an external save and leave its sequence pending.
 
 The [v2 estimates](../crates/sync-content/src/blob/size.rs) reserve plaintext
 plus three encrypted lengths for upload and three envelope lengths for
-download. Before enabling v3 writes, verify bounded network reads of
-existing `whole` objects on desktop and CLI. Stream the original envelope
-through incremental GCM verification into private staging. Withhold all output from the vault,
-previews and merges until the final tag and any available file digest verify.
-Discard unauthenticated output on failure or interruption. A host lacking
-this path may use the existing decoder only if the complete operation fits
-and the input length is enforceable. Otherwise defer and continue other
-work. Any local plugin reread still follows the [snapshot rules](#obsidian-snapshots).
+download. A v3 revision can still reference one original v2 envelope.
+Authenticate the revision and bind the [direct GET](sync-v3.md#legacy-reads)
+to its entry, revision and root. Obtain the stored ciphertext length before
+admission. Refresh missing size information before retrying. Never infer
+a zero length from missing metadata.
+
+- **CLI.** Stream the envelope through incremental GCM verification into
+  private staging with bounded buffers and reserved disk space.
+- **Obsidian desktop and mobile.** `requestUrl()` returns a complete
+  response. Ask the server to enforce the admitted ciphertext limit before
+  opening storage. Check the exact returned length before decryption.
+  A noncompliant server can still cause an initial host allocation. Charge
+  the full response, bridge copies, plaintext and verification peak. Use
+  [snapshot rules](#obsidian-snapshots) for local reads on both platforms.
+
+Verify the final tag, length and any authenticated digest before publishing
+or exposing bytes to preview, history or merge. On failure or interruption,
+discard unverified output and retry from byte zero with fresh authorization.
+Preserve the installed file and edit base. Continue other eligible work.
 
 ## Measurements
 
@@ -719,6 +770,7 @@ before transfer, after setup and scanning. The sample JSON includes
 `peakLegacyOverageBytes`, `admissionGrants`, `admissionWaits`,
 `admissionCancellations` and `cacheEvictions`. The legacy peak records
 the largest excess above the ceiling during v2 compatibility work.
+In V07.1 report planned exclusive overage separately from legacy growth.
 That excess is already included in `peakChargedBytes`. Both revisions
 in a comparison must provide the admission metrics API. A missing transfer
 snapshot fails the sample. The peaks describe budget accounting and can
@@ -783,7 +835,7 @@ source. Verify that all grants, locks and workers drain on shutdown.
 | Empty, 4 KiB, 1 MiB ± 1 byte, 8 MiB ± 1 byte and repeated inputs | Native and Wasm agree on [encoding vectors](sync-v3.md#encoding-vectors), cuts, digests, root kinds and reuse decisions. Use generated page records for multi-page cases beyond the snapshot limit. |
 | 100,000 generated notes and a live edit during a slow transfer | Use a 10 GiB CLI transfer and a fitting Obsidian attachment. The note completes before the bulk transfer ends. Report p95 from individual edit timestamps. |
 | Increasing generated CLI inputs at fixed concurrency | Charged buffers stay under the same ceiling. Generate large inputs incrementally. |
-| Obsidian snapshots at the admission boundary | Run the [plugin checks](sync-mobile.md#validation) on desktop and mobile under both protocols. Measure host copies, RSS and the largest admitted input separately. |
+| Obsidian snapshots at the admission boundary | Run the [plugin checks](sync-mobile.md#validation) on desktop and mobile under both protocols. Separate normal and exclusive cases. Measure host copies, RSS and the largest admitted input separately. |
 | Disk full, corrupt final tag, missing key, interrupted install and lost reply | No unauthenticated output, lost edit, duplicate commit or cursor gap. |
 | Real desktop and mobile devices | Compare peaks, UI delay and energy where observable. Test background termination, fresh and occupied paths, and downloads above the local upload limit. |
 
