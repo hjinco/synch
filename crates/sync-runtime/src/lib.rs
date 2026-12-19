@@ -6,7 +6,6 @@ pub mod application;
 mod checkpoint;
 pub mod conflict;
 pub mod coordinator;
-pub mod diagnostics;
 pub mod history;
 pub mod local;
 pub mod memory;
@@ -24,6 +23,7 @@ pub mod vault;
 pub use application::{Replica, SessionHost, SyncRuntime};
 pub use store::SessionStore;
 pub use sync_content::{Operation, blob, crypto, transfer};
+pub use sync_diagnostics::{self as diagnostics, files::FileStatus};
 use sync_platform::trim_js;
 pub use sync_platform::{MAX_SAFE_INTEGER, reply};
 pub use sync_protocol::{realtime, transport};
@@ -36,14 +36,6 @@ pub struct Progress {
     pub total_known: bool,
     pub completed_entries: usize,
     pub total_entries: usize,
-}
-
-#[derive(serde::Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum FileStatus<'a> {
-    FileSyncStarted,
-    FileSyncCompleted { revision: u64 },
-    FileSyncFailed { reason: &'a str },
 }
 
 /// The only key exposed by the current CLI and Wasm vault sessions.

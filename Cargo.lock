@@ -1935,6 +1935,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sync-protocol",
+ "sync-resources",
+]
+
+[[package]]
 name = "sync-native"
 version = "0.1.0"
 dependencies = [
@@ -2025,6 +2035,7 @@ dependencies = [
  "sha2",
  "syn 3.0.10",
  "sync-content",
+ "sync-diagnostics",
  "sync-native",
  "sync-platform",
  "sync-protocol",

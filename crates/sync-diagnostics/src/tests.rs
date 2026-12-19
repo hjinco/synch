@@ -106,6 +106,11 @@ fn keeps_only_allowlisted_error_names_and_codes() {
     assert!(record("SecretError", "http_503", None).contains("name=\"Error\" code=\"http_503\""));
     assert!(!record("Error", "http_50", None).contains("code="));
     assert!(record("Error", "stale_revision", None).contains("code=\"stale_revision\""));
+    assert!(
+        record("Error", sync_protocol::realtime::CURSOR_AHEAD, None)
+            .contains("code=\"cursor_ahead_of_server\"")
+    );
+    assert!(!record("Error", "cursor_ahead_of_server_extra", None).contains("code="));
 }
 
 #[test]
