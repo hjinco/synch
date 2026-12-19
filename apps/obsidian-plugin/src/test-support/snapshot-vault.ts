@@ -1,0 +1,62 @@
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
+import { Platform, TFile } from "obsidian";
+import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
+import { createTestPlugin } from "./test-plugin";
+
+// The index and storage can change independently of a read already in flight.
+export function snapshotVault(mobile: boolean) {
+  const original = { ...Platform };
+  Object.assign(Platform, { isMobile: mobile, isDesktop: !mobile, isMobileApp: mobile, isDesktopApp: !mobile });
+  const plugin = createTestPlugin({ configDir: ".obsidian" });
+  const vault = plugin.app.vault;
+  const storage = vault.adapter;
+  const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+  const index = new Map<string, TFile>();
+  let clock = 1;
+  const stat = storage.stat.bind(storage);
+  storage.stat = async path => {
+    const current = await stat(path);
+    const file = index.get(path);
+    return current && file ? { ...current, mtime: file.stat.mtime, ctime: file.stat.ctime } : current;
+  };
+  vault.getFiles = () => [...index.values()];
+  const reads: Array<{ api: "vault" | "adapter"; size: number }> = [];
+  const binary = storage.readBinary.bind(storage);
+  let onRead: (() => Promise<void>) | undefined;
+  async function read(api: "vault" | "adapter", path: string) {
+    const bytes = await binary(path);
+    reads.push({ api, size: bytes.byteLength });
+    const callback = onRead;
+    onRead = undefined;
+    await callback?.();
+    return bytes;
+  }
+  vault.readBinary = file => read("vault", file.path);
+  storage.readBinary = path => read("adapter", path);
+  let bypasses = 0;
+  function forbidden(): never {
+    bypasses++;
+    throw new Error("Unexpected filesystem access");
+  }
+  if (!mobile) Object.assign(storage, { getBasePath: forbidden, getFullPath: forbidden, readRange: forbidden });
+  Object.assign(adapter, { readBlock: forbidden });
+  return {
+    adapter, reads,
+    get bypasses() { return bypasses; },
+    restore() { Object.assign(Platform, original); },
+    duringNextRead(callback: () => Promise<void>) { onRead = callback; },
+    async save(path: string, bytes: Uint8Array, replace = false) {
+      await adapter.writeBinary(path, bytes);
+      const previous = index.get(path);
+      const file = !replace && previous ? previous : new TFile();
+      const mtime = ++clock;
+      file.path = path;
+      file.stat = { size: bytes.length, mtime, ctime: file.stat?.ctime ?? mtime };
+      index.set(path, file);
+    },
+    async remove(path: string) {
+      await adapter.remove(path);
+      index.delete(path);
+    },
+  };
+}

@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 
 const bindings = fileURLToPath(new URL("../../../target/fixed-e2e/bindings.js", import.meta.url));
 export default defineConfig({
+  resolve: { alias: { obsidian: fileURLToPath(new URL("../../../apps/obsidian-plugin/src/test-stubs/obsidian.ts", import.meta.url)) } },
   plugins: [{
     name: "fixed-runtime",
     enforce: "pre",

@@ -183,3 +183,50 @@ it("requires a declared and available reader before using either limited path", 
   expect(readBlock).not.toHaveBeenCalled();
   expect(readBytes).not.toHaveBeenCalled();
 });
+
+it("rechecks the v2 upload stat before a snapshot and discards replacement bytes", async () => {
+  const vault = fixture();
+  const files = fileReads(vault, createTestContentRuntime());
+  for (const bounded of [false, true]) {
+    vault.readBytes.mockClear();
+    await expect(files.readUpload(path, 2, 1, bounded)).rejects.toBeInstanceOf(LocalFilesChangedError);
+    await expect(files.readUpload(path, 3, 0, bounded)).rejects.toBeInstanceOf(LocalFilesChangedError);
+    await expect(files.readUpload(path, undefined, undefined, bounded)).rejects.toThrow(/snapshot/);
+    expect(vault.readBytes).not.toHaveBeenCalled();
+    vault.statFile.mockResolvedValueOnce(stat).mockResolvedValueOnce({ ...stat, ctime: 7 });
+    await expect(files.readUpload(path, 3, 1, bounded)).rejects.toBeInstanceOf(LocalFilesChangedError);
+    expect(vault.readBytes).toHaveBeenCalledOnce();
+  }
+});
+
+it("refuses unbudgeted fallback for fixed v2 and keeps compatibility reads for other hosts", async () => {
+  const { readBytes } = fixture();
+  const files = fileReads({ readBytes }, createTestContentRuntime());
+  await expect(files.readUpload(path, 3, 1, true)).rejects.toThrow(/snapshot/);
+  expect(readBytes).not.toHaveBeenCalled();
+  await expect(files.readUpload(path, undefined, undefined, false)).resolves.toHaveLength(3);
+  expect(readBytes).toHaveBeenCalledOnce();
+});
+
+it("uses a bounded v2 reader with a known size even without a stat method", async () => {
+  const { readBytes } = fixture();
+  const readBlock = vi.fn(async () => new Uint8Array(3));
+  const files = fileReads({ readBytes, blockReader: "bounded", readBlock }, createTestContentRuntime());
+  await expect(files.readUpload(path, 3, undefined, true)).resolves.toHaveLength(3);
+  expect(readBlock).toHaveBeenCalledWith(path, 3);
+  readBlock.mockResolvedValueOnce(new Uint8Array(2));
+  const short = await files.readUpload(path, 3, undefined, true).catch(error => error);
+  expect(files.deferredSnapshot(short)).toBe(true);
+  expect(readBytes).not.toHaveBeenCalled();
+});
+
+it("skips a truncated upload before reading but lets a live check see the smaller file", async () => {
+  const vault = fixture();
+  const files = fileReads(vault, createTestContentRuntime());
+  const error = await files.readSnapshot(path, 4).catch(error => error);
+  expect(files.deferredSnapshot(error)).toBe(true);
+  expect(vault.readBytes).not.toHaveBeenCalled();
+  await expect(files.readSnapshot(path, 4, false)).resolves.toHaveLength(3);
+  await expect(files.readAndHash(path, 4)).resolves.toHaveProperty("hash");
+  expect(vault.readBytes).toHaveBeenCalledTimes(2);
+});

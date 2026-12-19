@@ -61,13 +61,14 @@ export function hashSnapshot(
 
 async function readVaultFile<T>(
   vault: ReadPort, path: string, read: () => Promise<Uint8Array>,
-  consume: (bytes: Uint8Array) => Promise<T>, listed?: FileSnapshot, maxBytes?: number,
+  consume: (bytes: Uint8Array) => Promise<T>, listed?: FileSnapshot, maxBytes?: number, exact = false,
 ) {
   const mode = maxBytes === undefined ? undefined : blockReader(vault);
   if (maxBytes !== undefined && !mode) throw new DeferredSnapshotError("File snapshot unavailable");
   if (maxBytes !== undefined && mode === "bounded") {
     const bytes = await vault.readBlock!(path, maxBytes);
     if (bytes.buffer.byteLength > maxBytes) throw new Error("Block exceeds read limit");
+    if (exact && bytes.length !== maxBytes) throw new DeferredSnapshotError("File size changed before upload");
     if (listed && bytes.length !== listed.size) throw new LocalFilesChangedError([path]);
     return consume(bytes);
   }
@@ -82,6 +83,7 @@ async function readVaultFile<T>(
   if (maxBytes !== undefined && (!Number.isSafeInteger(current.size) || current.size < 0 || current.size > maxBytes)) {
     throw new DeferredSnapshotError("File exceeds snapshot limit");
   }
+  if (exact && current.size !== maxBytes) throw new DeferredSnapshotError("File size changed before upload");
   const before = { size: current.size, mtime: current.mtime, ctime: current.ctime };
   return withSnapshot(await read(), before, () => stat(path), changed, consume, maxBytes);
 }
@@ -97,18 +99,30 @@ export function fileReads(
   vault: Reader, runtime: SyncContentRuntime, writer?: ConflictFileWriter,
   lookup?: (path: string) => Promise<SyncVaultFile | null>,
 ) {
-  async function snapshot<T>(path: string, limit: number, consume: (bytes: Uint8Array) => Promise<T>) {
+  async function snapshot<T>(path: string, limit: number, consume: (bytes: Uint8Array) => Promise<T>, exact = false) {
     if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid snapshot limit");
-    return readVaultFile(vault, path, () => vault.readBytes(path), consume, undefined, limit);
+    return readVaultFile(vault, path, () => vault.readBytes(path), consume, undefined, limit, exact);
   }
   return {
     present: async (path: string) => (await lookup?.(path))?.path ?? null,
     stat: async (path: string) => await vault.statFile?.(path) ?? null,
     fileSize: async (path: string) => await vault.getFileSize?.(path) ?? null,
     read: (path: string) => vault.readBytes(path),
+    async readUpload(path: string, size: number | undefined, mtime: number | undefined, bounded: boolean) {
+      // V2 hosts without snapshot support retain their legacy whole-file reader.
+      if (!bounded && vault.blockReader !== "snapshot") return vault.readBytes(path);
+      const mode = blockReader(vault);
+      if (!mode || size === undefined || !Number.isSafeInteger(size) || size < 0) {
+        throw new DeferredSnapshotError("File snapshot unavailable");
+      }
+      if (mode === "bounded") return snapshot(path, size, async bytes => bytes, true);
+      if (mtime === undefined || !Number.isFinite(mtime)) throw new DeferredSnapshotError("Missing file stat");
+      return readVaultFile(vault, path, () => vault.readBytes(path), async bytes => bytes, { size, mtime }, size);
+    },
     // A stat check cannot enforce readBlock's allocation limit during growth.
     deferredSnapshot: (error: unknown) => error instanceof DeferredSnapshotError,
-    readSnapshot: (path: string, limit: number) => snapshot(path, limit, async bytes => bytes),
+    // Upload plans require the queued size. Other live checks accept smaller files.
+    readSnapshot: (path: string, limit: number, exact = true) => snapshot(path, limit, async bytes => bytes, exact),
     readAndHash: (path: string, maxBytes?: number) => maxBytes === undefined
       ? hashVaultFile(runtime, vault, path, () => vault.readBytes(path))
       : snapshot(path, maxBytes, bytes => runtime.hashAndReturnBytes(bytes)),

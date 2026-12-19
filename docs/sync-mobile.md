@@ -9,6 +9,43 @@ mobile. This applies to v2 and v3. The earlier file picker proposal is
 retired. Keep the original vault entry and edit base pending when the
 source cannot be read safely.
 
+## Automated snapshot checks
+
+Run from the repository root. The first suite uses the release v2 Wasm
+build. The fixed suite builds v3 separately.
+
+```sh
+pnpm build:wasm
+pnpm -C tests/sync-e2e exec vitest run scenarios/obsidian.test.ts
+pnpm -C tests/sync-e2e test:fixed
+```
+
+The [shared suite](../tests/sync-e2e/harness/obsidian.ts) runs the plugin's
+`ObsidianSyncVaultAdapter` against [simulated desktop and mobile vaults](../apps/obsidian-plugin/src/test-support/snapshot-vault.ts)
+with a local Node API server. It records the reader and byte length for
+each call. Both protocols use fixed budgets. A separate v2 case checks
+the release budget.
+
+For one successful upload of the [4,764,300-byte fixture](../tests/sync-e2e/harness/sample.ts)
+without retries, expect these whole-file reads.
+
+| Protocol | Vault.readBinary | DataAdapter.readBinary |
+| --- | --- | --- |
+| v2 | 1 for discovery | 1 for upload |
+| v3 | 1 for discovery | 1 shared by both blocks, 1 before commit, 1 after receipt |
+
+The boundary cases set the bulk allowance so a 1 MiB attachment fits
+exactly. One byte more must trigger zero reads while a note still syncs.
+The suite also checks pending attachments that outgrow the budget,
+changes while queued or reading, disappearance during a scan and a
+cancelled read that retains its grant until it settles. A v3 save of the
+same length during commit must survive receipt processing.
+
+These checks measure calls and charged bytes. A file can grow between
+the last stat and `readBinary`, so the host may allocate more than the
+grant before Synch can reject the result. Measure actual memory and UI
+responsiveness on devices in V09.
+
 ## Validation
 
 Run the same cases against desktop and mobile profiles. Record the OS,

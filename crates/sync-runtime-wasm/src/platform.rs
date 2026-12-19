@@ -75,6 +75,7 @@ extern "C" {
         this: &VaultFiles,
         path: &str,
         max_bytes: u32,
+        exact: bool,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readAndHash)]
     pub(crate) fn read_and_hash(

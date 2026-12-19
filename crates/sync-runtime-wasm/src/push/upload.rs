@@ -13,6 +13,15 @@ use crate::crypto::{self, JsBytes};
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(method, catch, js_name=readUpload)]
+    fn read_upload(
+        this: &Io,
+        path: &str,
+        size: Option<f64>,
+        mtime: Option<f64>,
+        bounded: bool,
+    ) -> Result<Promise, JsValue>;
+
     #[wasm_bindgen(method, catch, js_name=uploadBlob)]
     fn upload_blob(
         this: &crate::blob::BlobClient,
@@ -44,6 +53,23 @@ impl Host for JsUploads {
     type Reservation = crate::memory::ContentReservation;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
         self.context.cache.budget().request(bytes).await
+    }
+    fn deferred_snapshot(&self, error: &JsValue) -> bool {
+        let files: &VaultFiles = self.js.as_ref();
+        files.deferred_snapshot(error)
+    }
+    async fn read_source(
+        &self,
+        path: &str,
+        source: sync_runtime::push::v2::payload::SourceInfo,
+        _: bool,
+        hold: sync_resources::memory::Hold,
+    ) -> Result<sync_content::upload::SourceData<JsBytes>, JsValue> {
+        let bounded = self.context.cache.budget().fixed_limits().is_some();
+        let read =
+            self.js
+                .read_upload(path, source.bytes.map(|size| size.0), source.mtime, bounded);
+        bytes(wait_held(read, hold).await?).map(sync_content::upload::SourceData::Bytes)
     }
     async fn upload(
         &self,

@@ -2,7 +2,8 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createVault, signUpSession } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
 import { cli } from "./cli";
-import { digest, sample, wasm } from "./wasm";
+import { sample } from "../harness/sample";
+import { digest, wasm } from "./wasm";
 
 let server: TestServer;
 let session: Awaited<ReturnType<typeof signUpSession>>;

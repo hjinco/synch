@@ -188,7 +188,10 @@ impl WholeFile for Vault<'_> {
                     path: plan.path,
                     identity: plan.identity,
                     metadata: "metadata",
-                    plaintext_bytes: Some(crate::blob::LogicalBytes(host.file.len() as f64)),
+                    source: payload::SourceInfo {
+                        bytes: Some(crate::blob::LogicalBytes(host.file.len() as f64)),
+                        mtime: None,
+                    },
                     file_limit: sync_content::upload::V2FileLimit::from_policy(0),
                 },
                 (),

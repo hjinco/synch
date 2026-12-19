@@ -14,6 +14,7 @@ pub(in crate::push) type Open = crate::push::workspace::Open<prepare::Input>;
 
 pub(in crate::push) enum Staged {
     Cancelled,
+    Deferred,
     Pending(PendingPut),
     Ready(ReadyContent),
     Retry,
@@ -111,6 +112,7 @@ async fn staged_work<I: WholeFile>(
         Staged::Ready(content) => {
             Outcome::Ready(Publication::new(request, Some(content)).map_err(I::invalid)?)
         }
+        Staged::Deferred => Outcome::Deferred,
         Staged::Retry => Outcome::Retry,
         Staged::Quota => Outcome::Quota,
         Staged::Blocked(reason) => Outcome::Blocked(reason),

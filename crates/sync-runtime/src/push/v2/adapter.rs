@@ -26,7 +26,7 @@ use crate::{
     store,
 };
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
 use sync_content::ports::Stages as _;
@@ -101,8 +101,7 @@ struct File<U: payload::Host> {
     request: v2::Request,
     encrypted_metadata: String,
     input: OnceCell<prepare::Input>,
-    /// The plaintext size known before reading, from a stat or the entry.
-    plaintext_bytes: RefCell<Option<LogicalBytes>>,
+    source: Cell<payload::SourceInfo>,
     upload: RefCell<Option<Rc<Content<U>>>>,
 }
 impl<U: payload::Host> File<U> {
@@ -132,7 +131,7 @@ impl<U: payload::Host> File<U> {
                 request,
                 encrypted_metadata: row.encrypted_metadata,
                 input: OnceCell::new(),
-                plaintext_bytes: RefCell::default(),
+                source: Cell::default(),
                 upload: RefCell::default(),
             }),
         ))
@@ -227,7 +226,10 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
                     .and_then(|row| row.local_size),
             },
         };
-        *file.plaintext_bytes.borrow_mut() = plaintext.map(LogicalBytes);
+        file.source.set(payload::SourceInfo {
+            bytes: plaintext.map(LogicalBytes),
+            mtime: stat.map(|s| s.mtime),
+        });
         let Some(stat) = stat else {
             return Ok(None);
         };
@@ -251,15 +253,25 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
         admission: &Admission,
     ) -> Result<Staged, H::Error> {
         let input = file.input()?;
-        let plaintext_bytes = *file.plaintext_bytes.borrow();
+        let source = file.source.get();
+        // A pending edit can outgrow the budget after discovery. Defer only
+        // that entry and leave the original mutation available for a rescan.
+        let budget = self.host.uploads().retry_cache().budget();
+        if budget.fixed_limits().is_some()
+            && !source
+                .bytes
+                .is_some_and(|size| payload::upload_fits(budget, size.0))
+        {
+            return Ok(Staged::Deferred);
+        }
         let transfer = self
             .host
-            .transfer(plan.path, plaintext_bytes.map(|size| size.0))?;
+            .transfer(plan.path, source.bytes.map(|size| size.0))?;
         let request = payload::Request {
             path: plan.path,
             identity: plan.identity,
             metadata: &file.encrypted_metadata,
-            plaintext_bytes,
+            source,
             file_limit: self.file_limit,
         };
         let reserve = Content::reserve(self.host.uploads().clone(), request, transfer);
@@ -289,7 +301,11 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
                 },
                 || self.release(file),
             )
-            .await?;
+            .await;
+        let outcome = match outcome {
+            Err(error) if self.host.uploads().deferred_snapshot(&error) => Staged::Deferred,
+            result => result?,
+        };
         if matches!(outcome, Staged::Blocked(_)) {
             self.changes.record();
         }

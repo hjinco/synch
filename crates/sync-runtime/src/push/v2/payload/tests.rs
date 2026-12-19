@@ -7,7 +7,10 @@ fn upload<'a>(host: &'a Fake, hash: &str, known: Option<f64>, limit: u64) -> Upl
         path: "a.bin",
         identity: sync_content::ContentIdentity::whole_v2(Some("blob"), Some(hash)).unwrap(),
         metadata: "sealed metadata",
-        plaintext_bytes: known.map(LogicalBytes),
+        source: SourceInfo {
+            bytes: known.map(LogicalBytes),
+            mtime: None,
+        },
         file_limit: V2FileLimit::from_policy(limit),
     };
     run(Upload::reserve(host, request, ())).unwrap()

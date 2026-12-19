@@ -1,12 +1,13 @@
 import { createSyncAccess } from "@synch/sync-transport/access";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
+import type { SyncVaultAdapter } from "@synch/sync-runtime/vault";
 import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createSyncEngine, createTestSyncStore, InMemoryVaultAdapter, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { DeviceNetwork } from "./network";
 
-export class Device {
+export class VaultDevice<V extends SyncVaultAdapter> {
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
 
   readonly network = new DeviceNetwork();
@@ -20,7 +21,7 @@ export class Device {
 
   constructor(
     readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array,
-    readonly vault = new InMemoryVaultAdapter(),
+    readonly vault: V,
     readonly store = createTestSyncStore(undefined, null),
     contentRuntime?: SyncEngineDeps["contentRuntime"],
   ) {
@@ -91,5 +92,15 @@ export class Device {
   }
   async close() {
     try { await this.runtime.dispose(); } finally { this.network.close(); await this.store.close(); }
+  }
+}
+
+export class Device extends VaultDevice<InMemoryVaultAdapter> {
+  constructor(
+    name: string, baseUrl: string, remote: TestVault, key: Uint8Array,
+    vault = new InMemoryVaultAdapter(), store?: VaultDevice<InMemoryVaultAdapter>["store"],
+    contentRuntime?: SyncEngineDeps["contentRuntime"],
+  ) {
+    super(name, baseUrl, remote, key, vault, store, contentRuntime);
   }
 }

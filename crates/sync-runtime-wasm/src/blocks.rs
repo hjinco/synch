@@ -71,6 +71,24 @@ impl blocks::Session for Run {
 }
 
 impl Direct {
+    async fn read_snapshot(
+        &self,
+        path: &str,
+        limit: u64,
+        hold: Hold,
+        exact: bool,
+    ) -> Result<JsBytes> {
+        let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
+        let files: &VaultFiles = self.policy.host.vault.as_ref();
+        let bytes = crate::platform::bytes(
+            crate::platform::wait_held(files.read_snapshot(path, limit, exact), hold).await?,
+        )?;
+        if bytes.0.length() > limit {
+            return Err(invalid("File exceeds snapshot limit"));
+        }
+        Ok(bytes)
+    }
+
     fn supports(&self, operation: &str) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
         files
@@ -184,7 +202,8 @@ impl blocks::Host for Direct {
             .as_ref()
             .ok_or_else(|| invalid("Missing block read grant"))?;
         let limit = MAX_BLOCK as u64;
-        self.snapshot(path, limit, grant.hold(limit)?).await
+        self.read_snapshot(path, limit, grant.hold(limit)?, false)
+            .await
     }
     fn deferred_snapshot(&self, error: &JsValue) -> bool {
         let files: &VaultFiles = self.policy.host.vault.as_ref();
@@ -211,15 +230,7 @@ impl blocks::Host for Direct {
         self.budget().check()
     }
     async fn snapshot(&self, path: &str, limit: u64, hold: Hold) -> Result<JsBytes> {
-        let limit = u32::try_from(limit).map_err(|_| invalid("Invalid snapshot limit"))?;
-        let files: &VaultFiles = self.policy.host.vault.as_ref();
-        let bytes = crate::platform::bytes(
-            crate::platform::wait_held(files.read_snapshot(path, limit), hold).await?,
-        )?;
-        if bytes.0.length() > limit {
-            return Err(invalid("File exceeds snapshot limit"));
-        }
-        Ok(bytes)
+        self.read_snapshot(path, limit, hold, true).await
     }
     async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
         self.upload_digest(path, MAX_BLOCK as u64).await

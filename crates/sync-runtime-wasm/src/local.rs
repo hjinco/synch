@@ -20,6 +20,7 @@ use sync_runtime::{
     memory::Purpose,
     mutation::Metadata,
     mutation::*,
+    realtime::{RELEASE_ROLLOUT, SyncProtocol},
     reconcile::{FileSource, Listed, Scan},
     store::{Op, read::Read},
 };
@@ -74,7 +75,7 @@ extern "C" {
 
 pub(crate) struct Io<P = ()> {
     budget: ByteBudget,
-    snapshot: bool,
+    snapshot: Option<SyncProtocol>,
     stages: Stages,
     source: P,
     host: Host,
@@ -86,7 +87,7 @@ impl Io {
     pub(crate) fn new(host: Host, tables: Store, budget: &ByteBudget) -> Self {
         Self {
             budget: budget.clone(),
-            snapshot: false,
+            snapshot: None,
             stages: Stages::new(None, js_sys::Date::now),
             source: (),
             host,
@@ -102,7 +103,7 @@ impl Io {
     ) -> Self {
         Self {
             budget: budget.clone(),
-            snapshot: false,
+            snapshot: None,
             stages: Stages::new(None, js_sys::Date::now),
             source: (),
             host,
@@ -114,12 +115,21 @@ impl Io {
         self,
         source: T,
         stages: Stages,
-        protocol: Option<sync_runtime::realtime::SyncProtocol>,
+        protocol: Option<SyncProtocol>,
     ) -> Io<T> {
+        // An offline scan can precede negotiation on either test build.
+        let snapshot = if self.budget.fixed_limits().is_some() {
+            let default = if RELEASE_ROLLOUT.is_some() {
+                SyncProtocol::V3
+            } else {
+                SyncProtocol::V2
+            };
+            Some(protocol.unwrap_or(default))
+        } else {
+            protocol.filter(|p| *p == SyncProtocol::V3)
+        };
         Io {
-            // An offline scan can precede the first protocol negotiation.
-            snapshot: self.budget.fixed_limits().is_some()
-                || protocol == Some(sync_runtime::realtime::SyncProtocol::V3),
+            snapshot,
             stages,
             budget: self.budget,
             host: self.host,
@@ -131,10 +141,17 @@ impl Io {
 }
 impl<P> Io<P> {
     fn can_snapshot(&self, purpose: Purpose, size: f64) -> bool {
-        !self.snapshot
-            || (size >= 0.
-                && size.fract() == 0.
-                && snapshot_fits(&self.budget, purpose, size as u64))
+        let Some(protocol) = self.snapshot else {
+            return true;
+        };
+        if !(0.0..=u32::MAX as f64).contains(&size) || size.fract() != 0. {
+            return false;
+        }
+        match protocol {
+            SyncProtocol::V3 => snapshot_fits(&self.budget, purpose, size as u64),
+            // V2 reserves a whole encrypted envelope from the bulk allowance.
+            SyncProtocol::V2 => sync_runtime::push::v2::payload::upload_fits(&self.budget, size),
+        }
     }
 
     async fn reserve_hash(
@@ -143,7 +160,7 @@ impl<P> Io<P> {
         purpose: Purpose,
         size: f64,
     ) -> Result<ContentReservation, JsValue> {
-        if self.snapshot {
+        if self.snapshot.is_some() {
             // Charge the snapshot and the bridge copy before calling the host.
             budget.request_for(2 * byte_count(size)?, purpose).await
         } else {
@@ -289,7 +306,7 @@ impl Scan for Scanner {
         self.budget.clone()
     }
     fn can_hash(&self, file: &Listed) -> bool {
-        (!self.snapshot || self.source.can_snapshot())
+        (self.snapshot.is_none() || self.source.can_snapshot())
             && self.can_snapshot(upload_purpose(&file.path), file.stat.size)
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
@@ -317,7 +334,7 @@ impl Scan for Scanner {
                 let hold = grant.hold(byte_count(size)?)?;
                 let task = self
                     .source
-                    .hash_listed(file.handle, self.snapshot.then_some(size));
+                    .hash_listed(file.handle, self.snapshot.map(|_| size));
                 local_hash(wait_held(task, hold).await?)
             },
         )
@@ -390,14 +407,18 @@ impl Observer for Io<EventSource> {
         reservation: &Self::Reservation,
     ) -> Result<events::FileRead, JsValue> {
         let bytes = byte_count(reservation.0)?;
-        let hold = reservation
-            .1
-            .hold(if self.snapshot { 2 * bytes } else { bytes })?;
+        let hold = reservation.1.hold(if self.snapshot.is_some() {
+            2 * bytes
+        } else {
+            bytes
+        })?;
         self.stages
             .event(self.source.purpose, async {
                 decode(
                     wait_held(
-                        self.source.file.hash_current(reservation.0, self.snapshot),
+                        self.source
+                            .file
+                            .hash_current(reservation.0, self.snapshot.is_some()),
                         hold,
                     )
                     .await?,

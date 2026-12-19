@@ -10,6 +10,7 @@
 
 ## Fixed
 
+- On v2 vaults, Synch now rechecks file size and modification time before and after reading a file for upload. If either changes, Synch skips that upload and continues syncing other files.
 - Synch retries a scan if a listed settings file or hidden file disappears during the scan, preventing accidental deletions.
 - On v3 vaults, Synch can save pending edits to previously synced files while offline without requesting a new sign-in token.
 - On v3 vaults, Synch can now apply remote Markdown updates up to 8 MiB when the local note still matches the last synced version. If the storage adapter lacks a required operation, Synch leaves that file pending and continues syncing other files.

@@ -18,6 +18,7 @@ extern "C" {
     #[wasm_bindgen(
         extends = crate::platform::Primitives,
         extends = crate::platform::Files,
+        extends = crate::platform::VaultFiles,
         extends = local::Host,
         extends = crate::blob::BlobFetch
     )]

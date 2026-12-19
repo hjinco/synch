@@ -112,11 +112,13 @@ These tasks cover client resource safety. The other v3 release checks still appl
   the digest window and cancellation. [Wasm tests](../tests/sync-e2e/fixed/transfers.test.ts)
   cover a growing queued file, an interrupted listing, a late watcher
   result and an offline restart with a pending edit.
-- [ ] **V02. Verify Obsidian snapshots on both platforms.** Exercise the
-  [same reader](#obsidian-snapshots) for v2 and v3. Assert zero reads on
-  failed preflight, one read per snapshot and a fresh read for required
-  live verification. Test growth, truncation, replacement, cancellation
-  and the [plugin review checks](sync-mobile.md#validation).
+- [x] **V02. Verify Obsidian snapshots on both platforms.** The
+  [shared suite](../tests/sync-e2e/harness/obsidian.ts) exercises the
+  [same reader](#obsidian-snapshots) for v2 and v3 on simulated desktop
+  and mobile hosts. It checks zero reads on failed preflight, one read per
+  snapshot, fresh live verification, concurrent edits and cancellation.
+  See [automated checks](sync-mobile.md#automated-snapshot-checks) and
+  [device checks](sync-mobile.md#validation) for V09.
 - [ ] **V03. Bound upload planning.** Feed the partitioner from an admitted
   Obsidian snapshot or a CLI stream. Bound the partition window, prior pages
   and scratch index. Compare plans on a common fixture that fits both clients.
@@ -180,7 +182,7 @@ Production defaults follow the baseline at `21494f11`. Fixed profiles remain opt
 | Component | Existing behavior | Change needed |
 | --- | --- | --- |
 | [Device policy](../crates/sync-resources/src/memory.rs) | [Obsidian](../apps/obsidian-plugin/src/adapters/device-memory.ts) uses 20% of total RAM up to 512 MiB on desktop and 10% up to 128 MiB on mobile. Unknown RAM uses the cap. The [CLI](../crates/sync-native/src/session.rs) defaults to 512 MiB. | Separate a safe ceiling from current concurrency targets. |
-| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Verify [local work](#scans-and-local-events) on both Obsidian platforms in V02. |
+| [Shared admission](../crates/sync-resources/src/memory/admission.rs) | Production FIFO, cache eviction and v2 compatibility. Fixed profiles share stage permits, lookahead and payload limits on the byte ledger. | Measure [local work](#scans-and-local-events) on both Obsidian platforms in V09. |
 | [Block admission](../crates/sync-runtime/src/application/blocks.rs) | Production reserves 36 MiB per block operation. [Wasm uploads](../crates/sync-runtime-wasm/src/blocks.rs) add twice the file length. Fixed profiles use [size-based upload costs](#byte-accounting). | Keep the full destination allowance for buffered installs until replacement and staging costs are verified. |
 | [Scheduled uploads](../crates/sync-runtime/src/application/blocks/queue/push.rs) and [downloads](../crates/sync-runtime/src/application/blocks/queue/pull.rs) | Fixed profiles overlap independent entries within a bounded window and yield between blocks. Production drains remain serial. | Measure contention on devices. The [hash pool](../packages/sync-runtime/src/content/worker-pool.ts) still has its own limit. |
 
@@ -368,7 +370,10 @@ worker keeps its permits until it finishes.
   digest window regardless of file length. A file that reappears after
   enumeration invalidates the listing.
 - [Wasm](../crates/sync-runtime-wasm/src/local.rs) checks whether the file
-  can fit the v3 upload plan even before connecting on a fixed profile.
+  fits the upload budget before reading it on a fixed profile. Use the
+  negotiated protocol or the build default before connecting. For v2,
+  charge plaintext and three copies of the [encrypted body](../crates/sync-content/src/blob/size.rs)
+  against the bulk allowance. For v3, use the upload estimate above.
   Hashing reserves twice the file size for the snapshot and bridge copy.
   Metadata encryption uses a CPU permit. Offline v3 drafts use the
   attached store's remote vault ID without fetching a token.

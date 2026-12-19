@@ -568,7 +568,10 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
             path: file.path(),
             identity: file.request().mutation.identity().unwrap(),
             metadata: "sealed",
-            plaintext_bytes: Some(LogicalBytes(5.)),
+            source: payload::SourceInfo {
+                bytes: Some(LogicalBytes(5.)),
+                mtime: None,
+            },
             file_limit: V2FileLimit::from_policy(limit),
         };
         let upload = run(payload::Upload::reserve(&host, request, ())).unwrap();

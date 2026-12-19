@@ -11,10 +11,49 @@ use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
 use crate::push::v2::admission::UploadResult;
 pub use crate::transfer::Uploaded;
 
+/// Size used for admission, plus the observed timestamp when the host has one.
+#[derive(Clone, Copy, Default)]
+pub struct SourceInfo {
+    pub bytes: Option<LogicalBytes>,
+    pub mtime: Option<f64>,
+}
+
+pub fn upload_fits<B: Bytes + Clone, E>(
+    budget: &sync_resources::memory::ByteBudget<B, E>,
+    size: f64,
+) -> bool {
+    if !(0.0..=sync_platform::MAX_SAFE_INTEGER as f64).contains(&size) || size.fract() != 0. {
+        return false;
+    }
+    let cost = WholeV2Sizes::for_upload(LogicalBytes(size)).upload_working_bytes();
+    budget.fits_bulk(cost.0 as u64)
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Host: ContentHost + sync_content::ports::Read {
     type Reservation: Reservation<Error = Self::Error>;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
+
+    fn deferred_snapshot(&self, _error: &Self::Error) -> bool {
+        false
+    }
+
+    /// Recheck the pre-admission stat on snapshot hosts, including cache hits.
+    async fn read_source(
+        &self,
+        path: &str,
+        _source: SourceInfo,
+        encrypt: bool,
+        hold: crate::memory::Hold,
+    ) -> Result<upload::SourceData<Self::Bytes>, Self::Error> {
+        if encrypt {
+            self.read_held(path, hold)
+                .await
+                .map(upload::SourceData::Bytes)
+        } else {
+            self.read_for_verification(path, hold).await
+        }
+    }
 
     /// Hosts with stable sequential reads may return the digest directly.
     async fn read_for_verification(
@@ -45,8 +84,7 @@ pub(in crate::push) struct Request<'a> {
     pub path: &'a str,
     pub identity: sync_content::ContentIdentity<'a>,
     pub metadata: &'a str,
-    /// The plaintext size, when the host knows it before reading.
-    pub plaintext_bytes: Option<LogicalBytes>,
+    pub source: SourceInfo,
     pub file_limit: V2FileLimit,
 }
 
@@ -54,6 +92,7 @@ pub(in crate::push) struct Request<'a> {
 pub(in crate::push) struct Upload<H: Host> {
     host: H,
     path: String,
+    source: SourceInfo,
     blob_id: String,
     hash: String,
     metadata: String,
@@ -69,12 +108,13 @@ impl<H: Host> Upload<H> {
         request: Request<'_>,
         transfer: H::Transfer,
     ) -> Result<Self, H::Error> {
-        let estimate = WholeV2Sizes::for_upload(request.plaintext_bytes.unwrap_or_default())
+        let estimate = WholeV2Sizes::for_upload(request.source.bytes.unwrap_or_default())
             .upload_working_bytes();
         let reservation = host.reserve(estimate.0).await?;
         Ok(Self {
             host,
             path: request.path.into(),
+            source: request.source,
             blob_id: request.identity.blob_id().into(),
             hash: request.identity.hash().into(),
             metadata: request.metadata.into(),
@@ -136,14 +176,9 @@ impl<H: Host> Transfer for Upload<H> {
             source: upload::ContentSource {
                 read: async || {
                     let hold = self.reservation.pin()?;
-                    if encrypt {
-                        self.host
-                            .read_held(&self.path, hold)
-                            .await
-                            .map(upload::SourceData::Bytes)
-                    } else {
-                        self.host.read_for_verification(&self.path, hold).await
-                    }
+                    self.host
+                        .read_source(&self.path, self.source, encrypt, hold)
+                        .await
                 },
                 expected_hash: &self.hash,
             },
