@@ -3,7 +3,7 @@ use serde_json::json;
 use sync_content::ContentRef;
 
 pub(super) fn revision_number(revision: u64) -> Result<()> {
-    (1..=crate::MAX_SAFE_INTEGER)
+    (1..=sync_platform::MAX_SAFE_INTEGER)
         .contains(&revision)
         .then_some(())
         .ok_or("Invalid read revision")

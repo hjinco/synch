@@ -13,13 +13,14 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use sync_content::v3::{Id, MAX_BLOCK, OVERHEAD};
 use sync_platform::Bytes;
+use sync_resources::memory::Hold;
 
 type Result<T, E = &'static str> = std::result::Result<T, E>;
 
 /// The public fields of a live list_entry_states revision. Legacy projections
 /// may also be present, but never select the decoder or object route.
 #[derive(serde::Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[cfg_attr(feature = "test-support", derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub struct Remote {
     pub entry_id: Id,
@@ -99,11 +100,13 @@ impl Request {
         self.send_held(host, body, Default::default(), admit).await
     }
 
-    pub(crate) async fn send_held<H: Host>(
+    /// Dispatch with a memory hold that the host keeps until its I/O completes,
+    /// even if the caller cancels the request.
+    pub async fn send_held<H: Host>(
         &self,
         host: &H,
         body: Option<&H::Bytes>,
-        hold: crate::memory::Hold,
+        hold: Hold,
         admit: impl Fn() -> Result<NegotiatedSession, H::Error> + 'static,
     ) -> Result<Reply<H::Bytes>, H::Error> {
         if self.upload != body.map(Bytes::len) {
@@ -148,7 +151,7 @@ pub trait Host {
         &self,
         request: &Request,
         body: Option<&Self::Bytes>,
-        hold: crate::memory::Hold,
+        hold: Hold,
         check: Box<dyn Fn() -> Result<(), Self::Error>>,
     ) -> Result<(u16, Reply<Self::Bytes>), Self::Error>;
 }

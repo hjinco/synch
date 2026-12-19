@@ -1,6 +1,7 @@
 //! HTTP wire format for the v2 whole-file endpoint.
 use super::segment;
 use serde::Serialize;
+use sync_platform::trim_js;
 use sync_resources::transfer::Direction;
 
 pub fn blob_path(vault: &str, blob: &str) -> String {
@@ -19,11 +20,11 @@ pub fn blob_error(
     error: Option<&str>,
     message: Option<&str>,
 ) -> BlobError {
-    let code = crate::trim_js(error.unwrap_or_default()).to_owned();
+    let code = trim_js(error.unwrap_or_default()).to_owned();
     let message = message
         .into_iter()
         .chain(error)
-        .find(|text| !crate::trim_js(text).is_empty())
+        .find(|text| !trim_js(text).is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| format!("blob {} failed with status {status}", direction.as_str()));
     BlobError { code, message }

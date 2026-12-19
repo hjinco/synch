@@ -187,7 +187,7 @@ impl Host for Mock {
         &self,
         _: &Request,
         _: Option<&Vec<u8>>,
-        _hold: crate::memory::Hold,
+        _hold: Hold,
         check: Box<dyn Fn() -> Result<()>>,
     ) -> Result<(u16, Reply<Vec<u8>>)> {
         check()?;
@@ -199,27 +199,30 @@ impl Host for Mock {
     }
 }
 
-#[test]
-fn http_dispatch_rechecks_the_session_and_rejects_unexpected_bodies_and_replies() {
+fn session(protocol: SyncProtocol) -> NegotiatedSession {
     use crate::realtime::{Capabilities, Deployment};
-    let mock = Mock {
-        attempts: Cell::new(0),
-        status: 202,
-    };
-    let session = |protocol| NegotiatedSession {
+    NegotiatedSession {
         capabilities: Capabilities {
             deployment: Deployment::SelfHosted,
             api_version: None,
             presence: false,
         },
         protocol,
+    }
+}
+
+#[test]
+fn http_dispatch_rejects_unexpected_bodies_protocols_and_replies() {
+    let mock = Mock {
+        attempts: Cell::new(0),
+        status: 202,
     };
     let put = upload()
         .begin(id(3), id(4), 0, 32, Root::Block([0; 32]))
         .unwrap();
     let bytes = vec![0; 32];
-    let v3 = move || Ok(session(SyncProtocol::V3));
-    let v2 = move || Ok(session(SyncProtocol::V2));
+    let v3 = || Ok(session(SyncProtocol::V3));
+    let v2 = || Ok(session(SyncProtocol::V2));
     assert!(put.send(&mock, None, v3).now_or_never().unwrap().is_err());
     assert!(
         put.send(&mock, Some(&bytes), v2)
@@ -237,20 +240,6 @@ fn http_dispatch_rechecks_the_session_and_rejects_unexpected_bodies_and_replies(
     );
     assert_eq!(mock.attempts.get(), 0);
 
-    let checks = Cell::new(0);
-    let interrupted = move || {
-        checks.set(checks.get() + 1);
-        if checks.get() == 3 {
-            Err("closed")
-        } else {
-            v3()
-        }
-    };
-    assert!(matches!(
-        put.send(&mock, Some(&bytes), interrupted).now_or_never(),
-        Some(Err("closed"))
-    ));
-    assert_eq!(mock.attempts.get(), 1);
     assert!(matches!(
         put.send(&mock, Some(&bytes), v3).now_or_never(),
         Some(Ok(Reply::Json(_)))
@@ -263,6 +252,42 @@ fn http_dispatch_rechecks_the_session_and_rejects_unexpected_bodies_and_replies(
             .unwrap()
             .is_err()
     );
+}
+
+#[test]
+fn session_loss_during_refresh_releases_the_upload_hold_without_retrying() {
+    use sync_resources::memory::{ByteBudget, Reservation};
+
+    let mock = Mock {
+        attempts: Cell::new(0),
+        status: 202,
+    };
+    let put = upload()
+        .begin(id(3), id(4), 0, 32, Root::Block([0; 32]))
+        .unwrap();
+    let budget = ByteBudget::<Vec<u8>, _>::bounded(32, str::to_owned).unwrap();
+    let grant = budget.request_bounded(32).now_or_never().unwrap().unwrap();
+    let (bytes, hold) = grant.track(vec![0; 32]).unwrap().into_parts();
+    grant.release();
+
+    let checks = Cell::new(0);
+    let observed = budget.clone();
+    let interrupted = move || {
+        assert_eq!(observed.usage().retained, 32.);
+        checks.set(checks.get() + 1);
+        if checks.get() == 3 {
+            Err("closed")
+        } else {
+            Ok(session(SyncProtocol::V3))
+        }
+    };
+    assert!(matches!(
+        put.send_held(&mock, Some(&bytes), hold, interrupted)
+            .now_or_never(),
+        Some(Err("closed"))
+    ));
+    assert_eq!(mock.attempts.get(), 1);
+    assert!(budget.is_idle());
 }
 
 #[test]

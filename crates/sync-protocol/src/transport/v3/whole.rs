@@ -70,10 +70,10 @@ impl Whole {
 
     /// Obsidian buffers the response before returning it. Check the exact
     /// ciphertext length against the admitted size before decryption.
-    pub(crate) async fn buffered<H: Host>(
+    pub async fn buffered<H: Host>(
         self,
         host: &H,
-        hold: crate::memory::Hold,
+        hold: Hold,
         admit: impl Fn() -> Result<NegotiatedSession, H::Error> + 'static,
     ) -> Result<H::Bytes, H::Error> {
         let request = self.buffered_request().map_err(H::invalid)?;

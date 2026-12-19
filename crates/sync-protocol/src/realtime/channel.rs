@@ -4,9 +4,9 @@ use super::{
     Capabilities, Deployment, Event, Fault, NegotiatedSession, Notification, Policy, Request,
     Session, Storage, Subscription, SyncProtocol, Ticket, close_error,
 };
-use crate::reply::Reply;
 use serde_json::Value;
 use std::{cell::RefCell, rc::Rc};
+use sync_platform::reply::Reply;
 
 const RENEWAL_RETRY_MS: u32 = 5_000;
 

@@ -6,20 +6,18 @@ publish = false
 
 [dependencies]
 sha2 = "0.10"
-chrono = { version = "0.4", default-features = false }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sync-content = { path = "../sync-content" }
 sync-platform = { path = "../sync-platform" }
+sync-protocol = { path = "../sync-protocol" }
 sync-resources = { path = "../sync-resources" }
 sync-rules = { path = "../sync-rules" }
 
 [dev-dependencies]
 syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
 sync-native = { path = "../sync-native" }
+sync-protocol = { path = "../sync-protocol", features = ["test-support"] }
 zeroize = "1"
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)'] }

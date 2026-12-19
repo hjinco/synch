@@ -1978,6 +1978,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync-protocol"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sync-content",
+ "sync-platform",
+ "sync-resources",
+ "zeroize",
+]
+
+[[package]]
 name = "sync-resources"
 version = "0.1.0"
 dependencies = [
@@ -2005,7 +2019,6 @@ name = "sync-runtime"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "futures-util",
  "serde",
  "serde_json",
@@ -2014,6 +2027,7 @@ dependencies = [
  "sync-content",
  "sync-native",
  "sync-platform",
+ "sync-protocol",
  "sync-resources",
  "sync-rules",
  "zeroize",

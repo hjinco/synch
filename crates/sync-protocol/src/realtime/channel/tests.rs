@@ -7,6 +7,7 @@ struct Trace {
     events: RefCell<Vec<&'static str>>,
     renewal: Cell<Option<u32>>,
     immediate: Cell<bool>,
+    close_on_send: Cell<bool>,
     expire_on_arm: Cell<bool>,
     fail_cancel: Cell<bool>,
 }
@@ -94,6 +95,9 @@ impl Host for Socket {
     }
     fn send(&self, request: Request, id: &str, _: &Value) -> Result<(), String> {
         self.trace.record("send");
+        if self.trace.close_on_send.get() {
+            return self.channel.upgrade().unwrap().disconnected(1000, "");
+        }
         if self.trace.immediate.get() {
             let frames = super::super::tests::frames();
             let body = &frames["helloAck"];
@@ -243,6 +247,20 @@ fn close_settles_every_request_even_when_one_timer_fails() {
             "cancel",
             "disconnect"
         ]
+    );
+}
+
+#[test]
+fn synchronous_close_during_send_settles_the_request_and_cancels_its_deadline() {
+    let (channel, trace) = setup();
+    trace.close_on_send.set(true);
+    assert_eq!(
+        channel.request(Request::States, Value::Null).now_or_never(),
+        Some(Err(channel.closed_error()))
+    );
+    assert_eq!(
+        *trace.events.borrow(),
+        ["arm", "send", "detach", "cancel", "closed"]
     );
 }
 
@@ -550,6 +568,7 @@ fn a_different_close_reason_still_reports_its_own_error() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn only_typed_v3_commits_can_write_on_v3_and_never_on_v2() {
     use crate::realtime::{Rollout, V2Request, V3Mutation, V3Proof};
@@ -558,7 +577,7 @@ fn only_typed_v3_commits_can_write_on_v3_and_never_on_v2() {
         crypto::Cipher,
         v3::{EncryptedRevision, KeyVersion, Metadata, Revision},
     };
-    use sync_native::NativeCrypto;
+    use sync_platform::native_crypto::NativeCrypto;
     use zeroize::Zeroizing;
     let id = |n: u8| format!("00000000-0000-4000-8000-{n:012}").parse().unwrap();
     let revision = Revision {

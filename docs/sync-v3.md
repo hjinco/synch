@@ -52,9 +52,9 @@ and [restored session check](../apps/api/src/deploy/runtimes/cloudflare/durable-
 to close unidentified clients with `4406 update_required`. Revalidate
 open sessions before accepting further operations at cutover.
 
-Configure [RELEASE_ROLLOUT](../crates/sync-runtime/src/realtime/compatibility.rs)
+Configure [RELEASE_ROLLOUT](../crates/sync-protocol/src/realtime/compatibility.rs)
 with the first production v3 API version and the supported self-hosted
-v2 minimum. Raise [MIN_SUPPORTED_API_VERSION](../crates/sync-runtime/src/realtime/version.rs)
+v2 minimum. Raise [MIN_SUPPORTED_API_VERSION](../crates/sync-protocol/src/realtime/version.rs)
 to the v3 minimum only after the [grace period](#self-hosted-upgrade-grace-period).
 
 ### Legacy operations at cutover

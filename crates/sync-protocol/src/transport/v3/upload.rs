@@ -96,7 +96,7 @@ impl Upload {
         bytes: usize,
         root: Root,
     ) -> Result<Request> {
-        if base >= crate::MAX_SAFE_INTEGER {
+        if base >= sync_platform::MAX_SAFE_INTEGER {
             return Err("Invalid upload base revision");
         }
         let mut request = Request::new("PUT", self.path());

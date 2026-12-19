@@ -5,6 +5,7 @@ members = [
     "crates/sync-resources",
     "crates/sync-content",
     "crates/sync-rules",
+    "crates/sync-protocol",
     "crates/sync-runtime",
     "crates/sync-runtime-wasm",
     "crates/sync-native",
