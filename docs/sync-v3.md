@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E15** alongside
+[engine integration TODO](#engine-integration-todo) at **E16** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -175,13 +175,15 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   cover accepted, unsent and uncertain changes, including saves made
   after dispatch. [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts)
   exercise a lost v2 reply against the server. An [isolated replica](../tests/sync-e2e/fixed/replica.test.ts)
-  leaves interrupted writes for normal recovery. E15 covers the
-  remaining conversions of unsent work.
-- [ ] **E15. Convert confirmed unsent work.** Extend the [legacy base check](../crates/sync-runtime/src/application/blocks/queue/upgrade.rs)
-  to edits without a saved size, renames, deletions and authorized restores.
-  Recheck [size-only blocks](#7-quota-and-accounting) without clearing other
-  exclusions. Interrupt before and after saving the replacement intent.
-  On restart, retain one pending operation per converted edit and its original base.
+  leaves interrupted writes for normal recovery.
+- [x] **E15. Convert confirmed unsent work.** [Conversion](../crates/sync-runtime/src/application/blocks/queue/upgrade/convert.rs)
+  saves the authenticated base and one editable v3 draft together.
+  [Restart tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/conversion.rs)
+  interrupt both sides of that write for edits, renames and deletions.
+  They cover missing sizes, later saves and [size-only blocks](#7-quota-and-accounting).
+  [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts) also cover a
+  [restore](../crates/sync-runtime/src/application/blocks/restore.rs)
+  selected from a v2 listing and a reconnect with only a size warning.
 - [ ] **E16. Recover interrupted planning and dispatch.** Persist operation
   ID, source identity, base revision, key versions and partition version
   before scanning the upload source. Bind the [declaration journal](#client-declaration-journal)
@@ -425,10 +427,12 @@ quota, metadata capacity and the [format bounds](../crates/sync-content/src/v3.r
 Distinguish these failures from the v2 `file_too_large` policy and from a
 device deferring a [local read](#obsidian-snapshots).
 
-On v3 connection, [recheck blocked edits](../crates/sync-runtime/src/push/blocked.rs)
-under the entry lock. Replan still-current edits blocked only by
-`file_too_large` from verified sources and clear their size warnings.
-Preserve other deferrals, local changes and the original edit base.
+On a v3 connection, [schedule a push](../crates/sync-runtime/src/push/blocked.rs)
+even if size warnings are the only work. The [queue](../crates/sync-runtime/src/application/blocks/queue/push.rs)
+pages through edits blocked by `file_too_large`, including old warnings
+that predate reason codes. Recheck the source under lock. Clear the warning
+only when the verified replacement or acknowledgement is durable. Preserve
+path restrictions, other deferrals, local changes and the original edit base.
 
 Use the logical length from encrypted revision metadata for progress,
 disk reservation and final verification. Count repeated blocks each time.
@@ -674,8 +678,9 @@ when the store still has write journals.
 | Pending v2 work | Action |
 | --- | --- |
 | Interrupted install or merge | Recover the original operation first. Preserve both versions if recovery cannot safely finish. |
-| Local content change known to be uncommitted | Extend the [base check](../crates/sync-runtime/src/application/blocks/queue/intent.rs) to pending edits without a recorded size. Leave unused v2 staging to server cleanup. |
-| Unsent rename, deletion or restore | Recheck the base and any restore source, then use the [v3 commit rules](#v3-write-paths). |
+| Local content change known to be uncommitted | [Verify the current bytes](../crates/sync-runtime/src/application/blocks/queue/upgrade.rs) even if the saved size is missing. Queue a v3 upload and leave unused v2 staging to server cleanup. |
+| Unsent rename or deletion | Check both names. Reuse the whole root only for a rename with matching length and digest. Seal a deletion against the original server path. |
+| Explicit restore selected from v2 history | Verify the current base and the exact retained source under the [v3 commit rules](#v3-write-paths). The v2 client did not persist restore requests in the edit queue. |
 | Blocked solely by `file_too_large` | [Recheck the current edit](#7-quota-and-accounting). Preserve unrelated blocks and exclusions. |
 | Commit may have reached the server | Resolve its outcome before replacing the mutation or uploading bytes. Keep unresolved work pending. |
 

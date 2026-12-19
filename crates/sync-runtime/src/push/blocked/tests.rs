@@ -16,6 +16,34 @@ fn block(store: &Memory, id: &str, size: Option<u64>) -> Value {
 }
 
 #[test]
+fn v3_schedules_size_rechecks_without_announcing_or_releasing_the_warning() {
+    let store = Memory::default();
+    let connect = || {
+        let changes = Changes::default();
+        block_on(unblock::<_, _, String>(
+            &Coordinator::default(),
+            &EmptyOwners,
+            &store,
+            SyncProtocol::V3,
+            0,
+            &changes,
+        ))
+        .unwrap();
+        assert!(!changes.changed());
+        changes.needs_push()
+    };
+    assert!(!connect());
+    let mut path = block(&store, "path", Some(1));
+    path["blockedReason"] = json!("incompatible_path");
+    apply(&store, json!({"markDirty":{"mutation":path}})).unwrap();
+    assert!(!connect());
+    block(&store, "large", Some(100));
+    let before = store.get("large");
+    assert!(connect());
+    assert_eq!(store.get("large"), before);
+}
+
+#[test]
 fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
     let store = Memory::default();
     let state = Coordinator::default();

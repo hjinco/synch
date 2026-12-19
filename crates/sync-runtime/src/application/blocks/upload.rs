@@ -135,11 +135,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if verified.is_some() && old.as_ref() != verified {
             return Err(H::invalid("Queued edit changed during authorization"));
         }
-        // Only the queue can supply an authenticated legacy intent whose
-        // current server base has been checked. Keep it in the CAS snapshot.
-        let migrate = verified
-            .and_then(|s| s.dirty.as_ref())
-            .is_some_and(|p| p.v3.is_none());
         if old.as_ref().map_or(0, |s| s.base.revision) != base
             || old
                 .as_ref()
@@ -165,12 +160,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             path: path.into(),
             version: self.version,
         };
-        let mut pending = old
-            .as_ref()
-            .filter(|_| !migrate)
-            .and_then(|s| s.dirty.as_ref());
+        let mut pending = old.as_ref().and_then(|s| s.dirty.as_ref());
         if pending.is_some_and(|p| {
-            p.blocked.is_some() || p.base_revision != base || p.op != Operation::Upsert
+            p.v3.is_none()
+                || p.blocked.is_some()
+                || p.base_revision != base
+                || p.op != Operation::Upsert
         }) {
             return Err(H::invalid("Incompatible pending mutation"));
         }

@@ -112,6 +112,14 @@ fn pending_queue_filters_exclusions_before_applying_the_limit() {
                 exclude: vec!["c".into()],
             },
             Lookup::Blocked("file_too_large".into()),
+            Lookup::SizeBlocked {
+                limit: 1,
+                exclude: vec![],
+            },
+            Lookup::SizeBlocked {
+                limit: 1,
+                exclude: vec!["file".into()],
+            },
             Lookup::MutationId("edit-b".into()),
         ],
     )
@@ -120,7 +128,10 @@ fn pending_queue_filters_exclusions_before_applying_the_limit() {
         .iter()
         .map(|rows| rows.iter().map(|r| r.entry_id.as_str()).collect())
         .collect();
-    assert_eq!(ids, [vec!["a"], vec!["file"], vec!["b"]]);
+    assert_eq!(
+        ids,
+        [vec!["a"], vec!["file"], vec!["file"], vec![], vec!["b"]]
+    );
 }
 
 #[test]

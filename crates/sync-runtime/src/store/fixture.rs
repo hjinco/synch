@@ -47,6 +47,14 @@ impl Memory {
                 record.pending_status == Some(Status::Pending)
                     && !exclude.contains(&record.entry_id)
             }
+            Lookup::SizeBlocked { exclude, .. } => {
+                record.pending_status == Some(Status::Blocked)
+                    && record
+                        .pending_blocked_reason
+                        .as_deref()
+                        .is_none_or(|r| r == "file_too_large")
+                    && !exclude.contains(&record.entry_id)
+            }
             Lookup::Blocked(reason) => {
                 record.pending_status == Some(Status::Blocked)
                     && record.pending_blocked_reason.as_ref() == Some(reason)
@@ -54,15 +62,18 @@ impl Memory {
             Lookup::All => true,
         };
         let mut found: Vec<Record> = entries.values().filter(matches).cloned().collect();
-        if let Lookup::Pending { limit, .. } = lookup {
-            found.sort_by(|a, b| {
-                a.pending_created_at
-                    .partial_cmp(&b.pending_created_at)
-                    .unwrap()
-                    .then_with(|| a.entry_id.cmp(&b.entry_id))
-            });
-            found.truncate(limit.map_or(usize::MAX, |n| n as usize));
-        }
+        let limit = match lookup {
+            Lookup::Pending { limit, .. } => *limit,
+            Lookup::SizeBlocked { limit, .. } => Some(*limit),
+            _ => return found,
+        };
+        found.sort_by(|a, b| {
+            a.pending_created_at
+                .partial_cmp(&b.pending_created_at)
+                .unwrap()
+                .then_with(|| a.entry_id.cmp(&b.entry_id))
+        });
+        found.truncate(limit.map_or(usize::MAX, |n| n as usize));
         found
     }
 

@@ -86,6 +86,11 @@ pub enum Lookup {
         limit: Option<u32>,
         exclude: Vec<String>,
     },
+    /// V2 size warnings in queue order. Page independently of pending uploads.
+    SizeBlocked {
+        limit: u32,
+        exclude: Vec<String>,
+    },
     /// Blocked mutations with this reason.
     Blocked(String),
     All,

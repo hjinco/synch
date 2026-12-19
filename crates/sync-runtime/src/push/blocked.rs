@@ -122,20 +122,26 @@ where
 /// Record durable writes even when another worker fails or a quota response
 /// shortens the commit batch. Notify once, after releasing all entry locks.
 #[derive(Default)]
-pub struct Changes(std::cell::Cell<bool>);
+pub struct Changes {
+    changed: std::cell::Cell<bool>,
+    recheck: std::cell::Cell<bool>,
+}
 impl Changes {
     pub(crate) fn record(&self) {
-        self.0.set(true);
+        self.changed.set(true);
     }
     pub fn changed(&self) -> bool {
-        self.0.get()
+        self.changed.get()
+    }
+    pub(crate) fn needs_push(&self) -> bool {
+        self.changed() || self.recheck.get()
     }
     pub(crate) fn finish<T, E>(
         &self,
         result: Result<T, E>,
         notify: impl FnOnce() -> Result<(), E>,
     ) -> Result<T, E> {
-        if !self.0.get() {
+        if !self.changed() {
             return result;
         }
         // Always notify, but preserve the operation error for retry classification.
@@ -159,8 +165,19 @@ where
     O::Error: Into<E>,
 {
     match protocol {
-        // V3 must recheck the live source before lifting a legacy size block.
-        crate::realtime::SyncProtocol::V3 => Ok(()),
+        // A vault containing only size warnings has no ordinary pending
+        // upload to wake the scheduler. Keep the warnings until conversion.
+        crate::realtime::SyncProtocol::V3 => {
+            let lookup = store::Lookup::SizeBlocked {
+                limit: 1,
+                exclude: vec![],
+            };
+            let rows = store::read_checked(store, &[lookup])
+                .await
+                .map_err(Into::into)?;
+            changes.recheck.set(!rows[0].is_empty());
+            Ok(())
+        }
         crate::realtime::SyncProtocol::V2 => {
             super::v2::admission::unblock(state, owners, store, max_file_size_bytes, changes).await
         }

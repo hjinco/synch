@@ -125,6 +125,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         record: &Record,
         id: Id,
         version: &Version,
+        legacy_selection: bool,
         meta: &Metadata,
     ) -> Result<(Intent, SealedRevision), H::Error> {
         let version_id = version.version_id.parse().map_err(H::invalid)?;
@@ -134,7 +135,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             op: version.op,
             content_ref: version.content_ref,
         };
-        if let Some(intent) = Self::saved_restore(record)? {
+        let saved = Self::saved_restore(record)?;
+        let verify_base = saved.is_some() || legacy_selection || record.base_v3.is_none();
+        if let Some(intent) = saved {
             let ambiguous =
                 || H::invalid("Sync the previous restore before restoring another version.");
             if intent.base != record.base_revision {
@@ -155,9 +158,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 }
                 return Ok((intent, sealed));
             }
-
-            // An explicit new selection can replace an unresolved request
-            // only while its original base is still the server's live head.
+        }
+        // A selection from a v2 listing and an expired request both need
+        // the original live head. Never rebase a restore onto a later save.
+        if verify_base {
             let request = crate::pull::Request {
                 since_cursor: 0,
                 target_cursor: None,
@@ -171,22 +175,32 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .await?
                 .single_live(&request)
                 .map_err(H::invalid)?;
-            if current.revision != intent.base
-                || !record
-                    .state()
-                    .base
-                    .matches_live_source(&self.authenticate(&current).await?.row)
+            if current.revision != record.base_revision
+                || !queue::same_revision(&record.base(), &self.authenticate(&current).await?.row)
+                    .map_err(H::invalid)?
             {
-                return Err(ambiguous());
+                return Err(H::invalid(
+                    "Sync the current file before restoring this version.",
+                ));
             }
         }
-        let found = self
+        let mut found = self
             .find_version(
                 id,
                 |v| v.version_id == version.version_id,
                 || self.check_generation(),
             )
             .await?;
+        if legacy_selection && let Some(current) = &mut found {
+            // V2 listings lack the catalog length. Require the exact same
+            // source, including the whole root and original envelope.
+            if let (Some(size), Some(ContentRef::WholeV2(root))) =
+                (current.root_cipher_bytes.take(), current.content_ref)
+            {
+                http::Whole::new(id, current.source_revision, root, size, meta.sha256)
+                    .map_err(H::invalid)?;
+            }
+        }
         if found.as_ref() != Some(version) {
             return Err(H::invalid(
                 "This version is no longer available for this file.",
@@ -297,6 +311,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(H::invalid("Invalid restore revision"));
         }
         self.admit(path, true).await?;
+        // An explicit selection may predate the socket upgrade. V2 never
+        // journaled restore requests, so no ordinary edit implies a restore.
+        let legacy_selection = version.op == Operation::Upsert && version.content_ref.is_none();
+        let mut converted;
+        let version = if legacy_selection {
+            let root = version
+                .blob_id
+                .as_deref()
+                .filter(|_| version.root_cipher_bytes.is_none())
+                .ok_or_else(|| H::invalid("Invalid v2 restore selection"))?
+                .parse()
+                .map_err(H::invalid)?;
+            converted = version.clone();
+            converted.content_ref = Some(ContentRef::WholeV2(root));
+            &converted
+        } else {
+            version
+        };
         let meta = self.restore_metadata(id, path, version).await?;
         self.admit(&meta.path, true).await?;
         let names = [path, meta.path.as_str()];
@@ -334,7 +366,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(changed());
         }
         let hash = record.base_hash.as_deref().ok_or_else(changed)?;
-        let (intent, sealed) = self.restore_request(&record, id, version, &meta).await?;
+        let (intent, sealed) = self
+            .restore_request(&record, id, version, legacy_selection, &meta)
+            .await?;
         let mutation = V3Mutation::new(intent.mutation, &sealed, V3Proof::Restore(intent.version))
             .map_err(H::invalid)?;
         let size = self

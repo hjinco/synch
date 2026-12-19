@@ -185,6 +185,18 @@ pub(super) fn lookups(db: &Connection, lookups: &[Lookup]) -> Result<Vec<Vec<Rec
                 select_record!("WHERE pending_status='blocked' AND pending_blocked_reason=?"),
                 vec![reason.clone().into()],
             ),
+            Lookup::SizeBlocked { limit, exclude } => (
+                select_record!(
+                    "WHERE pending_status='blocked'
+                   AND COALESCE(pending_blocked_reason, 'file_too_large')='file_too_large'
+                   AND id NOT IN (SELECT value FROM json_each(?))
+                 ORDER BY pending_created_at, id LIMIT ?"
+                ),
+                vec![
+                    serde_json::to_string(exclude)?.into(),
+                    i64::from(*limit).into(),
+                ],
+            ),
             Lookup::Pending { limit, exclude } => (
                 select_record!(
                     "WHERE pending_status='pending'

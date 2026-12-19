@@ -2,12 +2,20 @@
 //! original base or an exact authenticated echo can settle that question.
 //! Never replay a v2 mutation or infer failure from a missing v3 receipt.
 use super::*;
-use crate::pull::PathFilter;
+use crate::{mutation::BlockedReason, pull::PathFilter};
+
 use std::collections::HashMap;
+
+mod convert;
+
+enum Decision<'a> {
+    Accepted(&'a RemoteRow),
+    Unsent(Option<&'a RemoteRow>),
+}
 
 pub(super) enum Outcome {
     Accepted,
-    Unsent(FileDigest),
+    Converted(Box<StateRow>),
     Deferred,
 }
 
@@ -128,55 +136,30 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             _ => false,
         };
-        if unchanged {
-            // Metadata-only edits and edits without a recorded size use
-            // separate conversion rules. No legacy request is ever sent.
-            if deleted
-                || base.path.as_deref().is_some_and(|name| name != path)
-                || state
-                    .local
-                    .as_ref()
-                    .and_then(|l| l.local_size)
-                    .is_none_or(|n| !crate::is_safe_size(n))
-            {
-                return Ok(Outcome::Deferred);
-            }
-            return self.recheck_legacy(state, path, None).await;
-        }
-        let Some((row, wire)) = head else {
-            return Ok(Outcome::Deferred);
-        };
-        let same_root = match row.v3.as_ref().and_then(|v| v.content_ref) {
-            Some(ContentRef::WholeV2(root)) => p.blob_id.as_ref() == Some(&root.to_string()),
-            None => deleted,
-            _ => false,
-        };
-        if row.revision != context.revision
-            || row.deleted != deleted
-            || row.path.as_deref() != Some(path)
-            || row.hash != p.hash
-            || wire != p.encrypted_metadata
-            || !same_root
-            || !deleted
-                && state
-                    .local
-                    .as_ref()
-                    .and_then(|l| l.local_size)
-                    .is_some_and(|size| {
-                        row.v3.as_ref().and_then(|v| v.length).map(|n| n as f64) != Some(size)
-                    })
+        let decision = if unchanged {
+            Decision::Unsent(head.map(|(row, _)| row))
+        } else if let Some((row, wire)) = head
+            && row.revision == context.revision
+            && exact_echo(state, p, path, row, wire)
         {
+            Decision::Accepted(row)
+        } else {
             return Ok(Outcome::Deferred);
+        };
+        let outcome = self.recheck_legacy(state, path, decision).await?;
+        if p.blocked.is_some() && !matches!(outcome, Outcome::Deferred) {
+            self.blocked.record();
         }
-        self.recheck_legacy(state, path, Some(row)).await
+        Ok(outcome)
     }
 
     async fn recheck_legacy(
         &self,
         state: &StateRow,
         path: &str,
-        accepted: Option<&RemoteRow>,
+        decision: Decision<'_>,
     ) -> Result<Outcome, H::Error> {
+        let upload = matches!(decision, Decision::Unsent(_));
         let blocks = &self.blocks;
         let base = &state.base;
         let entry = state.entry_id.parse().map_err(H::invalid)?;
@@ -191,7 +174,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         if self.excluded(path).await? {
             return Ok(Outcome::Deferred);
         }
-        blocks.admit(path, false).await?;
+        blocks.admit(path, upload).await?;
         let size = blocks.host.verification_size(path).await?;
         let Some(cost) = blocks.verification_cost(path, size.unwrap_or(0)) else {
             return Ok(Outcome::Deferred);
@@ -201,24 +184,42 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 path,
                 cost.bytes,
                 upload_purpose(path),
-                stages::OperationKind::Metadata { upload: false },
+                stages::OperationKind::Metadata { upload },
             )
             .await?;
         attempt.host.limit_verification(cost.verification_limit);
         let _guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         self.check()?;
         for name in &paths {
-            attempt.admit(name, false).await?;
+            attempt.admit(name, upload).await?;
         }
         // An accepted rename releases the old name. A new file there
         // belongs to the next scan and must never be moved or deleted here.
         if !attempt.still_owned(state, &paths).await? {
             return Ok(Outcome::Deferred);
         }
-        if !attempt.host.writer().exists(path).await? {
-            let Some(row) = accepted.filter(|r| r.deleted) else {
+        let writer = attempt.host.writer();
+        let exists = writer.exists(path).await?;
+        if let Decision::Unsent(head) = decision {
+            if let Some(old) = base.path.as_deref().filter(|old| *old != path)
+                && writer.exists(old).await?
+            {
+                return Ok(Outcome::Deferred);
+            }
+            if state.local.as_ref().is_some_and(|local| local.deleted) {
+                if exists {
+                    return Ok(Outcome::Deferred);
+                }
+                return attempt.convert(state, head, path, None).await;
+            }
+        }
+        if !exists {
+            let Decision::Accepted(row) = decision else {
                 return Ok(Outcome::Deferred);
             };
+            if !row.deleted {
+                return Ok(Outcome::Deferred);
+            }
             attempt
                 .persist(Some(state.clone()), installed(row.clone()))
                 .await?;
@@ -233,21 +234,57 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 attempt.host.upload_digest(path, cost.verification_limit),
             )
             .await?;
-        attempt.admit(path, false).await?;
+        attempt.admit(path, upload).await?;
         if length > sync_content::v3::MAX_FILE {
             return Ok(Outcome::Deferred);
         }
-        let Some(row) = accepted else {
-            return Ok(Outcome::Unsent(FileDigest {
-                length,
-                sha256: crate::mutation::parse_digest(&hash).map_err(H::invalid)?,
-            }));
+        let row = match decision {
+            Decision::Accepted(row) => row,
+            Decision::Unsent(head) => {
+                return attempt
+                    .convert(state, head, path, Some((&hash, length)))
+                    .await;
+            }
         };
         attempt
             .finish_ack(state.clone(), row.clone(), entry, (hash, length), false)
             .await?;
         Ok(Outcome::Accepted)
     }
+}
+
+fn exact_echo(
+    state: &StateRow,
+    p: &store::PendingRow,
+    path: &str,
+    row: &RemoteRow,
+    wire: &str,
+) -> bool {
+    let deleted = p.op == Operation::Delete;
+    let same_root = match row.v3.as_ref().and_then(|v| v.content_ref) {
+        Some(ContentRef::WholeV2(root)) => p.blob_id.as_ref() == Some(&root.to_string()),
+        None => deleted,
+        _ => false,
+    };
+    let saved_size = state.local.as_ref().and_then(|l| l.local_size);
+    row.deleted == deleted
+        && row.path.as_deref() == Some(path)
+        && row.hash == p.hash
+        && wire == p.encrypted_metadata
+        && same_root
+        && (deleted
+            || saved_size.is_none_or(|size| {
+                row.v3.as_ref().and_then(|v| v.length).map(|n| n as f64) == Some(size)
+            }))
+}
+
+pub(super) fn eligible(p: &store::PendingRow) -> bool {
+    p.blocked.as_ref().is_none_or(|block| {
+        p.v3.is_none()
+            && p.op == Operation::Upsert
+            && BlockedReason::from_stored(block.blocked_reason.as_deref())
+                == Ok(BlockedReason::FileTooLarge)
+    })
 }
 
 fn consistent(state: &StateRow, p: &store::PendingRow) -> bool {
@@ -257,7 +294,7 @@ fn consistent(state: &StateRow, p: &store::PendingRow) -> bool {
     let base = &state.base;
     let deleted = p.op == Operation::Delete;
     if state.has_v3()
-        || p.blocked.is_some()
+        || !eligible(p)
         || p.queued_block
         || local.deleted != deleted
         || local.path.is_none() != deleted
@@ -270,11 +307,17 @@ fn consistent(state: &StateRow, p: &store::PendingRow) -> bool {
         return false;
     }
     if base.revision == 0 {
-        return !deleted
-            && state.remote.is_none()
-            && base.path.is_none()
-            && base.blob_id.is_none()
-            && base.hash.is_none();
+        // V2 restaging a create after a save could copy the previous
+        // local blob and digest into both base fields. Neither identifies
+        // a server revision. Conversion still requires an empty ID lookup.
+        let local_fallback = match (&base.blob_id, &base.hash) {
+            (None, None) => true,
+            (Some(blob), Some(hash)) => {
+                blob.parse::<Id>().is_ok() && crate::mutation::parse_digest(hash).is_ok()
+            }
+            _ => false,
+        };
+        return !deleted && state.remote.is_none() && base.path.is_none() && local_fallback;
     }
     base.path.is_some()
         && base.blob_id.is_some()

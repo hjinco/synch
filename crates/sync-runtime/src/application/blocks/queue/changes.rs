@@ -756,7 +756,10 @@ fn resolved(state: &StateRow, row: &RemoteRow, installed_live: bool) -> StateInp
     }
 }
 
-pub(super) fn same_revision(base: &BaseRow, row: &RemoteRow) -> Result<bool, &'static str> {
+pub(in crate::application::blocks) fn same_revision(
+    base: &BaseRow,
+    row: &RemoteRow,
+) -> Result<bool, &'static str> {
     if row.revision <= base.revision {
         // A replica upgraded in place may still identify this exact
         // revision by its v2 blob ID.

@@ -19,30 +19,18 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         head: Option<Listed>,
         interactive: bool,
     ) -> Result<Publication, H::Error> {
-        let result = if pending.v3.is_some() {
-            self.publish_v3(state, pending, interactive).await?
+        let converted;
+        let (state, pending) = if pending.v3.is_some() {
+            (state, pending)
         } else {
-            let file = match Box::pin(self.upgrade_for_push(state, head)).await? {
+            converted = match Box::pin(self.upgrade_for_push(state, head)).await? {
                 upgrade::Outcome::Accepted => return Ok(Publication::Recovered),
                 upgrade::Outcome::Deferred => return Ok(Publication::Deferred),
-                upgrade::Outcome::Unsent(file) => file,
+                upgrade::Outcome::Converted(draft) => draft,
             };
-            let path = state
-                .local
-                .as_ref()
-                .and_then(|l| l.path.as_deref())
-                .ok_or_else(|| H::invalid("Missing v2 source"))?;
-            self.blocks
-                .push_checked(
-                    state.entry_id.parse().map_err(H::invalid)?,
-                    path,
-                    state.base.revision,
-                    file,
-                    Some(state),
-                    interactive,
-                )
-                .await?
+            (&*converted, converted.dirty.as_ref().unwrap())
         };
+        let result = self.publish_v3(state, pending, interactive).await?;
         Ok(result.map_or(Publication::Deferred, Publication::Sent))
     }
 

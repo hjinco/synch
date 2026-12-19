@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 
 mod changes;
+pub(super) use changes::same_revision;
 mod config;
 mod intent;
 mod merge;
@@ -156,6 +157,7 @@ impl Page {
 
 pub(super) struct Queue<'a, H: Host, T, S> {
     pub read_only: bool,
+    pub blocked: crate::push::blocked::Changes,
     pub events: &'a crate::local::events::EventGate,
     pub blocks: Blocks<'a, H, T>,
     pub store: &'a S,

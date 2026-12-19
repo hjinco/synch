@@ -56,9 +56,21 @@ fn a_note_commits_between_manifest_blocks_in_the_same_push() {
     let server = Rc::default();
     let client = mobile(&server);
     client.0.cursor.set(32);
-    client.edit(&manifests::sample());
-    client.edit_at(id(3), NOTE, b"note");
-    server.page(32, false);
+    // Start both uploads with v3 drafts so legacy conversion doesn't
+    // determine the order in which they reach the pipeline.
+    for (entry, path, bytes) in [
+        (id(2), PATH, manifests::sample()),
+        (id(3), NOTE, b"note".to_vec()),
+    ] {
+        client.write_at(path, &bytes);
+        let draft = block_on(
+            client
+                .blocks()
+                .new_draft(entry, path, FileDigest::of(&bytes)),
+        )
+        .unwrap();
+        block_on(client.blocks().write_block(draft)).unwrap();
+    }
     server.http_ms.set(7);
     let queue = client.queue();
     let mut push = Box::pin(queue.push(vec![id(2).to_string(), id(3).to_string()], || false));

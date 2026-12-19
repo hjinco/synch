@@ -1048,12 +1048,19 @@ current file within its own reservation. Record the confirmed base and
 any newer save together. A recovered reply does not count as a new upload
 or advance the push cursor.
 
-An unchanged base allows the queue to send the current bytes of an
-ordinary edit with a recorded size. A pending v2 create requires a
-lookup that finds no prior owner of that ID. Leave a missing source, ambiguous
-outcome or unresolved local journal pending and continue independent
-work. See the [upgrade rules](sync-v3.md#upgrading-a-device-with-pending-work)
-for the remaining conversions.
+When the base matches, [replace the v2 intent](../crates/sync-runtime/src/application/blocks/queue/upgrade/convert.rs)
+and its base representation in one conditional write. Preserve the entry
+ID, base revision, original path, digest and whole root. A create requires
+an empty server lookup by ID. A previous local blob saved by v2 during
+restaging cannot become a server base. Use the verified live length and
+digest even when the original size is missing. An unchanged rename keeps
+the root. A deletion targets the server name even after an unsent rename.
+
+A restart sees either the original v2 request or one editable v3 draft.
+[Size warnings](sync-v3.md#7-quota-and-accounting) trigger a recheck on
+connection. Leave a missing source, ambiguous outcome or unresolved local
+journal pending and continue independent work. A [restore selection](sync-v3.md#upgrading-a-device-with-pending-work)
+from v2 history requires the same retained version and its own v3 journal.
 
 ### Legacy reads
 

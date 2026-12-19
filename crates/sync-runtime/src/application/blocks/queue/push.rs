@@ -31,17 +31,35 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let mut skip = HashSet::new();
         let mut claims = None;
         let mut priority = priority.into_iter();
+        let mut size_blocks = false;
         'drain: loop {
             self.check()?;
             if should_yield() {
                 result.has_more = true;
                 break;
             }
-            let lookups: Vec<_> = priority.by_ref().take(PAGE).map(Lookup::Id).collect();
+            let mut lookups: Vec<_> = priority.by_ref().take(PAGE).map(Lookup::Id).collect();
             let regular = lookups.is_empty();
-            let Some(edits) = self.pending(lookups, &mut skip, &mut claims).await? else {
+            if regular {
+                let exclude = skip.iter().cloned().collect();
+                lookups.push(if size_blocks {
+                    Lookup::SizeBlocked {
+                        limit: PAGE as u32,
+                        exclude,
+                    }
+                } else {
+                    Lookup::Pending {
+                        limit: Some(PAGE as u32),
+                        exclude,
+                    }
+                });
+            }
+            let Some(edits) = self.pending(&lookups, &mut skip, &mut claims).await? else {
                 if regular {
-                    break;
+                    if size_blocks {
+                        break;
+                    }
+                    size_blocks = true;
                 }
                 continue;
             };
@@ -194,32 +212,27 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     // empty after filtering while later pages still contain eligible work.
     async fn pending(
         &self,
-        lookups: Vec<Lookup>,
+        lookups: &[Lookup],
         skip: &mut HashSet<String>,
         claims: &mut Option<HashSet<String>>,
     ) -> Result<Option<Vec<StateRow>>, H::Error> {
-        let lookups = if lookups.is_empty() {
-            vec![Lookup::Pending {
-                limit: Some(PAGE as u32),
-                exclude: skip.iter().cloned().collect(),
-            }]
-        } else {
-            lookups
-        };
-        let rows = store::read_checked(self.blocks.tables, &lookups)
+        let rows = store::read_checked(self.blocks.tables, lookups)
             .await
             .map_err(Into::into)?;
+        if rows.iter().all(Vec::is_empty) {
+            return Ok(None);
+        }
         let mut edits = Vec::new();
         for record in rows.into_iter().flatten() {
             let state = record.state();
-            if state.dirty.as_ref().is_some_and(|p| p.blocked.is_none())
-                && skip.insert(state.entry_id.clone())
+            if skip.insert(state.entry_id.clone())
+                && state.dirty.as_ref().is_some_and(upgrade::eligible)
             {
                 edits.push(state);
             }
         }
         if edits.is_empty() {
-            return Ok(None);
+            return Ok(Some(edits));
         }
         let ids: Vec<_> = edits.iter().map(|p| p.entry_id.clone()).collect();
         let marked = self.store.marked(&ids).await?;
@@ -231,7 +244,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             // A pending edit can predate the rule change and have no
             // remote marker yet. Keep its intent and drain other files.
             let local = state.local.as_ref().and_then(|l| l.path.as_deref());
+            let pending = state.dirty.as_ref().unwrap();
+            // Some old size warnings predate portable path checks. They
+            // cannot authorize a write or stop a later eligible entry.
+            let incompatible = pending.blocked.is_some()
+                && [local, state.base.path.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|path| !rules::portable(path) || rules::normalize(path) != path);
             if marked
+                || incompatible
                 || self.blocks.coordinator.recovery_pending(&state.entry_id)
                 || !state.keys_available(self.blocks.version)
                 || self
@@ -240,7 +262,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             {
                 continue;
             }
-            let pending = state.dirty.as_ref().unwrap();
             if pending.op == Operation::Upsert {
                 let Some(path) = local else { continue };
                 // A protected v2 dispatch can describe a much older save.
@@ -273,7 +294,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         continue;
                     }
                 }
-                if self.blocks.upload_cost(path, length).is_none() {
+                // A rename may only need verification. Conversion rechecks
+                // the digest before it can carry the original root forward.
+                let rename = state.base.path.as_deref().is_some_and(|old| old != path)
+                    && pending
+                        .v3
+                        .as_deref()
+                        .is_none_or(|info| receipt::metadata_only(&state, info));
+                let cost = if rename {
+                    self.blocks.verification_cost(path, length)
+                } else {
+                    self.blocks.upload_cost(path, length)
+                };
+                if cost.is_none() {
                     continue;
                 }
             }

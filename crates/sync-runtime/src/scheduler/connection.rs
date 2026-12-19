@@ -497,7 +497,7 @@ impl<H: Host> lifecycle::Session for Attached<'_, H> {
         // A notification can synchronously replace the store.
         let attached = self.store.check(connection_changed::<H>);
         lifecycle::PolicyUpdate {
-            push: changes.changed() && attached.is_ok(),
+            push: changes.needs_push() && attached.is_ok(),
             result: result.and(attached),
         }
     }

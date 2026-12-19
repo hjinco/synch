@@ -731,6 +731,82 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(await reader.vault.adapter.readBytes(path)).toEqual(latest);
     });
 
+    it.runIf(protocol === "v3").each(["rename", "delete", "size"])(
+      "converts an unsent v2 %s once after restart", async kind => {
+        const { seedLegacy } = await import("../fixed/legacy");
+        const { createSyncCryptoContext } = await import("@synch/sync-runtime/testing/crypto");
+        const old = await setup();
+        const original = encode("original");
+        const bytes = kind === "size" ? encode("new bytes without a saved size") : original;
+        const name = kind === "rename" ? "moved.png" : path;
+        const deleted = kind === "delete";
+        const op = deleted ? "delete" : "upsert";
+        const entryId = crypto.randomUUID();
+        const mutationId = crypto.randomUUID();
+        if (!deleted) await old.vault.save(name, bytes);
+        await seedLegacy(server.baseUrl, old.remote, { [path]: original }, undefined, {
+          replace: { entryId, revision: 0 },
+          async beforeCommit(base) {
+            await old.store.upsertEntry({
+              entryId, path, revision: 1, blobId: base.blobId, hash: base.hash, deleted: false, updatedAt: 1,
+            });
+            const blobId = deleted ? null : kind === "size" ? crypto.randomUUID() : base.blobId;
+            const digest = deleted ? null : hash(bytes);
+            const cipher = createSyncCryptoContext(old.remote.key);
+            try {
+              const encryptedMetadata = await cipher.encryptMetadata(
+                { path: name, hash: digest }, { entryId, revision: 2, op, blobId },
+              );
+              await applyReconcileEntryUpdates(old.store, [{
+                entryId,
+                local: {
+                  entryId, path: deleted ? null : name, blobId, hash: digest, deleted,
+                  updatedAt: 2, localMtime: null, localSize: null,
+                },
+                dirty: {
+                  entryId, op, mutationId, baseRevision: 1, baseHash: base.hash, baseBlobId: base.blobId,
+                  hash: digest, blobId, encryptedMetadata, createdAt: 2,
+                  ...(kind === "size" && {
+                    status: "blocked" as const, blockedReason: "file_too_large" as const,
+                    blockedEncryptedSizeBytes: 100, blockedMaxFileSizeBytes: 50,
+                  }),
+                },
+              }]);
+            } finally {
+              cipher.dispose();
+            }
+          },
+        });
+        await old.store.setCursor(1);
+        await old.close();
+        const a = await setup(undefined, old);
+        if (kind === "size") {
+          expect(await a.runtime.listBlockedSyncFiles()).toMatchObject([{ path, reason: "file_too_large" }]);
+          // No ordinary pending upload or watcher event can wake this client.
+          await a.device.connect();
+          await expect.poll(() => a.store.getCursor(), { timeout: 5000 }).toBe(2);
+          await a.device.disconnect();
+        }
+        for (let run = 0; run < 2; run++) {
+          expect((await a.runtime.syncOnce(undefined)).complete, String(a.device.errors)).toBe(true);
+        }
+        const commits = a.device.network.sent.map(frame => JSON.parse(frame))
+          .filter(frame => frame.type === "commit_mutations").flatMap(frame => frame.mutations);
+        expect(commits).toMatchObject([{ entryId, op, baseRevision: 1 }]);
+        expect(commits[0].mutationId).not.toBe(mutationId);
+        expect(commits[0]).not.toHaveProperty("blobId");
+        if (kind !== "size") expect(commits[0]).not.toHaveProperty("transferId");
+        if (kind === "rename") expect(commits[0].contentRef.rootKind).toBe("whole");
+        expect(await a.runtime.listBlockedSyncFiles()).toEqual([]);
+        expect(await a.store.getCursor()).toBe(2);
+        expect(await a.store.listDirtyEntries()).toEqual([]);
+        const reader = await setup(undefined, { remote: a.remote });
+        await reader.runtime.pullOnlyOnce();
+        if (kind !== "size") expect(await reader.vault.adapter.exists(path)).toBe(false);
+        if (!deleted) expect(await reader.vault.adapter.readBytes(name)).toEqual(bytes);
+      },
+    );
+
     it.runIf(protocol === "v3")("keeps the v2 base after a watcher-late save during deletion", async () => {
       const { seedLegacy } = await import("../fixed/legacy");
       const peer = await setup();
@@ -1029,6 +1105,18 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
         expect(a.device.errors).toEqual([]);
       },
     );
+
+    it.runIf(protocol === "v3")("rechecks a version selected from a v2 listing before restoring it", async () => {
+      const { a, name, source, before } = await restorePair();
+      const selected = { ...source };
+      delete selected.contentRef;
+      delete selected.rootCipherBytes;
+      await a.runtime.restoreEntryVersionForPath(name, selected);
+      expect(restoreRequests(a)).toMatchObject([{
+        versionId: source.versionId, contentRef: source.contentRef, baseRevision: 2,
+      }]);
+      expect(await a.vault.adapter.readBytes(name)).toEqual(before);
+    });
 
     it.runIf(protocol === "v3")("restores a legacy version without a digest only when its historical path is free", async () => {
       const { a, name, source, before, current } = await restorePair(5, true);

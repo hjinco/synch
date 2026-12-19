@@ -83,6 +83,19 @@ impl PushWrite {
         self
     }
 
+    /// Project the queued edit for immediate dispatch after the conditional
+    /// write succeeds. The next write still checks this exact snapshot.
+    pub(crate) fn queued_edit(expected: StateRow, next: StateInput) -> (Self, StateRow) {
+        let mut state = Record::from_state(&next).state();
+        if let Some(pending) = &mut state.dirty {
+            pending.queued_block = true;
+        }
+        (
+            Self::observed(Some(expected), next, false).queue_block(),
+            state,
+        )
+    }
+
     // The expected snapshot is checked inside the transaction. An unchanged
     // live path already belongs to this entry and needs no additional lookup.
     fn claimed_path(&self) -> Option<&str> {

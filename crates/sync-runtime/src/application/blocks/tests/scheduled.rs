@@ -1,4 +1,5 @@
 use super::*;
+mod conversion;
 mod deferred;
 mod keys;
 mod legacy;
@@ -90,6 +91,7 @@ impl Client {
     fn queue(&self) -> queue::Queue<'_, Self, Memory, Self> {
         queue::Queue {
             read_only: false,
+            blocked: Default::default(),
             events: &self.0.events,
             blocks: self.blocks(),
             store: self,
@@ -399,7 +401,15 @@ fn legacy_base_requires_exact_authenticated_server_content() {
         if cancelled {
             assert!(result.is_err());
             assert!(server.cancelled.get());
-            assert_eq!(a.state(), before);
+            let draft = a.state();
+            assert!(draft.editable_v3());
+            assert_eq!(draft.base.revision, before.base.revision);
+            assert_eq!(draft.base.hash, before.base.hash);
+            assert_eq!(
+                draft.base.v3.unwrap().content_ref,
+                Some(ContentRef::WholeV2(id(100)))
+            );
+            assert_eq!(draft.dirty.unwrap().hash, before.dirty.unwrap().hash);
         } else if stale {
             assert_eq!(result.unwrap().stale_mutations.len(), 1);
             assert_eq!(a.0.markers.borrow()[0].revision, 4);
@@ -732,7 +742,7 @@ fn closed_reused_block_replays_the_original_receipt_without_a_put() {
 }
 
 #[test]
-fn a_legacy_edit_with_unknown_length_checks_the_head_but_does_not_upload() {
+fn a_legacy_edit_with_unknown_length_uploads_the_verified_live_file() {
     let s = Rc::default();
     let a = Client::new(&s);
     a.edit(b"legacy");
@@ -740,14 +750,20 @@ fn a_legacy_edit_with_unknown_length_checks_the_head_but_does_not_upload() {
     let mut next: StateInput = old.clone().into();
     next.local.as_mut().unwrap().local_size = None;
     block_on(a.blocks().persist(Some(old), next)).unwrap();
-    let before = a.state();
+    a.write(b"newer file");
     s.page(32, false);
     let result = block_on(a.queue().push(vec![], || false)).unwrap();
-    assert_eq!(result.mutations_pushed, 0);
+    assert_eq!(result.mutations_pushed, 1);
     assert!(!result.has_more);
     assert_eq!(s.requests.borrow().len(), 1);
-    assert_eq!(s.puts.get(), 0);
-    assert_eq!(a.state(), before);
+    assert_eq!(s.puts.get(), 1);
+    let state = a.state();
+    assert_eq!(state.base.v3.unwrap().length, Some(10));
+    assert_eq!(
+        state.base.hash,
+        Some(digest(&FileDigest::of(b"newer file").sha256))
+    );
+    assert!(state.dirty.is_none());
 }
 
 #[test]
