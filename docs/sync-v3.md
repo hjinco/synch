@@ -4,7 +4,7 @@
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
 [V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E04** alongside
+[engine integration TODO](#engine-integration-todo) at **E05** alongside
 protocol and server work.
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
@@ -83,11 +83,15 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   The [replica test](../tests/sync-e2e/fixed/replica.test.ts) installs
   100 notes across two pages, then closes the gap by fetching only the
   blocked attachment. Sessions still expose one key version until E13.
-- [ ] **E04. Replay changes in file selection.** Carry [selection rules](../crates/sync-runtime/src/pull/selection.rs)
-  into v3. Exclude a folder, change its remote files, restart and include
-  it again after the cursor has advanced. Fetch the latest eligible entries,
-  preserve local edits and clear each replay marker only after success.
-  Cover a rule change while a download is in flight.
+- [x] **E04. Replay changes in file selection.** The [v3 queue](../crates/sync-runtime/src/application/blocks/queue/selection.rs)
+  saves excluded revisions before advancing the cursor. On re-inclusion
+  it checks the latest state of each affected ID in the same snapshot as
+  the incremental pull. [Runtime tests](../crates/sync-runtime/src/application/blocks/tests/scheduled/selection.rs)
+  cover pending edits, stale revisions and deletions. A [101-entry test](../crates/sync-runtime/src/application/blocks/tests/scheduled/legacy.rs)
+  covers path reuse across batches. [Replica tests](../tests/sync-e2e/fixed/replica.test.ts)
+  cover restart at an unchanged cursor, interrupted downloads, marker
+  write failures and removal of a symlink on CLI. [Obsidian tests](../tests/sync-e2e/harness/obsidian.ts)
+  cover local edits during a move and path reuse after a v2 deletion.
 
 #### Managed settings and conflicts
 

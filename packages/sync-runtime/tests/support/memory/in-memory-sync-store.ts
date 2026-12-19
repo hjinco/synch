@@ -36,8 +36,8 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
     get: async (id) => this.deferred.get(id),
     getMany: async (ids) => ids.map((id) => this.deferred.get(id)),
     list: async () => [...this.deferred.values()].map((file) => ({ ...file })),
-    put: async (files) => {
-      await this.deferEntries(files);
+    put: async (files, preserveSource) => {
+      if (!preserveSource) await this.deferEntries(files);
       for (const file of files) this.deferred.set(file.entryId, { ...file });
     },
     remove: async (ids) => { for (const id of ids) this.deferred.delete(id); },

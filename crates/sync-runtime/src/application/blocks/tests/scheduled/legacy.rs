@@ -464,3 +464,61 @@ fn legacy_deletion_prices_an_unrecorded_size_and_replays_after_capture() {
     assert_eq!(restarted.0.cursor.get(), 2);
     assert_eq!(restarted.budget().usage().reserved, 0.);
 }
+
+#[test]
+fn a_later_marker_batch_can_release_a_path_for_an_earlier_batch() {
+    let server = Rc::default();
+    let reader = Client::new(&server);
+    let old = Client::new(&server);
+    old.write(b"original");
+    block_on(
+        old.blocks()
+            .push(id(200), PATH, 0, FileDigest::of(b"original")),
+    )
+    .unwrap();
+    server.page(33, true);
+    block_on(reader.queue().pull(None)).unwrap();
+
+    // The old ID sorts after 100 others, but its deletion is earlier.
+    let mut removed = deletion(&reader, id(200), 2, PATH, None);
+    removed["updatedSeq"] = json!(34);
+    let mut entries = Vec::new();
+    for n in 3..102 {
+        let mut other = deletion(&reader, id(n), 2, "other.md", None);
+        other["updatedSeq"] = json!(n + 32);
+        entries.push(other);
+    }
+    let sender = Client::new(&server);
+    sender.push(0, b"replacement").unwrap();
+    let mut new = serde_json::to_value(server.remote()).unwrap();
+    new["updatedSeq"] = json!(134);
+    entries.push(new.clone());
+    for item in entries.iter().chain([&removed]) {
+        reader.0.markers.borrow_mut().push(crate::pull::Marker {
+            entry_id: item["entryId"].as_str().unwrap().into(),
+            revision: item["revision"].as_u64().unwrap(),
+            path: if item["entryId"] == json!(id(2)) || item["entryId"] == json!(id(200)) {
+                PATH
+            } else {
+                "other.md"
+            }
+            .into(),
+        });
+    }
+    reader.0.cursor.set(134);
+    for batch in [vec![], entries, vec![removed], vec![new]] {
+        server
+            .pages
+            .borrow_mut()
+            .push_back(json!({"targetCursor":134,"hasMore":false,"entries": batch}));
+    }
+    let mut queue = reader.queue();
+    queue.read_only = true;
+    block_on(queue.pull(None)).unwrap();
+    assert_eq!(reader.received(), b"replacement");
+    assert!(reader.0.markers.borrow().is_empty());
+    assert_eq!(
+        server.requests.borrow().last().unwrap()["entryIds"],
+        json!([id(2)])
+    );
+}

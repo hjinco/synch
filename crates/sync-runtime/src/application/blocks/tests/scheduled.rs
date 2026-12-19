@@ -2,6 +2,7 @@ use super::*;
 mod deferred;
 mod legacy;
 mod pipeline;
+mod selection;
 use crate::{
     mutation::{self, Edit, EditIntent},
     scheduler::StopReason,
@@ -30,7 +31,11 @@ impl SessionStore for Client {
         Ok(())
     }
     async fn marked(&self, ids: &[String]) -> Result<Vec<bool>, String> {
-        Ok(vec![self.0.marked.get(); ids.len()])
+        let markers = self.0.markers.borrow();
+        Ok(ids
+            .iter()
+            .map(|id| self.0.marked.get() || markers.iter().any(|m| m.entry_id == *id))
+            .collect())
     }
 }
 
@@ -81,6 +86,7 @@ impl Client {
             events: &self.0.events,
             blocks: self.blocks(),
             store: self,
+            selection: self.0.selection.begin(None),
             check: &|| Ok(()),
             report: &|_| Ok(()),
         }

@@ -92,6 +92,75 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       expect(await fresh.store.getCursor()).toBe(2);
     });
 
+    it.runIf(protocol === "v3").each(["v2", "v3"])("replays a deletion excluded by %s before a new ID reuses the original path", async version => {
+      const { seedLegacy } = await import("../fixed/legacy");
+      const peer = await setup();
+      const bytes = new TextEncoder().encode("original");
+      const finalPath = "Archive/deleted.png";
+      await seedLegacy(server.baseUrl, peer.remote, { [path]: bytes }, {
+        path, finalPath,
+        async beforeDelete(entryId, blobId) {
+          await peer.vault.save(path, bytes);
+          await peer.store.upsertEntry({
+            entryId, path, revision: 1, blobId, hash: hash(bytes), deleted: false, updatedAt: 1, localSize: bytes.length,
+          });
+          await peer.store.setCursor(1);
+          if (version === "v2") {
+            // V2 released the remote path when saving a deferred move.
+            await peer.store.deferredFiles.put([{ entryId, path: finalPath, revision: 2 }]);
+            await peer.store.setCursor(2);
+          }
+        },
+      });
+      peer.device.updateFileRules({ excludedFolders: ["Archive"] });
+      if (version === "v3") await peer.runtime.pullOnlyOnce();
+      expect(await peer.vault.adapter.readBytes(path)).toEqual(bytes);
+      expect(await peer.store.getCursor()).toBe(2);
+      expect(await peer.store.deferredFiles.list()).toMatchObject([{ path: finalPath, revision: 2 }]);
+
+      const replacement = new TextEncoder().encode("replacement");
+      await seedLegacy(server.baseUrl, peer.remote, { [path]: replacement });
+      peer.device.updateFileRules({ excludedFolders: [] });
+      await peer.runtime.pullOnlyOnce();
+      expect(await peer.store.deferredFiles.list()).toEqual([]);
+      expect(await peer.vault.adapter.readBytes(path)).toEqual(replacement);
+      expect(await peer.store.getCursor()).toBe(3);
+    });
+
+    it.runIf(protocol === "v3")("preserves local edits while replaying a rename into a re-included folder", async () => {
+      const sender = await setup();
+      const bytes = Uint8Array.of(1, 2, 3);
+      const to = "Archive/moved.png";
+      await sender.vault.save(path, bytes);
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+      const peer = await setup(undefined, { remote: sender.remote });
+      await peer.runtime.pullOnlyOnce();
+      peer.device.updateFileRules({ excludedFolders: ["Archive"] });
+      const adapter = sender.vault.adapter;
+      await sender.vault.save(to, bytes);
+      await sender.vault.remove(path);
+      await sender.device.change({
+        operation: "rename", oldPath: path, path: to, fromIncluded: true,
+        file: { stat: await adapter.statFile(to), currentStat: () => adapter.statFile(to), readBytes: () => adapter.readBytes(to) },
+      });
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+      await peer.runtime.pullOnlyOnce();
+      expect(await peer.store.getCursor()).toBe(2);
+      expect(await peer.vault.adapter.readBytes(path)).toEqual(bytes);
+      const edit = Uint8Array.of(3, 2, 1);
+      await peer.vault.save(path, edit);
+      peer.device.updateFileRules({ excludedFolders: [] });
+      await expect(peer.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+      expect(await peer.vault.adapter.readBytes(path)).toEqual(edit);
+      expect(await peer.vault.adapter.exists(to)).toBe(false);
+      expect(await peer.store.deferredFiles.list()).toMatchObject([{ path: to, revision: 2 }]);
+      await peer.vault.save(path, bytes);
+      await peer.runtime.pullOnlyOnce();
+      expect(await peer.vault.adapter.exists(path)).toBe(false);
+      expect(await peer.vault.adapter.readBytes(to)).toEqual(bytes);
+      expect(await peer.store.deferredFiles.list()).toEqual([]);
+    });
+
     it.runIf(protocol === "v3")("rechecks a v2 deletion in trash after upgrading without a recorded size", async () => {
       const { seedLegacy } = await import("../fixed/legacy");
       const old = await setup();

@@ -8,7 +8,7 @@ import { digest } from "./wasm";
 // A v2 peer can stay online while a v3 reader installs its first revision.
 export async function seedLegacy(
   base: string, remote: TestVault, files: Record<string, Uint8Array>,
-  deletion?: { path: string; beforeDelete(entryId: string, blobId: string): Promise<void> },
+  deletion?: { path: string; finalPath?: string; beforeDelete(entryId: string, blobId: string): Promise<void> },
 ) {
   const { token } = await remote.token(crypto.randomUUID());
   const { protocol, authPrefix } = socketDefaults();
@@ -49,7 +49,7 @@ export async function seedLegacy(
         await deletion.beforeDelete(entryId, mutation.blobId);
         const op = "delete";
         const blobId = null;
-        const encryptedMetadata = await cipher.encryptMetadata({ path, hash: null }, { entryId, revision: 2, op, blobId });
+        const encryptedMetadata = await cipher.encryptMetadata({ path: deletion.finalPath ?? path, hash: null }, { entryId, revision: 2, op, blobId });
         const remove = { entryId, mutationId: crypto.randomUUID(), baseRevision: 1, op, blobId, encryptedMetadata };
         expect(await request("commit_mutations", { mutations: [remove] })).toMatchObject({ results: [{ status: "accepted" }] });
       }

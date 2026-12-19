@@ -1,9 +1,14 @@
-use super::*;
+use super::{selection::Replay, *};
+use crate::{application::pull::PullStore, pull::SelectionStore};
 use futures_util::{StreamExt, stream};
 
-impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
-    Queue<'_, H, T, S>
-{
+struct Pull {
+    target: Option<u64>,
+    replay: Replay,
+    progress: Progress,
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     pub(in crate::application::blocks) async fn pull(
         &self,
         ids: Option<Vec<String>>,
@@ -14,44 +19,51 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     async fn pull_inner(&self, ids: Option<Vec<String>>) -> Result<(), H::Error> {
         self.check()?;
         let cursor = self.store.cursor().await?;
-        let mut target = None;
-        let mut progress = Progress {
-            total_known: false,
-            total_entries: 0,
-            completed_entries: 0,
+        let mut run = Pull {
+            target: None,
+            replay: Replay::load(self, ids.is_none()).await?,
+            progress: Progress {
+                total_known: false,
+                total_entries: 0,
+                completed_entries: 0,
+            },
         };
-        (self.report)(progress)?;
+        self.check()?;
+        (self.report)(run.progress)?;
         if let Some(ids) = ids {
-            // A targeted read cannot say anything about intervening entries.
+            // Recovery for specific IDs cannot advance the global cursor
+            // or mark the selection scan complete.
             for batch in ids.chunks(PAGE) {
-                self.pages(cursor, Some(batch.to_vec()), &mut target, &mut progress)
-                    .await?;
+                self.pages(cursor, Some(batch.to_vec()), &mut run).await?;
             }
         } else {
-            let deferred = self.pages(cursor, None, &mut target, &mut progress).await?;
+            let deferred = self.pages(cursor, None, &mut run).await?;
+            if !run.replay.missing.is_empty() {
+                return Err(H::invalid("Missing deferred file in v3 snapshot"));
+            }
             self.checkpoint(
                 cursor,
-                crate::checkpoint::pull(cursor, None, deferred, target),
+                crate::checkpoint::pull(cursor, None, deferred, run.target),
             )
             .await?;
-            // A one-shot caller has no scheduled retry. Preserve the gap and
-            // report an incomplete replica instead of claiming success.
-            if self.read_only && deferred.is_some() {
+            self.remember(run.replay.pending());
+            if self.read_only && (deferred.is_some() || run.replay.pending()) {
                 return Err(H::invalid(
                     "Pull incomplete. Some files could not be applied.",
                 ));
             }
         }
-        progress.total_known = true;
-        (self.report)(progress)
+        run.progress.total_known = true;
+        (self.report)(run.progress)
     }
 
     fn applied(
         &self,
+        entry: Id,
         seq: u64,
         result: Result<bool, H::Error>,
         deferred: &mut Option<u64>,
-        progress: &mut Progress,
+        run: &mut Pull,
     ) -> Result<(), H::Error> {
         self.check()?;
         let applied = match result {
@@ -63,24 +75,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             *deferred = Some(deferred.map_or(seq, |first| first.min(seq)));
             return Ok(());
         }
-        progress.total_entries += 1;
-        progress.completed_entries += 1;
-        (self.report)(*progress)
+        run.replay.applied(entry);
+        run.progress.total_entries += 1;
+        run.progress.completed_entries += 1;
+        (self.report)(run.progress)
     }
 
     async fn install_batch(
         &self,
         batch: &mut Vec<(u64, Remote, Target)>,
         deferred: &mut Option<u64>,
-        progress: &mut Progress,
+        run: &mut Pull,
     ) -> Result<(), H::Error> {
         let mut active = stream::iter(batch.drain(..))
-            .map(
-                |(seq, remote, target)| async move { (seq, self.apply_file(remote, target).await) },
-            )
+            .map(|(seq, remote, target)| async move {
+                (remote.entry_id, seq, self.apply_file(remote, target).await)
+            })
             .buffer_unordered(self.width());
-        while let Some((seq, result)) = active.next().await {
-            self.applied(seq, result, deferred, progress)?;
+        while let Some((entry, seq, result)) = active.next().await {
+            self.applied(entry, seq, result, deferred, run)?;
         }
         Ok(())
     }
@@ -89,13 +102,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         &self,
         cursor: u64,
         ids: Option<Vec<String>>,
-        target: &mut Option<u64>,
-        progress: &mut Progress,
+        run: &mut Pull,
     ) -> Result<Option<u64>, H::Error> {
         let mut deferred = None;
         let mut request = Request {
             since_cursor: if ids.is_some() { 0 } else { cursor },
-            target_cursor: *target,
+            target_cursor: run.target,
             after: None,
             limit: PAGE,
             entry_ids: ids,
@@ -106,72 +118,178 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             if page.entries.iter().any(|item| !seen.insert(item.entry_id)) {
                 return Err(H::invalid("Repeated entry in v3 snapshot"));
             }
-            *target = Some(page.target_cursor);
-            let mut batch = Vec::new();
-            let mut paths = Paths::default();
-            for item in page.entries {
-                self.check()?;
-                let seq = item.updated_seq;
-                // Resolve path changes in listing order. Only independent
-                // content installs can pass an unfinished download.
-                if item.deleted {
-                    self.install_batch(&mut batch, &mut deferred, progress)
-                        .await?;
-                    paths = Paths::default();
-                    let result = self.apply_tombstone(item).await;
-                    self.applied(seq, result, &mut deferred, progress)?;
-                    continue;
-                }
-                // Legacy roots can predate the size catalog. Retry the listing
-                // without issuing an unpriced GET or skipping this sequence.
-                if item.root_cipher_bytes.is_none()
-                    && let Some(ContentRef::WholeV2(root)) = item.content_ref
-                {
-                    self.blocks
-                        .whole_metadata(
-                            item.entry_id,
-                            item.revision,
-                            root,
-                            &item.encrypted_metadata,
-                        )
-                        .await?;
-                    self.applied(seq, Ok(false), &mut deferred, progress)?;
-                    continue;
-                }
-                let remote = item.live().ok_or_else(|| H::invalid("Missing live root"))?;
-                let Some(target) = self.blocks.try_authenticate(&remote).await? else {
-                    self.applied(seq, Ok(false), &mut deferred, progress)?;
-                    continue;
-                };
-                let independent = self.width() > 1
-                    && store::by_id(self.blocks.tables, remote.entry_id.to_string())
-                        .await
-                        .map_err(Into::into)?
-                        .is_none_or(|record| {
-                            let state = record.state();
-                            state.dirty.is_none()
-                                && state.base.path.as_deref() == Some(target.path.as_str())
-                        });
-                if !independent || !paths.add(&target.path) {
-                    self.install_batch(&mut batch, &mut deferred, progress)
-                        .await?;
-                    paths = Paths::default();
-                    paths.add(&target.path);
-                }
-                batch.push((seq, remote, target));
-                if !independent || batch.len() == self.width() {
-                    self.install_batch(&mut batch, &mut deferred, progress)
-                        .await?;
-                    paths = Paths::default();
-                }
+            run.target = Some(page.target_cursor);
+            if request.entry_ids.is_none()
+                && request.after.is_none()
+                && !run.replay.missing.is_empty()
+            {
+                self.replay_older(cursor, &page, run).await?;
             }
-            self.install_batch(&mut batch, &mut deferred, progress)
-                .await?;
+            self.apply_page(page.entries, &mut deferred, run).await?;
             if !page.has_more {
                 return Ok(deferred);
             }
-            request.target_cursor = *target;
+            request.target_cursor = run.target;
             request.after = page.next_after;
         }
+    }
+
+    // A prior deletion or move can free a path claimed by a new ID on
+    // the first incremental page. Resolve those older changes first.
+    async fn replay_older(
+        &self,
+        cursor: u64,
+        first: &Page,
+        run: &mut Pull,
+    ) -> Result<(), H::Error> {
+        let listed: HashSet<_> = first
+            .entries
+            .iter()
+            .map(|e| e.entry_id.to_string())
+            .collect();
+        let mut missing: Vec<_> = run.replay.missing.difference(&listed).cloned().collect();
+        missing.sort_unstable();
+        if missing.len() > PAGE {
+            run.replay.delayed = Some(Vec::new());
+        }
+        self.replay_batches(cursor, &missing, run).await?;
+        // ID batches have no common sequence order. Only re-list entries
+        // waiting for a path from another batch, in snapshot order.
+        if let Some(mut delayed) = run.replay.delayed.take() {
+            delayed.sort_unstable();
+            let ids: Vec<_> = delayed.into_iter().map(|(_, id)| id).collect();
+            self.replay_batches(cursor, &ids, run).await?;
+        }
+        Ok(())
+    }
+
+    async fn replay_batches(
+        &self,
+        cursor: u64,
+        ids: &[String],
+        run: &mut Pull,
+    ) -> Result<(), H::Error> {
+        for batch in ids.chunks(PAGE) {
+            let request = Request {
+                since_cursor: 0,
+                target_cursor: run.target,
+                after: None,
+                limit: PAGE,
+                entry_ids: Some(batch.to_vec()),
+            };
+            let mut page = self.list(&request, cursor).await?;
+            if page.has_more || page.entries.len() != batch.len() {
+                return Err(H::invalid("Missing deferred file in v3 snapshot"));
+            }
+            // Newer revisions belong in the incremental stream, where
+            // they must appear in order before we checkpoint the snapshot.
+            page.entries.retain(|entry| entry.updated_seq <= cursor);
+            self.apply_page(page.entries, &mut None, run).await?;
+        }
+        Ok(())
+    }
+
+    async fn apply_page(
+        &self,
+        entries: Vec<Listed>,
+        deferred: &mut Option<u64>,
+        run: &mut Pull,
+    ) -> Result<(), H::Error> {
+        if self.store.deferred() {
+            run.replay.begin(self, &entries).await?;
+            self.check()?;
+        }
+        let mut batch = Vec::new();
+        let mut paths = Paths::default();
+        for item in entries {
+            self.check()?;
+            let seq = item.updated_seq;
+            let entry = item.entry_id;
+            // Resolve path changes in listing order. Only independent
+            // content installs can pass an unfinished download.
+            if item.deleted {
+                self.install_batch(&mut batch, deferred, run).await?;
+                paths = Paths::default();
+                let result = self.apply_tombstone(item, &mut run.replay).await;
+                self.applied(entry, seq, result, deferred, run)?;
+                continue;
+            }
+            // Legacy roots can predate the size catalog. Retry the listing
+            // without issuing an unpriced GET or skipping this sequence.
+            if item.root_cipher_bytes.is_none()
+                && let Some(ContentRef::WholeV2(root)) = item.content_ref
+            {
+                let meta = self
+                    .blocks
+                    .whole_metadata(entry, item.revision, root, &item.encrypted_metadata)
+                    .await?;
+                let skipped = if let Some(meta) = meta {
+                    let record = store::by_id(self.blocks.tables, entry.to_string())
+                        .await
+                        .map_err(Into::into)?;
+                    let revision = Revision {
+                        entry_id: entry,
+                        revision: item.revision,
+                        op: Operation::Upsert,
+                        content_ref: item.content_ref,
+                    };
+                    self.skip_excluded(&mut run.replay, revision, &meta.path, record.as_ref())
+                        .await?
+                } else {
+                    false
+                };
+                self.applied(entry, seq, Ok(skipped), deferred, run)?;
+                continue;
+            }
+            let remote = item.live().ok_or_else(|| H::invalid("Missing live root"))?;
+            let Some(target) = self.blocks.try_authenticate(&remote).await? else {
+                self.applied(entry, seq, Ok(false), deferred, run)?;
+                continue;
+            };
+            let record = store::by_id(self.blocks.tables, entry.to_string())
+                .await
+                .map_err(Into::into)?;
+            if self
+                .skip_excluded(
+                    &mut run.replay,
+                    target.revision,
+                    &target.path,
+                    record.as_ref(),
+                )
+                .await?
+            {
+                self.applied(entry, seq, Ok(true), deferred, run)?;
+                continue;
+            }
+            if let Some(delayed) = &mut run.replay.delayed
+                && record.as_ref().and_then(|r| r.base_path.as_ref()) != Some(&target.path)
+                && let Some(owner) =
+                    store::entry_id_for_path(self.blocks.tables, target.path.clone())
+                        .await
+                        .map_err(Into::into)?
+                && run.replay.missing.contains(&owner)
+            {
+                run.replay.missing.insert(entry.to_string());
+                delayed.push((seq, entry.to_string()));
+                continue;
+            }
+            let independent = self.width() > 1
+                && record.is_none_or(|row| {
+                    !row.dirty && row.base_path.as_deref() == Some(target.path.as_str())
+                });
+            if !independent || !paths.add(&target.path) {
+                self.install_batch(&mut batch, deferred, run).await?;
+                paths = Paths::default();
+                paths.add(&target.path);
+            }
+            batch.push((seq, remote, target));
+            if !independent || batch.len() == self.width() {
+                self.install_batch(&mut batch, deferred, run).await?;
+                paths = Paths::default();
+            }
+        }
+        self.install_batch(&mut batch, deferred, run).await?;
+        self.finish_page(&mut run.replay).await?;
+        Ok(())
     }
 }

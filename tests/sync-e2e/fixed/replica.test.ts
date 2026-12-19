@@ -227,3 +227,128 @@ it("authenticates a v2 deletion on CLI pull and preserves a local edit until ret
   expect(await native.pull()).toBe(2);
   await expect(native.note()).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it("replays only newly included IDs after restart at the same cursor", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const sender = await wasm(server.baseUrl, remote);
+  const path = "Archive/note.md";
+  sender.vault.seedText(path, "first");
+  sender.vault.seedText("today.md", "visible");
+  sender.vault.seedText("paper.pdf", "later");
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+
+  const peer = await replica(remote);
+  peer.device.updateFileRules({ excludedFolders: ["Archive"], includePdf: false });
+  await peer.device.runtime.pullOnlyOnce();
+  expect(await peer.vault.readText("today.md")).toBe("visible");
+  expect(await peer.vault.exists(path)).toBe(false);
+  expect(await peer.store.getCursor()).toBe(3);
+
+  await sender.device.write(path, "latest");
+  await sender.device.write("Archive/new.md", "new");
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  await peer.device.runtime.pullOnlyOnce();
+  const markers = await peer.store.deferredFiles.list();
+  expect(markers).toHaveLength(3);
+  expect(markers.find(file => file.path === path)).toMatchObject({ revision: 2 });
+  expect(await peer.store.getCursor()).toBe(5);
+  peer.expectReadOnly();
+  await peer.close();
+
+  const resumed = await wasm(server.baseUrl, remote, peer.vault, peer.store);
+  resumed.device.updateFileRules({ excludedFolders: [], includePdf: false });
+  await resumed.device.connect();
+  await expect.poll(() => resumed.vault.exists("Archive/new.md")).toBe(true);
+  await resumed.device.runtime.drain();
+  expect(await resumed.vault.readText(path)).toBe("latest");
+  expect(await resumed.vault.readText("Archive/new.md")).toBe("new");
+  expect(await resumed.vault.exists("paper.pdf")).toBe(false);
+  expect(await resumed.store.getCursor()).toBe(5);
+  expect(await resumed.store.deferredFiles.list()).toMatchObject([{ path: "paper.pdf" }]);
+  const requests = resumed.device.network.sent.map(text => JSON.parse(text)).filter(r => r.type === "list_entry_states");
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toMatchObject({ sinceCursor: 5 });
+  expect(requests[1]).toMatchObject({
+    sinceCursor: 0, targetCursor: 5,
+    entryIds: markers.filter(file => file.path.startsWith("Archive/")).map(file => file.entryId).sort(),
+  });
+  resumed.check();
+});
+
+it("keeps the marker and local bytes when rules change during a replay download", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const path = "Archive/note.md";
+  await seedLegacy(server.baseUrl, remote, { [path]: new TextEncoder().encode("remote") });
+  const peer = await replica(remote);
+  const { device, store, vault } = peer;
+  device.updateFileRules({ excludedFolders: ["Archive"] });
+  await device.runtime.pullOnlyOnce();
+  const markers = await store.deferredFiles.list();
+  expect(markers).toMatchObject([{ path, revision: 1 }]);
+  device.updateFileRules({ excludedFolders: [] });
+  const http = device.network.httpClient;
+  const request = http.request.bind(http);
+  let changed = false;
+  http.request = async input => {
+    const reply = await request(input);
+    if (input.url.includes("/objects/") && reply.status === 200) {
+      changed = true;
+      device.updateFileRules({ excludedFolders: ["Archive"] });
+    }
+    return reply;
+  };
+  await expect(device.runtime.pullOnlyOnce()).rejects.toThrow();
+  expect(changed).toBe(true);
+  expect(await vault.exists(path)).toBe(false);
+  expect(await store.getCursor()).toBe(1);
+  expect(await store.deferredFiles.list()).toEqual(markers);
+
+  http.request = request;
+  vault.seedText(path, "local edit");
+  device.updateFileRules({ excludedFolders: [] });
+  await expect(device.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+  expect(await vault.readText(path)).toBe("local edit");
+  expect(await store.deferredFiles.list()).toEqual(markers);
+  await vault.remove(path);
+  await device.runtime.pullOnlyOnce();
+  expect(await vault.readText(path)).toBe("remote");
+  expect(await store.deferredFiles.list()).toEqual([]);
+  peer.expectReadOnly();
+});
+
+it("checkpoints only durable exclusions and retries marker cleanup without downloading twice", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const path = "Archive/note.md";
+  await seedLegacy(server.baseUrl, remote, { [path]: new TextEncoder().encode("remote") });
+  const { device, store, vault } = await replica(remote);
+  device.updateFileRules({ excludedFolders: ["Archive"] });
+  vi.spyOn(store.deferredFiles, "put").mockRejectedValueOnce(new Error("marker write failed"));
+  await expect(device.runtime.pullOnlyOnce()).rejects.toThrow("marker write failed");
+  expect(await store.getCursor()).toBe(0);
+  expect(await store.deferredFiles.list()).toEqual([]);
+  await device.runtime.pullOnlyOnce();
+  expect(await store.getCursor()).toBe(1);
+  device.updateFileRules({ excludedFolders: [] });
+  const requests = vi.spyOn(device.network.httpClient, "request");
+  vi.spyOn(store.deferredFiles, "remove").mockRejectedValueOnce(new Error("marker removal failed"));
+  await expect(device.runtime.pullOnlyOnce()).rejects.toThrow("marker removal failed");
+  expect(await vault.readText(path)).toBe("remote");
+  expect(await store.deferredFiles.list()).toHaveLength(1);
+  await device.runtime.pullOnlyOnce();
+  expect(await store.deferredFiles.list()).toEqual([]);
+  expect(requests.mock.calls.filter(([input]) => input.url.includes("/objects/"))).toHaveLength(1);
+});
+
+it.skipIf(process.platform === "win32")("replays a CLI storage exclusion after the linked folder is removed", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  if (!session.bearer) throw new Error("Missing local test session");
+  const path = "Archive/note.md";
+  await seedLegacy(server.baseUrl, remote, { [path]: new TextEncoder().encode("remote") });
+  const native = await cli(server.baseUrl, session.bearer, remote.id);
+  await native.linkOutside("Archive");
+  expect(await native.pull()).toBe(1);
+  await expect(native.text(path)).rejects.toMatchObject({ code: "ENOENT" });
+  await native.remove("Archive");
+  expect(await native.pull()).toBe(1);
+  expect(await native.text(path)).toBe("remote");
+});

@@ -475,7 +475,7 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = getMany)]
     async fn many(this: &Markers, ids: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn put(this: &Markers, files: JsValue) -> Result<(), JsValue>;
+    async fn put(this: &Markers, files: JsValue, preserve_source: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn remove(this: &Markers, ids: JsValue) -> Result<(), JsValue>;
 }
@@ -520,7 +520,14 @@ impl sync_runtime::application::pull::PullStore for Store {
 
     async fn save(&self, files: &[Marker]) -> Result<(), JsValue> {
         if let Some(markers) = self.deferred_files() {
-            markers.put(encode(files)?).await?;
+            markers.put(encode(files)?, false).await?;
+        }
+        Ok(())
+    }
+
+    async fn save_selection(&self, files: &[Marker]) -> Result<(), JsValue> {
+        if let Some(markers) = self.deferred_files() {
+            markers.put(encode(files)?, true).await?;
         }
         Ok(())
     }

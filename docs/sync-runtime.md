@@ -563,6 +563,17 @@ by another entry must wait too. Authenticate legacy metadata even when
 the catalog lacks a size, including for a retained merge base. Keep the
 local edit in place and wait for the size before fetching the body.
 
+For a [device exclusion](../crates/sync-runtime/src/application/blocks/queue/selection.rs),
+authenticate the remote path and check the installed source too. Save
+the excluded path, entry ID and revision before advancing the cursor.
+Keep the source available for verification and leave local edits queued.
+When rules change or the client restarts, check newly included IDs even
+if the cursor is current. Pin requests to the incremental snapshot and
+apply earlier moves and deletions before new entries reuse those paths.
+Process newer revisions in incremental order. Clear a marker only after
+successful application or confirmation of the installed revision.
+A failed replay keeps its marker for the next pull.
+
 Invalid pages, failed authentication with an available key and session
 cancellation stop the pull. A completed listing advances the cursor only
 up to the first unresolved sequence, excluding that sequence. On retry,
@@ -1000,11 +1011,13 @@ The [isolated replica tests](../tests/sync-e2e/fixed/replica.test.ts)
 also exercise CLI `pull` and Wasm `pullOnlyOnce`. Both reject pending local
 changes before opening a socket. On v2 they use the existing read-only
 decoder. On v3 they share the download queue and its resource limits,
-skip local scan and replay, and never upload files or commit changes.
+catch up on newly included remote files and skip local scans and local
+mutation replay. They never upload files or commit changes.
 Manifest downloads can acquire and release a read lease. Stopping auto-sync
 leaves the isolated pull running. Disposing the runtime cancels it.
 If a file cannot be installed, the one-shot v3 pull reports an incomplete
-replica and keeps the cursor before the earliest unresolved revision.
+replica and keeps the cursor before the earliest unresolved incremental
+revision. An older replay can remain pending at the current cursor.
 
 ### Further validation
 

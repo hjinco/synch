@@ -18,6 +18,11 @@ pub trait PullStore: SessionStore {
     async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, Self::Error>;
 
     async fn save(&self, files: &[Marker]) -> Result<(), Self::Error>;
+    /// Save only the marker. V3 verifies the installed path against its
+    /// base before a move, including when v2 installed the source.
+    async fn save_selection(&self, files: &[Marker]) -> Result<(), Self::Error> {
+        self.save(files).await
+    }
     async fn remove(&self, ids: &[String]) -> Result<(), Self::Error>;
 }
 

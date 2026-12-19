@@ -17,6 +17,7 @@ mod metadata;
 mod pull;
 mod push;
 mod replacement;
+mod selection;
 const PAGE: usize = 100;
 
 #[derive(Deserialize)]
@@ -129,6 +130,7 @@ pub(super) struct Queue<'a, H: Host, T, S> {
     pub events: &'a crate::local::events::EventGate,
     pub blocks: Blocks<'a, H, T>,
     pub store: &'a S,
+    pub selection: crate::pull::SelectionCheck<(u64, u32)>,
     pub check: &'a dyn Fn() -> Result<(), H::Error>,
     pub report: &'a dyn Fn(Progress) -> Result<(), H::Error>,
 }

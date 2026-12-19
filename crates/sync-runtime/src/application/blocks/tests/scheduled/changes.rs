@@ -2,7 +2,7 @@ use super::*;
 use crate::mutation::Writer as _;
 const MOVED: &str = "folder/moved.md";
 impl Client {
-    fn change(&self, destination: Option<(&str, &[u8])>) {
+    pub(super) fn change(&self, destination: Option<(&str, &[u8])>) {
         let old = self.state();
         let previous = old.local.unwrap();
         let base = old.remote.map(Row::from).unwrap();

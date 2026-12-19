@@ -180,6 +180,21 @@ impl Remote {
     }
 }
 
+impl crate::application::pull::PullStore for Rc<Vault> {
+    async fn markers(&self) -> Result<Vec<Marker>> {
+        self.as_ref().markers().await
+    }
+    async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>> {
+        self.as_ref().lookup_markers(ids).await
+    }
+    async fn save(&self, files: &[Marker]) -> Result<()> {
+        self.as_ref().save_markers(files).await
+    }
+    async fn remove(&self, ids: &[String]) -> Result<()> {
+        self.as_ref().remove_markers(ids).await
+    }
+}
+
 impl crate::SessionStore for Rc<Vault> {
     async fn checkpoint(&self, cursor: u64) -> Result<()> {
         self.as_ref().checkpoint(cursor).await

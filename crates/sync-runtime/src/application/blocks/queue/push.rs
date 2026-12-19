@@ -1,4 +1,5 @@
 use super::*;
+use crate::pull::PathFilter;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
@@ -161,6 +162,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         Ok(result)
     }
 
+    async fn edit_excluded(
+        &self,
+        local: Option<&str>,
+        base: Option<&str>,
+    ) -> Result<bool, H::Error> {
+        if let Some(path) = local
+            && self.excluded(path).await?
+        {
+            return Ok(true);
+        }
+        match base {
+            Some(path) if base != local => self.excluded(path).await,
+            _ => Ok(false),
+        }
+    }
+
     // None means the page is exhausted. A page of deferred edits can be
     // empty after filtering while later pages still contain eligible work.
     async fn pending(
@@ -198,7 +215,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         }
         let mut ready = Vec::new();
         for (state, marked) in edits.into_iter().zip(marked) {
-            if marked {
+            // A pending edit can predate the rule change and have no
+            // remote marker yet. Keep its intent and drain other files.
+            let local = state.local.as_ref().and_then(|l| l.path.as_deref());
+            if marked
+                || self
+                    .edit_excluded(local, state.base.path.as_deref())
+                    .await?
+            {
                 continue;
             }
             let pending = state.dirty.as_ref().unwrap();
@@ -219,11 +243,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 };
                 // Leave the original intent in the store. The skip set lets
                 // this drain continue to later pages without retrying it.
-                let path = state
-                    .local
-                    .as_ref()
-                    .and_then(|l| l.path.as_deref())
-                    .unwrap_or_default();
+                let path = local.unwrap_or_default();
                 if self.blocks.upload_cost(path, length).is_none() {
                     continue;
                 }

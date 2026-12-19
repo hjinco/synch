@@ -130,8 +130,8 @@ export interface DeferredSyncFileStore {
   get(entryId: string): Promise<DeferredSyncFile | undefined>;
   getMany(entryIds: string[]): Promise<(DeferredSyncFile | undefined)[]>;
   list(): Promise<DeferredSyncFile[]>;
-  /** Atomically record the deferral and release any vacated remote path claim. */
-  put(files: DeferredSyncFile[]): Promise<void>;
+  /** V3 keeps the installed source for verification. V2 releases vacated remote paths atomically. */
+  put(files: DeferredSyncFile[], preserveSource?: boolean): Promise<void>;
   remove(entryIds: string[]): Promise<void>;
 }
 

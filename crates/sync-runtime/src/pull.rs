@@ -35,7 +35,7 @@ pub use model::{
 use placement::Placement;
 pub use ports::*;
 pub use run::{ResultSummary, Totals};
-pub(crate) use selection::{SelectionCache, SelectionCheck, has_newly_included_files};
+pub(crate) use selection::{Selection, SelectionCache, SelectionCheck, has_newly_included_files};
 pub(crate) use service::PullService;
 
 use groups::group_applications;

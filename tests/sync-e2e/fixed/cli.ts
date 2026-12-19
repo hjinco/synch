@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,6 +70,11 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       const hash = createHash("sha256");
       for await (const chunk of createReadStream(file)) hash.update(chunk);
       return hash.digest("hex");
+    },
+    async linkOutside(folder: string) {
+      const outside = join(root, "outside");
+      await mkdir(outside);
+      await symlink(outside, join(vault, folder), "dir");
     },
     note: () => readFile(join(vault, "note.md"), "utf8"),
     text: (name: string) => readFile(join(vault, name), "utf8"),

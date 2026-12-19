@@ -438,6 +438,17 @@ describe("DexieSyncStore", () => {
     expect(await store.deferredFiles!.list()).toEqual([]);
   });
 
+  it("retains a v2 source for verification when v3 defers a path change", async () => {
+    const store = await openTestStore();
+    const entry = storedEntry({ entryId: "original", path: "a.md", revision: 1 });
+    await store.upsertEntry(entry);
+    const before = await getEntryStateById(store, entry.entryId);
+    const marker = { entryId: entry.entryId, path: "Archive/a.md", revision: 2 };
+    await store.deferredFiles!.put([marker], true);
+    expect(await getEntryStateById(store, entry.entryId)).toEqual(before);
+    expect(await store.deferredFiles!.list()).toEqual([marker]);
+  });
+
   it("releases a deferred move's remote path while preserving an offline local rename", async () => {
     const store = await openTestStore();
     const original = {

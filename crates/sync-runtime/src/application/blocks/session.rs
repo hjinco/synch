@@ -19,7 +19,7 @@ pub enum Task<'a> {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Session: TransferHost {
+pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
     async fn open_block<'a>(
         &'a self,
         socket: Self::Socket,
@@ -150,6 +150,7 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
         events: engine.event_gate(),
         blocks: bound.blocks(host, vault, KeyVersion::MIN),
         store: &bound.store,
+        selection: policy.selection(),
         check: &check,
         report: &|progress| engine.report_progress(run.progress(), activity, progress),
     };

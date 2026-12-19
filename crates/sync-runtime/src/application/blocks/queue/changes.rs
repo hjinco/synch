@@ -12,13 +12,20 @@ pub(super) enum Action {
 enum Incoming<'a> {
     File(&'a Remote, &'a Target),
     Deletion,
-    LegacyDeletion,
+    LegacyDeletion { marked: bool },
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
-    pub(super) async fn apply_tombstone(&self, item: Listed) -> Result<bool, H::Error> {
+    pub(super) async fn apply_tombstone(
+        &self,
+        item: Listed,
+        replay: &mut selection::Replay,
+    ) -> Result<bool, H::Error>
+    where
+        S: crate::application::pull::PullStore,
+    {
         let blocks = &self.blocks;
         if !item.deleted {
             return Err(H::invalid("Expected a tombstone"));
@@ -45,9 +52,23 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                         &item.encrypted_metadata,
                     )
                     .await?;
-                (path, Incoming::LegacyDeletion)
+                (
+                    path,
+                    Incoming::LegacyDeletion {
+                        marked: replay.marked(item.entry_id),
+                    },
+                )
             }
         };
+        let record = store::by_id(blocks.tables, entry_id.clone())
+            .await
+            .map_err(Into::into)?;
+        if self
+            .skip_excluded(replay, revision, &path, record.as_ref())
+            .await?
+        {
+            return Ok(true);
+        }
         let row = RemoteRow {
             entry_id,
             path: Some(path),
@@ -132,7 +153,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let plan = plan_change(&state, &row, path, &incoming).map_err(H::invalid)?;
         let incoming = match incoming {
             Incoming::File(remote, target) => Some((remote, target)),
-            Incoming::Deletion | Incoming::LegacyDeletion => None,
+            Incoming::Deletion | Incoming::LegacyDeletion { .. } => None,
         };
         if matches!(plan, Plan::Conflict(_))
             && let Some((remote, target)) = incoming
@@ -517,10 +538,16 @@ fn plan_change(
             Plan::Finish(Action::Install)
         });
     }
+    // V2 released the remote path when recording an excluded move.
+    // Only a marked legacy deletion can use the still-installed source.
+    // The clean v2 identity and source bytes must still match below.
+    let released = matches!(incoming, Incoming::LegacyDeletion { marked: true })
+        && base.v3.is_none()
+        && state.dirty.is_none();
     if !replay
         && state.remote.as_ref().is_some_and(|r| {
             r.revision != base.revision
-                || r.path != base.path
+                || r.path != base.path && !(released && r.path.is_none())
                 || r.v3 != base.v3
                 || r.blob_id != base.blob_id
                 || r.hash != base.hash

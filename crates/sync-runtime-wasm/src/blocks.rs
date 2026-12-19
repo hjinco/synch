@@ -247,11 +247,12 @@ impl blocks::Host for Direct {
             .comparable(&text, path)?
             .then_some(blocks::Comparison::Text(text)))
     }
-    async fn allowed(&self, path: &str) -> Result<bool> {
-        Ok(
-            !self.policy.excluded(path).await?.excluded()
-                && !self.primitives().hidden(path).await?,
-        )
+    async fn exclusion(&self, path: &str) -> Result<sync_runtime::rules::Exclusion> {
+        let decision = self.policy.excluded(path).await?;
+        if !decision.excluded() && self.primitives().hidden(path).await? {
+            return Ok(sync_runtime::rules::Exclusion::Storage(true));
+        }
+        Ok(decision)
     }
     async fn source(&self, path: &str) -> Result<JsBytes> {
         let grant = self

@@ -59,8 +59,12 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     get: (id) => this.db.deferredFiles.get(id),
     getMany: (ids) => this.db.deferredFiles.bulkGet(ids),
     list: () => this.db.deferredFiles.toArray(),
-    put: async (files) => {
+    put: async (files, preserveSource) => {
       const { entries, blobs, metadata, deferredFiles } = this.db;
+      if (preserveSource) {
+        await deferredFiles.bulkPut(files);
+        return;
+      }
       // The entry transaction below joins this one.
       await this.db.transaction("rw", [entries, blobs, metadata, deferredFiles, this.db.uploadParts], async () => {
         await this.deferEntries(files);

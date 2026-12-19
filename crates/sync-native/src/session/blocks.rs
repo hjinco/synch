@@ -137,8 +137,12 @@ impl blocks::Host for Direct {
         self.policy.check_block(path, upload)?;
         self.socket.negotiated()
     }
-    async fn allowed(&self, path: &str) -> Result<bool> {
-        Ok(!self.policy.excluded(path).await?.excluded() && !self.writer().excluded(path)?)
+    async fn exclusion(&self, path: &str) -> Result<sync_runtime::rules::Exclusion> {
+        let decision = self.policy.excluded(path).await?;
+        if !decision.excluded() && self.writer().excluded(path)? {
+            return Ok(sync_runtime::rules::Exclusion::Storage(true));
+        }
+        Ok(decision)
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>> {
         let vault = self.writer().clone();

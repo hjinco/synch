@@ -72,6 +72,9 @@ impl Server {
 struct Device {
     cursor: Cell<u64>,
     marked: Cell<bool>,
+    selection: Rc<crate::pull::SelectionCache<(u64, u32)>>,
+    excluded: RefCell<Vec<String>>,
+    markers: RefCell<Vec<crate::pull::Marker>>,
     snapshot_reads: Cell<usize>,
     digest_limit: Cell<u64>,
     upload_limit: Cell<u64>,
@@ -108,6 +111,9 @@ impl Client {
             server: server.clone(),
             cursor: Cell::default(),
             marked: Cell::default(),
+            selection: Rc::default(),
+            excluded: RefCell::default(),
+            markers: RefCell::default(),
             snapshot_reads: Cell::default(),
             digest_limit: Cell::default(),
             upload_limit: Cell::new(u64::MAX),
@@ -251,8 +257,14 @@ impl Host for Client {
             },
         })
     }
-    async fn allowed(&self, _: &str) -> Result<bool, String> {
-        Ok(true)
+    async fn exclusion(&self, path: &str) -> Result<rules::Exclusion, String> {
+        Ok(rules::Exclusion::Rule(
+            self.0
+                .excluded
+                .borrow()
+                .iter()
+                .any(|prefix| path.starts_with(prefix)),
+        ))
     }
     async fn source(&self, path: &str) -> Result<Vec<u8>, String> {
         let bytes = self.writer().read(path).await?;

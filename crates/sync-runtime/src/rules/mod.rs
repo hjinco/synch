@@ -17,9 +17,9 @@ pub enum Exclusion {
 }
 
 impl Exclusion {
-    pub fn excluded(self) -> bool {
+    pub fn excluded(&self) -> bool {
         match self {
-            Self::Rule(value) | Self::Storage(value) => value,
+            Self::Rule(value) | Self::Storage(value) => *value,
         }
     }
 }
