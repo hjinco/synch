@@ -2,6 +2,7 @@ import { expect, it } from "bun:test";
 import {
   DEFAULT_SYNC_FILE_RULES,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  filterSyncPaths,
   getConflictOriginalPath,
   isReservedSyncPath,
   normalizeSyncConflictPolicy,
@@ -40,6 +41,24 @@ it("reads only known settings and validates folder paths before converting UTF-1
   expect(normalizeSyncFileRules(settings).includePdf).toBe(false);
   expect(() => normalizeSyncFileRules({ excludedFolders: ["bad\uD800"] }))
     .toThrow("Invalid Unicode in vault path");
+});
+
+it("filters a listing exactly like individually normalized vault paths", () => {
+  const files = { ...rules.fileRules, excludedFolders: ["Skip"], includedHiddenFolders: [".notes"] };
+  const paths = [
+    "note.md", "Note.MD", ".notes/🌱.md", "새 폴더/노트.md", "Skip/note.md", "😀.pdf", ".other/file.md",
+    "", " / ", "/ example.md /", ".obsidian/app.json", ".synch/key.md", "other.txt", "note.md",
+  ];
+  const expected = paths.map(name => {
+    const normalized = normalizeVaultPath(name);
+    return Number(!!normalized && shouldSyncPath(normalized, files, rules.configDir));
+  });
+  expect([...filterSyncPaths(paths, files, rules.configDir)]).toEqual(expected);
+  expect(filterSyncPaths([], files, rules.configDir).length).toBe(0);
+  for (const invalid of ["\uD800", "\uDFFF"]) {
+    expect(() => filterSyncPaths([...paths, invalid], files, rules.configDir)).toThrow("Invalid Unicode");
+    expect(() => filterSyncPaths(paths, files, invalid)).toThrow("Invalid Unicode");
+  }
 });
 
 it("sorts normalized folders in the host locale before Rust prunes descendants", () => {

@@ -1,5 +1,5 @@
 import { hashBytes } from "@synch/sync-runtime/content";
-import { type SyncFileRules, isForbiddenVaultPath, vaultPathAliasKey } from "@synch/sync-runtime/rules";
+import { type SyncFileRules, filterSyncPaths, isForbiddenVaultPath, vaultPathAliasKey } from "@synch/sync-runtime/rules";
 import type { Plugin, TAbstractFile, TFile } from "obsidian";
 
 import { toArrayBuffer } from "@synch/vault-crypto";
@@ -80,9 +80,14 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       };
     });
     const yieldIfNeeded = createScanYield();
-    for (const [i, file] of files.entries()) {
-      if (i > 0 && i % 500 === 0) await yieldIfNeeded();
-      if (this.isSyncablePath(file.path)) byPath.set(file.path, file);
+    const batchSize = 500;
+    for (let offset = 0; offset < files.length; offset += batchSize) {
+      if (offset > 0) await yieldIfNeeded();
+      const paths = files.slice(offset, offset + batchSize).map(file => file.path);
+      const included = filterSyncPaths(paths, this.getSyncFileRules(), this.configDir());
+      for (let i = 0; i < paths.length; i++) {
+        if (included[i]) byPath.set(paths[i], files[offset + i]);
+      }
     }
 
     for (const folder of this.getSyncFileRules().includedHiddenFolders) {

@@ -79,6 +79,28 @@ pub fn should_sync_path(
     Ok(decode::<core::FileRules>(rules)?.includes(&self::path(path)?, &config_dir(dir)?))
 }
 
+/// One byte per indexed vault path, in listing order. JSON.stringify escapes
+/// unpaired UTF-16 units so serde rejects them before any path is selected.
+#[wasm_bindgen(js_name = filterSyncPaths)]
+pub fn filter_sync_paths(
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').SyncFileRules")] rules: JsValue,
+    dir: &JsString,
+) -> Result<Vec<u8>, JsValue> {
+    let paths: Vec<String> =
+        decode(paths).map_err(|_| js_sys::Error::new("Invalid Unicode in vault path"))?;
+    let rules: core::FileRules = decode(rules)?;
+    let dir = path(dir)?;
+    Ok(paths
+        .iter()
+        .map(|name| {
+            // Match isSyncableVaultPath, including its initial normalization.
+            let normalized = core::normalize(name);
+            u8::from(!normalized.is_empty() && rules.includes(normalized, &dir))
+        })
+        .collect())
+}
+
 #[wasm_bindgen(js_name = shouldSyncVaultConfigPath)]
 pub fn should_sync_config(
     path: &JsString,

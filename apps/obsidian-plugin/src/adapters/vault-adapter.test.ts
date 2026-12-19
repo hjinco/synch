@@ -200,6 +200,21 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect((await plugin.app.vault.adapter.list(plugin.manifest.dir!)).files).toEqual([]);
   });
 
+  it("filters indexed snapshots in order and reads live rules after each yield", async () => {
+    const plugin = createTestPlugin();
+    const files = Array.from({ length: 1001 }, (_, i) => Object.assign(new TFile(), {
+      path: `Notes/${i}.md`, stat: { size: i, mtime: 1, ctime: 1 },
+    }));
+    vi.spyOn(plugin.app.vault, "getFiles").mockReturnValue(files);
+    const getRules = vi.fn(() => DEFAULT_SYNC_FILE_RULES)
+      .mockReturnValueOnce(DEFAULT_SYNC_FILE_RULES)
+      .mockReturnValueOnce({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Notes"] });
+    const adapter = new ObsidianSyncVaultAdapter(plugin, getRules);
+    const listed = await adapter.listFiles();
+    expect(listed.map(file => file.size)).toEqual([...Array.from({ length: 500 }, (_, i) => i), 1000]);
+    expect(getRules).toHaveBeenCalledTimes(4); // Three batches and the hidden folder list.
+  });
+
   it("lists files from included hidden folders through the adapter", async () => {
     const plugin = createTestPlugin();
     await plugin.app.vault.adapter.mkdir(".assets");
