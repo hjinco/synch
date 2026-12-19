@@ -1,4 +1,5 @@
 use super::*;
+mod planning;
 use manifest::Source;
 use std::collections::BTreeMap;
 use sync_content::v3::{
@@ -13,6 +14,7 @@ pub(super) struct Storage {
     pub(super) writes: RefCell<Vec<String>>,
     lost: RefCell<Option<Vec<u8>>>,
     lose_seal: Cell<bool>,
+    scratch_error: Cell<Option<planning::Fault>>,
     interrupt: Cell<bool>,
     pub(super) lease: RefCell<Option<String>>,
     pub(super) renewals: Cell<usize>,
@@ -424,7 +426,7 @@ fn id_for_page() -> Id {
     id(200)
 }
 pub(super) enum Snapshot {
-    Inline(manifest::Buffered<Client>),
+    Inline(Box<manifest::Buffered<Client>>),
     Repeated(Page, bool),
 }
 impl Snapshot {
@@ -442,23 +444,29 @@ impl Snapshot {
             };
             Ok(Self::Repeated(Page::new(vec![b; COUNT])?, false))
         } else {
-            Ok(Self::Inline(
+            Ok(Self::Inline(Box::new(
                 manifest::Buffered::open(client, grant, path, expected).await?,
-            ))
+            )))
         }
     }
 }
 impl Source for Snapshot {
     type Error = String;
     type Bytes = Vec<u8>;
-    async fn remember(&mut self, key: Id, page: Page) -> Result<(), String> {
+    async fn prepare_previous(&mut self, pages: usize) -> Result<bool, String> {
+        match self {
+            Self::Inline(s) => s.prepare_previous(pages).await,
+            Self::Repeated(..) => Ok(true),
+        }
+    }
+    async fn remember(&mut self, key: Id, page: Page) -> Result<bool, String> {
         match self {
             Self::Inline(s) => s.remember(key, page).await,
             Self::Repeated(expected, reused) => {
                 assert_eq!(key, id_for_page());
                 assert_eq!(&page, expected);
                 *reused = true;
-                Ok(())
+                Ok(true)
             }
         }
     }

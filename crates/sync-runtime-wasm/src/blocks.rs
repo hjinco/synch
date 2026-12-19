@@ -21,7 +21,7 @@ use sync_runtime::{
     realtime::{NegotiatedSession, V3Mutation},
     scheduler::connection::Socket as _,
 };
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 
 type Result<T> = std::result::Result<T, JsValue>;
 
@@ -270,5 +270,34 @@ impl blocks::Host for Direct {
     }
     async fn commit(&self, mutation: V3Mutation<'_>) -> Result<BatchReply> {
         self.socket.commit_v3(mutation).await
+    }
+}
+
+impl blocks::manifest::SnapshotHost for Direct {
+    type Scratch = crate::plan_index::Spill;
+
+    async fn open_scratch(&self) -> Result<Option<Self::Scratch>> {
+        let store = self.policy.host.store()?;
+        let open = js_sys::Reflect::get(&store, &"openPlanScratch".into())?;
+        if open.is_undefined() {
+            return Ok(None);
+        }
+        let hold = self
+            .grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing upload grant"))?
+            .hold(0)?;
+        let promise = open
+            .dyn_into::<js_sys::Function>()?
+            .call0(&store)?
+            .dyn_into::<js_sys::Promise>()?;
+        // Cancellation during open must also drop the eventual scratch handle.
+        let opening = Box::pin(async move {
+            let index = wasm_bindgen_futures::JsFuture::from(promise).await?;
+            Ok(Some(Self::Scratch::new(index.unchecked_into(), hold)))
+        });
+        Hold::current()
+            .until(opening, wasm_bindgen_futures::spawn_local)
+            .await
     }
 }

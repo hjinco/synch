@@ -1,22 +1,34 @@
 //! The Wasm planner can await one Dexie transaction per verified page.
 //! No file bytes, keys or paths cross this port.
+use js_sys::{Promise, Uint8Array};
 use serde::{Deserialize, Serialize};
 use sync_content::v3::{
-    Block, FileDigest, Id,
+    Block, FileDigest, Id, MAX_INDEX_CIPHER, Page,
     plan::{Assignment, Index, Origin},
 };
+use sync_resources::memory::Hold;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(typescript_type = "import('../../src/store/ports').PlanIndex")]
+    #[derive(Clone)]
     pub type PlanIndex;
     #[wasm_bindgen(method, catch, js_name = isEmpty)]
-    async fn empty(this: &PlanIndex) -> Result<JsValue, JsValue>;
+    fn empty(this: &PlanIndex) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = find)]
-    async fn lookup(this: &PlanIndex, fingerprint: &str) -> Result<JsValue, JsValue>;
+    fn lookup(this: &PlanIndex, fingerprint: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = reserve)]
-    async fn put(this: &PlanIndex, objects: JsValue) -> Result<(), JsValue>;
+    fn put(this: &PlanIndex, objects: JsValue) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(extends = PlanIndex, typescript_type = "import('../../src/store/ports').PlanScratch")]
+    pub type PlanScratch;
+    #[wasm_bindgen(method, catch, js_name = rememberPage)]
+    fn save(this: &PlanScratch, id: &str, records: &Uint8Array) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = loadPage)]
+    fn read(this: &PlanScratch, id: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn close(this: &PlanScratch) -> Result<Promise, JsValue>;
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,14 +63,14 @@ impl Object {
 impl PlanIndex {
     async fn write(&self, records: &[Object]) -> Result<(), JsValue> {
         let json = serde_json::to_string(records).map_err(|_| "Invalid index records")?;
-        self.put(js_sys::JSON::parse(&json)?).await
+        wait(self.put(js_sys::JSON::parse(&json)?)?).await.map(drop)
     }
 }
 
 impl Index for PlanIndex {
     type Error = JsValue;
     async fn is_empty(&mut self) -> Result<bool, JsValue> {
-        self.empty()
+        wait(self.empty()?)
             .await?
             .as_bool()
             .ok_or_else(|| "Invalid index response".into())
@@ -66,7 +78,7 @@ impl Index for PlanIndex {
 
     async fn find(&mut self, file: FileDigest) -> Result<Option<Assignment>, JsValue> {
         let key = fingerprint(file);
-        let value = self.lookup(&key).await?;
+        let value = wait(self.lookup(&key)?).await?;
         if value.is_null() {
             return Ok(None);
         }
@@ -114,5 +126,81 @@ impl Index for PlanIndex {
             })
             .collect::<Vec<_>>();
         self.write(&rows).await
+    }
+}
+
+// Retain the current stage until IndexedDB settles, even on cancellation.
+async fn wait(promise: Promise) -> Result<JsValue, JsValue> {
+    Hold::current()
+        .until(JsFuture::from(promise), spawn_local)
+        .await
+}
+
+pub struct Spill {
+    scratch: PlanScratch,
+    hold: Hold,
+    closing: bool,
+}
+
+impl Spill {
+    pub fn new(scratch: PlanScratch, hold: Hold) -> Self {
+        Self {
+            scratch,
+            hold,
+            closing: false,
+        }
+    }
+
+    fn close_held(
+        &mut self,
+    ) -> Result<impl Future<Output = Result<JsValue, JsValue>> + use<>, JsValue> {
+        let pending = self.scratch.close()?;
+        self.closing = true;
+        Ok(self
+            .hold
+            .clone()
+            .until(JsFuture::from(pending), spawn_local))
+    }
+}
+
+impl sync_runtime::application::blocks::manifest::Scratch for Spill {
+    type Error = JsValue;
+    type Index = PlanIndex;
+    fn index(&self) -> PlanIndex {
+        self.scratch.unchecked_ref::<PlanIndex>().clone()
+    }
+    fn full(error: &JsValue) -> bool {
+        js_sys::Reflect::get(error, &"name".into()).is_ok_and(|name| name == "QuotaExceededError")
+    }
+    async fn remember(&self, id: Id, page: Page) -> Result<(), JsValue> {
+        let records = Uint8Array::from(page.encode().as_slice());
+        wait(self.scratch.save(&id.to_string(), &records)?)
+            .await
+            .map(drop)
+    }
+    async fn load(&self, id: Id) -> Result<Page, JsValue> {
+        let bytes = wait(self.scratch.read(&id.to_string())?)
+            .await?
+            .dyn_into::<Uint8Array>()?;
+        if bytes.buffer().byte_length() as usize > MAX_INDEX_CIPHER {
+            return Err("Oversized scratch page".into());
+        }
+        Ok(Page::decode(&bytes.to_vec())?)
+    }
+    async fn close(mut self) -> Result<(), JsValue> {
+        self.close_held()?.await.map(drop)
+    }
+}
+
+impl Drop for Spill {
+    fn drop(&mut self) {
+        // Cancellation can drop the source outside the stage that opened it.
+        if !self.closing
+            && let Ok(held) = self.close_held()
+        {
+            spawn_local(async move {
+                let _ = held.await;
+            });
+        }
     }
 }

@@ -70,23 +70,30 @@ impl Scratch {
         })
     }
 }
-impl plan::Host for &Scratch {
+struct Planner<'a> {
+    scratch: &'a Scratch,
+    check: &'a dyn Fn() -> Result<()>,
+}
+
+impl plan::Host for Planner<'_> {
     type Error = Error;
     fn fresh_id(&mut self) -> Result<Id> {
         Ok(Id::from_bytes(*uuid::Uuid::new_v4().as_bytes())?)
     }
     async fn load_page(&mut self, id: Id) -> Result<Page> {
-        let bytes: Vec<u8> =
-            self.db()?
-                .query_row("SELECT records FROM pages WHERE id=?", [id.bytes()], |r| {
-                    r.get(0)
-                })?;
+        (self.check)()?;
+        let bytes: Vec<u8> = self.scratch.db()?.query_row(
+            "SELECT records FROM pages WHERE id=?",
+            [id.bytes()],
+            |r| r.get(0),
+        )?;
         Ok(Page::decode(&bytes)?)
     }
     async fn stage_page(&mut self, planned: plan::PlannedPage) -> Result<()> {
+        (self.check)()?;
         let id = planned.descriptor.id;
         if planned.origin == Origin::Fresh {
-            self.remember(id, &planned.page)?;
+            self.scratch.remember(id, &planned.page)?;
         }
         let flags: Vec<u8> = planned
             .blocks
@@ -97,12 +104,12 @@ impl plan::Host for &Scratch {
                 Origin::Repeated => 2,
             })
             .collect();
-        self.db()?.execute(
+        self.scratch.db()?.execute(
             "UPDATE pages SET origins=? WHERE id=?",
             params![flags, id.bytes()],
         )?;
         // Declaration order follows page IDs, independently of scan order.
-        let mut insert = self.db()?.prepare_cached(
+        let mut insert = self.scratch.db()?.prepare_cached(
             "INSERT INTO owners VALUES(?,?)
              ON CONFLICT(block) DO UPDATE SET page=min(page,excluded.page)",
         )?;
@@ -190,7 +197,7 @@ where
     let mut scan = block_on(plan::Scan::new(
         scope,
         index,
-        db,
+        Planner { scratch: db, check },
         previous.map(|p| (scope, p)),
         file.length(),
     ))?;
@@ -205,8 +212,9 @@ where
 impl Source for Snapshot {
     type Error = Error;
     type Bytes = Vec<u8>;
-    async fn remember(&mut self, id: Id, page: Page) -> Result<()> {
-        self.with(move |_, db, _| db.remember(id, &page)).await
+    async fn remember(&mut self, id: Id, page: Page) -> Result<bool> {
+        self.with(move |_, db, _| db.remember(id, &page)).await?;
+        Ok(true)
     }
     async fn plan(&mut self, scope: Scope, previous: Option<Previous<'_>>) -> Result<plan::Root> {
         let (block, manifest) = match previous {
@@ -277,6 +285,9 @@ impl Source for Snapshot {
 }
 
 #[cfg(test)]
+#[path = "../../../sync-content/tests/support/prior.rs"]
+mod prior;
+#[cfg(test)]
 mod windows;
 
 #[cfg(test)]
@@ -292,6 +303,35 @@ mod tests {
 
     fn id(n: u8) -> Id {
         format!("00000000-0000-4000-8000-{n:012}").parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn stream_reuses_a_late_block_from_nine_prior_pages_and_rechecks_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.bin");
+        let bytes = prior::edit();
+        fs::write(&path, &bytes).unwrap();
+        let vault = Vault::new(dir.path(), dir.path()).unwrap();
+        let mut source = open(vault, "data.bin".into(), FileDigest::of(&bytes))
+            .await
+            .unwrap();
+        let base = prior::base(9, async |id, page| {
+            source.remember(id, page).await.map(drop)
+        })
+        .await
+        .unwrap();
+        let root = source
+            .plan(
+                prior::scope(),
+                Some(Previous::Manifest(prior::id(20), &base)),
+            )
+            .await
+            .unwrap();
+        prior::check(root, &bytes);
+        fs::rename(&path, dir.path().join("old.bin")).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(source.read(0, 1).await, Err(Error::StaleLocal));
+        assert_eq!(source.check().await, Err(Error::StaleLocal));
     }
 
     #[tokio::test]
@@ -371,7 +411,10 @@ mod tests {
     #[tokio::test]
     async fn lowest_page_declares_a_shared_block_even_if_scanned_last() {
         let db = Scratch::default();
-        let mut host = &db;
+        let mut host = Planner {
+            scratch: &db,
+            check: &|| Ok(()),
+        };
         let block = Block {
             id: id(1),
             length: 1 << 20,

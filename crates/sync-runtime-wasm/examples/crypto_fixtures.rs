@@ -230,3 +230,47 @@ pub async fn check_plan_scan(index: plan_index::PlanIndex) -> Result<(), JsValue
     scan::exercise(index, 65_536).await?;
     Ok(())
 }
+
+#[path = "../../sync-content/tests/support/prior.rs"]
+mod prior;
+
+#[wasm_bindgen(js_name = checkPriorPlan)]
+pub async fn check_prior_plan(index: plan_index::PlanScratch) -> Result<(), JsValue> {
+    use sync_content::v3::{
+        Id, Page,
+        plan::{Host, PlannedPage, Previous, Scan},
+    };
+    use sync_runtime::application::blocks::manifest::Scratch;
+
+    struct Planner<'a>(&'a plan_index::Spill, usize);
+    impl Host for Planner<'_> {
+        type Error = JsValue;
+        fn fresh_id(&mut self) -> Result<Id, JsValue> {
+            self.1 += 1;
+            Ok(prior::id(self.1))
+        }
+        async fn load_page(&mut self, id: Id) -> Result<Page, JsValue> {
+            self.0.load(id).await
+        }
+        async fn stage_page(&mut self, _: PlannedPage) -> Result<(), JsValue> {
+            panic!("unexpected new page")
+        }
+    }
+    let scratch = plan_index::Spill::new(index, Default::default());
+    let base = prior::base(9, async |id, page| scratch.remember(id, page).await).await?;
+    let bytes = prior::edit();
+    let scope = prior::scope();
+    let mut scan = Scan::new(
+        scope,
+        scratch.index(),
+        Planner(&scratch, 30),
+        Some((scope, Previous::Manifest(prior::id(20), &base))),
+        bytes.len() as u64,
+    )
+    .await?;
+    for chunk in bytes.chunks(16384) {
+        scan.push(chunk).await?;
+    }
+    prior::check(scan.finish().await?.0, &bytes);
+    scratch.close().await
+}

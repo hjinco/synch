@@ -1,24 +1,29 @@
-import type { PlanIndex, PlanObject } from "@synch/sync-runtime/store";
+import Dexie from "dexie/dist/dexie.mjs";
+import type { PlanObject, PlanScratch } from "@synch/sync-runtime/store";
 import type { SyncDexieDatabase } from "./database";
 
 // Keys are random per scan. An interrupted scan has no authority to resume
 // from this scratch data. Its durable upload journal lives separately.
-export type ScratchRow = PlanObject & { plan: string; expiresAt?: number };
+export type ScratchRow = PlanObject & { plan: string; expiresAt?: number; records?: Uint8Array };
 const grace = 24 * 60 * 60 * 1000;
 
-export async function withPlanIndex<T>(
-  db: SyncDexieDatabase, work: (index: PlanIndex) => Promise<T>,
-): Promise<T> {
+export async function openPlanScratch(db: SyncDexieDatabase): Promise<PlanScratch> {
   const table = db.planObjects;
   const plan = crypto.randomUUID();
   const range = (id: string) => table.where("[plan+id]").between([id, ""], [id, "\uffff"], true, true);
+  const pages = (id: string) => id + ":pages";
+  const discard = async (id: string) => {
+    await range(pages(id)).delete();
+    await range(id).delete();
+  };
   const marker = { plan, id: "", expiresAt: Date.now() + grace };
 
   // Remove abandoned scratch rows on the next scan. A stale handle cannot
   // silently continue with an empty index if another opener reclaimed it.
   await db.transaction("rw", table, async () => {
-    for (const old of await table.where("expiresAt").belowOrEqual(Date.now()).toArray()) {
-      await range(old.plan).delete();
+    const expired = table.where("expiresAt").belowOrEqual(Date.now());
+    for (let old = await expired.first(); old; old = await expired.first()) {
+      await discard(old.plan);
     }
     await table.add(marker);
   });
@@ -54,21 +59,35 @@ export async function withPlanIndex<T>(
     await access("rw", async () => {
       const previous = await table.bulkGet(rows.map(row => [plan, row.id]));
       rows.forEach((row, i) => check(previous[i], row));
-      await table.bulkAdd(rows.filter((_, i) => !previous[i]));
+      try {
+        await table.bulkAdd(rows.filter((_, i) => !previous[i]));
+      } catch (error) {
+        // Only capacity failures allow a fresh plan without reuse.
+        if (error instanceof Dexie.BulkError && error.failures.length > 0 &&
+            error.failures.every(failure => failure.name === "QuotaExceededError")) {
+          throw error.failures[0];
+        }
+        throw error;
+      }
     });
   };
-  try {
-    return await work({
-      isEmpty: () => access("r", async () => {
-        return await range(plan).limit(2).count() === 1;
-      }),
-      find: fingerprint => access("r", async () => {
-        const row = await table.where("[plan+fingerprint]").equals([plan, fingerprint]).first();
-        return row ? { id: row.id, verified: row.verified, fingerprint: row.fingerprint } : null;
-      }),
-      reserve,
-    });
-  } finally {
-    await range(plan).delete();
-  }
+  return {
+    isEmpty: () => access("r", async () => {
+      return await range(plan).limit(2).count() === 1;
+    }),
+    find: fingerprint => access("r", async () => {
+      const row = await table.where("[plan+fingerprint]").equals([plan, fingerprint]).first();
+      return row ? { id: row.id, verified: row.verified, fingerprint: row.fingerprint } : null;
+    }),
+    reserve,
+    rememberPage: (id, records) => access("rw", async () => {
+      await table.add({ plan: pages(plan), id, records });
+    }),
+    loadPage: id => access("r", async () => {
+      const row = await table.get([pages(plan), id]);
+      if (!row?.records) throw new Error("Missing base page");
+      return row.records;
+    }),
+    close: () => db.transaction("rw", table, () => discard(plan)),
+  };
 }

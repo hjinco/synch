@@ -131,17 +131,25 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Lease<'a, 't, H, T> {
         let opened = engine
             .crypto(cipher.open_manifest(root, file, &bytes))
             .await?;
+        drop(bytes);
         if let Members::Pages(pages) = opened.manifest().members() {
-            // Reuse is optional. A small edit can replace a very large base.
-            if !source.can_index(pages.len()) {
+            // An oversized base needs available scratch storage.
+            if !engine
+                .stage(ResourceStage::Disk, source.prepare_previous(pages.len()))
+                .await?
+            {
                 return Ok(None);
             }
             for (i, d) in pages.iter().enumerate() {
                 let bytes = self.object(d.id, None, MAX_INDEX_CIPHER).await?;
                 let page = engine.crypto(cipher.open_page(&opened, i, &bytes)).await?;
-                engine
+                drop(bytes);
+                if !engine
                     .stage(ResourceStage::Disk, source.remember(d.id, page))
-                    .await?;
+                    .await?
+                {
+                    return Ok(None);
+                }
             }
         }
         Ok(Some(opened.manifest().clone()))

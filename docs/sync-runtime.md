@@ -119,11 +119,12 @@ These tasks cover client resource safety. The other v3 release checks still appl
   snapshot, fresh live verification, concurrent edits and cancellation.
   See [automated checks](sync-mobile.md#automated-snapshot-checks) and
   [device checks](sync-mobile.md#validation) for V09.
-- [ ] **V03. Bound upload planning.** Feed the partitioner from an admitted
-  Obsidian snapshot or a CLI stream. Bound the partition window, prior pages
-  and scratch index. Compare plans on a common fixture that fits both clients.
-  Test more than four pages with synthetic prior metadata, repeated blocks
-  and a changed source between passes.
+- [x] **V03. Bound upload planning.** The [shared planner](../crates/sync-content/src/v3/plan/scan.rs)
+  uses a single partition window. [Obsidian](../crates/sync-runtime/src/application/blocks/manifest/source.rs)
+  and the [CLI](../crates/sync-native/src/session/manifest.rs) limit prior
+  metadata in memory. The [common fixture](../crates/sync-content/tests/support/prior.rs)
+  checks the cuts, repeated IDs and digest after replacing a large base.
+  Both hosts reject a changed source between passes.
 - [ ] **V04. Schedule journaled uploads.** Admit missing blocks only after
   the [declaration journal](sync-v3.md#client-declaration-journal) is durable.
   Stall a PUT, evict retry bytes and lose a commit reply. Check exact replay
@@ -603,8 +604,25 @@ Count any read-ahead and the reusable 8 MiB window. Even a file under
 8 MiB can require a manifest.
 
 **Shared v3 planning.** Compute file and block digests during planning.
-Bound the page index and spill planning records to private scratch when
-needed. Persist the
+Allocate the [partition window](../crates/sync-content/src/v3/plan/scan.rs)
+once from the admitted length. Keep at most 1,024 descriptors per manifest.
+Authenticate previous pages one at a time and check them against the parent
+again when indexing their records.
+
+- Obsidian keeps up to four previous pages in memory when their IDs and
+  the maximum possible new plan fit the 8,192-object index. A snapshot
+  limited to a 32-bit length yields at most 4,096 cuts. For larger bases,
+  [Dexie](../apps/obsidian-plugin/src/adapters/dexie-store/plan-index.ts)
+  stores page records and block lookups separately under a random scan ID.
+  If scratch is unavailable or runs out of space, discard partial decisions
+  and plan from the same snapshot without prior reuse. Invalid pages and
+  conflicting IDs still fail the plan.
+- The CLI uses private SQLite databases for [pages](../crates/sync-native/src/session/manifest.rs)
+  and [block lookups](../crates/sync-native/src/store/plan_index.rs) with
+  respective cache targets of 1 MiB and 2 MiB. Small files without prior
+  pages can use the in-memory index.
+
+Scratch contains no file bodies and cannot authorize a retry. Persist the
 [v3 intent and plan](sync-v3.md#2-engine-integration) at their required
 boundaries. Verify each missing block against the plan before encryption.
 Revalidate the live source before commit.

@@ -155,6 +155,13 @@ export interface PlanIndex {
   reserve(objects: PlanObject[]): Promise<void>;
 }
 
+/** Private metadata for one upload. No paths, keys or file contents. */
+export interface PlanScratch extends PlanIndex {
+  rememberPage(id: string, records: Uint8Array): Promise<void>;
+  loadPage(id: string): Promise<Uint8Array>;
+  close(): Promise<void>;
+}
+
 export interface SyncStore
   extends SyncConnectionStore,
     SyncEntryStore,
@@ -163,6 +170,7 @@ export interface SyncStore
     SyncEntryTables,
     SyncBlobStore,
     SyncStoreLifecycle {
+  openPlanScratch?(): Promise<PlanScratch>;
   withPlanIndex?<T>(work: (index: PlanIndex) => Promise<T>): Promise<T>;
   readonly fileWriteJournal: FileWriteJournal;
   /** Present on hosts offering device-specific file selection. */

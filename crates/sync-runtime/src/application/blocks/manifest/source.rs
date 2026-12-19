@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use sync_content::v3::{
-    MAX_BLOCK,
+    MAX_BLOCK, MIN_BLOCK, PAGE_SIZE,
     plan::{self, MemoryIndex, Previous, Scope},
 };
 
@@ -35,10 +35,11 @@ impl Reader {
 pub trait Source {
     type Error;
     type Bytes: Bytes;
-    fn can_index(&self, _pages: usize) -> bool {
-        true
+    async fn prepare_previous(&mut self, _pages: usize) -> Result<bool, Self::Error> {
+        Ok(true)
     }
-    async fn remember(&mut self, id: Id, page: Page) -> Result<(), Self::Error>;
+    /// False discards the entire optional base, never a partial index.
+    async fn remember(&mut self, id: Id, page: Page) -> Result<bool, Self::Error>;
     async fn plan(
         &mut self,
         scope: Scope,
@@ -61,17 +62,37 @@ pub struct PagePlan {
     pub creates: BTreeSet<Id>,
 }
 
+/// Private to one attempt. Page records and block lookups have separate
+/// namespaces so the builder can still require a fresh lookup index.
+#[allow(async_fn_in_trait)]
+pub trait Scratch {
+    type Error;
+    type Index: plan::Index;
+    fn index(&self) -> Self::Index;
+    fn full(error: &Self::Error) -> bool;
+    async fn remember(&self, id: Id, page: Page) -> Result<(), Self::Error>;
+    async fn load(&self, id: Id) -> Result<Page, Self::Error>;
+    async fn close(self) -> Result<(), Self::Error>;
+}
+
+#[allow(async_fn_in_trait)]
+pub trait SnapshotHost: Host {
+    type Scratch: Scratch<Error = Self::Error>;
+    async fn open_scratch(&self) -> Result<Option<Self::Scratch>, Self::Error>;
+}
+
 /// A host-admitted snapshot. The planner verifies its digest against the
 /// queued edit before any journal write or content transfer.
-pub struct Buffered<H: Host> {
+pub struct Buffered<H: SnapshotHost> {
     host: H,
     path: String,
     bytes: Option<Charged<H::Bytes>>,
     expected: FileDigest,
     pages: Pages,
+    spill: Option<H::Scratch>,
 }
 
-impl<H: Host> Buffered<H> {
+impl<H: SnapshotHost> Buffered<H> {
     pub async fn open(
         host: H,
         grant: &Grant<H>,
@@ -92,6 +113,7 @@ impl<H: Host> Buffered<H> {
             bytes: Some(bytes),
             expected,
             pages: Pages::default(),
+            spill: None,
         })
     }
 }
@@ -105,12 +127,13 @@ struct Pages {
     owners: BTreeMap<Id, Id>,
 }
 
-struct Planner<'a, H> {
+struct Planner<'a, H: SnapshotHost> {
+    spill: Option<&'a H::Scratch>,
     host: &'a H,
     pages: &'a mut Pages,
 }
 
-impl<H: Host> plan::Host for Planner<'_, H>
+impl<H: SnapshotHost> plan::Host for Planner<'_, H>
 where
     H::Error: From<&'static str>,
 {
@@ -119,6 +142,9 @@ where
         self.host.uuid()
     }
     async fn load_page(&mut self, id: Id) -> Result<Page, H::Error> {
+        if let Some(spill) = self.spill {
+            return spill.load(id).await;
+        }
         self.pages
             .previous
             .get(&id)
@@ -143,38 +169,38 @@ where
     }
 }
 
-impl<H: Host> Source for Buffered<H>
+// Even a u32-sized snapshot has at most 4096 cuts. Include page IDs
+// and both root IDs when sharing the bounded in-memory object index.
+fn fits_memory(length: u64, pages: usize) -> bool {
+    let cuts = length.div_ceil(MIN_BLOCK as u64).max(1);
+    let new_ids = cuts + cuts.div_ceil(PAGE_SIZE as u64) + 1;
+    pages <= 4 && new_ids + (pages * (PAGE_SIZE + 1) + 1) as u64 <= MemoryIndex::CAPACITY as u64
+}
+
+impl<H: SnapshotHost> Buffered<H>
 where
     H::Error: From<&'static str>,
 {
-    type Error = H::Error;
-    type Bytes = H::Bytes;
-    fn can_index(&self, pages: usize) -> bool {
-        // Leave half of MemoryIndex for the new plan.
-        pages <= MemoryIndex::CAPACITY / 2 / sync_content::v3::PAGE_SIZE
-    }
-    async fn remember(&mut self, id: Id, page: Page) -> Result<(), H::Error> {
-        if !self.can_index(self.pages.previous.len() + 1)
-            || self.pages.previous.insert(id, page).is_some()
-        {
-            return Err(H::invalid("Invalid or oversized page index"));
-        }
-        Ok(())
-    }
-    async fn plan(
+    async fn scan<I: plan::Index>(
         &mut self,
         scope: Scope,
         previous: Option<Previous<'_>>,
-    ) -> Result<plan::Root, H::Error> {
+        index: I,
+        spill: Option<&H::Scratch>,
+    ) -> Result<plan::Root, H::Error>
+    where
+        H::Error: From<I::Error>,
+    {
         let bytes = self
             .bytes
             .as_ref()
             .ok_or_else(|| H::invalid("Released snapshot"))?;
         let mut scan = plan::Scan::new(
             scope,
-            MemoryIndex::default(),
+            index,
             Planner {
                 host: &self.host,
+                spill,
                 pages: &mut self.pages,
             },
             previous.map(|p| (scope, p)),
@@ -191,8 +217,72 @@ where
             scan.push(&scratch[..n]).await?;
         }
         let (root, _) = scan.finish().await?;
-        self.pages.previous.clear();
         Ok(root)
+    }
+}
+
+impl<H: SnapshotHost> Source for Buffered<H>
+where
+    H::Error: From<&'static str> + From<<<H::Scratch as Scratch>::Index as plan::Index>::Error>,
+{
+    type Error = H::Error;
+    type Bytes = H::Bytes;
+
+    async fn prepare_previous(&mut self, pages: usize) -> Result<bool, H::Error> {
+        if fits_memory(self.expected.length, pages) {
+            return Ok(true);
+        }
+        match self.host.open_scratch().await {
+            Ok(spill) => self.spill = spill,
+            Err(e) if H::Scratch::full(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        Ok(self.spill.is_some())
+    }
+    async fn remember(&mut self, id: Id, page: Page) -> Result<bool, H::Error> {
+        if let Some(spill) = &self.spill {
+            return match spill.remember(id, page).await {
+                Ok(()) => Ok(true),
+                Err(e) if H::Scratch::full(&e) => {
+                    self.spill.take().unwrap().close().await?;
+                    Ok(false)
+                }
+                Err(e) => Err(e),
+            };
+        }
+        if !fits_memory(self.expected.length, self.pages.previous.len() + 1)
+            || self.pages.previous.insert(id, page).is_some()
+        {
+            return Err(H::invalid("Invalid or oversized page index"));
+        }
+        Ok(true)
+    }
+    async fn plan(
+        &mut self,
+        scope: Scope,
+        previous: Option<Previous<'_>>,
+    ) -> Result<plan::Root, H::Error> {
+        if let Some(spill) = self.spill.take() {
+            let result = self
+                .scan(scope, previous, spill.index(), Some(&spill))
+                .await;
+            let closed = spill.close().await;
+            if !result.as_ref().is_err_and(H::Scratch::full) {
+                let root = result?;
+                closed?;
+                return Ok(root);
+            }
+            // No journal or declaration exists yet. Discard every provisional
+            // decision and partition the same snapshot without a base.
+            closed?;
+            self.pages = Pages::default();
+            return self.scan(scope, None, MemoryIndex::default(), None).await;
+        }
+        let result = self
+            .scan(scope, previous, MemoryIndex::default(), None)
+            .await;
+        self.pages.previous.clear();
+        result
     }
     async fn page(&self, id: Id) -> Result<PagePlan, H::Error> {
         let page = self

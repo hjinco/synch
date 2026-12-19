@@ -11,7 +11,7 @@ mod stage;
 pub use stage::{BufferedDownload, DownloadBuffer, Sink, Stage, Writes};
 mod source;
 mod transfer;
-pub use source::{Buffered, PagePlan, Reader, Source};
+pub use source::{Buffered, PagePlan, Reader, Scratch, SnapshotHost, Source};
 use transfer::Transfer;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {

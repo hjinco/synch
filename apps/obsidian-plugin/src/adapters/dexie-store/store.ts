@@ -19,7 +19,7 @@ import {
   SyncDexieDatabase,
   syncStoreDbName,
 } from "./database";
-import { withPlanIndex } from "./plan-index";
+import { openPlanScratch } from "./plan-index";
 import { toSyncConnection } from "./mappers";
 import type { EntryRecord, MetadataRecord } from "./records";
 
@@ -35,8 +35,17 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     this.db = new SyncDexieDatabase(syncStoreDbName(localVaultId));
   }
 
-  withPlanIndex<T>(work: (index: PlanIndex) => Promise<T>): Promise<T> {
-    return withPlanIndex(this.db, work);
+  openPlanScratch() {
+    return openPlanScratch(this.db);
+  }
+
+  async withPlanIndex<T>(work: (index: PlanIndex) => Promise<T>): Promise<T> {
+    const scratch = await this.openPlanScratch();
+    try {
+      return await work(scratch);
+    } finally {
+      await scratch.close();
+    }
   }
 
   readonly fileWriteJournal: FileWriteJournal = {

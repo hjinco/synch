@@ -43,6 +43,15 @@ pub struct Partitioner {
 }
 
 impl Partitioner {
+    /// Scans know the admitted length. Allocate once to avoid holding both
+    /// the old and the new allocation while growing the partition window.
+    pub(super) fn with_window(capacity: usize) -> Self {
+        Self {
+            window: Vec::with_capacity(capacity),
+            ..Self::default()
+        }
+    }
+
     /// Resume only with the same verified source positioned at offset().
     /// Speculative bytes beyond the last cut are deliberately discarded.
     pub fn resume(committed: Checkpoint) -> Self {

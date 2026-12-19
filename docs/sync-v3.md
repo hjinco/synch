@@ -91,8 +91,10 @@ directly without opening a transfer.
 ### Page format and compatibility
 
 Persist [block and page reuse](sync-block-reuse.md#page-reuse) decisions
-across restarts. The [native scratch index](../crates/sync-native/src/session/manifest.rs)
-lasts only for the current upload.
+across restarts. The [native](../crates/sync-native/src/session/manifest.rs)
+and [Obsidian](../apps/obsidian-plugin/src/adapters/dexie-store/plan-index.ts)
+scratch indexes belong to a single attempt. Obsidian removes them after
+planning and reclaims abandoned scans after 24 hours on the next scratch open.
 
 Resume at a committed block boundary only after revalidating the source.
 Defer unknown format versions without touching the installed file.
@@ -170,11 +172,11 @@ against the deployed API. Interrupt the bodyless request and the commit
 separately. Verify the client recovers the original receipt after the
 transfer closes.
 
-Extend [Obsidian block reuse](../crates/sync-runtime/src/application/blocks/manifest/source.rs)
-to previous manifests with more than four pages. Use the admitted snapshot
-for all block ranges. Keep the index bounded
-and verify the [shared planner](../crates/sync-content/src/v3/plan.rs)
-can reuse the same blocks as the CLI without persisting plaintext.
+[Obsidian block reuse](../crates/sync-runtime/src/application/blocks/manifest/source.rs)
+uses the admitted snapshot for all block ranges. The [shared fixture](../crates/sync-content/tests/support/prior.rs)
+checks that Wasm with Dexie and the CLI with SQLite select the same block
+from the last of nine synthetic pages and reuse it twice. Verify storage
+pressure and cancellation on real devices during [V09](sync-runtime.md#phase-2-integrate-v3).
 
 ### Upload retry and commit
 

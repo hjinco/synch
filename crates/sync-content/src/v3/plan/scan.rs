@@ -56,7 +56,7 @@ where
                     length,
                 }
             } else {
-                Input::Partitioned(Partitioner::default())
+                Input::Partitioned(Partitioner::with_window(partition_window(length)))
             },
             remaining: Some(length),
         })
