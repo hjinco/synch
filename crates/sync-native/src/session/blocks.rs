@@ -210,8 +210,18 @@ impl blocks::Host for Direct {
         let hash = hash.to_owned();
         blocking(move || vault.move_checked(&from, to.as_deref(), &hash, revision)).await
     }
-    fn staging_full(error: &Error) -> bool {
-        matches!(error, Error::StagingFull)
+    fn staging_deferral(error: &Error) -> Option<blocks::InstallDeferral> {
+        matches!(error, Error::StagingFull).then_some(blocks::InstallDeferral::DiskFull)
+    }
+    fn installation_deferred(&self, reason: blocks::InstallDeferral) -> Result<()> {
+        use blocks::InstallDeferral::*;
+        let message = match reason {
+            DiskFull => "insufficient local disk space",
+            UnsupportedWrite => "unsupported file operation",
+            BufferUnavailable => "download buffer unavailable",
+        };
+        eprintln!("Download deferred: {message}.");
+        Ok(())
     }
     fn can_read_whole(&self, _: sync_runtime::transport::v3::Whole) -> bool {
         true

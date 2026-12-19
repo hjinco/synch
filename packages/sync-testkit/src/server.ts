@@ -30,7 +30,17 @@ export async function freePort(): Promise<number> {
   return address.port;
 }
 
-export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot, template?: string): Promise<TestServer> {
+export function startServer(runtime: Runtime, checkoutRoot = defaultRoot, template?: string): Promise<TestServer> {
+  return launchServer(runtime, checkoutRoot, template, false);
+}
+
+// Restart the same self-hosted vault on the same origin. Only the first
+// process advertises the earlier release. Both use the checkout's API.
+export function startUpgradeServer() {
+  return launchServer("node", defaultRoot, undefined, true);
+}
+
+async function launchServer(runtime: Runtime, checkoutRoot: string, template: string | undefined, legacy: boolean) {
   const apiRoot = path.join(checkoutRoot, "apps/api");
   const port = await freePort();
   const directory = await mkdtemp(path.join(tmpdir(), `synch-sync-e2e-${runtime}-`));
@@ -45,17 +55,21 @@ export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot, 
     launched.stderr?.on("data", chunk => { output = (output + chunk).slice(-64 * 1024); });
     return launched;
   }
-  async function close() {
+  async function stop() {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "exit");
       signalTree(child, "SIGTERM");
       const timer = setTimeout(() => child && signalTree(child, "SIGKILL"), 5_000);
       try { await exited; } finally { clearTimeout(timer); }
     }
+  }
+  async function close() {
+    await stop();
     await rm(directory, { recursive: true, force: true });
   }
   const staging = path.join(directory, "template");
   let publishTemplate: (() => Promise<void>) | undefined;
+  let upgrade: (() => Promise<void>) | undefined;
   try {
     const vars = {
       BETTER_AUTH_SECRET: "e2e-auth-secret-only-for-isolated-local-tests",
@@ -65,9 +79,22 @@ export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot, 
       // Benchmarks can launch checkouts from before the deployment targets split.
       const main = path.join(apiRoot, "src/deploy/targets/node-community/main.ts");
       const entry = existsSync(main) ? main : path.join(apiRoot, "src/self-host.ts");
-      child = launch(path.join(apiRoot, "node_modules/.bin/tsx"), [entry], {
+      const node = (args: string[]) => launch(path.join(apiRoot, "node_modules/.bin/tsx"), [...args, entry], {
         ...vars, PUBLIC_URL: baseUrl, PORT: String(port), HOST: "127.0.0.1", DATA_DIR: directory,
       });
+      if (legacy) {
+        // Override the process-local JSON module before loading the API.
+        // No changes to the checkout or production version selection.
+        const preload = path.join(directory, "previous.cjs");
+        const metadata = JSON.stringify(path.join(apiRoot, "metadata.json"));
+        await writeFile(preload, "require(" + metadata + ").version = '2026.12.14';\n");
+        child = node(["--require", preload]);
+        upgrade = async () => {
+          await stop();
+          child = node([]);
+          await ready(child);
+        };
+      } else child = node([]);
     } else {
       const parsed = ts.parseConfigFileTextToJson("wrangler.jsonc", await readFile(path.join(apiRoot, "wrangler.jsonc"), "utf8"));
       if (parsed.error) throw new Error(ts.flattenDiagnosticMessageText(parsed.error.messageText, "\n"));
@@ -121,20 +148,32 @@ export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot, 
       }
       child = launch(wrangler, ["dev", "--local", "--config", configPath, "--persist-to", state, "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0"]);
     }
+    await ready(child);
+    await publishTemplate?.();
+    return {
+      get processId() { return child!.pid!; },
+      baseUrl, logs: () => output, close,
+      async upgrade() {
+        if (!upgrade) throw new Error("Server has no pending upgrade");
+        const restart = upgrade;
+        upgrade = undefined;
+        await restart();
+      },
+    };
+  } catch (error) { await close(); throw error; }
+
+  async function ready(child: ChildProcess) {
     const deadline = Date.now() + 60_000;
     let spawnError: Error | undefined;
     child.on("error", error => { spawnError = error; });
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError;
       if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Server exited: ${output}`);
-      const ready = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(500) })
+      const healthy = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(500) })
         .then(response => response.ok, () => false);
-      if (ready) {
-        await publishTemplate?.();
-        return { processId: child.pid!, baseUrl, logs: () => output, close };
-      }
+      if (healthy) return;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     throw new Error(`Server readiness timed out: ${output}`);
-  } catch (error) { await close(); throw error; }
+  }
 }

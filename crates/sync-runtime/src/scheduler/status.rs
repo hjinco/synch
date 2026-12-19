@@ -2,6 +2,16 @@
 use super::Retry;
 use serde::Serialize;
 
+/// An install can wait for a host capability or local capacity without
+/// aborting independent transfers or starting a network retry timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallDeferral {
+    UnsupportedWrite,
+    DiskFull,
+    BufferUnavailable,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Notice<'a> {
@@ -9,6 +19,7 @@ pub enum Notice<'a> {
     WorkScheduled { mode: Mode },
     RetryScheduled(Retry),
     StorageQuotaExceeded,
+    InstallationDeferred { reason: InstallDeferral },
 }
 
 #[derive(Serialize, Clone, Copy)]

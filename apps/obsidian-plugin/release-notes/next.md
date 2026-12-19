@@ -14,6 +14,7 @@
 
 ## Changed
 
+- On v3 vaults, the diagnostic log now distinguishes unsupported file writes from a lack of memory for a download.
 - Synch loads its sync engine faster on devices with built-in Base64 decoding for byte arrays.
 - After a vault upgrades to v3, Synch resumes unsent edits, renames and deletions. It also retries files blocked by the old file size limit.
 - On v3 vaults, if Obsidian closes while preparing an upload, Synch checks for your latest save when it restarts. It resumes interrupted transfers without resending blocks the server confirmed it received.

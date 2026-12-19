@@ -135,8 +135,15 @@ impl blocks::Host for Direct {
     fn buffer_unavailable() -> JsValue {
         BUFFER_UNAVAILABLE.with(Clone::clone)
     }
-    fn staging_full(error: &JsValue) -> bool {
-        BUFFER_UNAVAILABLE.with(|full| full == error)
+    fn staging_deferral(error: &JsValue) -> Option<blocks::InstallDeferral> {
+        BUFFER_UNAVAILABLE
+            .with(|full| full == error)
+            .then_some(blocks::InstallDeferral::BufferUnavailable)
+    }
+    fn installation_deferred(&self, reason: blocks::InstallDeferral) -> Result<()> {
+        self.policy
+            .host
+            .publish(sync_runtime::scheduler::status::Notice::InstallationDeferred { reason })
     }
     fn journal_full(error: &JsValue) -> bool {
         crate::store::JOURNAL_FULL.with(|full| full == error)
@@ -239,9 +246,13 @@ impl blocks::Host for Direct {
         path: &str,
         bytes: &JsBytes,
     ) -> Result<Option<blocks::Comparison<js_sys::JsString>>> {
-        let Ok(text) = crate::vault::decode_utf8(bytes) else {
-            // Invalid UTF-8 or a string size limit prevents an exact comparison.
-            return Ok(None);
+        let text = match crate::vault::decode_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) if error.is_instance_of::<js_sys::RangeError>() => {
+                return Err(Self::buffer_unavailable());
+            }
+            // Invalid UTF-8 prevents an exact text comparison.
+            Err(_) => return Ok(None),
         };
         let files: &VaultFiles = self.policy.host.vault.as_ref();
         Ok(files

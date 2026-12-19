@@ -209,6 +209,11 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if let Payload::Whole(object) = target.payload
             && !self.host.can_read_whole(object)
         {
+            self.host.installation_deferred(if object.fits_buffer() {
+                InstallDeferral::UnsupportedWrite
+            } else {
+                InstallDeferral::BufferUnavailable
+            })?;
             return Ok(Installation::Deferred);
         }
         self.admit(path, false).await?;
@@ -383,6 +388,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         }
         if !available {
+            self.host
+                .installation_deferred(InstallDeferral::UnsupportedWrite)?;
             return Ok(Installation::Deferred);
         }
         let Payload::Direct(block) = target.payload else {

@@ -728,6 +728,13 @@ unsupported I/O, budget, disk space, server quota, stale edits and missing
 keys. Retry when the relevant condition changes. Never treat an unreadable
 or uninstalled file as deleted.
 
+For v3 downloads, the [scheduler](../crates/sync-runtime/src/scheduler/status.rs)
+distinguishes unsupported writes, unavailable buffers and full staging
+storage. Obsidian records `installation_deferred` with the reason and the
+CLI reports local disk exhaustion on stderr. Leave the affected change
+pending. A server quota rejection and a transient failure have separate
+signals, `storage_quota_exceeded` and `retry_scheduled`.
+
 ## Data paths
 
 ### Upload
@@ -737,6 +744,12 @@ For v2, preserve the [single authenticated envelope](../crates/sync-content/src/
 and budget the encrypted body and transport copies. For v3, feed the
 partitioner from the snapshot and extract missing blocks from that same
 buffer. Block reuse saves network bytes even though the local read is whole.
+
+**CLI v2.** For a fixed budget, verify the admitted size and modification
+time on the [opened file](../crates/sync-native/src/vault/source.rs)
+before allocating the snapshot. Reserve the exact length and check for
+growth with a separate one-byte read. A short read or an extra byte makes
+the snapshot stale. Retry verification can stream the digest.
 
 **CLI v3.** Start with a [charged window](../crates/sync-content/src/v3/plan/scan.rs)
 of up to 1 MiB plus one EOF probe
@@ -1205,6 +1218,12 @@ server, real HTTP and WebSocket traffic and isolated release builds in
 `target/fixed-e2e`. Only those builds set `synch_fixed_e2e` to negotiate
 v3. The regular CLI and plugin keep their release policy.
 
+- The [upgrade fixture](../tests/sync-e2e/fixed/upgrade.test.ts) alone
+  enables the self-hosted grace period in both clients. It keeps the CLI
+  SQLite store and reopens the Obsidian Dexie store on simulated IndexedDB
+  across cancellation. Check the mutation ID, declaration and cursor before
+  resuming, then verify journal cleanup on both clients. See the
+  [engine results](sync-v3.md#engine-integration-todo) for the scope of the run.
 - The [CLI](../tests/sync-e2e/fixed/cli.ts) generates a 48 MiB attachment
   incrementally under a 44 MiB budget with 8 MiB protected. In each
   direction the [probe](../crates/sync-native/src/session/fixed_e2e.rs)

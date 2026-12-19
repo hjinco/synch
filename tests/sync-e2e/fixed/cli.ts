@@ -10,7 +10,7 @@ import { expect, onTestFinished } from "bun:test";
 const bin = fileURLToPath(new URL(`../../../target/fixed-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const MiB = 1024 ** 2;
 
-export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: string) {
+export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: string, upgrade = false) {
   const root = await mkdtemp(join(tmpdir(), "synch-fixed-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const data = join(root, "state");
@@ -24,6 +24,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
     const child = spawn(bin, ["--vault", vault, ...args], {
       env: {
         ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl,
+        SYNCH_TEST_GRACE: upgrade ? "1" : undefined,
         SYNCH_TEST_CANCEL: cancel ? "1" : undefined, SYNCH_TEST_DISK_FULL: diskFull,
       },
       timeout: 40_000,
@@ -38,8 +39,10 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
     });
     child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
     const failure = cancel ? "Cancelled fixed transfer" : expectedError;
-    expect(await done, error + output).toBe(failure ? 1 : 0);
+    const status = await done;
+    expect(status, error + output).toBe(failure ? 1 : 0);
     if (failure) expect(error).toContain(failure);
+    expect(error.includes("Download deferred: insufficient local disk space.")).toBe(!!diskFull);
     return output;
   }
   function report(output: string) {
@@ -90,7 +93,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       const output = await command(["sync"], { cancel, diskFull });
       const stats = report(output);
       expect(stats.cancelled).toBe(cancel);
-      expect(stats.metrics.stageTimings.http.calls).toBeGreaterThan(0);
+      if (!upgrade) expect(stats.metrics.stageTimings.http.calls).toBeGreaterThan(0);
       if (cancel) expect(stats.overlap).toBe(true);
       return stats;
     },

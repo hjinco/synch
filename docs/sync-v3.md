@@ -3,9 +3,11 @@
 **Updated 2026-12-19** · Obsidian plugin, Rust CLI, Cloudflare and self-hosted servers.
 
 The [runtime foundation](sync-runtime.md#phase-1-runtime-foundation) and
-[V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. Continue the
-[engine integration TODO](#engine-integration-todo) at **E18** alongside
-protocol and server work.
+[V01–V08](sync-runtime.md#phase-2-integrate-v3) are complete. The
+[engine integration TODO](#engine-integration-todo) is complete through
+E18 in isolated builds. Production clients still negotiate v2. Track
+server enforcement, real devices and release work in the
+[rollout sequence](#rollout-sequence).
 
 Synch Managed switches all vaults to v3 at launch. Self-hosted servers
 switch when their operators upgrade. During the [grace period](#self-hosted-upgrade-grace-period),
@@ -41,17 +43,15 @@ The CLI supports streaming local reads. Select writes by
 ## 2. Engine integration
 
 The [scheduled v3 queue](../crates/sync-runtime/src/application/blocks/queue.rs)
-already transfers files, handles simple renames and deletions, and supports
+transfers files, handles renames and deletions, and supports
 [verified previews and Markdown merges](sync-runtime.md#history-and-merges).
-Reuse those paths and the shared resource budget across the remaining
-client operations. Keep production negotiation unchanged until [rollout](#rollout-sequence).
+The CLI and Obsidian share the queue and resource budget.
 
 ### Engine integration TODO
 
-Work through the unchecked items in order. Check off each item with a link
-to its regression tests and record any remaining limitation. Keep the
-supported [v2 paths](#legacy-compatibility) working. Use simulated hosts
-during development. Run V09 on real devices after v3 is feature complete.
+Keep the supported [v2 paths](#legacy-compatibility) working. The automated
+checks below use simulated Obsidian hosts. Run V09 on real devices after
+v3 is feature complete.
 
 Run targeted Rust tests with `cargo nextest run --locked -p sync-runtime <filter>`.
 For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
@@ -198,13 +198,23 @@ For end-to-end coverage, use `pnpm -C tests/sync-e2e test:fixed` for the
   and a second interruption between revisions. [Manifest tests](../crates/sync-runtime/src/application/blocks/tests/manifests.rs)
   exercise lease expiry. [CLI tests](../crates/sync-native/src/vault/conditional.rs)
   cover trash retention, late writes and manual cleanup.
-- [ ] **E18. Verify the integrated engine.** Extend the [fixed suite](../tests/sync-e2e/fixed/transfers.test.ts)
-  with a CLI and an Obsidian peer sharing a vault. Start on v2, take one
-  peer offline, switch to v3, reconnect and interrupt a transfer. After
-  restart compare file bytes, entry IDs, pending work and checkpoints.
-  Check that retry deadlines, cancellation, quota, disk space and unsupported
-  operations remain distinguishable. Record the automated results separately
-  from [V09 and release checks](#rollout-sequence).
+- [x] **E18. Verify the integrated engine.** The [upgrade tests](../tests/sync-e2e/fixed/upgrade.test.ts)
+  pair the CLI with desktop and mobile Obsidian peers. Each peer edits a
+  note and creates an attachment offline on v2. After the server restarts
+  and the CLI writes on v3, cancel the peer after a successful block PUT.
+  Reopen its store, verify the saved upload and finish without resending
+  that block. Both clients agree on bytes, paths, entry IDs, revisions and
+  cursor 4. A second sync leaves no pending work or duplicate commits.
+  The [transfer tests](../tests/sync-e2e/fixed/transfers.test.ts) distinguish
+  retry deadlines, cancellation, quota, disk space and unsupported writes.
+
+On 2026-12-19, 215 isolated tests and 82 regular v2 tests passed. The v2
+run skipped 128 v3 cases. The [upgrade server](../packages/sync-testkit/src/server.ts)
+runs the same checkout twice on one origin and data directory. The first
+process advertises `2026.12.14` and the second advertises the current API
+version. This exercises client negotiation and recovery. Old server binary
+migration, production write enforcement and [V09](#rollout-sequence) remain
+separate release checks.
 
 ### Local file reads
 

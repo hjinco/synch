@@ -145,6 +145,16 @@ fn whole_without_digest_recovers_a_verified_copy_after_interruption() {
     block_on(reader.queue().pull(None)).unwrap();
     assert_eq!(reader.0.cursor.get(), 8);
     assert_eq!(server.gets.get(), 0);
+    // A buffered host must identify an unaddressable response before GET.
+    page["entries"][0]["rootCipherBytes"] = json!(u64::from(u32::MAX) + 1);
+    server.pages.borrow_mut().push_back(page.clone());
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(
+        reader.0.deferral.take(),
+        Some(InstallDeferral::BufferUnavailable)
+    );
+    assert_eq!(reader.0.cursor.get(), 8);
+    assert_eq!(server.gets.get(), 0);
     page["entries"][0]["rootCipherBytes"] = json!(sealed.len());
     server.body.replace(sealed);
     server.pages.borrow_mut().push_back(page.clone());

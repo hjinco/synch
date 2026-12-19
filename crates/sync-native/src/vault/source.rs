@@ -202,9 +202,27 @@ impl Vault {
     }
 
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>> {
-        self.read_stable(path, None, |reader| {
+        self.read_snapshot(path, None)
+    }
+
+    pub(crate) fn read_snapshot(&self, path: &str, admitted: Option<Stat>) -> Result<Vec<u8>> {
+        self.read_stable(path, admitted, |reader| {
+            // The fixed v2 upload grant covers the file's exact length.
+            // Probe growth separately so the Vec never grows geometrically.
+            let too_large = || Error::Local("Cannot allocate file snapshot".into());
+            let length = usize::try_from(reader.limit() - 1).map_err(|_| too_large())?;
             let mut bytes = Vec::new();
-            reader.read_to_end(&mut bytes)?;
+            bytes.try_reserve_exact(length).map_err(|_| too_large())?;
+            bytes.resize(length, 0);
+            match reader.read_exact(&mut bytes) {
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Err(Error::StaleLocal);
+                }
+                result => result?,
+            }
+            if read_retry(reader, &mut [0])? != 0 {
+                return Err(Error::StaleLocal);
+            }
             Ok(bytes)
         })
     }
@@ -262,12 +280,30 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_recheck_the_admitted_source_before_allocating() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), dir.path()).unwrap();
+        let path = "note.md";
+        fs::write(dir.path().join(path), b"base").unwrap();
+        let admitted = vault.file_stat(path).unwrap().unwrap();
+        assert_eq!(vault.read_snapshot(path, Some(admitted)).unwrap(), b"base");
+        for changed in [b"larger".as_slice(), b"x"] {
+            fs::write(dir.path().join(path), changed).unwrap();
+            assert!(matches!(
+                vault.read_snapshot(path, Some(admitted)),
+                Err(Error::StaleLocal)
+            ));
+        }
+    }
+
+    #[test]
     fn current_hash_matches_buffered_reads_and_respects_protected_paths() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::new(dir.path(), dir.path()).unwrap();
-        for len in [0, 1, 1_048_577] {
+        for len in [0, 1, 4, 31, 32, 33, 1_048_577] {
             fs::write(dir.path().join("data.bin"), vec![0x5a; len]).unwrap();
             let bytes = vault.read_bytes("data.bin").unwrap();
+            assert_eq!(bytes.capacity(), len);
             assert_eq!(
                 vault.hash_current("data.bin").unwrap(),
                 format!("{:x}", Sha256::digest(bytes))

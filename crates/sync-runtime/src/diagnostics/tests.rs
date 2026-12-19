@@ -67,6 +67,7 @@ fn records_file_flow_and_omits_absent_optional_fields() {
         json!({"type": "file_transfer_stage", "direction": "upload", "operationId": 7,
             "stage": "read", "status": "failed"}),
         json!({"type": "retry_scheduled", "attempt": 2, "delayMs": 1500.5}),
+        json!({"type": "installation_deferred", "reason": "unsupported_write"}),
     ]);
     let tail = |l: &String| l.split_once("] ").unwrap().1.to_owned();
     assert_eq!(
@@ -79,6 +80,7 @@ fn records_file_flow_and_omits_absent_optional_fields() {
             "INFO file_transfer_stage direction=\"upload\" operationId=7 stage=\"read\" status=\"started\" path=\"a.md\" sizeBytes=\"unknown\"",
             "ERROR file_transfer_stage direction=\"upload\" operationId=7 stage=\"read\" status=\"failed\"",
             "WARN retry_scheduled attempt=2 delayMs=1500.5",
+            "WARN installation_deferred reason=\"unsupported_write\"",
         ]
     );
     assert!(event(&json!({"type": "unknown"}), AT).is_none());

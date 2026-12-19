@@ -286,7 +286,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             .resolve_inner(state, revision, row, envelope, incoming)
             .await
         {
-            Err(e) if blocks.host.deferred_snapshot(&e) || H::staging_full(&e) => Action::Defer,
+            Err(e) if blocks.host.defer_install_error(&e)? => Action::Defer,
             other => other?,
         };
         match action {

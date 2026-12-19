@@ -12,7 +12,7 @@ impl SyncProtocol {
     /// Offline work can use v3 for a fresh identity only if the release
     /// cannot negotiate v2 with a supported deployment.
     pub fn for_local_edits(active: Option<Self>) -> Option<Self> {
-        active.or(match RELEASE_ROLLOUT {
+        active.or(match rollout() {
             None => Some(Self::V2),
             Some(policy) if policy.self_hosted_v2_minimum.is_none() => Some(Self::V3),
             Some(_) => None,
@@ -32,12 +32,35 @@ pub struct Rollout {
 #[cfg(not(synch_fixed_e2e))]
 pub const RELEASE_ROLLOUT: Option<Rollout> = None;
 
-// The isolated Phase 1 binaries negotiate with the local test server only.
+// Exercise the self-hosted transition on the isolated local server only.
 #[cfg(synch_fixed_e2e)]
 pub const RELEASE_ROLLOUT: Option<Rollout> = Some(Rollout {
     first_v3: "2026.12.15",
     self_hosted_v2_minimum: None,
 });
+
+// Only the isolated upgrade fixture runs a client in the grace period.
+// Keep ordinary fixed tests on the post-cutover offline draft policy.
+#[cfg(synch_fixed_e2e)]
+thread_local! {
+    static GRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(synch_fixed_e2e)]
+pub fn fixed_grace(enabled: bool) {
+    GRACE.set(enabled);
+}
+
+pub(super) fn rollout() -> Option<Rollout> {
+    #[cfg(synch_fixed_e2e)]
+    if GRACE.get() {
+        return RELEASE_ROLLOUT.map(|policy| Rollout {
+            self_hosted_v2_minimum: Some("2026.12.14"),
+            ..policy
+        });
+    }
+    RELEASE_ROLLOUT
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NegotiatedSession {

@@ -152,18 +152,36 @@ impl push::Host for Upload {
     async fn reserve(&self, n: f64) -> Result<Lease> {
         self.context.cache.budget().request(n).await
     }
-    async fn read_for_verification(
+    fn deferred_snapshot(&self, error: &Error) -> bool {
+        self.run.live.budget.fixed_limits().is_some() && matches!(error, Error::StaleLocal)
+    }
+    async fn read_source(
         &self,
         path: &str,
+        source: push::SourceInfo,
+        encrypt: bool,
         hold: Hold,
     ) -> Result<sync_content::upload::SourceData<Vec<u8>>> {
+        use sync_content::upload::SourceData;
+        let admitted = if self.run.live.budget.fixed_limits().is_some() {
+            Some(sync_runtime::mutation::Stat {
+                size: source.bytes.ok_or(Error::StaleLocal)?.0,
+                mtime: source.mtime.ok_or(Error::StaleLocal)?,
+            })
+        } else {
+            None
+        };
         let vault = self.run.vault.clone();
         let path = path.to_owned();
-        let (hash, len) = blocking_read_held(&self.run.tasks, hold, move |check| {
-            vault.digest(&path, None, check)
+        blocking_read_held(&self.run.tasks, hold, move |check| {
+            if encrypt {
+                vault.read_snapshot(&path, admitted).map(SourceData::Bytes)
+            } else {
+                let (hash, len) = vault.digest(&path, admitted, check)?;
+                Ok(SourceData::Digest { hash, len })
+            }
         })
-        .await?;
-        Ok(sync_content::upload::SourceData::Digest { hash, len })
+        .await
     }
     async fn upload(
         &self,

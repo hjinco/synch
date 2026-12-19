@@ -597,6 +597,7 @@ it.each(["original", "replacement"])("defers a string allocation failure for the
   await sender.device.write("b.md", "independent");
   expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
   let rejected = false;
+  const events = vi.spyOn(device.diagnostics, "record");
   const decode = TextDecoder.prototype.decode;
   const decoder = vi.spyOn(TextDecoder.prototype, "decode").mockImplementation(function (this: TextDecoder, input, options) {
     if (input?.byteLength === (side === "original" ? original.length : length)) {
@@ -611,6 +612,7 @@ it.each(["original", "replacement"])("defers a string allocation failure for the
     decoder.mockRestore();
   }
   expect(rejected).toBe(true);
+  expect(events).toHaveBeenCalledWith({ type: "installation_deferred", reason: "buffer_unavailable" });
   reader.check();
   expect(await vault.readText("a.md")).toBe(original);
   expect(await vault.readText("b.md")).toBe("independent");
@@ -668,4 +670,62 @@ it.each([100, 8 * MiB + 1])("previews a deleted v3 revision of %i bytes after a 
   const preview = await next.device.runtime.previewDeletedEntry(id, path);
   expect(preview.status === "text" && preview.text === text).toBe(true);
   expect(await first.vault.exists(path)).toBe(false);
+});
+
+it.each(["quota", "temporary"])("reports a %s rejection without losing the staged v3 upload", async fault => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const peer = await wasm(server.baseUrl, remote);
+  const { device, vault, store } = peer;
+  vault.seedText("retry.md", "keep");
+  const events = vi.spyOn(device.diagnostics, "record");
+  const http = device.network.httpClient;
+  const request = http.request.bind(http);
+  let failures = 0;
+  http.request = async input => {
+    if (input.method === "PUT" && input.body instanceof ArrayBuffer && !failures) {
+      failures++;
+      const json = { error: fault === "quota" ? "quota_exceeded" : "unavailable" };
+      return { status: fault === "quota" ? 413 : 503, json, text: JSON.stringify(json) };
+    }
+    return request(input);
+  };
+  const result = await device.runtime.syncOnce(undefined);
+  expect(failures).toBe(1);
+  expect(result.complete).toBe(false);
+  const signals = events.mock.calls.map(([event]) => event)
+    .filter(e => e.type === "retry_scheduled" || e.type === "storage_quota_exceeded");
+  expect(signals).toEqual(fault === "quota" ? [{ type: "storage_quota_exceeded" }] :
+    [{ type: "retry_scheduled", attempt: 1, delayMs: 1000 }]);
+  expect(await store.getCursor()).toBe(0);
+  const [[pending]] = await store.readEntries(["all"]);
+  expect(pending).toMatchObject({ dirty: true, baseRevision: 0 });
+  await peer.close();
+  const next = await wasm(server.baseUrl, remote, vault, store);
+  expect((await next.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  expect(await store.getCursor()).toBe(1);
+  expect(await store.readEntries(["all"])).toMatchObject([[{ entryId: pending.entryId, dirty: false, baseRevision: 1 }]]);
+  expect(await vault.readText("retry.md")).toBe("keep");
+});
+
+it("leaves an unsupported create unrequested until the snapshot host supports it", async () => {
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const sender = await wasm(server.baseUrl, remote);
+  sender.vault.seedText("retry.md", "unchanged");
+  expect((await sender.device.runtime.syncOnce(undefined)).complete).toBe(true);
+  const { device, store, vault } = await wasm(server.baseUrl, remote);
+  const events = vi.spyOn(device.diagnostics, "record");
+  const http = vi.spyOn(device.network.httpClient, "request");
+  vault.blockWrites.create = false;
+  await expect(device.runtime.pullOnlyOnce()).rejects.toThrow("Pull incomplete");
+  expect(await store.getCursor()).toBe(0);
+  expect(await store.readEntries(["all"])).toEqual([[]]);
+  expect(await vault.exists("retry.md")).toBe(false);
+  expect(http).not.toHaveBeenCalled();
+  expect(events).toHaveBeenCalledWith({ type: "installation_deferred", reason: "unsupported_write" });
+  expect(events.mock.calls.some(([e]) => e.type === "storage_quota_exceeded" || e.type === "retry_scheduled")).toBe(false);
+  vault.blockWrites.create = true;
+  await device.runtime.pullOnlyOnce();
+  expect(http).toHaveBeenCalled();
+  expect(await vault.readText("retry.md")).toBe("unchanged");
+  expect(await store.getCursor()).toBe(1);
 });

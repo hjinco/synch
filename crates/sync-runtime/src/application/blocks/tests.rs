@@ -88,6 +88,7 @@ struct Device {
     grow_after_stat: Cell<bool>,
     revoke_on_read: Cell<bool>,
     reader_unavailable: Cell<bool>,
+    deferral: Cell<Option<InstallDeferral>>,
     server: Rc<Server>,
     writer: MemoryWriter,
     budget: ByteBudget<Vec<u8>, String>,
@@ -129,6 +130,7 @@ impl Client {
             grow_after_stat: Cell::default(),
             revoke_on_read: Cell::default(),
             reader_unavailable: Cell::default(),
+            deferral: Cell::default(),
             writes: Cell::new(manifest::Writes {
                 create: true,
                 replace_text: true,
@@ -321,8 +323,12 @@ impl Host for Client {
         }
         Ok(size)
     }
-    fn staging_full(error: &String) -> bool {
-        *error == Self::buffer_unavailable()
+    fn installation_deferred(&self, reason: InstallDeferral) -> Result<(), String> {
+        self.0.deferral.set(Some(reason));
+        Ok(())
+    }
+    fn staging_deferral(error: &String) -> Option<InstallDeferral> {
+        (*error == Self::buffer_unavailable()).then_some(InstallDeferral::BufferUnavailable)
     }
     fn journal_full(error: &String) -> bool {
         error == "Upload journal full"

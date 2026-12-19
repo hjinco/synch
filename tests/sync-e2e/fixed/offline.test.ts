@@ -1,10 +1,7 @@
-import { SyncContentRuntime } from "@synch/sync-runtime/content";
-import { createFixedBudget } from "@synch/sync-runtime/testing";
 import { createVault, signUp, type TestVault } from "@synch/sync-testkit/account";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "bun:test";
-import { offlineVault } from "../../../apps/obsidian-plugin/src/test-support/offline-vault";
-import { VaultDevice } from "../harness/device";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { offlinePeer } from "./offline-peer";
 import { digest } from "./wasm";
 
 let server: TestServer;
@@ -17,69 +14,8 @@ afterAll(async () => { await server?.close(); });
 
 const encode = (value: string) => new TextEncoder().encode(value);
 
-async function setup(mobile: boolean, remote: TestVault) {
-  const vault = offlineVault(mobile);
-  const { adapter } = vault;
-  let closeCurrent: (() => Promise<void>) | undefined;
-  onTestFinished(async () => {
-    try { await closeCurrent?.(); } finally { await vault.clear(); }
-  });
-
-  async function open() {
-    await closeCurrent?.();
-    closeCurrent = undefined;
-    const issue = vi.fn(remote.token);
-    const access = await vault.open(server.baseUrl, remote.id, cookie, (_, __, input) => issue(input.localVaultId));
-    const { store } = access;
-    const budget = createFixedBudget(mobile, undefined, {}, {});
-    const content = new SyncContentRuntime({ byteBudget: budget });
-    const device = new VaultDevice("offline", server.baseUrl, { ...remote, token: access.token }, remote.key,
-      adapter, store, content, vault.configSource);
-    const { runtime, network } = device;
-    closeCurrent = async () => {
-      try { await device.close(); } finally {
-        try { await content.dispose(); } finally { budget.dispose(); }
-      }
-      expect(vault.bypasses).toBe(0);
-    };
-    async function disconnect() {
-      await access.expire();
-      issue.mockClear();
-      issue.mockRejectedValue(new Error("Offline"));
-      device.offline = true;
-      network.sent.length = 0;
-      network.uploads.length = 0;
-    }
-    async function expectOffline() {
-      expect(device.errors).toEqual([]);
-      expect(issue).not.toHaveBeenCalled();
-      expect(network.sent).toEqual([]);
-      expect(network.uploads).toEqual([]);
-      // Prove that even a normal token lookup would have needed a refresh.
-      await expect(access.token()).rejects.toThrow("Offline");
-      expect(issue).toHaveBeenCalledOnce();
-    }
-    async function file(path: string) {
-      return { stat: await adapter.statFile(path), currentStat: () => adapter.statFile(path), readBytes: () => adapter.readBytes(path) };
-    }
-    async function write(operation: "create" | "modify", path: string, text: string) {
-      await vault.save(path, encode(text));
-      return device.change({ operation, path, file: await file(path) });
-    }
-    async function rename(oldPath: string, path: string) {
-      await vault.save(path, await adapter.readBytes(oldPath));
-      await vault.remove(oldPath);
-      return device.change({ operation: "rename", oldPath, path, fromIncluded: true, file: await file(path) });
-    }
-    async function sync() {
-      expect((await runtime.syncOnce(undefined)).complete, String(device.errors)).toBe(true);
-      expect(device.errors).toEqual([]);
-      expect(await store.listDirtyEntries()).toEqual([]);
-    }
-    await device.initialize(remote);
-    return { device, store, runtime, network, adapter, disconnect, expectOffline, write, rename, sync };
-  }
-  return { ...await open(), vault, restart: open };
+function setup(mobile: boolean, remote: TestVault) {
+  return offlinePeer(server.baseUrl, cookie, mobile, remote);
 }
 
 describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platform => {

@@ -87,6 +87,10 @@ export type SyncDiagnosticEvent =
       type: "storage_quota_exceeded";
     }
   | {
+      type: "installation_deferred";
+      reason: "unsupported_write" | "disk_full" | "buffer_unavailable";
+    }
+  | {
       type: "rollback_rejected";
       localRevision: number;
       remoteRevision: number;

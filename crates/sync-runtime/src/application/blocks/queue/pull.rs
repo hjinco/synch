@@ -139,7 +139,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
     ) -> Result<(), H::Error> {
         self.check()?;
         let applied = match result {
-            Err(e) if self.blocks.host.deferred_snapshot(&e) || H::staging_full(&e) => false,
+            Err(e) if self.blocks.host.defer_install_error(&e)? => false,
             result => result?,
         };
         if !run.installs.is_empty() && run.installs.remove(&entry.to_string()).is_some() && !applied

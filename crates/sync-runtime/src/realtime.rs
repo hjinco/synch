@@ -3,6 +3,8 @@ pub const REPAIR_MESSAGE: &str = "vault sync is temporarily paused for repair";
 mod capabilities;
 pub mod channel;
 mod compatibility;
+#[cfg(synch_fixed_e2e)]
+pub use compatibility::fixed_grace;
 mod protocol;
 mod version;
 pub use capabilities::{Capabilities, Deployment};
@@ -111,7 +113,7 @@ impl<T> Session<T> {
             renewal_ms: None,
             cursor: 0,
             deployment,
-            rollout: RELEASE_ROLLOUT,
+            rollout: compatibility::rollout(),
             negotiated: None,
             policy: Policy::default(),
             storage: Storage::default(),

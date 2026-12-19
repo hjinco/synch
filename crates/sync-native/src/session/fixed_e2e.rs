@@ -3,6 +3,7 @@
 use super::*;
 use std::cell::Cell;
 use sync_resources::memory::{FixedProfile, ResourceLimits};
+use sync_runtime::application::pull::PullStore;
 use sync_runtime::store::{Lookup, Tables};
 use sync_runtime::transport::v3::{Reply, Request};
 
@@ -12,6 +13,7 @@ pub(super) async fn open(
     key: Zeroizing<Vec<u8>>,
     tasks: LocalTasks<Error>,
 ) -> Result<Run> {
+    sync_runtime::realtime::fixed_grace(std::env::var_os("SYNCH_TEST_GRACE").is_some());
     let caps = ResourceLimits {
         bytes: 44 << 20,
         protected_bytes: 8 << 20,
@@ -97,7 +99,33 @@ impl Run {
         })
         .await
         .map_err(|_| invalid("Fixed budget did not drain"))?;
+        // Bind each ID to its fixture name without logging arbitrary vault
+        // paths or any payload, digest or key material.
+        let upgrade = if std::env::var_os("SYNCH_TEST_GRACE").is_some() {
+            let rows = self.store.read(&[Lookup::All]).await?;
+            let entries: Vec<_> = rows[0]
+                .iter()
+                .map(|row| {
+                    let path = row.local_path.as_deref().filter(|&p| {
+                        matches!(p, "note.md" | "large.png" | "cli.md")
+                            && row.base_path.as_deref() == Some(p)
+                            && row.remote_path.as_deref() == Some(p)
+                    });
+                    serde_json::json!({
+                        "path": path, "id": row.entry_id, "base": row.base_revision,
+                        "remote": row.remote_revision, "v3": row.base_v3.is_some(),
+                        "dirty": row.dirty || row.has_pending(),
+                    })
+                })
+                .collect();
+            Some(
+                serde_json::json!({"entries": entries, "markers": self.store.markers().await?.len()}),
+            )
+        } else {
+            None
+        };
         let stats = serde_json::json!({
+            "upgrade":upgrade,
             "metrics":budget.metrics(), "overlap":probe.overlap.get(), "cancelled":probe.interrupted.get(),
             "uploads":probe.uploads.get(), "commits":probe.commits.get(),
             "cursor":self.store.identity()?.2, "pending":self.store.progress()?.1,

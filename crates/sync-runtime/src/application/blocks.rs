@@ -66,6 +66,8 @@ impl<T> Comparison<T> {
     }
 }
 
+pub use crate::scheduler::status::InstallDeferral;
+
 #[allow(async_fn_in_trait)]
 pub trait Host: Clone + 'static {
     type Error: Clone;
@@ -234,8 +236,18 @@ pub trait Host: Clone + 'static {
         self.move_checked(path, Some(path), hash, revision).await
     }
     /// Only a failure before publication can defer an individual download.
-    fn staging_full(_error: &Self::Error) -> bool {
-        false
+    fn staging_deferral(_error: &Self::Error) -> Option<InstallDeferral> {
+        None
+    }
+    fn installation_deferred(&self, _reason: InstallDeferral) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn defer_install_error(&self, error: &Self::Error) -> Result<bool, Self::Error> {
+        if let Some(reason) = Self::staging_deferral(error) {
+            self.installation_deferred(reason)?;
+            return Ok(true);
+        }
+        Ok(self.deferred_snapshot(error))
     }
     fn buffer_unavailable() -> Self::Error {
         Self::invalid("Download buffer unavailable")
