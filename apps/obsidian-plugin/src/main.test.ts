@@ -59,8 +59,8 @@ it("refreshes status indicators only for sync and storage events", () => {
   expect(handleUiEvent).toHaveBeenCalledTimes(4);
 });
 
-async function loadPlugin({ syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0 } = {}) {
-  vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled } });
+async function loadPlugin({ syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0, apiBaseUrl = "http://127.0.0.1:8787" } = {}) {
+  vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled, apiBaseUrl } });
   const layout = Promise.withResolvers<void>();
   const workspace = {
     onLayoutReady: (callback: () => void) => { void layout.promise.then(callback); },
@@ -287,7 +287,7 @@ it.each([undefined, "2026.12.12"])("syncs without a server minimum for hello_ack
   }
 });
 
-it("shows the runtime's minimum server version in the update notice", async () => {
+it("asks for the latest server version without exposing the runtime minimum", async () => {
   vi.spyOn(syncRuntime, "minimumApiVersion").mockReturnValue("2026.12.13");
   const app = await loadPlugin();
   try {
@@ -300,10 +300,34 @@ it("shows the runtime's minimum server version in the update notice", async () =
     socket.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
     await app.noticeHidden;
     expect(getNotices()).toEqual([{
-      message: t("plugin.serverUpdateRequired", { version: "2026.12.13" }), timeout: 0,
+      message: t("plugin.serverUpdateRequired"), timeout: 0,
     }]);
     expect(socket.sent).toHaveLength(1);
     expect(socket.closed).toBe(true);
+  } finally {
+    app.plugin.onunload();
+  }
+});
+
+it.each([
+  ["https://api.synch.run", t("sync.unavailable")],
+  ["http://127.0.0.1:8787", t("plugin.serverUpdateRequired")],
+])("shows the right notice for %s and clears it on retry", async (apiBaseUrl, message) => {
+  const app = await loadPlugin({ apiBaseUrl });
+  try {
+    app.layout.resolve();
+    app.auth.resolve(verified);
+    app.bootstrap.resolve(bootstrapResponse());
+    await app.peer.helloSent;
+    app.peer.sockets[0]!.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([{ message, timeout: 0 }]);
+    app.peer.hello.resolve();
+    app.peer.page.resolve();
+    await app.syncNow();
+    expect(app.peer.sockets).toHaveLength(2);
+    expect(app.peer.sockets[1]!.sentMessageAt(0)).toMatchObject({ type: "hello" });
+    expect(getNotices()).toEqual([]);
   } finally {
     app.plugin.onunload();
   }

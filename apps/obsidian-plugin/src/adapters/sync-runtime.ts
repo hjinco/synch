@@ -1,7 +1,7 @@
 import { createSyncAccess } from "@synch/sync-client/access";
 import type { Plugin } from "obsidian";
 
-import { confirmDeployment, readDeployment } from "./deployment-store";
+import { confirmDeployment, readDeployment, type Protocol } from "./deployment-store";
 import { getSyncMemoryBudget } from "./device-memory";
 import { defaultHttpClient } from "./http";
 import {
@@ -25,6 +25,7 @@ export type ObsidianSyncRuntimeDeps = Omit<
   | "getConfigDir"
   | "createWebSocket"
 > & {
+  onServerConfirmed: (base: string, protocol: Protocol) => void;
   invalidateSyncToken: () => void;
   plugin: Plugin;
   vaultEvents: VaultEventReadiness;
@@ -33,7 +34,7 @@ export type ObsidianSyncRuntimeDeps = Omit<
 export function createObsidianSyncRuntime(
   deps: ObsidianSyncRuntimeDeps,
 ): SyncRuntime {
-  const { plugin, vaultEvents, invalidateSyncToken, getApiBaseUrl, getSyncToken, ...runtime } = deps;
+  const { plugin, vaultEvents, onServerConfirmed, invalidateSyncToken, getApiBaseUrl, getSyncToken, ...runtime } = deps;
   const vaultConfigSource = new ObsidianVaultConfigSource(
     plugin,
     deps.getVaultConfigSyncRules,
@@ -47,7 +48,11 @@ export function createObsidianSyncRuntime(
 
   return new SyncRuntime({
     ...runtime,
-    confirmDeployment,
+    async confirmDeployment(base, observed) {
+      const stored = await confirmDeployment(base, observed);
+      if (stored === observed) onServerConfirmed(base, stored);
+      return stored;
+    },
     readDeployment,
     clientInfo: {
       type: "obsidian-plugin", version: plugin.manifest.version,

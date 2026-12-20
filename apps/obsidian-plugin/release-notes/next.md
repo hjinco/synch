@@ -17,6 +17,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 ## Changed
 
 - After a restart, Synch uses the last confirmed server version to scan files and queue offline edits before reconnecting.
+- If your self-hosted server needs an update, Synch settings show the deadline and a guide to installing the latest version while sync continues. After the deadline, newer plugin releases pause sync until you update the server. Local edits are preserved.
 - Once Synch connects to a server running 2026.12.15 or later, it pauses sync if that server falls below the minimum version, even after a restart.
 - Synch prepares new files in parallel during the initial scan and gives Obsidian more time to respond when scanning large vaults.
 - The conflicts pane checks large vaults for conflict copies faster.

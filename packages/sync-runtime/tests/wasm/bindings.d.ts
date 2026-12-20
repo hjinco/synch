@@ -135,6 +135,8 @@ export function queryEntries(tables: import('../../src/store/ports').SyncEntryTa
 
 export function runEntryOp(tables: import('../../src/store/ports').SyncEntryTables, op: import('../../src/store/ports').EntryOp, blobs: readonly (import('../../src/store/records').CachedSyncBlobRow | null)[]): Promise<boolean>;
 
+export function serverUpgradeDeadline(): string | undefined;
+
 export function shouldSyncPath(path: string, rules: import('../../src/rules/types').SyncFileRules, dir?: string | null): boolean;
 
 export function shouldSyncVaultConfigPath(path: string, rules: import('../../src/rules/types').VaultConfigSyncRules, dir: string): boolean;
@@ -183,6 +185,7 @@ export interface InitOutput {
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
     readonly queryEntries: (a: unknown, b: unknown) => [number, number, number];
     readonly runEntryOp: (a: unknown, b: unknown, c: unknown) => [number, number, number];
+    readonly serverUpgradeDeadline: () => [number, number];
     readonly sharedbudget_dispose: (a: number, b: number) => void;
     readonly sharedbudget_fixedLimits: (a: number) => [number, number, number];
     readonly sharedbudget_limit: (a: number) => [number, number];

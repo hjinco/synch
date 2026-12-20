@@ -24,6 +24,7 @@ pub struct Access {
     #[cfg(synch_fixed_e2e)]
     pub(crate) probe: Option<crate::session::fixed_e2e::Probe>,
     pub vault: String,
+    pub(crate) upgrade_warned: std::cell::Cell<bool>,
     pub(crate) cli_version: Option<&'static str>,
     local: String,
     base: String,
@@ -77,6 +78,7 @@ impl Access {
             vault,
             local,
             session,
+            upgrade_warned: Default::default(),
             cli_version: None,
             token: Default::default(),
         })

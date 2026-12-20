@@ -584,8 +584,9 @@ function createDeps({
     hasAuthenticatedSession: () => true,
     diagnostics: new InMemorySyncDiagnostics("test"),
     compatibility: {
-      isUpdateRequired: () => false,
-      getUpdateRequiredMessage: vi.fn(),
+      confirmServer: vi.fn(),
+      isSyncBlocked: () => false,
+      getSyncBlockedMessage: vi.fn(),
       handleCompatibilityError: () => false,
     },
     notifyError: vi.fn(),

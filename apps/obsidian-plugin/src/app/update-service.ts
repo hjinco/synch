@@ -1,4 +1,5 @@
-import { minimumApiVersion, SyncRealtimeError } from "@synch/sync-runtime";
+import { serverUpgradeDeadline, SyncRealtimeError } from "@synch/sync-runtime";
+import { readDeployment, type Protocol } from "../adapters/deployment-store";
 import { getServerDeployment } from "../config";
 import { t } from "../i18n";
 import type {
@@ -13,11 +14,12 @@ export interface SynchPluginUpdateServiceDeps {
   getApiBaseUrl: () => string;
   getPluginVersion: () => string;
   refreshUi: () => void;
-  onUpdateRequired: () => void;
-  notify: (message: string, timeout?: number) => void;
+  onSyncBlocked: () => void;
+  notify: (message: string, timeout?: number) => { hide(): void };
 }
 
 export class SynchPluginUpdateService {
+  private updateNotice?: { hide(): void };
   private readonly pluginUpdateChecker = new SynchPluginUpdateChecker();
   private communityPluginUpdateCheckPromise: Promise<void> | null = null;
   private communityPluginUpdateCheckedAt = 0;
@@ -39,11 +41,12 @@ export class SynchPluginUpdateService {
     return this.serverCompatibilityStatus;
   }
 
-  isUpdateRequired(): boolean {
-    return this.serverCompatibilityStatus.state !== "idle";
+  isSyncBlocked(): boolean {
+    const { state } = this.serverCompatibilityStatus;
+    return state !== "idle" && state !== "server_update_recommended";
   }
 
-  getUpdateRequiredMessage(): string {
+  getSyncBlockedMessage(): string {
     return this.serverCompatibilityStatus.state === "idle"
       ? t("plugin.updateRequiredStatus")
       : this.serverCompatibilityStatus.message;
@@ -89,23 +92,54 @@ export class SynchPluginUpdateService {
   }
 
   resetServerCompatibility(): void {
+    this.updateNotice?.hide();
+    this.updateNotice = undefined;
     this.serverCompatibilityStatus = { state: "idle" };
+  }
+
+  async restoreServerNotice(): Promise<void> {
+    const base = this.deps.getApiBaseUrl();
+    if (!serverUpgradeDeadline() || getServerDeployment(base) !== "self_hosted") return;
+    // Only the notice is best-effort. A live handshake still requires a valid record.
+    const stored = await readDeployment(base).catch(() => "unknown" as const);
+    if (stored === "v2") this.confirmServer(base, stored);
+  }
+
+  confirmServer(base: string, protocol: Protocol): void {
+    if (base !== this.deps.getApiBaseUrl() || this.isSyncBlocked()) return;
+    const recommended = this.serverCompatibilityStatus.state === "server_update_recommended";
+    if (protocol === "v3") {
+      if (!recommended) return;
+      this.resetServerCompatibility();
+    } else {
+      if (recommended) return;
+      const deadline = serverUpgradeDeadline();
+      if (!deadline || getServerDeployment(base) !== "self_hosted") return;
+      this.serverCompatibilityStatus = {
+        state: "server_update_recommended",
+        currentVersion: this.deps.getPluginVersion(),
+        message: t("plugin.serverUpdateRecommended", { deadline }),
+      };
+    }
+    this.deps.refreshUi();
   }
 
   handleCompatibilityError(error: unknown): boolean {
     if (!(error instanceof SyncRealtimeError)) return false;
-    const minimum = minimumApiVersion();
-    const serverUpdate = error.code === "server_update_required" && minimum !== undefined;
-    if (!serverUpdate && error.code !== "update_required") return false;
-    if (this.isUpdateRequired()) return true;
-    const message = serverUpdate
-      ? t("plugin.serverUpdateRequired", { version: minimum })
-      : t("plugin.latestAvailable");
-    this.serverCompatibilityStatus = {
-      state: serverUpdate ? "server_update_required" : "update_required", currentVersion: this.deps.getPluginVersion(), message,
-    };
-    this.deps.onUpdateRequired();
-    this.deps.notify(message, 0);
+    if (error.code !== "server_update_required" && error.code !== "update_required") return false;
+    if (this.isSyncBlocked()) return true;
+
+    const currentVersion = this.deps.getPluginVersion();
+    if (error.code === "update_required") {
+      this.serverCompatibilityStatus = { state: "update_required", currentVersion, message: t("plugin.latestAvailable") };
+    } else {
+      const selfHosted = getServerDeployment(this.deps.getApiBaseUrl()) === "self_hosted";
+      this.serverCompatibilityStatus = selfHosted
+        ? { state: "server_update_required", currentVersion, message: t("plugin.serverUpdateRequired") }
+        : { state: "sync_unavailable", currentVersion, message: t("sync.unavailable") };
+    }
+    this.deps.onSyncBlocked();
+    this.updateNotice = this.deps.notify(this.serverCompatibilityStatus.message, 0);
     this.deps.refreshUi();
     return true;
   }

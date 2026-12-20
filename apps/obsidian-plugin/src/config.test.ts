@@ -9,6 +9,7 @@ import {
 describe("getServerDeployment", () => {
   it("treats official Synch API domains as official cloud", () => {
     expect(getServerDeployment("https://api.synch.run")).toBe("official_cloud");
+    expect(getServerDeployment("https://api.synch.run.")).toBe("official_cloud");
     expect(getServerDeployment("https://preview.api.synch.run")).toBe(
       "official_cloud",
     );

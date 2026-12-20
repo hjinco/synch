@@ -76,7 +76,7 @@ export interface SyncControllerDeps {
   onBlockedSyncFilesChange?: () => void;
   onStorageQuotaExceeded?: () => void | Promise<void>;
   compatibility: Pick<SynchPluginUpdateService,
-    "isUpdateRequired" | "getUpdateRequiredMessage" | "handleCompatibilityError"
+    "confirmServer" | "isSyncBlocked" | "getSyncBlockedMessage" | "handleCompatibilityError"
   >;
   onSyncPaused?: () => void | Promise<void>;
   onRemoteVaultUnavailable?: (
@@ -99,7 +99,8 @@ export class SyncController {
     ...this.deps.runtime,
     diagnostics: this.deps.diagnostics,
     canSync: () => !this.serverPaused &&
-      !this.deps.compatibility.isUpdateRequired() && this.hasAuthenticatedVaultSession(),
+      !this.deps.compatibility.isSyncBlocked() && this.hasAuthenticatedVaultSession(),
+    onServerConfirmed: (base, protocol) => this.deps.compatibility.confirmServer(base, protocol),
     onSyncError: (error, phase) => this.handleSyncError(error, phase),
     notifySyncConflict: (event) => this.notifySyncConflict(event),
     notifyRollbackDetected: (event) => this.notifyRollbackDetected(event),
@@ -419,15 +420,15 @@ export class SyncController {
       throw new Error(`Connect and sign in before ${action}.`);
     }
     const { compatibility } = this.deps;
-    if (compatibility.isUpdateRequired()) {
-      throw new Error(compatibility.getUpdateRequiredMessage());
+    if (compatibility.isSyncBlocked()) {
+      throw new Error(compatibility.getSyncBlockedMessage());
     }
     try {
       return await request(this.syncRuntime.history);
     } catch (error) {
       // Paused history uses an isolated socket that bypasses onSyncError.
       if (!compatibility.handleCompatibilityError(error)) throw error;
-      throw Object.assign(new Error(compatibility.getUpdateRequiredMessage()), { cause: error });
+      throw Object.assign(new Error(compatibility.getSyncBlockedMessage()), { cause: error });
     }
   }
 

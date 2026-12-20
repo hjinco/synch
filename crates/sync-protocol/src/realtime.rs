@@ -10,7 +10,7 @@ mod version;
 pub use capabilities::{Capabilities, Deployment};
 pub use compatibility::{
     DeploymentState, LocalEdits, NegotiatedSession, RELEASE_ROLLOUT, ReadSource, Rollout,
-    SyncProtocol,
+    SyncProtocol, UpgradeGrace, rollout,
 };
 pub use protocol::*;
 use serde::Serialize;
@@ -227,11 +227,8 @@ impl<T> Session<T> {
         if self.negotiated.is_some() {
             return Err(Fault::invalid("sync websocket already completed hello"));
         }
-        let session = NegotiatedSession::select(
-            Capabilities::from_hello(self.deployment, body),
-            self.rollout,
-            self.deployment_state,
-        )?;
+        let session =
+            NegotiatedSession::select(self.deployment, body, self.rollout, self.deployment_state)?;
         let cursor = integer(&body["cursor"])
             .ok_or_else(|| Fault::invalid("sync websocket returned invalid cursor"))?;
         self.storage(body, true)?;

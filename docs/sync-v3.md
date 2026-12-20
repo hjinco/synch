@@ -17,8 +17,7 @@ save or deletion before reconnecting to both v2 and v3 servers.
 
 ### Self-hosted upgrade grace period
 
-**Required before v3 launch.** Implement and test the grace period in the
-plugin and CLI. Synch API **2026.12.15** is the first version that supports
+Synch API **2026.12.15** is the first version that supports
 v3. Allow **one calendar month** from the release of the v3-compatible
 plugin for self-hosted operators to upgrade. Publish the deadline with that
 release. Enforce the v3 minimum in the first plugin release after the grace
@@ -32,15 +31,19 @@ its compatibility policy when the date passes.
 | Supported self-hosted v2 server | Continue v2 reads and writes with an upgrade notice | Pause sync with `server_update_required` and preserve local edits |
 
 For eligible v2 servers, show a persistent, non-blocking notice in
-sync settings and a warning in the CLI. Include the required server
-version, deadline and upgrade instructions. Make clear that sync still
-works and that users should update the plugin and CLI on every device
-before upgrading the server.
+sync settings and a warning in the CLI. Explain that sync still works
+and ask users to update the server to the latest version by the deadline.
+Keep the minimum API version internal. The server enforces client version
+requirements separately.
+
+Only show server upgrade instructions for self-hosted URLs. If a Managed
+server fails the compatibility check, pause sync and offer a retry. Keep
+the plugin update prompt for client version errors.
 
 Keep protocol names such as `v2` and `v3` internal. In settings, CLI output,
-errors, release notes and guide URLs, use the server release number and
-describe the action users need to take. Distinguish an upcoming update
-from a sync pause. Verify that neither notice exposes a protocol name.
+errors, release notes and guide URLs, describe the action users need to
+take. Distinguish an upcoming update from a sync pause. Verify that neither
+notice exposes a protocol name.
 
 Link directly to the [upgrade guide](server-upgrade.md) on GitHub under
 `https://github.com/hjinco/synch/blob/main/docs/`. Use the plugin locale
@@ -52,9 +55,11 @@ for the CLI and as the fallback. Each guide links to all translations.
 
 Test both clients against a supported v2 server, then upgrade that server
 without changing its address. Verify that the notice clears and local
-edits survive. Restart and reconnect. A reported downgrade, missing or
-malformed API version, or a Managed URL must never reopen v2. After the
-grace period, verify that a paused client resumes after the server upgrade.
+edits survive. Restart and reconnect. Older self-hosted servers can omit
+`apiVersion` from the handshake. Accept an absent field only during grace
+and only before that deployment has used v3. Reject malformed values,
+including explicit null. A downgrade or a Managed URL must never reopen v2.
+After the grace period, verify that a paused client resumes after the server upgrade.
 
 ## Server cutover
 
@@ -71,8 +76,10 @@ to close unidentified clients with `4406 update_required`. Revalidate
 open sessions before accepting further operations at cutover.
 
 Configure [RELEASE_ROLLOUT](../crates/sync-protocol/src/realtime/compatibility.rs)
-with `first_v3` set to `2026.12.15` and a separate minimum for supported
-self-hosted v2 servers. Raise [MIN_SUPPORTED_API_VERSION](../crates/sync-protocol/src/realtime/version.rs)
+with `first_v3` set to `2026.12.15`. Set `self_hosted_grace` to
+`UpgradeGrace::new` with the minimum supported reported legacy version and
+the actual plugin release date. Remove it in the first release after grace.
+The global minimum always takes precedence, even for an absent field. Raise [MIN_SUPPORTED_API_VERSION](../crates/sync-protocol/src/realtime/version.rs)
 to the v3 minimum only after the [grace period](#self-hosted-upgrade-grace-period).
 
 ### Legacy operations at cutover

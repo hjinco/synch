@@ -19,6 +19,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   await mkdir(vault);
   await writeFile(join(data, "credentials.json"), JSON.stringify({ apiBaseUrl: baseUrl, sessionToken }), { mode: 0o600 });
 
+  let stderr = "";
   type Faults = { offlineScan?: boolean; cancel?: boolean; diskFull?: "open" | "append" | "install"; expectedError?: string };
   async function command(args: string[], { offlineScan, cancel, diskFull, expectedError }: Faults = {}) {
     const child = spawn(bin, ["--vault", vault, ...args], {
@@ -41,6 +42,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
     child.stdin.end(args[0] === "vault" ? "sync e2e vault password\n" : "");
     const failure = cancel ? "Cancelled fixed transfer" : expectedError;
     const status = await done;
+    stderr = error;
     expect(status, error + output).toBe(failure ? 1 : 0);
     if (failure) expect(error).toContain(failure);
     expect(error.includes("Download deferred: insufficient local disk space.")).toBe(!!diskFull);
@@ -57,6 +59,7 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   await command(["vault", "connect", "--vault-id", remoteVaultId]);
   const file = join(vault, "large.png");
   return {
+    get stderr() { return stderr; },
     async seed() {
       const hash = createHash("sha256");
       const stream = await open(file, "wx");
@@ -84,6 +87,9 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
     text: (name: string) => readFile(join(vault, name), "utf8"),
     write: (name: string, value: string) => writeFile(join(vault, name), value),
     remove: (name: string) => rm(join(vault, name)),
+    async blockedSync(expectedError: string) {
+      return report(await command(["sync"], { expectedError }));
+    },
     async offlineScan() {
       return report(await command(["sync"], { offlineScan: true, expectedError: "Stopped before connecting" }));
     },

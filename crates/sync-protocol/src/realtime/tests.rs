@@ -347,15 +347,50 @@ fn a_second_hello_cannot_replace_the_negotiated_protocol_or_policy() {
 }
 
 #[test]
-fn rollout_requires_a_confirmed_release_and_limits_v2_to_eligible_deployments() {
+fn missing_version_only_allows_self_hosted_servers_during_grace_before_cutover() {
+    let mut ack = frames()["helloAck"].take();
+    ack.as_object_mut().unwrap().remove("apiVersion");
+    for deployment in [
+        Deployment::SelfHosted,
+        Deployment::Managed,
+        Deployment::Unknown,
+    ] {
+        for saved in [
+            DeploymentState::Unknown,
+            DeploymentState::V2,
+            DeploymentState::V3,
+        ] {
+            for grace in [None, Some(UpgradeGrace::new("2026.12.14", 2026, 12, 15))] {
+                let rollout = Rollout {
+                    first_v3: "2026.12.15",
+                    self_hosted_grace: grace,
+                };
+                let selected = NegotiatedSession::select(deployment, &ack, Some(rollout), saved);
+                if deployment == Deployment::SelfHosted
+                    && saved != DeploymentState::V3
+                    && grace.is_some()
+                {
+                    assert_eq!(selected.unwrap().protocol, SyncProtocol::V2);
+                } else {
+                    assert!(
+                        matches!(selected, Err(Fault::Server { code, .. }) if code == "server_update_required")
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rollout_limits_legacy_sync_to_eligible_deployments() {
     use Deployment::*;
     use SyncProtocol::*;
     let grace = Rollout {
         first_v3: "2027.01.01.10",
-        self_hosted_v2_minimum: Some("2026.12.15"),
+        self_hosted_grace: Some(crate::realtime::UpgradeGrace::new("2026.12.15", 2027, 1, 1)),
     };
     let required = Rollout {
-        self_hosted_v2_minimum: None,
+        self_hosted_grace: None,
         ..grace
     };
     for (deployment, release, policy, expected) in [

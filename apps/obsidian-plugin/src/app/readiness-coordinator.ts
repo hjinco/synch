@@ -19,7 +19,7 @@ export interface SynchReadinessCoordinatorDeps {
   sessionStore: SynchPluginSessionStore;
   signal: AbortSignal;
   waitForStartup: () => Promise<boolean>;
-  isUpdateRequired: () => boolean;
+  isSyncBlocked: () => boolean;
   refreshAuthReadiness: () => Promise<AuthReadiness>;
   isSyncEnabled: () => boolean;
   clearSyncTokenState: () => void;
@@ -142,7 +142,7 @@ export class SynchReadinessCoordinator {
     const connection = this.connection;
     const { signal } = connection.lifetime;
     if (!await this.deps.waitForStartup() || signal.aborted) return;
-    if (this.deps.isUpdateRequired()) {
+    if (this.deps.isSyncBlocked()) {
       this.deps.syncController.stopAutoSyncAndMarkNotReady();
       return;
     }

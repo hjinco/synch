@@ -74,13 +74,21 @@ impl Io {
 impl channel::Host for Io {
     type Error = Error;
     type Body = Value;
-    type Errors = ();
+    type Errors = realtime::Deployment;
     type Cancel = AbortHandle;
-    fn connection(_: &(), message: &str) -> Error {
+    fn connection(_: &Self::Errors, message: &str) -> Error {
         Error::Connection(message.into())
     }
-    fn fault(_: &(), e: realtime::Fault) -> Error {
-        e.into()
+    fn fault(deployment: &Self::Errors, fault: realtime::Fault) -> Error {
+        match fault {
+            realtime::Fault::Server { code, .. }
+                if *deployment == realtime::Deployment::SelfHosted
+                    && code == "server_update_required" =>
+            {
+                Error::SelfHostedUpdateRequired
+            }
+            other => other.into(),
+        }
     }
     async fn confirm_deployment(
         &self,
@@ -264,11 +272,11 @@ impl Socket {
                     channel: weak.clone(),
                     events: Box::new(events),
                     tasks: tasks.clone(),
-                    access,
+                    access: access.clone(),
                     renewal: RefCell::default(),
                     heartbeat: RefCell::default(),
                 },
-                (),
+                deployment,
                 deployment,
             )
         });
@@ -312,6 +320,20 @@ impl Socket {
             }
         });
         ch.open(async { Ok(None) }, hello).await?;
+        // Only a confirmed self-hosted session qualifies. Reconnects and
+        // isolated sockets share the same Access for the life of a command.
+        if access.cli_version.is_some()
+            && deployment == realtime::Deployment::SelfHosted
+            && ch.deployment_state() == realtime::DeploymentState::V2
+            && let Some(grace) = realtime::rollout().and_then(|p| p.self_hosted_grace)
+            && !access.upgrade_warned.replace(true)
+        {
+            eprintln!(
+                "Warning: Sync still works. Update the Synch server to the latest version by {}. {}",
+                grace.deadline(),
+                crate::error::SERVER_GUIDE
+            );
+        }
         Ok(Self(ch))
     }
     pub async fn request(&self, kind: Request, input: Value) -> Result<Value> {
@@ -364,5 +386,30 @@ impl connection::Socket for Socket {
                 }
             }),
         )
+    }
+}
+
+#[test]
+fn only_self_hosted_connections_show_server_upgrade_instructions() {
+    use realtime::Deployment::{Managed, SelfHosted, Unknown};
+    use sync_runtime::scheduler::errors::Kind;
+
+    for deployment in [Managed, Unknown, SelfHosted] {
+        let fault = realtime::Fault::Server {
+            code: "server_update_required".into(),
+            message: "Update the Synch server to 2026.12.15".into(),
+        };
+        let error = <Io as channel::Host>::fault(&deployment, fault);
+        assert_eq!(error.kind(), Some(Kind::UpdateRequired));
+        let text = error.to_string();
+        assert!(!text.contains("2026.12.15"));
+        for expected in [
+            "latest version",
+            "server_update_required",
+            crate::error::SERVER_GUIDE,
+        ] {
+            assert_eq!(text.contains(expected), deployment == SelfHosted);
+        }
+        assert!(text.contains("Local edits are preserved"));
     }
 }

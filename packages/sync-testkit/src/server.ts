@@ -31,16 +31,19 @@ export async function freePort(): Promise<number> {
 }
 
 export function startServer(runtime: Runtime, checkoutRoot = defaultRoot, template?: string): Promise<TestServer> {
-  return launchServer(runtime, checkoutRoot, template, false);
+  return launchServer(runtime, checkoutRoot, template);
 }
 
 // Restart the same self-hosted vault on the same origin. Only the advertised
 // version changes. All processes use the checkout's API.
-export function startUpgradeServer() {
-  return launchServer("node", defaultRoot, undefined, true);
+export function startUpgradeServer(previous: LegacyServer = "versioned") {
+  return launchServer("node", defaultRoot, undefined, previous);
 }
 
-async function launchServer(runtime: Runtime, checkoutRoot: string, template: string | undefined, legacy: boolean) {
+type LegacyServer = "versioned" | "unversioned";
+
+async function launchServer(runtime: Runtime, checkoutRoot: string, template: string | undefined, previousVersion?: LegacyServer) {
+  let legacy = previousVersion !== undefined;
   const apiRoot = path.join(checkoutRoot, "apps/api");
   const port = await freePort();
   const directory = await mkdtemp(path.join(tmpdir(), `synch-sync-e2e-${runtime}-`));
@@ -87,7 +90,9 @@ async function launchServer(runtime: Runtime, checkoutRoot: string, template: st
         // No changes to the checkout or production version selection.
         const preload = path.join(directory, "previous.cjs");
         const metadata = JSON.stringify(path.join(apiRoot, "metadata.json"));
-        await writeFile(preload, "require(" + metadata + ").version = '2026.12.14';\n");
+        await writeFile(preload, previousVersion === "unversioned"
+          ? "delete require(" + metadata + ").version;\n"
+          : "require(" + metadata + ").version = '2026.12.14';\n");
         child = node(["--require", preload]);
         restart = async previous => {
           await stop();

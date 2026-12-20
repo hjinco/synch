@@ -213,8 +213,9 @@ export default class SynchPlugin extends Plugin {
   }
 
   private refreshUi(): void {
-    if (this.startupSyncNotice && this.controller?.getSyncState() === "update_required") {
-      this.hideStartupSyncNotice();
+    if (this.startupSyncNotice) {
+      const state = this.controller?.getSyncState();
+      if (state === "update_required" || state === "paused") this.hideStartupSyncNotice();
     }
     this.settingsTab?.refresh();
     this.refreshStatusIndicators();

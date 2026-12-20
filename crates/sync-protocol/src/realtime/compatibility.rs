@@ -33,7 +33,7 @@ impl LocalEdits {
 
 impl SyncProtocol {
     pub fn in_grace() -> bool {
-        rollout().is_some_and(|policy| policy.self_hosted_v2_minimum.is_some())
+        rollout().is_some_and(|policy| policy.self_hosted_grace.is_some())
     }
 
     /// Only a grace-period build needs the deployment registry to choose
@@ -109,22 +109,53 @@ impl DeploymentState {
         let Some(policy) = release else {
             return Some(SyncProtocol::V2);
         };
-        if deployment == Deployment::Managed || policy.self_hosted_v2_minimum.is_none() {
+        if deployment == Deployment::Managed || policy.self_hosted_grace.is_none() {
             return Some(SyncProtocol::V3);
         }
         (self == Self::V2).then_some(SyncProtocol::V2)
     }
 }
 
-/// Both bounds are inclusive. The v2 minimum applies only to self-hosted
-/// deployments without a recorded cutover during the grace period.
+/// A release-time policy. The deadline is informational, never a device clock gate.
+#[derive(Clone, Copy, Debug)]
+pub struct UpgradeGrace {
+    minimum: &'static str,
+    release: chrono::NaiveDate,
+}
+
+impl UpgradeGrace {
+    pub const fn new(minimum: &'static str, year: i32, month: u32, day: u32) -> Self {
+        Self {
+            minimum,
+            release: chrono::NaiveDate::from_ymd_opt(year, month, day)
+                .expect("Invalid plugin release date"),
+        }
+    }
+
+    pub fn deadline(self) -> String {
+        self.release
+            .checked_add_months(chrono::Months::new(1))
+            .expect("Invalid upgrade deadline")
+            .to_string()
+    }
+
+    // Old self-hosted releases omit apiVersion entirely. A present but
+    // unparseable value cannot establish compatibility.
+    fn supports(self, reported: Option<&serde_json::Value>, actual: Option<ApiVersion>) -> bool {
+        reported.is_none() || version::check(actual, self.minimum).is_ok()
+    }
+}
+
+/// The legacy floor applies only during grace and never overrides MIN_SUPPORTED_API_VERSION.
 #[derive(Clone, Copy, Debug)]
 pub struct Rollout {
     pub first_v3: &'static str,
-    pub self_hosted_v2_minimum: Option<&'static str>,
+    pub self_hosted_grace: Option<UpgradeGrace>,
 }
 
-// Wait for the published release and durable per-deployment cutover tracking.
+// Keep production defaults until release checks pass. For the transition
+// release, set first_v3 to 2026.12.15 and supply the plugin publication date.
+// In the next release after one month, remove self_hosted_grace.
 #[cfg(not(synch_fixed_e2e))]
 pub const RELEASE_ROLLOUT: Option<Rollout> = None;
 
@@ -132,7 +163,7 @@ pub const RELEASE_ROLLOUT: Option<Rollout> = None;
 #[cfg(synch_fixed_e2e)]
 pub const RELEASE_ROLLOUT: Option<Rollout> = Some(Rollout {
     first_v3: "2026.12.15",
-    self_hosted_v2_minimum: None,
+    self_hosted_grace: None,
 });
 
 // Only the isolated upgrade fixture runs a client in the grace period.
@@ -147,11 +178,11 @@ pub fn fixed_grace(enabled: bool) {
     GRACE.set(enabled);
 }
 
-pub(super) fn rollout() -> Option<Rollout> {
+pub fn rollout() -> Option<Rollout> {
     #[cfg(synch_fixed_e2e)]
     if GRACE.get() {
         return RELEASE_ROLLOUT.map(|policy| Rollout {
-            self_hosted_v2_minimum: Some("2026.12.14"),
+            self_hosted_grace: Some(UpgradeGrace::new("2026.12.14", 2026, 12, 15)),
             ..policy
         });
     }
@@ -166,34 +197,34 @@ pub struct NegotiatedSession {
 
 impl NegotiatedSession {
     pub(super) fn select(
-        capabilities: Capabilities,
+        deployment: Deployment,
+        hello: &serde_json::Value,
         rollout: Option<Rollout>,
         state: DeploymentState,
     ) -> Result<Self, Fault> {
+        let capabilities = Capabilities::from_hello(deployment, hello);
         let actual = capabilities.api_version;
         if let Some(minimum) = MIN_SUPPORTED_API_VERSION {
             version::check(actual, minimum)?;
         }
         let protocol = match rollout {
             None if state == DeploymentState::V3 => {
-                return Err(Fault::invalid(
-                    "Recorded v3 deployment requires a v3 release",
-                ));
+                return Err(Fault::invalid("Update Synch to connect to this server"));
             }
             None => SyncProtocol::V2,
             Some(policy) => {
                 let threshold = ApiVersion::parse(policy.first_v3)
-                    .ok_or_else(|| Fault::invalid("Invalid v3 API release"))?;
+                    .ok_or_else(|| Fault::invalid("Invalid server release threshold"))?;
                 if actual.is_some_and(|v| v >= threshold) {
                     SyncProtocol::V3
                 } else if state != DeploymentState::V3
                     && capabilities.deployment == Deployment::SelfHosted
-                    && let Some(floor) = policy.self_hosted_v2_minimum
-                    && version::check(actual, floor).is_ok()
+                    && let Some(grace) = policy.self_hosted_grace
+                    && grace.supports(hello.get("apiVersion"), actual)
                 {
                     SyncProtocol::V2
                 } else {
-                    return Err(version::update_required(policy.first_v3));
+                    return Err(version::update_required());
                 }
             }
         };
@@ -218,6 +249,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upgrade_deadline_is_one_calendar_month_from_the_plugin_release() {
+        for (year, month, day, expected) in [
+            (2026, 12, 15, "2027-01-15"),
+            (2027, 1, 31, "2027-02-28"),
+            (2028, 1, 31, "2028-02-29"),
+        ] {
+            assert_eq!(
+                UpgradeGrace::new("2026.12.14", year, month, day).deadline(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn stored_state_is_monotonic_and_rejects_unknown_encodings() {
         use DeploymentState::*;
         for (state, encoded) in [(Unknown, "unknown"), (V2, "v2"), (V3, "v3")] {
@@ -239,10 +284,10 @@ mod tests {
         use DeploymentState::{Unknown, V2, V3};
         let grace = Rollout {
             first_v3: "2027.01.01",
-            self_hosted_v2_minimum: Some("2026.12.15"),
+            self_hosted_grace: Some(crate::realtime::UpgradeGrace::new("2026.12.15", 2027, 1, 1)),
         };
         let required = Rollout {
-            self_hosted_v2_minimum: None,
+            self_hosted_grace: None,
             ..grace
         };
         let v2 = Some(SyncProtocol::V2);

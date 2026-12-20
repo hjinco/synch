@@ -1,6 +1,6 @@
 import Dexie from "dexie/dist/dexie.mjs";
 
-type Protocol = "v2" | "v3";
+export type Protocol = "v2" | "v3";
 
 function deploymentKey(base: string): string {
   const url = new URL(base);

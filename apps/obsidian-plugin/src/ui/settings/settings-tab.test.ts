@@ -1,6 +1,7 @@
 import type { Setting as ObsidianSetting, SettingGroup, SettingDefinitionItem } from "obsidian";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
+import * as browser from "../../adapters/external-browser";
 import { t } from "../../i18n";
 import {
   Setting,
@@ -14,6 +15,7 @@ import {
   getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
+  setLanguage,
   setRequestUrlMock,
 } from "../../test-stubs/obsidian";
 import type { AppWithSettings } from "../contracts";
@@ -114,12 +116,67 @@ describe("SynchSettingTab", () => {
     expect(buttonTexts()).not.toContain(t("sync.start"));
   });
 
-  it("shows server update instructions without a Community plugins button", () => {
-    const message = t("plugin.serverUpdateRequired", { version: "2026.12.13" });
+  it.each([
+    ["fr", "server-upgrade.md"],
+    ["ko-KR", "i18n/server-upgrade.ko.md"],
+    ["ja", "i18n/server-upgrade.ja.md"],
+    ["de", "i18n/server-upgrade.de.md"],
+    ["zh-CN", "i18n/server-upgrade.zh-CN.md"],
+    ["zh-Hant", "i18n/server-upgrade.zh-TW.md"],
+  ])("links to the server guide for %s without disabling sync", async (locale, path) => {
+    setLanguage(locale);
+    const open = vi.spyOn(browser, "openExternalUrl").mockImplementation(() => {});
+    onTestFinished(() => { open.mockRestore(); });
+    const deadline = "2027-01-15";
+    const message = t("plugin.serverUpdateRecommended", { deadline });
     openConnectedSettingsTab({
+      getApiBaseUrl: () => "https://sync.example.org",
+      getServerCompatibilityStatus: () => ({ state: "server_update_recommended", currentVersion: "1.0.0", message }),
+    });
+    expect(getSettingDescriptions()).toContain(message);
+    expect(message).toContain(deadline);
+    for (const notice of [message, t("plugin.serverUpdateRequired")]) {
+      expect(notice).toMatch(/latest version|최신 버전|最新版|neueste Version/);
+      expect(notice).not.toMatch(/\bv[23]\b|CLI|plugin|플러그인|\d{4}\.\d{2}\.\d{2}/i);
+    }
+    expect(buttonTexts()).toContain(t("sync.stop"));
+    expect(buttonTexts()).not.toContain(t("plugin.retryServer"));
+    expect(buttonTexts()).not.toContain(t("plugin.openCommunityPlugins"));
+    await findButton(t("plugin.serverGuide"))?.click();
+    expect(open).toHaveBeenCalledWith(`https://github.com/hjinco/synch/blob/main/docs/${path}`);
+  });
+
+  it("offers a retry without server or plugin update instructions when Cloud is unavailable", async () => {
+    const syncNow = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      syncNow,
+      getApiBaseUrl: () => "https://api.synch.run",
+      getServerCompatibilityStatus: () => ({
+        state: "sync_unavailable", currentVersion: "1.0.0", message: t("sync.unavailable"),
+      }),
+    });
+    expect(getSettingNames()).toContain(t("sync.paused"));
+    expect(getSettingDescriptions()).toContain(t("sync.unavailable"));
+    expect(getSettingNames()).not.toContain(t("plugin.serverUpdate"));
+    expect(buttonTexts()).not.toContain(t("plugin.serverGuide"));
+    expect(buttonTexts()).not.toContain(t("plugin.openCommunityPlugins"));
+    await findButton(t("plugin.retryServer"))?.click();
+    expect(syncNow).toHaveBeenCalledOnce();
+  });
+
+  it("shows server update instructions without a Community plugins button", async () => {
+    const syncNow = vi.fn(async () => {});
+    const message = t("plugin.serverUpdateRequired");
+    openConnectedSettingsTab({
+      syncNow,
+      getApiBaseUrl: () => "https://sync.example.org",
       getServerCompatibilityStatus: () => ({ state: "server_update_required", currentVersion: "0.7.0", message }),
     });
     expect(getSettingDescriptions()).toContain(message);
+    expect(getSettingDescriptions()).toContain(t("sync.localEditsPreserved"));
+    expect(buttonTexts()).toContain(t("plugin.serverGuide"));
+    await findButton(t("plugin.retryServer"))?.click();
+    expect(syncNow).toHaveBeenCalledOnce();
     expect(buttonTexts()).not.toContain(t("plugin.openCommunityPlugins"));
     expect(buttonTexts()).not.toContain(t("sync.start"));
   });

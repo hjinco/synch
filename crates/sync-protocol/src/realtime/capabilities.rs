@@ -15,7 +15,7 @@ impl Deployment {
             return Self::Unknown;
         };
         const MANAGED: &str = "api.synch.run";
-        let host = host.to_ascii_lowercase();
+        let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
         if host
             .strip_suffix(MANAGED)
             .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
@@ -31,8 +31,7 @@ impl Deployment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     pub deployment: Deployment,
-    /// Unconfirmed releases are tolerated by today's client. They cannot
-    /// establish eligibility for the future self-hosted v2 grace period.
+    /// Selection checks field presence on the original hello separately.
     pub api_version: Option<ApiVersion>,
     pub presence: bool,
 }
@@ -52,6 +51,7 @@ fn deployment_uses_the_same_domain_boundary_as_plugin_settings() {
     for host in [
         "api.synch.run",
         "Preview.API.SYNCH.RUN",
+        "api.synch.run.",
         "a.b.api.synch.run",
     ] {
         assert_eq!(Deployment::from_hostname(Some(host)), Deployment::Managed);

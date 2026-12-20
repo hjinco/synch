@@ -107,13 +107,13 @@ export class SynchPluginController implements SynchSettingsController {
     refreshUi: () => {
       this.refreshUi();
     },
-    onUpdateRequired: () => {
-      this.syncController.suspendVaultEvents();
+    onSyncBlocked: () => {
+      if (this.getServerCompatibilityStatus().state === "update_required") {
+        this.syncController.suspendVaultEvents();
+      }
       this.syncController.stopAutoSyncAndMarkNotReady();
     },
-    notify: (message, timeout) => {
-      new Notice(message, timeout);
-    },
+    notify: (message, timeout) => new Notice(message, timeout),
   });
   private readonly organizationRoleService = new SynchOrganizationRoleService({
     getOrganizationId: () => this.remoteVaultManager.getActiveSession()?.summary.organizationId,
@@ -245,7 +245,7 @@ export class SynchPluginController implements SynchSettingsController {
     signal: this.lifetime.signal,
     onStoreReady: () => this.versionHistoryController.updateStoreAvailability("ready"),
     waitForStartup: () => this.waitForStartup(),
-    isUpdateRequired: () => this.updateService.isUpdateRequired(),
+    isSyncBlocked: () => this.updateService.isSyncBlocked(),
     refreshAuthReadiness: async () => await this.authManager.refreshReadiness(),
     isSyncEnabled: () => this.isSyncEnabled(),
     clearSyncTokenState: () => {
@@ -312,6 +312,7 @@ export class SynchPluginController implements SynchSettingsController {
     await this.sessionStore.migrateLegacySecrets();
     await this.sessionStore.loadStoredRemoteVaultKeySecret();
     this.initializeSettings();
+    await this.updateService.restoreServerNotice();
     const storedConnection = await this.syncController.readStoredConnection();
     this.sessionStore.setStoredRemoteVaultId(storedConnection?.remoteVaultId ?? null);
     if (!this.hasConnectedRemoteVault()) this.syncController.discardVaultEvents();
@@ -338,6 +339,7 @@ export class SynchPluginController implements SynchSettingsController {
 
   async stop(): Promise<void> {
     this.lifetime.abort();
+    this.updateService.resetServerCompatibility();
     this.syncController.suspendVaultEvents();
     this.diagnosticsUnsubscribe?.();
     this.diagnosticsUnsubscribe = null;
@@ -352,7 +354,7 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   registerVaultEvents(): void {
-    if (this.updateService.isUpdateRequired()) {
+    if (this.updateService.isSyncBlocked()) {
       return;
     }
 
@@ -446,7 +448,8 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   getSyncState(): SynchSyncState {
-    if (this.updateService.isUpdateRequired()) {
+    if (this.getServerCompatibilityStatus().state === "sync_unavailable") return "paused";
+    if (this.updateService.isSyncBlocked()) {
       return "update_required";
     }
 
@@ -511,8 +514,8 @@ export class SynchPluginController implements SynchSettingsController {
     }
 
     if (!await this.waitForStartup() || request !== this.syncEnabledRequest) return;
-    if (this.updateService.isUpdateRequired()) {
-      new Notice(this.updateService.getUpdateRequiredMessage());
+    if (this.updateService.isSyncBlocked()) {
+      new Notice(this.updateService.getSyncBlockedMessage());
       this.syncController.stopAutoSyncAndMarkNotReady();
       this.refreshUi();
       return;
@@ -577,6 +580,13 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   async syncNow(): Promise<void> {
+    const { state } = this.getServerCompatibilityStatus();
+    if (state === "server_update_required" || state === "sync_unavailable") {
+      this.updateService.resetServerCompatibility();
+      this.refreshUi();
+      await this.ensureAutoSyncState();
+      return;
+    }
     await this.readinessCoordinator.runWhenReady(() => this.syncController.syncNow());
   }
 
@@ -710,6 +720,7 @@ export class SynchPluginController implements SynchSettingsController {
       this.readinessCoordinator.connectionChanged("vault");
       this.updateService.clearCommunityPluginUpdateStatus();
       this.updateService.resetServerCompatibility();
+      await this.updateService.restoreServerNotice();
       this.refreshUi();
     }
   }

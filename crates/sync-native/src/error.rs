@@ -5,10 +5,14 @@ use sync_runtime::{
     store::Invalid,
 };
 
+pub(crate) const SERVER_GUIDE: &str =
+    "https://github.com/hjinco/synch/blob/main/docs/server-upgrade.md";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
     Local(String),
     Connection(String),
+    SelfHostedUpdateRequired,
     Remote {
         code: String,
         message: String,
@@ -29,6 +33,7 @@ impl Error {
     pub fn kind(&self) -> Option<Kind> {
         match self {
             Self::Connection(_) => Some(Kind::Connection),
+            Self::SelfHostedUpdateRequired => Some(Kind::UpdateRequired),
             Self::Unavailable(_) => Some(Kind::Unavailable),
             Self::History => Some(Kind::History),
             Self::Dependencies(ids) => Some(Kind::Dependencies(ids.clone())),
@@ -59,6 +64,13 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Connection(s) | Self::Local(s) | Self::Unavailable(s) => f.write_str(s),
+            Self::SelfHostedUpdateRequired => write!(
+                f,
+                "server_update_required: Update the Synch server to the latest version to resume sync. Local edits are preserved. {SERVER_GUIDE}"
+            ),
+            Self::Remote { code, .. } if code == "server_update_required" => {
+                f.write_str("Sync is unavailable. Try again later. Local edits are preserved.")
+            }
             Self::Remote { message, code, .. } => write!(f, "{code}: {message}"),
             Self::Dependencies(_) => f.write_str("Waiting for pending path owners"),
             Self::History => f.write_str("Local sync history is ahead of the remote vault"),

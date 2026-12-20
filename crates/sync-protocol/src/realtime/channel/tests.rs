@@ -680,7 +680,7 @@ fn only_typed_v3_commits_can_write_on_v3_and_never_on_v2() {
     let (channel, trace) = setup_with_policy(
         Some(Rollout {
             first_v3: "2027.01.01",
-            self_hosted_v2_minimum: None,
+            self_hosted_grace: None,
         }),
         DeploymentState::Unknown,
     );
@@ -731,7 +731,7 @@ fn confirmed_cutover_survives_reconnects_and_rejects_downgrades_during_grace() {
     use serde_json::json;
     let grace = crate::realtime::Rollout {
         first_v3: "2027.01.01",
-        self_hosted_v2_minimum: Some("2026.12.15"),
+        self_hosted_grace: Some(crate::realtime::UpgradeGrace::new("2026.12.15", 2027, 1, 1)),
     };
     let connect = |saved: DeploymentState, version: Value, invalid: Option<&str>| {
         let stored = serde_json::to_string(&saved).unwrap();
@@ -794,7 +794,7 @@ fn storage_must_confirm_the_protocol_before_any_sync_work_starts() {
     use DeploymentState::*;
     let grace = crate::realtime::Rollout {
         first_v3: "2027.01.01",
-        self_hosted_v2_minimum: Some("2026.12.15"),
+        self_hosted_grace: Some(crate::realtime::UpgradeGrace::new("2026.12.15", 2027, 1, 1)),
     };
     for (version, stored, expected) in [
         ("2026.12.15", Ok(V3), "server_update_required"),

@@ -93,7 +93,8 @@ export function buildSynchSettingDefinitions(
     getServerDeployment(controller.getApiBaseUrl()) === "official_cloud";
   const isDeviceLoginInProgress = controller.isDeviceLoginInProgress();
   const serverCompatibility = controller.getServerCompatibilityStatus();
-  const syncBlocked = serverCompatibility.state !== "idle";
+  const syncBlocked = serverCompatibility.state !== "idle" &&
+    serverCompatibility.state !== "server_update_recommended";
   const requestRefresh = (): void => host.requestRefresh();
 
   // Kick off the update check here, not in the update row's render callback:
@@ -178,13 +179,20 @@ export function buildSynchSettingDefinitions(
   }
 
   if (syncBlocked) {
-    const compatibilityMessage = serverCompatibility.message;
+    const compatibilityMessage = serverCompatibility.state === "server_update_required"
+      ? t("sync.localEditsPreserved")
+      : serverCompatibility.message;
     definitions.push({
       name: t("sync.paused"),
       aliases: hasConnectedRemoteVault ? [t("sync.disconnect"), t("vault.disconnect")] : [],
       render: (setting) => {
         populateSyncPausedSetting(setting, compatibilityMessage);
         if (hasConnectedRemoteVault) {
+          if (serverCompatibility.state === "sync_unavailable") {
+            setting.addButton(button => button
+              .setButtonText(t("plugin.retryServer"))
+              .onClick(() => controller.syncNow()));
+          }
           addVaultDisconnectButton(setting, controller, requestRefresh);
         }
       },

@@ -169,8 +169,8 @@ impl<H: Host> Channel<H> {
         }
         self.state.borrow_mut().deployment_state = observed.merge(stored);
         let fault = match (observed, stored, self.state.borrow().rollout) {
-            (DeploymentState::V2, DeploymentState::V3, Some(policy)) => {
-                super::version::update_required(policy.first_v3)
+            (DeploymentState::V2, DeploymentState::V3, Some(_)) => {
+                super::version::update_required()
             }
             _ => Fault::invalid("Failed to persist the negotiated sync protocol"),
         };
