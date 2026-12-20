@@ -16,6 +16,7 @@ import {
   populateDeletedFilesSetting,
   populateFolderRuleRow,
   populateFolderRuleSetting,
+  populateImportSetupUriSetting,
   populatePluginUpdateSetting,
   populateServerModeSetting,
   populateServerUrlSetting,
@@ -148,6 +149,18 @@ export function buildSynchSettingDefinitions(
         render: (setting) => host.serverVersion.render(setting, apiBaseUrl),
       });
     }
+    if (!isDeviceLoginInProgress) {
+      serverItems.push({
+        name: t("setupUri.import"),
+        render: (setting) => {
+          populateImportSetupUriSetting(
+            setting,
+            controller,
+            apiBaseUrlOptions.canChangeApiBaseUrl,
+          );
+        },
+      });
+    }
     definitions.push({
       type: "group",
       heading: t("server.heading"),
@@ -254,6 +267,17 @@ export function buildSynchSettingDefinitions(
         aliases: [t("sync.disconnect"), t("vault.disconnect")],
         render: (setting) => {
           populateRemoteVaultSetting(setting, host.app, controller, requestRefresh);
+        },
+      },
+      {
+        name: t("setupUri.export"),
+        desc: t("setupUri.exportDesc"),
+        render: (setting) => {
+          setting.addButton((button) =>
+            button
+              .setButtonText(t("setupUri.export"))
+              .onClick(() => controller.openExportDeviceSetup()),
+          );
         },
       },
     ],

@@ -43,7 +43,8 @@ describe("SynchSettingTab", () => {
     await getButtonComponents()[1]?.click();
 
     expect(cancelDeviceLogin).toHaveBeenCalledTimes(1);
-    expect(findButton(t("auth.signInOnThisDevice"))).toBeTruthy();
+    expect(buttonTexts()).toContain(t("auth.signInOnThisDevice"));
+    expect(buttonTexts()).toContain(t("setupUri.import"));
   });
 
   it("shows the idle sign-in action above server settings and persistent diagnostics when signed out", () => {
@@ -54,11 +55,13 @@ describe("SynchSettingTab", () => {
       t("authentication"),
       t("server.heading"),
       t("server.mode"),
+      t("setupUri.import"),
       t("diagnostics.groupHeading"),
       t("diagnostics.header"),
     ]);
     expect(buttonTexts()).toEqual([
       t("auth.signInOnThisDevice"),
+      t("setupUri.import"),
       t("diagnostics.open"),
     ]);
     expect(getButtonComponents()[0]?.disabled).toBe(false);
@@ -495,6 +498,7 @@ describe("SynchSettingTab", () => {
     expect(getSettingNames()).not.toContain(t("server.url"));
     expect(getTextComponents()).toEqual([]);
     expect(buttonTexts()).not.toContain(t("save"));
+    expect(buttonTexts()).not.toContain(t("setupUri.export"));
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
   });
 
@@ -502,6 +506,29 @@ describe("SynchSettingTab", () => {
     openConnectedSettingsTab({ getApiBaseUrl: () => "https://api.synch.run" });
 
     expect(getSettingNames()).not.toContain(t("server.current"));
+  });
+
+  it("shows Export device setup in the Account group when a vault is connected", async () => {
+    const openExportDeviceSetup = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getApiBaseUrl: () => "https://sync.example.com",
+      openExportDeviceSetup,
+    });
+
+    expect(getSettingNames()).toContain(t("setupUri.export"));
+    await findButton(t("setupUri.export"))?.click();
+    expect(openExportDeviceSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens Import Setup URI from signed-out settings", async () => {
+    const openImportSetupUri = vi.fn(async () => {});
+    openSettingsTab({
+      hasAuthenticatedSession: () => false,
+      openImportSetupUri,
+    });
+
+    await findButton(t("setupUri.import"))?.click();
+    expect(openImportSetupUri).toHaveBeenCalledTimes(1);
   });
 
   it.each([

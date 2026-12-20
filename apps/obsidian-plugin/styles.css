@@ -1840,3 +1840,213 @@ button.synch-conflict-row-name:focus-visible,
   white-space: nowrap;
   width: 1px;
 }
+
+.synch-setup-modal {
+  max-width: 680px;
+  width: min(92vw, 680px);
+}
+
+.synch-setup-title {
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-large);
+  margin: 0 0 1rem;
+  padding-bottom: 0.75rem;
+}
+
+.synch-setup-grid {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+}
+
+@media (max-width: 600px) {
+  .synch-setup-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.synch-setup-col-left,
+.synch-setup-col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.synch-setup-col-left {
+  justify-content: space-between;
+}
+
+.synch-setup-intro {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.45;
+  margin: 0;
+}
+
+.synch-setup-summary {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+}
+
+.synch-setup-summary-row {
+  align-items: center;
+  display: flex;
+  gap: 0.75rem;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.synch-setup-summary-label {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+}
+
+.synch-setup-summary-value {
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.synch-setup-summary-divider {
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.synch-setup-mono {
+  font-family: var(--font-monospace);
+}
+
+.synch-setup-passphrase-row {
+  align-items: stretch;
+  border-top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0;
+}
+
+.synch-setup-passphrase-row .setting-item-info {
+  padding-right: 0;
+}
+
+.synch-setup-passphrase-row .setting-item-control {
+  gap: 0.5rem;
+  justify-content: stretch;
+  width: 100%;
+}
+
+.synch-setup-passphrase-row .setting-item-control input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.synch-setup-security-note {
+  align-items: flex-start;
+  color: var(--text-muted);
+  display: flex;
+  font-size: var(--font-ui-smaller);
+  gap: 0.5rem;
+  line-height: 1.4;
+}
+
+.synch-setup-security-note p {
+  margin: 0;
+}
+
+.synch-setup-security-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 1rem;
+  margin-top: 0.1rem;
+  width: 1rem;
+}
+
+.synch-setup-security-icon svg {
+  height: 1rem;
+  width: 1rem;
+}
+
+.synch-setup-qr-card {
+  align-items: center;
+  aspect-ratio: 1 / 1;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  display: flex;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0.75rem;
+}
+
+.synch-setup-qr-card.is-ready {
+  background: #ffffff;
+  border-color: var(--background-modifier-border);
+  padding: 0.5rem;
+}
+
+.synch-setup-qr-placeholder {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.45;
+  margin: 0;
+  padding: 0.5rem;
+  text-align: center;
+}
+
+.synch-setup-qr-svg {
+  display: block;
+  height: 100%;
+  width: 100%;
+}
+
+.synch-setup-uri-preview {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  overflow: hidden;
+  padding: 0.45rem 0.65rem;
+}
+
+.synch-setup-uri-preview code {
+  color: var(--text-muted);
+  display: block;
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: all;
+  white-space: nowrap;
+}
+
+.synch-setup-actions {
+  border-top: 0;
+  margin-top: auto;
+  padding: 0.25rem 0 0;
+}
+
+.synch-setup-actions .setting-item-info {
+  display: none;
+}
+
+.synch-setup-actions .setting-item-control {
+  gap: 0.5rem;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.synch-setup-export .synch-setup-actions .setting-item-control button.mod-cta {
+  flex: 1 1 auto;
+}
+
+.synch-setup-uri-input-row .setting-item-control input {
+  width: 100%;
+}
