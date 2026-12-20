@@ -25,6 +25,18 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.152
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug
+            target/release
+          key: cli-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cli-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - run: cargo nextest run --locked -p synch-cli -p sync-native
       - run: cargo test --doc --locked -p synch-cli -p sync-native
       - run: cargo build --locked --release -p synch-cli
