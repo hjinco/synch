@@ -7,7 +7,7 @@ import {
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
-import { invitation, member, sharingRefresh } from "../../src/server/db/d1";
+import { invitation, member, sharingRefresh, vault, vaultKeyRequest, vaultMembership } from "../../src/server/db/d1";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { createQueueConsumer } from "../../src/deploy/targets/cloudflare-managed/queue";
@@ -58,6 +58,141 @@ describe("Plus organization sharing on Cloudflare", () => {
 			invitations: [{ ...expired, createdAt: createdAt.toISOString(), expiresAt: expired.expiresAt.toISOString() }],
 		});
 		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, owner.vaultId))).toEqual([task]);
+	});
+
+	it("loads organization details without draining sharing refreshes, pruning expired requests, or scaling queries with vault count", async () => {
+		const owner = await signUpAndCreateVault();
+		const otherOwner = await signUpAndCreateVault();
+		const account = await signUpAccount({ name: "Standard member" });
+		const path = `/v1/organizations/${owner.organizationId}`;
+
+		expect((await jsonRequest(path, { headers: { cookie: account.sessionCookie } })).response.status).toBe(403);
+
+		const db = createDb(env.DB);
+		const createdAt = new Date();
+		await db.insert(member).values({
+			id: crypto.randomUUID(),
+			organizationId: owner.organizationId,
+			userId: account.userId,
+			role: "member",
+			createdAt,
+		});
+		const extraVaultId = crypto.randomUUID();
+		await db.insert(vault).values({
+			id: extraVaultId,
+			organizationId: owner.organizationId,
+			name: "Second vault",
+			activeKeyVersion: 1,
+		});
+		await db.insert(vaultMembership).values([
+			{ vaultId: extraVaultId, userId: owner.userId, isCreator: true, status: "active" },
+			{ vaultId: owner.vaultId, userId: account.userId, isCreator: false, status: "revoked", revokedAt: createdAt },
+		]);
+
+		const tasks = [
+			{ vaultId: owner.vaultId, revision: crypto.randomUUID(), createdAt: Date.now() },
+			{ vaultId: otherOwner.vaultId, revision: crypto.randomUUID(), createdAt: Date.now() + 1 },
+		];
+		await db.insert(sharingRefresh).values(tasks);
+
+		const expiredRequestId = crypto.randomUUID();
+		await db.insert(vaultKeyRequest).values({
+			id: expiredRequestId,
+			vaultId: owner.vaultId,
+			userId: account.userId,
+			purpose: "enrollment",
+			accessVersion: 1,
+			publicKey: "test-public-key",
+			status: "pending",
+			expiresAt: 1,
+			createdAt: 0,
+		});
+
+		const prepareSpy = vi.spyOn(env.DB, "prepare");
+		const ownerResponse = await jsonRequest<{
+			role: string;
+			vaults: { id: string; personal: boolean; status: string; members: { userId: string; status: string }[] }[];
+		}>(path, { headers: { cookie: owner.sessionCookie } });
+		const ownerQueriesWith2Vaults = prepareSpy.mock.calls.length;
+		expect(ownerResponse.response.status).toBe(200);
+		expect(ownerResponse.json!.role).toBe("owner");
+		expect(ownerResponse.json!.vaults).toHaveLength(2);
+		expect(ownerResponse.json!.vaults).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					id: owner.vaultId,
+					personal: true,
+					status: "active",
+					members: expect.arrayContaining([
+						expect.objectContaining({ userId: owner.userId, status: "active" }),
+						expect.objectContaining({ userId: account.userId, status: "pending_key" }),
+					]),
+				}),
+				expect.objectContaining({
+					id: extraVaultId,
+					personal: true,
+					status: "active",
+					members: expect.arrayContaining([
+						expect.objectContaining({ userId: owner.userId, status: "active" }),
+						expect.objectContaining({ userId: account.userId, status: "pending_key" }),
+					]),
+				}),
+			]),
+		);
+
+		prepareSpy.mockClear();
+		const memberResponse = await jsonRequest<{
+			role: string;
+			members: { id: string }[];
+			invitations: unknown[];
+			vaults: { id: string; personal: boolean; status: string; members: unknown[] }[];
+		}>(path, { headers: { cookie: account.sessionCookie } });
+		const memberQueriesWith2Vaults = prepareSpy.mock.calls.length;
+		expect(memberResponse.response.status).toBe(200);
+		expect(memberResponse.json!.role).toBe("member");
+		expect(memberResponse.json!.members).toEqual([expect.objectContaining({ id: account.userId })]);
+		expect(memberResponse.json!.invitations).toEqual([]);
+		expect(memberResponse.json!.vaults).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: owner.vaultId, personal: false, status: "pending_key", members: [] }),
+				expect.objectContaining({ id: extraVaultId, personal: false, status: "pending_key", members: [] }),
+			]),
+		);
+
+		// Adding more vaults must not increase D1 query count.
+		for (let i = 0; i < 4; i++) {
+			const vid = crypto.randomUUID();
+			await db.insert(vault).values({
+				id: vid,
+				organizationId: owner.organizationId,
+				name: `Extra vault ${i}`,
+				activeKeyVersion: 1,
+			});
+			await db.insert(vaultMembership).values({
+				vaultId: vid,
+				userId: owner.userId,
+				isCreator: true,
+				status: "active",
+			});
+		}
+		prepareSpy.mockClear();
+		const ownerWith6Vaults = await jsonRequest<{ vaults: unknown[] }>(path, { headers: { cookie: owner.sessionCookie } });
+		expect(ownerWith6Vaults.response.status).toBe(200);
+		expect(ownerWith6Vaults.json!.vaults).toHaveLength(6);
+		expect(prepareSpy.mock.calls.length).toBe(ownerQueriesWith2Vaults);
+
+		prepareSpy.mockClear();
+		const memberWith6Vaults = await jsonRequest<{ vaults: unknown[] }>(path, { headers: { cookie: account.sessionCookie } });
+		expect(memberWith6Vaults.response.status).toBe(200);
+		expect(memberWith6Vaults.json!.vaults).toHaveLength(6);
+		expect(prepareSpy.mock.calls.length).toBe(memberQueriesWith2Vaults);
+		prepareSpy.mockRestore();
+
+		// Neither queued sharing_refresh rows nor expired key requests were touched by reads.
+		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, owner.vaultId))).toEqual([tasks[0]]);
+		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, otherOwner.vaultId))).toEqual([tasks[1]]);
+		const [keyReq] = await db.select().from(vaultKeyRequest).where(eq(vaultKeyRequest.id, expiredRequestId));
+		expect(keyReq?.status).toBe("pending");
 	});
 
 	it("uses organization roles for all vault management and preserves content access on demotion", async () => {
