@@ -7,7 +7,7 @@ export interface BillingSubscriptionStore {
 	readOrganizationSubscriptionStatuses(
 		organizationId: string,
 	): Promise<OrganizationSubscriptionStatus[]>;
-	upsertPolarSubscription(input: PolarSubscriptionUpsertInput): Promise<void>;
+	upsertPolarSubscription(input: PolarSubscriptionUpsertInput): Promise<boolean>;
 }
 
 export interface BillingAccountStore {

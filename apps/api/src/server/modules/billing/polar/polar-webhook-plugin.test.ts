@@ -8,7 +8,7 @@ const secretBytes = Buffer.from("polar-webhook-test-secret");
 const secret = `whsec_${secretBytes.toString("base64")}`;
 
 function setup() {
-	const store = { upsertPolarSubscription: vi.fn(), readOrganizationSubscriptionStatuses: vi.fn() } satisfies BillingSubscriptionStore;
+	const store = { upsertPolarSubscription: vi.fn(async () => true), readOrganizationSubscriptionStatuses: vi.fn() } satisfies BillingSubscriptionStore;
 	const refresh = vi.fn();
 	const plugin = createPolarWebhookPlugin({
 		accessToken: "test-token", webhookSecret: secret, sandbox: true,
@@ -61,6 +61,12 @@ describe("Polar subscription webhooks", () => {
 		const { auth, store, refresh } = setup();
 		expect((await auth.handler(request("standard", null))).status).toBe(200);
 		expect(store.upsertPolarSubscription).not.toHaveBeenCalled();
+		expect(refresh).not.toHaveBeenCalled();
+	});
+	it("acknowledges events for deleted organizations without a refresh job", async () => {
+		const { auth, store, refresh } = setup();
+		store.upsertPolarSubscription.mockResolvedValueOnce(false);
+		expect((await auth.handler(request("standard"))).status).toBe(200);
 		expect(refresh).not.toHaveBeenCalled();
 	});
 	it("accepts a redelivered event created under the previous API version", async () => {

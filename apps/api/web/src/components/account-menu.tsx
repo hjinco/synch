@@ -1,5 +1,5 @@
 import type { OrganizationSummary } from "../lib/organizations";
-import { LogOut01 } from "@untitledui/icons";
+import { LogOut01, Trash01 } from "@untitledui/icons";
 import {
   DropdownMenu,
   DropdownContent,
@@ -14,9 +14,11 @@ import { fontWeights } from "@/lib/font-weight";
 import { surfaceClasses } from "@/lib/surface-classes";
 import { typeClass } from "@/lib/size-context";
 import { ApiError, signOut, type User } from "../lib/api";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { signIn } from "../lib/navigation";
 import { Status } from "./common";
+import { DeleteAccountDialog, type AccountTranslator } from "./delete-account-dialog";
+import { resumeDeletion } from "../lib/account-deletion";
 
 export function AccountMenu({
   user,
@@ -27,19 +29,29 @@ export function AccountMenu({
   selectedId,
   onSelect,
   settings,
+  onDeletionOpenChange,
 }: {
   user: User;
-  t: (
+  t: AccountTranslator & ((
     key: "signedIn" | "signOut" | "unableToSignOut" | "organization",
-  ) => string;
+  ) => string);
   locale: string;
   disabled?: boolean;
   organizations: OrganizationSummary[];
   selectedId: string | null;
   onSelect: (organizationId: string) => void;
   settings?: { label: string; open: () => void };
+  onDeletionOpenChange?: (open: boolean) => void;
 }) {
   const [loggingOut, setLoggingOut] = useState(false);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const deleting = deletingUserId === user.id;
+  useEffect(() => {
+    if (!disabled && resumeDeletion(user.id)) setDeletingUserId(user.id);
+  }, [disabled, user.id]);
+  useEffect(() => {
+    onDeletionOpenChange?.(deleting);
+  }, [deleting, onDeletionOpenChange]);
   const [error, setError] = useState("");
   const busy = disabled || loggingOut;
 
@@ -127,9 +139,26 @@ export function AccountMenu({
             disabled={busy}
             onSelect={() => void logout()}
           />
+          <div className="mx-2 my-1 h-px bg-border" role="separator" />
+          <MenuItem
+            index={choices.length + (settings ? 2 : 1)}
+            icon={Trash01}
+            destructive
+            label={t("deleteAccount")}
+            disabled={busy}
+            onSelect={() => setDeletingUserId(user.id)}
+          />
         </DropdownContent>
       </DropdownMenu>
       <Status id="sign-out-error" message={error} tone="error" />
+      {deleting && (
+        <DeleteAccountDialog
+          user={user}
+          t={t}
+          locale={locale}
+          onClose={() => setDeletingUserId(null)}
+        />
+      )}
     </div>
   );
 }

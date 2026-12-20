@@ -21,6 +21,12 @@ function subscription(organizationId: string): PolarSubscriptionUpsertInput {
 }
 
 describe("DrizzleBillingStore", () => {
+	it("ignores late subscription updates for a deleted organization", async () => {
+		const { db, store } = await setup();
+		expect(await store.upsertPolarSubscription(subscription("deleted"))).toBe(false);
+		expect(await db.select().from(schema.polarSubscription)).toEqual([]);
+	});
+
 	it("keeps subscription webhooks idempotent", async () => {
 		const { db, store } = await setup();
 		await store.upsertPolarSubscription(subscription("org-a"));

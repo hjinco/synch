@@ -2,7 +2,8 @@ import { URL } from "node:url";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
-const pages = [
+const sections = [
+  "account",
   "device",
   "signin",
   "signup",
@@ -43,7 +44,7 @@ describe("API page translation catalogs", () => {
     const english: Catalog = JSON.parse(
       await readFile(new URL("en.json", localesDir), "utf8"),
     );
-    expect(Object.keys(english).sort()).toEqual([...pages].sort());
+    expect(Object.keys(english).sort()).toEqual([...sections].sort());
     const locales = (await readdir(localesDir)).filter(
       (name) => name.endsWith(".json") && name !== "en.json",
     );
@@ -60,8 +61,8 @@ describe("API page translation catalogs", () => {
       const catalog: Catalog = JSON.parse(
         await readFile(new URL(locale, localesDir), "utf8"),
       );
-      expect(Object.keys(catalog).sort(), locale).toEqual([...pages].sort());
-      for (const page of pages) {
+      expect(Object.keys(catalog).sort(), locale).toEqual([...sections].sort());
+      for (const page of sections) {
         expect(Object.keys(catalog[page]).sort(), `${locale}:${page}`).toEqual(
           Object.keys(english[page]).sort(),
         );

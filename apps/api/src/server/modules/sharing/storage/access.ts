@@ -8,7 +8,11 @@ export function createAccessStore(db: AppDb) {
 			return db
 				.select({ userId: s.vaultMembership.userId, accessVersion: s.vaultMembership.accessVersion })
 				.from(s.vaultMembership)
-				.where(eq(s.vaultMembership.vaultId, vaultId));
+				.where(eq(s.vaultMembership.vaultId, vaultId))
+				.unionAll(db
+					.select({ userId: s.sharingRevocation.userId, accessVersion: s.sharingRevocation.accessVersion })
+					.from(s.sharingRevocation)
+					.where(eq(s.sharingRevocation.vaultId, vaultId)));
 		},
 		async vault(vaultId: string) {
 			const [row] = await db

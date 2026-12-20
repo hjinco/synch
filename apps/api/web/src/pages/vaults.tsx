@@ -166,6 +166,7 @@ export function VaultsPage({
   const [status, setStatus] = useState<StatusValue>({ message: "" });
   const [creating, setCreating] = useState<OrganizationSummary | null>(null);
   const [deleting, setDeleting] = useState<Vault | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [connecting, setConnecting] = useState<string | null>(null);
   const pendingDeletions = useRef(new Map<string, string>());
   const activeRequest = useRef<AbortController | null>(null);
@@ -269,7 +270,7 @@ export function VaultsPage({
     };
   }, [t, locale, loadVaults, retry]);
 
-  const dialogOpen = Boolean(creating || deleting || connecting !== null);
+  const dialogOpen = Boolean(creating || deleting || deletingAccount || connecting !== null);
   const refreshDelay = vaults.some((vault) => isDeleting(vault) && vault.deletionStatus !== "failed")
     ? 2500
     : vaults.some(isDeleting) ? 60_000 : null;
@@ -310,6 +311,8 @@ export function VaultsPage({
             user={user}
             t={t}
             locale={locale}
+            disabled={!loaded && (loading || (organizationId === null && organizations.length > 0))}
+            onDeletionOpenChange={setDeletingAccount}
             organizations={organizations}
             selectedId={organizationId}
             onSelect={openOrganization}

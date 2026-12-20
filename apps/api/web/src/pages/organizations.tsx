@@ -54,6 +54,7 @@ import { Elevated } from "@/lib/elevated";
 import { typeClass } from "@/lib/size-context";
 import {
   canManage,
+  localizedBillingUrl,
   organizationPath,
   organizationVaultsPath,
   rememberOrganization,
@@ -282,12 +283,7 @@ export function OrganizationsPage({
       }
     : null;
 
-  let billingUrl = organization?.billingUrl;
-  if (billingUrl) {
-    const url = new URL(billingUrl);
-    if (locale !== "en") url.pathname = `/${locale}/billing`;
-    billingUrl = url.toString();
-  }
+  const billingUrl = organization?.billingUrl && localizedBillingUrl(organization.billingUrl, locale);
 
   const showDetail = organization && pendingAction !== "switch";
 

@@ -10,6 +10,7 @@ import {
 	organization,
 } from "better-auth/plugins";
 import { eq } from "drizzle-orm";
+import { serialize } from "hono/utils/cookie";
 
 import type { AppDb } from "../../db/client";
 import * as schema from "../../db/d1";
@@ -55,6 +56,7 @@ export type BetterAuthConfig = AuthFeatureConfig & {
 
 /** Auth lifetime for signed-in clients (bearer token and cookies). */
 const SESSION_EXPIRES_IN_SECONDS = 60 * 60 * 24 * 30;
+const LAST_LOGIN_METHOD_COOKIE = "better-auth.last_used_login_method";
 
 export function createBetterAuth(db: AppDb, config: BetterAuthConfig) {
 	const emailVerification = createEmailVerificationConfig(config);
@@ -178,6 +180,7 @@ export function createBetterAuth(db: AppDb, config: BetterAuthConfig) {
 		plugins: [
 			organization({ organizationLimit: 1 }),
 			lastLoginMethod({
+				cookieName: LAST_LOGIN_METHOD_COOKIE,
 				// Managed email sign-up creates a session only after verification.
 				customResolveMethod: (ctx) => ctx.path === "/verify-email" ? "email" : null,
 			}),
@@ -208,6 +211,17 @@ export function createBetterAuth(db: AppDb, config: BetterAuthConfig) {
 }
 
 export type BetterAuth = ReturnType<typeof createBetterAuth>;
+
+export async function clearDeletedAccountCookies(auth: BetterAuth, headers: Headers) {
+	const response = await auth.api.signOut({ headers, asResponse: true });
+	// Ordinary sign-out keeps the login hint. Account deletion also removes it
+	// using the same cookie scope as the lastLoginMethod plugin.
+	const { domain, path, secure } = (await auth.$context).authCookies.sessionToken.attributes;
+	return [
+		...response.headers.getSetCookie(),
+		serialize(LAST_LOGIN_METHOD_COOKIE, "", { domain, path, secure, maxAge: 0 }),
+	];
+}
 
 async function setSessionActiveOrganization(
 	db: AppDb,

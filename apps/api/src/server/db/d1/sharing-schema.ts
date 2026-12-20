@@ -1,6 +1,7 @@
 import {
 	index,
 	integer,
+	primaryKey,
 	sqliteTable,
 	text,
 } from "drizzle-orm/sqlite-core";
@@ -54,4 +55,12 @@ export const sharingRefresh = sqliteTable("sharing_refresh", {
 		.references(() => vault.id, { onDelete: "cascade" }),
 	revision: text("revision").notNull(),
 	createdAt: integer("created_at").notNull(),
-});
+}, (table) => [index("sharing_refresh_created_vault_idx").on(table.createdAt, table.vaultId)]);
+
+// These versions must survive deletion of the user's vault memberships. The
+// coordinator persists them before acknowledging the matching refresh revision.
+export const sharingRevocation = sqliteTable("sharing_revocation", {
+	vaultId: text("vault_id").notNull().references(() => sharingRefresh.vaultId, { onDelete: "cascade" }),
+	userId: text("user_id").notNull(),
+	accessVersion: integer("access_version").notNull(),
+}, (table) => [primaryKey({ columns: [table.vaultId, table.userId] })]);

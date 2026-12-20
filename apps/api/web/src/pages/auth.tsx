@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { typeClass } from "@/lib/size-context";
 import type { PageProps } from "../lib/i18n";
 import { readLastLoginMethod } from "../lib/last-login-method";
+import { consumeDeletionNotice } from "../lib/account-deletion";
 
 const GoogleIcon = ({ size, className }: { size?: number; className?: string }) => (
   <ProviderIcon provider="google" size={size} className={className} />
@@ -72,6 +73,7 @@ export function AuthPage({
 
   useEffect(() => {
     if (signup) return;
+    if (consumeDeletionNotice()) setStatus({ message: t("accountDeleted"), tone: "success" });
     const controller = new AbortController();
     void getSession(t("requestFailed"), controller.signal)
       .then((session) => {

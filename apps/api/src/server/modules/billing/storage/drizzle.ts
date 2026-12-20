@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 
 import type { AppDb } from "../../../db/client";
 import { readDefaultOrganizationIdForUser } from "../../../db/default-organization";
@@ -65,21 +65,17 @@ export class DrizzleBillingStore implements BillingAccountStore, BillingSubscrip
 		return rows[0]?.polarCustomerId ?? null;
 	}
 
-	async upsertPolarSubscription(input: PolarSubscriptionUpsertInput): Promise<void> {
+	async upsertPolarSubscription(input: PolarSubscriptionUpsertInput): Promise<boolean> {
+		// A final or redelivered webhook may outlive the organization. Select
+		// from it inside the batch so a late delivery cannot recreate billing.
+		const now = Date.now();
 		const upsertSubscription = this.db
 			.insert(schema.polarSubscription)
-			.values({
-				id: input.id,
-				productId: input.productId,
-				organizationId: input.organizationId,
-				polarCustomerId: input.polarCustomerId,
-				polarSubscriptionId: input.polarSubscriptionId,
-				polarCheckoutId: input.polarCheckoutId,
-				status: input.status,
-				periodStart: input.periodStart,
-				periodEnd: input.periodEnd,
-				cancelAtPeriodEnd: input.cancelAtPeriodEnd,
-			})
+			.select(sql`select ${input.id}, ${input.productId}, id, ${input.polarCustomerId},
+				${input.polarSubscriptionId}, ${input.polarCheckoutId}, ${input.status},
+				${input.periodStart?.getTime() ?? null}, ${input.periodEnd?.getTime() ?? null},
+				${Number(input.cancelAtPeriodEnd)}, ${now}, ${now}
+				from organization where id = ${input.organizationId}`)
 			.onConflictDoUpdate({
 				target: schema.polarSubscription.polarSubscriptionId,
 				set: {
@@ -97,14 +93,13 @@ export class DrizzleBillingStore implements BillingAccountStore, BillingSubscrip
 
 		const bindCustomer = this.db
 			.update(schema.organization)
-			.set({
-				polarCustomerId: input.polarCustomerId,
-			})
+			.set({ polarCustomerId: input.polarCustomerId })
 			.where(eq(schema.organization.id, input.organizationId));
 
 		// organization.polarCustomerId is unique. If another organization already
 		// owns it, roll back the subscription write too instead of granting access.
-		await this.db.batch([upsertSubscription, bindCustomer]);
+		const [, bound] = await this.db.batch([upsertSubscription, bindCustomer.returning({ id: schema.organization.id })]);
+		return bound.length > 0;
 	}
 
 }

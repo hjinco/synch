@@ -1,9 +1,10 @@
 import { isOrganizationVaultsPath } from "../../../src/server/http/public-ui-paths.mjs";
 import english from "../locales/en.json";
 
-export type Page = keyof typeof english;
+export type Page = Exclude<keyof typeof english, "account">;
+type AccountKey = keyof typeof english.account;
 export type MessageKey<P extends Page> = P extends Page
-  ? keyof (typeof english)[P] & string
+  ? (keyof (typeof english)[P] & string) | (P extends "vaults" | "organizations" ? AccountKey : never)
   : never;
 export type Translator<P extends Page> = (
   key: MessageKey<P>,
@@ -18,7 +19,14 @@ const loaders = import.meta.glob<{
 }>(["../locales/*.json", "!../locales/en.json"]);
 
 export function isLocalizedPath(pathname: string): boolean {
-  return isOrganizationVaultsPath(pathname) || Object.hasOwn(english, pathname.replace(/^\/|\/$/g, ""));
+  const page = pathname.replace(/^\/|\/$/g, "");
+  return isOrganizationVaultsPath(pathname) || (page !== "account" && Object.hasOwn(english, page));
+}
+
+function catalog(page: Page, messages: Record<string, Record<string, string>>) {
+  return page === "vaults" || page === "organizations"
+    ? { ...messages.account, ...messages[page] }
+    : messages[page];
 }
 
 export function normalizeLocale(candidate: string | null | undefined): string {
@@ -52,7 +60,7 @@ export async function pageMessages<P extends Page>(
   page: P,
   locale: string,
 ): Promise<Record<string, string>> {
-  const fallback: Record<string, string> = english[page];
+  const fallback = catalog(page, english);
   let messages = fallback;
   const loader = locale !== "en" && loaders[`../locales/${locale}.json`];
   if (loader) {
@@ -64,7 +72,7 @@ export async function pageMessages<P extends Page>(
           timer = setTimeout(() => resolve(null), 3000);
         }),
       ]);
-      if (loaded) messages = loaded.default[page] ?? fallback;
+      if (loaded) messages = catalog(page, loaded.default) ?? fallback;
     } catch {
       // A failed locale chunk must never block authentication or key setup.
     } finally {
@@ -75,7 +83,7 @@ export async function pageMessages<P extends Page>(
 }
 
 export function pageTranslator<P extends Page>(page: P, messages: Record<string, string>): Translator<P> {
-  const fallback: Record<string, string> = english[page];
+  const fallback = catalog(page, english);
   return (key, params = {}) => {
     const template = messages[key] || fallback[key] || key;
     return template.replace(/\{(\w+)\}/g, (placeholder, name: string) =>

@@ -64,7 +64,9 @@ export async function changeSubscriptionPlan(
 	});
 	// Persist the change right away so the caller sees the new plan without
 	// waiting for the subscription webhook, which stays as an idempotent backup.
-	await deps.subscriptionStore.upsertPolarSubscription(updatedSubscription);
+	if (!(await deps.subscriptionStore.upsertPolarSubscription(updatedSubscription))) {
+		throw new BillingApplicationError("billing_permission_required");
+	}
 	try {
 		await deps.config.onSubscriptionUpsert?.(updatedSubscription.organizationId);
 	} catch (error) {

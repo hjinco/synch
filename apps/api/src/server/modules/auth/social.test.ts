@@ -1,9 +1,14 @@
 import { createClient, type Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
+import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createAccountService } from "../../composition/account";
 import { createAuthFeature, type AuthFeature } from "../../composition/auth";
+import { onError } from "../../http/errors";
+import { createRequireTrustedWriteOrigin } from "../../platform/http/trusted-write-origin";
+import { registerAccountRoutes } from "../account";
 import type { AuthFeatureConfig } from "./better-auth";
 import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
 import { parseNodeServerConfig } from "../../../deploy/targets/node-community/config";
@@ -146,6 +151,34 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
     expect(returnUrl.pathname).toBe("/signin");
     expect(returnUrl.searchParams.get("error")).toBe("access_denied");
     expect(returnUrl.searchParams.get("return_to")).toBe(`${baseURL}/device?user_code=ABCD`);
+  });
+
+  it("allows account deletion after OAuth and starts a fresh account on the next sign-in", async () => {
+    const auth = feature(provider, "client", "secret");
+    const app = new Hono().onError(onError);
+    registerAccountRoutes(app, {
+      account: createAccountService(createLibsqlDb(client), { refreshSharingAccess: async () => {} }),
+      sessionReader: auth.sessionReader,
+      clearSessionCookies: auth.clearSessionCookies,
+      requireTrustedWriteOrigin: createRequireTrustedWriteOrigin([baseURL]),
+    });
+    const email = "owner@example.com";
+    const callback = await completeOAuth(provider, auth, email);
+    const cookie = callback.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+    const original = (await client.execute("SELECT id FROM user")).rows[0]!;
+    const status = await app.request(`${baseURL}/v1/account/deletion`, { headers: { cookie } });
+    expect(await status.json()).toMatchObject({ userId: original.id, canDelete: true, requiresReauthentication: false });
+    const removed = await app.request(`${baseURL}/v1/account`, {
+      method: "DELETE", headers: { cookie, origin: baseURL, "content-type": "application/json" },
+      body: JSON.stringify({ confirmUserId: original.id, confirmEmail: email }),
+    });
+    expect(removed.status).toBe(204);
+    expect(removed.headers.getSetCookie()).toContainEqual(expect.stringMatching(/last_used_login_method=;.*max-age=0/i));
+    expect((await client.execute("SELECT id FROM account")).rows).toEqual([]);
+    expect(await auth.sessionReader.readSession({ url: new URL(baseURL), cookie })).toBeNull();
+    const fresh = await completeOAuth(provider, auth, email);
+    expect(fresh.headers.get("location")).toBe(`${baseURL}/device?user_code=ABCD`);
+    expect((await client.execute("SELECT id FROM user")).rows[0]!.id).not.toBe(original.id);
   });
 
   it.each(["owner@example.com", "denied@example.com"])("applies account creation policy after OAuth for %s", async (email) => {

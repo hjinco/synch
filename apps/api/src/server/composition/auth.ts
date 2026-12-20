@@ -1,6 +1,7 @@
 import type { AppDb } from "../db/client";
 import type { AuthHttpHandler } from "../modules/auth";
 import {
+	clearDeletedAccountCookies,
 	createBetterAuth,
 	createBetterAuthSessionReader,
 	createOidcAuth,
@@ -16,6 +17,7 @@ export type AuthFeature = {
 	providers: AuthProviders;
 	authHttpHandler: AuthHttpHandler;
 	sessionReader: SessionReader;
+	clearSessionCookies: (headers: Headers) => Promise<string[]>;
 };
 
 export function createAuthFeature(
@@ -70,5 +72,6 @@ export function createAuthFeature(
 			return (oidcAuth?.peek() ?? auth).handler(request);
 		},
 		sessionReader: createBetterAuthSessionReader(auth),
+		clearSessionCookies: (headers) => clearDeletedAccountCookies(auth, headers),
 	};
 }

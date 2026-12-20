@@ -46,6 +46,12 @@ export function organizationVaultsPath(id: string) {
   return `/o/${encodeURIComponent(id)}/vaults`;
 }
 
+export function localizedBillingUrl(billingUrl: string, locale: string) {
+  const url = new URL(billingUrl);
+  if (locale !== "en") url.pathname = `/${locale}/billing`;
+  return url.toString();
+}
+
 // Memberships arrive oldest first, matching the API's default for vault creation.
 export function preferredOrganization(
   organizations: OrganizationSummary[],

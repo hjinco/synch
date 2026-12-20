@@ -85,6 +85,13 @@
       "when": 1796987152839,
       "tag": "0011_vault_purge_jobs",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797753971385,
+      "tag": "0012_account_deletion",
+      "breakpoints": true
     }
   ]
 }

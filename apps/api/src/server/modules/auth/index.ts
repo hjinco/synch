@@ -1,4 +1,4 @@
-export { createBetterAuth } from "./better-auth";
+export { clearDeletedAccountCookies, createBetterAuth } from "./better-auth";
 export type { AuthFeatureConfig, AuthPlugin } from "./better-auth";
 export { OIDC_RETRY_COOLDOWN_MS, createOidcAuth } from "./oidc/auth";
 export { MissingOidcVariablesError, parseOidcProviderConfig } from "./oidc/config";

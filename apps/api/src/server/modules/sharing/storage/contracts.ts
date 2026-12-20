@@ -84,6 +84,7 @@ export interface SharingStore {
 	claimInvitationDelivery(invite: InvitationRecord): Promise<boolean>;
 	pruneExpiredRequests(): Promise<void>;
 	refreshes(): Promise<RefreshTask[]>;
+	deferRefreshes(tasks: RefreshTask[]): Promise<void>;
 	accessVersions(vaultId: string): Promise<{ userId: string; accessVersion: number }[]>;
 	finishRefresh(vaultId: string, revision: string): Promise<void>;
 }

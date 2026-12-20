@@ -6,6 +6,7 @@ import type { BlobObjectStorage, CoordinatorClient } from "../modules/sync";
 import { BlobTransferService, BlobCoordinatorAdapter } from "../modules/sync";
 import { blobObjectKey } from "../platform/blob/object-key";
 import { createAuthFeature } from "./auth";
+import { createAccountService } from "./account";
 import { createSharingFeature } from "./sharing";
 import { createSyncAccessFeature } from "./sync-access";
 import { createVaultService } from "./vault";
@@ -73,6 +74,8 @@ export function createApiApplication(
 		app: createApp(
 			{
 				sharing: sharingFeature.service,
+				account: createAccountService(deps.db, coordinator, config.billingBaseUrl),
+				clearSessionCookies: authFeature.clearSessionCookies,
 				authHttpHandler: authFeature.authHttpHandler,
 				sessionReader: authFeature.sessionReader,
 				syncTokenIssuer: syncAccessFeature.tokenIssuer,

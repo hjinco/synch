@@ -56,6 +56,7 @@ export async function request<T>(
     body?: unknown;
     fallback: string;
     redirectUnauthorized?: boolean;
+    expectedStatus?: number;
     signal?: AbortSignal;
   },
 ): Promise<T> {
@@ -72,7 +73,7 @@ export async function request<T>(
   });
   const value = await readJson(response);
   options.signal?.throwIfAborted();
-  if (!response.ok) {
+  if (!response.ok || (options.expectedStatus !== undefined && response.status !== options.expectedStatus)) {
     if (response.status === 401 && options.redirectUnauthorized !== false)
       signIn(getLocale());
     throw responseError(value, options.fallback, response.status);

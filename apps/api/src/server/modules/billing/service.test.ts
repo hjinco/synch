@@ -507,6 +507,22 @@ describe("createBillingOperations", () => {
 		updatedAt: new Date("2026-05-08T00:00:00.000Z"),
 	};
 
+	it("does not announce a plan change for a deleted organization", async () => {
+		const repository = fakeBillingRepository({ defaultOrganizationId: "org-1", subscriptions: [monthlySubscription] });
+		const onSubscriptionUpsert = vi.fn();
+		vi.mocked(repository.upsertPolarSubscription).mockResolvedValueOnce(false);
+		polarMocks.updatePolarSubscriptionProduct.mockResolvedValueOnce({
+			...monthlySubscription, id: "sub", productId: "starter-annual-product", organizationId: "org-1",
+			polarCustomerId: "customer", polarCheckoutId: null, periodStart: new Date(),
+		});
+
+		const service = createBillingService(repository, undefined, { onSubscriptionUpsert });
+		await expect(service.changeSubscriptionPlan({
+			userId: "user-1", planId: "starter", billingInterval: "annual",
+		})).rejects.toMatchObject({ code: "billing_permission_required" });
+		expect(onSubscriptionUpsert).not.toHaveBeenCalled();
+	});
+
 	it.each<{
 		name: string;
 		account: Parameters<typeof fakeBillingRepository>[0];
@@ -710,6 +726,6 @@ function fakeBillingRepository(input: {
 		),
 		readOrganizationPolarCustomerId: vi.fn(async () => input.polarCustomerId ?? null),
 		readOrganizationSubscriptionStatuses: vi.fn(async () => input.subscriptions),
-		upsertPolarSubscription: vi.fn(async () => {}),
+		upsertPolarSubscription: vi.fn(async () => true),
 	};
 }
