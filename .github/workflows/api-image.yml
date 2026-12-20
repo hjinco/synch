@@ -70,6 +70,7 @@ jobs:
           cache-from: |
             type=gha,scope=api-image
             type=gha,scope=api-ci-amd64
+            type=gha,scope=api-ci-arm64
           cache-to: type=gha,mode=max,scope=api-image
 
       - name: Publish version tags and advance Docker latest and Cloudflare api-latest

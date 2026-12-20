@@ -1,0 +1,9 @@
+{
+  "node": {
+    "unversioned": "ghcr.io/hjinco/synch-api@sha256:d705a48277d3eed4988aa1d1ea8e53e08b9433bd0856889f5f3f2689d72cf866",
+    "2026.12.13": "ghcr.io/hjinco/synch-api@sha256:4d35de74f1645a98fad431562de7bb95e93454f8358a721848c8443a922d4a89",
+    "2026.12.15": "ghcr.io/hjinco/synch-api@sha256:38728e42cfe66c07a8594dd4712f260f68488fb4786d697011f56455bcfbde63",
+    "2026.12.20": "ghcr.io/hjinco/synch-api@sha256:dd6a82745e88687e7fbc8a14144d529dbe02a2bb949af9017c29464e626e87a3"
+  },
+  "seaweedfs": "docker.io/chrislusf/seaweedfs@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168"
+}

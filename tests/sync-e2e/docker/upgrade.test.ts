@@ -1,83 +1,89 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { freePort, testEmail } from "@synch/sync-testkit/server";
-import { expect, it, onTestFinished, vi } from "bun:test";
-import { createVault, signUp } from "@synch/sync-testkit/account";
+import { randomBytes } from "node:crypto";
+import { expect, it, onTestFinished } from "bun:test";
+import { createVault, signUp, type TestVault } from "@synch/sync-testkit/account";
 import { Device } from "../harness/device";
+import images from "./images.json";
+import { deployment } from "./server";
 
-const exec = promisify(execFile);
-async function docker(...args: string[]) {
-  const { stdout } = await exec("docker", args);
-  return stdout.trim();
+const target = process.env.SYNC_UPGRADE_TO_IMAGE ?? "synch-api:ci";
+const note = "Notes/upgrade.md";
+const picture = "Attachments/image.png";
+const original = "A note written before the upgrade.\n";
+const edited = original + "An edit from the new device.\n";
+
+async function verifyUpgrade(from: string, storage: "disk" | "s3", sourceStop: "stop" | "kill" = "stop") {
+  const { baseUrl, withServer } = await deployment(storage);
+  const attachment = randomBytes(1024 * 1024 + 17);
+
+  async function connect(name: string, vault: TestVault, key: Uint8Array) {
+    const device = new Device(name, baseUrl, vault, key);
+    onTestFinished(() => device.close());
+    await device.initialize(vault);
+    await device.connect();
+    return device;
+  }
+
+  async function verifyFiles(device: Device, text: string) {
+    await device.sync();
+    expect(await device.vault.readText(note)).toBe(text);
+    expect(attachment.equals(await device.vault.readBytes(picture))).toBe(true);
+    expect(await device.runtime.hasPendingMutations()).toBe(false);
+  }
+
+  const { remote, first, entryId, versionId } = await withServer(from, async () => {
+    const remote = await createVault(baseUrl, await signUp(baseUrl));
+    const first = await connect("original device", remote, remote.key);
+    // The first edit of an existing file captures the automatic history snapshot.
+    await first.write(note, "Draft\n");
+    await first.sync();
+    await first.write(note, original);
+    await first.write(picture, attachment);
+    await verifyFiles(first, original);
+    const entryId = await first.runtime.getEntryIdForPath(note);
+    expect(entryId).toBeTruthy();
+    const history = await first.runtime.listEntryVersionsForPath(note, null, 10);
+    const versionId = history?.versions[0]?.versionId;
+    expect(versionId).toBeTruthy();
+    await first.disconnect();
+    return { id: remote.id, remote, first, entryId, versionId };
+  }, sourceStop);
+
+  await withServer(target, async () => {
+    // Bootstrap and issue new sync tokens using the old account session.
+    const second = await connect("new device", remote, await remote.unlock());
+    await verifyFiles(second, original);
+    expect(await second.runtime.getEntryIdForPath(note)).toBe(entryId);
+    await second.write(note, edited);
+    await verifyFiles(second, edited);
+    await second.disconnect();
+    await first.connect();
+    await verifyFiles(first, edited);
+    await first.disconnect();
+    return remote;
+  }, "kill");
+
+  await withServer(target, async () => {
+    const recovered = await connect("after restart", remote, await remote.unlock());
+    await verifyFiles(recovered, edited);
+    const page = await recovered.runtime.listEntryVersionsForPath(note, null, 10);
+    const previous = page?.versions.find(version => version.versionId === versionId);
+    expect(previous).toBeDefined();
+    expect(await recovered.runtime.previewEntryVersionForPath(note, previous!))
+      .toMatchObject({ status: "text", text: original });
+    await recovered.disconnect();
+    return remote;
+  });
 }
 
-it("reads and edits an existing encrypted note after upgrading the API image", async () => {
-  const port = await freePort();
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const volume = await docker("volume", "create");
-
-  async function withServer<T>(image: string, run: () => Promise<T>) {
-    const id = await docker("create", "--pull=never",
-      "--publish", `127.0.0.1:${port}:8787`, "--volume", `${volume}:/data`,
-      "--env", `PUBLIC_URL=${baseUrl}`, "--env", `AUTH_ALLOWED_EMAILS=${testEmail}`,
-      "--env", "BETTER_AUTH_SECRET=upgrade-test-auth-secret-only-for-local-use",
-      "--env", "SYNC_TOKEN_SECRET=upgrade-test-sync-secret-only-for-local-use",
-      image);
-    try {
-      await docker("start", id);
-      await vi.waitFor(async () => {
-        const health = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(1000) });
-        expect(health.ok).toBe(true);
-      }, { timeout: 30_000, interval: 250 });
-      const result = await run();
-      await docker("stop", id);
-      return result;
-    } catch (error) {
-      const { stdout, stderr } = await exec("docker", ["logs", "--tail", "100", id]);
-      console.error(image, stdout, stderr);
-      throw error;
-    } finally {
-      await docker("rm", "--force", id);
-    }
-  }
-
-  const path = "Notes/upgrade.md";
-  const original = "A note written before the upgrade.\n";
-  const edited = original + "An edit from the new device.\n";
-  try {
-    const { remote, first } = await withServer(
-      process.env.SYNC_UPGRADE_FROM_IMAGE ?? "ghcr.io/hjinco/synch-api:latest", async () => {
-        const cookie = await signUp(baseUrl);
-        const remote = await createVault(baseUrl, cookie);
-        const first = new Device("original device", baseUrl, remote, remote.key);
-        onTestFinished(() => first.close());
-        await first.initialize(remote);
-        await first.connect();
-        await first.write(path, original);
-        await first.sync();
-        expect(await first.runtime.hasPendingMutations()).toBe(false);
-        await first.disconnect();
-        return { remote, first };
-      });
-
-    await withServer(process.env.SYNC_UPGRADE_TO_IMAGE ?? "synch-api:ci", async () => {
-      const second = new Device("new device", baseUrl, remote, await remote.unlock());
-      onTestFinished(() => second.close());
-      await second.initialize(remote);
-      await second.connect();
-      await second.sync();
-      expect(await second.vault.readText(path)).toBe(original);
-
-      await second.write(path, edited);
-      await second.sync();
-      expect(await second.runtime.hasPendingMutations()).toBe(false);
-      await second.disconnect();
-      await first.connect();
-      await first.sync();
-      expect(await first.vault.readText(path)).toBe(edited);
-      await first.disconnect();
-    });
-  } finally {
-    await docker("volume", "rm", volume);
-  }
+it("upgrades the selected API image and recovers encrypted sync after a crash", async () => {
+  await verifyUpgrade(process.env.SYNC_UPGRADE_FROM_IMAGE ?? "ghcr.io/hjinco/synch-api:latest", "disk");
 });
+
+if (process.env.SYNC_UPGRADE_MATRIX === "1") {
+  for (const [version, image] of Object.entries(images.node)) {
+    const stop = version === "2026.12.20" ? "kill" : "stop";
+    it(`upgrades Node ${version} with the original disk volume after docker ${stop}`,
+      () => verifyUpgrade(image, "disk", stop));
+  }
+  it("upgrades Node 2026.12.20 with the original S3 bucket", () => verifyUpgrade(images.node["2026.12.20"], "s3"));
+}

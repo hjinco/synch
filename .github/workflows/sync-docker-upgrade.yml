@@ -12,7 +12,15 @@ permissions:
 
 jobs:
   upgrade:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -24,15 +32,15 @@ jobs:
         with:
           context: .
           file: apps/api/Dockerfile
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           load: true
           tags: synch-api:ci
           cache-from: |
-            type=gha,scope=api-ci-amd64
+            type=gha,scope=api-ci-${{ matrix.arch }}
             type=gha,scope=api-image
           # Only main refreshes this shared scope.
           # Keep it separate from the publisher's multi-platform cache.
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=api-ci-amd64' || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=api-ci-{0}', matrix.arch) || '' }}
 
       - name: Smoke test Docker image
         run: |
@@ -43,7 +51,7 @@ jobs:
             --env SYNC_TOKEN_SECRET=ci-sync-token-secret-that-is-long-enough \
             --env AUTH_ALLOWED_EMAILS=ci@example.com \
             synch-api:ci
-          trap 'docker rm --force synch-api-smoke >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm --force --volumes synch-api-smoke >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:8787/health >/dev/null; then
               exit 0
@@ -65,8 +73,13 @@ jobs:
       - uses: ./.github/actions/setup-sync-wasm
         with:
           build: "true"
-      - name: Verify encrypted sync across a Docker upgrade
+      - name: Verify encrypted sync across Docker upgrades and crash recovery
+        env:
+          SYNC_UPGRADE_MATRIX: "1"
         run: |
           docker pull ghcr.io/hjinco/synch-api:latest
+          jq -r '.node[], .seaweedfs' tests/sync-e2e/docker/images.json | while read -r image; do
+            docker pull "$image"
+          done
           pnpm -C tests/sync-e2e typecheck
           pnpm -C tests/sync-e2e test:docker-upgrade

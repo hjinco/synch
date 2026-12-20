@@ -11,6 +11,33 @@ When using the image file directly from this directory, include
 `-f docker-compose.image.yml` in every Compose command, including upgrades.
 Keep any existing project-name override when switching.
 
+## Upgrading a Node installation to Bun
+
+The image includes Bun. Keep the `synch-api` service, the Compose project name
+and the existing `synch-data:/data` mount. Keep `PUBLIC_URL`, `BETTER_AUTH_SECRET`,
+`SYNC_TOKEN_SECRET`, provider settings and the blob location unchanged. Clients
+can keep their server URL, local vaults and keys.
+
+1. Record the current image digest and stop the API. Back up the complete
+   `/data` volume, including SQLite WAL files, and the project's `.env` file.
+   Include any separate `BLOB_DISK_DIR` mount or take a matching S3 snapshot.
+   Keep the backup private. Avoid `docker compose down -v`, which deletes volumes.
+2. Update your image pin and use the pull and start commands below. For a
+   source build, update the checkout and run `docker compose up -d --build`.
+   Only one server should use the volume at a time.
+3. Check `/health`, sign in and sync an existing note and attachment between
+   devices. Check version history before resuming normal use.
+
+The runtime change keeps `app.db`, `vaults/*.sqlite`, disk paths and S3 keys
+in place. Older releases may need the normal database migrations on startup.
+For rollback across migrations, stop the API, restore the matching database
+and blob snapshots and start the recorded image. Preserve newer client edits
+before restoring an older snapshot.
+
+If your deployment overrides the container command with `node`, remove the
+override to use the image default. Custom proxies should support chunked
+HTTP/1.1 downloads and WebSocket upgrades.
+
 ## Pin a release
 
 Copy the `SYNCH_IMAGE` line from the **Deploy API** job summary into the
