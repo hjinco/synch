@@ -19,6 +19,7 @@ import {
   populateExcludedFoldersSetting,
   populateHiddenFolderRow,
   populateHiddenFoldersSetting,
+  populateImportSetupUriSetting,
   populatePluginUpdateSetting,
   populateServerModeSetting,
   populateServerUrlSetting,
@@ -168,6 +169,18 @@ export function buildSynchSettingDefinitions(
       });
     }
     if (!isOfficialCloud) serverItems.push(serverVersion);
+    if (!isDeviceLoginInProgress) {
+      serverItems.push({
+        name: t("setupUri.import"),
+        render: (setting) => {
+          populateImportSetupUriSetting(
+            setting,
+            controller,
+            apiBaseUrlOptions.canChangeApiBaseUrl,
+          );
+        },
+      });
+    }
     definitions.push({
       type: "group",
       heading: t("server.heading"),
@@ -224,7 +237,20 @@ export function buildSynchSettingDefinitions(
     });
   }
 
-  if (!isOfficialCloud) definitions.push(serverVersion);
+  definitions.push({
+    name: t("server.heading"),
+    aliases: hasConnectedRemoteVault ? [t("setupUri.export")] : [],
+    render: (setting) => {
+      host.serverVersion.renderSummary(setting, controller.getApiBaseUrl(), !isOfficialCloud);
+      if (hasConnectedRemoteVault) {
+        setting.addButton((button) =>
+          button
+            .setButtonText(t("setupUri.export"))
+            .onClick(() => controller.openExportDeviceSetup()),
+        );
+      }
+    },
+  });
 
   // Onboarding follows the current connection state, including after disconnect.
   if (!hasConnectedRemoteVault) {
