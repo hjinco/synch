@@ -5,6 +5,8 @@ export const en = {
     "vault.allVaults": "All vaults",
     "vault.accessApproved": "Access approved. Set your own password to connect.",
     "vault.copyCode": "Copy code",
+    "vault.codeCopied": "Verification code copied to clipboard.",
+    "vault.codeCopyFailed": "Could not copy verification code.",
     "vault.checkApproval": "Check approval",
     "vault.requestHelp": "Need a new request?",
     "vault.invitedNeedsEmpty": "Invited vaults can only connect to an empty local vault. Create a new Obsidian vault, enable Synch there, and connect again.",

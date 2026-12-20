@@ -8,6 +8,7 @@ import type {
   SynchVersionPreview,
 } from "../contracts";
 import { openConfirmModal } from "../modals/confirm-modal";
+import { LiveRegionAnnouncer } from "../live-region";
 import { formatBytes } from "../settings/format";
 import { VersionPreviewModal } from "./version-preview-modal";
 
@@ -45,6 +46,8 @@ export class SynchVersionHistoryView extends ItemView {
   private state: VersionHistoryViewState | null = null;
   private versions: SynchEntryVersion[] = [];
   private nextBefore: SynchEntryVersionCursor | null = null;
+  private loadError = false;
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -67,6 +70,8 @@ export class SynchVersionHistoryView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.closed = false;
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.containerEl);
     await this.refresh();
   }
 
@@ -75,6 +80,8 @@ export class SynchVersionHistoryView extends ItemView {
     this.requestId++;
     this.loading = false;
     this.pendingRefresh = false;
+    this.announcer?.destroy();
+    this.announcer = null;
     return Promise.resolve();
   }
 
@@ -99,7 +106,6 @@ export class SynchVersionHistoryView extends ItemView {
     }
     await this.refresh("automatic");
   }
-
   async refresh(source: HistoryRequestSource = "automatic"): Promise<void> {
     if (this.closed) {
       return;
@@ -146,6 +152,7 @@ export class SynchVersionHistoryView extends ItemView {
         return;
       }
 
+      this.loadError = false;
       this.state = state;
       if (state.status === "ready") {
         this.versions = before ? [...this.versions, ...state.versions] : state.versions;
@@ -158,6 +165,7 @@ export class SynchVersionHistoryView extends ItemView {
       if (requestId !== this.requestId) {
         return;
       }
+      this.loadError = true;
       this.state = {
         status: "not_connected",
         message: error instanceof Error ? error.message : String(error),
@@ -180,18 +188,22 @@ export class SynchVersionHistoryView extends ItemView {
     new Setting(root).setName(t("version.header")).setHeading();
 
     if ((this.loading && !this.state) || this.state?.status === "waiting_for_store") {
+      const loadingText = t("version.loadingHistory");
       root.createEl("p", {
-        text: t("version.loadingHistory"),
+        text: loadingText,
         cls: "synch-history-muted",
       });
+      this.announcer?.polite(loadingText);
       return;
     }
 
     if (!this.state) {
+      const openFileText = t("version.openSyncedFile");
       root.createEl("p", {
-        text: t("version.openSyncedFile"),
+        text: openFileText,
         cls: "synch-history-muted",
       });
+      this.announcer?.polite(openFileText);
       return;
     }
 
@@ -206,6 +218,11 @@ export class SynchVersionHistoryView extends ItemView {
         text: this.state.message,
         cls: "synch-history-muted",
       });
+      if (this.loadError) {
+        this.announcer?.assertive(this.state.message);
+      } else {
+        this.announcer?.polite(this.state.message);
+      }
       this.renderRefreshButton(root);
       return;
     }
@@ -215,17 +232,21 @@ export class SynchVersionHistoryView extends ItemView {
       cls: "synch-history-path",
     });
     if (this.state.dirty) {
+      const dirtyText = t("version.dirty");
       root.createEl("p", {
-        text: t("version.dirty"),
+        text: dirtyText,
         cls: "synch-history-warning",
       });
+      this.announcer?.assertive(dirtyText);
     }
 
     if (this.versions.length === 0) {
+      const statusText = this.loading ? t("version.loadingHistory") : t("version.empty");
       root.createEl("p", {
-        text: this.loading ? t("version.loadingHistory") : t("version.empty"),
+        text: statusText,
         cls: "synch-history-muted",
       });
+      this.announcer?.polite(statusText);
       this.renderRefreshButton(root);
       return;
     }

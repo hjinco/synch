@@ -103,6 +103,15 @@ export class MockElement {
     }
   }
 
+  toggleClass(value: string, enabled: boolean): void {
+    if (enabled) {
+      this.addClass(value);
+      return;
+    }
+
+    this.removeClass(value);
+  }
+
   createEl(tag: string, options?: { text?: string; cls?: string }): MockElement {
     return this.createChild(tag, options);
   }

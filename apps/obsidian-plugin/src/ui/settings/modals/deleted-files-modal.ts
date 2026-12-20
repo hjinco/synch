@@ -10,6 +10,7 @@ import type {
   SynchVersionPreview,
 } from "../../contracts";
 import { openConfirmModal } from "../../modals/confirm-modal";
+import { LiveRegionAnnouncer } from "../../live-region";
 import { VersionPreviewModal } from "../../version-history/version-preview-modal";
 import { formatDeletedFileTimestamp } from "../format";
 
@@ -25,6 +26,7 @@ export class DeletedFilesModal extends Modal {
   private previewingEntryId: string | null = null;
   private error: string | null = null;
   private restoreErrors: string[] = [];
+  private announcer: LiveRegionAnnouncer | null = null;
 
   constructor(
     app: App,
@@ -49,7 +51,15 @@ export class DeletedFilesModal extends Modal {
   }
 
   onOpen(): void {
+    this.announcer?.destroy();
+    this.announcer = new LiveRegionAnnouncer(this.modalEl);
     void this.loadDeletedFiles();
+  }
+
+  onClose(): void {
+    this.announcer?.destroy();
+    this.announcer = null;
+    this.contentEl.empty();
   }
 
   private async loadDeletedFiles(restoreErrors: string[] = []): Promise<void> {
@@ -168,16 +178,29 @@ export class DeletedFilesModal extends Modal {
         listEl.createEl("p", { cls: "synch-modal-error", text });
       }
     }
+
+    const assertiveErrors = [
+      ...(this.error ? [this.error] : []),
+      ...(!this.loading ? this.restoreErrors : []),
+    ];
+    if (assertiveErrors.length > 0) {
+      this.announcer?.assertive(assertiveErrors.join(" "));
+    }
+
     if (this.loading) {
+      const loadingText = t("deleted.loading");
       listEl.createEl("p", {
         cls: "synch-modal-empty",
-        text: t("deleted.loading"),
+        text: loadingText,
       });
+      this.announcer?.polite(loadingText);
     } else if (!this.error && !this.hasMore && this.deletedFiles.length === 0) {
+      const emptyText = t("deleted.empty");
       listEl.createEl("p", {
         cls: "synch-modal-empty",
-        text: t("deleted.empty"),
+        text: emptyText,
       });
+      this.announcer?.polite(emptyText);
     } else {
       for (const file of this.deletedFiles) {
         const previewing = this.previewingEntryId === file.entryId;
