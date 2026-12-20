@@ -28,7 +28,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 - The conflicts pane checks large vaults for conflict copies faster.
 - Synch redraws the sync indicator less often when many files are syncing.
 - With several notes open, Synch makes fewer database reads to show other users’ cursors during sync.
-- Synch spends less time checking sync settings when scanning large vaults, especially when many folders are excluded.
+- Synch checks file types, excluded folders and other sync settings faster during large vault scans.
 - Synch loads its sync engine faster on devices with built-in Base64 decoding for byte arrays.
 - Synch can scan, upload and update files that exceed the usual sync memory budget. Large files may use extra memory and temporarily pause other transfers.
 

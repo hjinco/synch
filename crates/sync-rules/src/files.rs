@@ -262,7 +262,7 @@ impl FileRules {
         !hidden(path) || under(path, &self.included_hidden_folders)
     }
 
-    fn includes_normal(&self, path: &str) -> bool {
+    pub(super) fn includes_normal(&self, path: &str) -> bool {
         if path.is_empty()
             || conflict_parts(basename(path)).is_some()
             || under(path, &self.excluded_folders)

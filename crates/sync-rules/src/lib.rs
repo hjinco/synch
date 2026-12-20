@@ -51,7 +51,10 @@ pub enum PathClass {
 }
 
 pub fn classify(path: &str, config_dir: &str) -> PathClass {
-    let path = normalize(path);
+    classify_normalized(normalize(path), config_dir)
+}
+
+fn classify_normalized(path: &str, config_dir: &str) -> PathClass {
     if path.split('/').any(|s| {
         s.eq_ignore_ascii_case(".synch") || matches!(s, ".git" | ".trash" | "node_modules")
     }) {
@@ -132,17 +135,38 @@ impl PathRules {
         !self.file_rules.included_hidden_folders.is_empty() || self.vault_config_rules.enabled
     }
 
-    pub fn select(&self, path: &str, deleted: bool) -> Selection {
-        let class = classify(path, &self.config_dir);
-        let managed_config = class == PathClass::ReservedConfigManaged;
-        let forbidden = class == PathClass::ReservedNeverSync || denied(path, &self.config_dir);
+    fn classify_and_select(&self, path: &str) -> (PathClass, bool) {
+        let normalized = normalize(path);
+        let class = classify_normalized(normalized, &self.config_dir);
         let selected = match class {
+            // Trimming slashes can expose whitespace. FileRules must check
+            // the normalized spelling again when trimming changed the path.
+            PathClass::Normal if normalized.len() == path.len() => {
+                self.file_rules.includes_normal(path)
+            }
             PathClass::Normal => self.file_rules.includes(path, &self.config_dir),
             PathClass::ReservedConfigManaged => {
                 self.vault_config_rules.includes(path, &self.config_dir)
             }
             PathClass::ReservedNeverSync => false,
         };
+        (class, selected)
+    }
+
+    /// Local checks do not need the separate remote portability decision.
+    pub fn included(&self, path: &str) -> bool {
+        let (_, selected) = self.classify_and_select(path);
+        selected && !denied(path, &self.config_dir)
+    }
+
+    pub fn excluded_by_device(&self, path: &str) -> bool {
+        matches!(self.classify_and_select(path), (PathClass::Normal, false))
+    }
+
+    pub fn select(&self, path: &str, deleted: bool) -> Selection {
+        let (class, selected) = self.classify_and_select(path);
+        let managed_config = class == PathClass::ReservedConfigManaged;
+        let forbidden = class == PathClass::ReservedNeverSync || denied(path, &self.config_dir);
         let included = !forbidden && selected;
         // A tombstone may remove an already tracked non-portable path.
         let accept_remote = !forbidden

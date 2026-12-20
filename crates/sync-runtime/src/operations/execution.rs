@@ -173,7 +173,7 @@ impl<H: FileHost> FileOperation<H> {
     }
 
     pub fn device(&self, path: &str) -> Result<bool, H::Error> {
-        Ok(self.deferred && self.select(path, false)?.excluded_by_device)
+        Ok(self.deferred && self.host.current_rules()?.rules.excluded_by_device(path))
     }
 
     pub fn excludes_upload(&self, path: &str) -> Result<bool, H::Error> {
@@ -249,7 +249,7 @@ impl<H: FileHost> crate::reconcile::ScanRules<H::Error> for FileOperation<H> {
     }
     fn included(&self, path: &str) -> Result<bool, H::Error> {
         let rules = self.host.current_rules()?;
-        Ok(rules.rules.select(path, false).included
+        Ok(rules.rules.included(path)
             && rules.rules.config_path(path) != crate::rules::ConfigPath::Private)
     }
     fn device(&self, path: &str) -> Result<bool, H::Error> {

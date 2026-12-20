@@ -109,3 +109,80 @@ fn polling_tracks_both_hidden_folders_and_config() {
     rules.vault_config_rules.enabled = true;
     assert!(rules.needs_polling());
 }
+
+#[test]
+fn local_checks_keep_reserved_paths_hidden_after_trimming_slashes() {
+    let rules = rules();
+    // The first trim leaves the space or BOM behind. The second check
+    // recognizes the reserved folder even though the filename ends in .md.
+    for path in [
+        "/ .git/note.md",
+        "/\u{feff}.settings/note.md",
+        "/\u{a0}.synch/note.md",
+    ] {
+        assert!(!rules.included(path), "{path}");
+        assert!(rules.excluded_by_device(path), "{path}");
+    }
+    // JavaScript trim leaves U+0085 intact, so this is a distinct folder.
+    assert!(rules.included("/\u{85}.git/note.md"));
+}
+
+#[test]
+fn local_checks_match_the_full_policy_and_original_file_rules() {
+    let mut rules = rules();
+    for config_dir in [".settings", "settings", " 설정 ", "", "/.settings/"] {
+        rules.config_dir = config_dir.into();
+        for path in [
+            "",
+            "/",
+            "Notes/한글.md",
+            "note:1.md",
+            "CON.md",
+            "Private/a.md",
+            "Private2/a.md",
+            "photo.jpg",
+            ".assets/X.PNG",
+            "Notes/file.bin",
+            "Notes/.trash/a.md",
+            ".git/a.md",
+            ".SYNCH/a.md",
+            "node_modules/a.md",
+            "note.sync-conflict-20261028-010203.md",
+            ".settings/app.json",
+            ".settings/workspace.json",
+            ".settings/plugins/synch/data.json",
+            ".Settings/plugins/synch/data.json",
+            "settings/app.json",
+            " 설정 /app.json",
+            "/ Private/a.md /",
+            "/ .git/a.md /",
+            "/ .settings/app.json /",
+            " /.settings/app.json/ ",
+        ] {
+            let class = classify(path, config_dir);
+            let selected = match class {
+                PathClass::Normal => rules.file_rules.includes(path, config_dir),
+                PathClass::ReservedConfigManaged => {
+                    rules.vault_config_rules.includes(path, config_dir)
+                }
+                PathClass::ReservedNeverSync => false,
+            };
+            let included = selected && !forbidden(path, config_dir);
+            let excluded = class == PathClass::Normal && !selected;
+            assert_eq!(rules.included(path), included, "{config_dir:?} {path:?}");
+            assert_eq!(
+                rules.excluded_by_device(path),
+                excluded,
+                "{config_dir:?} {path:?}"
+            );
+            for deleted in [true, false] {
+                let policy = rules.select(path, deleted);
+                assert_eq!(policy.included, included, "{config_dir:?} {path:?}");
+                assert_eq!(
+                    policy.excluded_by_device, excluded,
+                    "{config_dir:?} {path:?}"
+                );
+            }
+        }
+    }
+}
