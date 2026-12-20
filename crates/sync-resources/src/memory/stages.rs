@@ -1,7 +1,6 @@
 //! A session owns cancellation, the shared budget owns all selection and permits.
 use super::{
-    Budget, ByteBudget, ContentReservation, Hold, Kind, Lease, Policy, ResourceLimits, Work,
-    shared::Scope,
+    Budget, ByteBudget, ContentReservation, Hold, Kind, Lease, Policy, Work, shared::Scope,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -13,7 +12,6 @@ type Tickets<B> = Rc<RefCell<Vec<Weak<Lease<Scope, B>>>>>;
 
 pub struct StageQueue<B, E> {
     pub(super) budget: ByteBudget<B, E>,
-    pub(super) limits: ResourceLimits,
     generation: Cell<Option<u64>>,
     tickets: Tickets<B>,
 }
@@ -55,9 +53,9 @@ impl<B: Bytes + Clone, E: Clone> Pending<B, E> {
 
 impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     pub fn stages(&self) -> Option<StageQueue<B, E>> {
+        self.fixed_limits()?;
         Some(StageQueue {
             budget: self.clone(),
-            limits: self.fixed_limits()?,
             generation: Cell::new(Some(0)),
             tickets: Rc::default(),
         })
@@ -65,12 +63,16 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
 }
 
 impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
+    pub(super) fn policy(&self, work: Work) -> Policy {
+        self.budget.policy(work.bytes, work.purpose)
+    }
+
     pub fn request(
         &self,
         generation: u64,
         work: Work,
     ) -> impl Future<Output = Result<StageGrant<B, E>, E>> + use<B, E> {
-        self.request_priced(generation, work, work.policy(self.limits))
+        self.request_priced(generation, work, self.policy(work))
     }
 
     pub(super) fn request_priced(
@@ -104,12 +106,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
             ));
         }
         let next = self
-            .submit(
-                generation,
-                work,
-                work.policy(self.limits),
-                Kind::Continuation,
-            )?
+            .submit(generation, work, self.policy(work), Kind::Continuation)?
             .expect("continuation")
             .ready()
             .await?;

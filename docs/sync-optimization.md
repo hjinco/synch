@@ -6,6 +6,26 @@ memory while large attachments sync. Keep each change independently reversible.
 
 ## Scheduling
 
+The [shared scheduler](../crates/sync-resources/src/memory/targets.rs)
+is opt-in. CLI and Obsidian still use their existing production defaults.
+For experiments, use the same fixed profile and host caps in both runs.
+
+- Read `scheduling_snapshot()` for current targets, active and queued permits,
+  and payload counts. A read-and-hash requests both CPU and disk.
+- Apply a complete decision with `set_scheduling_targets()`. Targets must
+  stay positive and within the resolved caps. The block window starts at
+  `initial_blocks` and can grow to `max_blocks`. HTTP, CPU, disk and lookahead
+  start at their caps. Restore the baseline with `limits.fixed_targets()`.
+- A decrease lets existing grants drain. An increase rechecks queued work
+  and wakes producers across sessions. Byte limits and the protected
+  allowance stay fixed.
+- Scans check the current width when refilling hash jobs and keep the
+  original host cap. Push and pull check again before dispatch, splitting
+  buffered work if the window shrank during preparation.
+- Enable admission metrics before the measured work. Compare `scheduling`
+  peaks and target changes with `stageTimings` wait and service times.
+  Each peak is independent. The snapshot is available without metrics.
+
 - [ ] **A01. Adapt HTTP concurrency.** Increase the request limit one slot
   at a time under sustained demand. Reduce it on throttling or growing
   queues. Test latency spikes, bandwidth drops and recovery. Keep increases

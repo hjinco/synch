@@ -72,6 +72,38 @@ describe("durable comparison results", () => {
     sample.preparationPhasesMs.server = -1;
     expect(() => validateReport(value)).toThrow();
   });
+  it("renders comparisons with optional scheduling peaks and stage timings", () => {
+    const base = report(), candidate = report();
+    const metrics = candidate.scenarios[0].samples[0].metrics!;
+    const scheduling = {
+      peakCpuJobs: 1, peakDiskReads: 1, peakHttpRequests: 3, peakBulkHttpRequests: 2,
+      peakBulkPayloads: 2, peakProtectedPayloads: 1, peakWaitingPayloads: 0, targetChanges: 3,
+    };
+    const timing = { calls: 1, waitMs: 0, serviceMs: 1.25 };
+    const stageTimings = { cpu: timing, disk: timing, readAndHash: timing, http: timing };
+    metrics.scheduling = scheduling;
+    validateReport(candidate);
+    delete metrics.scheduling;
+    metrics.stageTimings = stageTimings;
+    validateReport(candidate);
+    metrics.scheduling = scheduling;
+    expect(() => renderReport({ schemaVersion: 1, kind: "comparison", base, candidate })).not.toThrow();
+
+    for (const invalid of [
+      { scheduling: {} }, { scheduling: null }, { scheduling: { ...scheduling, path: "private" } },
+      { scheduling: { ...scheduling, peakCpuJobs: -1 } }, { scheduling: { ...scheduling, targetChanges: 0.5 } },
+      { stageTimings: { cpu: timing } }, { stageTimings: { ...stageTimings, extra: timing } },
+      { stageTimings: { ...stageTimings, disk: [] } },
+      { stageTimings: { ...stageTimings, cpu: { ...timing, waitMs: Infinity } } },
+      { stageTimings: { ...stageTimings, http: { ...timing, calls: null } } },
+      { stageTimings: { ...stageTimings, readAndHash: { ...timing, name: "private" } } },
+      { unknown: scheduling },
+    ]) {
+      const value = report();
+      Object.assign(value.scenarios[0].samples[0].metrics!, invalid);
+      expect(() => validateReport(value)).toThrow("Invalid sync benchmark report");
+    }
+  });
   it("retains failures without claiming a speedup from remaining samples", () => {
     const base = structuredClone(report()), candidate = structuredClone(base);
     candidate.options.iterations = base.options.iterations = 2;

@@ -5,7 +5,9 @@ mod fixed;
 pub use fixed::{FixedProfile, ResourceLimits};
 mod schedule;
 use schedule::{Kind, Schedule, Waiter};
-pub use schedule::{Priority, Purpose, Stage, Work};
+pub use schedule::{Priority, Purpose, ResourceUsage, Stage, Work};
+mod targets;
+pub use targets::{SchedulingSnapshot, SchedulingTargets};
 mod pipeline;
 pub use pipeline::{Pipeline, PipelineUsage};
 mod local;
@@ -111,6 +113,35 @@ pub struct StageTimings {
     pub http: StageTiming,
 }
 
+/// Independent high-water marks across all queues sharing the budget.
+/// A combined read and hash contributes to both CPU and disk peaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedulingMetrics {
+    pub peak_cpu_jobs: u64,
+    pub peak_disk_reads: u64,
+    pub peak_http_requests: u64,
+    pub peak_bulk_http_requests: u64,
+    pub peak_bulk_payloads: u64,
+    pub peak_protected_payloads: u64,
+    pub peak_waiting_payloads: u64,
+    pub target_changes: u64,
+}
+
+impl SchedulingMetrics {
+    fn observe(&mut self, schedule: &Schedule) {
+        let active = schedule.used;
+        let flow = schedule.flow.usage;
+        self.peak_cpu_jobs = self.peak_cpu_jobs.max(active.cpu);
+        self.peak_disk_reads = self.peak_disk_reads.max(active.disk);
+        self.peak_http_requests = self.peak_http_requests.max(active.http);
+        self.peak_bulk_http_requests = self.peak_bulk_http_requests.max(active.bulk_http);
+        self.peak_bulk_payloads = self.peak_bulk_payloads.max(flow.bulk);
+        self.peak_protected_payloads = self.peak_protected_payloads.max(flow.protected);
+        self.peak_waiting_payloads = self.peak_waiting_payloads.max(flow.waiting);
+    }
+}
+
 /// Local, cumulative measurements for one shared budget. Peaks reflect
 /// simultaneous charges after eviction, including legacy overages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
@@ -142,6 +173,9 @@ pub struct AdmissionMetrics {
     pub evictions: u64,
     #[serde(rename = "stageTimings", skip_serializing_if = "Option::is_none")]
     pub stage_timings: Option<StageTimings>,
+    /// Omitted until stage activity or a target change is observed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduling: Option<SchedulingMetrics>,
 }
 
 /// K identifies the scope in which V can be reused.
@@ -232,6 +266,15 @@ impl<K: PartialEq, V> Budget<K, V> {
             Mode::Bounded => return,
         };
         *peak = peak.max(charged - self.limit);
+    }
+
+    fn record_schedule(&mut self) {
+        if let (Some(metrics), Some(schedule)) = (&mut self.metrics, &self.fixed)
+            && (schedule.used != ResourceUsage::default()
+                || schedule.flow.usage != PipelineUsage::default())
+        {
+            metrics.scheduling.get_or_insert_default().observe(schedule);
+        }
     }
 
     fn record_cancellations(&mut self, count: usize) {

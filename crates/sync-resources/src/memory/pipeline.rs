@@ -1,7 +1,7 @@
 //! Bound speculative work before a host reads any bytes. A payload keeps
 //! its place across stages, including time spent waiting for an HTTP slot.
 use super::{
-    ContentReservation, Hold, Kind, Policy, Purpose, ResourceLimits, Stage, StageQueue, Work,
+    ContentReservation, Hold, Kind, Policy, Purpose, SchedulingTargets, Stage, StageQueue, Work,
     schedule::Descriptor,
 };
 use std::{
@@ -52,17 +52,17 @@ pub(super) struct Flow {
 }
 
 impl Flow {
-    pub fn room(&self, limits: ResourceLimits) -> bool {
-        self.usage.waiting < limits.lookahead
+    pub fn room(&self, targets: SchedulingTargets) -> bool {
+        self.usage.waiting < targets.lookahead
     }
 
-    pub fn remaining(&self, policy: Policy, limits: ResourceLimits) -> u64 {
+    pub fn remaining(&self, policy: Policy, targets: SchedulingTargets) -> u64 {
         if policy.bulk() {
-            limits.initial_blocks - self.usage.bulk
+            targets.blocks.saturating_sub(self.usage.bulk)
         } else {
             // Bound small payloads too, even for empty files. Keep them
             // independent of a stalled attachment.
-            limits.http_requests - self.usage.protected
+            targets.http_requests.saturating_sub(self.usage.protected)
         }
     }
 
@@ -142,7 +142,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
     ) -> Result<(), E> {
         self.check(generation)?;
         let work = self.price(work, send_bytes)?;
-        self.wait_for_payload(generation, work, work.policy(self.limits))
+        self.wait_for_payload(generation, work, self.policy(work))
             .await
     }
 
@@ -229,7 +229,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         send_bytes: u64,
     ) -> Result<Pipeline<'_, B, E>, E> {
         let priced = self.price(work, send_bytes)?;
-        self.start_priced(generation, priced, send_bytes, priced.policy(self.limits))
+        self.start_priced(generation, priced, send_bytes, self.policy(priced))
             .await
     }
 
@@ -273,8 +273,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
         process: impl AsyncFnOnce(&mut Pipeline<'_, B, E>) -> Result<T, E>,
     ) -> Result<Option<impl Future<Output = Result<T, E>>>, E> {
         let work = self.price(work, send_bytes)?;
-        let Some(start) = self.submit(generation, work, work.policy(self.limits), Kind::Payload)?
-        else {
+        let Some(start) = self.submit(generation, work, self.policy(work), Kind::Payload)? else {
             return Ok(None);
         };
         Ok(Some(async move {

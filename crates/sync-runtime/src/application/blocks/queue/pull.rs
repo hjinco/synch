@@ -161,17 +161,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Ok(());
         }
         let stop = std::cell::Cell::new(false);
-        let active = FuturesUnordered::new();
-        for (seq, remote, target) in batch.drain(..) {
-            let stop = &stop;
-            active.push(async move {
-                if stop.get() {
-                    return None;
-                }
-                Some((remote.entry_id, seq, self.apply_file(remote, target).await))
-            });
-        }
-        self.join_batch(&stop, active, async |completed| {
+        let stopped = &stop;
+        let jobs = batch.drain(..).map(|(seq, remote, target)| async move {
+            if stopped.get() {
+                return None;
+            }
+            Some((remote.entry_id, seq, self.apply_file(remote, target).await))
+        });
+        self.join_batch(&stop, jobs, async |completed| {
             if let Some((entry, seq, result)) = completed {
                 self.applied(entry, seq, result, deferred, run)?;
             }
@@ -281,7 +278,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             run.replay.begin(self, &entries).await?;
             self.check()?;
         }
-        let width = self.width();
+        let batch_width = self.batch_width();
         let mut batch = Vec::new();
         let mut paths = Paths::default();
         for item in entries {
@@ -400,11 +397,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 delayed.push((seq, entry.to_string()));
                 continue;
             }
+            let width = batch_width();
             let independent = width > 1
                 && record.is_none_or(|row| {
                     !row.dirty && row.base_path.as_deref() == Some(target.path.as_str())
                 });
-            if !independent || !paths.add(&target.path) {
+            if !independent || batch.len() >= width || !paths.add(&target.path) {
                 self.install_batch(&mut batch, deferred, run).await?;
                 paths = Paths::default();
                 paths.add(&target.path);

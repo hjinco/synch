@@ -3,6 +3,10 @@ import type { SyncEngine } from "@synch/sync-runtime/testing";
 type AdmissionHost = Pick<SyncEngine, "enableAdmissionMetrics" | "admissionMetrics">;
 type AdmissionMetrics = NonNullable<ReturnType<SyncEngine["admissionMetrics"]>>;
 
+function copyTiming({ calls, waitMs, serviceMs }: NonNullable<AdmissionMetrics["stageTimings"]>["cpu"]) {
+  return { calls, waitMs, serviceMs };
+}
+
 /** Per-run observations. No file contents or identifiers are included in reports. */
 export class SyncMetrics {
   private admissionHost?: AdmissionHost;
@@ -62,6 +66,27 @@ export class SyncMetrics {
       admissionCancellations: admission.admissionCancellations,
       cacheEvictions: admission.cacheEvictions,
     };
+    const { scheduling, stageTimings } = admission;
+    if (scheduling) {
+      this.admission.scheduling = {
+        peakCpuJobs: scheduling.peakCpuJobs,
+        peakDiskReads: scheduling.peakDiskReads,
+        peakHttpRequests: scheduling.peakHttpRequests,
+        peakBulkHttpRequests: scheduling.peakBulkHttpRequests,
+        peakBulkPayloads: scheduling.peakBulkPayloads,
+        peakProtectedPayloads: scheduling.peakProtectedPayloads,
+        peakWaitingPayloads: scheduling.peakWaitingPayloads,
+        targetChanges: scheduling.targetChanges,
+      };
+    }
+    if (stageTimings) {
+      this.admission.stageTimings = {
+        cpu: copyTiming(stageTimings.cpu),
+        disk: copyTiming(stageTimings.disk),
+        readAndHash: copyTiming(stageTimings.readAndHash),
+        http: copyTiming(stageTimings.http),
+      };
+    }
   }
 
   uploadStarted(bytes: number): void {
@@ -93,7 +118,7 @@ export class SyncMetrics {
       .filter(([path]) => path.endsWith(".md"))
       .map(([, time]) => time);
     return {
-      ...this.admission,
+      ...structuredClone(this.admission),
       totalMs: this.totalMs,
       firstNoteCommitAckMs: this.firstNoteCommitAckMs,
       firstCommitAckMs: this.firstCommitAckMs,

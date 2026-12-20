@@ -56,14 +56,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 break;
             }
             let mut heads = self.legacy_heads(&edits, cursor).await?;
-            let width = self.width();
-            let mut edits = edits.iter().peekable();
+            let batch_width = self.batch_width();
+            let mut remaining = edits.as_slice();
             let stop = std::cell::Cell::new(false);
-            while edits.peek().is_some() {
+            while !remaining.is_empty() {
                 let mut paths = Paths::default();
-                let active = FuturesUnordered::new();
-                while active.len() < width
-                    && let Some(&state) = edits.peek()
+                let mut count = 0;
+                while count < batch_width()
+                    && let Some(state) = remaining.get(count)
                 {
                     let p = state.dirty.as_ref().unwrap();
                     let path = state.local.as_ref().and_then(|l| l.path.as_deref());
@@ -72,7 +72,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             state.base.path.as_deref().is_none_or(|base| base == name)
                                 && paths.add(name)
                         });
-                    if !independent && !active.is_empty() {
+                    if !independent && count != 0 {
                         break;
                     }
                     self.check()?;
@@ -81,28 +81,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         stop.set(true);
                         break;
                     }
-                    edits.next();
+                    count += 1;
                     progress.total_entries += 1;
                     (self.report)(progress)?;
-                    let head = heads.remove(&p.entry_id);
-                    let stop = &stop;
-                    let should_yield = &should_yield;
-                    active.push(async move {
-                        // Enqueuing a future does not start it. A peer may
-                        // have already reported a quota or stale-base stop.
-                        if stop.get() || width > 1 && should_yield() {
-                            stop.set(true);
-                            return (p, None);
-                        }
-                        (p, Some(self.publish(state, p, head, !regular).await))
-                    });
                     if !independent {
                         break;
                     }
                 }
+                let (batch, rest) = remaining.split_at(count);
+                remaining = rest;
+                let parallel = batch_width() > 1;
+                let jobs = batch.iter().map(|state| {
+                    let p = state.dirty.as_ref().unwrap();
+                    let head = heads.remove(&p.entry_id);
+                    let stop = &stop;
+                    let should_yield = &should_yield;
+                    async move {
+                        // A peer may have already reported a quota or stale-base stop.
+                        if stop.get() || parallel && should_yield() {
+                            stop.set(true);
+                            return (p, None);
+                        }
+                        (p, Some(self.publish(state, p, head, !regular).await))
+                    }
+                });
                 // Join already admitted work after a soft stop. Only an
                 // authenticated contiguous prefix can advance the cursor.
-                self.join_batch(&stop, active, async |(p, completed)| {
+                self.join_batch(&stop, jobs, async |(p, completed)| {
                     self.check()?;
                     let Some(completed) = completed else {
                         result.has_more = true;

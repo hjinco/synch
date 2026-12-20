@@ -15,6 +15,16 @@ export interface AdmissionMetrics {
   admissionWaits: number;
   admissionCancellations: number;
   cacheEvictions: number;
+  scheduling?: {
+    peakCpuJobs: number;
+    peakDiskReads: number;
+    peakHttpRequests: number;
+    peakBulkHttpRequests: number;
+    peakBulkPayloads: number;
+    peakProtectedPayloads: number;
+    peakWaitingPayloads: number;
+    targetChanges: number;
+  };
   stageTimings?: Record<"cpu" | "disk" | "readAndHash" | "http", {
     calls: number;
     waitMs: number;

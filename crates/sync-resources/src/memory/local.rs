@@ -31,9 +31,9 @@ impl<B: Bytes + Clone + 'static, E: Clone> LocalStages<B, E> {
     /// Limit outstanding hash futures even when a host advertises more workers.
     pub fn scan_width(&self, requested: usize) -> usize {
         self.queue.as_ref().map_or(requested, |queue| {
-            let limits = queue.limits;
-            let readers = limits.cpu_jobs.min(limits.disk_reads);
-            requested.min((readers + limits.lookahead) as usize)
+            let targets = queue.budget.scheduling_targets().unwrap();
+            let readers = targets.cpu_jobs.min(targets.disk_reads);
+            requested.min((readers + targets.lookahead) as usize)
         })
     }
 
@@ -102,7 +102,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> LocalStages<B, E> {
                 let policy = if work.stage == Stage::ReadAndHash && work.bytes != 0 {
                     queue.budget.whole_file_policy(work.bytes, work.purpose)
                 } else {
-                    work.policy(queue.limits)
+                    queue.policy(work)
                 };
                 let grant = queue.request_priced(self.generation, work, policy).await?;
                 (grant.permit, grant.reservation.hold(work.bytes)?)

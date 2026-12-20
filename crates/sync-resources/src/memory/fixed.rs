@@ -12,8 +12,8 @@ pub enum FixedProfile {
     Cli,
 }
 
-/// Upper bounds. Omitting a host or caller cap leaves the profile in charge.
-/// Only the result stored on the shared budget is used for admission.
+/// Immutable profile ceilings after applying host and caller caps.
+/// initial_blocks seeds the fixed policy, max_blocks bounds later targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceLimits {

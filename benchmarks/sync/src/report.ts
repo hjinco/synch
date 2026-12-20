@@ -53,6 +53,12 @@ export function validateReport(input: unknown): asserts input is Report | Compar
   };
   const array = (value: unknown): unknown[] => Array.isArray(value) ? value : fail();
   const nonnegative = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  const count = (n: unknown) => nonnegative(n) && Number.isSafeInteger(n);
+  const fields = (value: unknown, names: string[]) => {
+    const object = record(value);
+    if (Object.keys(object).length !== names.length || !names.every(name => Object.hasOwn(object, name))) fail();
+    return object;
+  };
   const fingerprint = (s: unknown) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
   const oneOf = (value: unknown, choices: string[]) => typeof value === "string" && choices.includes(value);
   const value = record(input);
@@ -131,8 +137,23 @@ export function validateReport(input: unknown): asserts input is Report | Compar
       if (reconcile && sample.policy !== null) fail();
       if (sample.status === "passed" && (!sample.metrics || !sample.fixture || (!reconcile && !sample.policy))) fail();
       const metrics = sample.metrics == null ? {} : record(sample.metrics);
-      for (const n of [sample.preparationMs, sample.verificationMs, ...Object.values(metrics)]) {
+      for (const n of [sample.preparationMs, sample.verificationMs]) {
         if (n !== null && !nonnegative(n)) fail();
+      }
+      for (const [key, metric] of Object.entries(metrics)) {
+        if (key === "scheduling") {
+          const peaks = fields(metric, [
+            "peakCpuJobs", "peakDiskReads", "peakHttpRequests", "peakBulkHttpRequests",
+            "peakBulkPayloads", "peakProtectedPayloads", "peakWaitingPayloads", "targetChanges",
+          ]);
+          if (!Object.values(peaks).every(count)) fail();
+        } else if (key === "stageTimings") {
+          const timings = fields(metric, ["cpu", "disk", "readAndHash", "http"]);
+          for (const timing of Object.values(timings)) {
+            const { calls, waitMs, serviceMs } = fields(timing, ["calls", "waitMs", "serviceMs"]);
+            if (!count(calls) || !nonnegative(waitMs) || !nonnegative(serviceMs)) fail();
+          }
+        } else if (metric !== null && !nonnegative(metric)) fail();
       }
       if (sample.status === "passed" && (!nonnegative(metrics.totalMs) || metrics.totalMs <= 0)) fail();
       if (sample.status === "passed" && reconcile) {

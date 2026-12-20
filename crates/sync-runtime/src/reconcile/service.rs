@@ -88,6 +88,10 @@ pub trait Scan {
     type Error;
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
+    /// Current bound on outstanding hash futures, including pending reads.
+    fn hash_concurrency(&self, requested: usize) -> usize {
+        requested
+    }
     /// Native writers can complete synchronously. Async hosts can overlap independent seals.
     fn metadata_concurrency(&self) -> usize {
         1
@@ -143,7 +147,10 @@ async fn hashes<S: Scan>(
     let mut active = FuturesUnordered::new();
     let mut failure = None;
     loop {
-        while failure.is_none() && active.len() < limit.max(1) {
+        // Keep the host cap for the whole scan. A policy decrease only
+        // delays refills, so outstanding reads keep their snapshot.
+        let width = io.hash_concurrency(limit).clamp(1, limit.max(1));
+        while failure.is_none() && active.len() < width {
             let Some((index, file)) = next.next() else {
                 break;
             };
