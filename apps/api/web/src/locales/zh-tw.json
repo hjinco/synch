@@ -20,7 +20,10 @@
     "approving": "正在允許 Obsidian 登入...",
     "denying": "正在取消登入請求...",
     "unableToUpdate": "無法更新 Obsidian 登入請求。",
-    "apiUnavailableWithHint": "無法連接 API。請檢查伺服器 URL 後再試一次。"
+    "apiUnavailableWithHint": "無法連接 API。請檢查伺服器 URL 後再試一次。",
+    "switchAccount": "切換帳號",
+    "unableToSignOut": "無法登出。",
+    "goToVaults": "前往 Vault"
   },
   "account": {
     "accountMenu": "{name} 的帳戶選單",
@@ -258,6 +261,8 @@
     "next": "邀請已接受。請在 Obsidian 中繼續設定金鑰。",
     "organizations": "管理組織",
     "switchAccount": "切換帳號",
-    "wrongAccount": "此帳號無法查看邀請。請使用收到邀請的信箱登入。"
+    "wrongAccount": "此帳號無法查看邀請。請使用收到邀請的信箱登入。",
+    "openVaults": "開啟 Vault",
+    "goToVaults": "前往 Vault"
   }
 }
