@@ -32,10 +32,13 @@ export function installObsidianDom(): void {
     createSpan(this: Node, info, callback) {
       return createTestElement("span", { ...options(info), parent: this }, callback);
     },
+    createDiv(this: Node, info, callback) {
+      return createTestElement("div", { ...options(info), parent: this }, callback);
+    },
     empty(this: Node) {
       while (this.firstChild) this.removeChild(this.firstChild);
     },
-  } satisfies Pick<Node, "createEl" | "createSpan" | "empty">);
+  } satisfies Pick<Node, "createEl" | "createSpan" | "createDiv" | "empty">);
   Object.assign(Element.prototype, {
     addClass(this: Element, ...classes) {
       this.classList.add(...classes);

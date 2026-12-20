@@ -241,7 +241,7 @@ it("keeps the notice during realtime transfer after startup and hides it when sy
   try {
     app.layout.resolve();
     await app.peer.pageRequested;
-    expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading"));
+    expect(app.statusBar.querySelector("button")?.getAttribute("aria-label")).toContain(t("sync.downloading"));
     expect(getNotices()).toEqual([startupNotice]);
 
     app.peer.sockets[0]!.emit("close", { code: 1006, reason: "network lost" });
@@ -342,7 +342,7 @@ it.each([undefined, "2026.12.12"])("syncs without a server minimum for hello_ack
       storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
     });
     await app.peer.pageRequested;
-    expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading"));
+    expect(app.statusBar.querySelector("button")?.getAttribute("aria-label")).toContain(t("sync.downloading"));
     expect(socket.closed).toBe(false);
   } finally {
     app.peer.page.resolve();

@@ -1,9 +1,10 @@
 import { getConflictOriginalPath } from "@synch/sync-runtime/rules";
-import { ItemView, Notice, setIcon, setTooltip, TFile, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Notice, TFile, type WorkspaceLeaf } from "obsidian";
 
 import { t } from "../../i18n";
 import { formatBytes } from "../settings/format";
 import type { SynchConflictFile } from "../contracts";
+import { createNativeButton } from "../native-button";
 import type { ConflictAction } from "./conflict-files";
 import { openConfirmModal } from "../modals/confirm-modal";
 import { ConflictPreviewModal } from "./conflict-preview-modal";
@@ -39,6 +40,8 @@ export class SynchConflictView extends ItemView {
   private closed = false;
   private resolving = false;
   private loadError: string | null = null;
+  private refreshButton: HTMLButtonElement | null = null;
+  private restoreRefreshFocus = false;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -128,6 +131,11 @@ export class SynchConflictView extends ItemView {
 
     this.renderHeader(root);
 
+    if (!this.loading && this.restoreRefreshFocus && this.refreshButton) {
+      this.restoreRefreshFocus = false;
+      this.refreshButton.focus();
+    }
+
     if (this.loadError) {
       root.createEl("p", { text: this.loadError, cls: "synch-conflict-error" });
       return;
@@ -162,16 +170,19 @@ export class SynchConflictView extends ItemView {
       });
     }
 
-    const refresh = header.createDiv({
+    const refresh = createNativeButton(header, {
+      ariaLabel: t("refresh"),
       cls: "clickable-icon synch-conflict-refresh",
-      attr: { role: "button", tabindex: "0" },
+      icon: "refresh-cw",
+      disabled: this.loading,
+      tooltip: t("refresh"),
+      onClick: () => {
+        if (this.loading) return;
+        this.restoreRefreshFocus = refresh.ownerDocument?.activeElement === refresh;
+        void this.refresh();
+      },
     });
-    setIcon(refresh, "refresh-cw");
-    setTooltip(refresh, t("refresh"));
-    refresh.toggleClass("is-disabled", this.loading);
-    refresh.addEventListener("click", () => {
-      if (!this.loading) void this.refresh();
-    });
+    this.refreshButton = refresh;
   }
 
   /**
@@ -184,25 +195,25 @@ export class SynchConflictView extends ItemView {
     if (!conflict.originalExists) row.addClass("is-missing-original");
 
     const top = row.createDiv({ cls: "synch-conflict-row-top" });
-    const name = top.createDiv({
+    createNativeButton(top, {
+      ariaLabel: conflict.originalPath,
       text: basename(conflict.originalPath),
       cls: "synch-conflict-row-name",
-      attr: { role: "link", tabindex: "0" },
-    });
-    setTooltip(name, `${t("conflict.originalPath", { path: conflict.originalPath })}\n${t("conflict.copyPath", { path: conflict.copyPath })}`);
-    name.addEventListener("click", () => {
-      void this.openFile(conflict.originalExists ? conflict.originalPath : conflict.copyPath);
+      tooltip: `${t("conflict.originalPath", { path: conflict.originalPath })}\n${t("conflict.copyPath", { path: conflict.copyPath })}`,
+      onClick: () => {
+        void this.openFile(conflict.originalExists ? conflict.originalPath : conflict.copyPath);
+      },
     });
 
-    const dismiss = top.createDiv({
+    createNativeButton(top, {
+      ariaLabel: t("conflict.dismiss"),
       cls: "clickable-icon synch-conflict-dismiss",
-      attr: { role: "button", tabindex: "0", "aria-label": t("conflict.dismiss") },
-    });
-    setIcon(dismiss, "x");
-    setTooltip(dismiss, t("conflict.dismissHint"));
-    dismiss.addEventListener("click", () => {
-      this.controller.hideConflict(conflict.copyPath);
-      void this.refresh();
+      icon: "x",
+      tooltip: t("conflict.dismissHint"),
+      onClick: () => {
+        this.controller.hideConflict(conflict.copyPath);
+        void this.refresh();
+      },
     });
 
     const location = [parentPath(conflict.originalPath), formatConflictTime(conflict.modifiedAt)]
@@ -235,15 +246,15 @@ export class SynchConflictView extends ItemView {
     onClick: () => void | Promise<void>,
     primary = false,
   ): HTMLButtonElement {
-    const button = container.createEl("button", {
+    return createNativeButton(container, {
+      ariaLabel: label,
       text: label,
       cls: primary ? "synch-conflict-action mod-cta" : "synch-conflict-action",
+      disabled: this.loading || this.resolving,
+      onClick: () => {
+        void onClick();
+      },
     });
-    button.disabled = this.loading || this.resolving;
-    button.addEventListener("click", () => {
-      void onClick();
-    });
-    return button;
   }
 
   private async openFile(path: string): Promise<void> {
