@@ -38,6 +38,11 @@ export type VaultRecord = {
 	purgeError: string | null;
 };
 
+export type AccessibleVaultRecord = VaultRecord & {
+	sharedAt: Date | null;
+	accessVersion: number;
+};
+
 export type VaultKeyWrapperRecord = {
 	id: string;
 	vaultId: string;
