@@ -14,7 +14,6 @@ import type {
 } from "../../../src/server/modules/sync/websocket/requests";
 import type { SocketSession } from "../../../src/server/engine";
 import {
-	apiRequest,
 	initializeCoordinatorState,
 	issueSyncToken,
 	signUpAndCreateVault,

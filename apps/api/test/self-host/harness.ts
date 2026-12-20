@@ -5,7 +5,6 @@ import { reserveFreePort } from "./port";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect } from "vitest";
 import WebSocket from "ws";
 import { type OidcProviderConfig } from "../../src/server/modules/auth/oidc/config";
 import { createBunRuntime, type BunRuntime } from "../../src/deploy/targets/bun-community/application";
