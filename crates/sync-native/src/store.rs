@@ -2,11 +2,10 @@
 //! mutations inside the same transaction that supplied their input records.
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::{fs, rc::Rc};
+use sync_runtime::SessionStore;
 use sync_runtime::application::pull::PullStore;
 use sync_runtime::pull::Marker;
-use sync_runtime::store::{
-    self, Lookup, Plan, Record, RemoteBlob, RemoteBlobs, SessionStore, Tables,
-};
+use sync_vault_store::{self as store, Lookup, Plan, Record, RemoteBlob, RemoteBlobs, Tables};
 
 use crate::{
     Error, Result,
@@ -15,6 +14,8 @@ use crate::{
 };
 
 mod entries;
+mod plan_index;
+pub use plan_index::PlanIndex;
 
 const SCHEMA: &str = include_str!("store/schema.sql");
 const SCHEMA_VERSION: u32 = 1;
@@ -108,12 +109,15 @@ impl Store {
             _lock: None,
         })))
     }
+    pub(crate) fn app_data(&self) -> &crate::app_data::AppData {
+        &self.0.replica.data
+    }
     pub(crate) fn vault(&self) -> Result<Vault> {
         if self.0._lock.is_none() {
             return Err(Error::Local("Sync requires the replica writer lock".into()));
         }
         let replica = &self.0.replica;
-        let vault = Vault::new(&replica.root, &replica.state_dir().join("sync.sqlite"))?;
+        let vault = Vault::new(&replica.root, replica.state_dir())?;
         replica.check_root()?;
         Ok(vault)
     }
@@ -158,6 +162,12 @@ impl Store {
                 writes.progress.total_entries
             ],
         )?;
+        for (entry, mutation) in writes.retire_uploads {
+            tx.execute(
+                "DELETE FROM upload_parts WHERE entry=? AND mutation=?",
+                params![entry, mutation],
+            )?;
+        }
         for id in writes.remove {
             tx.execute("DELETE FROM entries WHERE id=?", [id])?;
         }
@@ -182,6 +192,42 @@ impl Tables for Store {
     async fn read(&self, q: &[Lookup]) -> Result<Vec<Vec<Record>>> {
         entries::lookups(self.db(), q)
     }
+    async fn upload_part(&self, entry: &str, mutation: &str, part: &str) -> Result<Option<String>> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT value FROM upload_parts WHERE entry=? AND mutation=? AND part=?",
+                params![entry, mutation, part],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    async fn write_upload_part(
+        &self,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool> {
+        let changed = self
+            .db()
+            .execute(
+                "INSERT INTO upload_parts(entry,mutation,part,value)
+             SELECT ?1,?2,?3,?4 FROM entries WHERE id=?1 AND pending_mutation_id=?2
+             AND (SELECT value FROM upload_parts WHERE entry=?1 AND mutation=?2 AND part=?3) IS ?5
+             ON CONFLICT(entry,mutation,part) DO UPDATE SET value=excluded.value",
+                params![entry, mutation, part, value, expected],
+            )
+            .map_err(|error| {
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+                    Error::JournalFull
+                } else {
+                    error.into()
+                }
+            })?;
+        Ok(changed == 1)
+    }
     async fn transact(&self, plan: Plan) -> Result<bool> {
         self.commit(plan, &[])
     }
@@ -194,6 +240,9 @@ impl store::RemoteWrites for Store {
     }
 }
 impl SessionStore for Store {
+    async fn has_write_journals(&self) -> Result<bool> {
+        Ok(!self.journal_ids()?.is_empty())
+    }
     type Error = Error;
     fn missing() -> Error {
         Error::Local("Vault store is not attached".into())

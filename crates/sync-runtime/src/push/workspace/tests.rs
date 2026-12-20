@@ -1,12 +1,19 @@
 use super::*;
 use crate::local_fixture::{Log, Logged, Result, row};
-use futures_util::FutureExt;
+use crate::test_support::run_immediate as run;
+use crate::{
+    blob::{LogicalBytes, StoredBytes, WholeV2Sizes},
+    push::{
+        blocked::UploadBlock,
+        commit::Action,
+        v2::{Staged, admission::UploadResult, prepare::Input},
+    },
+};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
+use sync_content::upload::V2FileLimit;
+use sync_vault_store::Stat;
 
-fn run<T>(f: impl Future<Output = T>) -> T {
-    f.now_or_never().expect("unexpected lock wait")
-}
 fn input(op: Operation) -> Input {
     serde_json::from_value(
         json!({"entryId":"a","mutationId":"m","baseRevision":2,"op":op,
@@ -14,7 +21,7 @@ fn input(op: Operation) -> Input {
     )
     .unwrap()
 }
-fn mutation() -> crate::store::Mutation {
+fn mutation() -> Mutation {
     serde_json::from_value(json!({
         "entryId":"a","mutationId":"m","baseRevision":2,"op":"upsert",
         "createdAt":1,"encryptedMetadata":"sealed","blobId":"blob-a","hash":"same"
@@ -26,7 +33,7 @@ fn mutation() -> crate::store::Mutation {
 struct Vault {
     state: Coordinator,
     log: Log,
-    current: RefCell<Vec<crate::store::Mutation>>,
+    current: RefCell<Vec<Mutation>>,
     local: Option<Row>,
     remote: Option<Row>,
     owner: Option<Row>,
@@ -46,7 +53,7 @@ impl Vault {
             ..Default::default()
         }
     }
-    fn work(&self, limit: u64) -> Workspace<'_, Self, Self, Self, Self, Self> {
+    fn work(&self, limit: u64) -> Workspace<'_, Self, Self, Self, Self, Self, V2FileLimit> {
         Workspace {
             policy: self,
             writer: self,
@@ -54,7 +61,7 @@ impl Vault {
             owners: self,
             store: self,
             files: self,
-            limit,
+            limits: V2FileLimit::from_policy(limit),
         }
     }
     fn assert_locked(&self) {
@@ -98,7 +105,7 @@ impl coordinator::Store for Vault {
 }
 impl Entries for Vault {
     type Error = &'static str;
-    async fn dirty(&self, id: &str) -> Result<Option<crate::store::Mutation>> {
+    async fn dirty(&self, id: &str) -> Result<Option<Mutation>> {
         Ok(self
             .current
             .borrow()
@@ -106,7 +113,7 @@ impl Entries for Vault {
             .find(|v| v.entry_id == id)
             .cloned())
     }
-    async fn status(&self, _: crate::store::Mutation, patch: Status) -> Result<()> {
+    async fn status(&self, _: Mutation, patch: Status) -> Result<()> {
         self.assert_locked();
         self.writes.borrow_mut().push(json!(patch));
         Ok(())
@@ -148,7 +155,7 @@ impl Entries for Vault {
     async fn replace(
         &self,
         _: &str,
-        _: crate::store::Mutation,
+        _: Mutation,
         patch: Replacement,
         local: Option<Row>,
     ) -> Result<()> {
@@ -196,13 +203,23 @@ impl Files for Vault {
 fn blocks_only_a_current_mutation_and_keeps_unlimited_server_rejections() {
     let v = Vault::pending();
     let file = input(Operation::Upsert);
-    assert!(run(v.work(0).block(file.request(), Some(99))).unwrap());
+    let too_large = UploadBlock::FileTooLarge {
+        stored_bytes: StoredBytes(99),
+    };
+    assert!(run(v.work(0).block(file.request(), too_large)).unwrap());
     assert_eq!(
         v.writes.borrow()[0],
         json!({"status":"blocked","blockedReason":"file_too_large","blockedEncryptedSizeBytes":99,"blockedMaxFileSizeBytes":null})
     );
+    let path = Vault::pending();
+    let incompatible = UploadBlock::IncompatiblePath;
+    assert!(run(path.work(1).block(file.request(), incompatible)).unwrap());
+    assert_eq!(
+        path.writes.borrow()[0],
+        json!({"status":"blocked","blockedReason":"incompatible_path","blockedEncryptedSizeBytes":null,"blockedMaxFileSizeBytes":null})
+    );
     let stale = Vault::default();
-    assert!(!run(stale.work(1).block(file.request(), None)).unwrap());
+    assert!(!run(stale.work(1).block(file.request(), incompatible)).unwrap());
     assert!(stale.writes.borrow().is_empty());
 }
 
@@ -213,9 +230,10 @@ fn oversized_shortcut_requires_matching_live_hash_path_and_stat() {
         mtime: 10.25,
         size: 5.,
     };
+    let stored = WholeV2Sizes::for_upload(LogicalBytes(stat.size)).stored();
     let live = row("a", "A.md", None);
     for (local, expected) in [
-        (Some(live.clone()), Some(51)),
+        (Some(live.clone()), Some(stored)),
         (None, None),
         (
             Some(Row {
@@ -257,8 +275,14 @@ fn oversized_shortcut_requires_matching_live_hash_path_and_stat() {
             local,
             ..Vault::default()
         };
-        assert_eq!(run(v.work(50).oversized(&file, stat, 51)), Ok(expected));
-        assert_eq!(run(v.work(51).oversized(&file, stat, 51)), Ok(None));
+        assert_eq!(
+            run(v.work(stored.0 - 1).oversized(&file, stat, stored)),
+            Ok(expected)
+        );
+        assert_eq!(
+            run(v.work(stored.0).oversized(&file, stat, stored)),
+            Ok(None)
+        );
     }
 }
 
@@ -282,10 +306,7 @@ fn remote_exclusion_clears_only_the_matching_local_edit() {
 fn changed() -> UploadResult {
     UploadResult::Changed {
         hash: "edit".into(),
-        sizes: Sizes {
-            stored_bytes: 42,
-            plaintext_bytes: 23.,
-        },
+        sizes: WholeV2Sizes::for_upload(LogicalBytes(9.)),
     }
 }
 #[test]
@@ -300,19 +321,22 @@ fn replacement_uses_current_remote_or_queued_base_and_preserves_local_spelling()
             ..Vault::pending()
         };
         let released = Cell::new(false);
-        let result =
-            run(v
-                .work(limit)
-                .stage(&input(Operation::Upsert), async { Ok(changed()) }, || {
-                    released.set(true)
-                }))
-            .unwrap();
+        let result = run(v.work(limit).stage(
+            &input(Operation::Upsert),
+            async { Ok(changed()) },
+            |_| panic!("changed upload must not publish"),
+            || released.set(true),
+        ))
+        .unwrap();
         assert!(released.get());
-        assert_eq!(matches!(result, Staged::Blocked), limit == 41);
+        assert_eq!(
+            matches!(result, Staged::Blocked(Reason::FileTooLarge)),
+            limit == 41
+        );
         let updates = v.log.updates.borrow();
         let u = &updates[0];
         assert_eq!(u["local"]["path"], "a.md");
-        assert_eq!(u["local"]["localSize"], 23.0);
+        assert_eq!(u["local"]["localSize"], 9.0);
         assert_eq!(u["dirty"]["baseRevision"], revision);
         assert_eq!(u["dirty"]["baseBlobId"], "blob-a");
         assert_eq!(u["dirty"]["baseHash"], "same");
@@ -333,9 +357,12 @@ fn edit_during_upload_releases_memory_without_overwriting_the_newer_file() {
         Ok(changed())
     };
     assert!(matches!(
-        run(v
-            .work(0)
-            .stage(&input(Operation::Upsert), upload, || released.set(true))),
+        run(v.work(0).stage(
+            &input(Operation::Upsert),
+            upload,
+            |_| panic!("stale upload must not publish"),
+            || released.set(true)
+        )),
         Ok(Staged::Retry)
     ));
     assert!(released.get() && v.log.updates.borrow().is_empty());
@@ -365,7 +392,7 @@ fn later_lookup_rechecks_selection_and_invalidates_earlier_delete_on_path_change
     b.path = "B.md".into();
     b.request.entry_id = "b".into();
     b.request.mutation_id = "delete-b".into();
-    v.current.get_mut().push(crate::store::Mutation {
+    v.current.get_mut().push(Mutation {
         entry_id: b.request.entry_id.clone(),
         mutation_id: b.request.mutation_id.clone(),
         base_revision: b.request.mutation.base_revision,
@@ -427,12 +454,18 @@ fn delete_verification_watches_the_other_owners_exact_spelling_until_send() {
 }
 
 #[test]
-fn replacement_authenticates_new_ids_and_does_not_retarget_a_newer_local_blob() {
-    for same in [true, false] {
+fn replacement_authenticates_new_ids_and_only_retargets_the_same_live_object() {
+    for (owner, blob, deleted, same) in [
+        ("a", "blob-a", false, true),
+        ("a", "newer", false, false),
+        ("a", "blob-a", true, false),
+        ("other", "blob-a", false, false),
+    ] {
         let mut v = Vault::pending();
-        if !same {
-            v.local.as_mut().unwrap().blob_id = Some("newer".into());
-        }
+        let local = v.local.as_mut().unwrap();
+        local.entry_id = owner.into();
+        local.blob_id = Some(blob.into());
+        local.deleted = deleted;
         assert_eq!(
             run(v.work(0).repair(
                 &input(Operation::Upsert),
@@ -464,8 +497,11 @@ fn invalidated_work_cannot_block_replace_or_discard_an_edit() {
         ..Vault::pending()
     };
     let file = input(Operation::Upsert);
+    let too_large = UploadBlock::FileTooLarge {
+        stored_bytes: StoredBytes(42),
+    };
     assert_eq!(
-        run(v.work(0).block(&file.request, Some(42))),
+        run(v.work(0).block(&file.request, too_large)),
         Err("changed")
     );
     for action in [Action::Replace, Action::Copy] {
@@ -514,25 +550,29 @@ fn conflict_copy_must_succeed_before_clearing_the_edit_or_notifying() {
 #[test]
 fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
     use crate::push::{
-        payload::{
+        v2::payload::{
             self,
             fixture::{fake, sha},
         },
-        uploads::Uploads,
+        v2::uploads::Uploads,
     };
     for body in [b"other".as_slice(), b"longer replacement"] {
         let v = Vault::pending();
         let file = input(Operation::Upsert);
         let host = fake(body);
-        let size = payload::sizes(body.len() as f64).stored_bytes;
+        let size = WholeV2Sizes::for_upload(LogicalBytes(body.len() as f64))
+            .stored()
+            .0;
         let limit = size - 1;
         let request = payload::Request {
             path: file.path(),
-            blob_id: file.blob_id().unwrap(),
-            hash: file.hash().unwrap(),
+            identity: file.request().mutation.identity().unwrap(),
             metadata: "sealed",
-            plaintext_bytes: Some(5.),
-            limit,
+            source: payload::SourceInfo {
+                bytes: Some(LogicalBytes(5.)),
+                mtime: None,
+            },
+            file_limit: V2FileLimit::from_policy(limit),
         };
         let upload = run(payload::Upload::reserve(&host, request, ())).unwrap();
         let uploads = Uploads::default();
@@ -543,8 +583,13 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
                 .map_err(|_| "upload failed")
         };
         assert!(matches!(
-            run(v.work(limit).stage(&file, stage, || upload.release())),
-            Ok(Staged::Blocked)
+            run(v.work(limit).stage(
+                &file,
+                stage,
+                |_| panic!("changed upload must not publish"),
+                || upload.release()
+            )),
+            Ok(Staged::Blocked(Reason::FileTooLarge))
         ));
         assert_eq!(host.attempts.get(), 0);
         let updates = v.log.updates.borrow();
@@ -571,10 +616,26 @@ fn a_path_writer_after_delete_verification_invalidates_dispatch_even_if_it_alrea
     assert!(dispatch.current());
     let keys = Resources {
         entries: vec![],
-        paths: vec![file.path.clone()],
+        paths: vec![file.path],
     };
     drop(run(v.state.acquire(&keys, &[])).unwrap());
     let result: Result<()> =
         run(dispatch.send(&v, async || panic!("stale delete reached the server")));
     assert_eq!(result, Err("stale"));
+}
+
+#[test]
+fn failed_replacement_seal_leaves_the_pending_edit_and_local_reference_alone() {
+    let v = Vault::pending();
+    v.log.fail.set(true);
+    assert_eq!(
+        run(v.work(0).repair(
+            &input(Operation::Upsert),
+            &ServerRejection::default(),
+            Action::Replace
+        )),
+        Err("locked")
+    );
+    assert!(v.writes.borrow().is_empty());
+    assert!(v.log.seals.borrow().is_empty());
 }

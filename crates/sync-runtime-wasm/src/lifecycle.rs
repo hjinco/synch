@@ -17,6 +17,7 @@ extern "C" {
 }
 
 impl SyncRuntime {
+    #[cfg(feature = "test-support")]
     pub(crate) fn assert_open(&self) -> Result<(), JsValue> {
         self.engine
             .check_open()
@@ -58,6 +59,7 @@ impl SyncRuntime {
         self.run()?.register_vault_events()
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
     pub fn dispose(&self) -> Result<Promise, JsValue> {
         self.release(None)

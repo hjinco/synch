@@ -29,10 +29,9 @@ const PUBLISH_THROTTLE_MS = 400;
 export interface SynchPresenceHost {
   hasAuthenticatedSession(): boolean;
   hasConnectedRemoteVault(): boolean;
-  getPresenceEntryId(path: string): Promise<string | null>;
+  getPresenceEntryIds(paths: readonly string[]): Promise<Array<string | null>>;
   getPresencePath(entryId: string): Promise<string | null>;
-  watchPresence(entryIds: string[]): void;
-  unwatchPresence(): void;
+  setPresenceWatch(entryIds: string[] | null): void;
   updatePresence(entryId: string, selection: PresenceSelection): void;
   clearPresence(): void;
   setPresenceRelay(relay: PresenceRelay | null): void;
@@ -42,9 +41,11 @@ export class SynchOpenFilePresence implements PresenceRelay {
   private readonly roster = new Map<string, PresencePeer>();
   private publishTimer: number | null = null;
   private publishGeneration = 0;
-  private watchGeneration = 0;
+  private activeEntryId: string | null = null;
+  private watchRefresh: Promise<void> | null = null;
+  private watchDirty = false;
   private rosterGeneration = 0;
-  private readonly watchedEntryIds = new Set<string>();
+  private watchedEntryIds = new Set<string>();
   private readonly peerRequestTokens = new Map<
     string,
     { token: symbol; entryId: string }
@@ -92,7 +93,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
     );
     this.plugin.register(() => {
       this.host.setPresenceRelay(null);
-      void this.stop();
+      this.stop();
     });
     void this.syncSession();
   }
@@ -140,7 +141,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
       return;
     }
 
-    await this.stop();
+    this.stop();
   }
 
   private handleWorkspaceChange(updateWatch = false): void {
@@ -152,39 +153,53 @@ export class SynchOpenFilePresence implements PresenceRelay {
     }
   }
 
-  private async syncPresenceWatch(): Promise<void> {
-    const generation = this.watchGeneration + 1;
-    this.watchGeneration = generation;
-    const workspace = this.plugin.app.workspace as unknown as PresenceWorkspace;
-    const paths = collectOpenMarkdownPresencePaths(workspace);
-    const entryIds = uniquePresenceEntryIds(
-      (await Promise.all(
-        paths.map(async (path) => await this.host.getPresenceEntryId(path)),
-      )).filter((entryId): entryId is string => entryId !== null),
-    );
-    if (
-      generation !== this.watchGeneration ||
-      !this.started ||
-      !this.shouldRun()
-    ) {
-      return;
-    }
-    if (this.applyPresenceWatch(entryIds)) {
-      this.schedulePublish();
-    }
+  private syncPresenceWatch(): Promise<void> {
+    this.watchDirty = true;
+    if (this.watchRefresh) return this.watchRefresh;
+
+    // Merge notifications in this turn. If anything changes during the read,
+    // discard its result and collect the latest open paths once more.
+    const refresh: Promise<void> = Promise.resolve().then(async () => {
+      try {
+        while (this.watchRefresh === refresh && this.watchDirty && this.started && this.shouldRun()) {
+          this.watchDirty = false;
+          const workspace = this.plugin.app.workspace as unknown as PresenceWorkspace;
+          const paths = collectOpenMarkdownPresencePaths(workspace);
+          const ids = paths.length ? await this.host.getPresenceEntryIds(paths) : [];
+          if (this.watchRefresh !== refresh || !this.shouldRun()) return;
+          if (this.watchDirty) continue;
+          this.applyPresenceWatch(ids);
+          // Open paths are active-first, including a null slot for an
+          // unsynced file. Updating other panes does not move our cursor.
+          const activeId = ids[0] ?? null;
+          if (this.activeEntryId !== activeId) {
+            this.activeEntryId = activeId;
+            this.publishGeneration += 1;
+            this.schedulePublish();
+          }
+        }
+      } finally {
+        if (this.watchRefresh === refresh) this.watchRefresh = null;
+      }
+    });
+    this.watchRefresh = refresh;
+    return refresh;
   }
 
   private shouldRun(): boolean {
     return this.host.hasAuthenticatedSession() && this.host.hasConnectedRemoteVault();
   }
 
-  private schedulePublish(): void {
-    if (!this.shouldRun()) {
-      return;
-    }
+  private cancelScheduledPublish(): void {
     if (this.publishTimer !== null) {
       window.clearTimeout(this.publishTimer);
+      this.publishTimer = null;
     }
+  }
+
+  private schedulePublish(): void {
+    if (!this.started || !this.shouldRun()) return;
+    this.cancelScheduledPublish();
     this.publishTimer = window.setTimeout(() => {
       this.publishTimer = null;
       void this.publishNow();
@@ -192,22 +207,26 @@ export class SynchOpenFilePresence implements PresenceRelay {
   }
 
   private async publishNow(): Promise<void> {
-    if (!this.shouldRun()) {
+    if (!this.started || !this.shouldRun()) {
       return;
     }
+    this.cancelScheduledPublish();
     const generation = this.publishGeneration + 1;
     this.publishGeneration = generation;
     const update = await this.buildPresenceUpdate();
-    if (generation !== this.publishGeneration) {
+    if (generation !== this.publishGeneration || !this.started || !this.shouldRun()) {
       return;
     }
     try {
       if (update) {
-        this.applyPresenceWatch([
-          update.entryId,
-          ...[...this.watchedEntryIds].filter((entryId) => entryId !== update.entryId),
-        ]);
+        const changed = this.applyPresenceWatch([update.entryId, ...this.watchedEntryIds]);
+        if (changed || this.activeEntryId !== update.entryId) {
+          // The active file can acquire an ID already watched in another pane.
+          // An older lookup must not overwrite the new active ID.
+          void this.syncPresenceWatch();
+        }
         this.host.updatePresence(update.entryId, update.selection);
+        this.activeEntryId = update.entryId;
       } else {
         this.host.clearPresence();
       }
@@ -217,24 +236,23 @@ export class SynchOpenFilePresence implements PresenceRelay {
     }
   }
 
-  private async stop(): Promise<void> {
+  private stop(): void {
     this.publishGeneration += 1;
-    this.watchGeneration += 1;
-    if (this.publishTimer !== null) {
-      window.clearTimeout(this.publishTimer);
-      this.publishTimer = null;
-    }
+    this.watchRefresh = null;
+    this.watchDirty = false;
+    this.activeEntryId = null;
+    this.cancelScheduledPublish();
     if (this.started) {
-      await this.publishEmpty();
-      this.host.unwatchPresence();
+      this.started = false;
+      this.publishEmpty();
+      this.host.setPresenceWatch(null);
     }
-    this.started = false;
     this.watchedEntryIds.clear();
     this.invalidateRoster();
     this.clearUi();
   }
 
-  private async publishEmpty(): Promise<void> {
+  private publishEmpty(): void {
     if (!this.canPublishPresence()) {
       return;
     }
@@ -259,7 +277,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
       return null;
     }
 
-    const entryId = await this.host.getPresenceEntryId(file.path);
+    const [entryId] = await this.host.getPresenceEntryIds([file.path]);
     if (!entryId) {
       return null;
     }
@@ -274,37 +292,31 @@ export class SynchOpenFilePresence implements PresenceRelay {
     return this.host.hasAuthenticatedSession();
   }
 
-  private applyPresenceWatch(entryIds: string[]): boolean {
-    const nextEntryIds = uniquePresenceEntryIds(entryIds);
-    const nextWatchedEntryIds = new Set(nextEntryIds);
-    let changed = nextWatchedEntryIds.size !== this.watchedEntryIds.size;
-    if (!changed) {
-      for (const entryId of this.watchedEntryIds) {
-        if (!nextWatchedEntryIds.has(entryId)) {
-          changed = true;
-          break;
-        }
-      }
+  private applyPresenceWatch(entryIds: Array<string | null>): boolean {
+    const next = new Set<string>();
+    for (const entryId of entryIds) {
+      const id = entryId?.trim();
+      if (id) next.add(id);
+      if (next.size === 100) break;
     }
-
+    const ids = [...next];
+    const changed = next.size !== this.watchedEntryIds.size || ids.some(id => !this.watchedEntryIds.has(id));
     if (changed) {
-      this.watchedEntryIds.clear();
-      for (const entryId of nextEntryIds) {
-        this.watchedEntryIds.add(entryId);
-      }
+      this.watchedEntryIds = next;
       for (const [presenceId, peer] of this.roster) {
-        if (!nextWatchedEntryIds.has(peer.entryId)) {
+        if (!next.has(peer.entryId)) {
           this.roster.delete(presenceId);
         }
       }
       for (const [presenceId, request] of this.peerRequestTokens) {
-        if (!nextWatchedEntryIds.has(request.entryId)) {
+        if (!next.has(request.entryId)) {
           this.peerRequestTokens.delete(presenceId);
         }
       }
       this.render();
     }
-    this.host.watchPresence(nextEntryIds);
+    // Rust deduplicates successful sends and retries a failed watch on the next refresh.
+    this.host.setPresenceWatch(ids);
     return changed;
   }
 
@@ -320,13 +332,11 @@ export class SynchOpenFilePresence implements PresenceRelay {
     token: symbol,
   ): Promise<void> {
     const path = await this.host.getPresencePath(update.entryId);
-    if (!path) {
-      this.peerRequestTokens.delete(update.presenceId);
-      return;
-    }
+    if (rosterGeneration !== this.rosterGeneration ||
+        this.peerRequestTokens.get(update.presenceId)?.token !== token) return;
+    this.peerRequestTokens.delete(update.presenceId);
     if (
-      rosterGeneration !== this.rosterGeneration ||
-      this.peerRequestTokens.get(update.presenceId)?.token !== token ||
+      !path ||
       !this.started ||
       !this.shouldRun() ||
       !this.watchedEntryIds.has(update.entryId)
@@ -334,7 +344,6 @@ export class SynchOpenFilePresence implements PresenceRelay {
       return;
     }
 
-    this.peerRequestTokens.delete(update.presenceId);
     this.roster.set(
       update.presenceId,
       presencePeerFromSelection(
@@ -400,15 +409,4 @@ export class SynchOpenFilePresence implements PresenceRelay {
       }
     }
   }
-}
-
-function uniquePresenceEntryIds(entryIds: Array<string | null>): string[] {
-  return [
-    ...new Set(
-      entryIds
-        .filter((entryId): entryId is string => entryId !== null)
-        .map((entryId) => entryId.trim())
-        .filter(Boolean),
-    ),
-  ].slice(0, 100);
 }

@@ -86,7 +86,7 @@ fn server_behind_preserves_the_edit_without_rewinding_the_cursor() {
             let copy = if race { last } else { first };
             assert_eq!(a.disk().text(copy).as_deref(), Some("local body"));
             assert_eq!(
-                *a.disk().push_copies.borrow(),
+                *a.disk().trace.push_copies.borrow(),
                 [(id.clone(), Some(copy.into()))]
             );
             assert_eq!(a.cursor(), 17);

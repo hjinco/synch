@@ -2,7 +2,7 @@ import { createTestSyncStore } from "../memory/in-memory-sync-store";
 import { testPlatform, testSessionRuntime } from "../platform";
 import { createSyncEngine } from "@synch/sync-runtime/testing";
 import type { SyncStore } from "@synch/sync-runtime/store";
-import { expect, onTestFinished } from "vitest";
+import { expect, onTestFinished } from "bun:test";
 import { SyncRealtimeClient } from "../../../src/transport/realtime/client";
 import type { SyncRealtimeCallbacks } from "./session-contracts";
 import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "../../../src/transport/realtime/protocol";

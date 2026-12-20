@@ -1,5 +1,5 @@
-import type { SyncRuntime } from "../../../src/wasm/bindings.js";
-import { vi } from "vitest";
+import type { SyncRuntime } from "../bindings.js";
+import { vi } from "bun:test";
 import type { createTestSyncStore } from "../../support/memory/in-memory-sync-store";
 import { it as storeTest } from "../../support/memory/store-test";
 import type { SyncRealtimeCallbacks } from "../../support/remote/session-contracts";

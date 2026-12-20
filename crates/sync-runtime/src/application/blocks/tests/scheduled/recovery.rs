@@ -1,0 +1,337 @@
+use super::{changes::pair, stale::restart, *};
+use crate::test_support::faults::Point;
+
+const MOVED: &str = "archive/moved.md";
+
+fn interrupt(client: &Client, before_write: bool) -> Client {
+    client.writer().compare_bytes.set(true);
+    client.0.server.page(34, true);
+    let (point, count) = if before_write {
+        (Point::EntryStored, 1)
+    } else {
+        (Point::BeforeEntryCommit, 2)
+    };
+    client.0.tables.faults.fail(point, count);
+    assert!(block_on(client.queue().pull(None)).is_err());
+    let next = restart(client);
+    assert_eq!(next.state().remote.unwrap().revision, 2);
+    assert_eq!(next.state().base.revision, 1);
+    next
+}
+
+fn omitted(client: &Client, seq: u64) {
+    let server = &client.0.server;
+    server.page(seq, false);
+    server.page(seq, true);
+    block_on(client.queue().pull(None)).unwrap();
+    let requests = server.requests.borrow();
+    let request = requests.last().unwrap();
+    assert_eq!(request["entryIds"], json!([id(2)]));
+    assert_eq!(request["targetCursor"], seq);
+    assert_eq!(request["sinceCursor"], 0);
+}
+
+#[test]
+fn omitted_install_verifies_the_disk_once_even_behind_the_cursor() {
+    let (a, b) = pair();
+    a.push(1, b"second").unwrap();
+    let b = interrupt(&b, false);
+    let server = &a.0.server;
+    let gets = server.gets.get();
+    b.0.cursor.set(34);
+    omitted(&b, 34);
+    assert_eq!(b.state().base.revision, 2);
+    assert_eq!(server.gets.get(), gets);
+    server.page(35, false);
+    block_on(b.queue().pull(None)).unwrap();
+    assert_eq!(b.0.cursor.get(), 35);
+}
+
+#[test]
+fn missing_id_and_stale_head_cannot_clear_an_install_or_checkpoint() {
+    let (a, b) = pair();
+    let server = &a.0.server;
+    server.page(35, true);
+    let stale = server.pages.borrow_mut().pop_front().unwrap();
+    a.push(1, b"second").unwrap();
+    let b = interrupt(&b, false);
+    server.page(35, false);
+    server.page(35, false);
+    assert!(block_on(b.queue().pull(None)).is_err());
+    server.pages.borrow_mut().push_back(stale);
+    assert!(block_on(b.queue().pull(None)).is_err());
+    assert_eq!(b.0.cursor.get(), 33);
+    assert_eq!(b.state().base.revision, 1);
+    assert_eq!(b.received(), b"second");
+    omitted(&b, 35);
+    assert_eq!(b.0.cursor.get(), 35);
+}
+
+#[test]
+fn newer_revision_can_replace_either_verified_side_of_publication() {
+    for before in [false, true] {
+        let (a, b) = pair();
+        a.push(1, b"second").unwrap();
+        let b = interrupt(&b, before);
+        a.push(2, b"latest").unwrap();
+        let gets = a.0.server.gets.get();
+        omitted(&b, 35);
+        assert_eq!(b.state().base.revision, 3);
+        assert_eq!(b.received(), b"latest");
+        assert_eq!(a.0.server.gets.get(), gets + 1);
+        assert_eq!(b.0.cursor.get(), 35);
+    }
+}
+
+#[test]
+fn never_replace_a_prefix_or_later_save_during_omitted_replay() {
+    for newer in [false, true] {
+        for save in [b"sec".as_slice(), b"edited"] {
+            let (a, b) = pair();
+            a.push(1, b"second").unwrap();
+            let b = interrupt(&b, false);
+            b.write(save);
+            if newer {
+                a.push(2, b"latest").unwrap();
+            }
+            let gets = a.0.server.gets.get();
+            omitted(&b, 35);
+            assert_eq!(b.0.cursor.get(), 34);
+            assert_eq!(b.state().base.revision, 1);
+            assert_eq!(b.state().remote.unwrap().revision, 2);
+            assert_eq!(b.received(), save);
+            assert_eq!(a.0.server.gets.get(), gets);
+        }
+    }
+}
+
+#[test]
+fn newer_edit_follows_a_rename_without_repeating_the_move() {
+    let (a, b) = pair();
+    a.change(Some((MOVED, b"initial")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    let b = interrupt(&b, false);
+    assert_eq!(b.writer().files.borrow()[MOVED], b"initial");
+    a.change(Some((MOVED, b"latest")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    b.0.writes
+        .update(|w| manifest::Writes { rename: false, ..w });
+    a.0.server.page(35, true);
+    block_on(b.queue().pull(None)).unwrap();
+    assert_eq!(b.0.cursor.get(), 35);
+    assert_eq!(b.writer().files.borrow()[MOVED], b"latest");
+    assert_eq!(b.state().base.revision, 3);
+}
+
+#[test]
+fn superseded_copy_is_adopted_once_even_when_the_head_moves_or_deletes() {
+    for target in [Some(PATH), Some(MOVED), None] {
+        let (a, b) = pair();
+        b.edit(b"mine");
+        a.push(1, b"theirs").unwrap();
+        let b = interrupt(&b, false);
+        let copy = b
+            .writer()
+            .files
+            .borrow()
+            .keys()
+            .find(|name| name.contains("(conflict "))
+            .unwrap()
+            .clone();
+        a.change(target.map(|name| (name, b"latest".as_slice())));
+        block_on(a.queue().push(vec![], || false)).unwrap();
+        omitted(&b, 35);
+        assert_eq!(b.state().base.revision, 3);
+        assert_eq!(b.0.cursor.get(), 35);
+        assert_eq!(b.writer().files.borrow()[&copy], b"mine");
+        if let Some(path) = target {
+            assert_eq!(b.writer().files.borrow()[path], b"latest");
+        }
+        assert_eq!(
+            b.writer().files.borrow().len(),
+            1 + usize::from(target.is_some())
+        );
+        let b = restart(&b);
+        assert_eq!(
+            block_on(b.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            1
+        );
+        assert_eq!(
+            block_on(b.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            0
+        );
+    }
+}
+
+#[test]
+fn second_restart_between_revisions_keeps_an_already_checkpointed_head() {
+    let (a, b) = pair();
+    a.push(1, b"second").unwrap();
+    let b = interrupt(&b, false);
+    a.push(2, b"latest").unwrap();
+    b.0.cursor.set(35);
+    b.0.tables.faults.fail(Point::EntryStored, 1);
+    a.0.server.page(35, false);
+    a.0.server.page(35, true);
+    assert!(block_on(b.queue().pull(None)).is_err());
+    assert_eq!(b.state().base.revision, 2);
+    assert_eq!(b.0.markers.borrow()[0].revision, 3);
+    let b = restart(&b);
+    omitted(&b, 35);
+    assert_eq!(b.received(), b"latest");
+    assert!(b.0.markers.borrow().is_empty());
+}
+
+#[test]
+fn same_destination_conflict_recovers_both_publications_before_a_new_edit() {
+    let (a, b) = pair();
+    a.change(Some((MOVED, b"theirs")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    b.change(Some((MOVED, b"mine")));
+    let name = b
+        .state()
+        .conflict_path_for(a.state().remote.as_ref().unwrap())
+        .unwrap();
+    let b = interrupt(&b, false);
+    a.change(Some((MOVED, b"latest")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    omitted(&b, 35);
+    assert_eq!(b.0.cursor.get(), 35);
+    assert_eq!(b.writer().files.borrow()[MOVED], b"latest");
+    assert_eq!(b.writer().files.borrow()[&name], b"mine");
+    assert_eq!(b.writer().files.borrow().len(), 2);
+    assert_eq!(
+        block_on(b.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        1
+    );
+}
+
+#[test]
+fn an_excluded_intermediate_move_waits_for_reinclusion() {
+    let (a, b) = pair();
+    a.change(Some((MOVED, b"initial")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    let b = interrupt(&b, false);
+    a.change(Some(("final.md", b"initial")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    b.0.excluded.replace(vec!["archive/".into()]);
+    omitted(&b, 35);
+    assert_eq!(b.0.markers.borrow()[0].path, MOVED);
+    assert_eq!(b.writer().files.borrow()[MOVED], b"initial");
+    let b = restart(&b);
+    omitted(&b, 35);
+    assert_eq!(b.writer().files.borrow()["final.md"], b"initial");
+    assert!(b.0.markers.borrow().is_empty());
+}
+
+#[test]
+fn supersession_between_capture_and_replacement_preserves_the_local_rename() {
+    let (a, b) = pair();
+    b.change(Some((MOVED, b"initial")));
+    a.push(1, b"second").unwrap();
+    let b = interrupt(&b, true);
+    let capture = format!(".trash/synch-{}-2", id(2));
+    b.writer().files.borrow_mut().remove(MOVED).unwrap();
+    a.push(2, b"latest").unwrap();
+    b.write_at(&capture, b"changed");
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 1);
+    assert!(!b.writer().files.borrow().contains_key(MOVED));
+    b.write_at(&capture, b"initial");
+    a.0.server.page(35, true);
+    block_on(b.queue().pull(None)).unwrap();
+    assert_eq!(b.writer().files.borrow()[MOVED], b"latest");
+    assert!(!b.writer().files.borrow().contains_key(PATH));
+    assert_eq!(b.state().dirty.unwrap().base_revision, 3);
+    assert_eq!(
+        block_on(b.queue().push(vec![], || false))
+            .unwrap()
+            .mutations_pushed,
+        1
+    );
+    assert_eq!(b.state().base.path.as_deref(), Some(MOVED));
+}
+
+#[test]
+fn superseded_install_on_a_v2_base_prices_the_unknown_size_before_reading() {
+    let b = legacy::v2_replica();
+    assert_eq!(b.state().local.unwrap().local_size, None);
+    let a = Client::new(&b.0.server);
+    a.push(0, b"original").unwrap();
+    a.push(1, b"next").unwrap();
+    let b = interrupt(&b, false);
+    assert_eq!(b.received(), b"next");
+    b.0.upload_limit.set(1024);
+    a.push(2, b"latest").unwrap();
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 3);
+    assert_eq!(b.received(), b"latest");
+}
+
+#[test]
+fn a_larger_published_move_is_verified_before_settling_a_newer_head() {
+    let (a, b) = pair();
+    let contents = vec![b'x'; 128 * 1024];
+    a.change(Some((MOVED, &contents)));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    let b = interrupt(&b, false);
+    assert_eq!(b.writer().files.borrow()[MOVED], contents);
+    b.0.upload_limit.set(256 * 1024);
+    a.change(Some((MOVED, b"latest")));
+    block_on(a.queue().push(vec![], || false)).unwrap();
+    omitted(&b, 35);
+    assert_eq!(b.state().base.revision, 3);
+    assert_eq!(b.writer().files.borrow()[MOVED], b"latest");
+}
+
+#[test]
+fn replay_pages_the_index_and_only_requests_ids_missing_from_the_listing() {
+    let server = Rc::default();
+    let a = Client::new(&server);
+    let b = Client::new(&server);
+    let mut pending = Vec::new();
+    for seq in 1..=102 {
+        let entry = id(1000 + seq);
+        let name = format!("notes/{seq}.md");
+        a.write_at(&name, b"ok");
+        block_on(a.blocks().push(entry, &name, 0, FileDigest::of(b"ok"))).unwrap();
+        let mut listed = serde_json::to_value(server.remote()).unwrap();
+        listed["updatedSeq"] = json!(seq);
+        pending.push(listed);
+        let mut intent = store::Record::empty(entry.to_string()).state();
+        intent.remote = a.0.tables.get(&intent.entry_id).unwrap().state().remote;
+        intent.remote.as_mut().unwrap().updated_at = server.remote().updated_at;
+        block_on(b.blocks().persist(None, intent.into())).unwrap();
+        b.write_at(&name, b"ok");
+    }
+    b.0.cursor.set(101);
+    server.page(102, true);
+    pending.pop();
+    for entries in pending.chunks(100) {
+        server.pages.borrow_mut().push_back(json!({
+            "targetCursor":102,"hasMore":false,"entries":entries
+        }));
+    }
+    block_on(b.queue().pull(None)).unwrap();
+    let requests = server.requests.borrow();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1]["entryIds"].as_array().unwrap().len(), 100);
+    assert_eq!(requests[2]["entryIds"], json!([id(1101)]));
+    assert_eq!(server.gets.get(), 0);
+    assert_eq!(b.0.cursor.get(), 102);
+    for seq in 1..=102 {
+        assert_eq!(
+            b.0.tables
+                .get(&id(1000 + seq).to_string())
+                .unwrap()
+                .base_revision,
+            1
+        );
+    }
+}

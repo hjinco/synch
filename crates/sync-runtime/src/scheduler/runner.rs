@@ -27,6 +27,11 @@ pub trait Control: Clock {
     fn scan_error(&self, error: Self::Error);
 }
 
+enum DrainMode {
+    Scheduled,
+    Immediate,
+}
+
 impl Scheduler {
     fn pending_work(&self) -> bool {
         let s = self.schedule.borrow();
@@ -110,14 +115,14 @@ impl Scheduler {
         }
         self.schedule.borrow_mut().queue(Work::Pull);
         self.scheduled(io)?;
-        self.run_sync(io, false).await
+        self.run_scheduled(io).await
     }
     pub fn scheduled<I: Control>(&self, io: &I) -> Result<(), I::Error> {
         io.scheduled(Schedule::deferred(&self.schedule, io))
     }
     pub async fn connected<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
         if self.pending_work() {
-            self.run_sync(io, false).await
+            self.run_scheduled(io).await
         } else if self.schedule.borrow().status().live_and_idle && !self.timers.armed(Timer::Push) {
             io.idle()
         } else {
@@ -129,12 +134,12 @@ impl Scheduler {
             return Ok(());
         }
         self.schedule.borrow_mut().queue(Work::Push);
-        self.run_sync(io, false).await
+        self.run_scheduled(io).await
     }
     pub async fn retry_due<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
         if self.schedule.borrow().active() && self.pending_work() {
             io.scheduled(false)?;
-            self.run_sync(io, false).await?;
+            self.run_scheduled(io).await?;
         }
         Ok(())
     }
@@ -150,23 +155,27 @@ impl Scheduler {
             return Ok(false);
         }
         self.schedule.borrow_mut().queue(Work::Both);
-        self.run_sync(io, true).await?;
+        self.run_sync(io, DrainMode::Immediate).await?;
         Ok(current()
             && !self.pending_work()
             && !self.timers.armed(Timer::SyncRetry)
             && !self.timers.armed(Timer::Reconnect))
     }
 
+    pub(crate) async fn run_scheduled<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
+        self.run_sync(io, DrainMode::Scheduled).await
+    }
+
     // Reserve before calling the host. A restarted generation waits for the
     // previous socket's last write, then checks its own work and retry gates.
-    pub async fn run_sync<I: Runtime>(&self, io: &I, force: bool) -> Result<(), I::Error> {
+    async fn run_sync<I: Runtime>(&self, io: &I, mode: DrainMode) -> Result<(), I::Error> {
         let run = self.schedule.borrow().generation;
         let current = self.transfer_current(run);
         self.drains
             .submit(|| async {
                 if !current()
                     || !self.pending_work()
-                    || (!force
+                    || (matches!(mode, DrainMode::Scheduled)
                         && (self.timers.armed(Timer::SyncRetry)
                             || Schedule::deferred(&self.schedule, io)))
                 {
@@ -208,7 +217,7 @@ impl Scheduler {
     }
 
     pub async fn wait_sync<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
-        self.run_sync(io, false).await?;
+        self.run_scheduled(io).await?;
         self.drains.reserve().wait().await;
         Ok(())
     }

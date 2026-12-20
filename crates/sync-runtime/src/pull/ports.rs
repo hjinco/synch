@@ -1,6 +1,8 @@
 #![allow(async_fn_in_trait)]
 use super::*;
-use crate::{coordinator::Coordinator, store::Query};
+use crate::blob::WorkingBytes;
+use crate::coordinator::Coordinator;
+use sync_vault_store::read;
 
 pub use crate::coordinator::Check;
 
@@ -27,37 +29,42 @@ pub trait ReadStore: Lookup {
 }
 /// Both runtime adapters use the same query protocol.
 pub trait QueryStore: Lookup {
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Self::Error>;
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, Self::Error>;
     async fn remotes(&self) -> Result<Vec<Row>, Self::Error> {
-        self.query(Query::Remotes).await
+        self.query(read::Remotes).await
     }
     async fn local(&self, id: &str) -> Result<Option<Row>, Self::Error> {
-        self.query(Query::Local(id.into())).await
+        self.query(read::local(id.into())).await
     }
     async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
+    #[cfg(test)]
     async fn mutations(&self) -> Result<Vec<Pending>, Self::Error> {
-        self.query(Query::Pending {
-            limit: None,
-            exclude: Vec::new(),
-        })
-        .await
+        Ok(self
+            .query(read::pending())
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 }
 impl<I: QueryStore> ReadStore for I {
     async fn entry(&self, id: &str) -> Result<Option<Row>, Self::Error> {
-        self.query(Query::Entry(id.into())).await
+        Ok(self.query(read::entry(id.into())).await?.map(Into::into))
     }
     async fn owner(&self, path: &str) -> Result<Option<Row>, Self::Error> {
-        self.query(Query::EntryAt(path.into())).await
+        Ok(self
+            .query(read::EntryAt(path.into()))
+            .await?
+            .map(Into::into))
     }
     async fn remote(&self, id: &str) -> Result<Option<Row>, Self::Error> {
-        self.query(Query::Remote(id.into())).await
+        Ok(self.query(read::remote(id.into())).await?.map(Into::into))
     }
     async fn dirty(&self, id: &str) -> Result<Option<Pending>, Self::Error> {
-        self.query(Query::Dirty(id.into())).await
+        Ok(self.query(read::dirty(id.into())).await?.map(Into::into))
     }
     async fn stored(&self, id: &str) -> Result<Option<StoredEntry>, Self::Error> {
-        self.query(Query::State(id.into())).await
+        Ok(self.query(read::state(id.into())).await?.map(Into::into))
     }
 }
 
@@ -104,8 +111,35 @@ pub trait Planning: ReadStore {
     fn local_time(&self) -> Result<crate::rules::LocalTime, Self::Error>;
 }
 
+#[derive(Default)]
+pub struct SnapshotSizes {
+    pub total: f64,
+    pub largest: f64,
+}
+
 pub trait PayloadIo: PathFilter {
-    async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, Self::Error>;
+    fn bulk_window(&self) -> Result<Option<u64>, Self::Error> {
+        Ok(None)
+    }
+    async fn snapshot_sizes(
+        &self,
+        _paths: &[String],
+    ) -> Result<Option<SnapshotSizes>, Self::Error> {
+        Ok(None)
+    }
+    async fn reserve_snapshot(
+        &self,
+        slot: usize,
+        bytes: WorkingBytes,
+        _verification_limit: u32,
+    ) -> Result<(), Self::Error> {
+        self.reserve(slot, bytes).await
+    }
+    async fn estimate(
+        &self,
+        downloads: WorkingBytes,
+        paths: &[String],
+    ) -> Result<WorkingBytes, Self::Error>;
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, Self::Error>;
     async fn content(
         &self,
@@ -122,7 +156,7 @@ pub trait PayloadIo: PathFilter {
         pending: &Pending,
         base: &Base,
     ) -> Result<Option<Merge>, Self::Error>;
-    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), Self::Error>;
+    async fn reserve(&self, slot: usize, bytes: WorkingBytes) -> Result<(), Self::Error>;
     fn release(&self, slot: usize);
 }
 

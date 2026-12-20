@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { TFile, TFolder, type Plugin } from "obsidian";
 
 import { SynchConflictController } from "./conflict-controller";
@@ -134,7 +134,7 @@ async function resolvePreview(controller: SynchConflictController, path: string,
 }
 
 describe("SynchConflictController resolution", () => {
-  it("keeps the original by deleting only the copy", async () => {
+  it("keeps the original and sends only the conflict copy to the trash", async () => {
     const vault = createVault([vaultFile("note.md", "original\n", 1), vaultFile(copyPath, "copy\n", 2)]);
     const controller = createController(vault);
 
@@ -142,6 +142,7 @@ describe("SynchConflictController resolution", () => {
 
     expect(vault.files.get("note.md")?.content).toBe("original\n");
     expect(vault.files.has(copyPath)).toBe(false);
+    expect(vault.trashed).toEqual([copyPath]);
   });
 
   it("preserves the copy when the original disappears after previewing keep-original", async () => {
@@ -336,39 +337,31 @@ describe("SynchConflictController resolution", () => {
 
   it("waits for the merge write and revalidates both files before deleting", async () => {
     const vault = createAppendedConflict();
-    let finishWrite!: () => void;
-    const writeReady = new Promise<void>((resolve) => { finishWrite = resolve; });
+    const started = Promise.withResolvers<void>();
+    const write = Promise.withResolvers<void>();
     const process = vault.process;
     const processSpy = vi.spyOn(vault, "process").mockImplementation(async (target, update) => {
-      await writeReady;
+      started.resolve();
+      await write.promise;
       return await process(target, update);
     });
     const readSpy = vi.spyOn(vault, "readBinary");
     const controller = createController(vault);
     const displayed = await controller.previewConflict(copyPath);
+    if (displayed.merged === null) throw new Error("Expected a merge preview");
     readSpy.mockClear();
 
     const resolution = controller.resolveConflict(copyPath, "merge", displayed);
-    await vi.waitFor(() => expect(processSpy).toHaveBeenCalledOnce());
+    await started.promise;
+    expect(processSpy).toHaveBeenCalledOnce();
     expect(vault.files.has(copyPath)).toBe(true);
     expect(vault.trashed).toEqual([]);
-    finishWrite();
+    write.resolve();
     await resolution;
 
     expect(readSpy).toHaveBeenCalledTimes(4);
-    expect(vault.files.get("note.md")?.content).toBe(displayed?.merged);
+    expect(vault.files.get("note.md")?.content).toBe(displayed.merged);
     expect(vault.files.has(copyPath)).toBe(false);
-    expect(vault.trashed).toEqual([copyPath]);
-  });
-
-  it("removes the copy through the trash, respecting the user's preference", async () => {
-    const vault = createVault([vaultFile("note.md", "original\n", 1), vaultFile(copyPath, "copy\n", 2)]);
-    const controller = createController(vault);
-
-    await resolvePreview(controller, copyPath, "keep-original");
-
-    // A conflict copy is the only record of unmerged content, so discarding it
-    // must go through FileManager rather than a hard delete.
     expect(vault.trashed).toEqual([copyPath]);
   });
 

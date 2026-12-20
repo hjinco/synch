@@ -50,7 +50,8 @@ export interface RemoteVaultSessionSummary {
 }
 
 export interface RemoteVaultSession {
-  summary: RemoteVaultSessionSummary;
+  // Reopening a local connection only needs the persisted vault ID and key.
+  summary: RemoteVaultSessionSummary | { vaultId: string; vaultName?: undefined };
   remoteVaultKey: Uint8Array;
 }
 

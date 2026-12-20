@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Point {
+    UploadScan,
     JournalSaved,
     FileWritten,
     FileRemoved,
@@ -75,5 +76,15 @@ impl Faults {
                 Ok(())
             }
         }
+    }
+}
+
+impl sync_vault_store::fixture::CommitHooks for Faults {
+    async fn before_commit(&self) -> Result<(), String> {
+        self.hit(Point::BeforeEntryCommit).await
+    }
+
+    async fn after_commit(&self) -> Result<(), String> {
+        self.hit(Point::EntryStored).await
     }
 }

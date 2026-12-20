@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { createManager } from "./__tests__/manager";
-import type { RemoteVaultBootstrapResponse, StoredRemoteVaultKeySecret } from "./types";
+import type { StoredRemoteVaultKeySecret } from "./types";
 
 describe("RemoteVaultManager session state", () => {
   it("disconnects the current vault from this device", async () => {
@@ -34,7 +34,7 @@ describe("RemoteVaultManager session state", () => {
     expect(refreshUi).toHaveBeenCalled();
   });
 
-  it("restores a persisted vault session after sign-in", async () => {
+  it("restores the saved ID and key once without fetching a bootstrap", () => {
     const refreshUi = vi.fn();
     const storedVault: StoredRemoteVaultKeySecret = {
       remoteVaultKey: new Uint8Array([7, 8, 9]),
@@ -44,25 +44,13 @@ describe("RemoteVaultManager session state", () => {
       storedVaultId: "vault-restored",
       storedVault,
       refreshUi,
-      remoteVaultClient: {
-        getRemoteVaultBootstrap: async (): Promise<RemoteVaultBootstrapResponse> => ({
-          vault: {
-            id: "vault-restored",
-            organizationId: "org-1",
-            name: "Restored",
-            activeKeyVersion: 1,
-            createdAt: "2026-04-22T00:00:00.000Z",
-          },
-          wrappers: [],
-        }),
-      },
     });
 
-    await manager.restoreStoredSessionIfNeeded();
+    manager.restoreStoredSessionIfNeeded();
+    manager.restoreStoredSessionIfNeeded();
 
-    expect(manager.getActiveSession()?.summary.vaultId).toBe("vault-restored");
-    expect(manager.getActiveSession()?.summary.vaultName).toBe("Restored");
+    expect(manager.getActiveSession()?.summary).toEqual({ vaultId: "vault-restored" });
     expect(manager.getActiveSession()?.remoteVaultKey).toEqual(storedVault.remoteVaultKey);
-    expect(refreshUi).toHaveBeenCalled();
+    expect(refreshUi).toHaveBeenCalledOnce();
   });
 });

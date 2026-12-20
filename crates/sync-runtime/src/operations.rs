@@ -17,8 +17,8 @@ use std::{
 
 #[derive(Default)]
 pub struct Operations {
-    pub scheduler: crate::scheduler::Scheduler,
-    pub event_gate: crate::local::events::EventGate,
+    pub(crate) scheduler: crate::scheduler::Scheduler,
+    pub(crate) event_gate: crate::local::events::EventGate,
 
     selection: Rc<pull::SelectionCache<(u64, u32)>>,
     version: Cell<u32>,
@@ -106,7 +106,7 @@ impl Operations {
         Ok(!candidates.is_empty() && candidates.pending(&host.current_rules()?.rules))
     }
 
-    async fn after_pull<E>(
+    pub(crate) async fn after_pull<E>(
         &self,
         rules: &PathRules,
         apply: impl AsyncFnOnce(Vec<String>) -> Result<(), E>,
@@ -133,7 +133,7 @@ pub trait Runtime {
 }
 
 impl Operations {
-    pub fn check_store<R: Runtime>(
+    pub(crate) fn check_store<R: Runtime>(
         &self,
         host: &R,
         epoch: u64,
@@ -193,9 +193,26 @@ impl Operations {
         Ok(())
     }
 
+    pub(crate) async fn ensure_transfer_scan<R: ScanHost>(
+        &self,
+        host: &R,
+        watch: &crate::scheduler::StoreWatch,
+        phase: &str,
+    ) -> Result<(), R::Error> {
+        watch
+            .during(
+                || host.store_changed(phase),
+                async || {
+                    self.ensure_scanned(host, async || queue_scan(host.clone())?.await.map(drop))
+                        .await
+                },
+            )
+            .await
+    }
+
     pub(crate) async fn pull<
         R: ScanHost,
-        T: crate::store::SessionStore<Error = R::Error>,
+        T: crate::SessionStore<Error = R::Error>,
         I: pull::Workspace<Error = R::Error>,
         B: std::borrow::Borrow<I>,
     >(
@@ -205,38 +222,38 @@ impl Operations {
         mode: PullMode,
         open: impl FnOnce(T, FileOperation<R>) -> (B, pull::Options),
     ) -> Result<(), R::Error> {
-        let check_store = || attachment.watch.check(|| host.store_changed("pull"));
-        check_store()?;
+        let changed = || host.store_changed("pull");
+        let watch = &attachment.watch;
         match &mode {
             PullMode::History => {
+                watch.check(changed)?;
                 if !self.scanned() {
                     return Err(host.changed());
                 }
             }
             PullMode::Scheduled | PullMode::Recover(_) => {
-                self.ensure_scanned(host, async || queue_scan(host.clone())?.await.map(drop))
-                    .await?
+                self.ensure_transfer_scan(host, watch, "pull").await?
             }
         }
-        check_store()?;
         if matches!(&mode, PullMode::Recover(ids) if ids.is_empty()) {
             return Ok(());
         }
         let operation = attachment.file_operation(host, "pull")?;
-        let (io, mut options) = open(attachment.store, operation.clone());
-        check_store()?;
+        let (io, mut options) =
+            watch.call(changed, || Ok(open(attachment.store, operation.clone())))?;
         options.read_only = false;
         let check = |phase: &str| operation.check(phase);
         let service = pull::PullService::guarded(attachment.state, io.borrow(), options, &check);
         if let PullMode::Recover(ids) = mode {
-            service.recover_entry_states(ids).await?;
-            return check_store();
+            return watch
+                .during(changed, async || service.recover_entry_states(ids).await)
+                .await;
         }
-        service.pull_once().await?;
-        check_store()?;
+        watch
+            .during(changed, async || service.pull_once().await)
+            .await?;
         if mode == PullMode::Scheduled && !self.candidates.borrow().is_empty() {
-            let rules = host.current_rules()?;
-            check_store()?;
+            let rules = watch.call(changed, || host.current_rules())?;
             self.after_pull(&rules.rules, async |ids| {
                 host.restore(Some(ids)).await.map(drop)
             })
@@ -245,7 +262,7 @@ impl Operations {
         Ok(())
     }
 
-    pub async fn reapply<R: Runtime>(
+    pub(crate) async fn reapply<R: Runtime>(
         &self,
         host: &R,
         request_pull: impl FnOnce() -> Result<(), R::Error>,

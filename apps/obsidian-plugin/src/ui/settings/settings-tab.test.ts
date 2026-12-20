@@ -1,6 +1,7 @@
 import type { Setting as ObsidianSetting, SettingGroup, SettingDefinitionItem } from "obsidian";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
+import * as browser from "../../adapters/external-browser";
 import { t } from "../../i18n";
 import {
   Setting,
@@ -14,6 +15,7 @@ import {
   getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
+  setLanguage,
   setRequestUrlMock,
 } from "../../test-stubs/obsidian";
 import type { AppWithSettings } from "../contracts";
@@ -38,26 +40,17 @@ describe("SynchSettingTab", () => {
     expect(getButtonComponents().at(-1)?.text).toBe(t("auth.signInOnThisDevice"));
   });
 
-  it("shows the normal sign-in button when device login is idle", () => {
-    openSettingsTab({ isDeviceLoginInProgress: () => false });
+  it("shows the idle sign-in action above server settings when signed out", () => {
+    openSettingsTab({ hasAuthenticatedSession: () => false, isDeviceLoginInProgress: () => false });
 
-    const signInButton = getButtonComponents()[0];
-    expect(signInButton?.text).toBe(t("auth.signInOnThisDevice"));
-    expect(signInButton?.disabled).toBe(false);
-    expect(buttonTexts()).not.toContain(t("cancel"));
-  });
-
-  it("shows account before server settings before sign-in", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => false });
-
-    const labels = buttonTexts();
     expect(getSettingNames().slice(0, 4)).toEqual([
       t("account"),
       t("authentication"),
       t("server.heading"),
       t("server.mode"),
     ]);
-    expect(labels).toEqual([t("auth.signInOnThisDevice")]);
+    expect(buttonTexts()).toEqual([t("auth.signInOnThisDevice")]);
+    expect(getButtonComponents()[0]?.disabled).toBe(false);
     expect(getToggleComponents()[0]?.value).toBe(false);
     expect(getProgressBarComponents()).toEqual([]);
   });
@@ -112,7 +105,6 @@ describe("SynchSettingTab", () => {
       getServerCompatibilityStatus: () => ({
         state: "update_required",
         currentVersion: "0.0.1",
-        minVersion: "1.2.0",
         message: "Update Synch before syncing.",
       }),
     });
@@ -121,6 +113,71 @@ describe("SynchSettingTab", () => {
     expect(getSettingNames()).toContain(t("sync.paused"));
     expect(getSettingDescriptions()).toContain("Update Synch before syncing.");
     expect(buttonTexts()).toContain(t("plugin.openCommunityPlugins"));
+    expect(buttonTexts()).not.toContain(t("sync.start"));
+  });
+
+  it.each([
+    ["fr", "server-upgrade.md"],
+    ["ko-KR", "i18n/server-upgrade.ko.md"],
+    ["ja", "i18n/server-upgrade.ja.md"],
+    ["de", "i18n/server-upgrade.de.md"],
+    ["zh-CN", "i18n/server-upgrade.zh-CN.md"],
+    ["zh-Hant", "i18n/server-upgrade.zh-TW.md"],
+  ])("links to the server guide for %s without disabling sync", async (locale, path) => {
+    setLanguage(locale);
+    const open = vi.spyOn(browser, "openExternalUrl").mockImplementation(() => {});
+    onTestFinished(() => { open.mockRestore(); });
+    const deadline = "2027-01-15";
+    const message = t("plugin.serverUpdateRecommended", { deadline });
+    openConnectedSettingsTab({
+      getApiBaseUrl: () => "https://sync.example.org",
+      getServerCompatibilityStatus: () => ({ state: "server_update_recommended", currentVersion: "1.0.0", message }),
+    });
+    expect(getSettingDescriptions()).toContain(message);
+    expect(message).toContain(deadline);
+    for (const notice of [message, t("plugin.serverUpdateRequired")]) {
+      expect(notice).toMatch(/latest version|최신 버전|最新版|neueste Version/);
+      expect(notice).not.toMatch(/\bv[23]\b|CLI|plugin|플러그인|\d{4}\.\d{2}\.\d{2}/i);
+    }
+    expect(buttonTexts()).toContain(t("sync.stop"));
+    expect(buttonTexts()).not.toContain(t("plugin.retryServer"));
+    expect(buttonTexts()).not.toContain(t("plugin.openCommunityPlugins"));
+    await findButton(t("plugin.serverGuide"))?.click();
+    expect(open).toHaveBeenCalledWith(`https://github.com/hjinco/synch/blob/main/docs/${path}`);
+  });
+
+  it("offers a retry without server or plugin update instructions when Cloud is unavailable", async () => {
+    const syncNow = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      syncNow,
+      getApiBaseUrl: () => "https://api.synch.run",
+      getServerCompatibilityStatus: () => ({
+        state: "sync_unavailable", currentVersion: "1.0.0", message: t("sync.unavailable"),
+      }),
+    });
+    expect(getSettingNames()).toContain(t("sync.paused"));
+    expect(getSettingDescriptions()).toContain(t("sync.unavailable"));
+    expect(getSettingNames()).not.toContain(t("plugin.serverUpdate"));
+    expect(buttonTexts()).not.toContain(t("plugin.serverGuide"));
+    expect(buttonTexts()).not.toContain(t("plugin.openCommunityPlugins"));
+    await findButton(t("plugin.retryServer"))?.click();
+    expect(syncNow).toHaveBeenCalledOnce();
+  });
+
+  it("shows server update instructions without a Community plugins button", async () => {
+    const syncNow = vi.fn(async () => {});
+    const message = t("plugin.serverUpdateRequired");
+    openConnectedSettingsTab({
+      syncNow,
+      getApiBaseUrl: () => "https://sync.example.org",
+      getServerCompatibilityStatus: () => ({ state: "server_update_required", currentVersion: "0.7.0", message }),
+    });
+    expect(getSettingDescriptions()).toContain(message);
+    expect(getSettingDescriptions()).toContain(t("sync.localEditsPreserved"));
+    expect(buttonTexts()).toContain(t("plugin.serverGuide"));
+    await findButton(t("plugin.retryServer"))?.click();
+    expect(syncNow).toHaveBeenCalledOnce();
+    expect(buttonTexts()).not.toContain(t("plugin.openCommunityPlugins"));
     expect(buttonTexts()).not.toContain(t("sync.start"));
   });
 
@@ -216,6 +273,27 @@ describe("SynchSettingTab", () => {
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("loads the organization only when connected settings render (blocked=%s)", (blocked) => {
+    const ensureVaultSettings = vi.fn(async () => {});
+    const tab = createConnectedSettingsTab({
+      ensureVaultSettings,
+      getOrganizationRole: () => null,
+      getServerCompatibilityStatus: () => blocked
+        ? { state: "sync_unavailable", currentVersion: "1.0.0", message: t("sync.unavailable") }
+        : { state: "idle" },
+    });
+    tab.getSettingDefinitions();
+    expect(ensureVaultSettings).not.toHaveBeenCalled();
+    tab.open();
+    expect(ensureVaultSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips the organization lookup until a vault is connected", () => {
+    const ensureVaultSettings = vi.fn(async () => {});
+    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false, ensureVaultSettings });
+    expect(ensureVaultSettings).not.toHaveBeenCalled();
+  });
+
   it("loads the self-hosted version once per open tab and reloads it on reopen", async () => {
     const health = { ok: true, service: "synch-api" };
     const request = vi.fn()
@@ -223,12 +301,22 @@ describe("SynchSettingTab", () => {
       .mockResolvedValueOnce({ status: 200, json: health })
       .mockRejectedValueOnce(new Error("offline"));
     setRequestUrlMock(request);
+    const loaded = Promise.withResolvers<void>();
+    const offline = Promise.withResolvers<void>();
+    const setDesc = Setting.prototype.setDesc;
+    const spy = vi.spyOn(Setting.prototype, "setDesc").mockImplementation(function (this: Setting, value) {
+      if (value === "2026.12.13.1") loaded.resolve();
+      if (value === t("server.versionUnknown")) offline.resolve();
+      return setDesc.call(this, value);
+    });
+    onTestFinished(() => { spy.mockRestore(); });
     const tab = createConnectedSettingsTab({ getApiBaseUrl: () => "https://custom.test/api/" });
     tab.getSettingDefinitions();
     expect(request).not.toHaveBeenCalled();
     tab.open();
     expect(getSettingNames()).toContain(t("server.version"));
-    await vi.waitFor(() => expect(getSettingDescriptions()).toContain("2026.12.13.1"));
+    await loaded.promise;
+    expect(getSettingDescriptions()).toContain("2026.12.13.1");
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: "https://custom.test/api/health" }));
     tab.refresh();
     expect(request).toHaveBeenCalledTimes(1);
@@ -236,7 +324,8 @@ describe("SynchSettingTab", () => {
     tab.hide();
     tab.open();
     expect(request).toHaveBeenCalledTimes(2);
-    await vi.waitFor(() => expect(getSettingDescriptions()).toContain(t("server.versionUnknown")));
+    await offline.promise;
+    expect(getSettingDescriptions()).toContain(t("server.versionUnknown"));
     tab.hide();
     tab.open();
     expect(request).toHaveBeenCalledTimes(3);
@@ -443,14 +532,6 @@ describe("SynchSettingTab", () => {
     expect(labels).not.toContain(t("auth.openSignInAgain"));
     expect(labels).not.toContain(t("cancel"));
     expect(labels).toContain(t("auth.signOut"));
-  });
-
-  it("hides sign out before sign-in", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => false });
-
-    const labels = buttonTexts();
-    expect(labels).toContain(t("auth.signInOnThisDevice"));
-    expect(labels).not.toContain(t("auth.signOut"));
   });
 
   it("does not own remote storage usage watching while visible", () => {

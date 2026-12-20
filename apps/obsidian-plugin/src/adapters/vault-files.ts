@@ -1,25 +1,5 @@
-import { type SyncFileRules, normalizeVaultPath, shouldSyncPath } from "@synch/sync-runtime/rules";
-import type { SyncVaultFile } from "@synch/sync-runtime/vault";
-import { type DataAdapter, type Stat, TAbstractFile, TFile } from "obsidian";
-
-export function asSyncableFile(
-  file: TAbstractFile,
-  rules: SyncFileRules,
-  configDir = "",
-): TFile | null {
-  return file instanceof TFile && isSyncableVaultPath(file.path, rules, configDir)
-    ? file
-    : null;
-}
-
-export function isSyncableVaultPath(
-  path: string,
-  rules: SyncFileRules,
-  configDir = "",
-): boolean {
-  const normalized = normalizeVaultPath(path);
-  return !!normalized && shouldSyncPath(normalized, rules, configDir);
-}
+import { SyncStateChangedError, type SyncVaultFile } from "@synch/sync-runtime/vault";
+import type { DataAdapter, Stat } from "obsidian";
 
 export async function readAdapterBytes(adapter: DataAdapter, path: string): Promise<Uint8Array> {
   return new Uint8Array(await adapter.readBinary(path));
@@ -40,7 +20,9 @@ export async function scanAdapterFolder(
     onFile(file: SyncVaultFile): void;
   },
 ): Promise<void> {
-  if ((await adapter.stat(root))?.type !== "folder") return;
+  const rootStat = await adapter.stat(root);
+  if (!rootStat && await adapter.exists(root)) throw new SyncStateChangedError();
+  if (rootStat?.type !== "folder") return;
 
   async function visit(folder: string): Promise<void> {
     const listed = await adapter.list(folder);
@@ -50,7 +32,9 @@ export async function scanAdapterFolder(
     for (const path of listed.files) {
       if (!options.includeFile(path)) continue;
       const stat = await adapter.stat(path);
-      if (stat?.type === "file") options.onFile(adapterFile(adapter, path, stat));
+      // A missing entry may be the destination of a rename. Retry the whole listing.
+      if (stat?.type !== "file") throw new SyncStateChangedError();
+      options.onFile(adapterFile(adapter, path, stat));
     }
   }
 

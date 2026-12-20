@@ -5,8 +5,7 @@ export type PluginDataRecord = Record<string, unknown>;
 export interface PluginDataStoreLike {
   initialize(): Promise<void>;
   read<T = unknown>(key: string): T | undefined;
-  write(key: string, value: unknown): void;
-  save(): Promise<void>;
+  save(key: string, value: unknown): Promise<void>;
 }
 
 export class SynchPluginDataStore implements PluginDataStoreLike {
@@ -29,19 +28,11 @@ export class SynchPluginDataStore implements PluginDataStoreLike {
     return this.data[key] as T | undefined;
   }
 
-  write(key: string, value: unknown): void {
+  async save(key: string, value: unknown): Promise<void> {
     this.requireInitialized();
-    if (value === undefined) {
-      delete this.data[key];
-      return;
-    }
-
-    this.data[key] = value;
-  }
-
-  async save(): Promise<void> {
-    this.requireInitialized();
-    await this.plugin.saveData(this.data);
+    const next = { ...this.data, [key]: value };
+    await this.plugin.saveData(next);
+    this.data = next;
   }
 
   private requireInitialized(): void {

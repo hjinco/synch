@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import {
   getDefaultApiBaseUrl,
@@ -9,9 +9,23 @@ import {
 describe("getServerDeployment", () => {
   it("treats official Synch API domains as official cloud", () => {
     expect(getServerDeployment("https://api.synch.run")).toBe("official_cloud");
+    expect(getServerDeployment("https://api.synch.run.")).toBe("official_cloud");
     expect(getServerDeployment("https://preview.api.synch.run")).toBe(
       "official_cloud",
     );
+  });
+
+  it("checks the parsed hostname without matching credentials, paths or lookalike domains", () => {
+    expect(getServerDeployment("https://A.API.SYNCH.RUN:443/v1")).toBe("official_cloud");
+    for (const url of [
+      "https://notapi.synch.run",
+      "https://api.synch.run.example",
+      "https://api.synch.run@localhost:8787/api.synch.run",
+      "http://[::1]:8787",
+      "invalid",
+    ]) {
+      expect(getServerDeployment(url)).toBe("self_hosted");
+    }
   });
 
   it("treats the build-time default and other API URLs as self-hosted", () => {

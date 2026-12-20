@@ -1,3 +1,5 @@
+import type { SyncProgressCounts } from "@synch/sync-runtime/store";
+
 export type {
   BlobRecord,
   EntryRecord,
@@ -10,6 +12,8 @@ export interface MetadataRecord {
   remoteVaultId: string | null;
   lastPulledCursor: number;
   progressSnapshotVersion?: number;
+  progress?: SyncProgressCounts;
+  // Version 1 and unversioned counters used by earlier plugins.
   progressCompletedEntries?: number;
   progressTotalEntries?: number;
 }

@@ -47,12 +47,14 @@ impl Device {
         fresh.vault.cursor.set(self.cursor());
         fresh
             .vault
+            .selection
             .markers
-            .replace(reload(&*self.vault.markers.borrow()));
+            .replace(reload(&*self.vault.selection.markers.borrow()));
         fresh
             .vault
+            .policy
             .prefer_remote
-            .set(self.vault.prefer_remote.get());
+            .set(self.vault.policy.prefer_remote.get());
         fresh
     }
 
@@ -121,7 +123,7 @@ fn recovery_can_itself_crash_and_preserves_a_later_offline_edit() {
     crate::test_support::run_ready(async {
         let (a, mut b) = pair();
         a.publish(PATH, "remote").await;
-        b.disk().truncate_write.set(Some(3));
+        b.disk().fail.truncate_write.set(Some(3));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
@@ -132,8 +134,8 @@ fn recovery_can_itself_crash_and_preserves_a_later_offline_edit() {
         b.touch();
         b.disk().put(PATH, "editor save");
         b.crash_and_reopen();
-        (&b).recover().await.unwrap();
-        (&b).recover().await.unwrap();
+        b.recover().await.unwrap();
+        b.recover().await.unwrap();
         let versions = || {
             let mut files = b.copies();
             files.push(b.disk().text(PATH).unwrap());
@@ -183,7 +185,7 @@ fn second_checkpoint_failure_resumes_from_the_first_committed_page() {
         b.crash_and_reopen();
         assert_eq!(b.cursor(), 1);
         b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.vault.requests.borrow()[0]["sinceCursor"], 1);
+        assert_eq!(b.vault.trace.requests.borrow()[0]["sinceCursor"], 1);
         convergence::converge(
             [&a, &b],
             &[("a.md".into(), "a".into()), ("b.md".into(), "b".into())].into(),
@@ -219,7 +221,7 @@ fn corrupted_reopened_ciphertext_cannot_replace_a_partial_file_or_advance_the_cu
         let (a, mut b) = pair();
         a.publish(PATH, "remote").await;
         let id = a.entry_id(PATH).await;
-        b.disk().truncate_write.set(Some(3));
+        b.disk().fail.truncate_write.set(Some(3));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
@@ -231,7 +233,7 @@ fn corrupted_reopened_ciphertext_cannot_replace_a_partial_file_or_advance_the_cu
         };
         flip_tag(&b);
         b.crash_and_reopen();
-        let error = (&b).recover().await.unwrap_err();
+        let error = b.recover().await.unwrap_err();
         assert!(error.contains("Decryption failed"), "{error}");
         assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
         assert!(b.copies().is_empty());
@@ -276,12 +278,12 @@ fn reopened_selection_keeps_deferred_files_until_the_user_includes_them() {
         b.crash_and_reopen();
         b.sync().await.unwrap();
         assert_eq!(b.cursor(), 1);
-        assert_eq!(b.vault.markers.borrow().len(), 1);
+        assert_eq!(b.vault.selection.markers.borrow().len(), 1);
         assert!(b.disk().text(path).is_none());
         b.select(DeviceRules::RegularFiles);
         b.crash_and_reopen();
         convergence::converge([&b, &a], &[(path.into(), "remote".into())].into()).await;
-        assert!(b.vault.markers.borrow().is_empty());
+        assert!(b.vault.selection.markers.borrow().is_empty());
     });
 }
 
@@ -328,4 +330,26 @@ fn reopening_after_a_remote_move_or_delete_does_not_resurrect_the_old_path() {
             assert_eq!(a.remote.cursor.get(), 2, "{point:?}");
         });
     }
+}
+
+#[test]
+fn reopening_keeps_durable_files_but_resets_simulated_faults_edits_and_logs() {
+    let (mut device, _) = pair();
+    let disk = device.disk();
+    disk.write("note.md".into(), b"saved".to_vec()).unwrap();
+    disk.staged_copy.replace(Some("copy".into()));
+    disk.fail.write.set(Some("note.md"));
+    disk.edits.save_on_start.replace(Some("unsaved".into()));
+    disk.gates.journal_read.close();
+    assert_eq!(disk.trace.writes.borrow().len(), 1);
+
+    device.crash_and_reopen();
+    let disk = device.disk();
+    assert_eq!(disk.text("note.md").as_deref(), Some("saved"));
+    assert_eq!(disk.staged_copy.borrow().as_deref(), Some("copy"));
+    assert!(disk.trace.writes.borrow().is_empty());
+    assert!(disk.edits.save_on_start.borrow().is_none());
+    assert!(disk.gates.journal_read.wait().now_or_never().is_some());
+    disk.write("note.md".into(), b"new".to_vec()).unwrap();
+    assert_eq!(disk.text("note.md").as_deref(), Some("new"));
 }

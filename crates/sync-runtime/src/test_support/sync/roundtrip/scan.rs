@@ -46,25 +46,10 @@ impl Disk {
 pub(crate) struct Scanner<'a> {
     disk: &'a Disk,
 }
-impl<'a> reconcile::Scan for Scanner<'a> {
-    type Error = String;
-    type Local = &'a Disk;
-    fn local(&self) -> &Self::Local {
-        &self.disk
-    }
-
-    fn stale(&self) -> String {
-        "stale".into()
-    }
-    async fn files(
-        &self,
-        source: reconcile::FileSource,
-        offset: usize,
-        count: usize,
-    ) -> Result<Vec<reconcile::Listed>> {
+impl Scanner<'_> {
+    fn paths(&self, source: reconcile::FileSource) -> Vec<String> {
         let rules = self.disk.identity.as_ref().unwrap().rules.borrow();
-        let mut paths: Vec<_> = self
-            .disk
+        self.disk
             .writer
             .files
             .borrow()
@@ -76,7 +61,30 @@ impl<'a> reconcile::Scan for Scanner<'a> {
                     && selection.managed_config == (source == reconcile::FileSource::Config)
             })
             .cloned()
-            .collect();
+            .collect()
+    }
+}
+impl<'a> reconcile::Scan for Scanner<'a> {
+    type Error = String;
+    type Local = &'a Disk;
+    fn local(&self) -> &Self::Local {
+        &self.disk
+    }
+
+    fn stale(&self) -> String {
+        "stale".into()
+    }
+    fn file_count(&self, source: reconcile::FileSource) -> Result<usize> {
+        Ok(self.paths(source).len())
+    }
+
+    async fn files(
+        &self,
+        source: reconcile::FileSource,
+        offset: usize,
+        count: usize,
+    ) -> Result<Vec<reconcile::Listed>> {
+        let mut paths = self.paths(source);
         paths.sort();
         Ok(paths
             .into_iter()
@@ -107,7 +115,7 @@ impl<'a> reconcile::Scan for Scanner<'a> {
     fn budget(&self) {}
     async fn hash(&self, _: &(), file: &reconcile::Listed) -> Result<String> {
         let hash = disk::hash(&self.disk.writer.files.borrow()[&file.path]);
-        self.disk.scan_read.wait().await;
+        self.disk.gates.scan_read.wait().await;
         Ok(hash)
     }
 }
@@ -183,7 +191,7 @@ fn scan_and_watcher_preserve_the_same_edit_base_and_file_stat() {
             if watcher {
                 b.notify(PATH, crate::local::events::Change::Modify).await;
             } else {
-                (&b).scan().await.unwrap();
+                b.scan().await.unwrap();
             }
             let stat = b.disk().stat_for(PATH).unwrap();
             let state = b.disk().state(&id);
@@ -265,7 +273,7 @@ fn scan_setup_cannot_attach_an_old_listing_to_a_new_operation() {
                 }
             );
             assert!(a.vault.mutations().await.unwrap().is_empty());
-            (&a).scan().await.unwrap();
+            a.scan().await.unwrap();
             assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
         });
     }

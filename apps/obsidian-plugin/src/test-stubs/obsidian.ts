@@ -321,6 +321,8 @@ export class MockExtraButtonComponent {
   }
 }
 
+export const apiVersion = "1.13.0";
+
 export class App {
   private readonly secrets = new Map<string, string>();
   private readonly localStorage = new Map<string, unknown>();
@@ -359,8 +361,6 @@ export const Platform = {
   isAndroidApp: false,
 };
 
-export class FileSystemAdapter {}
-
 export class TAbstractFile {
   constructor(public path: string) {}
 }
@@ -372,6 +372,7 @@ export class TFolder extends TAbstractFile {}
 export class Plugin {
   app = new App();
   manifest = {
+    name: "Synchrun",
     version: "0.0.1",
   };
 
@@ -398,8 +399,6 @@ export class Plugin {
 
   registerEditorExtension(_extension: unknown): void {}
 }
-
-export const editorInfoField = {};
 
 /** Adapt the deliberately partial Obsidian host at the test boundary. */
 export function createMockPlugin(): ObsidianPlugin {
@@ -469,8 +468,6 @@ export class PluginSettingTab {
   setControlValue(_key: string, _value: unknown): void {}
 
   update(): void {}
-
-  refreshDomState(): void {}
 
   hide(): void {}
 }

@@ -56,6 +56,10 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
     if (previous.length) this.notify();
   }
 
+  recordFormatted(record: Omit<SyncDiagnosticRecord, "timestamp">): void {
+    this.append({ timestamp: new Date().toISOString(), ...record });
+  }
+
   protected override append(record: SyncDiagnosticRecord): void {
     super.append(record);
     if (!this.db) return;

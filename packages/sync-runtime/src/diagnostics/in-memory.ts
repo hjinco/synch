@@ -37,10 +37,6 @@ export class InMemorySyncDiagnostics implements SyncDiagnostics {
     this.append(formatDiagnosticError(input, this.now().toISOString()));
   }
 
-  get count(): number {
-    return this.records.length;
-  }
-
   clear(): void | Promise<void> {
     if (this.records.length === 0) {
       return;

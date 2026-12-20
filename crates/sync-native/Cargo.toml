@@ -5,15 +5,17 @@ edition = "2024"
 publish = false
 
 [dependencies]
-sync-platform = { path = "../sync-platform" }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
-getrandom = "0.3"
-hkdf = "0.12"
+bytes = "1.9"
+sync-content = { path = "../sync-content" }
+sync-platform = { path = "../sync-platform", features = ["native-crypto", "native-stream"] }
+sync-resources = { path = "../sync-resources" }
 sha2 = "0.10"
 zeroize = { version = "1", features = ["serde"] }
 futures-executor = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 sync-runtime = { path = "../sync-runtime" }
+sync-vault-io = { path = "../sync-vault-io" }
+sync-vault-store = { path = "../sync-vault-store" }
 rusqlite = { version = "0.38", features = ["bundled", "fallible_uint"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -27,12 +29,17 @@ tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 notify = "8"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [[example]]
 name = "sync-benchmark-worker"
 path = "../../benchmarks/sync/native-worker.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)', 'cfg(synch_legacy_store)'] }

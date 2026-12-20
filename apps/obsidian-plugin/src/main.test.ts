@@ -1,18 +1,21 @@
-// @vitest-environment jsdom
+/** @jest-environment jsdom */
 import { createPeer } from "../test/sync-peer";
 import type { Command } from "obsidian";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { ObsidianSyncDiagnostics } from "./adapters/sync-diagnostics";
 import { ObsidianAuthSessionTokenStore } from "./adapters/auth-session-storage";
 import { writeStoredRemoteVaultKeySecret } from "./adapters/remote-vault-device-storage";
+import { confirmDeployment, readDeployment } from "./adapters/deployment-store";
+import { SyncController } from "./app/sync-controller";
 import { createDexieSyncStore } from "./adapters/dexie-store";
-import { bootstrapResponse, storedConnection } from "./app/__tests__/readiness-helpers";
+import { storedConnection } from "./app/__tests__/readiness-helpers";
 import { createTestPlugin } from "./test-support/test-plugin";
+import * as syncRuntime from "@synch/sync-runtime";
 import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  createMockPlugin, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
+  Notice, createMockPlugin, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
 } from "./test-stubs/obsidian";
 import type { SynchSettingTab } from "./ui/settings/settings-tab";
 
@@ -27,8 +30,41 @@ function createPlugin() {
   return new SynchPlugin(host.app, host.manifest);
 }
 
-async function loadPlugin({ syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0 } = {}) {
-  vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled } });
+it("refreshes status indicators only for sync and storage events", () => {
+  const plugin = createPlugin();
+  const handleUiEvent = vi.fn();
+  const queueRefresh = vi.fn();
+  const syncSession = vi.fn();
+  const desktop = vi.fn();
+  const mobile = vi.fn();
+  Object.assign(plugin, {
+    settingsTab: { handleUiEvent },
+    fileSizeBlockedDecorator: { queueRefresh },
+    openFilePresence: { syncSession },
+    statusBar: { refresh: desktop },
+    mobileStatusIndicator: { refresh: mobile },
+  });
+
+  plugin["handleUiEvent"]({ type: "file-size-blocked-changed" });
+  expect(handleUiEvent).toHaveBeenCalledWith({ type: "file-size-blocked-changed" });
+  expect(queueRefresh).toHaveBeenCalledOnce();
+  expect(desktop).not.toHaveBeenCalled();
+  expect(mobile).not.toHaveBeenCalled();
+
+  plugin["handleUiEvent"]({ type: "storage-status-changed" });
+  expect(syncSession).not.toHaveBeenCalled();
+  plugin["handleUiEvent"]({ type: "sync-status-changed" });
+  expect(syncSession).toHaveBeenCalledOnce();
+  expect(desktop).toHaveBeenCalledTimes(2);
+  expect(mobile).toHaveBeenCalledTimes(2);
+  expect(handleUiEvent).toHaveBeenCalledTimes(3);
+});
+
+async function loadPlugin({
+  syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0,
+  apiVersion = "2026.12.13", apiBaseUrl = "http://127.0.0.1:8787", deferToken = false,
+} = {}) {
+  vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled, apiBaseUrl } });
   const layout = Promise.withResolvers<void>();
   const workspace = {
     onLayoutReady: (callback: () => void) => { void layout.promise.then(callback); },
@@ -47,7 +83,11 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
     commands.set(command.id, command);
     return command;
   };
-  Object.assign(plugin, { registerView: vi.fn(), registerDomEvent: vi.fn(), addStatusBarItem, addSettingTab, addCommand });
+  let online: () => void = () => { throw new Error("Missing online listener"); };
+  const registerDomEvent = (target: unknown, name: string, listener: () => void) => {
+    if (target === window && name === "online") online = listener;
+  };
+  Object.assign(plugin, { registerView: vi.fn(), registerDomEvent, addStatusBarItem, addSettingTab, addCommand });
   vi.stubGlobal("activeDocument", { visibilityState: "visible" });
 
   await new ObsidianAuthSessionTokenStore(plugin).write("stored-token");
@@ -63,22 +103,29 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
     }
   }
 
-  const peer = createPeer(cursor);
-  const version = Promise.withResolvers<unknown>();
+  const peer = createPeer(cursor, undefined, apiVersion);
   const auth = Promise.withResolvers<unknown>();
-  const bootstrap = Promise.withResolvers<unknown>();
+  const noticeHidden = Promise.withResolvers<void>();
+  const hide = Notice.prototype.hide;
+  vi.spyOn(Notice.prototype, "hide").mockImplementation(function (this: Notice) {
+    hide.call(this);
+    noticeHidden.resolve();
+  });
+  const issued = {
+    status: 200,
+    json: { token: "test-token", expiresAt: Math.floor(Date.now() / 1000) + 120, vaultId: "vault-1", localVaultId },
+  };
+  const tokenRequested = Promise.withResolvers<void>();
+  const token = Promise.withResolvers<unknown>();
   const paths: string[] = [];
   setRequestUrlMock(async (input) => {
     const path = new URL((input as { url: string }).url).pathname;
     paths.push(path);
     switch (path) {
-      case "/v1/obsidian-plugin/version-check": return version.promise;
       case "/v1/auth/get-session": return auth.promise;
-      case "/v1/vaults/vault-1/bootstrap": return bootstrap.promise;
-      case "/v1/sync/token": return {
-        status: 200,
-        json: { token: "test-token", expiresAt: Math.floor(Date.now() / 1000) + 120, vaultId: "vault-1", localVaultId },
-      };
+      case "/v1/sync/token":
+        tokenRequested.resolve();
+        return deferToken && paths.length === 1 ? token.promise : issued;
       default: throw new Error(`Unexpected startup request: ${path}`);
     }
   });
@@ -91,13 +138,14 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
   expect(settingTabs[0]?.getSettingDefinitions()).toEqual([
     { name: t("authentication"), desc: t("loading") },
   ]);
-  expect(paths).toEqual(["/v1/obsidian-plugin/version-check", "/v1/auth/get-session"]);
-  return { plugin, statusBar, commands, layout, version, auth, bootstrap, paths, peer, syncNow };
+  expect(paths).toEqual([syncEnabled && connected ? "/v1/sync/token" : "/v1/auth/get-session"]);
+  return {
+    plugin, settings: settingTabs[0]!, statusBar, commands, layout, auth, token, issued, paths, peer, syncNow, online,
+    noticeHidden: noticeHidden.promise, tokenRequested: tokenRequested.promise,
+  };
 }
 
 const verified = { status: 200, json: { user: { id: "user", email: "test@example.com" } } };
-const compatible = { status: 200, json: { status: "ok", minVersion: "0.0.1", apiMajor: 1 } };
-const incompatible = { ...compatible, json: { ...compatible.json, apiMajor: 2 } };
 
 const startupNotice = { message: t("sync.state.syncing"), timeout: 0 };
 
@@ -109,14 +157,14 @@ it("shows the startup notice before layout and hides it when the first sync fini
       expect.objectContaining({ attributes: { "aria-hidden": "true", "data-icon": "loader-circle" } }),
     ]);
     app.layout.resolve();
-    app.auth.resolve(verified);
-    app.version.resolve(compatible);
-    app.bootstrap.resolve(bootstrapResponse());
-    await vi.waitFor(() => expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    await app.peer.helloSent;
+    expect(app.paths).toEqual(["/v1/sync/token"]);
+    expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
     expect(getNotices()).toEqual([startupNotice]);
     app.peer.hello.resolve();
     app.peer.page.resolve();
-    await vi.waitFor(() => expect(getNotices()).toEqual([]));
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([]);
   } finally {
     app.peer.hello.resolve();
     app.peer.page.resolve();
@@ -124,19 +172,81 @@ it("shows the startup notice before layout and hides it when the first sync fini
   }
 });
 
+it.each(["during layout", "after startup"])("retries a network failure once when online %s", async timing => {
+  const app = await loadPlugin({ deferToken: true });
+  try {
+    app.auth.resolve(verified);
+    app.token.reject(new Error("Failed to fetch"));
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    if (timing === "during layout") app.online();
+    expect(app.paths).toEqual(["/v1/sync/token"]);
+    app.layout.resolve();
+    if (timing === "after startup") {
+      await app.noticeHidden;
+      expect(app.paths).toEqual(["/v1/sync/token"]);
+      expect(app.peer.sockets).toHaveLength(0);
+      app.online();
+    }
+    await app.peer.helloSent;
+    expect(app.paths).toEqual(["/v1/sync/token", "/v1/auth/get-session", "/v1/sync/token"]);
+    expect(app.peer.sockets).toHaveLength(1);
+  } finally {
+    app.peer.hello.resolve();
+    app.peer.page.resolve();
+    app.plugin.onunload();
+  }
+});
+
+it("waits for a pending token after layout, then loads identity only for the account command", async () => {
+  const app = await loadPlugin({ deferToken: true });
+  try {
+    await app.tokenRequested;
+    app.layout.resolve();
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(app.peer.sockets).toHaveLength(0);
+    expect(app.commands.has("disconnect-vault")).toBe(false);
+    app.token.resolve(app.issued);
+    await app.peer.helloSent;
+    expect(app.paths).toEqual(["/v1/sync/token"]);
+    app.auth.resolve(verified);
+    const show = app.commands.get("show-auth-status")!.callback!;
+    await show();
+    await show();
+    expect(getNotices().at(-1)?.message).toBe(t("auth.signedIn", { name: "test@example.com" }));
+    expect(app.paths).toEqual(["/v1/sync/token", "/v1/auth/get-session"]);
+  } finally {
+    app.peer.hello.resolve();
+    app.peer.page.resolve();
+    app.plugin.onunload();
+  }
+});
+
+it("discards an identity lookup completed after the plugin stops", async () => {
+  const app = await loadPlugin();
+  app.layout.resolve();
+  app.peer.hello.resolve();
+  app.peer.page.resolve();
+  await app.noticeHidden;
+  const show = app.commands.get("show-auth-status")!.callback!();
+  expect(app.paths).toEqual(["/v1/sync/token", "/v1/auth/get-session"]);
+  app.plugin.onunload();
+  app.auth.resolve(verified);
+  await show;
+  expect(getNotices()).toEqual([]);
+});
+
 it("keeps the notice during realtime transfer after startup and hides it when sync goes offline", async () => {
   const app = await loadPlugin({ cursor: 1 });
   app.peer.hello.resolve();
   try {
     app.layout.resolve();
-    app.auth.resolve(verified);
-    app.version.resolve(compatible);
-    app.bootstrap.resolve(bootstrapResponse());
-    await vi.waitFor(() => expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading")));
+    await app.peer.pageRequested;
+    expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading"));
     expect(getNotices()).toEqual([startupNotice]);
 
     app.peer.sockets[0]!.emit("close", { code: 1006, reason: "network lost" });
-    await vi.waitFor(() => expect(getNotices()).toEqual([]));
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([]);
   } finally {
     app.plugin.onunload();
   }
@@ -170,7 +280,7 @@ it("captures vault renames when the layout is ready even while local settings ar
   }
 });
 
-it("loads the UI with both requests pending and shares vault restoration with a queued manual sync", async () => {
+it("loads the UI during authentication and shares vault restoration with a queued manual sync", async () => {
   const history = Promise.withResolvers<void>();
   const plugin = createPlugin();
   const previous = new ObsidianSyncDiagnostics(plugin);
@@ -179,69 +289,141 @@ it("loads the UI with both requests pending and shares vault restoration with a 
   const app = await loadPlugin({ plugin });
   history.resolve();
   await closing;
-  app.peer.hello.resolve();
-  app.peer.page.resolve();
-  let manualFinished = false;
-  const manual = Promise.resolve(app.syncNow()).then(() => { manualFinished = true; });
-  app.auth.resolve(verified);
-  app.version.resolve(compatible);
-  // The vault index is still loading. No manual scan or bootstrap may start.
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  expect(app.paths).toHaveLength(2);
-  app.layout.resolve();
-  await vi.waitFor(() => expect(app.paths).toContain("/v1/vaults/vault-1/bootstrap"));
-  expect(manualFinished).toBe(false);
-  app.bootstrap.resolve({
-    status: 200, json: { vault: { id: "vault-1", name: "Test", activeKeyVersion: 1 }, wrappers: [] },
-  });
-  await manual;
-  expect(app.paths.filter(path => path.endsWith("/bootstrap"))).toHaveLength(1);
-  expect(app.paths).toContain("/v1/sync/token");
-  expect(app.commands.has("disconnect-vault")).toBe(true);
-  app.plugin.onunload();
-});
-
-it("replaces the startup spinner with the compatibility warning while authentication is pending", async () => {
-  const app = await loadPlugin();
-  const warning = { message: t("plugin.serverIncompatible"), timeout: 0 };
   try {
+    let manualFinished = false;
+    const manual = Promise.resolve(app.syncNow()).then(() => { manualFinished = true; });
+    // The vault index is still loading. Neither sync can start yet.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(app.paths).toEqual(["/v1/sync/token"]);
+    expect(app.peer.sockets).toHaveLength(0);
     app.layout.resolve();
-    const manual = app.syncNow();
-    app.version.resolve(incompatible);
-    await vi.waitFor(() => expect(getNotices()).toEqual([warning]));
-
-    app.auth.resolve(verified);
+    await app.peer.helloSent;
+    expect(manualFinished).toBe(false);
+    app.peer.hello.resolve();
+    app.peer.page.resolve();
     await manual;
-    expect(app.peer.sockets).toEqual([]);
-    expect(getNotices()).toEqual([warning]);
+    app.settings.getSettingDefinitions();
+    expect(app.paths).toEqual(["/v1/sync/token"]);
+    expect(app.commands.has("disconnect-vault")).toBe(true);
   } finally {
     app.plugin.onunload();
   }
 });
 
-it.each([incompatible, compatible])("ignores a version response after unload", async (response) => {
+it("sends the plugin version in hello and surfaces 4406 without an HTTP version check", async () => {
   const app = await loadPlugin();
-  app.layout.resolve();
-  const manual = app.syncNow();
-  app.auth.resolve(verified);
-  app.plugin.onunload();
-  await manual;
-  app.version.resolve(response);
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  expect(app.paths).not.toContain("/v1/vaults/vault-1/bootstrap");
-  expect(app.peer.sockets).toEqual([]);
-  expect(getNotices()).toEqual([]);
+  try {
+    app.layout.resolve();
+    await app.peer.helloSent;
+    expect(app.peer.sockets[0]?.sentMessageAt(0)).toEqual({
+      type: "hello", lastKnownCursor: 0, requestId: expect.any(String),
+      clientType: "obsidian-plugin", clientVersion: app.plugin.manifest.version,
+    });
+    app.peer.sockets[0]!.emit("close", { code: 4406, reason: "update_required" });
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([{ message: t("plugin.latestAvailable"), timeout: 0 }]);
+    expect(app.paths.some(path => path.endsWith("/version-check"))).toBe(false);
+    expect(app.peer.sockets).toHaveLength(1);
+  } finally {
+    app.plugin.onunload();
+  }
 });
 
-it("ignores a vault restore response received after unload", async () => {
+it.each([undefined, "2026.12.12"])("syncs without a server minimum for hello_ack API version %s", async apiVersion => {
   const app = await loadPlugin();
+  try {
+    app.layout.resolve();
+    await app.peer.helloSent;
+    expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
+    const socket = app.peer.sockets[0]!;
+    socket.emitMessage({
+      type: "hello_ack", requestId: socket.sentMessageAt(0).requestId, apiVersion, cursor: 1,
+      policy: { storageLimitBytes: 1000000, maxFileSizeBytes: 100000 },
+      storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
+    });
+    await app.peer.pageRequested;
+    expect(app.statusBar.getAttribute("aria-label")).toContain(t("sync.downloading"));
+    expect(socket.closed).toBe(false);
+  } finally {
+    app.peer.page.resolve();
+    app.plugin.onunload();
+  }
+});
+
+it("asks for the latest server version without exposing the runtime minimum", async () => {
+  vi.spyOn(syncRuntime, "minimumApiVersion").mockReturnValue("2026.12.13");
+  const app = await loadPlugin();
+  try {
+    app.layout.resolve();
+    await app.peer.helloSent;
+    expect(app.peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
+    const socket = app.peer.sockets[0]!;
+    socket.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([{
+      message: t("plugin.serverUpdateRequired"), timeout: 0,
+    }]);
+    expect(socket.sent).toHaveLength(1);
+    expect(socket.closed).toBe(true);
+  } finally {
+    app.plugin.onunload();
+  }
+});
+
+it.each([
+  ["https://api.synch.run", t("sync.unavailable")],
+  ["http://127.0.0.1:8787", t("plugin.serverUpdateRequired")],
+])("shows the right notice for %s and clears it on retry", async (apiBaseUrl, message) => {
+  const app = await loadPlugin({ apiBaseUrl, apiVersion: "2026.12.15" });
+  try {
+    app.layout.resolve();
+    await app.peer.helloSent;
+    app.peer.sockets[0]!.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
+    await app.noticeHidden;
+    expect(getNotices()).toEqual([{ message, timeout: 0 }]);
+    app.peer.hello.resolve();
+    app.peer.page.resolve();
+    await app.syncNow();
+    expect(app.peer.sockets).toHaveLength(2);
+    expect(app.peer.sockets[1]!.sentMessageAt(0)).toMatchObject({ type: "hello" });
+    expect(getNotices()).toEqual([]);
+  } finally {
+    app.plugin.onunload();
+  }
+});
+
+it.each(["https://api.synch.run", "https://self-hosted.example.org"])(
+  "offers vault creation and connection after disconnecting a blocked vault on %s",
+  async apiBaseUrl => {
+    vi.spyOn(SyncController.prototype, "detachLocalVaultFromServer").mockRejectedValue(new Error("Offline"));
+    const app = await loadPlugin({ apiBaseUrl });
+    try {
+      await confirmDeployment(apiBaseUrl, "v3");
+      app.layout.resolve();
+      await app.peer.helloSent;
+      app.peer.sockets[0]!.emitMessage({ type: "session_error", code: "server_update_required", message: "Update server" });
+      await app.noticeHidden;
+      expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({ name: t("sync.paused") }));
+      const disconnect = app.commands.get("disconnect-vault")!.callback!;
+      await disconnect();
+      expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({
+        name: t("sync.label"), aliases: [t("vault.create"), t("vault.connect")],
+      }));
+      expect(getNotices().some(notice => notice.timeout === 0)).toBe(false);
+      expect(await readDeployment(apiBaseUrl)).toBe("v3");
+    } finally {
+      app.plugin.onunload();
+    }
+  },
+);
+
+it("ignores a sync token denial received after unload", async () => {
+  const app = await loadPlugin({ deferToken: true });
   app.layout.resolve();
-  app.auth.resolve(verified);
-  app.version.resolve(compatible);
   const manual = app.syncNow();
-  await vi.waitFor(() => expect(app.paths).toContain("/v1/vaults/vault-1/bootstrap"));
+  await app.tokenRequested;
   app.plugin.onunload();
-  app.bootstrap.resolve({ status: 404, json: { error: "not_found" } });
+  app.token.resolve({ status: 403, json: { error: "forbidden" } });
   await manual;
   expect(app.peer.sockets).toEqual([]);
   expect(getNotices()).toEqual([]);

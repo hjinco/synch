@@ -3,6 +3,9 @@ use super::*;
 #[allow(async_fn_in_trait)]
 pub trait Driver: Control + errors::FailureHost<Self::Error> {
     type Session;
+    fn observe_realtime_errors(&self) -> impl Fn(&Self::Error) -> bool {
+        |_| false
+    }
     async fn connect(&self) -> Result<Option<Self::Session>, Self::Error>;
     async fn pull(&self, session: &Self::Session) -> Result<(), Self::Error>;
     async fn push(
@@ -145,6 +148,7 @@ pub fn drain<D: Runtime>(
     let current = scheduler.transfer_current(run);
     let first = schedule.borrow_mut().begin_batch(run);
     async move {
+        let already_surfaced = io.observe_realtime_errors();
         let work = batches(scheduler, run, io, &current, first);
         let disconnected = match work.await {
             Ok(true) => return Ok(()),
@@ -160,7 +164,7 @@ pub fn drain<D: Runtime>(
                 if !current() {
                     // Preserve ordinary host errors (including attachment-change
                     // diagnostics) without acting on the previous vault's policy.
-                    if kind.is_none() {
+                    if kind.is_none() && !already_surfaced(&error) {
                         io.surface(&error)?;
                     }
                     return Ok(());
@@ -169,7 +173,7 @@ pub fn drain<D: Runtime>(
                     errors::SyncFailure::Stop(stop) => return errors::stop_for(io, &error, stop),
                     errors::SyncFailure::Retry { priority, surface } => {
                         schedule.borrow_mut().requeue(priority);
-                        if surface {
+                        if surface && !already_surfaced(&error) {
                             io.surface(&error)?;
                         }
                     }

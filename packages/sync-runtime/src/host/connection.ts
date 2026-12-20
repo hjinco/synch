@@ -1,3 +1,4 @@
+import { apiHostname } from "./deployment";
 import type { SyncEngineDeps } from "./platform";
 import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose, type SyncTokenResponse } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
@@ -15,17 +16,34 @@ export function socketIO(
   client: SessionClient,
 ) {
   return {
+    async localDeployment() {
+      const base = deps.getApiBaseUrl();
+      const stored = await deps.readDeployment(base);
+      if (base !== deps.getApiBaseUrl()) throw new Error("Sync server changed during local work");
+      return [apiHostname(base), stored] as const;
+    },
+    hello(lastKnownCursor: number) {
+      return { lastKnownCursor, clientType: deps.clientInfo?.type, clientVersion: deps.clientInfo?.version };
+    },
     async open(token: SyncTokenResponse, cursor: number) {
       const base = deps.getApiBaseUrl();
       const { vaultId, localVaultId } = token;
       const source = await client.openSession(base, token, cursor);
-      return source.transport(async () => {
+      const transport = source.transport(async () => {
         if (deps.getApiBaseUrl() !== base) return;
         const fresh = await deps.getSyncToken({ forceRefresh: true });
         if (deps.getApiBaseUrl() === base && fresh.vaultId === vaultId && fresh.localVaultId === localVaultId) {
           return fresh.token;
         }
       });
+      // Use the same base as openSession even if settings changed while it opened.
+      return {
+        transport,
+        hostname: apiHostname(base),
+        async confirmDeployment(observed: "v2" | "v3") {
+          return deps.confirmDeployment(base, observed);
+        },
+      };
     },
     unavailableClose: (code: number, reason: string, vault: string) =>
       remoteVaultUnavailableFromWebSocketClose({ code, reason }, vault),

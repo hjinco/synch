@@ -25,7 +25,7 @@ fn encrypted_push_reaches_an_independent_vault_and_checkpoints_once() {
             assert!(state["dirty"].is_null());
         }
         b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.vault.downloads.borrow().len(), 1);
+        assert_eq!(b.vault.trace.downloads.borrow().len(), 1);
     }
     .now_or_never()
     .unwrap()
@@ -53,15 +53,15 @@ fn stale_push_recovers_both_edits_without_skipping_the_regular_pull() {
         .unwrap();
         assert_eq!(b.vault.cursor.get(), 1);
         assert_eq!(b.disk().text(PATH).as_deref(), Some("first edit"));
-        let copy = b.disk().conflicts.borrow()[0]
+        let copy = b.disk().trace.conflicts.borrow()[0]
             .conflict_path
             .clone()
             .unwrap();
         assert_eq!(b.disk().text(&copy).as_deref(), Some("second edit"));
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.vault.cursor.get(), 2);
-        assert_eq!(b.disk().conflicts.borrow().len(), 1);
-        (&b).scan().await.unwrap();
+        assert_eq!(b.disk().trace.conflicts.borrow().len(), 1);
+        b.scan().await.unwrap();
         assert!(b.vault.mutations().await.unwrap().is_empty());
         // Conflict copies stay local until the user gives them a regular name.
         b.rename(&copy, "recovered.bin").await;
@@ -126,7 +126,7 @@ fn failed_write_keeps_the_cursor_for_the_next_pull() {
         let (a, b) = pair();
         a.edit(PATH, "retry the download").await;
         a.push().await.unwrap();
-        b.disk().fail_write.set(Some(PATH));
+        b.disk().fail.write.set(Some(PATH));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -159,15 +159,16 @@ fn identical_unpushed_text_adopts_remote_identity_and_caches_an_encrypted_base()
         b.pull(PullMode::Scheduled).await.unwrap();
 
         assert_eq!(b.vault.cursor.get(), 1);
-        assert!(b.vault.downloads.borrow().is_empty());
-        assert!(b.disk().conflicts.borrow().is_empty());
+        assert!(b.vault.trace.downloads.borrow().is_empty());
+        assert!(b.disk().trace.conflicts.borrow().is_empty());
         assert_eq!(b.disk().writer.files.borrow().len(), 1);
         assert_eq!(b.disk().text(path).as_deref(), Some(body));
         assert!(b.disk().state(&draft).is_null());
         assert!(b.vault.mutations().await.unwrap().is_empty());
         let row: store::EntryRow =
-            store::query(b.disk().tables(), Query::Entry(entry.entry_id.clone()))
+            store::query(b.disk().tables(), read::entry(entry.entry_id.clone()))
                 .await
+                .unwrap()
                 .unwrap();
         assert_eq!(row.entry_id, entry.entry_id);
         assert_eq!(row.path.as_deref(), Some(path));
@@ -207,7 +208,7 @@ fn same_path_keeps_both_remote_files_even_after_an_interrupted_write() {
             let first = a.vault.owner(path).await.unwrap().unwrap().entry_id;
             let second = b.vault.owner(path).await.unwrap().unwrap().entry_id;
             if interrupt {
-                c.disk().fail_write.set(Some(copy));
+                c.disk().fail.write.set(Some(copy));
                 assert_eq!(
                     c.pull(PullMode::Scheduled).await.unwrap_err(),
                     "write failed"
@@ -245,7 +246,7 @@ fn same_path_keeps_both_remote_files_even_after_an_interrupted_write() {
                     .as_deref(),
                 Some(copy)
             );
-            let conflicts = c.disk().conflicts.borrow();
+            let conflicts = c.disk().trace.conflicts.borrow();
             assert_eq!(conflicts.len(), 1);
             assert_eq!(conflicts[0].entry_id, second);
             assert_eq!(conflicts[0].reason, "remote_path_collision");
@@ -267,7 +268,7 @@ fn replay_preserves_an_edit_made_after_an_interrupted_download() {
         assert!(b.disk().journals.borrow().is_empty());
         a.edit(PATH, "remote").await;
         a.push().await.unwrap();
-        b.disk().fail_write.set(Some(PATH));
+        b.disk().fail.write.set(Some(PATH));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -275,7 +276,7 @@ fn replay_preserves_an_edit_made_after_an_interrupted_download() {
         assert_eq!(b.vault.cursor.get(), 1);
         assert_eq!(b.disk().journals.borrow().len(), 1);
         b.disk().put(PATH, "independent edit");
-        (&b).recover().await.unwrap();
+        b.recover().await.unwrap();
         assert!(b.disk().journals.borrow().is_empty());
         assert_eq!(b.disk().text(PATH).as_deref(), Some("independent edit"));
         assert_eq!(b.vault.cursor.get(), 1);
@@ -294,7 +295,7 @@ fn paged_pull_restarts_at_the_last_committed_window_after_a_write_failure() {
             a.edit(path, path).await;
             a.push().await.unwrap();
         }
-        b.disk().fail_write.set(Some(paths[1]));
+        b.disk().fail.write.set(Some(paths[1]));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -303,13 +304,14 @@ fn paged_pull_restarts_at_the_last_committed_window_after_a_write_failure() {
         assert_eq!(b.disk().text(paths[0]).as_deref(), Some(paths[0]));
         assert!(b.disk().text(paths[2]).is_none());
         let first = b.entry_id(paths[0]).await;
-        let restart = b.vault.requests.borrow().len();
+        let restart = b.vault.trace.requests.borrow().len();
         b.restart();
         b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.vault.requests.borrow()[restart]["sinceCursor"], 1);
+        assert_eq!(b.vault.trace.requests.borrow()[restart]["sinceCursor"], 1);
         assert_eq!(b.cursor(), 3);
         assert_eq!(
             b.vault
+                .trace
                 .downloads
                 .borrow()
                 .iter()
@@ -330,20 +332,20 @@ fn interrupted_journal_replay_keeps_the_partial_file_and_resumes_once() {
     crate::test_support::run_ready(async {
         let (a, mut b) = pair();
         a.publish(PATH, "remote body").await;
-        b.disk().truncate_write.set(Some(3));
+        b.disk().fail.truncate_write.set(Some(3));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "interrupted write"
         );
         assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
         b.crash_and_reopen();
-        b.disk().fail_write.set(Some(PATH));
-        assert_eq!((&b).recover().await.unwrap_err(), "write failed");
+        b.disk().fail.write.set(Some(PATH));
+        assert_eq!(b.recover().await.unwrap_err(), "write failed");
         assert_eq!(b.cursor(), 0);
         assert_eq!(b.disk().journals.borrow().len(), 1);
         b.crash_and_reopen();
-        (&b).recover().await.unwrap();
-        (&b).recover().await.unwrap();
+        b.recover().await.unwrap();
+        b.recover().await.unwrap();
         assert!(b.disk().journals.borrow().is_empty());
         assert_eq!(b.cursor(), 0);
         b.pull(PullMode::Scheduled).await.unwrap();
@@ -379,8 +381,8 @@ fn replayed_deletion_preserves_a_directory_at_the_old_file_path() {
                 b.disk().text("folder/note.md").as_deref(),
                 Some("local note")
             );
-            assert!(b.disk().removals.borrow().is_empty());
-            assert!(b.disk().conflicts.borrow().is_empty());
+            assert!(b.disk().trace.removals.borrow().is_empty());
+            assert!(b.disk().trace.conflicts.borrow().is_empty());
             assert!(b.disk().journals.borrow().is_empty());
         }
     });
@@ -397,7 +399,7 @@ fn authenticated_replay_preserves_the_pending_edit() {
         b.pull(PullMode::Scheduled).await.unwrap();
         b.edit(PATH, "local").await;
         let before = b.disk().state(&id);
-        let downloads = b.vault.downloads.borrow().len();
+        let downloads = b.vault.trace.downloads.borrow().len();
         // Replay genuine metadata and ciphertext under their original revision.
         let current = a
             .remote
@@ -406,11 +408,11 @@ fn authenticated_replay_preserves_the_pending_edit() {
             .insert(id.clone(), old)
             .unwrap();
         b.pull(PullMode::Recover(vec![id.clone()])).await.unwrap();
-        assert_eq!(*b.vault.rollbacks.borrow(), [json!([id, PATH, 2, 1])]);
+        assert_eq!(*b.vault.trace.rollbacks.borrow(), [json!([id, PATH, 2, 1])]);
         assert_eq!(b.cursor(), 2);
         assert_eq!(b.disk().state(&id), before);
         assert_eq!(b.disk().text(PATH).as_deref(), Some("local"));
-        assert_eq!(b.vault.downloads.borrow().len(), downloads);
+        assert_eq!(b.vault.trace.downloads.borrow().len(), downloads);
         a.remote.entries.borrow_mut().insert(id, current);
         assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
         a.pull(PullMode::Scheduled).await.unwrap();
@@ -424,13 +426,13 @@ fn invalidation_during_journal_read_leaves_the_partial_download_for_the_next_run
         crate::test_support::run_ready(async {
             let (a, mut b) = pair();
             a.publish(PATH, "remote body").await;
-            b.disk().truncate_write.set(Some(3));
+            b.disk().fail.truncate_write.set(Some(3));
             assert_eq!(
                 b.pull(PullMode::Scheduled).await.unwrap_err(),
                 "interrupted write"
             );
             let id = a.entry_id(PATH).await;
-            b.disk().journal_read.close();
+            b.disk().gates.journal_read.close();
             let device = &b;
             let mut replay = Box::pin(async {
                 if scheduled {
@@ -441,7 +443,7 @@ fn invalidation_during_journal_read_leaves_the_partial_download_for_the_next_run
             });
             assert!(replay.as_mut().now_or_never().is_none());
             let error = invalidate(&b, reattach);
-            b.disk().journal_read.open();
+            b.disk().gates.journal_read.open();
             assert_eq!(replay.await.unwrap_err(), error);
             assert_eq!(b.cursor(), 0);
             assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
@@ -478,12 +480,12 @@ fn invalidated_pull_resumes_from_the_last_durable_write() {
                 a.publish(PATH, "remote body").await;
                 let id = a.entry_id(PATH).await;
                 let gate = match stage {
-                    Targeted => &b.vault.targeted,
-                    Download => &b.vault.download,
-                    Apply => &b.vault.write,
-                    Journal => &b.disk().journal_saved,
-                    Installed => &b.disk().installed,
-                    Cleaned => &b.disk().cleaned,
+                    Targeted => &b.vault.gates.targeted,
+                    Download => &b.vault.gates.download,
+                    Apply => &b.vault.gates.write,
+                    Journal => &b.disk().gates.journal_saved,
+                    Installed => &b.disk().gates.installed,
+                    Cleaned => &b.disk().gates.cleaned,
                 };
                 let mode = if stage == Targeted {
                     PullMode::Recover(vec![id.clone()])
@@ -508,7 +510,7 @@ fn invalidated_pull_resumes_from_the_last_durable_write() {
                     "{stage:?}"
                 );
                 if stage == Targeted {
-                    assert!(b.vault.downloads.borrow().is_empty());
+                    assert!(b.vault.trace.downloads.borrow().is_empty());
                 }
                 b.restart();
                 b.pull(PullMode::Scheduled).await.unwrap();
@@ -520,4 +522,66 @@ fn invalidated_pull_resumes_from_the_last_durable_write() {
             });
         }
     }
+}
+
+#[test]
+fn competing_remote_claims_adopt_a_local_draft_only_once() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        let c = Device::new("c", &a.remote);
+        let path = "shared.md";
+        c.edit(path, "unpublished").await;
+        a.publish(path, "first").await;
+        b.publish(path, "second").await;
+        let first = a.entry_id(path).await;
+        c.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(c.entry_id(path).await, first);
+        assert_eq!(c.disk().text(path).as_deref(), Some("first"));
+        assert_eq!(c.copies(), ["second", "unpublished"]);
+        assert!(c.vault.mutations().await.unwrap().is_empty());
+        c.scan().await.unwrap();
+        c.sync().await.unwrap();
+        assert_eq!(c.copies(), ["second", "unpublished"]);
+        assert_eq!(c.cursor(), 2);
+    });
+}
+
+#[test]
+fn remote_creation_at_a_renamed_path_does_not_cancel_unrelated_pending_delete() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.publish("old.md", "original").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let original = b.entry_id("old.md").await;
+        b.rename("old.md", "new.md").await;
+        b.remove("new.md").await;
+        let pending = b.vault.mutations().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        let delete = &pending[0];
+        assert_eq!(delete.entry_id, original);
+        assert_eq!(delete.op, crate::Operation::Delete);
+        assert_eq!(
+            b.vault.pending_metadata(delete).await.unwrap().path,
+            "new.md"
+        );
+
+        a.publish("new.md", "replacement").await;
+        let replacement = a.entry_id("new.md").await;
+        assert_ne!(original, replacement);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let remaining = b.vault.mutations().await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].mutation_id, delete.mutation_id);
+        assert!(b.disk().trace.conflicts.borrow().is_empty());
+
+        assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
+        a.pull(PullMode::Scheduled).await.unwrap();
+        for device in [&a, &b] {
+            assert_eq!(device.disk().state(&original)["remote"]["deleted"], true);
+            assert_eq!(device.disk().text("old.md"), None);
+            assert_eq!(device.entry_id("new.md").await, replacement);
+            assert_eq!(device.disk().text("new.md").as_deref(), Some("replacement"));
+            assert!(device.vault.mutations().await.unwrap().is_empty());
+        }
+    });
 }

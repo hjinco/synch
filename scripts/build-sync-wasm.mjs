@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const target = join(root, "target");
+// Keep Cargo outputs separate as well as bindings. Concurrent builds must never
+// publish a test-enabled binary to the plugin.
+const fixedTest = process.argv.includes("--fixed-e2e");
+const productionOnly = process.argv.includes("--production");
+assert(!(fixedTest && productionOnly));
+const target = join(root, "target", fixedTest ? "fixed-e2e" : "");
+const testTarget = fixedTest ? target : join(target, "test-wasm");
 const runtime = join(root, "packages/sync-runtime");
 const src = join(runtime, "src");
 const wasm = join(src, "wasm");
@@ -19,14 +25,20 @@ const run = (command, args, env = process.env) =>
 const buildEnv = {
   ...process.env,
   CARGO_ENCODED_RUSTFLAGS: [
+    ...(fixedTest ? ["--cfg=synch_fixed_e2e"] : []),
     "--remap-path-prefix=" + root + "=./",
     "--remap-path-prefix=" + cargoHome + "=/cargo",
     "--remap-path-prefix=" + sysroot + "=/rust",
   ].join("\x1f"),
 };
-const cargoBuild = ["build", "--locked", "--target", "wasm32-unknown-unknown", "--target-dir", target];
-run("cargo", [...cargoBuild, "--release", "-p", "sync-runtime-wasm", "--lib", "--example", "crypto_fixtures"], buildEnv);
-run("cargo", [...cargoBuild, "--profile", "vault-crypto-release", "-p", "vault-crypto"], buildEnv);
+const cargoBuild = ["build", "--locked", "--target", "wasm32-unknown-unknown"];
+const syncBuild = [...cargoBuild, "--release", "-p", "sync-runtime-wasm", "--lib"];
+if (!fixedTest) run("cargo", [...syncBuild, "--target-dir", target], buildEnv);
+if (!productionOnly) {
+  run("cargo", [...syncBuild, "--features", "test-support", "--example", "crypto_fixtures",
+    "--target-dir", testTarget], buildEnv);
+}
+run("cargo", [...cargoBuild, "--target-dir", target, "--profile", "vault-crypto-release", "-p", "vault-crypto"], buildEnv);
 // Multiple consumers can build concurrently in the same workspace.
 const out = mkdtempSync(join(target, "sync-runtime-bindings-"));
 process.on("exit", () => rmSync(out, { recursive: true, force: true }));
@@ -53,13 +65,7 @@ function deferInitialization(source, name) {
   return code + `
 export function ensureInitialized() {
     if (wasm !== undefined) return;
-    // Uint8Array.from on a string can allocate a large temporary array in V8.
-    const binary = atob(wasmBase64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    initSync({ module: bytes });
+    initSync({ module: decodeWasm() });
 }
 `;
 }
@@ -77,12 +83,7 @@ function vaultBindings(source, extension) {
 let compiledModule;
 export function createVaultBindings() {
     if (compiledModule === undefined) {
-        const binary = atob(wasmBase64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-            bytes[i] = binary.charCodeAt(i);
-        }
-        compiledModule = new WebAssembly.Module(bytes);
+        compiledModule = new WebAssembly.Module(decodeWasm());
     }
     ${source}
     wasm_bindgen.initSync({ module: compiledModule });
@@ -91,16 +92,35 @@ export function createVaultBindings() {
 `;
 }
 
-for (const [name, module, dest] of [
-  ["vault-bindings", "vault-crypto-release/vault_crypto.wasm", join(root, "packages/vault-crypto/src/wasm")],
-  ["bindings", "release/sync_runtime_wasm.wasm", wasm],
-  ["crypto-fixtures", "release/examples/crypto_fixtures.wasm", join(runtime, "tests/wasm")],
-]) {
+// Older Obsidian webviews still need the string decoder.
+const decoder = `
+function decodeWasm() {
+    if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(wasmBase64);
+    // Uint8Array.from on a string can allocate a large temporary array in V8.
+    const binary = atob(wasmBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+}
+`;
+
+const testWasm = fixedTest ? target : join(runtime, "tests/wasm");
+const modules = [
+  ["vault-bindings", target, "vault-crypto-release/vault_crypto.wasm", fixedTest ? target : join(root, "packages/vault-crypto/src/wasm")],
+];
+if (!fixedTest) modules.push(["bindings", target, "release/sync_runtime_wasm.wasm", wasm]);
+if (!productionOnly) {
+  modules.push(["bindings", testTarget, "release/sync_runtime_wasm.wasm", testWasm]);
+  modules.push(["crypto-fixtures", testTarget, "release/examples/crypto_fixtures.wasm", testWasm]);
+}
+for (const [name, buildDir, module, dest] of modules) {
   const isVaultCrypto = name === "vault-bindings";
   run("wasm-bindgen", [
     "--target", isVaultCrypto ? "no-modules" : "web", "--omit-default-module-path", "--remove-name-section", "--remove-producers-section",
     "--out-dir", out, "--out-name", name,
-    join(target, "wasm32-unknown-unknown", module),
+    join(buildDir, "wasm32-unknown-unknown", module),
   ]);
 
   // Both hosts bundle JS. Embedding the bytes also keeps Obsidian's single-file release offline.
@@ -108,19 +128,30 @@ for (const [name, module, dest] of [
   const header = "// Generated by pnpm build:wasm. Edit crates/ or scripts/build-sync-wasm.mjs and rebuild.\n";
   mkdirSync(dest, { recursive: true });
   for (const [extension, extra] of [
-    ["js", 'export const wasmBase64 = "' + bytes + '";'],
+    ["js", decoder + 'export const wasmBase64 = "' + bytes + '";'],
     ["d.ts", "export declare const wasmBase64: string;" + (isVaultCrypto ? "" : "\nexport declare function ensureInitialized(): void;")],
   ]) {
+    // Fixed E2E redirects only JS at runtime and uses the normal declarations.
+    if (fixedTest && extension === "d.ts") continue;
     const file = name + "." + extension;
-    const source = readFileSync(join(out, file), "utf8").replace(/^ *\/\* (?:tslint:disable|eslint-disable) \*\/\n/gm, "");
+    let source = readFileSync(join(out, file), "utf8").replace(/^ *\/\* (?:tslint:disable|eslint-disable) \*\/\n/gm, "");
+    // Host type paths in Rust are relative to src/wasm.
+    if (dest === testWasm && name === "bindings" && extension === "d.ts") {
+      source = source.replaceAll("import('../", "import('../../src/");
+    }
     // wasm-bindgen emits untyped externrefs in the raw Wasm exports. Keep them
     // opaque while preserving the typed public functions above InitOutput.
     const bindings = isVaultCrypto ? vaultBindings(source, extension) : extension === "d.ts"
-      ? source.replace(/export interface InitOutput \{[^}]*\}/, abi => abi.replace(/\bany\b/g, "unknown"))
+      ? source.replace(/export interface InitOutput \{[^}]*\}/, abi => abi
+        // Only the JS glue calls these closure trampolines. Their Rust crate hashes vary across builds.
+        .replace(/^ +readonly wasm_bindgen_[0-9a-f]{16}___convert__closures_____invoke___.*;\n/gm, "")
+        .replace(/\bany\b/g, "unknown"))
       : deferInitialization(source, name);
     publish(join(dest, file), file, header + bindings + "\n" + extra + "\n");
   }
 }
+
+if (fixedTest) process.exit(0);
 
 // Materialize Rust defaults at build time so importing settings stays lazy.
 const rules = await import(pathToFileURL(join(wasm, "bindings.js")).href);
@@ -129,7 +160,7 @@ const defaults = [
   ["DEFAULT_VAULT_CONFIG_SYNC_RULES", "VaultConfigSyncRules", rules.normalizeVaultConfigSyncRules(undefined)],
 ];
 publish(join(src, "rules/defaults.ts"), "defaults.ts", [
-  "// Generated by pnpm build:wasm from crates/sync-runtime/src/rules/settings.rs.",
+  "// Generated by pnpm build:wasm from crates/sync-rules/src/settings.rs.",
   'import type { SyncFileRules, VaultConfigSyncRules } from "./types";',
   ...defaults.map(([name, type, value]) =>
     `\nexport const ${name}: ${type} = ${JSON.stringify(value, null, 2)};`),

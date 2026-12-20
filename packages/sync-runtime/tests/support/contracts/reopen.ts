@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import type { SyncStore } from "@synch/sync-runtime/store";
 import { createPullService, createVaultAdapter, encryptedBlobs, remoteCommit, singlePageSession } from "../scenarios/pull";
 import { getRemoteStateById } from "../entries";
@@ -27,7 +27,7 @@ export async function checkInterruptedDownload(open: () => Promise<SyncStore>) {
     await expect(createPullService(store, interrupted, { blobClient }).pullOnce(session()))
       .rejects.toThrow("interrupted write");
     expect(await store.getCursor()).toBe(0);
-    expect(await store.textMerges.listEntryIds()).toEqual(["entry"]);
+    expect(await store.fileWriteJournal.listEntryIds()).toEqual(["entry"]);
   } finally {
     await store.close();
   }
@@ -39,7 +39,7 @@ export async function checkInterruptedDownload(open: () => Promise<SyncStore>) {
     await service.recoverPendingWrites();
     expect(vault.text(path)).toBe(body);
     expect(vault.conflictPaths().map(name => vault.text(name))).toEqual(["orig"]);
-    expect(await reopened.textMerges.listEntryIds()).toEqual([]);
+    expect(await reopened.fileWriteJournal.listEntryIds()).toEqual([]);
     expect(await reopened.getCursor()).toBe(0);
     await createPullService(reopened, vault, { blobClient }).pullOnce(session());
     expect(await reopened.getCursor()).toBe(1);

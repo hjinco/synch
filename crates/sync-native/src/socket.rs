@@ -42,6 +42,7 @@ impl<H: connection::ListenerHost<Error = Error>> Events for connection::Listener
     }
 }
 struct Io {
+    data: crate::app_data::AppData,
     outgoing: mpsc::UnboundedSender<Message>,
     channel: Weak<Channel<Io>>,
     events: Box<dyn Events>,
@@ -52,6 +53,12 @@ struct Io {
 }
 impl Io {
     fn send_frame(&self, frame: &Value) -> Result<()> {
+        #[cfg(synch_fixed_e2e)]
+        if let Some(probe) = &self.access.probe
+            && frame["type"] == "commit_mutations"
+        {
+            probe.commit();
+        }
         self.outgoing
             .send(Message::Text(frame.to_string().into()))
             .map_err(|_| Error::closed())
@@ -67,13 +74,31 @@ impl Io {
 impl channel::Host for Io {
     type Error = Error;
     type Body = Value;
-    type Errors = ();
+    type Errors = realtime::Deployment;
     type Cancel = AbortHandle;
-    fn connection(_: &(), message: &str) -> Error {
+    fn connection(_: &Self::Errors, message: &str) -> Error {
         Error::Connection(message.into())
     }
-    fn fault(_: &(), e: realtime::Fault) -> Error {
-        e.into()
+    fn fault(deployment: &Self::Errors, fault: realtime::Fault) -> Error {
+        match fault {
+            realtime::Fault::Server { code, .. }
+                if *deployment == realtime::Deployment::SelfHosted
+                    && code == "server_update_required" =>
+            {
+                Error::SelfHostedUpdateRequired
+            }
+            other => other.into(),
+        }
+    }
+    async fn confirm_deployment(
+        &self,
+        observed: realtime::DeploymentState,
+    ) -> Result<realtime::DeploymentState> {
+        let data = self.data.clone();
+        let base = self.access.base_url().to_owned();
+        tokio::task::spawn_blocking(move || data.confirm_deployment(&base, observed))
+            .await
+            .map_err(|e| Error::Local(e.to_string()))?
     }
     fn start(&self) -> Result<()> {
         let weak = self.channel.clone();
@@ -143,6 +168,11 @@ impl channel::Host for Io {
         handle.abort();
         Ok(())
     }
+    fn encode_v3(
+        batch: &[sync_runtime::realtime::V3Mutation<'_>],
+    ) -> std::result::Result<Self::Body, Self::Error> {
+        serde_json::to_value(batch).map_err(|_| Error::Local("Invalid v3 batch".into()))
+    }
     fn send(&self, request: Request, id: &str, input: &Value) -> Result<()> {
         let contract = request.contract();
         // The Workers automatic heartbeat response requires this field order.
@@ -194,6 +224,7 @@ pub struct Socket(Rc<Channel<Io>>);
 impl Socket {
     pub async fn open(
         access: Rc<crate::access::Access>,
+        data: &crate::app_data::AppData,
         token: &str,
         cursor: u64,
         events: impl Events + 'static,
@@ -203,6 +234,7 @@ impl Socket {
             .socket_url()?
             .into_client_request()
             .map_err(|_| Error::Local("Invalid socket URL".into()))?;
+        let deployment = realtime::Deployment::from_hostname(request.uri().host());
         let protocols = format!("{}, {}{}", SOCKET.protocol, SOCKET.auth_prefix, token);
         let mut header = protocols
             .parse::<reqwest::header::HeaderValue>()
@@ -227,18 +259,25 @@ impl Socket {
             ));
         }
         let (outgoing, mut outgoing_rx) = mpsc::unbounded_channel();
+        let mut hello = json!({"lastKnownCursor": cursor});
+        if let Some(version) = access.cli_version {
+            hello["clientType"] = json!("cli");
+            hello["clientVersion"] = json!(version);
+        }
         let ch = Rc::new_cyclic(|weak| {
             Channel::new(
                 Io {
+                    data: data.clone(),
                     outgoing,
                     channel: weak.clone(),
                     events: Box::new(events),
                     tasks: tasks.clone(),
-                    access,
+                    access: access.clone(),
                     renewal: RefCell::default(),
                     heartbeat: RefCell::default(),
                 },
-                (),
+                deployment,
+                deployment,
             )
         });
         let weak = Rc::downgrade(&ch);
@@ -280,11 +319,31 @@ impl Socket {
                 let _ = channel.failed_connection();
             }
         });
-        ch.open(async { Ok(None) }, json!(cursor)).await?;
+        ch.open(async { Ok(None) }, hello).await?;
+        // Only a confirmed self-hosted session qualifies. Reconnects and
+        // isolated sockets share the same Access for the life of a command.
+        if access.cli_version.is_some()
+            && deployment == realtime::Deployment::SelfHosted
+            && ch.deployment_state() == realtime::DeploymentState::V2
+            && let Some(deadline) = realtime::server_upgrade_deadline()
+            && !access.upgrade_warned.replace(true)
+        {
+            eprintln!(
+                "Warning: Sync still works. Update the Synch server to the latest version by {}. {}",
+                deadline,
+                crate::error::SERVER_GUIDE
+            );
+        }
         Ok(Self(ch))
     }
     pub async fn request(&self, kind: Request, input: Value) -> Result<Value> {
         self.0.request(kind, input).await
+    }
+    pub async fn commit_v3(&self, batch: &[realtime::V3Mutation<'_>]) -> Result<Value> {
+        self.0.commit_v3(batch).await
+    }
+    pub fn file_limit(&self) -> u64 {
+        self.0.file_limit()
     }
     pub fn policy(&self) -> realtime::Policy {
         self.0.policy()
@@ -299,8 +358,11 @@ impl connection::Socket for Socket {
     fn close(&self) -> Result<()> {
         self.0.close()
     }
-    fn supports_presence(&self) -> bool {
-        self.0.supports_presence()
+    fn protocol_error() -> Self::Error {
+        Error::Local("Unexpected sync protocol".into())
+    }
+    fn negotiated(&self) -> Result<sync_runtime::realtime::NegotiatedSession> {
+        self.0.negotiated()
     }
     fn storage(&self, watch: bool) -> Result<()> {
         self.0.subscribe(if watch {
@@ -324,5 +386,30 @@ impl connection::Socket for Socket {
                 }
             }),
         )
+    }
+}
+
+#[test]
+fn only_self_hosted_connections_show_server_upgrade_instructions() {
+    use realtime::Deployment::{Managed, SelfHosted, Unknown};
+    use sync_runtime::scheduler::errors::Kind;
+
+    for deployment in [Managed, Unknown, SelfHosted] {
+        let fault = realtime::Fault::Server {
+            code: "server_update_required".into(),
+            message: "Update the Synch server to 2026.12.15".into(),
+        };
+        let error = <Io as channel::Host>::fault(&deployment, fault);
+        assert_eq!(error.kind(), Some(Kind::UpdateRequired));
+        let text = error.to_string();
+        assert!(!text.contains("2026.12.15"));
+        for expected in [
+            "latest version",
+            "server_update_required",
+            crate::error::SERVER_GUIDE,
+        ] {
+            assert_eq!(text.contains(expected), deployment == SelfHosted);
+        }
+        assert!(text.contains("Local edits are preserved"));
     }
 }

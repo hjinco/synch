@@ -44,25 +44,35 @@ Thanks for helping make Synch better.
 
 ## Lint
 
+Install the Bun version in `.bun-version` on your PATH for lint and type checks.
+CI reads the same file with `oven-sh/setup-bun`. Use pnpm to install dependencies
+and run workspace scripts.
+
 On a fresh checkout, run `pnpm build:wasm` and `pnpm -C apps/api cf-typegen`
 to generate the types used by the linter. Then run `pnpm lint` for type-aware
-Oxlint checks across the workspace.
+Bun lint checks across the workspace. Bun reads the rules and exclusions from
+`.oxlintrc.json`.
 Warnings and errors both fail the command. Generated bundles and the generated
 route tree are excluded. Test assertions often inspect mock methods without
 calling them, so test files skip the unbound method rule.
 
 Run `pnpm lint:obsidian` to apply the full recommended preset from
-`eslint-plugin-obsidianmd` to the plugin and its shared runtime. Run
-`pnpm lint:all` for both checks. CI runs Oxlint on every pull request
-and ESLint on changes that affect the plugin.
+`eslint-plugin-obsidianmd` to the plugin and its shared runtime. This check
+works before building Wasm because the release source includes `bindings.d.ts`
+and `vault-bindings.d.ts`. When changing the Wasm API, run `pnpm build:wasm`
+and commit any changes to these declarations. Plugin CI lints before the build
+and checks that the regenerated declarations match. Run `pnpm lint:all` for
+both checks.
 
 ## Type checking
 
-Run `pnpm typecheck` to check every package with the native TypeScript 7 compiler.
-The API and sync test kit still use the TypeScript 5 compiler API to inspect
-source files. The Obsidian ESLint parser also requires TypeScript 5. In packages
-where that version provides the local `tsc`, the check scripts invoke the
-workspace compiler directly.
+Run `pnpm typecheck` to check every package with `bun check`. The API generates
+Cloudflare types before checking the server and web projects. The plugin checks
+its source and test projects separately.
+
+The plugin build runs the same Bun source check before bundling with esbuild.
+The API and sync test kit use the TypeScript 5 compiler API to inspect source
+files. The Obsidian ESLint parser also requires TypeScript 5.
 
 ## API lockfile
 
@@ -89,14 +99,39 @@ pnpm install --frozen-lockfile
 pnpm build:wasm
 ```
 
-The plugin build and dev commands regenerate Wasm automatically. Build the native CLI with `pnpm build:cli` and run its tests with `cargo test --locked -p synch-cli -p sync-native`.
+The plugin build and dev commands regenerate only the production modules.
+`pnpm build:wasm` also builds the runtime with the `test-support` feature in
+`packages/sync-runtime/tests/wasm` and generates the crypto fixtures. Import
+test engines and their content runtimes from `@synch/sync-runtime/testing`
+so they share the same Wasm instance. Check production exports and the bundled
+modules with `pnpm exec node scripts/check-sync-bundle.mjs apps/obsidian-plugin/dist/main.js`
+after building the plugin.
+
+Build the native CLI with `pnpm build:cli`.
 Before running tests, type checks or benchmarks directly, run `pnpm build:wasm`
 after cloning, switching revisions or changing Rust. Restart a running dev
 server after Rust changes. API-only development does not require Rust.
 
+## Run Rust tests
+
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/)
+once with `brew install cargo-nextest` on macOS or
+`cargo install cargo-nextest --locked` with Cargo.
+
+Run `pnpm test:rust` from the workspace root to run unit and integration
+tests with nextest, followed by doctests with Cargo. For a shorter feedback
+loop, select a package, target and test name directly.
+
+```sh
+cargo nextest run --locked -p sync-runtime --lib scheduled::stale
+```
+
+For the CLI subset, see [CLI development](apps/cli/README.md#development).
+
 ## Prepare the Obsidian release source
 
-Install the Rust tools above. Use Node 24, the pnpm version in `package.json`, Git and tar.
+Install the Rust tools above. Use Node 24, the pnpm version in `package.json`,
+the Bun version in `.bun-version`, Git and tar.
 Run these commands from the monorepo root after committing the changes you
 want to review. Both commands read the source at `HEAD`. Local edits, ignored
 files and the plugin's local `.env` stay out of the export.
@@ -123,7 +158,8 @@ used for that release. The export records this value and the source commit in
 
 ### Build an exported copy
 
-Install rustup and wasm-bindgen-cli as described above. From the exported root, run the following commands.
+Use Node 24, the pnpm version in `package.json` and the Bun version in
+`.bun-version`. From the exported root, run the following commands.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -131,9 +167,15 @@ pnpm build
 ```
 
 The build writes all three distribution files to the root and uses the recorded
-endpoint even when local environment variables differ. You can also run
-`pnpm lint`, `pnpm typecheck` and `pnpm test` here. Obsidian's own review
-still needs a separate preview scan.
+endpoint even when local environment variables differ. The export includes
+the two JavaScript modules with embedded Wasm. The exporter rebuilds them
+from the included Rust sources and compares their SHA-256 hashes and those
+of their TypeScript declarations before publishing the source.
+
+To rebuild Wasm yourself or generate fixtures for `pnpm lint`, `pnpm typecheck`
+and `pnpm test`, install the Rust tools described above and run `pnpm build:wasm`.
+Run `pnpm build` again to bundle the regenerated modules. Obsidian's own
+review still needs a separate preview scan.
 
 ## Publish the Obsidian plugin
 

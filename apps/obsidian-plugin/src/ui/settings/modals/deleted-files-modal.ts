@@ -24,6 +24,7 @@ export class DeletedFilesModal extends Modal {
   private loading = false;
   private previewingEntryId: string | null = null;
   private error: string | null = null;
+  private restoreErrors: string[] = [];
 
   constructor(
     app: App,
@@ -51,7 +52,8 @@ export class DeletedFilesModal extends Modal {
     void this.loadDeletedFiles();
   }
 
-  private async loadDeletedFiles(): Promise<void> {
+  private async loadDeletedFiles(restoreErrors: string[] = []): Promise<void> {
+    this.restoreErrors = restoreErrors;
     this.deletedFiles = [];
     this.nextBefore = null;
     this.hasMore = false;
@@ -161,12 +163,17 @@ export class DeletedFilesModal extends Modal {
       }
     }
 
+    if (!this.loading) {
+      for (const text of this.restoreErrors) {
+        listEl.createEl("p", { cls: "synch-modal-error", text });
+      }
+    }
     if (this.loading) {
       listEl.createEl("p", {
         cls: "synch-modal-empty",
         text: t("deleted.loading"),
       });
-    } else if (!this.error && this.deletedFiles.length === 0) {
+    } else if (!this.error && !this.hasMore && this.deletedFiles.length === 0) {
       listEl.createEl("p", {
         cls: "synch-modal-empty",
         text: t("deleted.empty"),
@@ -295,12 +302,18 @@ export class DeletedFilesModal extends Modal {
       return;
     }
 
-    const failedEntryIds = new Set(
-      result.failures.map((failure) => failure.entryId),
+    // A file may disappear from the refreshed list after server acceptance.
+    // Keep its selected path with the local installation error.
+    const failures = new Map(
+      result.failures.map(({ entryId, message }) => [entryId, message]),
     );
+    const restoreErrors: string[] = [];
     for (const file of selectedFiles) {
-      if (!failedEntryIds.has(file.entryId)) {
+      const reason = failures.get(file.entryId);
+      if (reason === undefined) {
         this.selectedEntryIds.delete(file.entryId);
+      } else {
+        restoreErrors.push(`${file.path} — ${reason || t("deleted.failedCount", { count: 1 })}`);
       }
     }
 
@@ -311,7 +324,7 @@ export class DeletedFilesModal extends Modal {
       parts.push(t("deleted.failedCount", { count: failed }));
     }
     new Notice(t("deleted.finished", { summary: parts.join(", ") }));
-    await this.loadDeletedFiles();
+    await this.loadDeletedFiles(restoreErrors);
   }
 
   private async purgeSelected(): Promise<void> {

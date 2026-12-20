@@ -84,9 +84,9 @@ fn out_of_order_workers_commit_in_admission_order_and_keep_ownership_until_apply
         .unwrap();
     assert_eq!(q.start(), ["slow", "a", "b"]);
     assert!(q.start().is_empty());
-    q.ready("b", Prepared::Ready).unwrap();
+    q.ready("b", Completion::Ready).unwrap();
     assert_eq!(q.start(), ["later"]);
-    q.ready("a", Prepared::Ready).unwrap();
+    q.ready("a", Completion::Ready).unwrap();
     assert!(q.poll(false, false).unwrap().is_empty());
     assert_eq!(
         q.poll(true, false)
@@ -98,7 +98,7 @@ fn out_of_order_workers_commit_in_admission_order_and_keep_ownership_until_apply
     );
     assert_eq!(q.capacity(), MAX_OWNED - 4);
     assert_eq!(q.select(&[row("a", false)], vec![], 1, true), Some(vec![]));
-    q.ready("later", Prepared::Ready).unwrap();
+    q.ready("later", Completion::Ready).unwrap();
     q.committed();
     assert_eq!(q.capacity(), MAX_OWNED - 2);
     assert_eq!(
@@ -110,7 +110,7 @@ fn out_of_order_workers_commit_in_admission_order_and_keep_ownership_until_apply
         ["later"]
     );
     q.committed();
-    q.ready("slow", Prepared::Ready).unwrap();
+    q.ready("slow", Completion::Ready).unwrap();
     assert_eq!(
         q.poll(false, false)
             .unwrap()
@@ -133,7 +133,7 @@ fn yielding_joins_started_work_and_keeps_unstarted_entries_visible_to_the_final_
     q.yield_work();
     assert_eq!(q.capacity(), 0);
     assert!(q.poll(false, false).unwrap().is_empty());
-    q.ready("active", Prepared::Ready).unwrap();
+    q.ready("active", Completion::Ready).unwrap();
     assert!(q.start().is_empty());
     assert_eq!(
         q.poll(false, false)
@@ -157,9 +157,79 @@ fn invalid_admission_or_completion_does_not_change_the_queue() {
     q.enqueue((0..MAX_OWNED).map(|i| i.to_string()).collect())
         .unwrap();
     assert!(q.enqueue(vec!["extra".into()]).is_err());
-    assert!(q.ready("0", Prepared::Ready).is_err());
+    assert!(q.ready("0", Completion::Ready).is_err());
     assert_eq!(q.start(), ["0"]);
     assert!(q.start().is_empty());
-    q.ready("0", Prepared::Ready).unwrap();
-    assert!(q.ready("0", Prepared::Ready).is_err());
+    q.ready("0", Completion::Ready).unwrap();
+    assert!(q.ready("0", Completion::Ready).is_err());
+}
+
+#[test]
+fn ciphertext_is_bounded_and_never_committable_until_dispatched_and_acknowledged() {
+    let mut q = Queue::new(2, vec![]);
+    q.enqueue((0..6).map(|i| i.to_string()).collect()).unwrap();
+    assert_eq!(q.start(), ["0", "1"]);
+    assert!(q.prepared("2").is_err());
+    q.prepared("1").unwrap();
+    assert!(q.prepared("1").is_err());
+    assert!(q.ready("1", Completion::Ready).is_err());
+    assert_eq!(q.dispatch(), [Dispatch::Upload("1".into())]);
+    assert!(q.prepared("1").is_err());
+    assert!(q.ready("1", Completion::Ready).is_err());
+    assert!(q.begin_upload("1", false).unwrap());
+    assert!(q.begin_upload("1", false).is_err());
+    assert_eq!(q.start(), ["2"]);
+    q.prepared("0").unwrap();
+    assert_eq!(q.dispatch(), [Dispatch::Upload("0".into())]);
+    assert!(q.start().is_empty());
+    q.prepared("2").unwrap();
+    assert!(q.dispatch().is_empty());
+    assert!(q.start().is_empty());
+    assert_eq!(q.capacity(), MAX_OWNED - 6);
+    assert!(q.poll(true, true).unwrap().is_empty());
+    q.ready("1", Completion::Ready).unwrap();
+    assert_eq!(q.dispatch(), [Dispatch::Upload("2".into())]);
+    assert_eq!(q.start(), ["3"]);
+    assert_eq!(
+        q.poll(false, true).unwrap(),
+        [("1".into(), Completion::Ready)]
+    );
+}
+
+#[test]
+fn queued_and_in_flight_puts_keep_the_drain_open_until_released_or_complete() {
+    let mut q = Queue::new(1, vec![]);
+    q.enqueue(vec!["a".into(), "b".into()]).unwrap();
+    q.enqueue(vec![]).unwrap();
+    q.start();
+    q.prepared("a").unwrap();
+    assert_eq!(q.dispatch(), [Dispatch::Upload("a".into())]);
+    assert!(q.begin_upload("a", false).unwrap());
+    q.start();
+    q.prepared("b").unwrap();
+    q.yield_work();
+    assert_eq!(q.poll(true, true), Some(vec![]));
+    assert_eq!(q.dispatch(), [Dispatch::Release("b".into())]);
+    assert!(q.dispatch().is_empty());
+    assert_eq!(q.poll(true, true), Some(vec![]));
+    q.ready("a", Completion::Ready).unwrap();
+    assert_eq!(
+        q.poll(false, false).unwrap(),
+        [("a".into(), Completion::Ready)]
+    );
+    q.committed();
+    assert_eq!(q.poll(false, false), None);
+}
+
+#[test]
+fn dispatch_takes_prepared_files_in_admission_order() {
+    let mut q = Queue::new(2, vec![]);
+    q.enqueue(vec!["a".into(), "b".into()]).unwrap();
+    q.start();
+    q.prepared("b").unwrap();
+    q.prepared("a").unwrap();
+    assert_eq!(
+        q.dispatch(),
+        [Dispatch::Upload("a".into()), Dispatch::Upload("b".into())]
+    );
 }

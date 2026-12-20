@@ -1,0 +1,229 @@
+//! Resolve the local side of a move, removal or conflict. Replays use the
+//! journal to verify an existing destination before trusting the vacancy.
+use super::{
+    Action, Apply, Host, Id, Plan, Rescan, ResourceStage, Writer, installed, manifest, resolved,
+};
+use sync_vault_store::{PushWrite, RemoteRow, StateRow, Tables};
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>, M: manifest::Stage<H>, W: manifest::Stage<H>>
+    Apply<'_, H, T, M, W>
+{
+    pub(super) async fn move_local(
+        self,
+        mut state: StateRow,
+        row: RemoteRow,
+        exists: bool,
+    ) -> Result<Action, H::Error> {
+        if !exists && !self.replay {
+            return Ok(Action::Defer);
+        }
+        let blocks = self.blocks;
+        let host = &blocks.host;
+        let change = self.change;
+        let paths = &change.paths;
+        let local = state
+            .local
+            .as_ref()
+            .ok_or_else(|| H::invalid("Missing local source"))?;
+        if !host.reader().is_some_and(|r| r.verifies(self.limit)) {
+            return Ok(Action::Defer);
+        }
+        let hash = local
+            .hash
+            .clone()
+            .ok_or_else(|| H::invalid("Missing local digest"))?;
+        if exists
+            && (!host.fits_verification(&paths.source).await?
+                || blocks
+                    .stage(ResourceStage::ReadAndHash, host.local_hash(&paths.source))
+                    .await?
+                    != hash)
+        {
+            return Ok(Action::recheck(Rescan::source(state)));
+        }
+        if matches!(change.plan, Plan::KeepName) {
+            if !exists {
+                return Ok(Action::Defer);
+            }
+            return blocks.finish_moved(state, row, &paths.source).await;
+        }
+        if matches!(change.plan, Plan::CarryEdit) && paths.source == paths.target {
+            return blocks
+                .carry_edit(state, row, change.revision.entry_id, self.limit, &hash)
+                .await;
+        }
+
+        let copy = self.conflict_copy(exists).await?;
+        let destination = copy
+            .map(|(_, name)| name)
+            .or((!row.deleted && !change.replacing).then_some(paths.target.as_str()));
+        if !self.supported(&row, exists, destination) {
+            return Ok(Action::Defer);
+        }
+        if let Some(to) = destination {
+            blocks.admit(to, false).await?;
+            if exists && host.writer().exists(to).await? {
+                return Ok(Action::Defer);
+            }
+        }
+        let draft = if let Some((id, name)) = copy {
+            let Some(draft) = blocks
+                .copy_draft(id, name, &hash, self.limit, false)
+                .await?
+            else {
+                return Ok(Action::Defer);
+            };
+            Some(draft)
+        } else {
+            None
+        };
+        let previous = state.remote.clone();
+        self.record_head(&mut state, &row, Some(self.limit)).await?;
+        (self.check)()?;
+        blocks.admit(&paths.source, false).await?;
+        if let Some(to) = destination {
+            blocks.admit(to, false).await?;
+        }
+        if !self.supported(&row, exists, destination) {
+            return Ok(Action::Defer);
+        }
+        // Suppress watcher echoes until the entry write completes, including
+        // the conflict copy's new identity. Cancellation drops the hold.
+        let _hold = self
+            .events
+            .hold(change.resources.paths.iter().map(String::as_str));
+        if !self
+            .move_checked(&state, &row, exists, destination, &hash)
+            .await?
+        {
+            return Ok(Action::recheck(
+                previous.and_then(|r| Rescan::declined(state, r)),
+            ));
+        }
+        (self.check)()?;
+        if matches!(change.plan, Plan::CarryEdit) {
+            return blocks
+                .carry_edit(state, row, change.revision.entry_id, self.limit, &hash)
+                .await;
+        }
+        self.finish_move(state, row, draft).await
+    }
+
+    async fn conflict_copy(&self, exists: bool) -> Result<Option<(Id, &str)>, H::Error> {
+        let Some((id, name)) = self.change.conflict else {
+            return Ok(None);
+        };
+        // Finish a published copy even when the device policy changed after
+        // a restart. The move still has to verify those bytes.
+        let published = if !exists && self.replay {
+            self.blocks.admit(name, false).await?;
+            self.blocks.host.writer().exists(name).await?
+        } else {
+            false
+        };
+        Ok(
+            (published || self.blocks.host.conflict_policy()?.preserve_copy(true))
+                .then_some((id, name)),
+        )
+    }
+
+    fn supported(&self, row: &RemoteRow, exists: bool, destination: Option<&str>) -> bool {
+        let host = &self.blocks.host;
+        let writes = host.writes(&self.change.paths.source);
+        let authorized = match destination {
+            // A completed rename can be verified without writing again.
+            Some(_) if !exists && self.replay => true,
+            Some(to) => writes.rename && host.writes(to).rename,
+            None => writes.remove,
+        };
+        authorized
+            && host.reader().is_some_and(|r| r.verifies(self.limit))
+            && self.change.can_publish(self.blocks, row)
+    }
+
+    async fn move_checked(
+        &self,
+        state: &StateRow,
+        row: &RemoteRow,
+        exists: bool,
+        destination: Option<&str>,
+        hash: &str,
+    ) -> Result<bool, H::Error> {
+        let blocks = self.blocks;
+        let host = &blocks.host;
+        let writer = host.writer();
+        let paths = &self.change.paths;
+        if let Some(to) = destination
+            && !exists
+            && self.replay
+            && !matches!(host.reader(), Some(manifest::Reader::Snapshot { .. }))
+        {
+            return Ok(writer.exists(to).await?
+                && blocks
+                    .stage(ResourceStage::ReadAndHash, host.local_hash(to))
+                    .await?
+                    == hash
+                && !writer.exists(&paths.source).await?);
+        }
+        blocks
+            .stage(ResourceStage::ReadAndHash, async {
+                blocks.admit(&paths.source, false).await?;
+                if let Some(to) = destination {
+                    blocks.admit(to, false).await?;
+                }
+                if !self.supported(row, exists, destination)
+                    || !blocks.still_owned(state, &paths.owned()).await?
+                {
+                    return Ok(false);
+                }
+                if self.change.replacing
+                    && exists
+                    && paths.install() != paths.source
+                    && writer.exists(paths.install()).await?
+                {
+                    return Ok(false);
+                }
+                blocks.check(&paths.source, false)?;
+                host.move_checked(&paths.source, destination, hash, self.change.revision)
+                    .await
+            })
+            .await
+    }
+
+    async fn finish_move(
+        self,
+        state: StateRow,
+        row: RemoteRow,
+        draft: Option<PushWrite>,
+    ) -> Result<Action, H::Error> {
+        let paths = &self.change.paths;
+        let blocks = self.blocks;
+        if paths.moved()
+            && let Some(stage) = self.ready.take()
+        {
+            let install = paths.install();
+            let published = self.replay
+                && blocks.host.writer().exists(install).await?
+                && blocks.matches_incoming(&row, install).await?;
+            if !published
+                && !blocks
+                    .create_replacement(stage, &row, install, &state, &paths.owned())
+                    .await?
+            {
+                return Ok(Action::Defer);
+            }
+            if let Some(copy) = draft {
+                blocks
+                    .commit_move(state, installed(row), Some(copy))
+                    .await?;
+                return Ok(Action::Done);
+            }
+            return blocks.finish_moved(state, row, install).await;
+        }
+        // Moving the edit to a copy or trash only vacates the source.
+        // The remote file is installed after this transaction commits.
+        let next = resolved(&state, &row, !self.change.replacing);
+        blocks.commit_move(state, next, draft).await?;
+        self.publish(row).await
+    }
+}

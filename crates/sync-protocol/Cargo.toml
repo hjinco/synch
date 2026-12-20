@@ -1,0 +1,27 @@
+[package]
+name = "sync-protocol"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# Runtime fixtures emulate server responses. Clients only decode them.
+test-support = []
+
+[dependencies]
+chrono = { version = "0.4", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sync-content = { path = "../sync-content" }
+sync-platform = { path = "../sync-platform" }
+sync-resources = { path = "../sync-resources" }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+sync-platform = { path = "../sync-platform", features = ["native-crypto"] }
+zeroize = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)'] }

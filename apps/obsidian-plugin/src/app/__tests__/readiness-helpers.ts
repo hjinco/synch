@@ -1,7 +1,7 @@
 import { SyncController } from "../sync-controller";
 import { SynchPluginController, type SynchPluginControllerDeps } from "../plugin-controller";
 import type { Plugin } from "obsidian";
-import { vi } from "vitest";
+import { vi } from "bun:test";
 
 import { encodeBase64 } from "@synch/vault-crypto";
 import { ObsidianAuthSessionTokenStore } from "../../adapters/auth-session-storage";
@@ -57,14 +57,6 @@ export const sessionResponse = () => ({
   json: { session: { id: "session-1" }, user: { id: "user-1", email: "user@example.com", name: "User One" } },
 });
 
-export const bootstrapResponse = () => ({
-  status: 200,
-  json: {
-    vault: { id: "vault-1", name: "Recovered", activeKeyVersion: 1, createdAt: "2026-04-22T00:00:00.000Z" },
-    wrappers: [],
-  },
-});
-
 export function mockRequests(routes: Record<string, () => unknown>, isOffline = () => false) {
   const request = vi.fn(async (input: unknown) => {
     if (isOffline()) throw new Error("Failed to fetch");
@@ -78,19 +70,20 @@ export function mockRequests(routes: Record<string, () => unknown>, isOffline = 
   return request;
 }
 
-export function mockOnlineReadinessRequests() {
-  mockRequests({
+export const syncTokenResponse = (localVaultId = "local-vault-1") => ({
+  status: 200,
+  json: {
+    token: "sync-token",
+    expiresAt: Math.floor(Date.now() / 1000) + 120,
+    vaultId: "vault-1",
+    localVaultId,
+  },
+});
+
+export function mockOnlineReadinessRequests(localVaultId?: string) {
+  return mockRequests({
     "/v1/auth/get-session": sessionResponse,
-    "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
-    "/v1/sync/token": () => ({
-      status: 200,
-      json: {
-        token: "sync-token",
-        expiresAt: Math.floor(Date.now() / 1000) + 120,
-        vaultId: "vault-1",
-        localVaultId: "local-vault-1",
-      },
-    }),
+    "/v1/sync/token": () => syncTokenResponse(localVaultId),
   });
 }
 

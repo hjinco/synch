@@ -42,10 +42,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 
     /// Invalidate queued work before waiting. Keep the store attached until all
     /// admitted operations settle, then release both resources even on failure.
-    pub async fn dispose<H: ApplicationHost<S>, D: crate::transfer::Host>(
+    pub async fn dispose<H: ApplicationHost<S>, D: sync_resources::transfer::Host>(
         self: Rc<Self>,
         h: H,
-        transfers: crate::transfer::Driver<D>,
+        transfers: sync_resources::transfer::Driver<D>,
         drain: bool,
         close: impl AsyncFnOnce(T) -> Result<(), S::Error>,
         release: impl AsyncFnOnce() -> Result<(), S::Error>,

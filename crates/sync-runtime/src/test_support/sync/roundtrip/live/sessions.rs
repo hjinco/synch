@@ -212,7 +212,7 @@ fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
             let session = || a.replica_session(&socket);
             a.download().close();
             if fail {
-                a.disk().fail_write.set(Some(PATH));
+                a.disk().fail.write.set(Some(PATH));
             }
             let mut pull = Box::pin(a.engine.pull_only(session()).unwrap());
             assert!(pull.as_mut().now_or_never().is_none());
@@ -255,7 +255,7 @@ fn cursor_mismatch_stops_before_any_file_work_or_retry() {
         a.vault.cursor.set(10);
         a.engine.start(&a).await.unwrap();
         assert_eq!(a.live.errors.take(), ["history"]);
-        assert!(a.vault.requests.borrow().is_empty());
+        assert!(a.vault.trace.requests.borrow().is_empty());
         assert_eq!(a.upload_reads.get(), 0);
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
         assert_eq!(
@@ -374,7 +374,7 @@ fn failed_initial_handshake_keeps_manual_and_debounced_work_until_reconnect() {
             .tick(&a, a.engine.core.scheduler.timers.tick(Timer::Push))
             .await
             .unwrap();
-        assert!(a.vault.requests.borrow().is_empty());
+        assert!(a.vault.trace.requests.borrow().is_empty());
         assert_eq!(a.remote.uploads.get(), 1);
         assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
         a.live.offline.set(false);
@@ -534,9 +534,9 @@ fn targeted_stale_retry_keeps_backoff_and_publishes_the_latest_edit() {
         a.remote.reject_stale.set(true);
         a.engine.core.scheduler.notify_local(&a).unwrap();
         a.engine.core.scheduler.flush_and_wait(&a).await.unwrap();
-        assert_eq!(a.vault.requests.borrow().len(), 2);
-        assert!(a.vault.requests.borrow()[0].get("entryIds").is_none());
-        assert_eq!(a.vault.requests.borrow()[1]["entryIds"], json!([id]));
+        assert_eq!(a.vault.trace.requests.borrow().len(), 2);
+        assert!(a.vault.trace.requests.borrow()[0].get("entryIds").is_none());
+        assert_eq!(a.vault.trace.requests.borrow()[1]["entryIds"], json!([id]));
         let old = a.engine.core.scheduler.timers.tick(Timer::SyncRetry);
         assert_eq!(a.disk().state(&id)["dirty"], first);
         a.edit(PATH, "newer").await;
@@ -570,13 +570,16 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
             for i in 0..FILES {
                 a.disk().put(&format!("{i}.md"), &i.to_string());
             }
-            (&a).scan().await.unwrap();
+            a.scan().await.unwrap();
             a.remote.upload_gate.close();
             a.engine.core.scheduler.notify_local(&a).unwrap();
             let mut push = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
             assert!(push.as_mut().now_or_never().is_none());
-            let started = a.upload_reads.get();
+            // A single file can finish encryption while the first PUTs are held.
+            // A pull drains only those already sent.
+            let started = a.remote.uploads.get() - usize::from(!stop);
             assert_eq!(started, 12);
+            assert_eq!(a.upload_reads.get(), started + 1);
             if stop {
                 a.engine.stop(&a, false).unwrap();
                 a.remote.upload_gate.open();
@@ -587,7 +590,7 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
                 assert_eq!(a.remote.cursor.get(), 0);
                 a.sync().await.unwrap();
             } else {
-                a.vault.write.close();
+                a.vault.gates.write.close();
                 let mut pull = Box::pin(a.engine.core.scheduler.request_pull(&a));
                 assert!(pull.as_mut().now_or_never().is_none());
                 a.remote.upload_gate.open();
@@ -598,7 +601,7 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
                 assert_eq!(a.completed_uploads.borrow().len(), started);
                 // The incoming revision precedes our acknowledgements.
                 assert_eq!(a.cursor(), 0);
-                a.vault.write.open();
+                a.vault.gates.write.open();
                 let (p, q) = jobs.await;
                 p.unwrap();
                 q.unwrap();
@@ -631,14 +634,14 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
         a.remote.reject_stale.set(true);
         // Let the ordinary pull finish at the current cursor. Roll the server
         // back only once the targeted recovery request has arrived.
-        a.vault.targeted.close();
+        a.vault.gates.targeted.close();
         let mut push = Box::pin(a.engine.core.scheduler.push_due(&a));
         assert!(push.as_mut().now_or_never().is_none());
         a.remote.cursor.set(0);
-        a.vault.targeted.open();
+        a.vault.gates.targeted.open();
         push.await.unwrap();
         assert_eq!(
-            a.vault.requests.borrow().last().unwrap()["entryIds"],
+            a.vault.trace.requests.borrow().last().unwrap()["entryIds"],
             json!([id])
         );
         assert_eq!(a.live.errors.take(), ["behind"]);
@@ -666,31 +669,70 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
 // Recreate a pending restore against the tombstone, retaining its entry ID.
 async fn queue_restore(device: &Device, owner: &str, path: &str) {
     use crate::{local::events::Events, mutation};
-    let base: mutation::Row =
+    let base: sync_vault_store::Row =
         serde_json::from_value(device.disk().state(owner)["remote"].clone()).unwrap();
     assert!(base.deleted);
     device.disk().put(path, "owner");
-    let edit = mutation::prepare(
-        &device.disk(),
-        owner,
-        path,
-        Some(&base),
-        mutation::Edit::Upsert {
+    let edit = mutation::EditIntent {
+        entry_id: owner,
+        remote_path: path,
+        base: Some(&base),
+        edit: mutation::Edit::Upsert {
             local_path: path,
             hash: &disk::hash(b"owner"),
             previous: None,
             stat: None,
         },
-        None,
-    )
+    }
+    .prepare(&device.disk(), None)
     .await
     .unwrap();
-    let row = crate::store::Reconcile::from(&mutation::Update::from(edit));
+    let update = sync_vault_store::Update::from(edit);
     device
         .disk()
-        .commit(Op::Reconcile(vec![row]))
+        .commit(crate::mutation::reconcile([update]))
         .await
         .unwrap();
+}
+
+#[test]
+fn replaying_an_authenticated_legacy_tombstone_preserves_a_pending_config_restore() {
+    use crate::mutation::Writer;
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        let path = ".obsidian/app.json";
+        for device in [&a, &b] {
+            device.select(selection::DeviceRules::WithConfig);
+        }
+        a.publish(path, "previous").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let id = b.entry_id(path).await;
+        let old_blob = a.remote.entries.borrow()[&id].blob_id.clone().unwrap();
+        a.remove(path).await;
+        a.push().await.unwrap();
+
+        // Old senders authenticated a blob ID even for deletions. The local
+        // tombstone does not retain it as a reusable content reference.
+        let mut deletion = a.remote.entries.borrow()[&id].clone();
+        deletion.blob_id = Some(old_blob);
+        deletion.encrypted_metadata = a
+            .disk()
+            .encrypt(path, None, deletion.context())
+            .await
+            .unwrap();
+        a.remote.entries.borrow_mut().insert(id.clone(), deletion);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert!(b.disk().state(&id)["remote"]["blobId"].is_null());
+        queue_restore(&b, &id, path).await;
+        let pending = b.disk().state(&id)["dirty"].clone();
+        assert!(!pending.is_null());
+        b.vault.cursor.set(1);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.cursor(), 2);
+        assert_eq!(b.disk().state(&id)["dirty"], pending);
+        assert_eq!(b.disk().text(path).as_deref(), Some("owner"));
+        assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
+    });
 }
 
 #[test]
@@ -722,7 +764,7 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
             b.vault.cursor.set(a.cursor());
             b.start_connected().await.unwrap();
             b.remote.commit_order.borrow_mut().clear();
-            b.vault.targeted.close();
+            b.vault.gates.targeted.close();
             let mut push = Box::pin(b.engine.core.scheduler.push_due(&b));
             assert!(push.as_mut().now_or_never().is_none());
             if restore {
@@ -744,8 +786,8 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
             let deletion = b.disk().state(&old)["dirty"].clone();
             let pending_owner = b.disk().state(&owner)["dirty"].clone();
             let cursor = b.cursor();
-            let writes = b.disk().writes.borrow().len();
-            b.vault.targeted.open();
+            let writes = b.disk().trace.writes.borrow().len();
+            b.vault.gates.targeted.open();
             push.await.unwrap();
             assert_eq!(
                 b.live.errors.take(),
@@ -760,7 +802,7 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
                 [&old, &owner, &old].map(String::as_str)
             );
             assert!(b.vault.mutations().await.unwrap().is_empty());
-            assert_eq!(b.disk().writes.borrow().len(), writes);
+            assert_eq!(b.disk().trace.writes.borrow().len(), writes);
             assert_eq!(b.disk().text(path).as_deref(), Some("owner"));
             assert_eq!(b.entry_id(path).await, owner);
             assert_eq!(
@@ -839,4 +881,51 @@ fn live_limit_change_releases_the_same_mutation_before_deferred_upload() {
     }
     .now_or_never()
     .unwrap()
+}
+
+#[test]
+fn scheduler_wakes_a_push_when_all_readers_wait_for_an_unrelated_lease() {
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    use sync_resources::memory::Reservation as _;
+
+    for stop in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, _) = pair();
+            a.start_connected().await.unwrap();
+            a.edit(PATH, "pending").await;
+            let budget = a.disk().budget();
+            let other = budget.exclusive().await.unwrap();
+            a.live.events.take();
+            let scheduler = &a.engine.core.scheduler;
+            scheduler.notify_local(&a).unwrap();
+            // Only poll the drain when it has actually been woken.
+            let mut pushes = FuturesUnordered::new();
+            pushes.push(scheduler.flush_and_wait(&a));
+            assert!(pushes.next().now_or_never().is_none());
+            // Consume the self-wake from inserting the preparation future.
+            assert!(pushes.next().now_or_never().is_none());
+            assert_eq!(budget.pending(), 1);
+            assert_eq!(a.live.events.take(), ["push"]);
+            if stop {
+                a.engine.stop(&a, false).unwrap();
+                pushes.next().await.unwrap().unwrap();
+                assert_eq!(budget.pending(), 0);
+                assert_eq!(a.upload_reads.get(), 0);
+                other.release();
+                a.sync().await.unwrap();
+            } else {
+                let mut pull = Box::pin(scheduler.request_pull(&a));
+                assert!(pull.as_mut().now_or_never().is_none());
+                assert!(pushes.next().now_or_never().is_none());
+                assert!(a.live.events.borrow().iter().any(|event| event == "pull"));
+                assert_eq!(a.upload_reads.get(), 0);
+                other.release();
+                futures_util::future::try_join(async { pushes.next().await.unwrap() }, pull)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(a.remote.uploads.get(), 1);
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+        });
+    }
 }

@@ -1,8 +1,8 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 
 import { getAvailableConflictCopyPath } from "../../../src/host/conflict";
 
-// Naming and claim rules are tested in crates/sync-runtime/src/rules/tests/files.rs.
+// Naming and claim rules are tested in crates/sync-rules/src/tests/files.rs.
 // This covers the Wasm boundary: host local time, async callbacks and the shared Set.
 it("names copies in host local time and claims them in the caller's set", async () => {
   const reserved = new Set(["Folder/note.sync-conflict-20260102-030405.md"]);

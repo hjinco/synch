@@ -3,8 +3,8 @@ import type { VaultPlatform } from "../../src/host/vault";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createRuntimeHost } from "../../src/host/index";
 import type { SyncStore } from "@synch/sync-runtime/store";
-import { runtimeBudget } from "../../src/content/runtime";
-import { SyncRuntime } from "../../src/wasm/bindings.js";
+import { testBudget } from "./runtime";
+import { SyncRuntime } from "../wasm/bindings.js";
 import type { SessionClient } from "../../src/host/connection";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
@@ -43,7 +43,14 @@ export function testPlatform(
     throw new Error("http mock is not configured");
   },
 ): SyncEngineDeps {
+  const deployments = new Map<string, "v2" | "v3">();
   return {
+    async readDeployment(base) { return deployments.get(base) ?? "unknown"; },
+    async confirmDeployment(base, observed) {
+      if (deployments.get(base) === "v3") return "v3";
+      deployments.set(base, observed);
+      return observed;
+    },
     vaultAdapter: vault,
     vaultConfigSource: { listFiles: () => vault.listFilesUnder(CONFIG_DIR) },
     changeSource: { start() {} },
@@ -109,13 +116,14 @@ export function testSessionRuntime(
     vault: {
       ...host.vault, ...vault,
       blobs: blobs ? {
+        transferV3: (...args) => blobs.transferV3 ? blobs.transferV3(...args) : unexpected(),
         uploadBlob: (...args) => blobs.uploadBlob ? blobs.uploadBlob(...args) : unexpected(),
         downloadBlob: (...args) => blobs.downloadBlob ? blobs.downloadBlob(...args) : unexpected(),
       } : host.vault.blobs,
     },
     registerVaultEvents() {},
     ...io,
-  }, content[runtimeBudget]);
+  }, testBudget(content));
 }
 
 export function testEventRuntime(host: TestHost) {

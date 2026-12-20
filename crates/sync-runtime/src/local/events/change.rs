@@ -30,6 +30,7 @@ pub struct Content {
 #[serde(untagged)]
 pub enum FileRead {
     Grow { required: f64 },
+    Deferred,
     Ready(Content),
 }
 
@@ -37,6 +38,17 @@ pub enum FileRead {
 pub trait Observer: Events {
     /// Held across path admission, retries and the final entry update.
     type Reservation;
+    /// Load local admission policy after registering deletes, before reserving bytes.
+    async fn prepare_local(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn can_read(&self, _minimum: f64) -> bool {
+        true
+    }
+    /// Register the delete first. Acquire any stage admission before resolving paths.
+    async fn reserve_delete(&self) -> Result<Option<Self::Reservation>, Self::Error> {
+        Ok(None)
+    }
     async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, Self::Error>;
     async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead, Self::Error>;
 }
@@ -129,7 +141,7 @@ pub struct Observation<'a, E> {
 pub fn observe<I: Observer, S: Store<Error = I::Error>>(
     state: Coordinator,
     store: S,
-    io: I,
+    mut io: I,
     path: String,
     change: Change,
     observation: Observation<'_, I::Error>,
@@ -166,17 +178,26 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         }
     };
     async move {
+        if !matches!(admission, Admission::Skip(_)) {
+            io.prepare_local().await?;
+            check()?;
+        }
         let (p, _guard, _reservation, event) = match admission {
             Admission::Skip(outcome) => return Ok(outcome),
             Admission::Ready(p, request) => {
+                let reservation = io.reserve_delete().await?;
+                check()?;
                 let guard = request.resolve(&store).await?;
-                (p, guard, None, Event::Delete { local_only })
+                (p, guard, reservation, Event::Delete { local_only })
             }
             Admission::Reserve(p, keys) => {
                 let mut minimum = 0.;
                 let mut remaining = crate::coordinator::RETRIES;
                 loop {
                     check()?;
+                    if !io.can_read(minimum) {
+                        return Ok(p.skipped());
+                    }
                     let reservation = io.reserve(minimum).await?;
                     let guard = state.request(keys.clone(), None).resolve(&store).await?;
                     if p.suppressed(gate) {
@@ -191,6 +212,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
                     )
                     .await?;
                     match read {
+                        FileRead::Deferred => return Ok(p.skipped()),
                         // Drop both guards before waiting for more memory. A pull
                         // may hold the bytes while waiting for these same paths.
                         FileRead::Grow { required } => {

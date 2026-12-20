@@ -2,12 +2,13 @@
 use crate::{
     SessionStore,
     operations::{ScanHost, ScanResult, queue_scan},
-    scheduler::connection::Socket,
+    scheduler::{StoreWatch, connection::Socket},
 };
 use std::cell::Cell;
 pub mod activity;
-mod blobs;
-pub use blobs::{BlobTransfers, UploadContent};
+pub mod blocks;
+mod transfers;
+pub use transfers::{Downloads, UploadContent};
 mod driver;
 mod events;
 mod isolated;
@@ -29,7 +30,7 @@ mod periodic;
 mod requests;
 mod rules;
 use crate::scheduler::queue::SerialQueue;
-use requests::Slot;
+use requests::{Rescans, ScanRequests, Slot};
 
 // Native executors can drop a suspended future. Restore timer and queue state
 // on cancellation as well as on normal completion.
@@ -44,10 +45,8 @@ pub(crate) struct Session<E> {
     periodic: Slot<E>,
     enabled: Cell<bool>,
     rules: rules::RuleUpdates,
-    queued: Slot<E>,
-    scanning: Slot<E>,
-    rescan: Slot<E>,
-    rescans: SerialQueue,
+    scans: ScanRequests<E>,
+    rescans: Rescans<E>,
     epoch: Cell<u64>,
 }
 impl<E> Default for Session<E> {
@@ -57,9 +56,7 @@ impl<E> Default for Session<E> {
             enabled: Default::default(),
             rules: Default::default(),
             epoch: Default::default(),
-            queued: Default::default(),
-            scanning: Default::default(),
-            rescan: Default::default(),
+            scans: Default::default(),
             rescans: Default::default(),
         }
     }
@@ -67,12 +64,42 @@ impl<E> Default for Session<E> {
 impl<E> Session<E> {
     pub(crate) fn invalidate(&self) {
         self.enabled.set(false);
-        self.forget_scans();
-        self.rescan.clear();
+        self.scans.forget();
+        self.rescans.forget();
         self.epoch.set(self.epoch.get().wrapping_add(1));
     }
     fn current(&self, epoch: u64) -> bool {
         self.epoch.get() == epoch
+    }
+}
+
+// A shared listing must honor both a startup and a manual request, even on
+// a clean device. The original caller still determines the reported source.
+#[derive(Clone, Copy, Default)]
+struct TransferRequest {
+    start_session: bool,
+    sync_even_if_clean: bool,
+}
+
+impl TransferRequest {
+    const START: Self = Self {
+        start_session: true,
+        sync_even_if_clean: false,
+    };
+    const SYNC_NOW: Self = Self {
+        start_session: false,
+        sync_even_if_clean: true,
+    };
+    const START_AND_SYNC: Self = Self {
+        start_session: true,
+        sync_even_if_clean: true,
+    };
+
+    fn merge(self, other: Self) -> Self {
+        Self {
+            start_session: self.start_session || other.start_session,
+            sync_even_if_clean: self.sync_even_if_clean || other.sync_even_if_clean,
+        }
     }
 }
 
@@ -125,32 +152,38 @@ pub struct SyncResult {
 }
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
+    // Opening the host's scan I/O may itself replace the attachment. Do not
+    // reserve a local queue slot for the replacement on behalf of this scan.
+    async fn scan_files(
+        host: &impl ApplicationHost<S>,
+        watch: &StoreWatch,
+    ) -> Result<ScanResult, S::Error> {
+        let io = watch.call(T::changed, || Ok(host.scan_io()))?;
+        watch
+            .during(T::changed, async || queue_scan(io)?.await)
+            .await
+    }
+
     async fn scan_cycle(
         &self,
         host: &impl ApplicationHost<S>,
         source: Source,
     ) -> Result<ScanResult, S::Error> {
-        // Status callbacks can replace the attachment before the local FIFO is entered.
         let watch = self.core.scheduler.watch_store();
-        let check = || watch.check(T::changed);
-        host.report(Event::SyncStarted { source })?;
-        check()?;
+        watch.call(T::changed, || host.report(Event::SyncStarted { source }))?;
         if !matches!(source, Source::Startup) {
-            host.syncing()?;
-            check()?;
+            watch.call(T::changed, || host.syncing())?;
         }
-        let io = host.scan_io();
-        check()?;
-        let scan = queue_scan(io)?.await?;
-        check()?;
-        host.report(Event::SyncReconciled {
-            source,
-            scan: &scan,
+        let scan = Self::scan_files(host, &watch).await?;
+        watch.call(T::changed, || {
+            host.report(Event::SyncReconciled {
+                source,
+                scan: &scan,
+            })
         })?;
-        check()?;
         if let Some(wait) = self.core.local_barrier() {
             wait.await;
-            check()?;
+            watch.check(T::changed)?;
         }
         Ok(scan)
     }
@@ -165,7 +198,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let result = async {
             let scan = self.scan_cycle(host, Source::Manual).await?;
             scanned(&scan)?;
-            let complete = self.transfer_cycle(host, epoch, &scan, true, true).await?
+            let complete = self
+                .transfer_cycle(host, epoch, &scan, TransferRequest::START_AND_SYNC)
+                .await?
                 && !self.has_pending_mutations().await?
                 && self.session.current(epoch);
             if complete {
@@ -191,20 +226,19 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         host: &impl ApplicationHost<S>,
         epoch: u64,
         scan: &ScanResult,
-        start: bool,
-        force: bool,
+        request: TransferRequest,
     ) -> Result<bool, S::Error> {
         let current = || self.can_sync(host, epoch);
         if !current() {
             return Ok(false);
         }
-        if start {
+        if request.start_session {
             self.start(host).await?;
         }
         if !current() {
             return Ok(false);
         }
-        let needed = force
+        let needed = request.sync_even_if_clean
             || scan.files_queued_for_upsert > 0
             || scan.files_queued_for_delete > 0
             || self.has_pending_mutations().await?;

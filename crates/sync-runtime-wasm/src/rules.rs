@@ -1,9 +1,36 @@
 use js_sys::{Array, JsString, Object};
+use std::{cell::RefCell, rc::Rc};
+use sync_runtime::operations::FileSelection;
 use sync_runtime::{application::SessionFiles, operations::FileOperation, rules as core};
 use wasm_bindgen::prelude::*;
 
-use crate::{local::decode, scheduler::Run};
+use crate::{
+    local::{decode, encode},
+    scheduler::Run,
+};
 pub(crate) type Policy = FileOperation<Run>;
+
+// Keep the previous JSON string on the host. JS string equality checks its
+// value without copying unchanged settings into Wasm for every path.
+#[derive(Default)]
+pub(crate) struct RuleCache(RefCell<Option<(JsValue, Rc<FileSelection>)>>);
+
+impl RuleCache {
+    pub(crate) fn get(&self, key: JsValue) -> Result<Rc<FileSelection>, JsValue> {
+        if let Some((previous, rules)) = self.0.borrow().as_ref()
+            && previous == &key
+        {
+            return Ok(rules.clone());
+        }
+        let invalid = || js_sys::Error::new("Invalid path rules");
+        let json = key.as_string().ok_or_else(invalid)?;
+        let rules = Rc::new(FileSelection::new(
+            serde_json::from_str(&json).map_err(|_| invalid())?,
+        ));
+        self.0.replace(Some((key, rules.clone())));
+        Ok(rules)
+    }
+}
 
 #[wasm_bindgen]
 extern "C" {
@@ -55,6 +82,48 @@ pub fn should_sync_path(
     Ok(decode::<core::FileRules>(rules)?.includes(&self::path(path)?, &config_dir(dir)?))
 }
 
+// Preserve the vault adapter's initial normalization, including whitespace
+// exposed by trimming leading and trailing slashes.
+fn syncable_vault_path(name: &str, rules: &core::FileRules, dir: &str) -> bool {
+    let normalized = core::normalize(name);
+    !normalized.is_empty() && rules.includes(normalized, dir)
+}
+
+#[wasm_bindgen(js_name = isSyncableVaultPath)]
+pub fn is_syncable_vault_path(
+    name: &JsString,
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').SyncFileRules")] rules: JsValue,
+    dir: &JsString,
+) -> Result<bool, JsValue> {
+    Ok(syncable_vault_path(
+        &path(name)?,
+        &decode(rules)?,
+        &path(dir)?,
+    ))
+}
+
+// JSON.stringify escapes unpaired UTF-16 units so serde rejects them before
+// any path is selected or paired with another file.
+fn vault_paths(paths: JsValue) -> Result<Vec<String>, JsValue> {
+    decode(paths).map_err(|_| js_sys::Error::new("Invalid Unicode in vault path").into())
+}
+
+/// One byte per indexed vault path, in listing order.
+#[wasm_bindgen(js_name = filterSyncPaths)]
+pub fn filter_sync_paths(
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "import('../rules/types').SyncFileRules")] rules: JsValue,
+    dir: &JsString,
+) -> Result<Vec<u8>, JsValue> {
+    let paths = vault_paths(paths)?;
+    let rules: core::FileRules = decode(rules)?;
+    let dir = path(dir)?;
+    Ok(paths
+        .iter()
+        .map(|name| u8::from(syncable_vault_path(name, &rules, &dir)))
+        .collect())
+}
+
 #[wasm_bindgen(js_name = shouldSyncVaultConfigPath)]
 pub fn should_sync_config(
     path: &JsString,
@@ -75,6 +144,11 @@ pub fn forbidden(path: &JsString, dir: &JsString) -> Result<bool, JsValue> {
     Ok(core::forbidden(&self::path(path)?, &self::path(dir)?))
 }
 
+#[wasm_bindgen(js_name = isPortableVaultPath)]
+pub fn portable(path: &JsString) -> Result<bool, JsValue> {
+    Ok(core::portable(&self::path(path)?))
+}
+
 #[wasm_bindgen(js_name = vaultPathAliasKey)]
 pub fn alias_key(path: &JsString) -> Result<String, JsValue> {
     Ok(core::path_alias_key(&self::path(path)?))
@@ -83,23 +157,6 @@ pub fn alias_key(path: &JsString) -> Result<String, JsValue> {
 #[wasm_bindgen(js_name = normalizeVaultPath)]
 pub fn normalize(path: &JsString) -> Result<String, JsValue> {
     Ok(core::normalize(&self::path(path)?).into())
-}
-
-#[wasm_bindgen(js_name = pathHasHiddenSegment)]
-pub fn hidden(path: &JsString) -> Result<bool, JsValue> {
-    Ok(core::hidden(&self::path(path)?))
-}
-
-#[wasm_bindgen(js_name = isPathUnderFolders)]
-pub fn under(
-    path: &JsString,
-    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] folders: Vec<JsString>,
-) -> Result<bool, JsValue> {
-    let folders = folders
-        .iter()
-        .map(self::path)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(core::under(&self::path(path)?, &folders))
 }
 
 // Read only recognized properties. Serializing the whole settings object would
@@ -162,6 +219,23 @@ pub fn image(path: &JsString) -> Result<bool, JsValue> {
 #[wasm_bindgen(js_name = getConflictOriginalPath, unchecked_return_type = "string | null")]
 pub fn original(path: &JsString) -> Result<JsValue, JsValue> {
     Ok(core::conflict_original(&self::path(path)?).map_or(JsValue::NULL, Into::into))
+}
+
+/// Return only conflict copies, keeping their position in the input batch.
+#[wasm_bindgen(js_name = findConflictPaths, unchecked_return_type = "Array<[index: number, originalPath: string]>")]
+pub fn find_conflict_paths(
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] paths: JsValue,
+) -> Result<JsValue, JsValue> {
+    let paths = vault_paths(paths)?;
+    let copies: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, path)| {
+            let original = core::conflict_original(path)?;
+            (!original.is_empty()).then_some((index, original))
+        })
+        .collect();
+    encode(&copies)
 }
 
 #[wasm_bindgen(

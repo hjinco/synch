@@ -11,7 +11,42 @@ fn get(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(value, &key.into())
 }
 
+#[wasm_bindgen]
+extern "C" {
+    pub(crate) type Sink;
+    #[wasm_bindgen(method, catch)]
+    fn record(this: &Sink, event: JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, getter, catch, js_name = recordFormatted)]
+    fn formatted(this: &Sink) -> Result<Option<js_sys::Function>, JsValue>;
+}
+
+impl Sink {
+    // Raw event consumers (including file callbacks) need the original
+    // event. A persistent log can accept the formatted details directly.
+    pub(crate) fn emit(&self, event: &impl serde::Serialize) -> Result<(), JsValue> {
+        let Some(append) = self.formatted()? else {
+            return self.record(crate::local::encode(event)?);
+        };
+        let value =
+            serde_json::to_value(event).map_err(|_| Error::new("Invalid diagnostic event"))?;
+        let row = event_record(&value, "")?;
+        append.call1(self, &record_fields(&row)?).map(drop)
+    }
+}
+
+fn event_record(value: &serde_json::Value, timestamp: &str) -> Result<Record, JsValue> {
+    diagnostics::event(value, timestamp)
+        .ok_or_else(|| Error::new("Unknown diagnostic event").into())
+}
+
 fn to_js(record: &Record) -> Result<JsValue, JsValue> {
+    let row = record_fields(record)?;
+    Reflect::set(&row, &"timestamp".into(), &record.timestamp.as_str().into())?;
+    Ok(row)
+}
+
+// For events emitted by Rust the host supplies its timestamp on append.
+fn record_fields(record: &Record) -> Result<JsValue, JsValue> {
     let details = Object::new();
     for (key, value) in &record.details {
         let value = match value {
@@ -22,7 +57,6 @@ fn to_js(record: &Record) -> Result<JsValue, JsValue> {
         Reflect::set(&details, &key.into(), &value)?;
     }
     let row = Object::new();
-    Reflect::set(&row, &"timestamp".into(), &record.timestamp.as_str().into())?;
     Reflect::set(&row, &"level".into(), &record.level.name().into())?;
     Reflect::set(&row, &"event".into(), &record.event.as_str().into())?;
     Reflect::set(&row, &"details".into(), &details)?;
@@ -67,9 +101,7 @@ pub fn format_event(
     timestamp: &str,
 ) -> Result<JsValue, JsValue> {
     let event: serde_json::Value = crate::local::decode(event)?;
-    let record = diagnostics::event(&event, timestamp)
-        .ok_or_else(|| Error::new("Unknown diagnostic event"))?;
-    to_js(&record)
+    to_js(&event_record(&event, timestamp)?)
 }
 
 #[wasm_bindgen(js_name = formatDiagnosticError, unchecked_return_type = "import('../diagnostics/types').SyncDiagnosticRecord")]
@@ -131,7 +163,7 @@ impl activity::Host<crate::operations::Store> for crate::app::App {
     async fn counts(
         &self,
         store: &crate::operations::Store,
-    ) -> Result<sync_runtime::store::Progress, JsValue> {
+    ) -> Result<sync_vault_store::Progress, JsValue> {
         crate::local::decode(store.counts().await?)
     }
 

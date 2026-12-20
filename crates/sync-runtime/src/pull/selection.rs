@@ -65,7 +65,7 @@ impl<K: Clone + PartialEq> SelectionCheck<K> {
 }
 
 #[derive(Default)]
-pub(super) struct Selection {
+pub(crate) struct Selection {
     known: HashMap<String, Option<Marker>>,
     pub included: Vec<String>,
     all: bool,
@@ -86,12 +86,24 @@ impl Selection {
         }
         Ok(s)
     }
-    async fn lookup<I: ReadStore>(&mut self, io: &I, ids: Vec<String>) -> Result<(), I::Error> {
+    pub(crate) fn take_marker(&mut self, id: &str) -> Option<Marker> {
+        self.known.remove(id).flatten()
+    }
+    pub(crate) async fn lookup<I: Lookup>(
+        &mut self,
+        io: &I,
+        ids: Vec<String>,
+    ) -> Result<(), I::Error> {
         if self.all || ids.is_empty() {
             return Ok(());
         }
         let files = io.lookup_markers(&ids).await?;
-        if files.len() != ids.len() {
+        if files.len() != ids.len()
+            || ids
+                .iter()
+                .zip(&files)
+                .any(|(id, marker)| marker.as_ref().is_some_and(|m| m.entry_id != *id))
+        {
             return Err(I::invalid("Missing deferred file lookup."));
         }
         self.known.extend(ids.into_iter().zip(files));
@@ -111,7 +123,7 @@ impl Selection {
             _ => Ok(false),
         }
     }
-    pub async fn filter<I: Planning + Store>(
+    pub(super) async fn filter<I: Planning + Store>(
         &mut self,
         io: &I,
         items: Vec<Entry>,
@@ -147,7 +159,7 @@ impl Selection {
                 progress.insert(item.key());
             } else if excluded {
                 progress.insert(item.key());
-                item.validate().map_err(|e| I::invalid(&e))?;
+                item.revision_content().map_err(|e| I::invalid(&e))?;
                 if applied != Some(item.state.revision) {
                     skipped.push(Marker {
                         entry_id: item.id().into(),
@@ -202,9 +214,7 @@ pub(super) async fn needs_replay<I: Planning + QueryStore>(io: &I) -> Result<boo
             continue;
         }
         if let Some(l) = io.local(&r.entry_id).await?
-            && l.deleted == r.deleted
-            && l.blob_id == r.blob_id
-            && l.hash == r.hash
+            && l.same_replica(&r)
             && let Some(local) = l.path
             && (local == path || io.same(&local, path).await?)
         {

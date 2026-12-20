@@ -1,0 +1,717 @@
+use super::*;
+use crate::realtime::V3Proof;
+use manifest::Source;
+use sync_content::v3::{
+    OVERHEAD, SealedRevision,
+    plan::{Origin, Root, Scope},
+};
+use sync_vault_store::{Record, UploadPhase};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockStatus {
+    Open,
+    Missing,
+    Sealed,
+    Closed,
+}
+
+/// Only an attempt that has never sent a commit can be rolled back.
+pub(super) struct Fresh {
+    pub(super) legacy: Option<Box<Record>>,
+}
+
+fn block_status(
+    status: &serde_json::Value,
+    transfer: http::Upload,
+    length: u64,
+) -> Option<BlockStatus> {
+    if status["transferId"] != transfer.transfer.to_string()
+        || status["root"]["kind"] != "block"
+        || status["root"]["blobId"] != transfer.root.to_string()
+        || status["root"]["sizeBytes"] != length + OVERHEAD as u64
+    {
+        return None;
+    }
+    match (status["phase"].as_str()?, status["root"]["state"].as_str()?) {
+        ("sealed", "live") => Some(BlockStatus::Sealed),
+        ("open", "missing") => Some(BlockStatus::Open),
+        _ => None,
+    }
+}
+
+enum UploadState {
+    Cancelled,
+    Sealed,
+    ReceiptLookup,
+}
+
+/// An interrupted PUT needs the exact same ciphertext for replay. Move
+/// it back into the evictable cache on failure or cancellation, and discard
+/// it on confirmation. A successful transfer never needs a cache copy.
+pub(super) struct RetryBody<'a, B: Bytes + Clone, E> {
+    pub(super) cache: &'a crate::memory::RetryCache<B, E>,
+    pub(super) vault: &'a str,
+    pub(super) root: &'a str,
+    pub(super) metadata: &'a str,
+    pub(super) bytes: Option<Charged<B>>,
+}
+
+impl<B: Bytes + Clone, E> Drop for RetryBody<'_, B, E> {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.bytes.take() {
+            let (bytes, hold) = buffer.into_parts();
+            drop(hold);
+            self.cache
+                .put_owned(self.vault, self.root, self.metadata, bytes);
+        }
+    }
+}
+
+enum BlockUpload<B> {
+    New(Charged<B>),
+    Reuse,
+    Resume(BlockStatus),
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    /// Publish one stable edit. Never reinterpret an ambiguous v2 request as
+    /// a fresh v3 upload. Both the file digest and the edit base are pinned.
+    pub async fn push(
+        &self,
+        entry: Id,
+        path: &str,
+        base: u64,
+        expected: FileDigest,
+    ) -> Result<u64, H::Error> {
+        self.guarded(self.push_checked(entry, path, base, expected, None, true))
+            .await?
+            .ok_or_else(|| {
+                if self.host.reader().is_none() {
+                    H::invalid("Upload reader unavailable")
+                } else {
+                    H::invalid("Upload exceeds the device memory budget")
+                }
+            })
+    }
+
+    pub(super) async fn push_checked(
+        &self,
+        entry: Id,
+        path: &str,
+        base: u64,
+        expected: FileDigest,
+        verified: Option<&StateRow>,
+        interactive: bool,
+    ) -> Result<Option<u64>, H::Error> {
+        self.admit(path, true).await?;
+        if base >= crate::MAX_SAFE_INTEGER || expected.length > sync_content::v3::MAX_FILE {
+            return Err(H::invalid("Invalid upload edit"));
+        }
+        let Some(cost) = self.upload_cost(path, expected.length) else {
+            return Ok(None);
+        };
+        let attempt = self
+            .reserved(
+                path,
+                cost.bytes,
+                upload_purpose(path),
+                stages::OperationKind::Upload {
+                    length: expected.length,
+                    interactive,
+                },
+            )
+            .await?;
+        attempt.admit(path, true).await?;
+        if attempt.upload_cost(path, expected.length) != Some(cost) {
+            return Ok(None);
+        }
+        attempt
+            .grant()?
+            .hold(0)?
+            .scope(Box::pin(
+                attempt.push_reserved(entry, path, base, expected, verified),
+            ))
+            .await
+            .map(Some)
+    }
+
+    async fn push_reserved(
+        &self,
+        entry: Id,
+        path: &str,
+        base: u64,
+        expected: FileDigest,
+        verified: Option<&StateRow>,
+    ) -> Result<u64, H::Error> {
+        if self.coordinator.recovery_pending(&entry.to_string()) {
+            return Err(H::invalid("Finish local recovery before uploading"));
+        }
+        let mut old = self.edit_snapshot(entry, path, verified).await?;
+        if old
+            .as_ref()
+            .is_some_and(|s| !s.keys_available(self.version))
+        {
+            return Err(H::invalid("Upload key version unavailable"));
+        }
+        if old.as_ref().is_some_and(|s| !s.matches_upload(self.vault)) {
+            return Err(H::invalid("Upload attempt changed"));
+        }
+        if verified.is_some() && old.as_ref() != verified {
+            return Err(H::invalid("Queued edit changed during authorization"));
+        }
+        if old.as_ref().map_or(0, |s| s.base.revision) != base
+            || old.as_ref().is_some_and(|s| match &s.remote {
+                Some(remote) => !s.base.matches_live_source(remote),
+                None => base != 0,
+            })
+        {
+            return Err(H::invalid("Stale block edit base"));
+        }
+        let scope = Scope {
+            vault: self.vault,
+            entry,
+            key_version: self.version,
+        };
+        let target = |content_ref| File {
+            revision: Revision {
+                entry_id: entry,
+                revision: base + 1,
+                op: Operation::Upsert,
+                content_ref: Some(content_ref),
+            },
+            file: expected,
+            path: path.into(),
+            version: self.version,
+        };
+        let pending = old.as_ref().and_then(|s| s.dirty.as_ref());
+        if pending.is_some_and(|p| {
+            p.v3.is_none()
+                || p.blocked.is_some()
+                || p.base_revision != base
+                || p.op != Operation::Upsert
+        }) {
+            return Err(H::invalid("Incompatible pending mutation"));
+        }
+        // Only a dispatched root is authoritative. Resolve it before
+        // allocating new IDs or relying on the source still being readable.
+        if let Some(prior) = pending.filter(|p| !p.queued_block()) {
+            let reference = prior
+                .v3
+                .as_ref()
+                .and_then(|v| v.content_ref)
+                .ok_or_else(|| H::invalid("Missing dispatched root"))?;
+            let transfer = http::Upload {
+                transfer: prior.mutation_id.parse().map_err(H::invalid)?,
+                root: *reference.root_id(),
+            };
+            let state = old.as_mut().unwrap();
+            let target = target(reference);
+            let recovered = match reference {
+                ContentRef::Manifest(_) => {
+                    self.recover_manifest(&target, transfer, state, scope)
+                        .await?
+                }
+                ContentRef::Block(_) => self.recover_block(&target, transfer, state, scope).await?,
+                _ => return Err(H::invalid("Invalid dispatched root")),
+            };
+            if let Some(cursor) = recovered {
+                return Ok(cursor);
+            }
+        }
+        let mut snapshot = self
+            .start_plan(entry, path, expected, old, verified.is_some())
+            .await?;
+        let mut source = self
+            .stage(
+                ResourceStage::Disk,
+                self.host.upload_source(self.grant()?, path, expected),
+            )
+            .await?;
+        let plan = self
+            .plan_upload(path, scope, Some(&snapshot), &mut source)
+            .await?;
+        if plan.file() != expected {
+            return Err(H::invalid("Upload source changed"));
+        }
+        let target = target(plan.reference());
+        match plan {
+            Root::Manifest {
+                manifest, origins, ..
+            } => {
+                self.push_manifest(target, snapshot, manifest, origins, source)
+                    .await
+            }
+            Root::Block(assignment) => {
+                let (sealed, body) = self.prepare(&target, assignment.origin, &source).await?;
+                self.push_block(&target, sealed, body, source, &mut snapshot)
+                    .await?
+                    .ok_or_else(|| H::invalid("Unresolved fresh upload"))
+            }
+        }
+    }
+
+    pub(super) async fn reopen_upload(
+        &self,
+        target: &File,
+        snapshot: &StateRow,
+    ) -> Result<SealedRevision, H::Error> {
+        let p = snapshot.dirty.as_ref().unwrap();
+        if !snapshot.sending() && !self.receipt_valid(p.created_at) {
+            return Err(H::invalid("Reconcile the pending upload revision"));
+        }
+        let cipher = self.host.cipher().v3(self.vault, self.version);
+        let (sealed, opened) = self
+            .crypto(cipher.reopen_for_commit(target.revision, &p.encrypted_metadata))
+            .await?;
+        let row = target.row(p.created_at);
+        if opened != target.metadata() || p.v3 != row.v3 || p.hash != row.hash {
+            return Err(H::invalid("Pending upload no longer matches the source"));
+        }
+        Ok(sealed)
+    }
+
+    /// Only a confirmed change returns None. Preserve confirmed transfer
+    /// progress on a transient read, scratch-space or admission failure.
+    pub(super) async fn resume_source(
+        &self,
+        target: &File,
+        scope: Scope,
+    ) -> Result<Option<impl Source<Error = H::Error, Bytes = H::Bytes>>, H::Error> {
+        let path = &target.path;
+        let mut source = match self
+            .stage(
+                ResourceStage::Disk,
+                self.host.upload_source(self.grant()?, path, target.file),
+            )
+            .await
+        {
+            Ok(source) => source,
+            Err(error) => {
+                self.check(path, true)?;
+                let changed = match self.host.verification_size(path).await? {
+                    Some(size) => size != target.file.length,
+                    None => !self.host.writer().exists(path).await?,
+                };
+                return if changed { Ok(None) } else { Err(error) };
+            }
+        };
+        let root = self
+            .stage(ResourceStage::ReadAndHash, source.plan(scope, None))
+            .await?;
+        if root.file() != target.file {
+            return Ok(None);
+        }
+        if !matches!(
+            (&root, target.revision.content_ref),
+            (Root::Block(_), Some(ContentRef::Block(_)))
+                | (Root::Manifest { .. }, Some(ContentRef::Manifest(_)))
+        ) {
+            return Err(H::invalid("Upload partition mismatch"));
+        }
+        Ok(Some(source))
+    }
+
+    async fn recover_block(
+        &self,
+        target: &File,
+        transfer: http::Upload,
+        snapshot: &mut StateRow,
+        scope: Scope,
+    ) -> Result<Option<u64>, H::Error> {
+        let sealed = self.reopen_upload(target, snapshot).await?;
+        let path = &target.path;
+        let request = transfer.status(None, None).map_err(H::invalid)?;
+        let status = match self.send(path, true, request, None).await {
+            Err(e) if H::transfer_closed(&e) => BlockStatus::Closed,
+            Err(e) if H::transfer_missing(&e) => BlockStatus::Missing,
+            Err(e) => return Err(e),
+            Ok(Reply::Json(reply)) => block_status(&reply, transfer, target.file.length)
+                .ok_or_else(|| H::invalid("Unresolved block transfer"))?,
+            _ => return Err(H::invalid("Unresolved block transfer")),
+        };
+        if status == BlockStatus::Open && snapshot.committing() {
+            return Err(H::invalid("Unexpected open transfer after commit"));
+        }
+        let Some(source) = self.resume_source(target, scope).await? else {
+            let fresh = (status == BlockStatus::Open || snapshot.sending())
+                .then_some(Fresh { legacy: None });
+            return self
+                .recover_changed(target, transfer, &sealed, snapshot, fresh)
+                .await;
+        };
+        self.push_block(
+            target,
+            sealed,
+            BlockUpload::Resume(status),
+            source,
+            snapshot,
+        )
+        .await
+    }
+
+    async fn push_block(
+        &self,
+        target: &File,
+        sealed: SealedRevision,
+        body: BlockUpload<H::Bytes>,
+        mut source: impl Source<Error = H::Error, Bytes = H::Bytes>,
+        snapshot: &mut StateRow,
+    ) -> Result<Option<u64>, H::Error> {
+        let mutation = snapshot.upload_id().map_err(H::invalid)?;
+        source.release_bytes();
+        let resources = target.edit_resources(Some(snapshot));
+        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.verify_plan(target, snapshot).await?;
+        self.stage(ResourceStage::Disk, source.check_open()).await?;
+        let fresh = if let BlockUpload::Resume(status) = &body {
+            (*status == BlockStatus::Open || snapshot.sending()).then_some(Fresh { legacy: None })
+        } else {
+            let (write, pending) = self.dispatch(target, snapshot.clone(), mutation, &sealed);
+            self.write_block(write).await?;
+            *snapshot = pending;
+            Some(Fresh { legacy: None })
+        };
+        drop(guard);
+
+        let transfer = http::Upload {
+            transfer: mutation,
+            root: target.direct().map_err(H::invalid)?.id,
+        };
+        let state = self.upload(target, transfer, &sealed, body).await?;
+        if matches!(state, UploadState::Cancelled) {
+            return Ok(None);
+        }
+        match self
+            .publish_upload(target, transfer, &sealed, snapshot, &source, fresh)
+            .await?
+        {
+            Ok(cursor) => Ok(Some(cursor)),
+            Err(e)
+                if matches!(state, UploadState::ReceiptLookup)
+                    && self.rejected_upload(snapshot, &e) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(self.host.rejected(e)),
+        }
+    }
+
+    pub(super) async fn publish_upload(
+        &self,
+        target: &File,
+        transfer: http::Upload,
+        sealed: &SealedRevision,
+        pending: &mut StateRow,
+        source: &impl Source<Error = H::Error>,
+        fresh: Option<Fresh>,
+    ) -> Result<Result<u64, ServerRejection>, H::Error> {
+        let path = &target.path;
+        let resources = target.edit_resources(Some(pending));
+        let guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.verify_plan(target, pending).await?;
+        if let Err(e) = self.stage(ResourceStage::ReadAndHash, source.check()).await {
+            drop(guard);
+            if let Some(fresh) = fresh {
+                self.cancel_fresh(target, transfer, pending, fresh).await?;
+            }
+            return Err(e);
+        }
+        self.admit(path, true).await?;
+        // After this CAS even a lost reply can only be resolved as this
+        // exact commit. Older unmarked dispatches are already ambiguous.
+        if pending.sending() {
+            let mut input: StateInput = pending.clone().into();
+            // The receipt window starts with the first possible commit.
+            input.dirty.as_mut().unwrap().created_at = self.host.now();
+            let (write, committing) = PushWrite::upload(
+                Some(pending.clone()),
+                input,
+                UploadPhase::Committing,
+                self.vault,
+            );
+            self.write_block(write).await?;
+            *pending = committing;
+        }
+        drop(guard);
+        self.finish_upload(target, transfer, sealed, pending).await
+    }
+
+    pub(super) fn rejected_upload(&self, pending: &StateRow, rejection: &ServerRejection) -> bool {
+        matches!(rejection.code.as_str(), "invalid_upload" | "upload_expired")
+            && pending
+                .dirty
+                .as_ref()
+                .is_some_and(|p| self.receipt_valid(p.created_at))
+    }
+
+    // A crash may fall between persisting the commit and sending it. Once
+    // cancellation succeeds the server can only replay a receipt or reject
+    // this exact mutation. Never publish the superseded file on a retry.
+    pub(super) async fn recover_changed(
+        &self,
+        target: &File,
+        transfer: http::Upload,
+        sealed: &SealedRevision,
+        pending: &StateRow,
+        fresh: Option<Fresh>,
+    ) -> Result<Option<u64>, H::Error> {
+        let error = H::invalid("Upload source changed");
+        if let Some(fresh) = fresh {
+            self.cancel_fresh(target, transfer, pending, fresh).await?;
+            return Err(error);
+        }
+        let Some(p) = pending
+            .dirty
+            .as_ref()
+            .filter(|p| p.upload_phase() == Some(UploadPhase::Committing))
+        else {
+            return Err(error);
+        };
+        self.verify_plan(target, pending).await?;
+        self.send(&target.path, true, transfer.cancel(), None)
+            .await?;
+        self.verify_plan(target, pending).await?;
+        if !self.receipt_valid(p.created_at) {
+            return Err(error);
+        }
+        match self
+            .finish_upload(target, transfer, sealed, pending)
+            .await?
+        {
+            Ok(cursor) => Ok(Some(cursor)),
+            Err(rejection) if self.rejected_upload(pending, &rejection) => {
+                self.reopen_dispatch(pending).await?;
+                Err(error)
+            }
+            Err(rejection) => Err(self.host.rejected(rejection)),
+        }
+    }
+
+    async fn finish_upload(
+        &self,
+        target: &File,
+        transfer: http::Upload,
+        sealed: &SealedRevision,
+        pending: &StateRow,
+    ) -> Result<Result<u64, ServerRejection>, H::Error> {
+        let path = &target.path;
+        let resources = target.edit_resources(Some(pending));
+        let id = transfer.transfer;
+        if !pending
+            .dirty
+            .as_ref()
+            .is_some_and(|p| self.receipt_valid(p.created_at))
+        {
+            return Err(H::invalid("Reconcile the pending upload revision"));
+        }
+        let accepted = self
+            .commit_with_proof(id, sealed, V3Proof::Transfer(id), pending)
+            .await?;
+        if accepted.is_ok() {
+            let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+            self.admit(path, true).await?;
+            self.acknowledge(
+                pending.clone(),
+                target.row(self.host.now()),
+                target.revision.entry_id,
+                true,
+            )
+            .await?;
+        }
+        Ok(accepted)
+    }
+
+    pub(super) async fn commit_with_proof(
+        &self,
+        mutation: Id,
+        sealed: &SealedRevision,
+        proof: V3Proof,
+        journal: &StateRow,
+    ) -> Result<Result<u64, ServerRejection>, H::Error> {
+        let result = self.send_commit(mutation, sealed, proof).await?;
+        // Only an identity-checked rejection proves this request did not
+        // commit. A transport error or malformed reply keeps the exact
+        // dispatch journal for receipt or authenticated echo recovery.
+        if matches!(&result, Err(e) if e.code == "stale_revision") {
+            self.reject_dispatch(journal).await?;
+        }
+        Ok(result)
+    }
+
+    pub(super) async fn send_commit(
+        &self,
+        mutation: Id,
+        sealed: &SealedRevision,
+        proof: V3Proof,
+    ) -> Result<Result<u64, ServerRejection>, H::Error> {
+        let item = V3Mutation::new(mutation, sealed, proof).map_err(H::invalid)?;
+        self.check_generation()?;
+        let batch = self.host.commit(item).await?;
+        self.check_generation()?;
+        let [reply] = batch
+            .results
+            .try_into()
+            .map_err(|_| H::invalid("Invalid transfer commit batch"))?;
+        let revision = sealed.revision();
+        reply
+            .single(
+                &revision.entry_id.to_string(),
+                &mutation.to_string(),
+                revision.revision - 1,
+            )
+            .map_err(H::invalid)
+    }
+
+    pub(super) async fn cancel_fresh(
+        &self,
+        target: &File,
+        transfer: http::Upload,
+        pending: &StateRow,
+        fresh: Fresh,
+    ) -> Result<(), H::Error> {
+        let path = &target.path;
+        match self.send(path, true, transfer.cancel(), None).await {
+            Ok(_) => {}
+            Err(e) if pending.sending() && (H::transfer_missing(&e) || H::transfer_closed(&e)) => {}
+            Err(e) => return Err(e),
+        }
+        self.restore_fresh(target, pending, fresh).await
+    }
+
+    pub(super) async fn restore_fresh(
+        &self,
+        target: &File,
+        pending: &StateRow,
+        fresh: Fresh,
+    ) -> Result<(), H::Error> {
+        let path = &target.path;
+        let resources = target.edit_resources(Some(pending));
+        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.admit(path, true).await?;
+        if self
+            .edit_snapshot(target.revision.entry_id, path, Some(pending))
+            .await?
+            .as_ref()
+            == Some(pending)
+        {
+            // Clearing just the mutation would orphan an uninstalled local
+            // revision. Keep it editable until the next scan replaces it.
+            if let Some(legacy) = fresh.legacy {
+                // A migrated v2 base needs its original authenticated intent.
+                let restore = Op::Restore(vec![(pending.entry_id.clone(), Some(*legacy))]);
+                store::run(self.tables, restore).await.map_err(Into::into)?;
+            } else {
+                let write =
+                    PushWrite::observed(Some(pending.clone()), pending.clone().into(), false);
+                self.write_block(write.queue_block()).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn prepare(
+        &self,
+        target: &File,
+        origin: Origin,
+        source: &impl Source<Error = H::Error, Bytes = H::Bytes>,
+    ) -> Result<(SealedRevision, BlockUpload<H::Bytes>), H::Error> {
+        let cipher = self.host.cipher().v3(self.vault, self.version);
+        let sealed = self
+            .crypto(cipher.seal_for_commit(target.revision, &target.metadata()))
+            .await?;
+        let block = target.direct().map_err(H::invalid)?;
+        let body = match origin {
+            Origin::Verified => BlockUpload::Reuse,
+            Origin::Fresh => {
+                let bytes = self.grant()?.track(
+                    self.stage(ResourceStage::Disk, source.read(0, block.length))
+                        .await?,
+                )?;
+                let sealed = self.crypto(cipher.seal_block(block, &bytes)).await?;
+                BlockUpload::New(self.grant()?.track(sealed)?)
+            }
+            Origin::Repeated => return Err(H::invalid("Repeated direct root")),
+        };
+        Ok((sealed, body))
+    }
+
+    async fn upload(
+        &self,
+        target: &File,
+        transfer: http::Upload,
+        sealed: &SealedRevision,
+        body: BlockUpload<H::Bytes>,
+    ) -> Result<UploadState, H::Error> {
+        let path = &target.path;
+        let vault = self.vault.to_string();
+        let root = transfer.root.to_string();
+        let cache = self.host.cache()?;
+        let bytes = match body {
+            BlockUpload::New(bytes) => Some(bytes),
+            BlockUpload::Reuse => None,
+            BlockUpload::Resume(status) => {
+                match status {
+                    BlockStatus::Closed | BlockStatus::Sealed => {
+                        cache.forget(&root);
+                        return Ok(if status == BlockStatus::Closed {
+                            UploadState::ReceiptLookup
+                        } else {
+                            UploadState::Sealed
+                        });
+                    }
+                    BlockStatus::Open | BlockStatus::Missing => {}
+                }
+                let Some(original) = cache.take(&vault, &root, sealed.wire()) else {
+                    if status == BlockStatus::Missing {
+                        // A missing transfer might already have a receipt.
+                        return Ok(UploadState::ReceiptLookup);
+                    }
+                    // Only a confirmed open and missing root permits cancellation.
+                    self.send(path, true, transfer.cancel(), None).await?;
+                    return Ok(UploadState::Cancelled);
+                };
+                Some(self.grant()?.track(original)?)
+            }
+        };
+        let mut retry = RetryBody {
+            cache: &cache,
+            vault: &vault,
+            root: &root,
+            metadata: sealed.wire(),
+            bytes,
+        };
+        let bytes = retry.bytes.as_deref();
+        let root_kind = match bytes {
+            Some(b) => http::Root::Block(
+                self.stage(ResourceStage::Cpu, async {
+                    Ok(FileDigest::from_buffer(b).sha256)
+                })
+                .await?,
+            ),
+            None => http::Root::ReuseBlock,
+        };
+        let request = transfer
+            .begin(
+                target.revision.entry_id,
+                transfer.transfer,
+                target.revision.revision - 1,
+                target.file.length as usize + OVERHEAD,
+                root_kind,
+            )
+            .map_err(H::invalid)?;
+        match self.send(path, true, request, bytes).await? {
+            // A repeated PUT can also find a receipt. Still require the
+            // identity-bound WebSocket acknowledgement before local success.
+            Reply::Json(status)
+                if block_status(&status, transfer, target.file.length)
+                    == Some(BlockStatus::Sealed)
+                    || (status["phase"] == "receipt"
+                        && status["transferId"] == transfer.transfer.to_string()) =>
+            {
+                retry.bytes = None;
+                Ok(UploadState::Sealed)
+            }
+            _ => Err(H::invalid("Block transfer is not sealed for this edit")),
+        }
+    }
+}

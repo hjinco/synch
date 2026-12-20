@@ -6,16 +6,13 @@
   "scripts": {
     "build": "node scripts/obsidian-release/build.mjs",
     "build:wasm": "node scripts/build-sync-wasm.mjs",
-    "lint": "oxlint --deny-warnings && pnpm lint:obsidian",
+    "lint": "bun lint --no-script --config .oxlintrc.json --type-aware --max-warnings=0 && pnpm lint:obsidian",
     "lint:obsidian": "pnpm -C apps/obsidian-plugin lint",
-    "test": "pnpm -r --if-present run test --run",
+    "test": "pnpm -r --parallel --if-present run test",
     "typecheck": "pnpm -r --if-present run typecheck"
   },
   "devDependencies": {
     "@pnpm/lockfile.fs": "1100.2.20",
-    "@pnpm/lockfile.pruner": "1100.0.32",
-    "oxlint": "^1.97.0",
-    "oxlint-tsgolint": "^7.0.2009",
-    "typescript": "7.0.2"
+    "@pnpm/lockfile.pruner": "1100.0.32"
   }
 }

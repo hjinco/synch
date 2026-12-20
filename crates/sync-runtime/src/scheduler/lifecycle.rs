@@ -15,10 +15,14 @@ impl Schedule {
         }
     }
 
+    pub(crate) fn read_only(&self) -> bool {
+        self.connection == Connection::ReadOnly
+    }
+
     /// History borrows a live loop or opens an isolated socket while stopped.
     pub fn shared_session(&self) -> Result<bool, &'static str> {
         self.check_open()?;
-        if self.connection == Connection::ReadOnly {
+        if self.read_only() {
             return Err("Sync cannot open another session while a pull-only session is running.");
         }
         Ok(self.active())
@@ -42,6 +46,7 @@ impl Schedule {
     }
 
     pub(super) fn reset_transfers(&mut self) {
+        self.interrupt_push();
         self.execution = Execution::Idle;
         self.pending = Batch::default();
         self.running = Batch::default();
@@ -66,7 +71,7 @@ impl Schedule {
     }
 
     fn finish_read_only(&mut self) {
-        if self.connection == Connection::ReadOnly {
+        if self.read_only() {
             self.connection = Connection::Stopped;
         }
     }
@@ -213,3 +218,6 @@ pub async fn poll<E>(
     let changes = result?;
     Ok(changes.files_queued_for_upsert > 0 || changes.files_queued_for_delete > 0)
 }
+
+#[cfg(test)]
+mod tests;

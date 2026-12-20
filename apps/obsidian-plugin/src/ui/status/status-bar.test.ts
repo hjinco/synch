@@ -1,5 +1,5 @@
-// @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+/** @jest-environment jsdom */
+import { describe, expect, it } from "bun:test";
 import { createState, createStatusPlugin } from "./__tests__/status-helpers";
 
 import { t } from "../../i18n";
@@ -67,11 +67,22 @@ describe("SynchStatusBar", () => {
     expectElementState(item, "syncing", 37);
   });
 
-  it("does not require the native Obsidian sync status bar item", () => {
-    const plugin = renderStatusBar("offline", 0);
-
-    expect(plugin.addedStatusBarItems).toHaveLength(1);
-    expectElementState(plugin.addedStatusBarItems[0], "offline", 0);
+  it("uses one progress reading per refresh and clears stale warnings", () => {
+    const plugin = createStatusPlugin();
+    let percent = 10;
+    let warning = true;
+    const bar = new SynchStatusBar(plugin, {
+      getSyncState: () => "syncing",
+      getSyncPercent: () => ++percent,
+      getStorageDisplayState: () => warning ? "near_limit" : "normal",
+    });
+    bar.initialize();
+    const item = plugin.addedStatusBarItems[0];
+    expect(item.getAttribute("data-synch-sync-percent")).toBe("11");
+    warning = false;
+    bar.refresh();
+    expectElementState(item, "syncing", 12);
+    expect(item.classList).not.toContain("synch-status-storage-warning");
   });
 
   it("opens the Synch settings tab when clicked", () => {
@@ -86,7 +97,6 @@ describe("SynchStatusBar", () => {
     ["paused", 0],
     ["pending", 100],
     ["reconciling", 100],
-    ["syncing", 37],
     ["offline", 0],
     ["reconnecting", 0],
     ["up_to_date", 100],
@@ -96,6 +106,7 @@ describe("SynchStatusBar", () => {
     (syncState, percent) => {
       const plugin = renderStatusBar(syncState, percent);
 
+      expect(plugin.addedStatusBarItems).toHaveLength(1);
       expectElementState(plugin.addedStatusBarItems[0], syncState, percent);
     },
   );

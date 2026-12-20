@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, vi } from "bun:test";
 import { useTestTimers } from "../../support/clock/timers";
 import { it } from "./helpers";
 

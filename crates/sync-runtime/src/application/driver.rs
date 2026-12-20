@@ -1,15 +1,25 @@
 //! The scheduler chooses the connection, pull mode and generation. Hosts open
 //! the platform I/O for the attachment captured by the runtime.
-use super::{SyncRuntime, activity};
+use super::{
+    SyncRuntime, activity,
+    blocks::{
+        self,
+        session::{Drain, drain},
+    },
+};
+use crate::realtime::SyncProtocol;
 use crate::{
     SessionStore,
     operations::{Attachment, FileOperation, PullMode, ScanHost},
     pull,
     push::adapter,
-    scheduler::{self, Control, PushResult, connection::Host},
-    store,
+    scheduler::{
+        self, Control, PushResult,
+        connection::{Host, Socket},
+    },
 };
 use std::{borrow::Borrow, rc::Rc};
+use sync_vault_store as store;
 
 pub struct Upload<T, H> {
     pub store: T,
@@ -51,12 +61,15 @@ pub trait TransferHost: Host {
     async fn quota_exceeded(&self) -> Result<(), Self::Error>;
     fn stale_revision(&self) -> Self::Error;
 
-    async fn pull_session(&self, socket: &Self::Socket, mode: PullMode) -> Result<(), Self::Error> {
+    async fn pull_session(&self, socket: &Self::Socket, mode: PullMode) -> Result<(), Self::Error>
+    where
+        Self: blocks::Session,
+    {
         pull_attached(self, socket, self.runtime().attachment()?, mode).await
     }
 }
 
-async fn pull_attached<H: TransferHost + ?Sized>(
+async fn pull_attached<H: blocks::Session + ?Sized>(
     host: &H,
     socket: &H::Socket,
     attachment: Attachment<H::Store>,
@@ -65,6 +78,11 @@ async fn pull_attached<H: TransferHost + ?Sized>(
     let engine = host.runtime();
     engine
         .activity(host.progress(), activity::Kind::Pull, async |id| {
+            if socket.negotiated()?.protocol == SyncProtocol::V3 {
+                return Box::pin(drain(host, socket, &attachment, id, Drain::Pull(mode)))
+                    .await
+                    .map(drop);
+            }
             engine
                 .pull::<_, H::Workspace, _>(&host.files(), attachment, mode, |store, policy| {
                     host.pull_workspace(store, policy, socket, id)
@@ -81,8 +99,11 @@ pub struct TransferSession<S, T> {
     attachment: Attachment<T>,
 }
 
-impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver for H {
+impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver for H {
     type Session = TransferSession<H::Socket, H::Store>;
+    fn observe_realtime_errors(&self) -> impl Fn(&<H as Host>::Error) -> bool {
+        self.runtime().links.observe_errors()
+    }
     async fn connect(&self) -> Result<Option<Self::Session>, Self::Error> {
         let engine = self.runtime();
         let watch = engine.core.scheduler.watch_store();
@@ -97,8 +118,9 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
         }))
     }
     async fn pull(&self, session: &Self::Session) -> Result<(), Self::Error> {
-        session.attachment.watch.check(H::Store::changed)?;
-        self.scheduled_transfer(&session.socket, activity::Kind::Pull)?;
+        session.attachment.watch.call(H::Store::changed, || {
+            self.scheduled_transfer(&session.socket, activity::Kind::Pull)
+        })?;
         pull_attached(
             self,
             &session.socket,
@@ -122,19 +144,35 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
         run: u64,
         priority: Vec<String>,
     ) -> Result<PushResult, Self::Error> {
-        session.attachment.watch.check(H::Store::changed)?;
         let socket = &session.socket;
-        self.scheduled_transfer(socket, activity::Kind::Push)?;
+        session.attachment.watch.call(H::Store::changed, || {
+            self.scheduled_transfer(socket, activity::Kind::Push)
+        })?;
         let engine = self.runtime();
         engine
             .activity(self.progress(), activity::Kind::Push, async |id| {
-                let (limit, workers) = self.upload_limits(socket);
+                let protocol = socket.negotiated()?.protocol;
+                if protocol == SyncProtocol::V3 {
+                    return Box::pin(drain(
+                        self,
+                        socket,
+                        &session.attachment,
+                        id,
+                        Drain::Push {
+                            generation: run,
+                            priority,
+                        },
+                    ))
+                    .await;
+                }
+                let (max_file_size_bytes, workers) = self.upload_limits(socket);
                 engine
                     .push(
                         &self.files(),
                         session.attachment.clone(),
                         adapter::Batch {
-                            limit,
+                            protocol,
+                            max_file_size_bytes,
                             report: &|snapshot| {
                                 engine.report_progress(self.progress(), id, snapshot)
                             },
@@ -142,7 +180,11 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
                             workers,
                             generation: Some(run),
                         },
-                        async || self.upload_vault().await,
+                        async || {
+                            // Scan and replay can suspend after selecting the batch.
+                            socket.negotiated()?;
+                            self.upload_vault().await
+                        },
                         |store, policy, vault| {
                             self.open_upload(
                                 socket,

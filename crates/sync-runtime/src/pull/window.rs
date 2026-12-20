@@ -94,8 +94,9 @@ impl<I: Workspace> PullService<'_, I> {
                         .plan(selection, &items, last, &completed)
                         .await
                         .map_err(ApplyFailure::BeforeWrite)?;
-                    self.execute(&watch, batches, &mut completed, &mut totals)
-                        .await?;
+                    // Keep the content read and install futures off the enclosing
+                    // history and sync stacks. Allocate once per window attempt.
+                    Box::pin(self.execute(&watch, batches, &mut completed, &mut totals)).await?;
                     Ok(deferred)
                 }
                 .await;
@@ -130,11 +131,17 @@ impl<I: Workspace> PullService<'_, I> {
         &self,
         slot: usize,
         batch: Batch,
-        estimate: f64,
+        estimate: preparation::BatchCost,
         stop: &Cell<bool>,
     ) -> Result<Option<Ready<'_, I>>, I::Error> {
         let io = self.io;
-        io.reserve(slot, estimate).await?;
+        match estimate {
+            preparation::BatchCost::Snapshot {
+                bytes,
+                verification_limit,
+            } => io.reserve_snapshot(slot, bytes, verification_limit).await?,
+            preparation::BatchCost::Standard(bytes) => io.reserve(slot, bytes).await?,
+        }
         let reservation = Reservation(io, slot);
         if stop.get() {
             return Ok(None);
@@ -142,7 +149,7 @@ impl<I: Workspace> PullService<'_, I> {
         let files = batch
             .plans
             .iter()
-            .map(|p| p.event(true))
+            .map(|p| p.item.event(None))
             .collect::<Vec<_>>();
         let count = (batch.plans.len() + batch.superseded.len()) as u64;
         let ids = batch
@@ -171,6 +178,36 @@ impl<I: Workspace> PullService<'_, I> {
             count,
             application,
         }))
+    }
+
+    /// Hold the entry and path locks through commit or rollback. Recording
+    /// a concurrent edit needs the same locks, so do that after releasing them.
+    async fn apply_locked(
+        &self,
+        watch: &Watch,
+        slot: usize,
+        application: &Application,
+    ) -> Result<AppliedFiles, ApplyFailure<I::Error>> {
+        let guard = watch
+            .request(application.locks.resources())
+            .resolve(&Owners(self.io))
+            .await
+            .map_err(ApplyFailure::BeforeWrite)?;
+        self.check_pull().map_err(ApplyFailure::BeforeWrite)?;
+        let result = self.io.apply(slot, application, self.check).await;
+        drop(guard);
+        if let Err(ApplyFailure::BeforeWrite(error)) = &result
+            && self.io.local_failure(error) == LocalFailure::FilesChanged
+        {
+            let paths = self
+                .io
+                .changed_paths(error)
+                .map_err(ApplyFailure::BeforeWrite)?;
+            self.record_edits(slot, &paths)
+                .await
+                .map_err(ApplyFailure::BeforeWrite)?;
+        }
+        result
     }
 
     // Poll preparation while applying in manifest order. A completed reservation
@@ -246,29 +283,7 @@ impl<I: Workspace> PullService<'_, I> {
                 replan = true;
                 continue;
             };
-            let mut apply = std::pin::pin!(async {
-                let guard = watch
-                    .request(application.locks.resources())
-                    .resolve(&Owners(self.io))
-                    .await
-                    .map_err(ApplyFailure::BeforeWrite)?;
-                self.check_pull().map_err(ApplyFailure::BeforeWrite)?;
-                let result = self.io.apply(slot, application, self.check).await;
-                // Recording a concurrent local edit takes the same path lock.
-                drop(guard);
-                if let Err(ApplyFailure::BeforeWrite(error)) = &result
-                    && self.io.local_failure(error) == LocalFailure::FilesChanged
-                {
-                    let paths = self
-                        .io
-                        .changed_paths(error)
-                        .map_err(ApplyFailure::BeforeWrite)?;
-                    self.record_edits(slot, &paths)
-                        .await
-                        .map_err(ApplyFailure::BeforeWrite)?;
-                }
-                result
-            });
+            let mut apply = std::pin::pin!(self.apply_locked(watch, slot, application));
             let result = poll_fn(|cx| {
                 collect(cx, &mut ready, &mut failure);
                 apply.as_mut().poll(cx)

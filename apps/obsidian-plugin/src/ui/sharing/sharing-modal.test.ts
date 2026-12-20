@@ -1,5 +1,5 @@
 import { App } from "obsidian";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "bun:test";
 import type { RemoteVaultSession, SharingManager, SharingVault, VaultKeyRequest } from "@synch/sync-client/remote";
 import {
   buttonTexts,

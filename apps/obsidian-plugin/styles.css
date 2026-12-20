@@ -2,11 +2,6 @@
   display: none;
 }
 
-.synch-setting-hint {
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-}
-
 .synch-diagnostics-empty {
   color: var(--text-muted);
 }
@@ -214,11 +209,6 @@
   font-size: var(--font-ui-small);
   margin: -0.25rem 0 0.75rem;
   min-height: 1.2em;
-}
-
-.synch-modal-selected {
-  font-size: var(--font-ui-small);
-  margin: 0 0 0.75rem;
 }
 
 .synch-deleted-files-modal {
@@ -435,43 +425,11 @@
   color: var(--color-red);
 }
 
-.synch-vault-list {
-  display: grid;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
-}
-
-.synch-vault-option {
-  align-items: flex-start;
-  background: var(--background-secondary);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 10px;
-  color: var(--text-normal);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  font: inherit;
-  gap: 0.2rem;
-  padding: 0.75rem 0.9rem;
-  text-align: left;
-  width: 100%;
-}
-
-.synch-vault-option.is-selected {
-  background: var(--interactive-accent);
-  border-color: var(--interactive-accent);
-  color: var(--text-on-accent);
-}
-
 .synch-history-view {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
   padding: 0.75rem;
-}
-
-.synch-history-title {
-  margin: 0;
 }
 
 .synch-history-path {

@@ -1,6 +1,11 @@
-use crate::{Operation, local::Paths, mutation::*};
+use crate::{
+    Operation,
+    local::Paths,
+    mutation::{Context, Writer},
+};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
+use sync_vault_store::{Pending, Row, Update};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
@@ -19,6 +24,7 @@ pub fn row(id: &str, path: &str, revision: Option<u64>) -> Row {
 }
 pub fn pending(op: Operation, path: &str) -> Pending {
     Pending {
+        v3: None,
         entry_id: "a".into(),
         op,
         base_revision: 2,
@@ -49,6 +55,12 @@ impl Log {
 pub trait Logged {
     fn log(&self) -> &Log;
 }
+impl Logged for Log {
+    fn log(&self) -> &Log {
+        self
+    }
+}
+
 impl<T: Logged> Writer for T {
     type Error = &'static str;
     fn invalid(_: &str) -> Self::Error {
@@ -61,6 +73,13 @@ impl<T: Logged> Writer for T {
         let n = self.log().next.get() + 1;
         self.log().next.set(n);
         Ok(format!("id-{n}"))
+    }
+    async fn seal_draft(
+        &self,
+        _: sync_content::v3::Revision,
+        _: &sync_content::v3::Metadata,
+    ) -> Result<String> {
+        Ok("sealed-v3".into())
     }
     async fn encrypt(
         &self,

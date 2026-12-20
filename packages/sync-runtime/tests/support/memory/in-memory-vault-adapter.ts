@@ -18,10 +18,6 @@ export class InMemoryVaultAdapter implements SyncVaultAdapter {
     this.seedFile(path, new TextEncoder().encode(content), mtime);
   }
 
-  seedDirectory(path: string): void {
-    this.directories.add(path);
-  }
-
   async readBytes(path: string): Promise<Uint8Array> {
     const entry = this.files.get(path);
     if (!entry) {

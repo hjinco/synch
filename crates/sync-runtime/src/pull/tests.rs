@@ -1,6 +1,11 @@
-use super::groups::OtherEntry;
 use super::*;
+use super::{
+    groups::OtherEntry,
+    placement::{Owner, PathClaim},
+};
 use serde_json::{Value, from_value, json};
+
+mod writes;
 
 fn item(id: &str, seq: u64) -> Value {
     json!({
@@ -55,19 +60,26 @@ fn deferred_suffix_delays_rollback_and_reservations_never_override_deletes() {
     assert_eq!(m.inspect(0, Some(2)), Ok(Inspection::CheckMerge));
     assert_eq!(m.inspect(1, Some(3)), Ok(Inspection::NoTarget));
     assert_eq!(m.inspect(2, None), Ok(Inspection::Inspect));
-    let targets = json!([
-        {"index":0,"ownerId":"outside","moved":false},
-        {"index":1,"moved":false},
-        {"index":2,"moved":false}
-    ]);
-    m.plan(from_value(targets.clone()).unwrap(), false).unwrap();
-    for i in 0..3 {
-        assert_eq!(m.destination(i, true), Ok(Destination::Defer));
+    let claims = || {
+        vec![
+            PathClaim {
+                owner: Owner::Tracked {
+                    row: owner("outside", "config.json"),
+                    moved: false,
+                },
+                ..claim(0, "first")
+            },
+            claim(1, "stale"),
+            claim(2, "deleted"),
+        ]
+    };
+    for (_, action) in m.plan(claims(), false).unwrap() {
+        assert_eq!(action.destination(true), Destination::Defer);
     }
-    m.plan(from_value(targets).unwrap(), true).unwrap();
-    assert_eq!(m.destination(0, false), Ok(Destination::Conflict));
-    assert_eq!(m.destination(1, true), Ok(Destination::Rollback));
-    assert_eq!(m.destination(2, true), Ok(Destination::Delete));
+    let actions: Vec<_> = m.plan(claims(), true).unwrap().map(|(_, a)| a).collect();
+    assert_eq!(actions[0].destination(false), Destination::Conflict);
+    assert_eq!(actions[1].destination(true), Destination::Rollback);
+    assert_eq!(actions[2].destination(true), Destination::Delete);
 }
 
 #[test]
@@ -80,13 +92,13 @@ fn a_late_reservation_uses_the_managed_path_policy() {
         entry["managedLive"] = json!(managed);
         let mut m = manifest(json!([entry]));
         m.inspect(0, None).unwrap();
-        m.plan(
-            from_value(json!([{"index":0,"moved":false}])).unwrap(),
-            true,
-        )
-        .unwrap();
-        assert_eq!(m.destination(0, false), Ok(Destination::Apply));
-        assert_eq!(m.destination(0, true), Ok(expected));
+        let (_, action) = m
+            .plan(vec![claim(0, "entry")], true)
+            .unwrap()
+            .next()
+            .unwrap();
+        assert_eq!(action.destination(false), Destination::Apply);
+        assert_eq!(action.destination(true), expected);
     }
 }
 
@@ -131,17 +143,22 @@ fn plan(id: &str, path: &str) -> Plan {
             },
             context_only: false,
         },
-        path: Some(path.into()),
+        placement: Placement::Install,
         existing: None,
-        adopted: None,
-        displaced: None,
-        movement: None,
-        collision: false,
         stored: None,
         content: Content::None,
-        cache_base: false,
+        resolution: Default::default(),
     }
 }
+fn claim(index: usize, id: &str) -> PathClaim {
+    PathClaim {
+        index,
+        item: plan(id, "config.json").item,
+        existing: None,
+        owner: Owner::Vacant,
+    }
+}
+
 fn other(id: &str, path: &str, existing: &str) -> OtherEntry {
     OtherEntry {
         item: plan(id, path).item,
@@ -161,11 +178,14 @@ fn pending() -> Pending {
 }
 fn adopted(path: &str) -> Plan {
     Plan {
-        adopted: Some(Adoption {
-            entry: owner("draft", path),
-            pending: pending(),
-            hash_matches: true,
-        }),
+        placement: Placement::Adopt {
+            alias: false,
+            draft: Box::new(Adoption {
+                entry: owner("draft", path),
+                pending: pending(),
+                hash_matches: true,
+            }),
+        },
         ..plan("remote", path)
     }
 }
@@ -198,12 +218,15 @@ fn transitive_groups_preserve_first_seen_order_and_separate_path_and_entry_keys(
 #[test]
 fn historical_paths_lock_together_without_becoming_file_reads_or_deletes() {
     let tombstone = Plan {
-        path: None,
+        placement: Placement::Remove,
         existing: Some(owner("gone", "live")),
         ..plan("gone", "historical")
     };
     let replacement = Plan {
-        displaced: Some(owner("old", "historical")),
+        placement: Placement::Supersede {
+            owner: owner("old", "historical"),
+            movement: None,
+        },
         ..plan("new", "claimed")
     };
     let groups = group_applications(
@@ -227,6 +250,7 @@ fn historical_paths_lock_together_without_becoming_file_reads_or_deletes() {
 fn adoption_can_skip_a_write_only_if_cleanup_will_leave_the_file_in_place() {
     let mut p = adopted("note.md");
     p.existing = Some(owner("remote", "Note.md"));
+    p.content = p.content_for(false);
     let g = group_applications(
         vec![p.clone()],
         vec![other("old", "note.md", "obsolete.md")],
@@ -235,14 +259,94 @@ fn adoption_can_skip_a_write_only_if_cleanup_will_leave_the_file_in_place() {
     );
     assert_eq!(g[0].remove, ["Note.md"]);
     assert_eq!(g[0].retire, ["obsolete.md"]);
-    assert!(g[0].plans[0].cache_base);
+    assert!(g[0].plans[0].cache_base());
     assert_eq!(g[0].plans[0].content, Content::Download);
-    p.movement = Some(Move::Alias);
+    let Placement::Adopt { alias, .. } = &mut p.placement else {
+        unreachable!()
+    };
+    *alias = true;
+    p.content = p.content_for(false);
     let g = group_applications(vec![p], vec![], vec![], false);
     assert!(g[0].remove.is_empty());
-    assert!(g[0].plans[0].cache_base);
+    assert!(g[0].plans[0].cache_base());
     assert_eq!(g[0].plans[0].content, Content::Adopt);
 }
+#[test]
+fn incomplete_live_content_is_rejected_and_legacy_deletes_have_no_identity() {
+    let mut entry = plan("note", "note.md").item;
+    let blob = entry.state.blob_id.take();
+    assert!(entry.revision_content().is_err());
+    entry.state.blob_id = blob;
+    entry.state.deleted = true;
+    assert!(entry.revision_content().is_err());
+    entry.metadata.hash = None;
+    assert_eq!(
+        entry.revision_content(),
+        Ok(model::RevisionContent::Deleted)
+    );
+    entry.state.deleted = false;
+    assert!(entry.revision_content().is_err());
+}
+
+#[test]
+fn committed_snapshot_requires_the_same_owner_revision_path_and_content() {
+    let mut item = plan("note", "note.md").item;
+    let remote = owner("note", "note.md");
+    assert_eq!(Some(item.snapshot()), remote.snapshot());
+    for stale in [
+        Row {
+            entry_id: "other".into(),
+            ..remote.clone()
+        },
+        Row {
+            revision: None,
+            ..remote.clone()
+        },
+        Row {
+            revision: Some(1),
+            ..remote.clone()
+        },
+        Row {
+            path: None,
+            ..remote.clone()
+        },
+        Row {
+            deleted: true,
+            ..remote.clone()
+        },
+        Row {
+            blob_id: None,
+            ..remote.clone()
+        },
+        Row {
+            hash: Some("old".into()),
+            ..remote.clone()
+        },
+    ] {
+        assert_ne!(Some(item.snapshot()), stale.snapshot());
+    }
+    // Some historical tombstones authenticated a blob ID even though it
+    // cannot authorize content reuse.
+    item.state.deleted = true;
+    item.metadata.hash = None;
+    let deleted = Row {
+        deleted: true,
+        hash: None,
+        ..remote
+    };
+    assert_eq!(item.state.context().blob_id, deleted.blob_id.as_deref());
+    assert!(item.state.context().blob_id.is_some());
+    assert_eq!(item.snapshot().content.blob_id, None);
+    assert_eq!(Some(item.snapshot()), deleted.snapshot());
+    let stored = Row {
+        blob_id: None,
+        ..deleted
+    };
+    assert_eq!(Some(item.snapshot()), stored.snapshot());
+    item.state.blob_id = None;
+    assert_eq!(Some(item.snapshot()), stored.snapshot());
+}
+
 #[test]
 fn reuse_requires_matching_clean_local_and_remote_versions() {
     let mut p = plan("note", "note.md");
@@ -256,10 +360,14 @@ fn reuse_requires_matching_clean_local_and_remote_versions() {
             blob_id: None,
         },
     });
-    assert_eq!(p.content(false, false), Content::Reuse);
-    assert_eq!(p.content(true, false), Content::Download);
-    let changes: [fn(&mut StoredEntry); 7] = [
-        |s: &mut StoredEntry| s.dirty = Some(pending()),
+    assert_eq!(p.content_for(false), Content::Reuse);
+    assert_eq!(p.content_for(true), Content::Download);
+    let changes: &[fn(&mut StoredEntry)] = &[
+        |s| s.dirty = Some(pending()),
+        |s| s.remote.as_mut().unwrap().entry_id = "different".into(),
+        |s| s.local.as_mut().unwrap().entry_id = "different".into(),
+        |s| s.remote.as_mut().unwrap().path = Some("renamed".into()),
+        |s| s.local.as_mut().unwrap().deleted = true,
         |s| s.remote.as_mut().unwrap().revision = Some(1),
         |s| s.local.as_mut().unwrap().hash = Some("old".into()),
         |s| s.remote.as_mut().unwrap().blob_id = Some("other".into()),
@@ -270,11 +378,31 @@ fn reuse_requires_matching_clean_local_and_remote_versions() {
     for change in changes {
         let mut stale = p.clone();
         change(stale.stored.as_mut().unwrap());
-        assert_eq!(stale.content(false, false), Content::Download);
+        assert_eq!(stale.content_for(false), Content::Download);
     }
     let binary = adopted("image.png");
-    assert_eq!(binary.content(false, false), Content::Adopt);
-    assert_eq!(binary.content(true, false), Content::Download);
-    p.path = None;
-    assert_eq!(p.content(false, false), Content::None);
+    assert_eq!(binary.content_for(false), Content::Adopt);
+    assert_eq!(binary.content_for(true), Content::Download);
+    p.placement = Placement::Remove;
+    assert_eq!(p.content_for(false), Content::None);
+}
+
+#[test]
+fn unknown_and_unsafe_stored_lengths_cannot_become_zero_byte_files() {
+    use crate::blob::StoredBytes;
+    let mut state = plan("note", "note.md").item.state;
+    state.blob_size = None;
+    assert_eq!(state.stored_bytes(), Ok(None));
+    state.blob_size = Some(4_294_967_313.);
+    assert_eq!(state.stored_bytes(), Ok(Some(StoredBytes(4_294_967_313))));
+    for invalid in [
+        -1.,
+        1.25,
+        f64::NAN,
+        f64::INFINITY,
+        (crate::MAX_SAFE_INTEGER + 1) as f64,
+    ] {
+        state.blob_size = Some(invalid);
+        assert!(state.stored_bytes().is_err());
+    }
 }

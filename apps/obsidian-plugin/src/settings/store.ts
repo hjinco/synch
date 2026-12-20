@@ -17,6 +17,7 @@ import {
 } from "./schema";
 
 export class SynchSettingsStore {
+  private saves = Promise.resolve();
   private settings: SynchPluginSettings = DEFAULT_SYNCH_PLUGIN_SETTINGS;
 
   constructor(
@@ -45,98 +46,59 @@ export class SynchSettingsStore {
     return this.settings;
   }
 
-  async updateApiBaseUrl(nextValue: string): Promise<boolean> {
-    const normalized = parseApiBaseUrlInput(nextValue, this.defaultApiBaseUrl);
-    if (normalized === this.settings.apiBaseUrl) {
-      return false;
-    }
+  // Build each change from the last successful save. A failed write rejects
+  // its caller without blocking later changes or making a retry look unchanged.
+  private update<K extends keyof SynchPluginSettings>(
+    key: K,
+    resolve: (current: SynchPluginSettings[K]) => SynchPluginSettings[K],
+    onChange?: () => void,
+  ): Promise<boolean> {
+    const result = this.saves.then(async () => {
+      const current = this.settings[key];
+      const value = resolve(current);
+      if (value === current) return false;
+      if (typeof value === "object" && JSON.stringify(value) === JSON.stringify(current)) return false;
 
-    this.settings = {
-      ...this.settings,
-      apiBaseUrl: normalized,
-    };
-    this.pluginDataStore.write(SYNCH_SETTINGS_KEY, this.settings);
-    await this.pluginDataStore.save();
-    return true;
+      onChange?.();
+      const next = { ...this.settings, [key]: value };
+      await this.pluginDataStore.save(SYNCH_SETTINGS_KEY, next);
+      this.settings = next;
+      return true;
+    });
+    this.saves = result.then(() => {}, () => {});
+    return result;
   }
 
-  async updateFileRules(
-    nextRules: SyncFileRules,
+  updateApiBaseUrl(value: string): Promise<boolean> {
+    return this.update("apiBaseUrl", () => parseApiBaseUrlInput(value, this.defaultApiBaseUrl));
+  }
+
+  updateFileRules(
+    changes: Partial<SyncFileRules>,
     configDir = "",
     onChange?: () => void,
   ): Promise<boolean> {
-    const normalized = normalizeSyncFileRules(nextRules, configDir);
-    if (JSON.stringify(normalized) === JSON.stringify(this.settings.fileRules)) {
-      return false;
-    }
-
-    onChange?.();
-    this.settings = {
-      ...this.settings,
-      fileRules: normalized,
-    };
-    this.pluginDataStore.write(SYNCH_SETTINGS_KEY, this.settings);
-    await this.pluginDataStore.save();
-    return true;
+    return this.update(
+      "fileRules",
+      (current) => normalizeSyncFileRules({ ...current, ...changes }, configDir),
+      onChange,
+    );
   }
 
-  async updateVaultConfigSyncRules(
-    nextRules: VaultConfigSyncRules,
-  ): Promise<boolean> {
-    const normalized = normalizeVaultConfigSyncRules(nextRules);
-    if (
-      JSON.stringify(normalized) === JSON.stringify(this.settings.vaultConfigSync)
-    ) {
-      return false;
-    }
-
-    this.settings = {
-      ...this.settings,
-      vaultConfigSync: normalized,
-    };
-    this.pluginDataStore.write(SYNCH_SETTINGS_KEY, this.settings);
-    await this.pluginDataStore.save();
-    return true;
+  updateVaultConfigSyncRules(changes: Partial<VaultConfigSyncRules>): Promise<boolean> {
+    return this.update("vaultConfigSync", (current) =>
+      normalizeVaultConfigSyncRules({ ...current, ...changes }));
   }
 
-  async updateSyncEnabled(enabled: boolean): Promise<boolean> {
-    if (enabled === this.settings.syncEnabled) {
-      return false;
-    }
-
-    this.settings = {
-      ...this.settings,
-      syncEnabled: enabled,
-    };
-    this.pluginDataStore.write(SYNCH_SETTINGS_KEY, this.settings);
-    await this.pluginDataStore.save();
-    return true;
+  updateSyncEnabled(enabled: boolean): Promise<boolean> {
+    return this.update("syncEnabled", () => enabled);
   }
 
-  async updateConflictPolicy(value: SyncConflictPolicy): Promise<boolean> {
-    const conflictPolicy = normalizeSyncConflictPolicy(value);
-    if (conflictPolicy === this.settings.conflictPolicy) {
-      return false;
-    }
-
-    this.settings = { ...this.settings, conflictPolicy };
-    this.pluginDataStore.write(SYNCH_SETTINGS_KEY, this.settings);
-    await this.pluginDataStore.save();
-    return true;
+  updateConflictPolicy(value: SyncConflictPolicy): Promise<boolean> {
+    return this.update("conflictPolicy", () => normalizeSyncConflictPolicy(value));
   }
 
-  async updateSyncIntervalMs(value: number): Promise<boolean> {
-    const syncIntervalMs = normalizeSyncIntervalMs(value);
-    if (syncIntervalMs === this.settings.syncIntervalMs) {
-      return false;
-    }
-
-    this.settings = {
-      ...this.settings,
-      syncIntervalMs,
-    };
-    this.pluginDataStore.write(SYNCH_SETTINGS_KEY, this.settings);
-    await this.pluginDataStore.save();
-    return true;
+  updateSyncIntervalMs(value: number): Promise<boolean> {
+    return this.update("syncIntervalMs", () => normalizeSyncIntervalMs(value));
   }
 }

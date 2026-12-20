@@ -1,4 +1,4 @@
-use super::run::{Prepared, PushResult, PushRun};
+use super::run::{Completion, PushResult, PushRun};
 use super::{Candidate, commit};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,13 +96,36 @@ impl Driver {
         self.run.queue.start()
     }
 
-    pub fn ready(&mut self, id: String, outcome: Prepared) -> Result<(), &'static str> {
+    pub fn prepared(&mut self, id: &str) -> Result<(), &'static str> {
+        self.run.queue.prepared(id)
+    }
+
+    pub fn dispatch(&mut self, interrupt: bool) -> Vec<super::queue::Dispatch> {
+        if interrupt {
+            self.run.queue.yield_work();
+        }
+        self.run.queue.dispatch()
+    }
+
+    pub fn begin_upload(&mut self, id: &str, interrupt: bool) -> Result<bool, &'static str> {
+        self.run.queue.begin_upload(id, interrupt)
+    }
+
+    pub fn admission(&self) -> std::rc::Rc<super::admission::Admission> {
+        self.run.queue.admission.clone()
+    }
+
+    pub fn cancelled(&mut self, id: &str) -> Result<(), &'static str> {
+        self.run.queue.cancelled(id)
+    }
+
+    pub fn ready(&mut self, id: String, outcome: Completion) -> Result<(), &'static str> {
         self.run.queue.ready(&id, outcome)
     }
 
     pub fn match_results(
         &mut self,
-        requests: Vec<commit::Request>,
+        requests: &[&impl commit::Published],
         replies: Vec<commit::Reply>,
     ) -> Result<commit::Effects, String> {
         if self.phase != Phase::Commit || self.receipt.is_some() {
@@ -219,7 +242,7 @@ impl Driver {
                         return Ok(Step::Wait);
                     }
                     Some(batch) => {
-                        self.prefix = self.run.prepared(&batch);
+                        self.prefix = self.run.commit_prefix(&batch);
                         self.batch = batch.into_iter().map(|(id, _)| id).collect();
                         self.phase = Phase::Commit;
                         return Ok(Step::Commit);

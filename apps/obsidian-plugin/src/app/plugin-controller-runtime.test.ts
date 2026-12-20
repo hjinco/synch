@@ -1,13 +1,13 @@
 import { TFile } from "obsidian";
-import { afterEach, expect, it, vi } from "vitest";
-import { createDexieSyncStore } from "../adapters/dexie-store";
+import { afterEach, expect, it, vi } from "bun:test";
+import { createDexieSyncStore, readDexieSyncStoreConnection } from "../adapters/dexie-store";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
 import { t } from "../i18n";
 import { SYNCH_SETTINGS_KEY } from "../settings/schema";
 import { createPeer } from "../../test/sync-peer";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { getNotices, resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
-import { bootstrapResponse, createConnectedPlugin, sessionResponse, startPluginController, storedConnection } from "./__tests__/readiness-helpers";
+import { createConnectedPlugin, sessionResponse, startPluginController, storedConnection } from "./__tests__/readiness-helpers";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -17,6 +17,7 @@ afterEach(() => {
 async function openVault(options: {
   note?: string;
   maxFileSizeBytes?: number;
+  failPauseSave?: boolean;
   tokenFailure?: { status: number; json: { error: string } };
   upload?: () => { status: number; json?: { error: string } };
 } = {}) {
@@ -30,7 +31,7 @@ async function openVault(options: {
   }
   Object.assign(plugin.app, { vault: Object.assign(vault, {
     getFiles: () => files, readBinary: (file: TFile) => vault.adapter.readBinary(file.path), on: vi.fn(),
-  }), workspace: { getLeavesOfType: () => [] } });
+  }), workspace: { getLeavesOfType: () => [], getActiveFile: () => files[0] ?? null } });
   const store = await createDexieSyncStore(plugin);
   let localVaultId: string;
   try {
@@ -47,9 +48,7 @@ async function openVault(options: {
     const { url, method } = input as { url: string; method: string };
     const path = new URL(url).pathname;
     switch (path) {
-      case "/v1/obsidian-plugin/version-check": return { status: 200, json: { status: "ok", apiMajor: 1, minVersion: "0.0.1" } };
       case "/v1/auth/get-session": return sessionResponse();
-      case "/v1/vaults/vault-1/bootstrap": return bootstrapResponse();
       case "/v1/sync/token": return tokenRequests();
     }
     if (method === "PUT" && path.startsWith("/v1/vaults/vault-1/blobs/") && options.upload) return options.upload();
@@ -58,9 +57,49 @@ async function openVault(options: {
   const peer = createPeer(0, options.maxFileSizeBytes);
   const refreshUi = vi.fn();
   const emitUiEvent = vi.fn();
+  if (options.failPauseSave) vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
   const controller = await startPluginController(plugin, { refreshUi, emitUiEvent });
   return { plugin, controller, peer, tokenRequests, refreshUi, emitUiEvent };
 }
+
+it.each([403, 404])("disconnects on HTTP %s at first sync without opening a socket or changing the note", async status => {
+  const { controller, plugin, peer, tokenRequests } = await openVault({
+    note: "local edit",
+    tokenFailure: { status, json: { error: status === 403 ? "forbidden" : "not_found" } },
+  });
+  try {
+    await controller.ensureAutoSyncState();
+    expect(tokenRequests).toHaveBeenCalledOnce();
+    expect(peer.sockets).toHaveLength(0);
+    expect(controller.hasConnectedRemoteVault()).toBe(false);
+    expect(await readStoredRemoteVaultKeySecret(plugin)).toBeNull();
+    expect(await plugin.app.vault.adapter.read("note.md")).toBe("local edit");
+    expect(getNotices().map(n => n.message)).toContain(
+      t(status === 403 ? "vault.remoteAccessUnavailable" : "vault.remoteRemoved"),
+    );
+  } finally { await controller.stop(); }
+});
+
+it.each([403, 404])("keeps the key and local store on a proxy HTTP %s at startup and runtime", async status => {
+  const { controller, plugin, peer, tokenRequests } = await openVault({
+    note: "local edit", tokenFailure: { status, json: { error: "proxy_error" } },
+  });
+  try {
+    const connection = await readDexieSyncStoreConnection(plugin);
+    expect(connection?.remoteVaultId).toBe("vault-1");
+    expect(tokenRequests).toHaveBeenCalledOnce();
+    tokenRequests.mockClear();
+    await controller.ensureAutoSyncState();
+    expect(tokenRequests).toHaveBeenCalled();
+    expect(peer.sockets).toHaveLength(0);
+    expect(controller.hasConnectedRemoteVault()).toBe(true);
+    expect(await readStoredRemoteVaultKeySecret(plugin)).not.toBeNull();
+    expect(await readDexieSyncStoreConnection(plugin)).toEqual(connection);
+    expect(await plugin.app.vault.adapter.read("note.md")).toBe("local edit");
+  } finally {
+    await controller.stop();
+  }
+});
 
 it("silently persists disabled sync after the server pauses sync and keeps the vault key", async () => {
   const { controller, plugin, tokenRequests, peer } = await openVault({
@@ -69,17 +108,84 @@ it("silently persists disabled sync after the server pauses sync and keeps the v
   try {
     const key = await readStoredRemoteVaultKeySecret(plugin);
     expect(key).toBeTruthy();
-    const notices = getNotices();
+    expect(getNotices()).toEqual([]);
     await controller.ensureAutoSyncState();
-    await vi.waitFor(() => expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false }));
+    expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
     expect(controller.isSyncEnabled()).toBe(false);
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(key);
     tokenRequests.mockClear();
     await controller.ensureAutoSyncState();
     expect(tokenRequests).not.toHaveBeenCalled();
     expect(peer.sockets).toHaveLength(0);
-    expect(getNotices()).toEqual(notices);
+    expect(getNotices()).toEqual([]);
   } finally { await controller.stop(); }
+});
+
+it("stays paused after a server pause fails to save and allows retrying the write", async () => {
+  const { controller, plugin, tokenRequests, peer } = await openVault({
+    failPauseSave: true,
+    tokenFailure: { status: 503, json: { error: "sync_paused" } },
+  });
+  try {
+    await controller.ensureAutoSyncState();
+    expect(controller.isSyncEnabled()).toBe(false);
+    expect(controller.hasUnsavedPause()).toBe(true);
+    expect(getNotices().map(({ message }) => message)).toContain(t("sync.pauseSaveFailed"));
+    tokenRequests.mockClear();
+    await controller.ensureAutoSyncState();
+    await controller.setSyncEnabled(false);
+    expect(tokenRequests).not.toHaveBeenCalled();
+    expect(peer.sockets).toHaveLength(0);
+    expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
+  } finally { await controller.stop(); }
+});
+
+it("stops without reconnecting when a live socket closes with 4406", async () => {
+  const { controller, plugin, peer, tokenRequests } = await openVault({
+    note: "synced note", upload: () => ({ status: 201 }),
+  });
+  try {
+    const key = await readStoredRemoteVaultKeySecret(plugin);
+    peer.hello.resolve();
+    peer.page.resolve();
+    await controller.ensureAutoSyncState();
+    expect(controller.getSyncState()).toBe("up_to_date");
+
+    const socket = peer.sockets[0]!;
+    socket.emit("close", { code: 4406, reason: "update_required" });
+    expect(controller.getSyncState()).toBe("update_required");
+    await controller.ensureAutoSyncState();
+    await expect(controller.listActiveFileVersions(null, 25, "automatic"))
+      .rejects.toThrow(t("plugin.latestAvailable"));
+    expect(peer.sockets).toHaveLength(1);
+    expect(tokenRequests).toHaveBeenCalledOnce();
+    expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(key);
+    expect(getNotices().filter(({ message }) => message === t("plugin.latestAvailable"))).toHaveLength(1);
+  } finally {
+    await controller.stop();
+  }
+});
+
+it("records 4406 during paused history and blocks subsequent manual requests", async () => {
+  const { controller, peer } = await openVault();
+  try {
+    await controller.setSyncEnabled(false);
+    await controller.ensureAutoSyncState();
+    const message = t("plugin.latestAvailable");
+    const page = controller.listDeletedFiles(null, 25);
+    await peer.helloSent;
+    expect(peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
+    peer.sockets[0]!.emit("close", { code: 4406, reason: "" });
+
+    await expect(page).rejects.toMatchObject({ message, cause: { code: "update_required" } });
+    expect(controller.getSyncState()).toBe("update_required");
+    expect(controller.isSyncEnabled()).toBe(false);
+    await expect(controller.listDeletedFiles(null, 25)).rejects.toThrow(message);
+    expect(peer.sockets).toHaveLength(1);
+    expect(getNotices().filter(notice => notice.message === message)).toEqual([{ message, timeout: 0 }]);
+  } finally {
+    await controller.stop();
+  }
 });
 
 it("pauses on an upload quota rejection and clears the warning after a successful retry", async () => {
@@ -92,7 +198,7 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
   peer.page.resolve();
   try {
     await controller.ensureAutoSyncState();
-    await vi.waitFor(() => expect(getNotices().map(notice => notice.message)).toContain(t("storage.quotaExceeded")));
+    expect(getNotices().map(notice => notice.message)).toContain(t("storage.quotaExceeded"));
     expect(controller.getStorageDisplayState()).toBe("needs_more_storage");
     expect(visibleSyncSettings).toContain(false);
     expect(upload).toHaveBeenCalledOnce();
@@ -102,7 +208,7 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
 
     quotaExceeded = false;
     await controller.setSyncEnabled(true);
-    await vi.waitFor(() => expect(controller.getSyncState()).toBe("up_to_date"));
+    expect(controller.getSyncState()).toBe("up_to_date");
     expect(upload).toHaveBeenCalledTimes(2);
     expect(controller.getStorageDisplayState()).toBe("normal");
   } finally { await controller.stop(); }
@@ -112,13 +218,14 @@ it("publishes granular UI events for a sync that discovers an oversized note", a
   const { controller, peer, emitUiEvent, refreshUi } = await openVault({ note: "oversized note", maxFileSizeBytes: 1 });
   const started = controller.ensureAutoSyncState();
   try {
-    await vi.waitFor(() => expect(peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" }));
+    await peer.helloSent;
+    expect(peer.sockets[0]?.sentMessageAt(0)).toMatchObject({ type: "hello" });
     refreshUi.mockClear();
     emitUiEvent.mockClear();
     peer.hello.resolve();
     peer.page.resolve();
     await started;
-    await vi.waitFor(async () => expect(await controller.listBlockedSyncFiles()).toMatchObject([{ path: "note.md" }]));
+    expect(await controller.listBlockedSyncFiles()).toMatchObject([{ path: "note.md" }]);
     expect(emitUiEvent).toHaveBeenCalledWith({ type: "sync-status-changed" });
     expect(emitUiEvent).toHaveBeenCalledWith({ type: "storage-status-changed" });
     expect(emitUiEvent).toHaveBeenCalledWith({ type: "file-size-blocked-changed" });

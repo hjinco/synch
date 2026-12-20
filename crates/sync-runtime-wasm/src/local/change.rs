@@ -25,11 +25,12 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn file(this: &Event) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    async fn inspect(this: &Event) -> Result<JsValue, JsValue>;
+    fn inspect(this: &Event) -> Result<Promise, JsValue>;
 
 }
 
 struct Incoming {
+    stages: super::Stages,
     event: Event,
     current: Option<Function>,
 }
@@ -49,6 +50,7 @@ impl Source for Incoming {
         })
     }
     fn current(&self) -> Result<bool, JsValue> {
+        self.stages.check()?;
         match &self.current {
             Some(check) => Ok(check.call0(&JsValue::UNDEFINED)?.is_truthy()),
             None => Ok(true),
@@ -69,7 +71,10 @@ impl Source for Incoming {
         })
     }
     async fn inspect(&self) -> Result<Inspection<JsValue>, JsValue> {
-        let file = self.event.inspect().await?;
+        let file = self
+            .stages
+            .disk(async |hold| crate::platform::wait_held(self.event.inspect(), hold).await)
+            .await?;
         Ok(if file.is_null() {
             Inspection::Ignore
         } else if file.as_string().as_deref() == Some("missing") {
@@ -90,13 +95,22 @@ impl EventHost for Run {
         file: Option<JsValue>,
         check: &dyn Fn() -> Result<(), JsValue>,
     ) -> Result<Outcome, JsValue> {
+        let purpose = super::upload_purpose(&path);
         attachment
             .observe(self.engine.event_gate(), path, change, check, |store| {
                 let source = &self.vault;
                 Ok((
                     self.io.owners(&store),
-                    Io::new(source.clone().into(), store.into(), &self.live.budget)
-                        .with_source(source.open_event(file.unwrap_or(JsValue::NULL))?),
+                    Io::new(source.clone().into(), store, &self.live.budget).with_source(
+                        super::EventSource {
+                            run: self.clone(),
+                            file: source.open_event(file.unwrap_or(JsValue::NULL))?,
+                            purpose,
+                        },
+                        super::Stages::new(self.live.stages.as_ref(), js_sys::Date::now),
+                        self.engine.clone(),
+                        super::LocalEdits::new(None),
+                    ),
                     source.check_hidden(),
                 ))
             })
@@ -112,7 +126,15 @@ impl EventHost for Run {
 
 impl Run {
     pub(crate) fn handle_local_change(self, event: Event, current: Option<Function>) -> Promise {
-        match submit(self, Incoming { event, current }) {
+        let stages = super::Stages::new(self.live.stages.as_ref(), js_sys::Date::now);
+        match submit(
+            self,
+            Incoming {
+                event,
+                current,
+                stages,
+            },
+        ) {
             Ok(work) => future_to_promise(async move { work.await.map(JsValue::from) }),
             Err(error) => Promise::reject(&error),
         }

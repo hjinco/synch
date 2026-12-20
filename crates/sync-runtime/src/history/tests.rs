@@ -1,5 +1,6 @@
 mod encrypted;
 use super::*;
+use crate::realtime::V2Request;
 use futures_util::FutureExt;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -17,6 +18,8 @@ fn entry(id: &str) -> Entry {
 }
 fn version() -> Version {
     Version {
+        content_ref: None,
+        root_cipher_bytes: None,
         version_id: "v".into(),
         source_revision: 2,
         op: Operation::Upsert,
@@ -72,6 +75,9 @@ impl Errors for Host {
     }
 }
 impl Transport for Host {
+    fn protocol(&self) -> std::result::Result<crate::realtime::SyncProtocol, String> {
+        Ok(crate::realtime::SyncProtocol::V2)
+    }
     type Value = serde_json::Value;
     fn decode<T: serde::de::DeserializeOwned>(value: Self::Value) -> Result<T, String> {
         serde_json::from_value(value).map_err(|e| e.to_string())
@@ -95,11 +101,11 @@ impl Transport for Host {
                     ..history(id, None)
                 }))
             }
-            Request::Restore => {
+            Request::V2(V2Request::Restore) => {
                 self.submissions.set(self.submissions.get() + 1);
                 json!(self.single.take())
             }
-            Request::RestoreMany => {
+            Request::V2(V2Request::RestoreMany) => {
                 let rows = row.as_array().unwrap();
                 assert!(!rows.is_empty());
                 self.submitted.borrow_mut().extend_from_slice(rows);
@@ -118,7 +124,12 @@ impl Transport for Host {
             _ => panic!("unexpected request {kind:?}"),
         };
         self.reply.wait().await;
-        if self.reject.get() && matches!(kind, Request::Restore | Request::RestoreMany) {
+        if self.reject.get()
+            && matches!(
+                kind,
+                Request::V2(V2Request::Restore | V2Request::RestoreMany)
+            )
+        {
             return Err("transport failed".into());
         }
         Ok(reply)

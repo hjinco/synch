@@ -1,7 +1,8 @@
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
-import type { PluginDataStoreLike } from "../adapters/plugin-data";
+import { SynchPluginDataStore, type PluginDataStoreLike } from "../adapters/plugin-data";
+import { createMockPlugin } from "../test-stubs/obsidian";
 
 import type { SynchPluginSettings } from "./schema";
 import { SYNCH_SETTINGS_KEY } from "./schema";
@@ -24,6 +25,66 @@ const customSettings = {
 } satisfies SynchPluginSettings;
 
 describe("SynchSettingsStore", () => {
+  const updates = {
+    apiBaseUrl: (store: SynchSettingsStore) => store.updateApiBaseUrl("new.synch.test"),
+    fileRules: (store: SynchSettingsStore) => store.updateFileRules({ ...DEFAULT_SYNC_FILE_RULES, includeAudio: false }),
+    vaultConfigSync: (store: SynchSettingsStore) => store.updateVaultConfigSyncRules({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+    syncEnabled: (store: SynchSettingsStore) => store.updateSyncEnabled(false),
+    conflictPolicy: (store: SynchSettingsStore) => store.updateConflictPolicy("prefer-remote"),
+    syncIntervalMs: (store: SynchSettingsStore) => store.updateSyncIntervalMs(180_000),
+  };
+
+  it.each(Object.entries(updates))("retries %s after a failed save", async (_, update) => {
+    const plugin = createMockPlugin();
+    plugin.loadData = async () => ({ [SYNCH_SETTINGS_KEY]: customSettings, other: "preserved" });
+    const save = vi.fn(async (_data: unknown) => {}).mockRejectedValueOnce(new Error("disk full"));
+    plugin.saveData = save;
+    const pluginDataStore = new SynchPluginDataStore(plugin);
+    await pluginDataStore.initialize();
+    const store = new SynchSettingsStore(pluginDataStore);
+    const initial = store.initialize();
+
+    await expect(update(store)).rejects.toThrow("disk full");
+    expect(store.getSnapshot()).toBe(initial);
+    expect(pluginDataStore.read(SYNCH_SETTINGS_KEY)).toEqual(customSettings);
+    expect(await update(store)).toBe(true);
+    expect(await update(store)).toBe(false);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith({ [SYNCH_SETTINGS_KEY]: store.getSnapshot(), other: "preserved" });
+    expect(new SynchSettingsStore(pluginDataStore).initialize()).toEqual(store.getSnapshot());
+  });
+
+  it("serializes changes and excludes a failed update from the next save", async () => {
+    const { pluginDataStore, store } = openStore(customSettings);
+    const first = Promise.withResolvers<void>();
+    const save = vi.spyOn(pluginDataStore, "save").mockImplementationOnce(() => first.promise);
+    const failed = store.updateApiBaseUrl("new.synch.test");
+    const interval = store.updateSyncIntervalMs(180_000);
+    const policy = store.updateConflictPolicy("prefer-remote");
+    await Promise.resolve();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot()).toEqual(customSettings);
+    first.reject(new Error("disk full"));
+    await expect(failed).rejects.toThrow("disk full");
+    expect(await interval).toBe(true);
+    expect(await policy).toBe(true);
+    expect(pluginDataStore.read(SYNCH_SETTINGS_KEY)).toEqual({
+      ...customSettings, syncIntervalMs: 180_000, conflictPolicy: "prefer-remote",
+    });
+  });
+
+  it("merges queued rule edits using the latest saved values", async () => {
+    const { store } = openStore(customSettings);
+    await Promise.all([
+      store.updateFileRules({ includeAudio: false }),
+      store.updateFileRules({ includeImages: false }),
+      store.updateVaultConfigSyncRules({ enabled: true }),
+      store.updateVaultConfigSyncRules({ hotkeys: false }),
+    ]);
+    expect(store.getSnapshot().fileRules).toMatchObject({ includeAudio: false, includeImages: false });
+    expect(store.getSnapshot().vaultConfigSync).toMatchObject({ enabled: true, hotkeys: false });
+  });
+
   it("persists conflict policy changes, preserves other settings, and skips unchanged saves", async () => {
     const pluginDataStore = new MemoryPluginDataStore({ syncIntervalMs: 180_000 });
     const store = new SynchSettingsStore(pluginDataStore);
@@ -200,11 +261,8 @@ class MemoryPluginDataStore implements PluginDataStoreLike {
     return this.data[key] as T | undefined;
   }
 
-  write(key: string, value: unknown): void {
-    this.data[key] = value;
-  }
-
-  async save(): Promise<void> {
+  async save(key: string, value: unknown): Promise<void> {
     this.saveCount += 1;
+    this.data[key] = value;
   }
 }

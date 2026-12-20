@@ -1,6 +1,6 @@
 import { testPull, type PullDeps } from "../support/operations";
 import { decodeBase64 } from "@synch/vault-crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { createDeferred } from "../support/clock/deferred";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
@@ -110,7 +110,7 @@ describe("local edits overlapping remote sync", () => {
     });
     await expect(pull.pullOnce(test.session())).rejects.toThrow("interrupted write");
     expect(isOnlyChild).toHaveBeenCalledWith(source);
-    expect(await store.textMerges.get("note")).toMatchObject({
+    expect(await store.fileWriteJournal.get("note")).toMatchObject({
       kind: "download", path: destination, localPath: source,
     });
     await pull.recoverPendingWrites();
@@ -138,7 +138,7 @@ describe("local edits overlapping remote sync", () => {
     const test = await fixture({ remote: "원격 제목\n\noriginal line\n" });
     const { merged, partial } = await interruptMergeWrite(test, "원격 제목\n\nlocal line\n");
 
-    const intent = (await test.store.textMerges.get("note"))!;
+    const intent = (await test.store.fileWriteJournal.get("note"))!;
     if (intent.kind === "download") throw new Error("Expected a text merge");
     const staged = intent.staged!;
     expect(new TextDecoder().decode(await decryptSyncBlob(TEST_VAULT_KEY,
@@ -168,7 +168,7 @@ describe("local edits overlapping remote sync", () => {
     await expectMerged(test, merged);
     const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
     expect(copies.map((path) => test.adapter.bytes(path))).toEqual([partial]);
-    expect(await test.store.textMerges.listEntryIds()).toEqual([]);
+    expect(await test.store.fileWriteJournal.listEntryIds()).toEqual([]);
   });
 
   async function interruptMergeWrite(
@@ -210,10 +210,16 @@ describe("local edits overlapping remote sync", () => {
     });
     const edit = test.recorder.edit("note.md", encode(test.local));
     await saving.promise;
-    const read = vi.spyOn(test.adapter, "readBytes");
+    const reading = createDeferred();
+    const readBytes = test.adapter.readBytes.bind(test.adapter);
+    const read = vi.spyOn(test.adapter, "readBytes").mockImplementationOnce((...args) => {
+      reading.resolve();
+      return readBytes(...args);
+    });
     const pull = test.pull.pullOnce(test.session());
     try {
-      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      await reading.promise;
+      expect(read).toHaveBeenCalled();
       // Another writer on the same store still proceeds on a separate file.
       // One runtime's own vault events run in order, so use a second recorder.
       await testEvents(test.deps).edit("other.txt", encode("independent"));

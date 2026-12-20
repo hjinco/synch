@@ -1,9 +1,9 @@
 mod crypto;
+mod decisions;
 pub(crate) mod faults;
 pub(crate) mod sync;
-pub(crate) mod transfers;
-pub(crate) mod writer;
 pub(crate) use crypto::TestCrypto;
+pub(crate) type Memory = sync_vault_store::fixture::Memory<faults::Faults>;
 
 use std::{
     cell::RefCell,
@@ -66,6 +66,8 @@ pub(crate) fn rules(enabled: bool) -> PathRules {
         },
     }
 }
+
+pub(crate) use sync_vault_store::fixture::block_on as run_immediate;
 
 /// Drive cooperating in-memory tasks until completion. No external executor
 /// can wake them once a poll returns without scheduling another turn.

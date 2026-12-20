@@ -5,7 +5,21 @@ use serde::de::DeserializeOwned;
 
 #[allow(async_fn_in_trait)]
 pub trait Transport: Errors {
+    async fn restore_v3(
+        &self,
+        _path: &str,
+        _entry: &Entry,
+        _version: &Version,
+    ) -> Result<(), Self::Error> {
+        Err(Self::invalid("V3 restore is unavailable on this transport"))
+    }
+    async fn restore_deleted_v3(&self, _entries: Vec<Entry>) -> Result<Restored, Self::Error> {
+        Err(Self::invalid(
+            "V3 deleted file restore is unavailable on this transport",
+        ))
+    }
     type Value;
+    fn protocol(&self) -> Result<crate::realtime::SyncProtocol, Self::Error>;
     async fn request(
         &self,
         kind: Request,

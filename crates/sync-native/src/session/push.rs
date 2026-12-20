@@ -4,9 +4,8 @@ use serde_json::Value;
 use sync_runtime::{
     FileStatus, Operation,
     application::{TransferHost, Upload, pull::PullWorkspace},
-    push::{adapter, commit, workspace::Files},
+    push::{adapter, commit, v2, workspace::Files},
     realtime::Request,
-    vault,
 };
 pub struct Push {
     policy: Policy,
@@ -29,7 +28,7 @@ impl Files for Push {
     }
     async fn copy(&self, p: &str) -> Result<String> {
         let v = &self.policy.host.vault;
-        vault::conflict_copy(
+        sync_vault_io::conflict_copy(
             v,
             p,
             crate::vault::local_time(),
@@ -83,7 +82,7 @@ impl adapter::Host for Push {
     fn check_hidden(&self) -> bool {
         true
     }
-    async fn stat(&self, p: &str) -> Result<Option<sync_runtime::mutation::Stat>> {
+    async fn stat(&self, p: &str) -> Result<Option<sync_vault_store::Stat>> {
         self.policy.host.vault.file_stat(p)
     }
     async fn file_size(&self, p: &str) -> Result<Option<f64>> {
@@ -110,20 +109,26 @@ impl adapter::Host for Push {
     fn stalled(&self) -> Error {
         invalid("Push stalled while files were changing")
     }
-    fn encode(&self, rows: &[commit::WireMutation<'_>]) -> Result<Value> {
+    fn encode_v2(&self, rows: &[v2::WireMutation<'_>]) -> Result<Value> {
         Ok(serde_json::to_value(rows)?)
     }
-    async fn send(&self, p: Value) -> Result<Vec<commit::Reply>> {
-        let reply = self.socket.request(Request::CommitMany, p).await?;
+    async fn send(&self, request: Request, p: Value) -> Result<Vec<commit::Reply>> {
+        let reply = self.socket.request(request, p).await?;
         let results = serde_json::from_value::<commit::BatchReply>(reply)?.results;
-        if let Some(observer) = &self.policy.host.observer {
-            for result in &results {
+        self.policy.host.observe_commits(&results);
+        Ok(results)
+    }
+}
+
+impl Run {
+    pub(super) fn observe_commits(&self, results: &[commit::Reply]) {
+        if let Some(observer) = &self.observer {
+            for result in results {
                 if let Some((id, cursor)) = result.acknowledgement() {
                     observer.accepted(id, cursor);
                 }
             }
         }
-        Ok(results)
     }
 }
 impl TransferHost for Run {
@@ -160,7 +165,7 @@ impl TransferHost for Run {
         )
     }
     fn upload_limits(&self, socket: &Socket) -> (u64, Option<usize>) {
-        (socket.policy().max_file_size_bytes, None)
+        (socket.file_limit(), None)
     }
     async fn upload_vault(&self) -> Result<String> {
         self.access.token().await?;
@@ -171,7 +176,9 @@ impl TransferHost for Run {
         socket: &'a Socket,
         u: Upload<Store, Run>,
     ) -> Result<impl adapter::Host<Error = Error> + 'a> {
-        let context = self.live.upload_content(u.vault, u.policy.clone())?;
+        let context = self
+            .live
+            .upload_content(socket, u.vault, u.policy.clone())?;
         Ok(Push {
             uploads: Io {
                 run: self.clone(),

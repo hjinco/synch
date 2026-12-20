@@ -1,4 +1,4 @@
-import { describe, expect } from "vitest";
+import { describe, expect } from "bun:test";
 import { syncOnce } from "./sync-session";
 import { createVaultAdapter } from "../support/scenarios/pull";
 import { it } from "../support/memory/store-test";

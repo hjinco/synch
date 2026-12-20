@@ -1,0 +1,98 @@
+use super::dispatch::{BeforeRefresh, Decision};
+use super::receipt::Receipt;
+use super::*;
+use crate::{application::pull::PullStore, pull::Marker};
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
+    async fn protect_dispatch(
+        &self,
+        replay: &mut selection::Replay,
+        entry: Id,
+        path: &str,
+        revision: u64,
+    ) -> Result<(), H::Error> {
+        self.check()?;
+        if !replay.protected(entry, path, revision) {
+            let marker = Marker {
+                entry_id: entry.to_string(),
+                path: path.to_owned(),
+                revision,
+            };
+            self.store
+                .save_selection(std::slice::from_ref(&marker))
+                .await?;
+            replay.protect(entry, marker);
+        }
+        self.selection.remember(true);
+        Ok(())
+    }
+
+    // The incoming revision has already been authenticated. Resolve an
+    // outstanding dispatch before choosing which bytes to merge or preserve.
+    pub(super) async fn reconcile_dispatch(
+        &self,
+        record: &store::Record,
+        row: &RemoteRow,
+        envelope: &str,
+        replay: &mut selection::Replay,
+    ) -> Result<bool, H::Error> {
+        let mut state = record.state();
+        let decision = dispatch::decide(&state, self.blocks.vault, row, envelope, |id| {
+            replay.marked(id)
+        })
+        .map_err(H::invalid)?;
+        let (entry, path, before) = match decision {
+            Decision::Continue => return Ok(true),
+            Decision::Defer => return Ok(false),
+            Decision::Upgrade { entry } => {
+                // Either a retained reply or the converted draft can be persisted
+                // before installation. Protect the head even behind the cursor.
+                let path = row
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| H::invalid("Missing pending path"))?;
+                self.protect_dispatch(replay, entry, path, row.revision)
+                    .await?;
+                return Ok(matches!(
+                    self.legacy_outcome(&state, Some((row, envelope))).await?,
+                    upgrade::Outcome::Accepted | upgrade::Outcome::Converted(_)
+                ));
+            }
+            Decision::Refresh {
+                entry,
+                path,
+                before,
+            } => (entry, path, before),
+        };
+        let mut resources = Resources {
+            entries: vec![state.entry_id.clone()],
+            paths: vec![path.clone()],
+        };
+        if let Some(base) = state.base.path.as_ref().filter(|base| **base != path) {
+            resources.paths.push(base.clone());
+        }
+        if before != BeforeRefresh::Queued {
+            // Remember the authenticated head before retrying the receipt or
+            // releasing the old journal. Successful application clears it.
+            self.protect_dispatch(replay, entry, &path, row.revision)
+                .await?;
+            if before == BeforeRefresh::RecoverReceipt {
+                match self
+                    .blocks
+                    .recover_receipt(&state, &path, &resources)
+                    .await?
+                {
+                    Receipt::Accepted => return Ok(true),
+                    Receipt::Deferred => return Ok(false),
+                    Receipt::Rejected => {}
+                }
+            }
+            self.check()?;
+            self.blocks.reopen_dispatch(&state).await?;
+            state.dirty.as_mut().unwrap().reopen();
+        }
+        self.blocks.admit(&path, false).await?;
+        self.blocks.refresh_edit(state, &path, resources).await?;
+        Ok(true)
+    }
+}

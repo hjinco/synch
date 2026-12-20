@@ -9,10 +9,14 @@ use std::{
 };
 use uuid::Uuid;
 
+mod deployment;
+
+#[derive(Clone)]
 pub struct AppData(PathBuf);
 
 #[derive(Clone)]
 pub struct Replica {
+    pub(crate) data: AppData,
     pub(crate) root: PathBuf,
     directory_id: String,
     id: Uuid,
@@ -211,6 +215,7 @@ impl AppData {
             .parse::<Uuid>()
             .map_err(|_| Error::Local("Invalid registered replica ID".into()))?;
         Ok(Replica {
+            data: self.clone(),
             root,
             directory_id,
             id,
@@ -316,7 +321,7 @@ pub(crate) fn check_version(db: &Connection, expected: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sync_runtime::store::SessionStore;
+    use sync_runtime::SessionStore;
 
     #[test]
     fn native_clients_share_the_cursor_and_lock_but_each_copy_has_its_own_replica() {
@@ -389,13 +394,17 @@ mod tests {
             schema_version(&Connection::open(&path).unwrap()).unwrap(),
             1
         );
-        for unsupported in [0, 2] {
+        for unsupported in [0, 2, 3] {
             Connection::open(&path)
                 .unwrap()
                 .pragma_update(None, "user_version", unsupported)
                 .unwrap();
             assert!(replica.inspect().is_err());
             assert!(replica.open("server", "remote").is_err());
+            assert_eq!(
+                schema_version(&Connection::open(&path).unwrap()).unwrap(),
+                unsupported
+            );
         }
         fs::remove_file(&path).unwrap();
         assert!(data.connect(vault.path(), "server", "remote").is_err());

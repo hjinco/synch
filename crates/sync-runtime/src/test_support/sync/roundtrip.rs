@@ -9,6 +9,7 @@ mod live;
 mod memory;
 mod merge;
 mod persistence;
+mod replay;
 mod replication;
 mod retry;
 mod scan;
@@ -20,14 +21,13 @@ use super::*;
 use crate::{
     SyncRuntime, coordinator,
     crypto::Cipher,
-    local::Stat,
     operations::{self, PullMode, Runtime},
     push::{self, adapter, workspace},
     reconcile,
-    store::Op,
     test_support::TestCrypto,
 };
 use std::rc::Rc;
+use sync_vault_store::{Op, Stat};
 use zeroize::Zeroizing;
 
 pub(super) struct Identity {
@@ -179,7 +179,25 @@ impl Remote {
     }
 }
 
+impl crate::application::pull::PullStore for Rc<Vault> {
+    async fn markers(&self) -> Result<Vec<Marker>> {
+        self.as_ref().markers().await
+    }
+    async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>> {
+        self.as_ref().lookup_markers(ids).await
+    }
+    async fn save(&self, files: &[Marker]) -> Result<()> {
+        self.as_ref().save_markers(files).await
+    }
+    async fn remove(&self, ids: &[String]) -> Result<()> {
+        self.as_ref().remove_markers(ids).await
+    }
+}
+
 impl crate::SessionStore for Rc<Vault> {
+    async fn has_write_journals(&self) -> Result<bool> {
+        Ok(!self.disk.journals.borrow().is_empty())
+    }
     async fn checkpoint(&self, cursor: u64) -> Result<()> {
         self.as_ref().checkpoint(cursor).await
     }
@@ -195,7 +213,7 @@ impl crate::SessionStore for Rc<Vault> {
     fn changed() -> String {
         crate::scheduler::SESSION_STORE_CHANGED.into()
     }
-    fn tables(&self) -> &impl crate::store::Tables<Error: Into<String>> {
+    fn tables(&self) -> &impl sync_vault_store::Tables<Error: Into<String>> {
         self.disk.tables()
     }
     fn missing() -> String {
@@ -260,7 +278,7 @@ impl Device {
     ) -> Self {
         let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(key.to_vec()));
         let engine = Rc::new(SyncRuntime::default());
-        let mut vault = Vault::write_files(vec![], &[]);
+        let mut vault = Vault::new(PageSource::Shared(remote.clone()), ApplyMode::WriteFiles);
         if let Some(bytes) = limit {
             vault.disk.limit(bytes);
         }
@@ -271,7 +289,6 @@ impl Device {
             name,
             cipher: cipher(),
         });
-        vault.remote = Some(remote.clone());
         vault.encrypted = Some(payload::Payloads::new(vault.disk.host(
             encrypted::Downloads {
                 cipher: cipher(),
@@ -333,7 +350,7 @@ impl Device {
         &self.remote.reply
     }
     pub(crate) fn download(&self) -> &Gate {
-        &self.vault.download
+        &self.vault.gates.download
     }
     pub(crate) fn cursor(&self) -> u64 {
         self.vault.cursor.get()
@@ -349,7 +366,8 @@ impl Device {
                 &self,
                 self.engine.attachment()?,
                 adapter::Batch {
-                    limit: self.live.limit.get().unwrap_or(1_000_000),
+                    protocol: crate::realtime::SyncProtocol::V2,
+                    max_file_size_bytes: self.live.limit.get().unwrap_or(1_000_000),
                     report: &|progress| {
                         if let Some(log) = &self.upload_log {
                             log.progress.borrow_mut().push(progress);
@@ -361,7 +379,7 @@ impl Device {
                     generation: None,
                 },
                 async || {
-                    self.vault.authorizing.wait().await;
+                    self.vault.gates.authorizing.wait().await;
                     Ok(VAULT_ID.into())
                 },
                 |_, _, _| {
@@ -375,7 +393,7 @@ impl Device {
             .await
     }
     fn refresh_selection(&self, store: &Vault) {
-        store.selection.replace(Some(
+        store.selection.check.replace(Some(
             operations::FileOperation::new(&self, true).selection(),
         ));
     }
@@ -385,7 +403,7 @@ impl Device {
     async fn pull_with(&self, mode: PullMode, options: Options) -> Result<()> {
         self.engine
             .pull::<_, Vault, _>(&self, self.engine.attachment()?, mode, |store, policy| {
-                store.selection.replace(Some(policy.selection()));
+                store.selection.check.replace(Some(policy.selection()));
                 (
                     store,
                     Options {

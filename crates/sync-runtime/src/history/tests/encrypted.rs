@@ -1,21 +1,15 @@
 use super::*;
-use crate::{
-    blob::{
-        Fetch,
-        test_support::{Remote, remote},
-    },
-    crypto::Cipher,
-};
+use crate::test_support::run_immediate as run;
+use crate::{blob::Fetch, crypto::Cipher};
+use crate::{realtime::ReadSource, scheduler::StoreWatch};
 use serde_json::json;
-use sync_native::NativeCrypto;
+use sha2::{Digest, Sha256};
+use sync_content::ports;
+use sync_content::ports::Hash as _;
+use sync_native::{MappedCrypto, NativeCrypto};
 use zeroize::Zeroizing;
 
 type Vault = Cipher<NativeCrypto>;
-
-fn run<T>(work: impl Future<Output = T>) -> T {
-    work.now_or_never()
-        .expect("history fixture must finish immediately")
-}
 
 fn vault() -> Vault {
     Cipher::new(NativeCrypto, Zeroizing::new(vec![7; 32]))
@@ -55,6 +49,52 @@ impl Reader for Vault {
             path: data.path,
             hash: data.hash,
         })
+    }
+}
+
+#[test]
+fn trash_skips_only_well_formed_unsupported_v3_selectors() {
+    let vault = vault();
+    let row = |wire: String| Deleted {
+        entry_id: "a".into(),
+        revision: 3,
+        deleted_at: 10.,
+        encrypted_metadata: wire,
+    };
+    let legacy = run(vault.encrypt_metadata(
+        &crate::mutation::Metadata {
+            path: "keep.md".into(),
+            hash: None,
+        },
+        &Context {
+            entry_id: "a",
+            revision: 3,
+            op: Operation::Delete,
+            blob_id: None,
+        },
+    ))
+    .unwrap();
+    let envelope = |key| {
+        json!({
+            "version": 2, "keyVersion": key, "nonce": "AAAAAAAAAAAAAAAA",
+            "ciphertext": "AAAAAAAAAAAAAAAAAAAAAA=="
+        })
+        .to_string()
+    };
+    let page = run(scope().deleted(
+        &vault,
+        vec![row(envelope(2)), row(legacy)],
+        SyncProtocol::V3,
+    ))
+    .unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].path, "keep.md");
+    for (protocol, wire) in [
+        (SyncProtocol::V2, envelope(2)),
+        (SyncProtocol::V3, envelope(1)),
+        (SyncProtocol::V3, r#"{"version":2,"keyVersion":2}"#.into()),
+    ] {
+        assert!(run(scope().deleted(&vault, vec![row(wire)], protocol)).is_err());
     }
 }
 
@@ -133,6 +173,37 @@ fn restore_submits_only_authenticated_versions_bound_to_the_next_revision() {
     assert!(run(vault.decrypt_metadata(envelope, &old)).is_err());
 }
 
+struct Remote {
+    download_gate: std::rc::Rc<crate::test_support::Gate>,
+    cipher: Cipher<MappedCrypto>,
+    blob: Vec<u8>,
+}
+
+impl ports::Hash for Remote {
+    type Error = String;
+    type Bytes = Vec<u8>;
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
+        let hash = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Ok((hash, bytes))
+    }
+}
+impl Fetch for Remote {
+    type Crypto = MappedCrypto;
+    fn invalid(message: &str) -> String {
+        message.into()
+    }
+    fn cipher(&self) -> &Cipher<MappedCrypto> {
+        &self.cipher
+    }
+    async fn download(&self, _: &str) -> Result<Vec<u8>, String> {
+        self.download_gate.wait().await;
+        Ok(self.blob.clone())
+    }
+}
+
 struct PreviewVault {
     download_gate: std::rc::Rc<crate::test_support::Gate>,
     vault: Vault,
@@ -147,10 +218,23 @@ impl Reader for PreviewVault {
 impl PreviewHost for PreviewVault {
     type Fetch = Remote;
     type Text = String;
-    fn fetch(&self) -> Result<Remote, String> {
-        let mut source = remote("blob", self.body);
-        source.download_gate = self.download_gate.clone();
-        Ok(source)
+    async fn fetch(
+        &self,
+        _: StoreWatch,
+        _: ReadSource,
+        _: Option<u64>,
+    ) -> Result<(Remote, crate::memory::Hold), String> {
+        let cipher = Cipher::new(MappedCrypto::default(), Zeroizing::new(vec![9; 32]));
+        let blob = run(cipher.encrypt_blob(&self.body.to_vec(), "blob"))
+            .map_err(|e| e.into_host(str::to_owned))?;
+        Ok((
+            Remote {
+                download_gate: self.download_gate.clone(),
+                cipher,
+                blob,
+            },
+            Default::default(),
+        ))
     }
     fn text(&self, bytes: &Vec<u8>) -> Result<Option<String>, String> {
         Ok(std::str::from_utf8(bytes).ok().map(str::to_owned))
@@ -158,9 +242,12 @@ impl PreviewHost for PreviewVault {
 }
 impl PreviewVault {
     fn version(&self) -> Version {
-        let hash = run(self.fetch().unwrap().hash(self.body.to_vec()))
+        let hash = run(run(self.fetch(scope().store, ReadSource::Standalone, None))
             .unwrap()
-            .0;
+            .0
+            .hash(self.body.to_vec()))
+        .unwrap()
+        .0;
         sealed_with_hash(&self.vault, "a", &hash)
     }
 }
@@ -232,7 +319,14 @@ fn deleted_preview_uses_the_authenticated_path_and_hash_after_tied_pages() {
         *host.cursors.borrow(),
         [None, Some("z".into()), Some("y".into())]
     );
-    let result = run(scope().preview(&vault, "a", found, "fallback".into())).unwrap();
+    let result = run(scope().preview(
+        &vault,
+        ReadSource::Standalone,
+        "a",
+        found,
+        "fallback".into(),
+    ))
+    .unwrap();
     assert_eq!(result.path, "기록/note.md");
     assert_eq!(result.reason.as_deref(), Some("manual"));
     assert_eq!(result.captured_at, Some(10.));
@@ -269,7 +363,9 @@ fn unavailable_previews_keep_the_fallback_and_any_known_version_details() {
         }),
     ] {
         let known = v.is_some();
-        let result = run(scope().preview(&vault, "a", v, "fallback.md".into())).unwrap();
+        let result =
+            run(scope().preview(&vault, ReadSource::Standalone, "a", v, "fallback.md".into()))
+                .unwrap();
         assert_eq!(result.path, "fallback.md");
         assert_eq!(result.reason.as_deref(), known.then_some("manual"));
         assert_eq!(result.captured_at, known.then_some(10.));

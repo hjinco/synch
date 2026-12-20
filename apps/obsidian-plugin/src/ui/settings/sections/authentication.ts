@@ -9,6 +9,7 @@ export function populateAuthenticationSetting(
   isDeviceLoginInProgress: boolean,
   refresh: RefreshSettings,
 ): void {
+  void controller.ensureAuthDisplayName();
   authSetting
     .setName(t("authentication"))
     .setDesc(controller.getAuthStatusLabel());

@@ -17,7 +17,6 @@ export interface RemoteEntryState {
 
 export interface ListEntryStatesResponse {
   targetCursor: number;
-  totalEntries: number;
   hasMore: boolean;
   nextAfter: EntryStatePageCursor | null;
   entries: RemoteEntryState[];

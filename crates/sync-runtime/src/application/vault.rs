@@ -1,10 +1,6 @@
 use super::activity::{Host, Snapshot};
-use crate::{
-    SessionStore, SyncRuntime,
-    coordinator::Coordinator,
-    scheduler::connection::Socket,
-    store::connection::{self, Store},
-};
+use crate::{SessionStore, SyncRuntime, coordinator::Coordinator, scheduler::connection::Socket};
+use sync_vault_store::connection::{self, Store};
 
 impl<S: Socket, T: SessionStore<Error = S::Error> + Store<Error = S::Error>> SyncRuntime<S, T> {
     pub async fn close_store(&self) -> Result<(), S::Error> {

@@ -1,15 +1,14 @@
 //! Apply one verified batch. The store retains the original snapshots and blob
 //! bodies. Rust owns the next state, authentication contexts and retry order.
-use super::ports::{AcceptanceStore, MAX_SAFE_REVISION, MetadataContext, MetadataCrypto};
+use super::ports::{AcceptanceStore, MetadataContext, MetadataCrypto};
 use crate::{
     Operation,
     coordinator::{self, Coordinator, Resources},
-    mutation::Row,
-    store::{BaseRow, RemoteRow, StateRow},
 };
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use sync_vault_store::{BaseRow, RemoteRow, Row, StateRow};
 
 const MAX_ATTEMPTS: usize = 3;
 
@@ -25,28 +24,6 @@ pub struct Acknowledgement {
     pub accepted_at: u64,
     pub remote_blob_id: Option<String>,
     pub local_hash: Option<String>,
-}
-
-impl Acknowledgement {
-    pub fn new(input: &super::prepare::Input, accepted_revision: u64, accepted_at: u64) -> Self {
-        let request = &input.request;
-        let mutation = &request.mutation;
-        Self {
-            entry_id: request.entry_id.clone(),
-            mutation_id: request.mutation_id.clone(),
-            op: mutation.op,
-            hash: mutation.hash.clone(),
-            path: input.path.clone(),
-            accepted_revision,
-            accepted_at,
-            remote_blob_id: if mutation.op == Operation::Delete {
-                None
-            } else {
-                mutation.blob_id.clone()
-            },
-            local_hash: mutation.hash.clone(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -100,7 +77,7 @@ where
     let mut seen = HashSet::new();
     let mut ids = Vec::with_capacity(accepted.len());
     for item in accepted {
-        if item.accepted_revision > MAX_SAFE_REVISION || !seen.insert(&item.entry_id) {
+        if item.accepted_revision > crate::MAX_SAFE_INTEGER || !seen.insert(&item.entry_id) {
             return Err(ApplyError::Invalid("Invalid accepted push batch"));
         }
         ids.push(item.entry_id.as_str());
@@ -160,8 +137,14 @@ async fn prepare_write<C: MetadataCrypto>(
     {
         return Ok(Write::Keep);
     }
+    if snapshot.is_some_and(StateRow::has_v3) {
+        return Err(ApplyError::Invalid(
+            "Legacy acknowledgement cannot replace v3 state",
+        ));
+    }
     let deleted = item.op == Operation::Delete;
     let base = BaseRow {
+        v3: None,
         entry_id: item.entry_id.clone(),
         path: Some(item.path.clone()),
         revision: item.accepted_revision,
@@ -178,10 +161,22 @@ async fn prepare_write<C: MetadataCrypto>(
         },
     };
     let previous = snapshot.and_then(|s| s.local.as_ref());
+    let newer = snapshot
+        .and_then(|s| s.dirty.as_ref())
+        .filter(|pending| pending.mutation_id != item.mutation_id);
+    // A newer edit owns the local reference even if it restored identical bytes.
     let refresh = !deleted
-        && previous
-            .is_none_or(|local| local.path.as_ref() == Some(&item.path) && local.hash == item.hash);
+        && newer.is_none()
+        && previous.is_none_or(|local| {
+            local.entry_id == item.entry_id
+                && local.path.as_ref() == Some(&item.path)
+                && item
+                    .hash
+                    .as_deref()
+                    .is_some_and(|hash| local.matches_hash(hash))
+        });
     let local = refresh.then(|| Row {
+        v3: None,
         revision: None,
         entry_id: base.entry_id.clone(),
         path: base.path.clone(),
@@ -192,8 +187,8 @@ async fn prepare_write<C: MetadataCrypto>(
         local_mtime: previous.and_then(|l| l.local_mtime),
         local_size: previous.and_then(|l| l.local_size),
     });
-    let dirty = match snapshot.and_then(|s| s.dirty.as_ref()) {
-        Some(pending) if pending.mutation_id != item.mutation_id => {
+    let dirty = match newer {
+        Some(pending) => {
             let context = |revision| {
                 MetadataContext::for_base(
                     &pending.entry_id,
@@ -216,11 +211,12 @@ async fn prepare_write<C: MetadataCrypto>(
                 encrypted_metadata,
             })
         }
-        _ => None,
+        None => None,
     };
     Ok(Write::Update(Box::new(Update {
         entry_id: item.entry_id.clone(),
         remote: RemoteRow {
+            v3: None,
             entry_id: base.entry_id.clone(),
             path: base.path.clone(),
             revision: base.revision,

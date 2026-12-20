@@ -1,10 +1,28 @@
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { describe, expect, it, vi } from "vitest";
+import { SyncStateChangedError } from "@synch/sync-runtime/vault";
+import { describe, expect, it, vi } from "bun:test";
 
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianVaultConfigSource } from "./vault-config-source";
 
 describe("ObsidianVaultConfigSource", () => {
+  it("rejects incomplete scans of an existing folder or a listed file", async () => {
+    const plugin = createTestPlugin();
+    const { adapter, configDir } = plugin.app.vault;
+    const source = new ObsidianVaultConfigSource(plugin, () => ({
+      ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true,
+    }));
+    await expect(source.listFiles()).resolves.toEqual([]);
+    await adapter.mkdir(configDir);
+    await adapter.write(`${configDir}/app.json`, "{}");
+    const folder = await adapter.stat(configDir);
+    vi.spyOn(adapter, "stat").mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(folder).mockResolvedValueOnce(null);
+    await expect(source.listFiles()).rejects.toBeInstanceOf(SyncStateChangedError);
+    await expect(source.listFiles()).rejects.toBeInstanceOf(SyncStateChangedError);
+    await expect(source.listFiles()).resolves.toHaveLength(1);
+  });
+
   it("lists allowlisted config files through the adapter", async () => {
     const plugin = createTestPlugin();
     const configDir = plugin.app.vault.configDir;

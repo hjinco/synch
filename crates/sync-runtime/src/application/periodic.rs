@@ -2,6 +2,12 @@ use super::*;
 use crate::scheduler::{Timer, connection::Change};
 use requests::Job;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Activation {
+    Start,
+    Resume,
+}
+
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub fn pending_periodic_change(&self, h: &impl ApplicationHost<S>) -> bool {
         h.interval_ms() > 0. && !self.periodic_busy()
@@ -29,12 +35,17 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         }
     }
     pub async fn start_auto_sync(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
-        self.activate(h, false).await
+        self.activate(h, Activation::Start).await
     }
     pub async fn resume_auto_sync(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
-        self.activate(h, true).await
+        self.activate(h, Activation::Resume).await
     }
-    async fn activate(&self, h: &impl ApplicationHost<S>, resume: bool) -> Result<(), S::Error> {
+    async fn activate(
+        &self,
+        h: &impl ApplicationHost<S>,
+        activation: Activation,
+    ) -> Result<(), S::Error> {
+        let resume = activation == Activation::Resume;
         let _task = self.core.scheduler.session_task();
         let state = &self.session;
         let epoch = state.epoch.get();
@@ -50,7 +61,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
                 return Ok(());
             }
             if !resume {
-                return self.realtime(h, true, was_periodic).await;
+                let transfer = if was_periodic {
+                    TransferRequest::START_AND_SYNC
+                } else {
+                    TransferRequest::START
+                };
+                return self.realtime(h, transfer).await;
             }
         }
         let result = async {
@@ -114,7 +130,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             self.session.enabled.set(true);
             self.periodic_cycle(h).await
         } else {
-            self.realtime(h, false, true).await
+            self.realtime(h, TransferRequest::SYNC_NOW).await
         }
     }
     pub(crate) async fn periodic_cycle(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {

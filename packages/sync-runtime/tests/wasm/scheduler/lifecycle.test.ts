@@ -1,4 +1,4 @@
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { createDeferred } from "../../support/clock/deferred";
 import { SyncRealtimeError } from "../../../src/transport/realtime/contracts";
 import { createRealtimeClient, it } from "./helpers";
@@ -8,7 +8,7 @@ describe("SyncRuntime lifecycle", () => {
     const entered = createDeferred<void>();
     const finish = createDeferred<void>();
     const release = vi.fn(async () => {});
-    let closing: Promise<void> | undefined;
+    let closing!: Promise<void>;
     const autoLoop = await sync.create({ release });
     await autoLoop.startAutoSync();
     const cursor = store.getCursor.bind(store);
@@ -70,14 +70,19 @@ describe("SyncRuntime lifecycle", () => {
 
   it("does not repeat a terminal notification when a stopped request rejects", async ({ sync }) => {
     const pulled = createDeferred<never>();
-    const onPull = vi.fn(() => pulled.promise);
+    const started = createDeferred();
+    const onPull = vi.fn(() => {
+      started.resolve();
+      return pulled.promise;
+    });
     const onTerminalStop = vi.fn();
     const onError = vi.fn();
     const autoLoop = await sync.create({ onTerminalStop, onError });
     await autoLoop.startAutoSync();
     sync.sessions[0]!.listEntryStates = onPull;
     const pending = autoLoop.syncNow();
-    await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
+    await started.promise;
+    expect(onPull).toHaveBeenCalledTimes(1);
     const error = new SyncRealtimeError("sync_paused", "paused for repair");
     sync.callbacks[0]!.onError(error);
     pulled.reject(error);

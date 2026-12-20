@@ -3,8 +3,14 @@ use sync_runtime::scheduler::connection;
 use wasm_bindgen::prelude::*;
 
 impl RealtimeSession {
+    pub(crate) async fn commit_v3(
+        &self,
+        items: &[sync_runtime::realtime::V3Mutation<'_>],
+    ) -> Result<sync_runtime::push::commit::BatchReply, JsValue> {
+        crate::local::decode(self.0.commit_v3(items).await?)
+    }
     pub(crate) fn file_limit(&self) -> u64 {
-        self.0.policy().max_file_size_bytes
+        self.0.file_limit()
     }
     pub(crate) fn status(&self) -> Result<JsValue, JsValue> {
         encode(&self.0.storage())
@@ -17,8 +23,11 @@ impl connection::Socket for RealtimeSession {
     fn cursor(&self) -> Result<u64, JsValue> {
         Ok(self.0.cursor())
     }
-    fn supports_presence(&self) -> bool {
-        self.0.supports_presence()
+    fn protocol_error() -> Self::Error {
+        js_sys::Error::new("Unexpected sync protocol").into()
+    }
+    fn negotiated(&self) -> Result<sync_runtime::realtime::NegotiatedSession, JsValue> {
+        self.0.negotiated()
     }
     fn close(&self) -> Result<(), JsValue> {
         self.close()

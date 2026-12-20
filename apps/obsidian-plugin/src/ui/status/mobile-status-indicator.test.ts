@@ -1,5 +1,5 @@
-// @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+/** @jest-environment jsdom */
+import { describe, expect, it } from "bun:test";
 import { createState, createStatusPlugin } from "./__tests__/status-helpers";
 
 import { getStorageDisplayState as resolveStorageDisplayState } from "../../adapters/storage-warning";
@@ -110,6 +110,26 @@ describe("SynchMobileStatusIndicator", () => {
     expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
     expect(item.getAttribute("data-synch-storage-state")).toBe("near_limit");
     expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
+  });
+
+  it("uses one progress reading per refresh and restores the alert after a storage warning", () => {
+    let percent = 0;
+    let storageWarning = false;
+    const { item, indicator } = renderIndicator({
+      getSyncState: () => "attention_needed",
+      getSyncPercent: () => ++percent,
+      getStorageDisplayState: () => storageWarning ? "needs_more_storage" : "normal",
+    });
+    expect(item.getAttribute("data-synch-sync-percent")).toBe("1");
+    storageWarning = true;
+    indicator.refresh();
+    expect(item.classList).not.toContain("synch-status-attention-needed");
+    expect(item.getAttribute("aria-label")).toBe(t("storage.needsMore"));
+    storageWarning = false;
+    indicator.refresh();
+    expect(item.classList).not.toContain("synch-status-storage-needs-more");
+    expect(item.classList).toContain("synch-status-attention-needed");
+    expect(item.getAttribute("data-synch-sync-percent")).toBe("3");
   });
 
   it("removes the indicator on plugin cleanup", () => {

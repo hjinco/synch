@@ -1,4 +1,4 @@
-import type { LocalEntry, MutationOp, RemoteEntry } from "./entries";
+import type { LocalEntry, MutationOp, RemoteEntry, RevisionInfo } from "./entries";
 
 /** A remote revision omitted by this device's file selection. Keep it separate
  * from the last applied revision used as the base for local edits. */
@@ -47,6 +47,8 @@ export interface SyncBlockedSyncFile {
 }
 
 export interface PendingMutationRow {
+  v3?: RevisionInfo;
+  baseV3?: RevisionInfo;
   mutationId: string;
   entryId: string;
   op: MutationOp;
@@ -108,6 +110,8 @@ export interface RemoteWriteIntent {
   remoteUpdatedAt: number;
   journalId: string;
   createdAt: number;
+  /** Original held by the host. Recovery only needs the two digests. */
+  capturedHash?: string;
   source: JournalBlob | null;
   target: JournalBlob;
   pendingMutationId: string | null;
@@ -118,13 +122,6 @@ export type PullWriteIntent = TextMergeIntent | RemoteWriteIntent;
 
 export interface MarkEntryDirtyOptions {
   requireBaseBlob?: boolean;
-}
-
-export interface SyncReconcileEntryState {
-  entryId: string;
-  remote: RemoteSyncEntryRow | null;
-  local: LocalSyncEntryRow | null;
-  dirty: PendingMutationRow | null;
 }
 
 export interface SyncReconcileEntryUpdate {

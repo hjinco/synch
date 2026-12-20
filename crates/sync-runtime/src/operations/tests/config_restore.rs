@@ -2,13 +2,15 @@ use super::*;
 use crate::{
     blob::Verified,
     coordinator::{Resources, Store},
-    store::{
-        self, EntryRow, Query,
-        fixture::{Memory, apply, ask},
-    },
+    test_support::Memory,
 };
 use serde_json::json;
 use std::collections::HashMap;
+use sync_vault_store::{
+    self as store, EntryRow,
+    fixture::{apply, ask},
+    read,
+};
 
 #[derive(Default)]
 struct Vault {
@@ -21,6 +23,7 @@ struct Vault {
     downloads: Cell<usize>,
     writes: Cell<usize>,
     during_download: Cell<Option<fn(&Vault)>>,
+    no_capacity: Cell<bool>,
     fail_write: Cell<bool>,
     reject_commit: Cell<bool>,
     create_collision: Cell<bool>,
@@ -28,8 +31,10 @@ struct Vault {
 
 impl Store for Vault {
     type Error = &'static str;
-    async fn owner(&self, _: &str) -> Result<Option<String>> {
-        Ok(None)
+    async fn owner(&self, path: &str) -> Result<Option<String>> {
+        Ok(store::entry_id_for_path(&self.tables, path.into())
+            .await
+            .unwrap())
     }
     async fn path(&self, _: &str) -> Result<Option<String>> {
         Ok(None)
@@ -51,8 +56,14 @@ impl config::Vault for Vault {
     fn rules(&self) -> Result<Rc<PathRules>> {
         Ok(Rc::new(rules(!self.disabled.get())))
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
         Ok(store::query(&self.tables, q).await.unwrap())
+    }
+    async fn reserve_config(&self) -> Result<crate::memory::Hold> {
+        if self.no_capacity.get() {
+            return Err("capacity");
+        }
+        Ok(Default::default())
     }
     async fn download(&self, row: &EntryRow, blob: &str) -> Result<Verified<String>> {
         assert_eq!(row.blob_id.as_deref(), Some(blob));
@@ -187,6 +198,22 @@ impl Vault {
 }
 
 #[test]
+fn config_retry_after_reopen_preserves_local_edits_and_does_not_acknowledge_on_failure() {
+    let first = Vault::setup(true);
+    first.no_capacity.set(true);
+    assert_eq!(first.apply(false), Err("capacity"));
+    assert_eq!(first.downloads.get(), 0);
+    assert_eq!(first.files.borrow()[PATH], "old");
+    let next = Vault::default();
+    first.tables.reopen_into(&next.tables);
+    next.files.replace(first.files.take());
+    next.during_download.set(Some(Vault::queue_edit));
+    assert_eq!(next.apply(false), Ok(0));
+    assert_eq!(next.files.borrow()[PATH], "local");
+    assert!(next.cached.borrow().is_empty());
+}
+
+#[test]
 fn automatic_only_fills_missing_files_while_manual_updates_stale_settings() {
     for present in [false, true] {
         let v = Vault::setup(present);
@@ -203,6 +230,86 @@ fn automatic_only_fills_missing_files_while_manual_updates_stale_settings() {
         assert_eq!(row["blobId"], "new-blob");
         assert_eq!(row["hash"], "new");
         assert_eq!(v.downloads.get(), 1);
+    }
+}
+
+#[test]
+fn legacy_config_restore_leaves_v3_tombstones_and_local_revisions_alone() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    for side in ["applyRemote", "applyLocal"] {
+        let v = Vault::default();
+        v.files.borrow_mut().insert(PATH.into(), "local".into());
+        apply(
+            &v.tables,
+            json!({"applyRemote": {
+                "entryId": id, "path": PATH, "revision": 1, "deleted": false,
+                "hash": "new", "blobId": "new-blob", "updatedAt": 1
+            }}),
+        )
+        .unwrap();
+        apply(&v.tables, json!({(side): {
+            "entryId": id, "path": PATH, "revision": 2, "deleted": true,
+            "hash": null, "blobId": null, "updatedAt": 2,
+            "v3": {"metadataKeyVersion": 1, "contentRef": null, "contentKeyVersion": null, "length": null}
+        }})).unwrap();
+        assert_eq!(v.apply(false), Ok(0));
+        assert_eq!(v.files.borrow()[PATH], "local");
+        assert_eq!(v.downloads.get(), 0);
+        assert_eq!(v.writes.get(), 0);
+    }
+}
+
+#[test]
+fn legacy_config_restore_skips_an_entry_with_only_a_v3_base() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    let v = Vault::default();
+    v.files.borrow_mut().insert(PATH.into(), "local".into());
+    apply(
+        &v.tables,
+        json!({"applyRemote":{
+            "entryId":id,"path":PATH,"revision":2,"deleted":true,"updatedAt":2
+        }}),
+    )
+    .unwrap();
+    let mut snapshot = v.tables.get(id).unwrap();
+    snapshot.base_revision = 1;
+    snapshot.base_v3 = Some(
+        serde_json::from_value(json!({
+            "metadataKeyVersion":1,"contentRef":null,"contentKeyVersion":null,"length":null
+        }))
+        .unwrap(),
+    );
+    let op = store::Op::Restore(vec![(id.into(), Some(snapshot.clone()))]);
+    v.tables
+        .transact_remote::<()>(store::Plan::new(op), &[], |_| {})
+        .unwrap();
+    assert_eq!(v.apply(false), Ok(0));
+    assert_eq!(v.files.borrow()[PATH], "local");
+    assert_eq!(v.tables.get(id), Some(snapshot));
+    assert_eq!(v.writes.get(), 0);
+}
+
+#[test]
+fn legacy_config_restore_cannot_delete_or_overwrite_a_different_local_owner() {
+    for deleted in [true, false] {
+        let v = Vault::default();
+        v.files.borrow_mut().insert(PATH.into(), "local".into());
+        apply(&v.tables, json!({"applyRemote":{
+            "entryId":"a","path":PATH,"revision":2,"deleted":deleted,
+            "hash":(!deleted).then_some("new"),"blobId":(!deleted).then_some("new-blob"),"updatedAt":2
+        }})).unwrap();
+        apply(
+            &v.tables,
+            json!({"applyLocal":{
+                "entryId":"b","path":PATH,"deleted":false,"hash":"local","updatedAt":3
+            }}),
+        )
+        .unwrap();
+        let previous = v.tables.get("b");
+        assert_eq!(v.apply(false), Ok(0));
+        assert_eq!(v.files.borrow()[PATH], "local");
+        assert_eq!(v.tables.get("b"), previous);
+        assert_eq!(v.writes.get(), 0);
     }
 }
 

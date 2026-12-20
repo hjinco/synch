@@ -1,5 +1,5 @@
-// @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+/** @jest-environment jsdom */
+import { describe, expect, it } from "bun:test";
 import type { Plugin } from "obsidian";
 import { t } from "../../i18n";
 

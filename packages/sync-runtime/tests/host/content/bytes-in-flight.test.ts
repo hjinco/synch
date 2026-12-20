@@ -1,5 +1,5 @@
-import { createBytesInFlightBudget } from "@synch/sync-runtime/content";
-import { expect, it, vi } from "vitest";
+import { createBytesInFlightBudget } from "@synch/sync-runtime/testing";
+import { expect, it, vi } from "bun:test";
 import { createTestContentRuntime, holdFileRead } from "../../support/fixtures/content-runtime";
 
 it("rejects queued and future file reads with the original JS disposal error", async () => {
@@ -49,4 +49,25 @@ it("isolates equal limits and keeps a borrowed budget usable after one host clos
   await expect(queued).resolves.toEqual(expect.any(String));
   expect(read).toHaveBeenCalledOnce();
   shared.dispose();
+});
+
+it("bounds a whole-file read on a shared v2 budget and rejects growth before hashing", async () => {
+  const budget = createBytesInFlightBudget(2);
+  const runtime = createTestContentRuntime({ byteBudget: budget });
+  const hash = vi.spyOn(runtime, "hashAndReturnBytes");
+  const read = vi.fn(async () => new Uint8Array(2));
+  try {
+    for (const size of [3, 1.5, -1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(runtime.hashFile(size, read)).rejects.toThrow();
+    }
+    expect(read).not.toHaveBeenCalled();
+    await expect(runtime.hashFile(1, read)).rejects.toThrow("exceeds");
+    const view = new Uint8Array(64).subarray(1, 3);
+    await expect(runtime.hashFile(2, async () => view)).rejects.toThrow("exceeds");
+    expect(hash).not.toHaveBeenCalled();
+    await expect(runtime.hashFile(2, read)).resolves.toEqual(expect.any(String));
+    expect(hash).toHaveBeenCalledOnce();
+  } finally {
+    budget.dispose();
+  }
 });

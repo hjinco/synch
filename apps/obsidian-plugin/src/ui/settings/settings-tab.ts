@@ -12,14 +12,13 @@ import {
 } from "./setting-definitions";
 import type {
   StorageRowSettingControls,
-  SyncDiagnosticsSettingControls,
   SyncRowSettingControls,
 } from "./sections";
 
 export class SynchSettingTab extends PluginSettingTab {
+  private readonly manifest: Plugin["manifest"];
   private syncRowControls: SyncRowSettingControls | null = null;
   private storageRowControls: StorageRowSettingControls | null = null;
-  private syncDiagnosticsControls: SyncDiagnosticsSettingControls | null = null;
   private serverVersion = new ServerVersionRow();
   private showSelfHostedServerUrl: boolean | null = null;
 
@@ -29,6 +28,7 @@ export class SynchSettingTab extends PluginSettingTab {
     private readonly controller: SynchSettingsController,
   ) {
     super(app, plugin);
+    this.manifest = plugin.manifest;
   }
 
   getSettingDefinitions(): SettingDefinitionItem<SynchSettingControlKey>[] {
@@ -38,7 +38,6 @@ export class SynchSettingTab extends PluginSettingTab {
     // their controls from their render callbacks.
     this.syncRowControls = null;
     this.storageRowControls = null;
-    this.syncDiagnosticsControls = null;
     return buildSynchSettingDefinitions(this.createDefinitionsHost());
   }
 
@@ -63,7 +62,7 @@ export class SynchSettingTab extends PluginSettingTab {
   }
 
   /**
-   * These events only affect in-place widgets (sync status, diagnostics log).
+   * These events only affect in-place widgets (sync status, storage, file size warnings).
    * When the corresponding controls are not rendered — settings closed, or
    * the section is absent — the event is dropped: the widgets read fresh
    * state on the next render, and none of these events change the setting
@@ -81,16 +80,12 @@ export class SynchSettingTab extends PluginSettingTab {
       case "file-size-blocked-changed":
         this.refreshFileSizeBlockedWarning();
         return;
-      case "sync-log-changed":
-        this.syncDiagnosticsControls?.refreshSyncLogs();
-        return;
     }
   }
 
   hide(): void {
     this.syncRowControls = null;
     this.storageRowControls = null;
-    this.syncDiagnosticsControls = null;
     this.serverVersion = new ServerVersionRow();
     super.hide();
   }
@@ -98,6 +93,7 @@ export class SynchSettingTab extends PluginSettingTab {
   private createDefinitionsHost(): SynchSettingDefinitionsHost {
     return {
       app: this.app,
+      manifest: this.manifest,
       serverVersion: this.serverVersion,
       controller: this.controller,
       showSelfHostedServerUrl: this.showSelfHostedServerUrl,
@@ -110,9 +106,6 @@ export class SynchSettingTab extends PluginSettingTab {
       },
       setStorageRowControls: (controls) => {
         this.storageRowControls = controls;
-      },
-      setSyncDiagnosticsControls: (controls) => {
-        this.syncDiagnosticsControls = controls;
       },
     };
   }

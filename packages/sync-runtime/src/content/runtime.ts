@@ -1,4 +1,4 @@
-import { SharedBudget, hashLocalFile } from "../wasm/bindings.js";
+import { SharedBudget } from "../wasm/bindings.js";
 import {
   type HashedBytes,
   type SyncContentHasher,
@@ -14,8 +14,29 @@ export function createBytesInFlightBudget(limit?: number): SharedBudget {
   return new SharedBudget(limit);
 }
 
+/** A detached snapshot. The shared Rust budget owns the live limits. */
+export interface ResourceLimits {
+  readonly bytes: number;
+  readonly protectedBytes: number;
+  readonly initialBlocks: number;
+  readonly maxBlocks: number;
+  readonly lookahead: number;
+  readonly cpuJobs: number;
+  readonly diskReads: number;
+  readonly httpRequests: number;
+}
+
+// A borrower cannot resize an existing queue or safely ignore a stricter cap.
+export function checkBorrowedBudget(budget: SharedBudget, maximum?: number): void {
+  if (maximum === undefined) return;
+  const limits = budget.fixedLimits;
+  if (limits && (!Number.isSafeInteger(maximum) || maximum < limits.bytes)) {
+    throw new TypeError("The shared fixed budget requires a compatible byte limit.");
+  }
+}
+
 export interface LocalReader {
-  hashListed(handle: number): Promise<string>;
+  hashListed(handle: number, limit?: number): Promise<string>;
 }
 
 export interface SyncContentRuntimeDeps {
@@ -41,11 +62,12 @@ export class SyncContentRuntime {
   private readonly ownsByteBudget: boolean;
   private disposed = false;
 
-  constructor(options: SyncContentRuntimeOptions = {}) {
-    this[runtimeBudget] = options.byteBudget ?? createBytesInFlightBudget(options.maxBytesInFlight);
-    this.ownsHasher = !options.hasher;
-    this.ownsByteBudget = !options.byteBudget;
-    this.hasher = options.hasher ?? createDefaultSha256ContentHasher();
+  constructor({ byteBudget, maxBytesInFlight, hasher }: SyncContentRuntimeOptions = {}, Budget = SharedBudget) {
+    if (byteBudget) checkBorrowedBudget(byteBudget, maxBytesInFlight);
+    this[runtimeBudget] = byteBudget ?? new Budget(maxBytesInFlight);
+    this.ownsHasher = !hasher;
+    this.ownsByteBudget = !byteBudget;
+    this.hasher = hasher ?? createDefaultSha256ContentHasher();
   }
 
   async hash(bytes: Uint8Array): Promise<string> {
@@ -54,12 +76,6 @@ export class SyncContentRuntime {
 
   async hashAndReturnBytes(bytes: Uint8Array): Promise<HashedBytes> {
     return await this.hasher.hashAndReturnBytes(bytes);
-  }
-
-  async hashFile(size: number, readBytes: () => Promise<Uint8Array>) {
-    return hashLocalFile(this[runtimeBudget], {
-      hashListed: async () => (await this.hashAndReturnBytes(await readBytes())).hash,
-    }, size);
   }
 
   async dispose(): Promise<void> {

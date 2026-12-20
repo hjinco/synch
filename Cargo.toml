@@ -1,12 +1,35 @@
 [workspace]
 members = [
     "crates/sync-platform",
+    "crates/sync-resources",
+    "crates/sync-content",
+    "crates/sync-merge",
+    "crates/sync-rules",
+    "crates/sync-vault-io",
+    "crates/sync-vault-store",
+    "crates/sync-protocol",
+    "crates/sync-diagnostics",
     "crates/sync-runtime",
     "crates/sync-runtime-wasm",
     "crates/sync-native",
     "crates/vault-crypto",
 ]
 resolver = "3"
+
+[profile.test]
+# Keep file and line numbers in backtraces without full debug symbols.
+debug = "line-tables-only"
+
+# Large encrypted fixtures exercise these primitives repeatedly. Keep the
+# workspace crates unoptimized for quick rebuilds and retain debug assertions.
+[profile.test.package.aes]
+opt-level = 2
+
+[profile.test.package.polyval]
+opt-level = 2
+
+[profile.test.package.sha2]
+opt-level = 2
 
 [profile.release]
 lto = true

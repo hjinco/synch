@@ -1,11 +1,11 @@
-import { createTestSyncStore } from "../support";
+import { createSyncEngine, createTestSyncStore } from "../support";
 import { SyncRealtimeClient, createRealtimeSession } from "../support/integration";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { SyncRuntime, type SyncRuntimeDeps } from "@synch/sync-runtime";
 import { testPlatform } from "../support/platform";
 
 describe("SyncRuntime", () => {
-  const runtimes: SyncRuntime[] = [];
+  const runtimes: Pick<SyncRuntime, "dispose">[] = [];
 
   function createRuntime(overrides: Partial<SyncRuntimeDeps> = {}) {
     const runtime = new SyncRuntime({
@@ -26,7 +26,8 @@ describe("SyncRuntime", () => {
   });
 
   it("reports the scan before opening a one-shot connection", async () => {
-    const runtime = createRuntime();
+    const runtime = createSyncEngine(testPlatform());
+    runtimes.push(runtime);
     await runtime.attachVault(createTestSyncStore(), "vault-1");
     const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(
       createRealtimeSession({ pages: [{ cursor: 0, commits: [], hasMore: false }] }),

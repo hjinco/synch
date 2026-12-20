@@ -1,5 +1,5 @@
 import { useTestTimers } from "../../support/clock/timers";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { it } from "./helpers";
 
 describe("SyncRuntime local changes", () => {

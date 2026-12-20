@@ -1,5 +1,6 @@
 use js_sys::{Error, Promise, Uint8Array};
 use sync_platform::{AES_GCM_NONCE_BYTES, Bytes, Crypto};
+use sync_resources::memory::Hold;
 use sync_runtime::crypto;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
@@ -44,10 +45,17 @@ impl Bytes for JsBytes {
     fn len(&self) -> usize {
         self.0.length() as usize
     }
+    fn capacity_bytes(&self) -> u64 {
+        self.0.buffer().byte_length() as u64
+    }
     fn read(&self, offset: usize, out: &mut [u8]) {
         self.0
             .subarray(offset as u32, (offset + out.len()) as u32)
             .copy_to(out);
+    }
+    fn copy_range(&self, offset: usize, length: usize) -> Self {
+        // Keep block copies out of Wasm linear memory.
+        Self(self.0.slice(offset as u32, (offset + length) as u32))
     }
     fn from_vec(bytes: Vec<u8>) -> Self {
         Self(Uint8Array::from(bytes.as_slice()))
@@ -62,8 +70,14 @@ fn array(bytes: &[u8]) -> Uint8Array {
     Uint8Array::from(bytes)
 }
 
+async fn wait_crypto(promise: Result<Promise, JsValue>) -> Result<JsValue, JsValue> {
+    Hold::current()
+        .until(JsFuture::from(promise?), wasm_bindgen_futures::spawn_local)
+        .await
+}
+
 async fn bytes(promise: Result<Promise, JsValue>) -> Result<JsBytes, JsValue> {
-    JsFuture::from(promise?)
+    wait_crypto(promise)
         .await?
         .dyn_into()
         .map(JsBytes)
@@ -77,7 +91,7 @@ impl Crypto for CryptoHost {
     type Key = JsValue;
 
     async fn derive_aes_key(&self, secret: &JsValue, info: &str) -> Result<JsValue, JsValue> {
-        JsFuture::from(self.js_derive_aes_key(secret, info)?).await
+        wait_crypto(self.js_derive_aes_key(secret, info)).await
     }
     async fn seal(
         &self,

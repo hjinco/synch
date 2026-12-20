@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, vi } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { queueNewFile } from "../support/fixtures/sync";
 import { createVaultAdapter } from "../support/scenarios/pull";

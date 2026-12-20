@@ -105,6 +105,7 @@ pub(crate) async fn isolated<I: Isolated, T>(
     events.socket.replace(Some(socket.clone()));
     let result = async {
         check()?;
+        socket.negotiated()?;
         if cursor > socket.cursor()? {
             return Err(io.mismatch(if replica { REPLICA_MISMATCH } else { MISMATCH }));
         }

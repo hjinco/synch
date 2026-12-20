@@ -1,6 +1,6 @@
 import type { SyncRealtimeCallbacks } from "../../support/remote/session-contracts";
 import { useTestTimers } from "../../support/clock/timers";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { SyncRealtimeError } from "../../../src/transport/realtime/contracts";
 import { createRealtimeClient, createToken, it } from "./helpers";
 

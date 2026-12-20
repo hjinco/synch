@@ -1,0 +1,23 @@
+[package]
+name = "sync-vault-io"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# The runtime exercises its workflows against the same in-memory writer.
+test-support = []
+
+[dependencies]
+sync-content = { path = "../sync-content" }
+sync-platform = { path = "../sync-platform" }
+sync-resources = { path = "../sync-resources" }
+sync-rules = { path = "../sync-rules" }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+sha2 = "0.10"
+sync-platform = { path = "../sync-platform", features = ["native-crypto"] }
+zeroize = "1"

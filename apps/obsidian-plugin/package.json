@@ -1,13 +1,14 @@
 {
   "name": "@synch/obsidian-plugin",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "End-to-end encrypted sync for Obsidian vaults.",
   "main": "main.js",
   "scripts": {
-    "dev": "node ../../scripts/build-sync-wasm.mjs && node esbuild.config.mjs",
-    "build": "node ../../scripts/build-sync-wasm.mjs && pnpm run build:bundle",
-    "build:bundle": "node ../../node_modules/typescript/bin/tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
+    "bench:wasm": "bun --preload ./test/environment.mjs ./test/wasm-scan.ts",
+    "dev": "node ../../scripts/build-sync-wasm.mjs --production && node esbuild.config.mjs",
+    "build": "node ../../scripts/build-sync-wasm.mjs --production && pnpm run build:bundle",
+    "build:bundle": "pnpm run typecheck:src && node esbuild.config.mjs production",
     "lint": "cd ../.. && eslint apps/obsidian-plugin/src packages/sync-client/src packages/sync-runtime/src packages/sync-transport/src packages/vault-crypto/src --max-warnings=0",
     "lint:fix": "pnpm run lint --fix",
     "bump:version": "node scripts/bump-release-version.mjs",
@@ -15,9 +16,10 @@
     "release-notes:reset": "node scripts/reset-release-notes.mjs",
     "sync:metadata": "node scripts/sync-release-metadata.mjs",
     "release:prepare": "pnpm run sync:metadata && pnpm run build",
-    "test": "vitest --config vitest.config.mts",
-    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit --skipLibCheck && pnpm run typecheck:tests",
-    "typecheck:tests": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.test.json"
+    "test": "bun test --preload ../../scripts/test-setup.mjs --parallel=4 --tsconfig-override ./tsconfig.test.json --preload ./test/environment.mjs --preload ./test/setup.ts ./src",
+    "typecheck": "pnpm run typecheck:src && pnpm run typecheck:tests",
+    "typecheck:src": "bun check --noEmit --skipLibCheck",
+    "typecheck:tests": "bun check --noEmit -p tsconfig.test.json"
   },
   "devDependencies": {
     "@codemirror/state": "6.5.0",
@@ -32,7 +34,7 @@
     "obsidian": "^1.13.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.75.0",
-    "vitest": "^5.1.2"
+    "bun-types": "1.5.0"
   },
   "dependencies": {
     "@synch/sync-client": "workspace:*",

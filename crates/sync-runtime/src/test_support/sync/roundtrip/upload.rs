@@ -1,5 +1,6 @@
 use super::*;
-use push::payload::{Host, Uploaded};
+use push::v2::payload::{ContentHost, Host, Uploaded};
+use sync_content::ports;
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum StatSource {
@@ -21,26 +22,23 @@ pub(super) struct Session<'a> {
     pub live: Option<Rc<replica::Server>>,
     pub writer: &'a Disk,
 }
-impl sync_platform::Content for &Device {
-    type Error = String;
-    type Bytes = Vec<u8>;
-    type Reservation = encrypted::Reservation;
-    type Transfer = ();
-    fn retain(&self, r: &Self::Reservation, bytes: f64) -> Result<()> {
-        r.retain(bytes)
-    }
-    fn release(&self, r: &Self::Reservation) {
-        r.release()
-    }
+impl ports::Read for &Device {
     async fn read(&self, p: &str) -> Result<Vec<u8>> {
         self.reading.wait().await;
         self.upload_reads.set(self.upload_reads.get() + 1);
         let indexed = self.disk().indexed_path(p).ok_or("missing upload")?;
         Ok(self.disk().writer.files.borrow()[&indexed].clone())
     }
+}
+impl ports::Hash for &Device {
+    type Error = String;
+    type Bytes = Vec<u8>;
     async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
         Ok((disk::hash(&b), b))
     }
+}
+impl ports::Stages<String> for &Device {
+    type Transfer = ();
     async fn begin(&self, _: &(), stage: &str) -> Result<()> {
         if let Some(log) = &self.upload_log {
             log.stages.borrow_mut().push(format!("{stage} started"));
@@ -55,7 +53,8 @@ impl sync_platform::Content for &Device {
         Ok(())
     }
 }
-impl Host for &Device {
+
+impl ContentHost for &Device {
     type Crypto = TestCrypto;
     fn invalid(m: &str) -> String {
         m.into()
@@ -63,11 +62,21 @@ impl Host for &Device {
     fn cipher(&self) -> &Cipher<TestCrypto> {
         &self.disk().identity.as_ref().unwrap().cipher
     }
+    fn observe(&self, _: &Self::Transfer, _: f64) {}
+}
+impl Host for &Device {
+    type Reservation = encrypted::Reservation;
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation> {
         self.disk().budget().request(bytes).await
     }
-    fn observe(&self, _: &Self::Transfer, _: f64) {}
-    async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &Self::Transfer) -> Result<Uploaded> {
+    async fn upload(
+        &self,
+        id: &str,
+        _: &str,
+        b: Vec<u8>,
+        _hold: crate::memory::Hold,
+        _: &Self::Transfer,
+    ) -> Result<Uploaded> {
         if let Some(log) = &self.upload_log {
             log.stages.borrow_mut().push("upload".into());
         }
@@ -77,7 +86,7 @@ impl Host for &Device {
         if self.live.quota_exceeded.get() {
             return Ok(Uploaded::Quota);
         }
-        self.remote.blobs.borrow_mut().insert(id.into(), b.clone());
+        self.remote.blobs.borrow_mut().insert(id.into(), b);
         Ok(Uploaded::Ready)
     }
     fn retry_cache(&self) -> &crate::memory::RetryCache<Vec<u8>, String> {
@@ -92,7 +101,7 @@ impl push::storage::Backend for Disk {
         self.tables()
     }
     async fn states(&self, ids: &[&str]) -> Result<Vec<Option<store::StateRow>>> {
-        self.acceptance_read.wait().await;
+        self.gates.acceptance_read.wait().await;
         store::states(self.tables(), ids).await
     }
 }
@@ -128,13 +137,14 @@ impl workspace::Files for Disk {
         Ok(self.indexed_path(p).map(|_| p.into()))
     }
     async fn copy(&self, path: &str) -> Result<String> {
-        crate::vault::conflict_copy(&self.writer, path, TEST_TIME, "copy", async || {
+        sync_vault_io::conflict_copy(&self.writer, path, TEST_TIME, "copy", async || {
             Ok(self.writer.files.borrow()[path].clone())
         })
         .await
     }
     fn conflict(&self, id: &str, _: crate::Operation, _: &str, copy: Option<&str>) -> Result<()> {
-        self.push_copies
+        self.trace
+            .push_copies
             .borrow_mut()
             .push((id.into(), copy.map(str::to_owned)));
         Ok(())
@@ -215,12 +225,18 @@ impl<'a> adapter::Host for Session<'a> {
         "stalled".into()
     }
     type Payload = Vec<Value>;
-    fn encode(&self, rows: &[push::commit::WireMutation<'_>]) -> Result<Vec<Value>> {
+    fn encode_v2(&self, rows: &[push::v2::WireMutation<'_>]) -> Result<Vec<Value>> {
         rows.iter()
             .map(|row| serde_json::to_value(row).map_err(|e| e.to_string()))
             .collect()
     }
-    async fn send(&self, rows: Vec<Value>) -> Result<Vec<push::commit::Reply>> {
+    async fn send(
+        &self,
+        request: crate::realtime::Request,
+        rows: Vec<Value>,
+    ) -> Result<Vec<push::commit::Reply>> {
+        use crate::realtime::{Request, V2Request};
+        assert_eq!(request, Request::V2(V2Request::CommitMany));
         if self
             .live
             .as_ref()

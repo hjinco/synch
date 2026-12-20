@@ -10,15 +10,19 @@ use crate::{
     operations::FileOperation,
     pull::{self, *},
     scheduler::connection::{Host as Connection, Socket},
-    store::{self, Query},
 };
-use serde::de::DeserializeOwned;
+use sync_vault_store::{self as store, read};
 
 pub trait PullStore: SessionStore {
     async fn markers(&self) -> Result<Vec<Marker>, Self::Error>;
     async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, Self::Error>;
 
     async fn save(&self, files: &[Marker]) -> Result<(), Self::Error>;
+    /// Save only the marker. V3 verifies the installed path against its
+    /// base before a move, including when v2 installed the source.
+    async fn save_selection(&self, files: &[Marker]) -> Result<(), Self::Error> {
+        self.save(files).await
+    }
     async fn remove(&self, ids: &[String]) -> Result<(), Self::Error>;
 }
 
@@ -90,6 +94,7 @@ pub trait PullPlatform: Sized {
     type Run: SessionFiles<Store = Self::Store> + Connection<Error = Self::Error>;
     type Content: payload::Host<Error = Self::Error>;
     type Target: Apply<Error = Self::Error, Content = Self::Content>;
+    fn socket(&self) -> &<Self::Run as Connection>::Socket;
     fn options(&self) -> Options;
     async fn authorize(&self) -> Result<String, Self::Error>;
     async fn list(&self, request: &Request) -> Result<Page, Self::Error>;
@@ -141,13 +146,7 @@ pub struct PullWorkspace<P: PullPlatform> {
 }
 impl<P: PullPlatform> PullWorkspace<P> {
     fn target(&self, slot: usize) -> Result<P::Target, P::Error> {
-        Ok(self.io.target(
-            &self.files,
-            payload::PreparedSlot {
-                content: self.payloads()?.clone(),
-                slot,
-            },
-        ))
+        Ok(self.io.target(&self.files, self.payloads()?.prepared(slot)))
     }
     pub fn open(
         io: P,
@@ -194,17 +193,12 @@ impl<P: PullPlatform> Lookup for PullWorkspace<P> {
     }
 }
 impl<P: PullPlatform> QueryStore for PullWorkspace<P> {
-    async fn remotes(&self) -> Result<Vec<Row>, P::Error> {
-        store::remote_rows(self.files.store.tables())
-            .await
-            .map_err(Into::into)
-    }
-    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>, P::Error> {
+    async fn local_at(&self, path: &str) -> Result<Option<store::Row>, P::Error> {
         store::local_at(self.files.store.tables(), path)
             .await
             .map_err(Into::into)
     }
-    async fn query<T: DeserializeOwned>(&self, q: Query) -> Result<T, P::Error> {
+    async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output, P::Error> {
         store::query(self.files.store.tables(), q)
             .await
             .map_err(Into::into)
@@ -238,6 +232,8 @@ impl<P: PullPlatform> ContentSource for PullWorkspace<P> {
 }
 impl<P: PullPlatform> Listing for PullWorkspace<P> {
     async fn authorize(&self) -> Result<(), P::Error> {
+        // Recovery may have suspended while the original session closed.
+        self.io.socket().negotiated()?;
         self.content.authorize(self.io.authorize().await?)
     }
     async fn list(&self, request: &Request) -> Result<Page, P::Error> {

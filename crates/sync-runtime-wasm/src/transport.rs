@@ -1,6 +1,7 @@
 use crate::local::encode;
 use js_sys::JsString;
-use sync_runtime::{transfer::Direction, transport};
+use sync_resources::transfer::Direction;
+use sync_runtime::transport;
 use wasm_bindgen::prelude::*;
 
 // Reject malformed identifiers before wasm-bindgen can replace them with U+FFFD.
@@ -16,6 +17,24 @@ pub fn socket_defaults() -> Result<JsValue, JsValue> {
     encode(&transport::SOCKET)
 }
 
+// Global handshake floor, independent of the self-hosted notice.
+#[wasm_bindgen(js_name = minimumApiVersion)]
+pub fn minimum_api_version() -> Option<String> {
+    sync_runtime::realtime::MIN_SUPPORTED_API_VERSION.map(str::to_owned)
+}
+
+#[wasm_bindgen(js_name = serverUpgradeDeadline)]
+pub fn server_upgrade_deadline() -> Option<String> {
+    sync_runtime::realtime::server_upgrade_deadline().map(str::to_owned)
+}
+
+// The same hostname classifier drives settings and both realtime clients.
+#[wasm_bindgen(js_name = isManagedSyncHost)]
+pub fn is_managed_sync_host(hostname: &str) -> bool {
+    use sync_runtime::realtime::Deployment;
+    Deployment::from_hostname(Some(hostname)) == Deployment::Managed
+}
+
 #[wasm_bindgen(js_name = socketUrl)]
 pub fn socket_url(base: &JsString, vault: &JsString) -> Result<String, JsValue> {
     transport::socket_url(&identifier(base)?, &identifier(vault)?)
@@ -24,7 +43,7 @@ pub fn socket_url(base: &JsString, vault: &JsString) -> Result<String, JsValue> 
 
 #[wasm_bindgen(js_name = blobPath)]
 pub fn blob_path(vault: &JsString, blob: &JsString) -> Result<String, JsValue> {
-    Ok(transport::blob_path(
+    Ok(transport::v2::blob_path(
         &identifier(vault)?,
         &identifier(blob)?,
     ))
@@ -45,7 +64,7 @@ pub fn blob_error(
         "download" => Direction::Download,
         _ => return Err(js_sys::TypeError::new("Invalid blob transfer direction").into()),
     };
-    encode(&transport::blob_error(
+    encode(&transport::v2::blob_error(
         direction,
         status,
         error.as_deref(),

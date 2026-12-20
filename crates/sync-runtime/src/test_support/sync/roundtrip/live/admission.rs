@@ -148,10 +148,6 @@ fn a_stopped_handshake_closes_before_paused_history_opens() {
 
 #[test]
 fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes() {
-    use crate::{
-        test_support::transfers::{Log, Runtime},
-        transfer::Driver,
-    };
     async {
         let (a, _) = pair();
         let engine = a.engine.clone();
@@ -159,12 +155,11 @@ fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes(
         socket.opening.close();
         let mut replica = Box::pin(engine.pull_only(a.replica_session(&socket)).unwrap());
         assert!(replica.as_mut().now_or_never().is_none());
-        let executor = Runtime::default();
-        let transfers = Driver::new(executor.clone());
+        let mut executor = sync_native::Executor::default();
+        let transfers = crate::transfer::Driver::new(executor.tasks(|| "closed", |_| false));
         let mut downloads: Vec<_> = (0..9)
             .map(|id| {
-                let mut download =
-                    Box::pin(transfers.download(Log::default(), async move { Ok(vec![id]) }));
+                let mut download = Box::pin(transfers.download((), async move { Ok(vec![id]) }));
                 assert!(download.as_mut().now_or_never().is_none());
                 download
             })
@@ -178,13 +173,11 @@ fn shutdown_cancels_replica_and_queued_transfers_then_joins_io_and_local_writes(
         assert!(engine.core.check_open().is_err());
         assert_eq!(downloads.pop().unwrap().await, Err("closed"));
         assert_eq!(
-            transfers
-                .download(Log::default(), async { Ok(vec![]) })
-                .await,
+            transfers.download((), async { Ok(vec![]) }).await,
             Err("closed")
         );
         assert!(shutdown.as_mut().now_or_never().is_none());
-        executor.drain();
+        executor.run(transfers.close());
         for (id, download) in downloads.into_iter().enumerate() {
             assert_eq!(download.await.unwrap(), [id as u8]);
         }
@@ -231,7 +224,7 @@ fn disposal_during_required_scan_prevents_restore() {
         let (a, _) = pair();
         a.select(selection::DeviceRules::WithoutPdf);
         a.disk().put("note.md", "new");
-        a.disk().scan_read.close();
+        a.disk().gates.scan_read.close();
         let mut restore = Box::pin(operations::history_mutation(&a, async |_| -> Result<()> {
             panic!("restore started after disposal")
         }));
@@ -241,7 +234,7 @@ fn disposal_during_required_scan_prevents_restore() {
             .core
             .scheduler
             .shutdown(|| async { Ok::<_, String>(()) }, async || Ok(()));
-        a.disk().scan_read.open();
+        a.disk().gates.scan_read.open();
         assert!(restore.await.unwrap_err().contains("disposed"));
         shutdown.await.unwrap();
         assert!(
@@ -450,7 +443,7 @@ fn scheduled_batch_cannot_transfer_or_resolve_a_stale_revision_after_reattachmen
         assert!(Driver::push(&a, &old, 0, vec![]).await.is_err());
         assert_eq!(a.cursor(), 0);
         assert_eq!(a.remote.uploads.get(), 0);
-        assert!(a.vault.requests.borrow().is_empty());
+        assert!(a.vault.trace.requests.borrow().is_empty());
         let next = Driver::connect(&a).await.unwrap().unwrap();
         assert_eq!(Driver::base(&a, &next, &id).await.unwrap(), Some(0));
     });
@@ -462,14 +455,14 @@ fn queued_scan_retries_interrupted_recovery_before_listing_files() {
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.disk().put("note.md", "pending");
-        a.disk().interrupt_restore.set(true);
+        a.disk().fail.interrupt_restore.set(true);
         let first = queue_scan(&a).unwrap();
         let mut next = Box::pin(queue_scan(&a).unwrap());
         assert!(next.as_mut().now_or_never().is_none());
         assert_eq!(first.await.err().as_deref(), Some("interrupted"));
         assert!(a.vault.mutations().await.unwrap().is_empty());
         next.await.unwrap();
-        assert_eq!(a.disk().restore_attempts.get(), 2);
+        assert_eq!(a.disk().trace.restore_attempts.get(), 2);
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
     });
 }
@@ -489,9 +482,9 @@ fn reattachment_during_scan_or_authorization_stops_both_directions_before_networ
                 let gate = if scanning {
                     a.disk().put("scan.md", "scan");
                     a.select(selection::DeviceRules::WithoutPdf);
-                    &a.disk().scan_read
+                    &a.disk().gates.scan_read
                 } else {
-                    &a.vault.authorizing
+                    &a.vault.gates.authorizing
                 };
                 let run = async || {
                     if push {
@@ -507,7 +500,7 @@ fn reattachment_during_scan_or_authorization_stops_both_directions_before_networ
                 reattach(&a);
                 gate.open();
                 assert_eq!(work.await.unwrap_err(), "store changed");
-                assert!(a.vault.requests.borrow().is_empty());
+                assert!(a.vault.trace.requests.borrow().is_empty());
                 assert_eq!(a.remote.uploads.get(), uploads);
                 assert_eq!(a.cursor(), 0);
 
@@ -529,7 +522,7 @@ fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
     crate::test_support::run_ready(async {
         let (a, _) = pair();
         a.disk().put("note.md", "pending");
-        a.disk().scan_read.close();
+        a.disk().gates.scan_read.close();
         let mut scan = Box::pin(queue_scan(&a).unwrap());
         assert!(scan.as_mut().now_or_never().is_none());
         let released = Cell::new(false);
@@ -546,10 +539,125 @@ fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
             queue_scan(&a).err().as_deref(),
             Some("Sync runtime is disposed.")
         );
-        a.disk().scan_read.open();
+        a.disk().gates.scan_read.open();
         assert_eq!(scan.await.unwrap().files_queued_for_upsert, 1);
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
         shutdown.await.unwrap();
         assert!(released.get());
     });
+}
+
+#[test]
+fn closed_socket_stops_queued_transfers_before_the_host_can_request_credentials() {
+    use crate::scheduler::connection::Socket;
+    let (mut device, _) = pair();
+    let socket = replica::Server::at_cursor(0);
+    let policy = operations::FileOperation::new(&replay::Host(device.engine.clone()), true);
+    let uploads = device
+        .session
+        .upload_content(&socket, VAULT_ID.into(), policy.clone())
+        .unwrap();
+    let downloads = device.session.pull_downloads(&socket, policy).unwrap();
+    let mut put = Box::pin(
+        uploads.upload("blob", "note.md", vec![1], (), async |_, _, _, _| {
+            panic!("stale upload requested credentials")
+        }),
+    );
+    let mut get = Box::pin(downloads.download(
+        VAULT_ID,
+        "blob",
+        (),
+        async |_, _| -> Result<Vec<u8>> { panic!("stale download requested credentials") },
+    ));
+    assert!(put.as_mut().now_or_never().is_none());
+    assert!(get.as_mut().now_or_never().is_none());
+    socket.close().unwrap();
+    assert_eq!(device.executor.run(put).unwrap_err(), "socket closed");
+    assert_eq!(device.executor.run(get).unwrap_err(), "socket closed");
+}
+
+#[test]
+fn auxiliary_downloads_recheck_the_original_attachment_in_queue_and_before_retry() {
+    use crate::{
+        realtime::{ReadSource, SyncProtocol},
+        transport::DownloadRequest,
+    };
+
+    for source in [
+        ReadSource::Standalone,
+        ReadSource::Session(SyncProtocol::V2),
+    ] {
+        let (a, _) = pair();
+        let a = Rc::new(a);
+        let mut executor = sync_native::Executor::default();
+        let transfers = crate::transfer::Driver::new(executor.tasks(|| "closed".into(), |_| false));
+        if matches!(source, ReadSource::Standalone) {
+            assert!(
+                a.engine
+                    .auxiliary_downloads(&transfers, a.engine.core.scheduler.watch_store(), source)
+                    .is_err()
+            );
+            a.start_connected().now_or_never().unwrap().unwrap();
+        }
+        let open = || {
+            if matches!(source, ReadSource::Standalone) && a.engine.links.session().is_none() {
+                crate::scheduler::Driver::connect(a.as_ref())
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+            }
+            a.engine
+                .auxiliary_downloads(&transfers, a.engine.core.scheduler.watch_store(), source)
+                .unwrap()
+        };
+        let downloads = open();
+        let mut queued =
+            Box::pin(
+                downloads.download("vault", "id", (), async |_, _| -> Result<Vec<u8>> {
+                    panic!("a queued GET must not reach a replacement store")
+                }),
+            );
+        assert!(queued.as_mut().now_or_never().is_none());
+        reattach(&a);
+        assert_eq!(
+            executor.run(queued).unwrap_err(),
+            scheduler::SESSION_STORE_CHANGED
+        );
+
+        let downloads = open();
+        let device = a.clone();
+        let retried = executor.run(downloads.download(
+            "vault",
+            "a/b",
+            (),
+            async move |request, check| -> Result<Vec<u8>> {
+                assert_eq!(
+                    request,
+                    DownloadRequest::V2Blob {
+                        vault: "vault".into(),
+                        id: "a/b".into()
+                    }
+                );
+                check()?;
+                reattach(&device);
+                check()?;
+                panic!("a refreshed token must not authorize the old GET")
+            },
+        ));
+        assert_eq!(retried.unwrap_err(), scheduler::SESSION_STORE_CHANGED);
+        let data = executor.run(open().download("vault", "id", (), async |_, check| {
+            check()?;
+            Ok(vec![1u8])
+        }));
+        assert_eq!(data.unwrap(), [1]);
+        assert_eq!(
+            a.live.opens.get(),
+            if matches!(source, ReadSource::Standalone) {
+                3
+            } else {
+                0
+            }
+        );
+    }
 }

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "bun:test";
 import { resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
 import { SynchSubscriptionService } from "./subscription-service";
 

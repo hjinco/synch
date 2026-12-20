@@ -1,0 +1,203 @@
+//! Compute all scan writes without touching the host. Acquire the complete
+//! lock set against the original scan watch before committing any of them.
+use super::{BATCH, Entry, Scan, server_backed};
+use crate::{
+    coordinator::{Resources, Watch},
+    local::events::Events,
+};
+use std::collections::{HashMap, HashSet};
+use sync_vault_store::{Op, PushWrite, Row, StateRow, Update};
+
+#[derive(Default)]
+pub(super) struct Changes {
+    updates: Vec<Update>,
+    canceled_settings: Vec<PushWrite>,
+    clear_local: Vec<String>,
+    canceled: Vec<(String, String)>,
+    baselines: Vec<Update>,
+    positions: HashMap<String, usize>,
+    displaced_paths: Vec<String>,
+}
+
+impl Entry {
+    fn paths(&self) -> impl Iterator<Item = &String> {
+        self.local
+            .iter()
+            .chain(&self.remote)
+            .filter_map(|row| row.path.as_ref())
+    }
+}
+
+impl Changes {
+    pub(super) fn push(&mut self, update: Update) {
+        self.updates.push(update);
+    }
+
+    pub(super) fn cancel_config_delete(&mut self, state: &StateRow) {
+        let mut next = state.clone();
+        next.dirty = None;
+        self.canceled_settings
+            .push(PushWrite::observed(Some(state.clone()), next.into(), false));
+    }
+
+    pub(super) fn cancel_delete(&mut self, entry: &Entry) {
+        if let Some(path) = entry
+            .remote
+            .as_ref()
+            .filter(|r| !r.deleted)
+            .and_then(|r| r.path.as_ref())
+            .filter(|p| !p.is_empty())
+        {
+            self.canceled.push((entry.entry_id.clone(), path.clone()));
+        }
+    }
+
+    pub(super) fn clear_pending(&mut self, entry: &Entry) {
+        self.displaced_paths.extend(entry.paths().cloned());
+        self.push(Update {
+            entry_id: entry.entry_id.clone(),
+            clear_dirty: true,
+            delete_entry: !server_backed(entry.remote.as_ref()),
+            ..Default::default()
+        });
+    }
+
+    pub(super) fn forget_local(&mut self, entry: &Entry) {
+        self.positions.remove(&entry.entry_id);
+        self.clear_local.push(entry.entry_id.clone());
+        self.clear_pending(entry);
+    }
+
+    /// Keep the original paths in the lock set even if selection discards
+    /// the row. Later edits to this entry belong in the same transaction.
+    pub(super) fn restore(&mut self, entry: &mut Entry, local: Option<Row>) {
+        self.displaced_paths.extend(entry.paths().cloned());
+        entry.local = local.clone();
+        entry.dirty = None;
+        entry.delete_path = None;
+        self.positions
+            .insert(entry.entry_id.clone(), self.baselines.len());
+        self.baselines.push(Update {
+            entry_id: entry.entry_id.clone(),
+            delete_entry: local.is_none(),
+            clear_dirty: local.is_some(),
+            local,
+            ..Default::default()
+        });
+    }
+
+    pub(super) fn removes_entry(&self, id: &str) -> bool {
+        self.positions
+            .get(id)
+            .is_some_and(|&i| self.baselines[i].delete_entry)
+    }
+
+    pub(super) fn plan(mut self, entries: &[Entry]) -> WritePlan {
+        if !self.canceled.is_empty() {
+            let queued: HashSet<_> = self
+                .updates
+                .iter()
+                .filter(|u| u.dirty.is_some())
+                .map(|u| &u.entry_id)
+                .collect();
+            self.canceled.retain(|(id, _)| !queued.contains(id));
+        }
+        // Merge before compacting baselines: positions refer to the original indices.
+        if !self.positions.is_empty() {
+            self.updates.retain_mut(|update| {
+                if let Some(&index) = self.positions.get(&update.entry_id) {
+                    merge_edit(&mut self.baselines[index], std::mem::take(update));
+                    return false;
+                }
+                true
+            });
+        }
+        self.baselines
+            .retain(|u| self.positions.contains_key(&u.entry_id));
+        let updates = self.baselines.iter().chain(&self.updates);
+        let mut ids: HashSet<_> = updates.clone().map(|u| u.entry_id.clone()).collect();
+        let mut paths = self.displaced_paths;
+        for write in &self.canceled_settings {
+            ids.insert(write.next.entry_id.clone());
+            paths.extend(write.next.base.path.iter().cloned());
+        }
+        if !ids.is_empty() {
+            for entry in entries.iter().filter(|e| ids.contains(&e.entry_id)) {
+                paths.extend(entry.paths().cloned());
+            }
+            paths.extend(updates.filter_map(|u| u.local.as_ref()?.path.clone()));
+        }
+        // Move rows into the write plan only after collecting the full lock set.
+        // Displaced owners must stay together even across a batch boundary.
+        let mut batches = Vec::with_capacity(self.updates.len().div_ceil(BATCH) + 1);
+        if !self.baselines.is_empty() {
+            batches.push(crate::mutation::reconcile(self.baselines));
+        }
+        let mut updates = self.updates.into_iter();
+        while updates.len() > 0 {
+            batches.push(crate::mutation::reconcile(updates.by_ref().take(BATCH)));
+        }
+        if !self.canceled_settings.is_empty() {
+            batches.push(Op::CommitPush(self.canceled_settings));
+        }
+        WritePlan {
+            resources: Resources {
+                entries: ids.into_iter().collect(),
+                paths,
+            },
+            clear_local: self.clear_local,
+            batches,
+            canceled: self.canceled,
+        }
+    }
+}
+
+fn merge_edit(base: &mut Update, update: Update) {
+    if update.local.is_some() {
+        base.local = update.local;
+    }
+    if update.dirty.is_some() {
+        base.dirty = update.dirty;
+        base.require_base_blob = update.require_base_blob;
+    }
+    base.clear_dirty |= update.clear_dirty;
+    base.delete_entry |= update.delete_entry;
+}
+
+pub(super) struct WritePlan {
+    resources: Resources,
+    clear_local: Vec<String>,
+    batches: Vec<Op>,
+    canceled: Vec<(String, String)>,
+}
+
+impl WritePlan {
+    pub(super) async fn commit<S: Scan>(
+        self,
+        io: &S,
+        watch: &Watch,
+        before_write: impl Fn() -> Result<(), S::Error>,
+    ) -> Result<Vec<(String, String)>, S::Error> {
+        if self.batches.is_empty() {
+            return Ok(self.canceled);
+        }
+        let _guard = watch
+            .acquire(&self.resources)
+            .await
+            .ok_or_else(|| io.stale())?;
+        let clears = self.clear_local.into_iter().map(Op::ClearLocal);
+        for (index, op) in clears.chain(self.batches).enumerate() {
+            // Each host transaction has ended. Retain the scan lock and recheck
+            // the attachment before issuing another write.
+            if index != 0 {
+                io.yield_if_needed().await?;
+            }
+            before_write()?;
+            io.local().commit(op).await?;
+        }
+        Ok(self.canceled)
+    }
+}
+
+#[cfg(test)]
+mod tests;

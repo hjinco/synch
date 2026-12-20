@@ -1,5 +1,5 @@
 import { isSyncPausedError } from "../../../../src/transport/sync-pause";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { SyncBlobClient } from "../../../../src/transport/transfer/blob-client";
@@ -178,3 +178,77 @@ function createBlobClient(requests: HttpRequestInput[], response: HttpResponseLi
 
   return new SyncBlobClient(requestClient);
 }
+
+describe("v3 HTTP adapter", () => {
+  const path = "/v1/sync/transfers/00000000-0000-4000-8000-000000000001";
+  const headers = { "x-synch-cipher-bytes": "32", "x-synch-root-kind": "block" };
+  const put = { path, method: "PUT", headers } as const;
+
+  it("preserves the body and headers on credential refresh and rechecks before each attempt", async () => {
+    const calls: HttpRequestInput[] = [];
+    const before = vi.fn();
+    let token = "first";
+    const client = new SyncBlobClient(new SyncAuthorizedRequestClient({
+      getApiBaseUrl: () => "https://sync.example",
+      getSyncToken: async () => ({ token, expiresAt: 1_000, vaultId: "v", localVaultId: "l" }),
+      invalidateSyncToken: () => { token = "next"; },
+      httpClient: { request: async input => {
+        calls.push(input);
+        return calls.length === 1 ? { status: 401 } : { status: 202, json: { phase: "open" } };
+      } },
+    }));
+    const bytes = new Uint8Array(32);
+    await expect(client.transferV3(put, bytes, before)).resolves.toEqual({ status: 202, json: { phase: "open" } });
+    expect(before).toHaveBeenCalledTimes(2);
+    expect(calls).toEqual(["first", "next"].map(value => ({
+      url: "https://sync.example" + path, method: "PUT", body: bytes.buffer,
+      headers: { ...headers, authorization: "Bearer " + value },
+    })));
+  });
+
+  it.each([200, 202, 404])("checks the control limit before parsing HTTP %i JSON", async status => {
+    const parse = vi.fn(() => ({ error: "upload_not_found" }));
+    const response = (size: number) => ({
+      status,
+      arrayBuffer: new ArrayBuffer(size),
+      get json() { return parse(); },
+    });
+    const limit = 128 * 1024;
+    const request = vi.fn<AuthorizedRequests["request"]>()
+      .mockResolvedValueOnce(response(limit + 1))
+      .mockResolvedValueOnce(response(limit));
+    const client = new SyncBlobClient({ request });
+    const input = status === 404 ? { method: "GET" as const, path, headers, downloadLimit: 32 } : put;
+    const send = () => client.transferV3(input, undefined, vi.fn());
+    await expect(send()).rejects.toThrow("exceeds its bound");
+    expect(parse).not.toHaveBeenCalled();
+    if (status === 404) await expect(send()).rejects.toMatchObject({ status, code: "upload_not_found" });
+    else await expect(send()).resolves.toMatchObject({ status });
+    expect(parse).toHaveBeenCalledOnce();
+  });
+
+  it("keeps bodyless writes, JSON and ciphertext separate and reports server errors once", async () => {
+    const buffer = new ArrayBuffer(32);
+    const request = vi.fn<AuthorizedRequests["request"]>()
+      .mockResolvedValueOnce({ status: 200, json: { phase: "sealed" } })
+      .mockResolvedValueOnce({ status: 200, json: { nextBatch: 1 } })
+      .mockResolvedValueOnce({ status: 204 })
+      .mockResolvedValueOnce({ status: 200, arrayBuffer: buffer })
+      .mockResolvedValueOnce({ status: 200, arrayBuffer: new ArrayBuffer(33) })
+      .mockResolvedValueOnce({ status: 404, json: { error: "upload_not_found" } });
+    const client = new SyncBlobClient({ request });
+    const before = vi.fn();
+    await client.transferV3(put, undefined, before);
+    expect(request.mock.calls[0][0].body).toBeUndefined();
+    const json = JSON.stringify({ children: [] });
+    await client.transferV3({ ...put, json }, undefined, before);
+    expect(request.mock.calls[1][0].body).toBe(json);
+    await expect(client.transferV3({ ...put, method: "DELETE" }, undefined, before)).resolves.toEqual({ status: 204 });
+    const get = { method: "GET", path: "/v1/sync/roots/r/objects/r", headers: {}, downloadLimit: 32 } as const;
+    const reply = await client.transferV3(get, undefined, before);
+    expect(reply.bytes?.buffer).toBe(buffer);
+    await expect(client.transferV3(get, undefined, before)).rejects.toThrow("Invalid transfer download body");
+    await expect(client.transferV3(put, undefined, before)).rejects.toMatchObject({ status: 404, code: "upload_not_found" });
+    expect(request).toHaveBeenCalledTimes(6);
+  });
+});

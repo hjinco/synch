@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import type { WorkspaceLeaf } from "obsidian";
 
 import type { SynchConflictFile } from "../contracts";
@@ -72,9 +72,12 @@ describe("SynchConflictView merge confirmation", () => {
     vi.mocked(controller.previewConflict).mockResolvedValue({
       ...displayed, original: "other\n", copy: "other\ncopy\n", merged: "other\ncopy\n",
     });
+    const resolved = Promise.withResolvers<void>();
+    vi.mocked(controller.resolveConflict).mockImplementationOnce(async () => resolved.resolve());
     confirm(true);
 
-    await vi.waitFor(() => expect(controller.resolveConflict).toHaveBeenCalledOnce());
+    await resolved.promise;
+    expect(controller.resolveConflict).toHaveBeenCalledOnce();
     expect(controller.resolveConflict).toHaveBeenCalledWith(conflict.copyPath, action, displayed);
     expect(vi.mocked(controller.resolveConflict).mock.calls[0][2]).toBe(displayed);
     expect(controller.previewConflict).toHaveBeenCalledOnce();

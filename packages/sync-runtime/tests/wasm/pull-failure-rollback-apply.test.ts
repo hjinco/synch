@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, vi } from "bun:test";
 import { failEntryOp } from "../support/memory/entry-ops";
 import { it } from "../support/memory/store-test";
 import { markEntryDirty } from "../support/entries";
@@ -39,11 +39,11 @@ it("preserves both JS errors and the blocked edit when merge rebasing and notifi
   await expect(failure).rejects.toHaveProperty("notificationError", notificationError);
   expect(await store.getDirtyEntryMutation(change.entryId)).toEqual(original);
   expect(adapter.text(path)).toBe("Remote title\n\nlocal line\n");
-  expect(await store.textMerges.listEntryIds()).toEqual([change.entryId]);
+  expect(await store.fileWriteJournal.listEntryIds()).toEqual([change.entryId]);
 
   await service.recoverPendingWrites();
   expect(await store.getDirtyEntryMutation(change.entryId)).toMatchObject({ baseRevision: 3 });
-  expect(await store.textMerges.listEntryIds()).toEqual([]);
+  expect(await store.fileWriteJournal.listEntryIds()).toEqual([]);
 });
 
 it.for(["completion", "cleanup"] as const)(
@@ -53,7 +53,7 @@ it.for(["completion", "cleanup"] as const)(
     const file = { entryId: "note", blobId: "content", path: "note.md", body: "from peer" };
     const failure = new Error(phase);
     const page = await servePage(1, [file]);
-    if (phase === "cleanup") vi.spyOn(store.textMerges, "remove").mockRejectedValueOnce(failure);
+    if (phase === "cleanup") vi.spyOn(store.fileWriteJournal, "remove").mockRejectedValueOnce(failure);
     const pull = createPullService(store, vault, {
       blobClient: page.blobClient,
       onFileSyncCompleted: () => {
@@ -64,13 +64,13 @@ it.for(["completion", "cleanup"] as const)(
     await expect(pull.pullOnce(page.session)).rejects.toBe(failure);
     expect(vault.text(file.path)).toBe(file.body);
     expect((await store.getEntryById(file.entryId))?.revision ?? null).toBe(phase === "cleanup" ? 1 : null);
-    expect(await store.textMerges.listEntryIds()).toEqual([file.entryId]);
+    expect(await store.fileWriteJournal.listEntryIds()).toEqual([file.entryId]);
     expect(await store.getCursor()).toBe(0);
 
     const retry = await servePage(1, [file]);
     await createPullService(store, vault, { blobClient: retry.blobClient }).pullOnce(retry.session);
     expect(await store.getEntryById(file.entryId)).toMatchObject({ path: file.path, revision: 1 });
-    expect(await store.textMerges.listEntryIds()).toEqual([]);
+    expect(await store.fileWriteJournal.listEntryIds()).toEqual([]);
     expect(await store.getCursor()).toBe(1);
     expect([...vault.files.keys()]).toEqual([file.path]);
     expect(vault.text(file.path)).toBe(file.body);
@@ -101,11 +101,11 @@ it("keeps a file created during an atomic download and reapplies the incoming re
   expect(vault.text(file.path)).toBe(file.body);
   expect(vault.conflictPaths().map((path) => vault.text(path))).toEqual(["local image"]);
   expect(await store.getCursor()).toBe(1);
-  expect(await store.textMerges.listEntryIds()).toEqual([]);
+  expect(await store.fileWriteJournal.listEntryIds()).toEqual([]);
 });
 
 it("conditionally replaces a large Markdown file without copying its body into Wasm memory", async ({ store }) => {
-  const { initSync, wasmBase64 } = await import("../../src/wasm/bindings.js");
+  const { initSync, wasmBase64 } = await import("./bindings.js");
   const { memory } = initSync({ module: Buffer.from(wasmBase64, "base64") });
   const vault = createVaultAdapter();
   const file = { entryId: "note", path: "large.md", blobId: "base", body: "base" };

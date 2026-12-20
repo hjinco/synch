@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { SyncAccessClient } from "./client";
@@ -55,6 +55,19 @@ describe("SyncAccessClient", () => {
     })));
     await expect(client.issueSyncToken("http://localhost", "token", { vaultId: "v", localVaultId: "l" }))
       .rejects.toMatchObject({ name: "ApiRequestError", status, code });
+  });
+
+  it.each([
+    { status: 403, text: "Blocked by proxy" },
+    { status: 404, text: "Cannot POST" },
+    { status: 403, json: { error: "sharing_suspended" } },
+    { status: 403, json: { error: "access_unavailable" } },
+    { status: 404, json: { error: "route_missing" } },
+    { status: 503, json: { error: "forbidden" } },
+  ])("keeps ambiguous token failures recoverable for %o", async response => {
+    const client = new SyncAccessClient(createMockHttpClient(async () => response));
+    await expect(client.issueSyncToken("http://localhost", "token", { vaultId: "v", localVaultId: "l" }))
+      .rejects.toMatchObject({ name: "ApiRequestError", status: response.status });
   });
 
   it("maps forbidden issuance failures to an access-denied vault error", async () => {

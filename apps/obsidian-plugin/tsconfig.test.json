@@ -1,12 +1,16 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    // Tests run in Node; the production configuration keeps its ES2020 checks.
+    // Initialize constructor parameter properties before class fields, as in the plugin bundle.
+    "useDefineForClassFields": false,
+    "types": ["node", "obsidian", "bun-types/test"],
+    // Tests run in Bun; the production configuration keeps its ES2020 checks.
     "lib": ["DOM", "ES2024"],
     "paths": {
-      // Match the CodeMirror state deduplication in vitest.config.mts.
+      // Match the CodeMirror state deduplication in test/environment.mjs.
       "@codemirror/state": ["./node_modules/@codemirror/state"]
     }
   },
+  "include": ["src/**/*.ts", "test/wasm-scan.ts"],
   "exclude": []
 }

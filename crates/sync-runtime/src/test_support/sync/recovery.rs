@@ -14,8 +14,8 @@ fn omitted_entries_leave_the_pending_edit_and_cursor_untouched() {
     let v = config(vec![page(101, false, vec![])]);
     v.disk.edit("owner", CONFIG, "local", 1);
     v.recover_ids(&["owner"]).unwrap();
-    assert!(v.recorded_plans.borrow().is_empty());
-    assert!(v.downloads.borrow().is_empty());
+    assert!(v.trace.plans.borrow().is_empty());
+    assert!(v.trace.downloads.borrow().is_empty());
     assert_eq!(v.cursor.get(), 100);
 }
 
@@ -37,9 +37,9 @@ fn an_unconfirmed_owner_aborts_before_any_file_or_checkpoint_changes() {
         v.disk.seed("owner", CONFIG, 2, None);
         let error = v.recover_ids(&["old"]).unwrap_err();
         assert!(error.contains(message), "{error}");
-        assert!(v.recorded_plans.borrow().is_empty());
-        assert!(v.downloads.borrow().is_empty());
-        assert!(v.checkpoints.borrow().is_empty());
+        assert!(v.trace.plans.borrow().is_empty());
+        assert!(v.trace.downloads.borrow().is_empty());
+        assert!(v.trace.checkpoints.borrow().is_empty());
     }
 }
 
@@ -58,13 +58,13 @@ fn newest_config_wins_even_when_the_owner_arrives_in_a_later_request_batch() {
             .now_or_never()
             .unwrap()
             .unwrap();
-        let requests = v.requests.borrow();
+        let requests = v.trace.requests.borrow();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0]["entryIds"].as_array().unwrap().len(), 100);
         assert_eq!(requests[1]["targetCursor"], 100);
         assert_eq!(requests[1]["entryIds"], json!(["owner"]));
         let loser = if seq < 95 { "old" } else { "owner" };
-        let applied = v.recorded_plans.borrow();
+        let applied = v.trace.plans.borrow();
         assert!(
             applied
                 .iter()
@@ -72,7 +72,7 @@ fn newest_config_wins_even_when_the_owner_arrives_in_a_later_request_batch() {
                 .any(|w| matches!(w, Write::Supersede { entry_id, .. } if entry_id == loser)),
             "{applied:?}"
         );
-        assert!(!v.downloads.borrow().iter().any(|id| id == loser));
+        assert!(!v.trace.downloads.borrow().iter().any(|id| id == loser));
         assert_eq!(v.cursor.get(), 100);
     }
 }
@@ -87,7 +87,7 @@ fn an_applied_owner_is_context_only_unless_its_pending_base_needs_reconciliation
         v.disk.seed("owner", CONFIG, stored, None);
         v.disk.edit("owner", CONFIG, "local", 1);
         v.recover_ids(&["old"]).unwrap();
-        let applied = v.recorded_plans.borrow();
+        let applied = v.trace.plans.borrow();
         let mut writes = applied.iter().flat_map(|app| &app.writes);
         assert!(
             writes
@@ -126,9 +126,9 @@ fn legacy_pages_can_repeat_unrelated_owners_without_decrypting_them() {
         page(100, false, vec![at("owner", CONFIG, 95, 1)]),
     ]);
     v.recover_ids(&["old"]).unwrap();
-    assert_eq!(*v.decoded.borrow(), ["old", "owner"]);
-    assert_eq!(v.requests.borrow().len(), 3);
-    assert!(v.downloads.borrow().is_empty());
+    assert_eq!(*v.trace.decoded.borrow(), ["old", "owner"]);
+    assert_eq!(v.trace.requests.borrow().len(), 3);
+    assert!(v.trace.downloads.borrow().is_empty());
     assert_eq!(v.cursor.get(), 100);
 }
 
@@ -147,8 +147,8 @@ fn a_cycle_of_moving_owners_releases_all_paths_before_reassigning_them() {
         v.disk.seed(id, &format!("{id}.md"), 1, None);
     }
     v.recover_ids(&["a"]).unwrap();
-    assert_eq!(*v.decoded.borrow(), ["a", "b", "c"]);
-    let applied = v.recorded_plans.borrow();
+    assert_eq!(*v.trace.decoded.borrow(), ["a", "b", "c"]);
+    let applied = v.trace.plans.borrow();
     assert_eq!(applied.len(), 1);
     let mut released = vec![];
     let mut assigned = vec![];

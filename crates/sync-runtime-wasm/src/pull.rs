@@ -71,7 +71,7 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn stale(this: &Host) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn policy(this: &Host) -> Result<Option<String>, JsValue>;
+    pub(crate) fn policy(this: &Host) -> Result<Option<String>, JsValue>;
 
 }
 
@@ -112,13 +112,19 @@ impl PullPlatform for Session {
     type Store = SyncStore;
     type Content = content::JsHost;
     type Target = execute::Io;
+    fn socket(&self) -> &Socket {
+        &self.socket
+    }
     fn options(&self) -> Options {
-        Options::new(
-            self.host.atomic_writes(),
-            self.host.check_hidden(),
-            self.host.concurrency(),
-            self.host.window(),
-        )
+        Options {
+            capture_replacements: self.host.capture_replacements(),
+            ..Options::new(
+                self.host.atomic_writes(),
+                self.host.check_hidden(),
+                self.host.concurrency(),
+                self.host.window(),
+            )
+        }
     }
     async fn authorize(&self) -> Result<String, JsValue> {
         let blobs: &crate::blob::BlobFetch = self.host.as_ref();
@@ -132,13 +138,14 @@ impl PullPlatform for Session {
         self.cipher()?.open(envelope, context).await
     }
     fn content(&self, files: &PullFiles<Run>, vault: String) -> Result<Self::Content, JsValue> {
-        Ok(content::open(
+        content::open(
             self.host.clone().into(),
             self.cipher()?,
             files.store.clone(),
             vault,
             files.policy.clone(),
-        ))
+            &self.socket,
+        )
     }
     async fn recover(
         &self,
@@ -163,7 +170,7 @@ impl PullPlatform for Session {
     ) -> Result<impl sync_runtime::local::events::Events<Error = JsValue>, JsValue> {
         Ok(crate::local::Io::with_cipher(
             self.host.clone().into(),
-            files.store.clone().into(),
+            files.store.clone(),
             self.cipher()?,
             &files.policy.host.live.budget,
         ))

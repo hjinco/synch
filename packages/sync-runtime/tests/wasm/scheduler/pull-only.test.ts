@@ -1,4 +1,4 @@
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { createRealtimeClient, it, observeSessions } from "./helpers";
 
 describe("SyncRuntime pull-only", () => {

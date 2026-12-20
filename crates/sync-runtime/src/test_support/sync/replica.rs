@@ -5,20 +5,22 @@ use crate::{
     Replica, SyncRuntime,
     crypto::Cipher,
     scheduler::connection::{Abort, Events, Isolated, IsolatedSessions, Lifetime, Socket},
-    store::fixture::apply,
 };
 use std::rc::Rc;
 use sync_native::NativeCrypto;
+use sync_vault_store::fixture::apply;
 use zeroize::Zeroizing;
 
 type Engine = SyncRuntime<Rc<Server>, Rc<Vault>>;
 
 #[derive(Default)]
 pub(crate) struct Server {
+    pub(super) v3: Cell<bool>,
     cursor: Cell<u64>,
     pub(super) opened: RefCell<Vec<u64>>,
     pub(super) watching_storage: Cell<bool>,
     pub(super) closed: Cell<usize>,
+    disconnected: Cell<bool>,
     pub(super) authorizing: Gate,
     pub(super) opening: Gate,
 }
@@ -40,10 +42,29 @@ impl Socket for Rc<Server> {
     }
     fn close(&self) -> Result<()> {
         self.closed.set(self.closed.get() + 1);
+        self.disconnected.set(true);
         Ok(())
     }
-    fn supports_presence(&self) -> bool {
-        false
+    fn protocol_error() -> Self::Error {
+        "Unexpected sync protocol".into()
+    }
+    fn negotiated(&self) -> Result<crate::realtime::NegotiatedSession> {
+        use crate::realtime::{Capabilities, Deployment, NegotiatedSession, SyncProtocol};
+        if self.disconnected.get() {
+            return Err("socket closed".into());
+        }
+        Ok(NegotiatedSession {
+            capabilities: Capabilities {
+                deployment: Deployment::SelfHosted,
+                api_version: None,
+                presence: false,
+            },
+            protocol: if self.v3.get() {
+                SyncProtocol::V3
+            } else {
+                SyncProtocol::V2
+            },
+        })
     }
     fn storage(&self, enabled: bool) -> Result<()> {
         self.watching_storage.set(enabled);
@@ -106,6 +127,7 @@ impl Isolated for Session {
     async fn open(&self, _: (), cursor: u64, _: Rc<Events<Self::Socket>>) -> Result<Self::Socket> {
         self.server.opened.borrow_mut().push(cursor);
         self.server.opening.wait().await;
+        self.server.disconnected.set(false);
         Ok(self.server.clone())
     }
 }
@@ -204,7 +226,7 @@ fn encrypted(path: &str, change: impl FnOnce(&mut State, &mut Vec<u8>)) -> Devic
 #[test]
 fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
     let d = encrypted("notes/a.md", |_, _| {});
-    d.vault.write.close();
+    d.vault.gates.write.close();
     let mut work = Box::pin(d.pull().unwrap());
     assert!(work.as_mut().now_or_never().is_none());
     assert_eq!(d.vault.cursor.get(), 4);
@@ -219,7 +241,7 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
             .start()
             .is_err()
     );
-    d.vault.write.open();
+    d.vault.gates.write.open();
     assert_eq!(work.now_or_never(), Some(Ok(())));
     assert_eq!(*d.server.opened.borrow(), [4]);
     assert_eq!(d.server.closed.get(), 1);
@@ -227,8 +249,8 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
     let row = d.vault.disk.state("note");
     assert_eq!(row["remote"]["revision"], 1);
     assert!(row["dirty"].is_null());
-    assert_eq!(*d.vault.checkpoints.borrow(), [5]);
-    assert_eq!(d.vault.recoveries.get(), 0);
+    assert_eq!(*d.vault.trace.checkpoints.borrow(), [5]);
+    assert_eq!(d.vault.trace.recoveries.get(), 0);
     let host = &d.vault.encrypted.as_ref().unwrap().host;
     assert_eq!(
         host.cached.borrow()["note"].1,
@@ -307,12 +329,17 @@ fn authenticated_blob_with_the_wrong_hash_never_reaches_disk_or_cache() {
 #[test]
 fn a_failed_write_can_replay_the_same_page_from_the_previous_cursor() {
     let d = encrypted("notes/a.md", |_, _| {});
-    let entries = d.vault.pages.borrow()[0].as_ref().unwrap().entries.clone();
+    let entries = d.vault.source.script().borrow()[0]
+        .as_ref()
+        .unwrap()
+        .entries
+        .clone();
     d.vault
-        .pages
+        .source
+        .script()
         .borrow_mut()
         .push_back(Ok(page(5, false, entries)));
-    d.vault.disk.fail_write.set(Some("notes/a.md"));
+    d.vault.disk.fail.write.set(Some("notes/a.md"));
     assert!(d.run().unwrap_err().contains("write failed"));
     assert_eq!(d.vault.cursor.get(), 4);
     assert!(d.vault.disk.state("note").is_null());
@@ -381,7 +408,7 @@ fn reservation_survives_stop_and_releases_on_drop_or_disposal() {
 #[test]
 fn dropping_a_suspended_write_closes_the_socket_and_releases_reservations() {
     let d = encrypted("notes/a.md", |_, _| {});
-    d.vault.write.close();
+    d.vault.gates.write.close();
     let mut work = Box::pin(d.pull().unwrap());
     assert!(work.as_mut().now_or_never().is_none());
     drop(work);
@@ -435,6 +462,6 @@ fn a_cursor_ahead_of_the_server_requires_rebuilding_the_replica() {
             .contains("Connect a fresh replica directory")
     );
     assert_eq!(d.server.closed.get(), 1);
-    assert!(d.vault.requests.borrow().is_empty());
+    assert!(d.vault.trace.requests.borrow().is_empty());
     assert_eq!(d.vault.cursor.get(), 4);
 }

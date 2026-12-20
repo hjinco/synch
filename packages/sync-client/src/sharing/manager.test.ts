@@ -1,5 +1,5 @@
 import { createKeyTransferReceiver } from "@synch/vault-crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { SharingManager, type StoredKeyReceiver } from "./manager";
 import type { SharingClient, VaultKeyRequest } from "./client";
 

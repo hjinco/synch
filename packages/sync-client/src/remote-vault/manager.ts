@@ -29,6 +29,7 @@ export interface RemoteVaultManagerDeps {
   getAuthSessionToken: () => string;
   hasAuthenticatedSession: () => boolean;
   getStoredRemoteVaultId: () => string | null;
+  getCachedVaultName?: () => string | undefined;
   getStoredRemoteVaultKeySecret: () => StoredRemoteVaultKeySecret | null;
   saveStoredRemoteVaultKeySecret: (
     vault: StoredRemoteVaultKeySecret | null,
@@ -48,7 +49,7 @@ export class RemoteVaultManager {
 
   getRemoteVaultStatus(): RemoteVaultStatus {
     if (this.session) {
-      return { state: "loaded", label: this.session.summary.vaultName };
+      return { state: "loaded", label: this.session.summary.vaultName ?? this.session.summary.vaultId };
     }
 
     const storedVaultId = this.deps.getStoredRemoteVaultId();
@@ -81,41 +82,26 @@ export class RemoteVaultManager {
   }
 
   async disconnectRemoteVault(options: { notify?: boolean } = {}): Promise<void> {
-    const vault = this.session?.summary ?? this.deps.getStoredRemoteVaultId();
+    const label = this.deps.getCachedVaultName?.() ?? this.session?.summary.vaultName ??
+      this.getRemoteVaultId() ?? this.deps.getStoredRemoteVaultId();
     this.session = null;
     await this.deps.saveStoredRemoteVaultKeySecret(null);
     this.deps.refreshUi();
 
-    if (vault && options.notify !== false) {
-      const label = typeof vault === "string" ? vault : vault.vaultName || vault.vaultId;
+    if (label && options.notify !== false) {
       this.deps.notify({ type: "disconnected", label });
     }
   }
 
-  async restoreStoredSessionIfNeeded(signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted || this.session || !this.deps.hasAuthenticatedSession()) {
-      return;
-    }
+  // Restore local scan state only. The server checks access when issuing a sync token.
+  restoreStoredSessionIfNeeded(): void {
+    if (this.session || !this.deps.hasAuthenticatedSession()) return;
 
-    const remoteVaultId = this.deps.getStoredRemoteVaultId();
-    const storedVaultKey = this.deps.getStoredRemoteVaultKeySecret();
-    if (!remoteVaultId || !storedVaultKey) {
-      return;
-    }
+    const vaultId = this.deps.getStoredRemoteVaultId();
+    const storedKey = this.deps.getStoredRemoteVaultKeySecret();
+    if (!vaultId || !storedKey) return;
 
-    const apiBaseUrl = this.deps.getApiBaseUrl();
-    const token = this.deps.getAuthSessionToken();
-    const bootstrap = await this.remoteVaultClient.getRemoteVaultBootstrap(apiBaseUrl, token, remoteVaultId);
-    if (
-      signal?.aborted || this.session ||
-      remoteVaultId !== this.deps.getStoredRemoteVaultId() ||
-      token !== this.deps.getAuthSessionToken() || apiBaseUrl !== this.deps.getApiBaseUrl()
-    ) return;
-
-    this.session = {
-      summary: sessionSummary(bootstrap.vault),
-      remoteVaultKey: storedVaultKey.remoteVaultKey,
-    };
+    this.session = { summary: { vaultId }, remoteVaultKey: storedKey.remoteVaultKey };
     this.deps.refreshUi();
   }
 
@@ -227,7 +213,7 @@ export class RemoteVaultManager {
   }
 
   private reportConnection(type: "created_connected" | "connected"): RemoteVaultSessionSummary {
-    if (!this.session) throw new Error("Vault session is not loaded.");
+    if (this.session?.summary.vaultName === undefined) throw new Error("Vault session is not loaded.");
 
     const { summary } = this.session;
     this.deps.notify({ type, label: summary.vaultName });

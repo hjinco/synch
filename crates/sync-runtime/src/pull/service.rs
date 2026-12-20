@@ -1,34 +1,8 @@
+use super::listing::SnapshotRevisions;
 use super::run::{Applied, PageAction, PullRun, ResultSummary};
 use super::{selection::Selection, *};
-use futures_util::{StreamExt, future::join, stream};
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet, hash_map::Entry as MapEntry},
-};
-
-// Writes address prepared content by entry ID. A snapshot may repeat a row
-// across pages, but two revisions would share the same write payload.
-#[derive(Default)]
-pub(super) struct SnapshotRevisions(HashMap<String, u64>);
-
-impl SnapshotRevisions {
-    pub fn insert(&mut self, state: &State) -> Result<bool, &'static str> {
-        match self.0.entry(state.entry_id.clone()) {
-            MapEntry::Vacant(slot) => {
-                slot.insert(state.revision);
-                Ok(true)
-            }
-            MapEntry::Occupied(slot) if *slot.get() == state.revision => Ok(false),
-            MapEntry::Occupied(_) => {
-                Err("Entry-state snapshot contains conflicting revisions for one entry.")
-            }
-        }
-    }
-
-    pub fn revision(&self, id: &str) -> Option<u64> {
-        self.0.get(id).copied()
-    }
-}
+use futures_util::future::join;
+use std::{cell::RefCell, collections::HashSet};
 
 pub struct PullService<'a, I: ReadStore> {
     pub(super) check: Check<'a, I::Error>,
@@ -98,23 +72,16 @@ impl<I: Listing> PullService<'_, I> {
         self.check_pull()?;
         self.io.checkpoint(cursor).await
     }
-    pub(super) async fn decode(&self, states: Vec<State>) -> Result<Vec<Entry>, I::Error> {
-        // Drain even failed pages before returning the key to the caller. Preserve
-        // manifest error order without blocking later workers on an earlier result.
-        let mut results = stream::iter(states.into_iter().enumerate())
-            .map(|(i, state)| async move {
-                let result = self.io.decrypt(&state).await.map(|metadata| Entry {
-                    state,
-                    metadata,
-                    context_only: false,
-                });
-                (i, result)
-            })
-            .buffer_unordered(self.options.concurrency.max(1))
-            .collect::<Vec<_>>()
-            .await;
-        results.sort_unstable_by_key(|r| r.0);
-        results.into_iter().map(|r| r.1).collect()
+    pub(super) async fn decode(
+        &self,
+        seen: &mut SnapshotRevisions,
+        states: impl Iterator<Item = State>,
+    ) -> Result<Vec<Entry>, I::Error> {
+        let unseen = seen.unseen(states).map_err(I::invalid)?;
+        listing::decrypt(unseen, self.options.concurrency, async |state| {
+            self.io.decrypt(state).await
+        })
+        .await
     }
     async fn page(
         &self,
@@ -122,13 +89,8 @@ impl<I: Listing> PullService<'_, I> {
         seen: &mut SnapshotRevisions,
     ) -> Result<(Page, Vec<Entry>), I::Error> {
         let mut page = self.list(&request).await?;
-        let mut states = Vec::with_capacity(page.entries.len());
-        for state in page.entries.drain(..) {
-            if seen.insert(&state).map_err(I::invalid)? {
-                states.push(state);
-            }
-        }
-        Ok((page, self.decode(states).await?))
+        let entries = self.decode(seen, page.entries.drain(..)).await?;
+        Ok((page, entries))
     }
 }
 impl<I: Planning> PullService<'_, I> {

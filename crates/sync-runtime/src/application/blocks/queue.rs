@@ -1,0 +1,303 @@
+//! Scheduled transfers are bound to the socket, rules and store that admitted
+//! the drain. One operation owns a block slot at a time.
+use super::*;
+use crate::{
+    Progress,
+    checkpoint::PushCheckpoint,
+    pull::{After, Request},
+    scheduler::{PushResult, Stale, StopReason},
+};
+use futures_util::{StreamExt, stream::FuturesUnordered};
+use serde::Deserialize;
+use std::collections::HashSet;
+
+mod changes;
+mod config;
+mod intent;
+mod merge;
+mod metadata;
+mod moves;
+mod pull;
+mod push;
+mod replacement;
+mod selection;
+mod stale;
+mod upgrade;
+const PAGE: usize = 100;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    #[serde(deserialize_with = "crate::safe_integer")]
+    target_cursor: u64,
+    next_after: Option<After>,
+    has_more: bool,
+    entries: Vec<Listed>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Listed {
+    #[serde(deserialize_with = "crate::safe_integer")]
+    updated_seq: u64,
+    pub(super) entry_id: Id,
+    pub(super) revision: u64,
+    pub(super) deleted: bool,
+    // Only historical v2 deletions use this field as authenticated data.
+    pub(super) blob_id: Option<String>,
+    pub(super) content_ref: Option<ContentRef<Id>>,
+    root_cipher_bytes: Option<u64>,
+    pub(super) encrypted_metadata: String,
+    updated_at: f64,
+}
+
+impl Listed {
+    // Check public bounds even when this client cannot open the metadata.
+    // Only a legacy whole root can be waiting for a size from the catalog.
+    fn valid_root(&self) -> bool {
+        use sync_content::v3::{MAX_BLOCK, MAX_INDEX_CIPHER, OVERHEAD};
+        match (self.deleted, self.content_ref, self.root_cipher_bytes) {
+            (true, None, None) | (false, Some(ContentRef::WholeV2(_)), None) => true,
+            (false, Some(ContentRef::WholeV2(root)), Some(n)) => {
+                http::Whole::new(self.entry_id, self.revision, root, n, None).is_ok()
+            }
+            (false, Some(ContentRef::Block(_)), Some(n)) => {
+                (OVERHEAD as u64..=(MAX_BLOCK + OVERHEAD) as u64).contains(&n)
+            }
+            (false, Some(ContentRef::Manifest(_)), Some(n)) => {
+                (OVERHEAD as u64 + 1..=MAX_INDEX_CIPHER as u64).contains(&n)
+            }
+            _ => false,
+        }
+    }
+
+    fn live(self) -> Option<Remote> {
+        Some(Remote {
+            entry_id: self.entry_id,
+            revision: self.revision,
+            deleted: self.deleted,
+            content_ref: self.content_ref?,
+            root_cipher_bytes: self.root_cipher_bytes?,
+            encrypted_metadata: self.encrypted_metadata,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+impl Page {
+    pub(super) fn restore_page(
+        self,
+        request: &mut Request,
+        floor: u64,
+    ) -> Result<Vec<Listed>, &'static str> {
+        self.validate(request, floor)?;
+        if self.has_more && request.entry_ids.is_some() {
+            return Err("Incomplete restore snapshot");
+        }
+        request.target_cursor = Some(self.target_cursor);
+        request.after = self.next_after;
+        Ok(self.entries)
+    }
+
+    pub(super) fn single_live(mut self, request: &Request) -> Result<Remote, &'static str> {
+        self.validate(request, 0)?;
+        if self.has_more || self.entries.len() != 1 {
+            return Err("Incomplete restore snapshot");
+        }
+        self.entries
+            .pop()
+            .and_then(Listed::live)
+            .ok_or("Missing restore base")
+    }
+
+    fn validate(&self, request: &Request, floor: u64) -> Result<(), &'static str> {
+        let invalid = "Invalid v3 entry snapshot";
+        if self.target_cursor < floor
+            || request
+                .target_cursor
+                .is_some_and(|t| t != self.target_cursor)
+            || self.entries.len() > request.limit
+            || self.has_more != self.next_after.is_some()
+            || self.has_more && self.entries.len() != request.limit
+        {
+            return Err(invalid);
+        }
+        let mut seen = HashSet::new();
+        let mut previous = request
+            .after
+            .as_ref()
+            .map(|a| (a.updated_seq, a.entry_id.clone()));
+        for item in &self.entries {
+            let id = item.entry_id.to_string();
+            let key = (item.updated_seq, id.clone());
+            if !(1..=crate::MAX_SAFE_INTEGER).contains(&item.revision)
+                || !sync_platform::is_safe_size(item.updated_at)
+                || !item.valid_root()
+                || item.updated_seq <= request.since_cursor
+                || item.updated_seq > self.target_cursor
+                || previous.as_ref().is_some_and(|p| *p >= key)
+                || !seen.insert(item.entry_id)
+                || request
+                    .entry_ids
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&id))
+            {
+                return Err(invalid);
+            }
+            previous = Some(key);
+        }
+        if let Some(next) = &self.next_after
+            && previous != Some((next.updated_seq, next.entry_id.clone()))
+        {
+            return Err(invalid);
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Queue<'a, H: Host, T, S> {
+    pub read_only: bool,
+    pub blocked: crate::push::blocked::Changes,
+    pub events: &'a crate::local::events::EventGate,
+    pub blocks: Blocks<'a, H, T>,
+    pub store: &'a S,
+    pub selection: crate::pull::SelectionCheck<(u64, u32)>,
+    pub check: &'a dyn Fn() -> Result<(), H::Error>,
+    pub report: &'a dyn Fn(Progress) -> Result<(), H::Error>,
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
+    Queue<'_, H, T, S>
+{
+    // Only fan out bounded, independent content work. A rename, deletion
+    // or conflict can affect multiple paths and remains an ordering barrier.
+    fn width(&self) -> usize {
+        let host = &self.blocks.host;
+        let budget = host.budget();
+        if let Some(limits) = budget.fixed_limits() {
+            return (limits.initial_blocks + limits.lookahead).min(PAGE as u64) as usize;
+        }
+        // An Obsidian snapshot holds a whole file and its bridge copy. Size
+        // the window for full direct blocks. Each attempt still reserves its
+        // actual cost, including exclusive admission for oversized files.
+        let Some(reader @ manifest::Reader::Snapshot { .. }) = host.reader() else {
+            return 1;
+        };
+        let Some(cost) = reader.reservation(sync_content::v3::MAX_BLOCK as u64, false) else {
+            return 1;
+        };
+        (budget.bulk_capacity() / cost).clamp(1, 4) as usize
+    }
+
+    fn check(&self) -> Result<(), H::Error> {
+        self.blocks.check_generation()?;
+        (self.check)()
+    }
+
+    // Dropping a future does not cancel a host copy or commit. On error,
+    // keep the locks of started operations until they settle, without
+    // starting queued peers or reporting progress past the failure.
+    async fn join_batch<F: Future>(
+        &self,
+        stop: &std::cell::Cell<bool>,
+        mut active: FuturesUnordered<F>,
+        mut complete: impl AsyncFnMut(F::Output) -> Result<(), H::Error>,
+    ) -> Result<(), H::Error> {
+        while let Some(item) = active.next().await {
+            if let Err(error) = complete(item).await {
+                stop.set(true);
+                while !active.is_empty() {
+                    self.check()?;
+                    active.next().await;
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    async fn list(&self, request: &Request, floor: u64) -> Result<Page, H::Error> {
+        self.check()?;
+        let page = self.blocks.host.list(request).await?;
+        self.check()?;
+        page.validate(request, floor).map_err(H::invalid)?;
+        Ok(page)
+    }
+
+    async fn checkpoint(&self, from: u64, to: u64) -> Result<(), H::Error> {
+        self.check()?;
+        if to > from {
+            self.store.checkpoint(to).await?;
+            self.check()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Paths(Vec<String>);
+
+impl Paths {
+    pub(super) fn overlap(a: &str, b: &str) -> bool {
+        let under = |path: &str, root: &str| {
+            path.strip_prefix(root)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+        };
+        under(a, b) || under(b, a)
+    }
+
+    pub(super) fn add(&mut self, path: &str) -> bool {
+        let key = rules::path_alias_key(path);
+        if self.0.iter().any(|p| Self::overlap(p, &key)) {
+            return false;
+        }
+        self.0.push(key);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn continuation_must_match_the_last_entry_and_keep_the_original_snapshot() {
+        let item = |n: u64| {
+            json!({
+                "entryId":format!("00000000-0000-4000-8000-{n:012}"),
+                "updatedSeq":n,"revision":1,"updatedAt":9,"deleted":false,"rootCipherBytes":45,
+                "contentRef":{"rootKind":"block","rootId":"00000000-0000-4000-8000-000000000012"},
+                "encryptedMetadata":"unopened"
+            })
+        };
+        let mut request = Request {
+            since_cursor: 3,
+            target_cursor: None,
+            after: None,
+            limit: 2,
+            entry_ids: None,
+        };
+        let mut page: Page = serde_json::from_value(json!({
+            "targetCursor":8,"hasMore":true,"entries":[item(4),item(6)],
+            "nextAfter":{"entryId":item(6)["entryId"],"updatedSeq":6}
+        }))
+        .unwrap();
+        assert!(page.validate(&request, 3).is_ok());
+        page.next_after.as_mut().unwrap().updated_seq = 5;
+        assert!(page.validate(&request, 3).is_err());
+        page.next_after.as_mut().unwrap().updated_seq = 6;
+        request.after = page.next_after.take();
+        request.target_cursor = Some(page.target_cursor);
+        let mut following: Page = serde_json::from_value(
+            json!({"targetCursor":8,"hasMore":false,"entries":[item(7),item(8)]}),
+        )
+        .unwrap();
+        assert!(following.validate(&request, 3).is_ok());
+        following.target_cursor = 9;
+        assert!(following.validate(&request, 3).is_err());
+        following.target_cursor = 8;
+        following.entries[0] = serde_json::from_value(item(6)).unwrap();
+        assert!(following.validate(&request, 3).is_err());
+    }
+}

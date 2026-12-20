@@ -7,7 +7,7 @@ use std::{
 /// One set of queues per runtime. Replacing a store invalidates outstanding
 /// work but must not let new work bypass a previous socket or file write.
 #[derive(Default)]
-pub struct Scheduler {
+pub(crate) struct Scheduler {
     pub timers: Timers,
     pub schedule: Rc<RefCell<Schedule>>,
     pub local: queue::SerialQueue,
@@ -33,9 +33,22 @@ impl StoreWatch {
         self.current.get() == self.started
     }
 
+    /// Synchronous host callbacks can re-enter the runtime and replace the
+    /// store. As with `during`, keep the callback's own error on failure.
+    pub(crate) fn call<T, E>(
+        &self,
+        changed: impl Fn() -> E,
+        work: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.check(&changed)?;
+        let value = work()?;
+        self.check(changed)?;
+        Ok(value)
+    }
+
     /// Never publish a successful result to a replacement store. Preserve
     /// transport failures, including the original JavaScript exception.
-    pub async fn during<T, E>(
+    pub(crate) async fn during<T, E>(
         &self,
         changed: impl Fn() -> E,
         work: impl AsyncFnOnce() -> Result<T, E>,
@@ -46,7 +59,7 @@ impl StoreWatch {
         Ok(value)
     }
 
-    pub fn check<E>(&self, changed: impl FnOnce() -> E) -> Result<(), E> {
+    pub(crate) fn check<E>(&self, changed: impl FnOnce() -> E) -> Result<(), E> {
         if self.current() {
             Ok(())
         } else {
@@ -137,4 +150,19 @@ impl Scheduler {
             result.and(release().await)
         }
     }
+}
+
+#[test]
+fn store_watch_skips_stale_callbacks_and_preserves_host_errors() {
+    let scheduler = Scheduler::default();
+    let watch = scheduler.watch_store();
+    let changed = || "changed";
+    let failed: Result<(), _> = watch.call(changed, || {
+        scheduler.change_store();
+        Err("host failed")
+    });
+    assert_eq!(failed, Err("host failed"));
+    let stale: Result<(), _> = watch.call(changed, || panic!("called stale host"));
+    assert_eq!(stale, Err("changed"));
+    assert_eq!(scheduler.watch_store().call(changed, || Ok(42)), Ok(42));
 }

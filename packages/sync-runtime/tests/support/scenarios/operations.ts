@@ -1,5 +1,5 @@
 import { pushNow } from "../scheduler";
-import { onTestFinished } from "vitest";
+import { onTestFinished } from "bun:test";
 import { testPush, testScan, type PushDeps, type ScanDeps } from "../operations";
 import { createTestContentRuntime } from "../fixtures/content-runtime";
 import { createToken, TEST_VAULT_KEY } from "../fixtures/sync";
@@ -32,7 +32,7 @@ export function createPushSession(
 ): SyncRealtimeSession {
   return testSession({
     async listEntryStates({ sinceCursor }) {
-      return { targetCursor: sinceCursor, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+      return { targetCursor: sinceCursor, hasMore: false, nextAfter: null, entries: [] };
     },
     async commitMutations(mutations): Promise<CommitMutationsResult> {
       if (commitMutations) {

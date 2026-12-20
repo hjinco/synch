@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import {
   SYNCH_PLUGIN_COMMUNITY_RELEASE_FEED_URL,

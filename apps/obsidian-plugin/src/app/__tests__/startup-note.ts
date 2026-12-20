@@ -1,5 +1,5 @@
 import { TFile, type Plugin } from "obsidian";
-import { vi } from "vitest";
+import { vi } from "bun:test";
 
 import { encryptSyncBlob } from "@synch/sync-runtime/testing/crypto";
 import { hashBytes } from "@synch/sync-runtime/content";

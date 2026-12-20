@@ -15,8 +15,8 @@
     "./testing/integration": "./tests/support/integration.ts"
   },
   "scripts": {
-    "test": "vitest --config vitest.config.mts",
-    "typecheck": "tsc --noEmit --skipLibCheck false"
+    "test": "bun test --preload ../../scripts/test-setup.mjs --parallel=4 --preload ./tests/setup.ts ./tests",
+    "typecheck": "bun check --noEmit --skipLibCheck false"
   },
   "dependencies": {
     "@synch/sync-transport": "workspace:*",
@@ -24,6 +24,6 @@
   },
   "devDependencies": {
     "@types/node": "^25.6.0",
-    "vitest": "^5.1.2"
+    "bun-types": "1.5.0"
   }
 }

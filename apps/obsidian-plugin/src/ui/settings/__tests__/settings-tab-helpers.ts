@@ -1,7 +1,7 @@
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import { App, Setting, type SettingControl, type SettingDefinitionItem, type SettingGroup } from "obsidian";
 import { createMockPlugin } from "../../../test-stubs/obsidian";
-import { vi } from "vitest";
+import { vi } from "bun:test";
 
 import { getStorageDisplayState as resolveStorageDisplayState } from "../../../adapters/storage-warning";
 import type { SynchDeletedFile } from "../../contracts";
@@ -89,16 +89,17 @@ export function createSettingsTab(
 ): DeclarativeTestSettingTab {
   const controller: SynchSettingsController = {
     getAuthReadiness: () => ({ state: "anonymous" }),
+    ensureAuthDisplayName: vi.fn(async () => {}),
     getAuthStatusLabel: () => "Not signed in.",
     getSyncState: () => "not_ready",
     getSyncPercent: () => 0,
     getSyncProgress: () => ({ completedEntries: 0, totalEntries: 0 }),
-    getSyncLogCount: () => 0,
     getSyncLogs: () => ({ count: 0, text: "Synch sync diagnostics" }),
     clearSyncLogs: vi.fn(() => {}),
     subscribeSyncLogs: () => () => {},
     listBlockedSyncFiles: vi.fn(async () => []),
     isSyncEnabled: () => true,
+    hasUnsavedPause: () => false,
     setSyncEnabled: vi.fn(async () => {}),
     getConflictPolicy: () => "conflict-copy",
     setConflictPolicy: vi.fn(async () => {}),
@@ -115,7 +116,7 @@ export function createSettingsTab(
     getServerCompatibilityStatus: () => ({ state: "idle" }),
     getOrganizationRole: () => "owner",
     isOrganizationRoleApiUnavailable: () => false,
-    ensureOrganizationRoleCheck: vi.fn(async () => {}),
+    ensureVaultSettings: vi.fn(async () => {}),
     getSubscriptionStatus: () => ({ state: "idle" }),
     ensureSubscriptionStatusCheck: vi.fn(async () => {}),
     retrySubscriptionStatusCheck: vi.fn(async () => {}),

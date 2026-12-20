@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { resetObsidianMocks, setLanguage } from "../test-stubs/obsidian";
 
 import { formatErrorNotice, getSynchLocale, t } from "./index";

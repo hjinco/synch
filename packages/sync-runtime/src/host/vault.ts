@@ -8,7 +8,7 @@ import { rejection } from "../transport/realtime/contracts";
 import { SyncBlobClient, SyncBlobUploadError } from "../transport/transfer/blob-client";
 import { fileReads, vaultFiles } from "./files";
 import { splitJournal } from "../store/journal";
-import { openEvent, listing, type ChangedFile } from "./local";
+import { createScanYield, openEvent, listing, type ChangedFile } from "./local";
 import type { SyncEngineDeps } from "./platform";
 
 class PushNoProgressError extends Error {
@@ -22,10 +22,11 @@ class PushNoProgressError extends Error {
 // selection and authorization timing. Never capture a token, key or file here.
 export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentRuntime) {
   const vault = deps.vaultAdapter;
-  const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob"> = new SyncBlobClient(deps.authorizedRequests);
+  const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob" | "transferV3"> = new SyncBlobClient(deps.authorizedRequests);
   const timers = hostTimers();
   const events = {
     record: (event: SyncDiagnosticEvent) => deps.diagnostics.record(event),
+    ...(deps.diagnostics.recordFormatted && { recordFormatted: deps.diagnostics.recordFormatted.bind(deps.diagnostics) }),
     flush: async () => { await deps.diagnostics.flush?.(); },
   };
   const lookupFile = vault.lookupFile?.bind(vault);
@@ -35,10 +36,11 @@ export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentR
     uuid: () => crypto.randomUUID(),
     now: () => Date.now(),
     ...fileReads(vault, contentRuntime, vault, lookupFile),
+    yieldUpload: createScanYield(),
     ...vaultFiles(vault),
     splitJournal,
     ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),
-    openEvent: (file: ChangedFile | null) => openEvent({ contentRuntime }, file),
+    openEvent: (file: ChangedFile | null) => openEvent({ contentRuntime, vaultAdapter: vault }, file),
     uploadEvents: events,
     downloadEvents: events,
     authorize: async (_direction: "upload" | "download") => (await deps.getSyncToken()).vaultId,

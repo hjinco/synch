@@ -1,6 +1,7 @@
 import { createSyncAccess } from "@synch/sync-client/access";
 import type { Plugin } from "obsidian";
 
+import { confirmDeployment, readDeployment, type Protocol } from "./deployment-store";
 import { getSyncMemoryBudget } from "./device-memory";
 import { defaultHttpClient } from "./http";
 import {
@@ -14,6 +15,9 @@ import { ObsidianSyncChangeSource } from "./change-source";
 
 export type ObsidianSyncRuntimeDeps = Omit<
   SyncRuntimeDeps,
+  | "clientInfo"
+  | "confirmDeployment"
+  | "readDeployment"
   | "vaultAdapter"
   | "vaultConfigSource"
   | "authorizedRequests"
@@ -21,6 +25,7 @@ export type ObsidianSyncRuntimeDeps = Omit<
   | "getConfigDir"
   | "createWebSocket"
 > & {
+  onServerConfirmed: (base: string, protocol: Protocol) => void;
   invalidateSyncToken: () => void;
   plugin: Plugin;
   vaultEvents: VaultEventReadiness;
@@ -29,18 +34,29 @@ export type ObsidianSyncRuntimeDeps = Omit<
 export function createObsidianSyncRuntime(
   deps: ObsidianSyncRuntimeDeps,
 ): SyncRuntime {
-  const { plugin, vaultEvents, invalidateSyncToken, getApiBaseUrl, getSyncToken, ...runtime } = deps;
-  const vaultAdapter = new ObsidianSyncVaultAdapter(
-    plugin,
-    deps.getSyncFileRules,
-  );
+  const { plugin, vaultEvents, onServerConfirmed, invalidateSyncToken, getApiBaseUrl, getSyncToken, ...runtime } = deps;
   const vaultConfigSource = new ObsidianVaultConfigSource(
     plugin,
     deps.getVaultConfigSyncRules,
   );
+  const vaultAdapter = new ObsidianSyncVaultAdapter(
+    plugin,
+    deps.getSyncFileRules,
+    () => vaultEvents.activeConnection,
+    path => vaultConfigSource.isSyncablePath(path),
+  );
 
   return new SyncRuntime({
     ...runtime,
+    async confirmDeployment(base, observed) {
+      const stored = await confirmDeployment(base, observed);
+      if (stored === observed) onServerConfirmed(base, stored);
+      return stored;
+    },
+    readDeployment,
+    clientInfo: {
+      type: "obsidian-plugin", version: plugin.manifest.version,
+    },
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),
     vaultAdapter,
     vaultConfigSource,

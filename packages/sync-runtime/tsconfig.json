@@ -9,6 +9,7 @@
       "ES2020"
     ],
     "types": [
+      "bun-types/test",
       "node"
     ],
     "noEmit": true,

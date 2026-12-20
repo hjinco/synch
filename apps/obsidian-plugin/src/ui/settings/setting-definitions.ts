@@ -1,6 +1,7 @@
 import { normalizeSyncConflictPolicy, type SyncFileRules, type VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import type {
   App,
+  PluginManifest,
   SettingDefinition,
   SettingDefinitionItem,
 } from "obsidian";
@@ -11,6 +12,7 @@ import type { ServerVersionRow } from "./server-version";
 import type { SynchSettingsController } from "./controller";
 import {
   getPluginUpdateRowContent,
+  populateDiagnosticChecksSetting,
   populateAuthenticationSetting,
   populateDeletedFilesSetting,
   populateExcludedFolderRow,
@@ -32,7 +34,6 @@ import {
 } from "./sections";
 import type {
   StorageRowSettingControls,
-  SyncDiagnosticsSettingControls,
   SyncRowSettingControls,
 } from "./sections";
 
@@ -51,6 +52,7 @@ export type SynchSettingControlKey =
 
 export interface SynchSettingDefinitionsHost {
   app: App;
+  manifest: PluginManifest;
   serverVersion: ServerVersionRow;
   controller: SynchSettingsController;
   showSelfHostedServerUrl: boolean | null;
@@ -58,7 +60,6 @@ export interface SynchSettingDefinitionsHost {
   requestRefresh(): void;
   setSyncRowControls(controls: SyncRowSettingControls | null): void;
   setStorageRowControls(controls: StorageRowSettingControls | null): void;
-  setSyncDiagnosticsControls(controls: SyncDiagnosticsSettingControls | null): void;
 }
 
 /**
@@ -90,9 +91,8 @@ export function buildSynchSettingDefinitions(
     getServerDeployment(controller.getApiBaseUrl()) === "official_cloud";
   const isDeviceLoginInProgress = controller.isDeviceLoginInProgress();
   const serverCompatibility = controller.getServerCompatibilityStatus();
-  const syncBlocked =
-    serverCompatibility.state === "update_required" ||
-    serverCompatibility.state === "incompatible";
+  const syncBlocked = serverCompatibility.state !== "idle" &&
+    serverCompatibility.state !== "server_update_recommended";
   const requestRefresh = (): void => host.requestRefresh();
 
   // Kick off the update check here, not in the update row's render callback:
@@ -177,13 +177,21 @@ export function buildSynchSettingDefinitions(
   }
 
   if (syncBlocked) {
-    const compatibilityMessage = serverCompatibility.message;
+    const compatibilityMessage = serverCompatibility.state === "server_update_required"
+      ? t("sync.localEditsPreserved")
+      : serverCompatibility.message;
     definitions.push({
       name: t("sync.paused"),
       aliases: hasConnectedRemoteVault ? [t("sync.disconnect"), t("vault.disconnect")] : [],
       render: (setting) => {
         populateSyncPausedSetting(setting, compatibilityMessage);
         if (hasConnectedRemoteVault) {
+          void controller.ensureVaultSettings();
+          if (serverCompatibility.state === "sync_unavailable") {
+            setting.addButton(button => button
+              .setButtonText(t("plugin.retryServer"))
+              .onClick(() => controller.syncNow()));
+          }
           addVaultDisconnectButton(setting, controller, requestRefresh);
         }
       },
@@ -201,6 +209,7 @@ export function buildSynchSettingDefinitions(
       name: t("sync.label"),
       aliases: [t("sync.start"), t("sync.stop"), t("sync.now"), t("sync.disconnect"), t("vault.disconnect")],
       render: (setting) => {
+        void controller.ensureVaultSettings();
         addVaultDisconnectButton(setting, controller, requestRefresh);
         host.setSyncRowControls(populateSyncStatusSetting(setting, controller));
       },
@@ -233,7 +242,6 @@ export function buildSynchSettingDefinitions(
     return definitions;
   }
 
-  void controller.ensureOrganizationRoleCheck();
   const organizationRole = controller.getOrganizationRole();
 
   if (isOfficialCloud && organizationRole === "owner") {
@@ -306,11 +314,12 @@ export function buildSynchSettingDefinitions(
 
   definitions.push({
     name: t("diagnostics.header"),
-    render: (setting) => {
-      host.setSyncDiagnosticsControls(
-        populateSyncDiagnosticsSetting(setting, host.app, controller),
-      );
-    },
+    render: setting => populateSyncDiagnosticsSetting(setting, host.app, controller),
+  });
+
+  definitions.push({
+    name: t("checks.title"),
+    render: setting => populateDiagnosticChecksSetting(setting, host.app, host.manifest),
   });
 
   return definitions;

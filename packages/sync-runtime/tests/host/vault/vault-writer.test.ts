@@ -1,6 +1,6 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { createVaultAdapter } from "../../support/memory/recording-vault";
-import { writeVaultBytes } from "@synch/sync-runtime/vault";
+import { writeVaultBytes } from "../../wasm/bindings.js";
 
 it("preserves a UTF-8 BOM and writes malformed Markdown as binary across Wasm", async () => {
   const vault = createVaultAdapter();

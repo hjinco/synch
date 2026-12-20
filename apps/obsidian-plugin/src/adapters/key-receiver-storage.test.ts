@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createMockPlugin } from "../test-stubs/obsidian";
 import { ObsidianKeyReceiverStore } from "./key-receiver-storage";
 import { getOrCreateSecretScopeId } from "./secret-scope";

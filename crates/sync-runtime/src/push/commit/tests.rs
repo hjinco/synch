@@ -1,25 +1,86 @@
 use super::*;
 use serde_json::{Value, from_value, json};
 
-fn request(id: &str) -> Value {
-    json!({"mutationId":id,"entryId":id,"op":"upsert","baseRevision":3,
-        "hash":"h","baseHash":"h","blobId":id,"baseBlobId":id})
-}
+use crate::{
+    MAX_SAFE_INTEGER,
+    push::v2::tests::{publication, request},
+};
 
 fn accepted(id: &str, cursor: u64) -> Value {
     json!({"mutationId":id,"entryId":id,"status":"accepted","revision":4,"cursor":cursor})
 }
 
 fn receipt(ids: &[&str], results: Vec<Value>) -> Result<Receipt, String> {
+    let batch = ids
+        .iter()
+        .map(|id| publication(request(id)))
+        .collect::<Vec<_>>();
     match_results(
-        ids.iter()
-            .map(|id| from_value(request(id)).unwrap())
-            .collect(),
+        &batch.iter().collect::<Vec<_>>(),
         results
             .into_iter()
             .map(|v| from_value(v).unwrap())
             .collect(),
     )
+}
+
+#[test]
+fn protocol_effects_wait_for_the_entire_batch_to_validate() {
+    use std::cell::Cell;
+
+    // No blob ID or whole-file proof is needed by the receipt matcher.
+    struct Item<'a>(&'a str, &'a Cell<usize>);
+    impl Published for Item<'_> {
+        fn key(&self) -> Key<'_> {
+            Key {
+                entry_id: self.0,
+                mutation_id: self.0,
+                base_revision: 3,
+                op: Operation::Upsert,
+            }
+        }
+
+        fn forget_on_accept(&self) -> Option<&str> {
+            self.1.set(self.1.get() + 1);
+            None
+        }
+
+        fn reject(&self, _: &str, _: Option<u64>, _: Option<u64>) -> Rejection<'_> {
+            self.1.set(self.1.get() + 1);
+            Rejection {
+                action: Action::Fail,
+                forget: None,
+            }
+        }
+    }
+
+    let applied = Cell::new(0);
+    let batch = [&Item("first", &applied), &Item("last", &applied)];
+    let responses = |revision| {
+        from_value(json!([
+            {"mutationId":"first","entryId":"first","status":"rejected","code":"retry"},
+            {"mutationId":"last","entryId":"last","status":"accepted","cursor":10,"revision":revision}
+        ])).unwrap()
+    };
+    assert!(match_results(&batch, responses(5)).is_err());
+    // A valid acceptance followed by a rejection for a different base
+    // must not evict the first upload or initiate a conflict repair.
+    for rejected in [
+        json!({"mutationId":"last","entryId":"last","status":"rejected","code":"stale_revision",
+            "expectedBaseRevision":2,"receivedBaseRevision":4}),
+        json!({"mutationId":"last","entryId":"last","status":"rejected","code":"stale_revision",
+            "details":{"expectedBaseRevision":2,"receivedBaseRevision":4}}),
+    ] {
+        let mixed = from_value(json!([accepted("first", 9), rejected])).unwrap();
+        assert!(match_results(&batch, mixed).is_err());
+    }
+    assert_eq!(applied.get(), 0);
+    let mut receipt = match_results(&batch, responses(4)).unwrap();
+    let effects = receipt.take_effects();
+    assert_eq!(applied.get(), 2);
+    assert!(effects.forget.is_empty());
+    assert_eq!(effects.revisions, [None, Some(4)]);
+    assert_eq!(effects.repairs[0].action, Action::Fail);
 }
 
 #[test]
@@ -41,7 +102,7 @@ fn rejects_ambiguous_or_unsafe_batches_before_returning_any_effect() {
     reply["revision"] = json!(MAX_SAFE_INTEGER + 1);
     assert!(
         match_results(
-            from_value(json!([request])).unwrap(),
+            &[&publication(request)],
             from_value(json!([reply])).unwrap()
         )
         .is_err()
@@ -64,6 +125,33 @@ fn rejects_ambiguous_or_unsafe_batches_before_returning_any_effect() {
         b[field] = value;
         assert!(receipt(&["a", "b"], vec![a.clone(), b]).is_err());
     }
+}
+
+#[test]
+fn reordered_replies_match_the_original_entry_and_base_revision() {
+    let mut first = request("a");
+    first["entryId"] = json!("file-1");
+    first["baseRevision"] = json!(0);
+    let mut reply = accepted("a", 10);
+    reply["entryId"] = json!("file-1");
+    reply["revision"] = json!(1);
+
+    let batch = [&publication(first), &publication(request("b"))];
+    let replies = from_value(json!([accepted("b", 11), reply])).unwrap();
+    let decisions = wire::validate(&batch, replies).unwrap();
+    assert!(matches!(
+        decisions.as_slice(),
+        [
+            wire::Decision::Accepted {
+                revision: 1,
+                cursor: 10
+            },
+            wire::Decision::Accepted {
+                revision: 4,
+                cursor: 11
+            }
+        ]
+    ));
 }
 
 #[test]

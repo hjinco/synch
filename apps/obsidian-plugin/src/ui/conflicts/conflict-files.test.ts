@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 
 import { findConflictFiles, type ConflictVaultFile } from "./conflict-files";
 
@@ -23,6 +23,34 @@ describe("findConflictFiles", () => {
         modifiedAt: 1_000,
       },
     ]);
+  });
+
+  it("pairs a synced v3 copy with the original attachment", () => {
+    const copyPath = "Notes/drawing (conflict 00000000-0000-4000-8000-000000000123).png";
+    expect(findConflictFiles([file("Notes/drawing.png"), file(copyPath)])).toMatchObject([
+      { copyPath, originalPath: "Notes/drawing.png", originalExists: true },
+    ]);
+  });
+
+  it("pairs copies across batches and uses the last listed size for duplicate original paths", () => {
+    const files = Array.from({ length: 1_002 }, (_, i) => file(`notes/${i}.md`));
+    files[0] = file("Notes/🌱.md", 42);
+    files[499] = file("Notes/image (conflict 00000000-0000-4000-8000-000000000123).png", 7, 2_000);
+    files[500] = file("Notes/🌱.sync-conflict-20260424-001419.md", 9, 3_000);
+    files[999] = file("Notes/image.png", 0);
+    files[1_000] = file("Notes/🌱.sync-conflict-20260424-001419.md", 4, 1_000);
+    files[1_001] = file("Notes/🌱.md", 12);
+
+    expect(findConflictFiles(files)).toMatchObject([
+      { originalPath: "Notes/🌱.md", copySize: 9, originalSize: 12, originalExists: true },
+      { originalPath: "Notes/image.png", copySize: 7, originalSize: 0, originalExists: true },
+      { originalPath: "Notes/🌱.md", copySize: 4, originalSize: 12, originalExists: true },
+    ]);
+  });
+
+  it("rejects malformed Unicode even after a previous batch found a copy", () => {
+    const copies = Array.from({ length: 500 }, () => file("x.sync-conflict-20260424-001419.md"));
+    expect(() => findConflictFiles([...copies, file("\uD800.md")])).toThrow("Invalid Unicode");
   });
 
   it("ignores files that are not conflict copies", () => {

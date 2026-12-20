@@ -5,6 +5,7 @@
 mod app;
 mod application;
 mod blob;
+mod blocks;
 mod config;
 mod connection;
 mod coordinator;
@@ -16,6 +17,7 @@ mod lifecycle;
 mod local;
 mod memory;
 mod operations;
+pub mod plan_index;
 mod platform;
 mod pull;
 mod push;

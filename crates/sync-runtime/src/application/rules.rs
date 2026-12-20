@@ -16,7 +16,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         rules.revision.set(rules.revision.get().wrapping_add(1));
         self.core.scheduler.set_rules_pending(true);
         self.core.scheduler.timers.cancel(Timer::Periodic);
-        self.session.forget_scans();
+        self.session.scans.forget();
         self.core.invalidate();
     }
 
@@ -109,9 +109,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     where
         H: ApplicationHost<S> + crate::operations::Runtime<Error = S::Error>,
     {
+        // Vault settings use a separate save path from ordinary file rules.
+        // Invalidate old admissions and the cache of deferred paths as well.
+        self.core.invalidate();
         let _task = self.core.scheduler.session_task();
         let epoch = self.session.epoch.get();
-        self.session.forget_scans();
+        self.session.scans.forget();
         if !self.can_sync(h, epoch) || self.store().is_none() {
             return Ok(());
         }

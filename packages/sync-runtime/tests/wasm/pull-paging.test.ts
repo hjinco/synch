@@ -3,7 +3,7 @@ import { syncOnce } from "./sync-session";
 import { testSession } from "../support/remote/realtime-session";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { createDeferred } from "../support/clock/deferred";
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { testFile } from "../support/fixtures/sync";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
@@ -80,7 +80,7 @@ describe("Pull paging", () => {
       serverCursor: end,
       async listEntryStates(request) {
         cursors.push(request.sinceCursor);
-        return { targetCursor: end, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+        return { targetCursor: end, hasMore: false, nextAfter: null, entries: [] };
       },
     }));
     expect(errors).toEqual([]);

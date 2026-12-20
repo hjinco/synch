@@ -50,7 +50,7 @@ impl<C, E: Clone + 'static> SessionResources<C, E> {
         &self,
         operation: &FileOperation<H>,
         work: impl AsyncFnOnce(FileOperation<H>) -> Result<bool, H::Error> + 'static,
-        executor: &impl sync_platform::TransferExecutor<Error = E>,
+        executor: &impl sync_platform::Executor,
     ) -> Result<(), H::Error> {
         operation.check("local work")?;
         let admitted = operation.clone();
@@ -92,13 +92,13 @@ impl<C, E: Clone + 'static> SessionResources<C, E> {
 /// Detaching even the same store invalidates this handle's authority to write.
 #[derive(Clone)]
 pub struct Attachment<T> {
-    pub store: T,
-    pub state: crate::coordinator::Coordinator,
-    pub watch: crate::scheduler::StoreWatch,
+    pub(crate) store: T,
+    pub(crate) state: crate::coordinator::Coordinator,
+    pub(crate) watch: crate::scheduler::StoreWatch,
 }
 
 impl<T> Attachment<T> {
-    pub fn file_operation<H: FileHost>(
+    pub(crate) fn file_operation<H: FileHost>(
         &self,
         host: &H,
         phase: &str,
@@ -111,7 +111,7 @@ impl<T> Attachment<T> {
 
     /// Bind an admission made before a queued socket handshake. Reading host settings
     /// can synchronously replace the store or invalidate the selection.
-    pub fn files_at<H: FileHost>(
+    pub(crate) fn files_at<H: FileHost>(
         &self,
         host: &H,
         version: super::FileVersion,
@@ -162,7 +162,7 @@ impl<H: FileHost> FileOperation<H> {
         self.deferred
     }
 
-    pub fn selection(&self) -> SelectionCheck<(u64, u32)> {
+    pub(crate) fn selection(&self) -> SelectionCheck<(u64, u32)> {
         // Before the first explicit invalidation the host may change rules silently.
         let key = (self.version.rules != 0).then_some((self.version.epoch, self.version.rules));
         self.host.operations().selection.begin(key)
@@ -173,7 +173,7 @@ impl<H: FileHost> FileOperation<H> {
     }
 
     pub fn device(&self, path: &str) -> Result<bool, H::Error> {
-        Ok(self.deferred && self.select(path, false)?.excluded_by_device)
+        Ok(self.deferred && self.host.current_rules()?.rules.excluded_by_device(path))
     }
 
     pub fn excludes_upload(&self, path: &str) -> Result<bool, H::Error> {
@@ -218,7 +218,7 @@ impl<H: FileHost> FileOperation<H> {
         self.check("push")
     }
 
-    pub async fn checked<T>(
+    pub(crate) async fn checked<T>(
         &self,
         operation: &str,
         work: impl AsyncFnOnce() -> Result<T, H::Error>,
@@ -229,23 +229,28 @@ impl<H: FileHost> FileOperation<H> {
         Ok(value)
     }
 
-    pub async fn prepare_push<V>(
+    pub(crate) async fn prepare_push<V>(
         &self,
         authorize: impl AsyncFnOnce() -> Result<V, H::Error>,
         cursor: impl AsyncFnOnce() -> Result<u64, H::Error>,
     ) -> Result<(V, u64), H::Error> {
-        self.check("push")?;
-        let vault = authorize().await?;
-        self.check("push")?;
-        let cursor = cursor().await?;
-        self.check("push")?;
+        let vault = self.checked("push", authorize).await?;
+        let cursor = self.checked("push", cursor).await?;
         Ok((vault, cursor))
     }
 }
 
 impl<H: FileHost> crate::reconcile::ScanRules<H::Error> for FileOperation<H> {
+    fn managed_config(&self, path: &str) -> Result<bool, H::Error> {
+        Ok(matches!(
+            self.config_path(path)?,
+            crate::rules::ConfigPath::Enabled | crate::rules::ConfigPath::Disabled
+        ))
+    }
     fn included(&self, path: &str) -> Result<bool, H::Error> {
-        Ok(self.select(path, false)?.included)
+        let rules = self.host.current_rules()?;
+        Ok(rules.rules.included(path)
+            && rules.rules.config_path(path) != crate::rules::ConfigPath::Private)
     }
     fn device(&self, path: &str) -> Result<bool, H::Error> {
         self.device(path)
@@ -268,6 +273,14 @@ impl<H: FileHost> crate::push::workspace::FilePolicy<H::Error> for FileOperation
 }
 
 impl<H: FileHost> crate::push::adapter::Policy<H::Error> for FileOperation<H> {
+    fn watch_push(&self, generation: u64, admission: &Rc<crate::push::admission::Admission>) {
+        self.host
+            .operations()
+            .scheduler
+            .schedule
+            .borrow_mut()
+            .watch_push(generation, admission);
+    }
     fn should_yield(&self, generation: u64) -> bool {
         self.host
             .operations()

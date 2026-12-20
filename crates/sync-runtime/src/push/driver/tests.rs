@@ -23,7 +23,7 @@ fn priority_owner_blocks_regular_work_until_local_apply_and_checkpoint_follows_p
     assert_eq!(d.loaded(rows(&["a", "b"]), vec![], false).unwrap(), [0, 1]);
     assert_eq!(d.workers(false), ["a", "b"]);
     assert_eq!(next(&mut d), Step::Wait);
-    d.ready("a".into(), Prepared::Ready).unwrap();
+    d.ready("a".into(), Completion::Ready).unwrap();
     assert_eq!(next(&mut d), Step::Priority);
     assert!(
         d.loaded(rows(&["a", "b"]), vec![], false)
@@ -33,8 +33,9 @@ fn priority_owner_blocks_regular_work_until_local_apply_and_checkpoint_follows_p
     assert_eq!(d.advance(false, true, false).unwrap(), Step::Commit);
     assert_eq!(d.ids(), ["a"]);
     d.match_results(
-        from_value(json!([{"mutationId":"m","entryId":"a","op":"delete","baseRevision":4}]))
-            .unwrap(),
+        &[&crate::push::v2::tests::publication(json!({
+            "mutationId":"m","entryId":"a","op":"delete","baseRevision":4
+        }))],
         from_value(
             json!([{"mutationId":"m","entryId":"a","status":"accepted","revision":5,"cursor":end}]),
         )
@@ -44,7 +45,7 @@ fn priority_owner_blocks_regular_work_until_local_apply_and_checkpoint_follows_p
     assert_eq!(d.checkpoint(), end - 1);
     assert!(d.advance(false, false, false).is_err());
     d.applied().unwrap();
-    d.ready("b".into(), Prepared::Blocked).unwrap();
+    d.ready("b".into(), Completion::Blocked).unwrap();
     assert_eq!(next(&mut d), Step::Priority);
     assert!(d.loaded(rows(&["b"]), vec![], false).unwrap().is_empty());
     assert_eq!(next(&mut d), Step::Commit);
@@ -88,9 +89,9 @@ fn quota_releases_the_whole_batch_and_reconciles_restored_deletes_after_drain() 
     d.loaded(rows(&["delete", "quota", "later"]), vec![], false)
         .unwrap();
     d.workers(false);
-    d.ready("later".into(), Prepared::Blocked).unwrap();
-    d.ready("delete".into(), Prepared::Ready).unwrap();
-    d.ready("quota".into(), Prepared::Quota).unwrap();
+    d.ready("later".into(), Completion::Blocked).unwrap();
+    d.ready("delete".into(), Completion::Ready).unwrap();
+    d.ready("quota".into(), Completion::Quota).unwrap();
     assert_eq!(next(&mut d), Step::Commit);
     assert_eq!(d.ids(), ["delete", "quota", "later"]);
     assert_eq!(d.prefix(), 2);
@@ -110,7 +111,7 @@ fn repeated_requeue_stalls_only_if_no_pull_or_interrupt_can_make_progress() {
             assert_eq!(next(&mut d), Step::Regular);
             d.loaded(rows(&["a"]), vec![], false).unwrap();
             d.workers(false);
-            d.ready("a".into(), Prepared::Retry).unwrap();
+            d.ready("a".into(), Completion::Retry).unwrap();
             assert_eq!(next(&mut d), Step::Commit);
         }
         assert_eq!(next(&mut d), Step::Drain);

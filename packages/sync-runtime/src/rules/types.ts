@@ -21,10 +21,4 @@ export interface VaultConfigSyncRules {
   communityPluginData: boolean;
 }
 
-export interface VaultPathPolicyRules {
-  fileRules: SyncFileRules;
-  vaultConfigRules: VaultConfigSyncRules;
-  configDir: string;
-}
-
 export type SyncConflictPolicy = "conflict-copy" | "prefer-remote";

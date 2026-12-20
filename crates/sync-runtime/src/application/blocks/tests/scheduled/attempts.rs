@@ -1,0 +1,300 @@
+use super::*;
+use crate::test_support::faults::Point;
+use futures_util::FutureExt;
+
+fn draft(client: &Client, bytes: &[u8]) {
+    client.write(bytes);
+    let blocks = client.blocks();
+    let write = block_on(blocks.new_draft(id(2), PATH, FileDigest::of(bytes))).unwrap();
+    block_on(blocks.write_block(write)).unwrap();
+}
+
+#[test]
+fn interrupted_scans_and_completed_declarations_are_unsent_until_dispatch() {
+    for point in [Point::UploadScan, Point::BeforeEntryCommit] {
+        let server = Rc::default();
+        let first = Client::new(&server);
+        let bytes = manifests::sample();
+        draft(&first, &bytes);
+        first
+            .0
+            .tables
+            .faults
+            .pause(point, if point == Point::UploadScan { 1 } else { 2 });
+        let queue = first.queue();
+        let mut push = Box::pin(queue.push(vec![], || false));
+        assert!(push.as_mut().now_or_never().is_none());
+        first.0.tables.faults.assert_paused(point);
+        let stored = first.state();
+        assert!(stored.editable_v3(crate::VAULT_KEY_VERSION));
+        assert!(stored.matches_upload(first.blocks().vault));
+        let pending = stored.dirty.unwrap();
+        let attempt = pending.upload_attempt().unwrap();
+        assert_eq!(attempt["phase"], "planning");
+        assert_eq!(attempt["partition"], sync_content::v3::PARTITION_VERSION);
+        assert_eq!(attempt["operation"], pending.mutation_id);
+        assert_eq!(pending.hash, Some(digest(&FileDigest::of(&bytes).sha256)));
+        assert_eq!(
+            first.0.tables.uploads.borrow().is_empty(),
+            point == Point::UploadScan
+        );
+        assert!(server.status.borrow().is_null());
+        drop(push);
+        let next = stale::restart(&first);
+        if point == Point::UploadScan {
+            next.edit(b"newer");
+        }
+        let report = block_on(next.queue().push(vec![], || false)).unwrap();
+        assert_eq!(report.mutations_pushed, 1);
+        assert_ne!(server.commit.borrow()["mutationId"], pending.mutation_id);
+        assert_eq!(
+            next.state().base.hash,
+            Some(digest(&FileDigest::of(&next.received()).sha256))
+        );
+        assert!(next.state().dirty.is_none());
+        assert!(next.0.tables.uploads.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_late_scan_cannot_dispatch_after_the_file_was_replaced() {
+    let server = Rc::default();
+    let client = Client::new(&server);
+    draft(&client, &manifests::sample());
+    client.0.tables.faults.pause(Point::UploadScan, 1);
+    let queue = client.queue();
+    let mut push = Box::pin(queue.push(vec![], || false));
+    assert!(push.as_mut().now_or_never().is_none());
+    client.0.tables.faults.assert_paused(Point::UploadScan);
+    client.edit(b"replacement");
+    let updated = client.state();
+    assert!(updated.dirty.as_ref().unwrap().upload_attempt().is_none());
+    client.0.tables.faults.resume();
+    assert!(block_on(push).is_err());
+    assert!(server.status.borrow().is_null());
+    assert_eq!(client.state(), updated);
+    assert!(client.0.tables.uploads.borrow().is_empty());
+}
+
+#[test]
+fn interrupted_commit_replays_only_the_exact_receipt_after_restart() {
+    for bytes in [b"note".to_vec(), manifests::sample()] {
+        let server = Rc::default();
+        let first = Client::new(&server);
+        draft(&first, &bytes);
+        first.0.tables.faults.pause(Point::ServerCommitted, 1);
+        let queue = first.queue();
+        let mut push = Box::pin(queue.push(vec![], || false));
+        assert!(push.as_mut().now_or_never().is_none());
+        first.0.tables.faults.assert_paused(Point::ServerCommitted);
+        let pending = first.state().dirty.unwrap();
+        assert!(!pending.queued_block());
+        assert_eq!(pending.upload_phase(), Some(store::UploadPhase::Committing));
+        assert_eq!(server.commit.borrow()["mutationId"], pending.mutation_id);
+        let puts = (server.puts.get(), server.manifest.writes.borrow().len());
+        drop(push);
+        server.receipt.replace(Some(server.commit.take()));
+        server.status_error.set(Some("upload_not_found"));
+        let next = stale::restart(&first);
+        assert_eq!(
+            block_on(next.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            1
+        );
+        assert!(server.receipt.borrow().is_none());
+        assert_eq!(
+            puts,
+            (server.puts.get(), server.manifest.writes.borrow().len())
+        );
+        assert!(next.state().dirty.is_none());
+        assert_eq!(next.state().base.revision, 1);
+        assert!(next.0.tables.uploads.borrow().is_empty());
+    }
+}
+
+#[test]
+fn changed_source_reopens_only_a_proven_precommit_transfer() {
+    for (bytes, open) in [
+        (b"note".to_vec(), true),
+        (b"note".to_vec(), false),
+        (manifests::sample(), false),
+    ] {
+        let server = Rc::default();
+        let first = Client::new(&server);
+        draft(&first, &bytes);
+        if open {
+            server.open.set(true);
+        } else {
+            // Stop after the final PUT and before the commit marker.
+            first.0.tables.faults.fail(Point::BeforeEntryCommit, 3);
+        }
+        assert!(block_on(first.queue().push(vec![], || false)).is_err());
+        assert!(first.state().sending());
+        assert!(server.commit.borrow().is_null());
+        let next = stale::restart(&first);
+        next.write(b"save");
+        server.open.set(false);
+        let _ = block_on(next.queue().push(vec![], || false));
+        assert!(server.cancelled.get());
+        assert!(next.state().editable_v3(crate::VAULT_KEY_VERSION));
+        assert!(next.0.tables.uploads.borrow().is_empty());
+        assert!(server.commit.borrow().is_null());
+        next.edit(b"save");
+        assert_eq!(
+            block_on(next.queue().push(vec![], || false))
+                .unwrap()
+                .mutations_pushed,
+            1
+        );
+        assert_eq!(
+            next.state().base.hash,
+            Some(digest(&FileDigest::of(b"save").sha256))
+        );
+    }
+}
+
+#[test]
+fn mismatched_partition_reference_or_vault_never_authorizes_a_retry() {
+    let server = Rc::default();
+    let first = Client::new(&server);
+    server.lose_put.set(true);
+    assert!(first.push(0, b"note").is_err());
+    let original = first.0.tables.get(&id(2).to_string()).unwrap();
+    assert!(!original.state().matches_upload(id(99)));
+    for change in ["partition", "reference", "phase"] {
+        let mut row = original.clone();
+        match change {
+            "partition" => row.extra["v3UploadAttempt"]["partition"] = json!(42),
+            "reference" => {
+                row.pending_v3.as_mut().unwrap().content_ref = Some(ContentRef::Block(id(999)));
+                row.local_v3.clone_from(&row.pending_v3);
+            }
+            _ => row.extra["v3UploadAttempt"]["phase"] = json!("committing"),
+        }
+        let op = Op::Restore(vec![(row.entry_id.clone(), Some(row.clone()))]);
+        assert!(block_on(store::run(&first.0.tables, op)).unwrap());
+        assert_eq!(first.push(0, b"note"), Err("Upload attempt changed".into()));
+        assert_eq!(first.state(), row.state());
+        assert!(server.commit.borrow().is_null());
+        assert_eq!(server.puts.get(), 1);
+    }
+}
+
+#[test]
+fn raw_v2_bases_must_pass_through_upgrade_before_planning() {
+    let client = legacy::v2_replica();
+    let old = client.state();
+    assert_eq!(
+        client.push(1, b"new"),
+        Err("Verify the legacy base before planning".into())
+    );
+    assert_eq!(client.state(), old);
+    assert!(client.0.server.status.borrow().is_null());
+}
+
+#[test]
+fn interrupted_planning_does_not_block_recovery_of_a_newer_remote_head() {
+    let (sender, first) = changes::pair();
+    let server = &sender.0.server;
+    first.edit(b"my save");
+    first.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
+    assert!(block_on(first.queue().push(vec![], || false)).is_err());
+    assert_eq!(
+        first.state().dirty.unwrap().upload_phase(),
+        Some(store::UploadPhase::Planning)
+    );
+    sender.push(1, b"theirs").unwrap();
+    server.page(34, true);
+    first.0.tables.faults.fail(Point::EntryStored, 1);
+    assert!(block_on(first.queue().pull(None)).is_err());
+    assert_eq!(first.state().remote.unwrap().revision, 2);
+    assert_eq!(first.state().base.revision, 1);
+    let next = stale::restart(&first);
+    server.page(34, true);
+    block_on(next.queue().pull(None)).unwrap();
+    assert_eq!(next.received(), b"theirs");
+    assert_eq!(next.0.cursor.get(), 34);
+    assert!(
+        next.writer()
+            .files
+            .borrow()
+            .values()
+            .any(|v| v == b"my save")
+    );
+}
+
+#[test]
+fn a_save_in_the_commit_gap_requires_cancellation_and_a_definitive_receipt() {
+    for bytes in [b"note".to_vec(), manifests::sample()] {
+        for accepted in [false, true] {
+            let server = Rc::default();
+            let first = Client::new(&server);
+            draft(&first, &bytes);
+            if accepted {
+                server.lose_ack.set(true);
+            } else {
+                // The commit marker is durable but the socket never saw it.
+                first.0.tables.faults.fail(Point::EntryStored, 3);
+            }
+            assert!(block_on(first.queue().push(vec![], || false)).is_err());
+            let original = first.state();
+            let pending = original.dirty.as_ref().unwrap();
+            assert_eq!(pending.upload_phase(), Some(store::UploadPhase::Committing));
+            assert_eq!(!server.commit.borrow().is_null(), accepted);
+            let next = stale::restart(&first);
+            next.write(b"later save");
+            if accepted {
+                server.receipt.replace(Some(server.commit.take()));
+            } else {
+                server.reject_once.set(Some("upload_expired"));
+            }
+            let result = block_on(next.queue().push(vec![], || false));
+            assert!(server.cancelled.get());
+            assert!(server.receipt.borrow().is_none());
+            assert_eq!(next.received(), b"later save");
+            assert!(next.state().editable_v3(crate::VAULT_KEY_VERSION));
+            if accepted {
+                assert_eq!(result.unwrap().mutations_pushed, 1);
+                assert_eq!(next.state().base.revision, 1);
+                assert_eq!(
+                    next.state().dirty.unwrap().hash,
+                    Some(digest(&FileDigest::of(b"later save").sha256))
+                );
+            } else {
+                assert_eq!(next.state().base.revision, 0);
+                assert!(next.state().dirty.unwrap().upload_attempt().is_none());
+            }
+            assert!(next.0.tables.uploads.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
+fn late_save_does_not_clear_an_ambiguous_cancellation_or_expired_receipt() {
+    let server = Rc::default();
+    let first = Client::new(&server);
+    draft(&first, b"note");
+    first.0.tables.faults.fail(Point::EntryStored, 3);
+    assert!(block_on(first.queue().push(vec![], || false)).is_err());
+    let original = first.state();
+    let next = stale::restart(&first);
+    next.write(b"save");
+    server.cancel_error.set(true);
+    assert_eq!(
+        block_on(next.queue().push(vec![], || false))
+            .err()
+            .as_deref(),
+        Some("lost cancellation")
+    );
+    assert_eq!(next.state(), original);
+    assert!(server.commits.borrow().is_empty());
+    server.cancel_error.set(false);
+    server.status_error.set(Some("upload_expired"));
+    server.reject_once.set(Some("invalid_upload"));
+    server.commit_ms.set(86_400_000);
+    assert!(block_on(next.queue().push(vec![], || false)).is_err());
+    assert_eq!(next.state(), original);
+    assert_eq!(server.commits.borrow().len(), 1);
+    assert_eq!(next.received(), b"save");
+}

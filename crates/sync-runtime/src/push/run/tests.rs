@@ -11,10 +11,10 @@ fn accepted(cursor: u64) -> Accepted {
 #[test]
 fn quota_stops_admission_but_preserves_the_ready_prefix() {
     let mut run = PushRun::new(10, vec![], None);
-    let count = run.prepared(&[
-        ("a".into(), Prepared::Ready),
-        ("b".into(), Prepared::Quota),
-        ("c".into(), Prepared::Blocked),
+    let count = run.commit_prefix(&[
+        ("a".into(), Completion::Ready),
+        ("b".into(), Completion::Quota),
+        ("c".into(), Completion::Blocked),
     ]);
     assert_eq!(count, 2);
     assert!(run.stopped());
@@ -29,11 +29,11 @@ fn quota_stops_admission_but_preserves_the_ready_prefix() {
 #[test]
 fn acknowledgement_closes_gaps_and_resets_only_that_entrys_retries() {
     let mut run = PushRun::new(10, vec![], None);
-    let retry = |id: &str| (id.to_owned(), Prepared::Retry);
-    assert_eq!(run.prepared(&[retry("a"), retry("b")]), 2);
+    let retry = |id: &str| (id.to_owned(), Completion::Retry);
+    assert_eq!(run.commit_prefix(&[retry("a"), retry("b")]), 2);
     assert!(run.queue.capacity() > 0);
     run.accepted(vec![accepted(13), accepted(12)]);
-    run.prepared(&[retry("a")]);
+    run.commit_prefix(&[retry("a")]);
     assert!(run.queue.capacity() > 0);
     run.accepted(vec![Accepted {
         deleted: true,

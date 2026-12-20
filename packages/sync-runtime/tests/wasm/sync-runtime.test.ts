@@ -1,14 +1,16 @@
-import { createSyncEngine } from "@synch/sync-runtime/testing";
+import { SyncContentRuntime, createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
+import { formatDiagnosticEvent, type SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
 import { testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { describe, expect, vi } from "vitest";
+import { testSession } from "../support/remote/realtime-session";
+import { describe, expect, onTestFinished, vi } from "bun:test";
 import { createDeferred } from "../support/clock/deferred";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
 import { InMemoryVaultAdapter } from "../support/memory/in-memory-vault-adapter";
 import { it } from "../support/memory/store-test";
 import { createToken, queueMutation, syncedEntry } from "../support/fixtures/sync";
-import { encodeUtf8, hashBytes, SyncContentRuntime } from "@synch/sync-runtime/content";
+import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";
 import { encryptSyncBlob } from "../support/crypto";
 import {
   encryptTestBlob,
@@ -20,6 +22,11 @@ import { SyncRealtimeClient } from "../../src/transport/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../support/remote/socket";
 import { CONFIG_DIR, createTestRuntime } from "./runtime-helpers";
 import { applyRemoteState } from "../support/entries";
+
+function mockLegacySession() {
+  const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockImplementation(async () => testSession());
+  onTestFinished(() => { open.mockRestore(); });
+}
 
 describe("SyncRuntime", () => {
   it.for([
@@ -78,6 +85,8 @@ describe("SyncRuntime", () => {
     try {
       expect(await syncRuntime.getEntryIdForPath("\ud800")).toBeNull();
       expect(await syncRuntime.getPathForEntryId("a")).toBeNull();
+      expect(await syncRuntime.getPresenceEntryIds(["a.md"])).toEqual([null]);
+      expect(await syncRuntime.getPresencePath("a")).toBeNull();
       expect(await syncRuntime.hasPendingMutations()).toBe(false);
       await expect(syncRuntime.readLocalVaultId()).rejects.toThrow("Local sync store is not initialized");
       await syncRuntime.attachVault(store, "vault-1");
@@ -86,6 +95,8 @@ describe("SyncRuntime", () => {
       for (const lookup of [
         () => syncRuntime.getEntryIdForPath("a.md"),
         () => syncRuntime.getPathForEntryId("a"),
+        () => syncRuntime.getPresenceEntryIds(["a.md", "b.md"]),
+        () => syncRuntime.getPresencePath("a"),
         () => syncRuntime.hasPendingMutations(),
       ]) {
         reads.mockImplementationOnce(async (lookups) => {
@@ -107,6 +118,107 @@ describe("SyncRuntime", () => {
       });
       await expect(syncRuntime.hasPendingMutations()).rejects.toBe(failure);
       expect(await syncRuntime.hasPendingMutations()).toBe(false);
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("resolves only eligible presence paths in one ordered read without redirecting invalid Unicode", async ({ store }) => {
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] }),
+    });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      for (const [entryId, path] of [
+        ["a", "A.md"], ["b", "한글/🌱.md"], ["replacement", "�.md"], ["private", "Private/Note.md"],
+      ]) {
+        await store.upsertEntry(syncedEntry({ entryId, path, blobId: null, hash: null }));
+      }
+      const reads = vi.spyOn(store, "readEntries");
+      const excluded = ["Private/Note.md", ".synch/secret.md", ".obsidian/app.json", "\uD800.md"];
+      expect(await syncRuntime.getPresenceEntryIds([])).toEqual([]);
+      expect(await syncRuntime.getPresenceEntryIds(excluded)).toEqual(excluded.map(() => null));
+      expect(reads).not.toHaveBeenCalled();
+      const paths = ["한글/🌱.md", "missing.md", "A.md", "한글/🌱.md"];
+      expect(await syncRuntime.getPresenceEntryIds([...excluded, ...paths])).toEqual([
+        ...excluded.map(() => null), "b", null, "a", "b",
+      ]);
+      expect(reads).toHaveBeenCalledExactlyOnceWith(
+        paths.flatMap(path => [{ localPath: path }, { remotePath: path }]),
+      );
+      expect(await syncRuntime.getPresencePath("a")).toBe("A.md");
+      expect(await syncRuntime.getPresencePath("private")).toBeNull();
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("rechecks presence settings after a store read in either direction", async ({ store }) => {
+    let rules = DEFAULT_SYNC_FILE_RULES;
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      immutableRuleSnapshots: true,
+      getSyncFileRules: () => rules,
+    });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      await store.upsertEntry(syncedEntry({ entryId: "a", path: "Private/A.md", blobId: null, hash: null }));
+      await store.upsertEntry(syncedEntry({ entryId: "b", path: "B.md", blobId: null, hash: null }));
+      const read = store.readEntries.bind(store);
+      vi.spyOn(store, "readEntries").mockImplementation(async lookups => {
+        const rows = await read(lookups);
+        rules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] };
+        return rows;
+      });
+      expect(await syncRuntime.getPresenceEntryIds(["Private/A.md", "B.md"])).toEqual([null, "b"]);
+      rules = DEFAULT_SYNC_FILE_RULES;
+      expect(await syncRuntime.getPresencePath("a")).toBeNull();
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("rejects a presence path if reading settings detaches the store", async ({ store }) => {
+    let readSettings: (() => void) | undefined;
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      getSyncFileRules: () => {
+        readSettings?.();
+        return DEFAULT_SYNC_FILE_RULES;
+      },
+    });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      await store.upsertEntry(syncedEntry({ entryId: "a", path: "A.md", blobId: null, hash: null }));
+      let closing: Promise<void> | undefined;
+      readSettings = () => {
+        readSettings = undefined;
+        closing = syncRuntime.closeStore();
+      };
+      await expect(syncRuntime.getPresencePath("a")).rejects.toThrow("Sync store changed during session");
+      await closing;
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("isolates unreadable documents and keeps looking after a full page of missing paths", async ({ store }) => {
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      await store.upsertEntry(syncedEntry({ entryId: "note", path: "note.md", blobId: null, hash: null }));
+      const read = store.readEntries.bind(store);
+      const reads = vi.spyOn(store, "readEntries").mockImplementation(async lookups => {
+        if (lookups.some(l => l !== "all" && "localPath" in l && l.localPath === "bad.md")) {
+          throw new Error("unreadable");
+        }
+        return await read(lookups);
+      });
+      const missing = Array.from({ length: 100 }, (_, i) => `missing-${i}.md`);
+      expect(await syncRuntime.getPresenceEntryIds([...missing, "note.md"])).toEqual([...missing.map(() => null), "note"]);
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect(await syncRuntime.getPresenceEntryIds(["bad.md", "note.md"])).toEqual([null, "note"]);
+      expect(await syncRuntime.getPresenceEntryIds(["note.md", ...missing.slice(1), "bad.md"])).toEqual([
+        "note", ...missing.map(() => null),
+      ]);
     } finally {
       await syncRuntime.dispose();
     }
@@ -336,6 +448,44 @@ describe("SyncRuntime", () => {
     }
   });
 
+  it("delivers formatted application and transfer records once, flushing before download", async ({ store }) => {
+    const path = "노트.md";
+    const diagnostics = testPlatform().diagnostics;
+    const raw = vi.spyOn(diagnostics, "record");
+    const records: Omit<SyncDiagnosticRecord, "timestamp">[] = [];
+    const order: string[] = [];
+    diagnostics.recordFormatted = function (row) {
+      expect(this).toBe(diagnostics);
+      records.push(row);
+      if (row.details.stage === "download") order.push(String(row.details.status));
+    };
+    diagnostics.flush = async () => { order.push("flush"); };
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { diagnostics });
+    const page = await remotePage(1, [{ entryId: "note", revision: 1, blobId: "blob", path, text: "remote" }]);
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(page);
+    const download = vi.spyOn(SyncBlobClient.prototype, "downloadBlob").mockImplementation(async () => {
+      order.push("read");
+      return encryptTestBlob("blob", encodeUtf8("remote"));
+    });
+    try {
+      await syncRuntime.attachVault(store, "vault-1");
+      await syncRuntime.startAutoSync();
+      expect(await syncRuntime.syncNow()).toBe(true);
+      expect(raw).not.toHaveBeenCalled();
+      expect(records.some(row => row.event === "connection_state_changed")).toBe(true);
+      expect(order).toEqual(["started", "flush", "read", "completed"]);
+      const completed = records.filter(row => row.event === "file_sync_completed");
+      expect(completed).toHaveLength(1);
+      expect({ timestamp: "t", ...completed[0] }).toEqual(formatDiagnosticEvent({
+        type: "file_sync_completed", operation: "upsert", direction: "download", path, revision: 1,
+      }, "t"));
+    } finally {
+      open.mockRestore();
+      download.mockRestore();
+      await syncRuntime.dispose();
+    }
+  });
+
   it("records the file returned by a watcher and ignores an empty observation", async ({ store }) => {
     const notify = vi.fn();
     const diagnostics = testPlatform().diagnostics;
@@ -463,9 +613,11 @@ describe("SyncRuntime", () => {
   it("leaves a caller-owned runtime usable after SyncEngine is disposed", async () => {
     const contentRuntime = new SyncContentRuntime();
     const dispose = vi.spyOn(contentRuntime, "dispose");
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { contentRuntime });
+    const borrow = vi.fn((): SyncContentRuntime | undefined => undefined).mockReturnValueOnce(contentRuntime);
+    const syncRuntime = createSyncEngine({ ...testPlatform(), get contentRuntime() { return borrow(); } });
     try {
       await syncRuntime.dispose();
+      expect(borrow).toHaveBeenCalledOnce();
       expect(dispose).not.toHaveBeenCalled();
       const bytes = encodeUtf8("still usable");
       await expect(contentRuntime.hash(bytes)).resolves.toBe(await hashBytes(bytes));
@@ -571,7 +723,50 @@ describe("SyncRuntime", () => {
     }
   });
 
+  it("retries a settings restore after a bounded download fails, without committing partial state", async ({ store }) => {
+    mockLegacySession();
+    const vault = new InMemoryVaultAdapter();
+    const path = CONFIG_DIR + "/app.json";
+    const bytes = encodeUtf8('{"theme":"remote"}');
+    const blobId = "blob-config";
+    const hash = await hashBytes(bytes);
+    const sealed = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
+    await applyRemoteState(store, { entryId: "entry-config", path, revision: 1, blobId, hash, deleted: false, updatedAt: 10 });
+    for (const limit of [64, 8 * 1024 ** 2 + 160, 9 * 1024 ** 2]) {
+      const byteBudget = createFixedBudget(true, undefined, {}, { bytes: limit });
+      const contentRuntime = new SyncContentRuntime({ byteBudget });
+      const { syncRuntime, setHttpHandler } = createTestRuntime(vault, {
+        contentRuntime,
+        getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+        onSyncError: error => { throw error; },
+      });
+      let requests = 0;
+      setHttpHandler(async () => {
+        requests++;
+        return { status: 200, arrayBuffer: sealed.slice().buffer };
+      });
+      try {
+        await syncRuntime.attachVault(store, "vault-1");
+        if (limit < 9 * 1024 ** 2) {
+          await expect(syncRuntime.reconcileAfterFileRuleChange()).rejects.toThrow(limit === 64 ? /Insufficient memory/ : /oversized/);
+          expect(requests).toBe(limit === 64 ? 0 : 1);
+          expect(await vault.exists(path)).toBe(false);
+          expect(await store.getBlob(blobId)).toBeNull();
+        } else {
+          await syncRuntime.reconcileAfterFileRuleChange();
+          expect(await vault.readBytes(path)).toEqual(bytes);
+          expect(await store.getBlob(blobId)).not.toBeNull();
+        }
+      } finally {
+        await syncRuntime.dispose();
+        await contentRuntime.dispose();
+        byteBudget.dispose();
+      }
+    }
+  });
+
   it("rereads JS config rules after download and commits the entry and ciphertext together", async ({ store }) => {
+    mockLegacySession();
     const vault = new InMemoryVaultAdapter();
     const path = `${CONFIG_DIR}/app.json`;
     const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };

@@ -1,4 +1,4 @@
-import { getConflictOriginalPath } from "@synch/sync-runtime/rules";
+import { findConflictPaths } from "@synch/sync-runtime/rules";
 
 import type { SynchConflictFile } from "../contracts";
 
@@ -12,39 +12,40 @@ export interface ConflictVaultFile {
 }
 
 /**
- * Finds conflict copies in the vault and pairs each with the file it was made
- * from.
- *
- * A `.sync-conflict-<timestamp>` copy *is* the conflict record: it holds the
- * content sync could not merge, sitting next to the original. There is no
- * separate store to consult, so this is the whole "what conflicts exist?"
- * question.
- *
- * The original may be missing — a path collision can leave the copy as the only
- * surviving version — so `originalExists` is reported rather than assumed.
+ * Pair local v2 copies and synced v3 copies with their original paths.
+ * A remote deletion can leave the copy as the only surviving version.
  */
 export function findConflictFiles(
   files: readonly ConflictVaultFile[],
 ): SynchConflictFile[] {
-  const byPath = new Map(files.map((file) => [file.path, file]));
-  const conflicts: SynchConflictFile[] = [];
-
-  for (const file of files) {
-    const originalPath = getConflictOriginalPath(file.path);
-    if (!originalPath) {
-      continue;
+  const copies: Array<[ConflictVaultFile, string]> = [];
+  const originalSizes = new Map<string, number | null>();
+  const batchSize = 500;
+  for (let offset = 0; offset < files.length; offset += batchSize) {
+    const paths = files.slice(offset, offset + batchSize).map(file => file.path);
+    for (const [index, originalPath] of findConflictPaths(paths)) {
+      copies.push([files[offset + index], originalPath]);
+      originalSizes.set(originalPath, null);
     }
+  }
+  if (!copies.length) return [];
 
-    const original = byPath.get(originalPath);
-    conflicts.push({
+  // An original may be in another batch. Keep metadata only for paths that
+  // actually have a copy, including a zero-byte original.
+  for (const file of files) {
+    if (originalSizes.has(file.path)) originalSizes.set(file.path, file.stat.size);
+  }
+  const conflicts = copies.map(([file, originalPath]) => {
+    const originalSize = originalSizes.get(originalPath) ?? null;
+    return {
       copyPath: file.path,
       originalPath,
       copySize: file.stat.size,
-      originalSize: original?.stat.size ?? null,
-      originalExists: original !== undefined,
+      originalSize,
+      originalExists: originalSize !== null,
       modifiedAt: file.stat.mtime,
-    });
-  }
+    };
+  });
 
   // Newest first: the most recent conflict is the one the user is most likely
   // acting on, and conflict copies accumulate over time.

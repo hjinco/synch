@@ -1,14 +1,11 @@
 use super::*;
-use crate::coordinator::{Resources, Watch};
+use crate::coordinator::Watch;
 use crate::{
-    local::{
-        self,
-        events::{Events, reconcile_op},
-    },
-    mutation::{self, Edit, Row, Update, Writer},
-    store::{Op, Query},
+    local::{self, events::Events},
+    mutation::{self, Edit, Writer},
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use sync_vault_store::{Pending, ReconcileState, Row, StateRow, Update, read};
 
 #[derive(Deserialize)]
 pub struct Listed {
@@ -17,40 +14,27 @@ pub struct Listed {
     #[serde(flatten)]
     pub stat: Stat,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(Serialize))]
 pub struct Entry {
     pub entry_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_is_v3: bool,
     pub local: Option<Row>,
     pub remote: Option<Row>,
-    pub dirty: Option<mutation::Pending>,
+    pub dirty: Option<Pending>,
     #[serde(skip)]
     pub(super) delete_path: Option<String>,
 }
-impl From<crate::store::ReconcileState> for Entry {
-    fn from(state: crate::store::ReconcileState) -> Self {
+impl From<ReconcileState> for Entry {
+    fn from(state: ReconcileState) -> Self {
         Self {
             entry_id: state.entry_id,
+            base_is_v3: state.base_is_v3,
             local: state.local,
-            remote: state.remote.map(|r| Row {
-                entry_id: r.entry_id,
-                path: r.path,
-                revision: Some(r.revision),
-                deleted: r.deleted,
-                blob_id: r.blob_id,
-                hash: r.hash,
-                updated_at: r.updated_at,
-                ..Row::default()
-            }),
-            dirty: state.dirty.map(|p| mutation::Pending {
-                entry_id: p.entry_id,
-                op: p.op,
-                base_revision: p.base_revision,
-                blob_id: p.blob_id,
-                hash: p.hash,
-                encrypted_metadata: p.encrypted_metadata,
-            }),
+            remote: state.remote.map(Into::into),
+            dirty: state.dirty.map(Into::into),
             delete_path: None,
         }
     }
@@ -92,6 +76,9 @@ pub enum FileSource {
 
 #[allow(async_fn_in_trait)]
 pub trait ScanRules<E> {
+    fn managed_config(&self, _path: &str) -> Result<bool, E> {
+        Ok(false)
+    }
     fn included(&self, path: &str) -> Result<bool, E>;
     fn device(&self, path: &str) -> Result<bool, E>;
     async fn excluded_alias(&self, path: &str) -> Result<Exclusion, E>;
@@ -101,15 +88,32 @@ pub trait Scan {
     type Error;
     type Local: Events<Error = Self::Error>;
     fn local(&self) -> &Self::Local;
+    /// Native writers can complete synchronously. Async hosts can overlap independent seals.
+    fn metadata_concurrency(&self) -> usize {
+        1
+    }
+    /// Phase starts for the isolated benchmark host. The final marker closes the commit.
+    #[cfg(feature = "test-support")]
+    fn phase(&self, _name: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
     /// Browser hosts can return control to the UI between CPU-bound batches.
     async fn yield_if_needed(&self) -> Result<(), Self::Error> {
         Ok(())
     }
 
     async fn entries(&self) -> Result<Vec<Entry>, Self::Error> {
-        self.local().query(Query::ReconcileStates).await
+        Ok(self
+            .local()
+            .query(read::ReconcileStates)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
     fn stale(&self) -> Self::Error;
+    /// Number of handles in the completed listing, before paging.
+    fn file_count(&self, source: FileSource) -> Result<usize, Self::Error>;
     async fn files(
         &self,
         source: FileSource,
@@ -120,110 +124,11 @@ pub trait Scan {
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, Self::Error>;
     type Budget;
     fn budget(&self) -> Self::Budget;
+    /// A deferred file still occupies its path. It must never look deleted.
+    fn can_hash(&self, _file: &Listed) -> bool {
+        true
+    }
     async fn hash(&self, budget: &Self::Budget, file: &Listed) -> Result<String, Self::Error>;
-}
-
-pub(super) const BATCH: usize = 500;
-#[derive(Default)]
-pub(super) struct Changes {
-    pub updates: Vec<Update>,
-    pub excluded: Vec<String>,
-    pub canceled: Vec<(String, String)>,
-    pub baselines: Vec<Update>,
-    pub positions: HashMap<String, usize>,
-    displaced_paths: Vec<String>,
-}
-impl Entry {
-    fn paths(&self) -> impl Iterator<Item = &String> {
-        self.local
-            .iter()
-            .chain(&self.remote)
-            .filter_map(|row| row.path.as_ref())
-    }
-}
-impl Changes {
-    // Keep only paths that selection may discard before we know the write set.
-    pub fn remember_paths(&mut self, e: &Entry) {
-        self.displaced_paths.extend(e.paths().cloned());
-    }
-
-    pub fn clear(&mut self, e: &Entry, forget: bool) {
-        self.remember_paths(e);
-        if forget {
-            self.positions.remove(&e.entry_id);
-            self.excluded.push(e.entry_id.clone());
-        }
-        self.updates.push(Update {
-            entry_id: e.entry_id.clone(),
-            clear_dirty: true,
-            delete_entry: e.remote.as_ref().and_then(|r| r.revision).unwrap_or(0) == 0,
-            ..Default::default()
-        });
-    }
-    async fn persist<S: Scan>(
-        mut self,
-        io: &S,
-        watch: &Watch,
-        before_write: impl Fn() -> Result<(), S::Error>,
-        entries: &[Entry],
-    ) -> Result<Vec<(String, String)>, S::Error> {
-        let mut remaining = vec![];
-        let mut queued = HashSet::new();
-        for update in self.updates {
-            if update.dirty.is_some() {
-                queued.insert(update.entry_id.clone());
-            }
-            if let Some(&index) = self.positions.get(&update.entry_id) {
-                let base = &mut self.baselines[index];
-                if update.local.is_some() {
-                    base.local = update.local;
-                }
-                if update.dirty.is_some() {
-                    base.dirty = update.dirty;
-                    base.require_base_blob = update.require_base_blob;
-                }
-                base.clear_dirty |= update.clear_dirty;
-                base.delete_entry |= update.delete_entry;
-            } else {
-                remaining.push(update)
-            }
-        }
-        self.canceled.retain(|(id, _)| !queued.contains(id));
-        self.baselines
-            .retain(|u| self.positions.contains_key(&u.entry_id));
-        if !remaining.is_empty() || !self.baselines.is_empty() {
-            // Prepare every batch before taking the lock or modifying the store.
-            // Displaced path owners must be restored in a single transaction.
-            let mut batches = vec![];
-            if !self.baselines.is_empty() {
-                batches.push(reconcile_op(&self.baselines));
-            }
-            for chunk in remaining.chunks(BATCH) {
-                batches.push(reconcile_op(chunk));
-            }
-            let updates = self.baselines.iter().chain(&remaining);
-            let ids: HashSet<_> = updates.clone().map(|u| &u.entry_id).collect();
-            let mut paths = self.displaced_paths;
-            for entry in entries.iter().filter(|e| ids.contains(&e.entry_id)) {
-                paths.extend(entry.paths().cloned());
-            }
-            paths.extend(updates.filter_map(|u| u.local.as_ref()?.path.clone()));
-            let resources = Resources {
-                entries: ids.into_iter().cloned().collect(),
-                paths,
-            };
-            let _guard = watch.acquire(&resources).await.ok_or_else(|| io.stale())?;
-            for id in self.excluded {
-                before_write()?;
-                io.local().commit(Op::ClearLocal(id)).await?;
-            }
-            for batch in batches {
-                before_write()?;
-                io.local().commit(batch).await?;
-            }
-        }
-        Ok(self.canceled)
-    }
 }
 
 async fn hashes<S: Scan>(
@@ -264,6 +169,244 @@ async fn hashes<S: Scan>(
     failure.map_or(Ok(results), Err)
 }
 
+impl Entry {
+    fn has_v3(&self) -> bool {
+        self.base_is_v3
+            || self.remote.as_ref().is_some_and(|r| r.v3.is_some())
+            || self.local.as_ref().is_some_and(|r| r.v3.is_some())
+            || self.dirty.as_ref().is_some_and(|r| r.v3.is_some())
+    }
+
+    // A legacy deletion may decrypt a rename and a canceled setting may
+    // read a restore candidate. Both host calls invalidate our read-ahead.
+    fn may_await_transfer(&self, protect_legacy: bool) -> bool {
+        match &self.dirty {
+            Some(p) => protect_legacy && p.v3.is_none() && p.op == crate::Operation::Delete,
+            None => {
+                self.local.as_ref().is_some_and(|l| l.deleted)
+                    && self
+                        .remote
+                        .as_ref()
+                        .is_some_and(|r| !r.deleted && r.path.is_some())
+            }
+        }
+    }
+
+    fn needs_transfer_state(&self, protect_legacy: bool, watch: &Watch) -> bool {
+        self.dirty.is_some()
+            && if protect_legacy {
+                !watch.recovery_pending(&self.entry_id)
+            } else {
+                self.has_v3()
+            }
+    }
+}
+
+// Keep the store's vector in place. StateRow contains up to four complete
+// revisions, and moving an entire batch again is costly on Wasm.
+#[derive(Default)]
+struct TransferChecks {
+    indices: Vec<usize>,
+    states: Vec<Option<StateRow>>,
+    next: usize,
+}
+
+impl TransferChecks {
+    async fn state<S: Scan>(
+        &mut self,
+        io: &S,
+        watch: &Watch,
+        entries: &[Entry],
+        index: usize,
+        protect_legacy: bool,
+    ) -> Result<Option<&StateRow>, S::Error> {
+        // A protocol or recovery change can change the next required index.
+        // Limit both the search distance for sparse edits and full rows in memory.
+        if self.indices.get(self.next) != Some(&index) {
+            *self = Self::default();
+            let mut ids = Vec::new();
+            for (offset, e) in entries[index..].iter().take(BATCH).enumerate() {
+                if e.needs_transfer_state(protect_legacy, watch) {
+                    self.indices.push(index + offset);
+                    ids.push(e.entry_id.as_str());
+                }
+                // Stopping at the first possible await avoids re-reading a
+                // window of up to 128 rows for every consecutive deletion.
+                if ids.len() == 128 || e.may_await_transfer(protect_legacy) {
+                    break;
+                }
+            }
+            self.states = io.local().query(read::States(&ids)).await?;
+        }
+        let state = self
+            .states
+            .get(self.next)
+            .ok_or_else(|| S::Local::invalid("Missing transfer state result"))?;
+        self.next += 1;
+        Ok(state.as_ref())
+    }
+}
+
+// Keep transfer journals out of legacy missing-file, exclusion and rename
+// handling. A completed installation can be scanned like any other file.
+// Read the complete snapshot only for protected pending rows: the compact native
+// listing intentionally omits the internal never-dispatched marker.
+async fn protect_transfers<S: Scan>(
+    io: &S,
+    watch: &Watch,
+    mut entries: Vec<Entry>,
+    files: &mut owners::Files,
+    rules: &impl ScanRules<S::Error>,
+    changes: &mut Changes,
+) -> Result<Vec<Entry>, S::Error> {
+    let mut kept = 0;
+    let mut checks = TransferChecks::default();
+    for i in 0..entries.len() {
+        let protect_legacy = io.local().protect_legacy();
+        let pending = if entries[i].needs_transfer_state(protect_legacy, watch) {
+            checks.state(io, watch, &entries, i, protect_legacy).await?
+        } else {
+            None
+        };
+        let e = &mut entries[i];
+        if protect_legacy
+            && (watch.recovery_pending(&e.entry_id)
+                || e.dirty.as_ref().is_some_and(|p| p.v3.is_none())
+                    && !pending
+                        .and_then(|s| s.dirty.as_ref())
+                        .is_some_and(|p| p.queued_v2() && p.v3.is_none()))
+        {
+            // A save or disappearance cannot tell us if a previous commit
+            // succeeded. The upgrade path checks the live bytes under lock.
+            if let Some(p) = e
+                .dirty
+                .as_ref()
+                .filter(|p| p.v3.is_none() && p.op == crate::Operation::Delete)
+            {
+                // A v2 delete may have been sealed after an unsent rename.
+                // Do not reuse prefetched states across a separate host await.
+                checks = TransferChecks::default();
+                files.remove(&local::Paths::decrypt(io.local(), p).await?);
+            }
+            for path in e
+                .local
+                .iter()
+                .chain(&e.remote)
+                .filter_map(|r| r.path.as_deref())
+            {
+                files.remove(path);
+            }
+            continue;
+        }
+        if e.has_v3() {
+            // An installed tombstone owns no local path. A new file at
+            // the same spelling will receive its own identity.
+            if e.base_is_v3
+                && e.local.is_none()
+                && e.dirty.is_none()
+                && e.remote.as_ref().is_some_and(|r| r.deleted)
+            {
+                continue;
+            }
+            let installed = e.base_is_v3
+                && e.dirty.is_none()
+                && e.local
+                    .as_ref()
+                    .zip(e.remote.as_ref())
+                    .is_some_and(|(l, r)| {
+                        !l.deleted
+                            && !r.deleted
+                            && l.v3
+                                .as_ref()
+                                .is_some_and(|v| v.uses_key(crate::VAULT_KEY_VERSION))
+                            && l.v3 == r.v3
+                            && l.path == r.path
+                            && l.hash == r.hash
+                    });
+            if !installed {
+                if e.local.is_some() && e.remote.is_none() && e.dirty.is_none() {
+                    return Err(S::Local::invalid("Unresolved local v3 file"));
+                }
+                // A canceled settings deletion leaves a local tombstone.
+                // Rebuild its restore candidate across process restarts.
+                let setting = if let Some(path) = e
+                    .remote
+                    .as_ref()
+                    .filter(|r| !r.deleted)
+                    .and_then(|r| r.path.as_deref())
+                    && e.local.as_ref().is_some_and(|l| l.deleted)
+                    && rules.managed_config(path)?
+                {
+                    Some(path)
+                } else {
+                    None
+                };
+                let restored;
+                let pending = if setting.is_some() && e.dirty.is_none() {
+                    checks = TransferChecks::default();
+                    restored = io.local().query(read::state(e.entry_id.clone())).await?;
+                    restored.as_ref()
+                } else {
+                    pending
+                };
+                if let Some(path) = setting
+                    && let Some(state) = pending
+                    && state.editable_v3(crate::VAULT_KEY_VERSION)
+                {
+                    if state.dirty.is_some() && !rules.included(path)? {
+                        changes.cancel_config_delete(state);
+                        continue;
+                    }
+                    if state.dirty.is_none() && !files.contains(path) {
+                        changes.cancel_delete(e);
+                        continue;
+                    }
+                }
+                if pending.is_some_and(|s| s.editable_v3(crate::VAULT_KEY_VERSION)) {
+                    // An unsent draft is already represented by its local side.
+                    // Exclusion rules must never clear its pending mutation.
+                    if e.local.as_ref().is_some_and(|r| r.deleted) {
+                        // Keep an unsent deletion unless the file reappeared.
+                        if !e
+                            .remote
+                            .as_ref()
+                            .and_then(|r| r.path.as_deref())
+                            .is_some_and(|p| files.contains(p))
+                        {
+                            continue;
+                        }
+                        e.local = None;
+                    }
+                    e.dirty = None;
+                } else {
+                    if let Some(state) = pending
+                        && state
+                            .remote
+                            .as_ref()
+                            .is_some_and(|r| r.revision > state.base.revision)
+                        && let Some(path) = state.conflict_path()
+                    {
+                        files.remove(&path);
+                    }
+                    for path in e
+                        .local
+                        .iter()
+                        .chain(e.remote.iter().filter(|r| !r.deleted))
+                        .filter_map(|r| r.path.as_deref())
+                    {
+                        files.remove(path);
+                    }
+                    continue;
+                }
+            }
+        }
+        entries.swap(kept, i);
+        kept += 1;
+    }
+    entries.truncate(kept);
+    Ok(entries)
+}
+
 pub(crate) async fn attempt<S: Scan>(
     io: &S,
     rules: &impl ScanRules<S::Error>,
@@ -276,24 +419,38 @@ pub(crate) async fn attempt<S: Scan>(
     let mut files = owners::Files::default();
     // Configuration files override ordinary listings at the same exact path.
     for source in [FileSource::Vault, FileSource::Config] {
+        let total = io.file_count(source)?;
         let mut offset = 0;
-        loop {
-            let batch = io.files(source, offset, BATCH).await?;
+        while offset < total {
+            let count = BATCH.min(total - offset);
+            let batch = io.files(source, offset, count).await?;
             check()?;
-            if batch.is_empty() {
-                break;
+            if batch.len() != count {
+                return Err(io.stale());
             }
             offset += batch.len();
             for file in batch {
-                files.insert(file);
+                // A config source may have listed files before a category
+                // was disabled. The live policy owns the final decision.
+                if source == FileSource::Vault || rules.included(&file.path)? {
+                    files.insert(file);
+                }
             }
         }
     }
     files.exclude(io, rules, &mut exclusions).await?;
     check()?;
+    #[cfg(feature = "test-support")]
+    io.phase("loadEntriesMs")?;
     let entries = io.entries().await?;
     check()?;
+    #[cfg(feature = "test-support")]
+    io.phase("selectionMs")?;
     let mut changes = Changes::default();
+    let initial = entries.is_empty();
+    let protected = io.local().protect_legacy();
+    let entries = protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
+    check()?;
     let entries = selection::select(
         io,
         rules,
@@ -308,9 +465,14 @@ pub(crate) async fn attempt<S: Scan>(
     check()?;
     let mut summary = Summary::default();
     let mut requested = vec![];
+    let mut possible_rename = false;
     for file in files.ordered() {
+        if summary.files_scanned != 0 && summary.files_scanned % BATCH == 0 {
+            io.yield_if_needed().await?;
+            check()?;
+        }
         summary.files_scanned += 1;
-        let (existing, _) = owners.rows(&entries, &file.path);
+        let (existing, current) = owners.rows(&entries, &file.path);
         if !owners.pending_delete(&entries, &file.path)
             && existing
                 .and_then(|r| r.cached_hash(&file.path, file.stat))
@@ -318,10 +480,21 @@ pub(crate) async fn attempt<S: Scan>(
         {
             continue;
         }
+        if !io.can_hash(&file) {
+            // A new, unreadable path could be a rename of a missing owner.
+            if existing.is_none() && current.is_none() {
+                possible_rename = true;
+            }
+            continue;
+        }
         requested.push(file);
     }
+    #[cfg(feature = "test-support")]
+    io.phase("hashingMs")?;
     let hashes = hashes(io, &requested, options.concurrency, &check).await?;
     check()?;
+    #[cfg(feature = "test-support")]
+    io.phase("prepareChangesMs")?;
     let now = io.local().now();
     // Match missing files in scan order. An exact owner always wins.
     let mut candidates = HashMap::<&str, VecDeque<usize>>::new();
@@ -336,14 +509,25 @@ pub(crate) async fn attempt<S: Scan>(
         }
     }
     let mut reused = HashSet::new();
-    for (file, hash) in requested.iter().zip(hashes) {
+    // Existing owners, rename candidates and deletions stay strictly sequential.
+    let width = if initial {
+        io.metadata_concurrency().clamp(1, 32)
+    } else {
+        1
+    };
+    let mut pending = Vec::with_capacity(if width > 1 { width } else { 0 });
+    for (index, (file, hash)) in requested.iter().zip(hashes).enumerate() {
+        if index != 0 && index % 128 == 0 {
+            io.yield_if_needed().await?;
+            check()?;
+        }
         let path = &file.path;
         let (existing, current) = owners.rows(&entries, path);
         if let Some(row) = existing
             && !owners.pending_delete(&entries, path)
             && row.live_hash(path) == Some(&hash)
         {
-            changes.updates.push(Update {
+            changes.push(Update {
                 entry_id: row.entry_id.clone(),
                 local: Some(local::refresh(row.clone(), file.stat)),
                 ..Default::default()
@@ -361,10 +545,13 @@ pub(crate) async fn attempt<S: Scan>(
         } else {
             None
         };
+        if existing.is_some_and(|r| r.v3.is_some() && r.path.as_ref() != Some(path)) {
+            continue;
+        }
         let previous = existing.or_else(|| renamed?.local.as_ref());
         let base = renamed.and_then(|e| e.remote.as_ref()).or(current);
-        let target = match local::alias(io.local(), path, existing, base).await? {
-            Some(remote) => {
+        let alias = match local::alias(io.local(), path, existing, base).await? {
+            Some(remote) => Some(
                 local::spelling(
                     io.local(),
                     remote,
@@ -372,36 +559,48 @@ pub(crate) async fn attempt<S: Scan>(
                         .tracked(&entries, path)
                         .and_then(|e| e.dirty.as_ref()),
                 )
-                .await?
-            }
-            None => path.clone(),
+                .await?,
+            ),
+            None => None,
         };
         let id = match previous.or(base) {
             Some(r) => r.entry_id.clone(),
             None => io.local().uuid()?,
         };
-        let edit = Edit::Upsert {
-            local_path: path,
-            hash: &hash,
-            previous,
-            stat: Some(file.stat),
-        };
-        changes.updates.push(
-            mutation::prepare(
-                io.local(),
-                &id,
-                &target,
+        let prepare = async move {
+            mutation::EditIntent {
+                entry_id: &id,
+                remote_path: alias.as_ref().unwrap_or(path),
                 base,
-                edit,
-                Some(requires_base(path, base)),
-            )
-            .await?
-            .into(),
-        );
+                edit: Edit::Upsert {
+                    local_path: path,
+                    hash: &hash,
+                    previous: previous.or_else(|| base.filter(|b| b.v3.is_some())),
+                    stat: Some(file.stat),
+                },
+            }
+            .prepare(io.local(), Some(requires_base(path, base)))
+            .await
+        };
+        // Complete the first seal alone to populate the shared derived-key cache.
+        if width == 1 || index == 0 {
+            changes.push(prepare.await?.into());
+        } else {
+            pending.push(prepare);
+            if pending.len() == width || index + 1 == requested.len() {
+                // Drain the whole group even on failure and preserve scan order.
+                for result in futures_util::future::join_all(pending.drain(..)).await {
+                    changes.push(result?.into());
+                }
+            }
+        }
         summary.files_queued_for_upsert += 1;
     }
+    drop(pending);
     for i in owners.missing {
-        if reused.contains(&i) {
+        // A rename may also change the length. Until unowned paths can
+        // be inspected, absence alone is insufficient evidence of deletion.
+        if possible_rename || reused.contains(&i) {
             continue;
         }
         let e = &entries[i];
@@ -411,33 +610,52 @@ pub(crate) async fn attempt<S: Scan>(
                 .as_ref()
                 .and_then(|r| r.path.as_deref())
                 .ok_or_else(|| S::Local::invalid("Missing local deletion path"))?;
-            let mut update = mutation::prepare(
-                io.local(),
-                &e.entry_id,
-                path,
-                e.remote.as_ref(),
-                Edit::Delete,
-                None,
-            )
+            let mut update = mutation::EditIntent {
+                entry_id: &e.entry_id,
+                remote_path: path,
+                base: e.remote.as_ref(),
+                edit: Edit::Delete,
+            }
+            .prepare(io.local(), None)
             .await?;
             update.local.updated_at = now;
-            changes.updates.push(update.into());
+            changes.push(update.into());
             summary.queued_deletes.push(path.to_owned());
+        } else if let Some(local) = e.local.as_ref().filter(|l| l.v3.is_some()) {
+            // Only cancel the unsent create observed by this scan.
+            changes.push(Update {
+                entry_id: e.entry_id.clone(),
+                local: Some(local.clone()),
+                delete_entry: true,
+                ..Default::default()
+            });
         } else {
-            changes.clear(e, false);
+            changes.clear_pending(e);
         }
     }
-    summary.canceled_deletes = changes
-        .persist(
-            io,
-            &watch,
-            || {
-                check()?;
-                writing();
-                Ok(())
-            },
-            &entries,
-        )
+    drop(requested);
+    if summary.files_scanned >= BATCH {
+        io.yield_if_needed().await?;
+        check()?;
+    }
+    let plan = changes.plan(&entries);
+    if summary.files_scanned >= BATCH {
+        io.yield_if_needed().await?;
+        check()?;
+    }
+    #[cfg(feature = "test-support")]
+    io.phase("commitMs")?;
+    summary.canceled_deletes = plan
+        .commit(io, &watch, || {
+            check()?;
+            if !protected && io.local().protect_legacy() {
+                return Err(io.stale());
+            }
+            writing();
+            Ok(())
+        })
         .await?;
+    #[cfg(feature = "test-support")]
+    io.phase("done")?;
     Ok(summary)
 }

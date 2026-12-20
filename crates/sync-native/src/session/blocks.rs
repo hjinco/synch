@@ -1,0 +1,295 @@
+use super::*;
+use sync_resources::memory::{ContentReservation, Hold};
+mod download;
+use connection::Socket as _;
+use sync_content::{
+    stream::{SequentialSource, read_chunks},
+    v3::{Id, MAX_BLOCK},
+};
+use sync_runtime::{
+    application::blocks,
+    push::commit::{BatchReply, ServerRejection},
+    realtime::{NegotiatedSession, V3Mutation},
+};
+
+#[derive(Clone)]
+struct Direct {
+    grant: Option<ContentReservation<Vec<u8>, Error>>,
+    policy: Policy,
+    socket: Socket,
+}
+
+impl Direct {
+    fn worker_hold(&self) -> Result<Hold> {
+        self.grant
+            .as_ref()
+            .ok_or_else(|| invalid("Missing worker grant"))?
+            .hold(0)
+    }
+}
+
+impl blocks::Session for Run {
+    async fn open_block(
+        &self,
+        socket: Socket,
+        policy: Policy,
+        _: bool,
+    ) -> Result<(Id, impl blocks::Host<Error = Error>)> {
+        let vault = self.access.vault.parse().map_err(invalid)?;
+        Ok((
+            vault,
+            Direct {
+                grant: None,
+                policy,
+                socket,
+            },
+        ))
+    }
+}
+
+impl blocks::Host for Direct {
+    fn journal_full(error: &Error) -> bool {
+        matches!(error, Error::JournalFull)
+    }
+    fn for_grant(&self, grant: &ContentReservation<Self::Bytes, Self::Error>) -> Self {
+        Self {
+            grant: Some(grant.clone()),
+            ..self.clone()
+        }
+    }
+    type Error = Error;
+    type Crypto = Crypto;
+    type Bytes = Vec<u8>;
+    type Writer = Vault;
+    type Http = Access;
+
+    fn invalid(message: &str) -> Error {
+        invalid(message)
+    }
+    async fn list(&self, request: &sync_runtime::pull::Request) -> Result<blocks::Page> {
+        Ok(serde_json::from_value(
+            self.socket
+                .request(
+                    sync_runtime::realtime::Request::States,
+                    serde_json::to_value(request)?,
+                )
+                .await?,
+        )?)
+    }
+    async fn versions(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<Option<sync_runtime::history::Page>> {
+        Ok(Some(serde_json::from_value(
+            self.socket
+                .request(sync_runtime::realtime::Request::Versions, request.clone())
+                .await?,
+        )?))
+    }
+    fn server_code(error: &Error) -> Option<String> {
+        match error {
+            Error::Remote { code, .. } => Some(code.clone()),
+            _ => None,
+        }
+    }
+    fn transfer_missing(error: &Self::Error) -> bool {
+        matches!(error, Error::Remote{status:Some(404),code,realtime:false,..} if code=="upload_not_found")
+    }
+    fn transfer_closed(error: &Self::Error) -> bool {
+        matches!(error, Error::Remote{status:Some(409),code,realtime:false,..} if code=="upload_closed" || code=="upload_expired")
+    }
+    fn cache(&self) -> Result<blocks::Cache<Self::Bytes, Self::Error>> {
+        self.policy.host.live.retry_cache()
+    }
+    fn rejected(&self, error: ServerRejection) -> Error {
+        Error::Remote {
+            code: error.code,
+            message: error.message,
+            realtime: true,
+            status: None,
+        }
+    }
+    fn uuid(&self) -> Result<Id> {
+        Id::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(invalid)
+    }
+    fn file_completed(&self, _: bool, path: &str, _: sync_runtime::Operation, revision: u64) {
+        if let Some(observer) = &self.policy.host.observer {
+            observer.file(
+                path,
+                sync_runtime::FileStatus::FileSyncCompleted { revision },
+            );
+        }
+    }
+    fn now(&self) -> f64 {
+        local::now()
+    }
+    fn http(&self) -> &Access {
+        &self.policy.host.access
+    }
+    fn writer(&self) -> &Vault {
+        &self.policy.host.vault
+    }
+    fn cleanup(&self, task: impl Future<Output = ()> + 'static) {
+        self.policy.host.tasks.spawn(task)
+    }
+    fn stages(&self) -> Option<&sync_resources::memory::StageQueue<Self::Bytes, Self::Error>> {
+        self.policy.host.live.stages.as_deref()
+    }
+    fn budget(&self) -> &ByteBudget<Vec<u8>, Error> {
+        &self.policy.host.live.budget
+    }
+    fn cipher(&self) -> &Cipher<Crypto> {
+        &self.policy.host.cipher
+    }
+    fn session(&self, path: &str, upload: bool) -> Result<NegotiatedSession> {
+        self.policy.check_block(path, upload)?;
+        self.socket.negotiated()
+    }
+    fn config_path(&self, path: &str) -> Result<sync_runtime::rules::ConfigPath> {
+        self.policy.config_path(path)
+    }
+    async fn exclusion(&self, path: &str) -> Result<sync_runtime::rules::Exclusion> {
+        let decision = self.policy.excluded(path).await?;
+        if !decision.excluded() && self.writer().excluded(path)? {
+            return Ok(sync_runtime::rules::Exclusion::Storage(true));
+        }
+        Ok(decision)
+    }
+    async fn source(&self, path: &str) -> Result<Vec<u8>> {
+        let vault = self.writer().clone();
+        let path = path.to_owned();
+        blocking_read_held(&self.policy.host.tasks, self.worker_hold()?, move |check| {
+            let mut source = vault.source(&path, None)?;
+            if source.length() > MAX_BLOCK as u64 {
+                return Err(invalid("Manifest required"));
+            }
+            let mut bytes = Vec::with_capacity(source.length() as usize);
+            read_chunks(&mut source, &mut [0; 16 * 1024], |chunk| {
+                check()?;
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            Ok(bytes)
+        })
+        .await
+    }
+    async fn verification_size(&self, path: &str) -> Result<Option<u64>> {
+        Ok(self.writer().file_stat(path)?.map(|stat| stat.size as u64))
+    }
+    async fn local_digest(&self, path: &str) -> Result<(String, u64)> {
+        let vault = self.writer().clone();
+        let path = path.to_owned();
+        blocking_read_held(&self.policy.host.tasks, self.worker_hold()?, move |check| {
+            vault.digest(&path, None, check)
+        })
+        .await
+    }
+    fn reader(&self) -> Option<blocks::manifest::Reader> {
+        Some(blocks::manifest::Reader::Ranges)
+    }
+    fn writes(&self, path: &str) -> blocks::manifest::Writes {
+        let replace = self.writer().can_replace(path);
+        blocks::manifest::Writes {
+            create: true,
+            replace_text: replace,
+            replace_binary: replace,
+            manifest: Some(blocks::manifest::Sink::Private {
+                create: true,
+                replace,
+            }),
+            rename: true,
+            remove: true,
+        }
+    }
+    async fn move_checked(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        hash: &str,
+        revision: sync_content::v3::Revision,
+    ) -> Result<bool> {
+        if let Some(destination) = to {
+            sync_vault_io::parents(self.writer(), destination).await?;
+            self.policy.check_block(destination, false)?;
+            self.policy.check_block(from, false)?;
+        }
+        let vault = self.writer().clone();
+        let from = from.to_owned();
+        let to = to.map(str::to_owned);
+        let hash = hash.to_owned();
+        blocking(move || vault.move_checked(&from, to.as_deref(), &hash, revision)).await
+    }
+    fn staging_deferral(error: &Error) -> Option<blocks::InstallDeferral> {
+        matches!(error, Error::StagingFull).then_some(blocks::InstallDeferral::DiskFull)
+    }
+    fn installation_deferred(&self, reason: blocks::InstallDeferral) -> Result<()> {
+        use blocks::InstallDeferral::*;
+        let message = match reason {
+            DiskFull => "insufficient local disk space",
+            UnsupportedWrite => "unsupported file operation",
+            BufferUnavailable => "download buffer unavailable",
+        };
+        eprintln!("Download deferred: {message}.");
+        Ok(())
+    }
+    fn can_read_whole(&self, _: sync_runtime::transport::v3::Whole) -> bool {
+        true
+    }
+    async fn read_whole(
+        &self,
+        object: sync_runtime::transport::v3::Whole,
+        path: &str,
+        usage: blocks::WholeUse,
+        work: &impl blocks::WholeWork<Self>,
+        admit: impl Fn() -> Result<NegotiatedSession> + 'static,
+    ) -> Result<(impl blocks::WholeStage<Self>, sync_content::v3::FileDigest)> {
+        download::legacy::read(self, object, path, usage, work, move || {
+            if admit()?.protocol != sync_runtime::realtime::SyncProtocol::V3 {
+                return Err(invalid("Legacy read requires a v3 session"));
+            }
+            Ok(())
+        })
+        .await
+    }
+    async fn begin_download(
+        &self,
+        grant: &ContentReservation<Self::Bytes, Self::Error>,
+        path: &str,
+        file: sync_content::v3::FileDigest,
+        replacing: bool,
+    ) -> Result<impl blocks::manifest::Stage<Self>> {
+        download::open_held(
+            self.writer().clone(),
+            path.to_owned(),
+            file,
+            replacing,
+            self.policy.host.tasks.clone(),
+            grant.hold(0)?,
+        )
+        .await
+    }
+    async fn finish_download(&self, operation: Id) -> Result<()> {
+        let vault = self.writer().clone();
+        blocking(move || vault.finish_replacement(&operation.to_string())).await
+    }
+    async fn upload_source(
+        &self,
+        grant: &ContentReservation<Self::Bytes, Self::Error>,
+        path: &str,
+        expected: sync_content::v3::FileDigest,
+    ) -> Result<impl blocks::manifest::Source<Error = Error, Bytes = Self::Bytes>> {
+        manifest::open_held(
+            self.writer().clone(),
+            path.to_owned(),
+            expected,
+            self.policy.host.tasks.clone(),
+            grant.hold(0)?,
+        )
+        .await
+    }
+    async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
+        let batch: BatchReply = serde_json::from_value(self.socket.commit_v3(mutations).await?)?;
+        self.policy.host.observe_commits(&batch.results);
+        Ok(batch)
+    }
+}

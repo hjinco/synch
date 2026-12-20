@@ -4,7 +4,7 @@ import { useTestTimers } from "../support/clock/timers";
 import { DEFAULT_SYNC_FILE_RULES, shouldSyncPath } from "@synch/sync-runtime/rules";
 import { DeviceFileRulesChangedError } from "../../src/rules/device-file-rules-version";
 import type { SyncBlobClient } from "../../src/transport/transfer/blob-client";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
 import {
@@ -89,6 +89,46 @@ describe("device file selection", () => {
     } finally {
       await loop.dispose();
     }
+  });
+
+  it.each([
+    [4406, "", "update_required"],
+    [4401, "missing socket session", "unauthorized"],
+    [4403, "vault access denied", "unauthorized"],
+    [1013, "vault access temporarily unavailable", "access_unavailable"],
+  ] as const)("keeps the server close reason %s when a pull-only download retries", async (code, reason, expected) => {
+    const { commit, pull, download, store, vault } = setup();
+    const peer = session(1, [await commit("note.md", "x", 1, "remote")]);
+    peer.serverCursor = 1;
+    let close: () => void;
+    const transport = peer.transport.bind(peer);
+    peer.transport = renew => {
+      const io = transport(renew);
+      return {
+        ...io,
+        async connect(socket, signal) {
+          await io.connect(socket, signal);
+          close = () => {
+            if (reason) {
+              socket.receive(JSON.stringify({ type: "session_error", code: expected, message: "server detail" }));
+            }
+            socket.disconnected(code, reason);
+          };
+        },
+      };
+    };
+    download.mockImplementationOnce(async (_vaultId, _blobId, beforeRequest) => {
+      beforeRequest!();
+      close();
+      beforeRequest!();
+      throw new Error("Retry should have stopped before sending");
+    });
+    await expect(pull().pullOnlyOnce(peer)).rejects.toMatchObject({
+      code: expected, ...(reason && { message: "server detail" }),
+    });
+    expect(download).toHaveBeenCalledOnce();
+    expect(await store.getCursor()).toBe(0);
+    expect(vault.files.has("note.md")).toBe(false);
   });
 
   it("rejects a download retry after the same JS store is reattached", async () => {
@@ -188,7 +228,7 @@ describe("device file selection", () => {
     const { commit, pull, fileRules, vault } = setup();
     fileRules.excludedFolders = ["Café"];
     const path = "cafe\u0301/note.md";
-    const resolve = vi.fn(async () => {
+    const resolve = vi.fn(async (_path: string) => {
       fileRules.excludedFolders = [];
       return "Café/note.md";
     });

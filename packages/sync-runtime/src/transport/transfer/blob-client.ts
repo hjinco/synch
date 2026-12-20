@@ -1,5 +1,5 @@
 import type { AuthorizedRequests } from "@synch/sync-transport/access";
-import type { HttpResponseLike } from "@synch/sync-transport/http";
+import { createApiRequestError, type HttpResponseLike } from "@synch/sync-transport/http";
 import { toArrayBuffer } from "@synch/vault-crypto";
 import type { SyncDiagnosticFileDirection } from "../../diagnostics/types";
 import { blobError, blobPath } from "../../wasm/bindings.js";
@@ -8,9 +8,40 @@ function successful(status: number) {
   return Number.isInteger(status) && status >= 200 && status < 300;
 }
 
+const CONTROL_LIMIT = 128 * 1024;
+
+interface TransferRequest {
+  method: "GET" | "PUT" | "POST" | "DELETE";
+  path: string;
+  headers: Record<string, string>;
+  json?: string;
+  downloadLimit?: number;
+}
+
 /** Authenticated HTTP only. Rust admits requests and handles duplicate uploads. */
 export class SyncBlobClient {
   constructor(private readonly requestClient: AuthorizedRequests) {}
+
+  async transferV3(input: TransferRequest, ciphertext: Uint8Array | undefined, beforeRequest: () => void) {
+    const { method, path, headers, json, downloadLimit } = input;
+    const body = ciphertext ? toArrayBuffer(ciphertext) : json;
+    const response = await this.requestClient.request({ method, path, headers, body, beforeRequest });
+    const { status } = response;
+    if (status === 204) return { status };
+    const buffer = response.arrayBuffer;
+    const ok = successful(status);
+    if (!ok || downloadLimit === undefined) {
+      // Obsidian parses JSON lazily, including error responses to binary GETs.
+      if (buffer && buffer.byteLength > CONTROL_LIMIT) throw new Error("Transfer response exceeds its bound");
+      const payload = response.json;
+      if (!ok) throw createApiRequestError({ status, json: payload }, `Sync transfer failed (HTTP ${status})`);
+      return { status, json: payload };
+    }
+    if (!(buffer instanceof ArrayBuffer) || buffer.byteLength > downloadLimit) {
+      throw new Error("Invalid transfer download body");
+    }
+    return { status, bytes: new Uint8Array(buffer) };
+  }
 
   async uploadBlob(vaultId: string, blobId: string, bytes: Uint8Array, beforeRequest?: () => void): Promise<void> {
     const response = await this.requestClient.request({

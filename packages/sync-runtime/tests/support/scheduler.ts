@@ -7,7 +7,7 @@ import { listing, type ScanDeps } from "../../src/host/local";
 import { uploadFixture, type PushDeps } from "./vault";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
-import type { SyncRuntime } from "../../src/wasm/bindings.js";
+import type { SyncRuntime } from "../wasm/bindings.js";
 import { attachTestStore, testPlatform, testSelection, testSessionRuntime, type RuntimeHost, type TestVault } from "./platform";
 
 
@@ -84,7 +84,7 @@ export function createRealtimeClient(
       const session: SyncRealtimeSession = testSession({
         serverCursor,
         async listEntryStates(request) {
-          return { targetCursor: Math.max(serverCursor, request.sinceCursor), totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+          return { targetCursor: Math.max(serverCursor, request.sinceCursor), hasMore: false, nextAfter: null, entries: [] };
         },
         async commitMutations(mutations) {
           return {

@@ -1,5 +1,5 @@
 import type { Plugin } from "obsidian";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import {
   SynchOpenFilePresence,
@@ -18,7 +18,7 @@ describe("open file presence", () => {
   it("does not republish presence for sync progress or while idle", async () => {
     const { host, presence } = startPresence({
       focused: true,
-      host: { getPresenceEntryId: async () => "entry-a" },
+      host: { getPresenceEntryIds: async () => ["entry-a"] },
     });
     await vi.advanceTimersByTimeAsync(400);
     expect(host.updatePresence).toHaveBeenCalledTimes(1);
@@ -38,19 +38,31 @@ describe("open file presence", () => {
     let entryId: string | null = null;
     const { host, presence } = startPresence({
       focused: true,
-      host: { getPresenceEntryId: async () => entryId },
+      host: { getPresenceEntryIds: async () => [entryId] },
     });
     await vi.advanceTimersByTimeAsync(400);
-    expect(host.watchPresence).toHaveBeenLastCalledWith([]);
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith([]);
 
     entryId = "entry-a";
     await presence.syncSession();
     await flushPromises();
-    expect(host.watchPresence).toHaveBeenLastCalledWith(["entry-a"]);
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith(["entry-a"]);
     await vi.advanceTimersByTimeAsync(400);
     expect(host.updatePresence).toHaveBeenCalledExactlyOnceWith("entry-a", {
       anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 0 },
     });
+  });
+
+  it("uses an immediate availability update in place of a pending cursor timer", async () => {
+    const { presence, host } = startPresence({
+      focused: true, host: { getPresenceEntryIds: async () => ["a"] },
+    });
+    await flushPromises();
+    presence.onAvailabilityChanged(true);
+    await flushPromises();
+    expect(host.updatePresence).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.updatePresence).toHaveBeenCalledOnce();
   });
 
   it("publishes again when peer availability returns", async () => {
@@ -64,23 +76,170 @@ describe("open file presence", () => {
     expect(host.clearPresence).toHaveBeenCalledTimes(2);
   });
 
+  it("coalesces notifications and applies only the latest paths after an in-flight lookup", async () => {
+    const first = Promise.withResolvers<string[]>();
+    const getPresenceEntryIds = vi.fn(async (paths: readonly string[]) => [...paths])
+      .mockReturnValueOnce(first.promise);
+    const { workspace, presence, host } = startPresence({
+      paths: ["A.md", "Other.md"],
+      host: { getPresenceEntryIds },
+    });
+    await flushPromises();
+    workspace.setPath("B.md");
+    workspace.trigger("file-open");
+    const progress = Array.from({ length: 20 }, () => presence.syncSession());
+    workspace.setPath("C.md");
+    workspace.trigger("active-leaf-change");
+    expect(getPresenceEntryIds).toHaveBeenCalledExactlyOnceWith(["A.md", "Other.md"]);
+    first.resolve(["stale"]);
+    await Promise.all(progress);
+    expect(getPresenceEntryIds).toHaveBeenCalledTimes(2);
+    expect(getPresenceEntryIds).toHaveBeenLastCalledWith(["C.md", "Other.md"]);
+    expect(host.setPresenceWatch).toHaveBeenCalledExactlyOnceWith(["C.md", "Other.md"]);
+
+    await Promise.all(Array.from({ length: 20 }, () => presence.syncSession()));
+    expect(getPresenceEntryIds).toHaveBeenCalledTimes(3);
+  });
+
+  it("starts a new watch immediately after reconnect and ignores the superseded lookup", async () => {
+    const first = Promise.withResolvers<string[]>();
+    let connected = true;
+    const { presence, host } = startPresence({
+      host: {
+        hasConnectedRemoteVault: () => connected,
+        getPresenceEntryIds: vi.fn(async () => ["new"]).mockReturnValueOnce(first.promise),
+      },
+    });
+    await flushPromises();
+    connected = false;
+    await presence.syncSession();
+    expect(host.setPresenceWatch).toHaveBeenCalledExactlyOnceWith(null);
+    connected = true;
+    await presence.syncSession();
+    await flushPromises();
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith(["new"]);
+    first.resolve(["stale"]);
+    await flushPromises();
+    expect(host.setPresenceWatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the cursor when the active entry moves to another pane without changing the watched set", async () => {
+    let moved = false;
+    const { presence, host } = startPresence({
+      paths: ["A.md", "B.md"], focused: true,
+      host: {
+        getPresenceEntryIds: async paths => paths.map(path => path === (moved ? "B.md" : "A.md") ? "file" : null),
+      },
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.updatePresence).toHaveBeenCalledExactlyOnceWith("file", expect.anything());
+    moved = true;
+    await presence.syncSession();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith(["file"]);
+    expect(host.clearPresence).toHaveBeenCalledOnce();
+    expect(host.updatePresence).toHaveBeenCalledOnce();
+  });
+
+  it("discards an older cursor lookup when sync replaces the active entry", async () => {
+    const cursor = Promise.withResolvers<string[]>();
+    const getPresenceEntryIds = vi.fn(async () => ["new"])
+      .mockResolvedValueOnce(["old"]).mockReturnValueOnce(cursor.promise);
+    const { presence, host } = startPresence({ focused: true, host: { getPresenceEntryIds } });
+    await flushPromises();
+    presence.onAvailabilityChanged(true);
+    await presence.syncSession();
+    cursor.resolve(["old"]);
+    await flushPromises();
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith(["new"]);
+    expect(host.updatePresence).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.updatePresence).toHaveBeenCalledExactlyOnceWith("new", expect.anything());
+  });
+
+  it("refreshes an older pane lookup if a cursor lookup learns the new ID first", async () => {
+    const panes = Promise.withResolvers<string[]>();
+    const getPresenceEntryIds = vi.fn(async () => ["new"])
+      .mockResolvedValueOnce(["old"])
+      .mockResolvedValueOnce(["old"])
+      .mockReturnValueOnce(panes.promise);
+    const { presence, host } = startPresence({ focused: true, host: { getPresenceEntryIds } });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.updatePresence).toHaveBeenCalledExactlyOnceWith("old", expect.anything());
+    const progress = presence.syncSession();
+    await flushPromises();
+    presence.onAvailabilityChanged(true);
+    await flushPromises();
+    expect(host.updatePresence).toHaveBeenLastCalledWith("new", expect.anything());
+    panes.resolve(["old"]);
+    await progress;
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith(["new"]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.updatePresence).toHaveBeenCalledTimes(2);
+  });
+
+  it("discards an older pane lookup if the active file acquires an ID already watched in another pane", async () => {
+    const panes = Promise.withResolvers<Array<string | null>>();
+    let moved = false;
+    const getPresenceEntryIds = vi.fn<SynchPresenceHost["getPresenceEntryIds"]>(async paths =>
+      paths.map(path => path === (moved ? "A.md" : "B.md") ? "file" : null));
+    const { presence, host } = startPresence({
+      paths: ["A.md", "B.md"], focused: true, host: { getPresenceEntryIds },
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    getPresenceEntryIds.mockReturnValueOnce(panes.promise);
+    const progress = presence.syncSession();
+    await flushPromises();
+    moved = true;
+    presence.onAvailabilityChanged(true);
+    await flushPromises();
+    panes.resolve([null, "file"]);
+    await progress;
+    await vi.advanceTimersByTimeAsync(400);
+    expect(host.updatePresence).toHaveBeenCalledExactlyOnceWith("file", expect.anything());
+  });
+
+  it("keeps an empty watch without looking up paths when no notes are open", async () => {
+    const { host } = startPresence({ paths: [] });
+    await flushPromises();
+    expect(host.getPresenceEntryIds).not.toHaveBeenCalled();
+    expect(host.setPresenceWatch).toHaveBeenCalledExactlyOnceWith([]);
+  });
+
   it("watches every open markdown entry", async () => {
     const { host } = startPresence({
       paths: ["Active.md", "Other.md"],
-      host: { getPresenceEntryId: async (path) => (path === "Active.md" ? "entry-active" : "entry-other") },
+      host: { getPresenceEntryIds: async paths => paths.map(path => path === "Active.md" ? "entry-active" : "entry-other") },
     });
     await flushPromises();
 
-    expect(host.watchPresence).toHaveBeenLastCalledWith([
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith([
       "entry-active",
       "entry-other",
     ]);
   });
 
+  it("limits watches after dropping missing, blank and duplicate IDs", async () => {
+    const paths = Array.from({ length: 101 }, (_, i) => `note-${i}.md`);
+    const { host } = startPresence({
+      paths: ["missing.md", "blank.md", "alias.md", ...paths],
+      host: {
+        getPresenceEntryIds: async paths => paths.map(path => {
+          if (path === "missing.md") return null;
+          if (path === "blank.md") return " ";
+          if (path === "alias.md") return " note-0.md ";
+          return path;
+        }),
+      },
+    });
+    await flushPromises();
+    expect(host.setPresenceWatch).toHaveBeenCalledExactlyOnceWith(paths.slice(0, 100));
+  });
+
   it("clears remote decorations when the watched entry changes", async () => {
     const { workspace, host, presence } = startPresence({
       host: {
-        getPresenceEntryId: async (path) => (path === "A.md" ? "entry-a" : "entry-b"),
+        getPresenceEntryIds: async paths => paths.map(path => path === "A.md" ? "entry-a" : "entry-b"),
         getPresencePath: async () => "A.md",
       },
     });
@@ -98,13 +257,33 @@ describe("open file presence", () => {
       carets: [],
       selections: [],
     });
-    expect(host.watchPresence).toHaveBeenLastCalledWith(["entry-b"]);
+    expect(host.setPresenceWatch).toHaveBeenLastCalledWith(["entry-b"]);
+  });
+
+  it("ignores a missing peer path from an earlier session without cancelling its newer lookup", async () => {
+    const stale = Promise.withResolvers<string | null>();
+    const latest = Promise.withResolvers<string | null>();
+    const { workspace, presence } = startPresence({
+      host: {
+        getPresenceEntryIds: async () => ["entry-a"],
+        getPresencePath: vi.fn(() => latest.promise).mockReturnValueOnce(stale.promise),
+      },
+    });
+    await flushPromises();
+    presence.onUpdated(presenceUpdate("peer-1", "entry-a"));
+    presence.onReset();
+    presence.onUpdated(presenceUpdate("peer-1", "entry-a"));
+    stale.resolve(null);
+    await flushPromises();
+    latest.resolve("A.md");
+    await flushPromises();
+    expect(lastPresenceValues(workspace.dispatch).carets).toHaveLength(1);
   });
 
   it("does not restore a peer after it is cleared during path lookup", async () => {
     const pendingPath = Promise.withResolvers<string | null>();
     const { workspace, presence } = startPresence({
-      host: { getPresenceEntryId: async () => "entry-a", getPresencePath: () => pendingPath.promise },
+      host: { getPresenceEntryIds: async () => ["entry-a"], getPresencePath: () => pendingPath.promise },
     });
     await flushPromises();
 
@@ -136,10 +315,9 @@ function createHost(
   return {
     hasAuthenticatedSession: () => true,
     hasConnectedRemoteVault: () => true,
-    getPresenceEntryId: vi.fn(async () => null),
+    getPresenceEntryIds: vi.fn(async (paths: readonly string[]) => paths.map(() => null)),
     getPresencePath: vi.fn(async () => null),
-    watchPresence: vi.fn(),
-    unwatchPresence: vi.fn(),
+    setPresenceWatch: vi.fn(),
     updatePresence: vi.fn(),
     clearPresence: vi.fn(),
     setPresenceRelay: vi.fn(),

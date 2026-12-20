@@ -14,14 +14,22 @@ extern "C" {
     #[derive(Clone)]
     #[wasm_bindgen(typescript_type = "import('../host/index').RuntimeHost")]
     pub type Io;
+    #[wasm_bindgen(method)]
+    fn hello(this: &Io, cursor: f64) -> JsValue;
     #[wasm_bindgen(method, catch, js_name=getSyncToken)]
     async fn token(this: &crate::app::App) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method,catch,js_name=open)]
-    async fn open_session(
-        this: &Io,
-        token: JsValue,
-        cursor: f64,
-    ) -> Result<crate::realtime::Io, JsValue>;
+    async fn open_session(this: &Io, token: JsValue, cursor: f64) -> Result<Opened, JsValue>;
+    pub(crate) type Opened;
+    #[wasm_bindgen(method, catch, js_name=confirmDeployment)]
+    pub(crate) async fn confirm_deployment(
+        this: &Opened,
+        state: JsValue,
+    ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn hostname(this: &Opened) -> Option<String>;
+    #[wasm_bindgen(method, getter)]
+    pub(crate) fn transport(this: &Opened) -> crate::realtime::Io;
     #[wasm_bindgen(method,catch,js_name=unavailableClose)]
     fn unavailable_close(
         this: &Io,
@@ -93,8 +101,10 @@ impl Io {
         signal: &Signal,
         events: Events,
     ) -> Result<Socket, JsValue> {
-        let io = self.open_session(token, cursor).await?;
-        Socket::open(io, events, signal, cursor).await
+        let opened = self.open_session(token, cursor).await?;
+        let deployment =
+            sync_runtime::realtime::Deployment::from_hostname(opened.hostname().as_deref());
+        Socket::open(opened, events, signal, self.hello(cursor), deployment).await
     }
 }
 
@@ -194,7 +204,7 @@ impl connection::Host for Run {
         changes: &sync_runtime::push::blocked::Changes,
     ) -> Result<(), JsValue> {
         self.engine
-            .unblock(&self.app, changes, |store| {
+            .unblock(&self.app, socket, changes, |store| {
                 (self.io.owners(store), socket.file_limit())
             })
             .await
@@ -230,14 +240,11 @@ impl SyncRuntime {
         self.engine
             .subscription(&self.run()?, Change::Storage(enabled))
     }
-    #[wasm_bindgen(js_name=setPresenceWatching)]
-    pub fn watch_presence(&self, enabled: bool) -> Result<(), JsValue> {
+    /// Pass an empty list to watch availability only, or null to unsubscribe.
+    #[wasm_bindgen(js_name=setPresenceWatch)]
+    pub fn watch_presence(&self, ids: Option<Vec<String>>) -> Result<(), JsValue> {
         self.engine
-            .subscription(&self.run()?, Change::Watching(enabled))
-    }
-    #[wasm_bindgen(js_name=setPresenceWatchEntryIds)]
-    pub fn presence_entries(&self, ids: Vec<String>) -> Result<(), JsValue> {
-        self.engine.subscription(&self.run()?, Change::Entries(ids))
+            .subscription(&self.run()?, Change::Presence(ids))
     }
     #[wasm_bindgen(js_name=updatePresence)]
     pub fn publish_presence(

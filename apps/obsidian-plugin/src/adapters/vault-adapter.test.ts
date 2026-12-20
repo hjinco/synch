@@ -1,9 +1,10 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { SyncStateChangedError } from "@synch/sync-runtime/vault";
 import { TFile } from "obsidian";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { createTestPlugin } from "../test-support/test-plugin";
+import { supportsProtectedCopy } from "./replacements/host-files";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
 function createAdapter() {
@@ -12,6 +13,34 @@ function createAdapter() {
 }
 
 describe("ObsidianSyncVaultAdapter", () => {
+  it("allows sibling downloads to create the same parent folder", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    const mkdir = storage.mkdir.bind(storage);
+    vi.spyOn(storage, "mkdir")
+      .mockImplementationOnce(mkdir)
+      .mockRejectedValueOnce(new Error("Folder already exists"));
+    await Promise.all([adapter.mkdir("Notes"), adapter.mkdir("Notes")]);
+    expect(await adapter.statKind("Notes")).toBe("folder");
+  });
+
+  it("surfaces failed folder creation if the path is absent, a file or only an alias", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    await storage.write("File", "preserve me");
+    await storage.mkdir("Notes");
+    const error = new Error("Cannot create folder");
+    vi.spyOn(storage, "mkdir").mockRejectedValue(error);
+    await expect(adapter.mkdir("Missing")).rejects.toBe(error);
+    await expect(adapter.mkdir("File")).rejects.toBe(error);
+    expect(await storage.read("File")).toBe("preserve me");
+    const folder = await storage.stat("Notes");
+    vi.spyOn(storage, "exists").mockImplementation(async (path, sensitive) => !sensitive || path.endsWith("/Sub"));
+    vi.spyOn(storage, "stat").mockResolvedValue(folder);
+    await expect(adapter.mkdir("notes")).rejects.toBe(error);
+    await expect(adapter.mkdir("notes/Sub")).rejects.toBe(error);
+  });
+
   it("finds attachments on disk even when the vault index omits them", async () => {
     const { adapter } = createAdapter();
     const path = "Attachments/photo.jpg";
@@ -129,6 +158,7 @@ describe("ObsidianSyncVaultAdapter", () => {
 
   it("preserves a file created while an interrupted download is being installed", async () => {
     const { plugin, adapter } = createAdapter();
+    expect(await supportsProtectedCopy(plugin.app.vault.adapter)).toBe(true);
     const copy = plugin.app.vault.adapter.copy.bind(plugin.app.vault.adapter);
     vi.spyOn(plugin.app.vault.adapter, "copy").mockImplementationOnce(async (source, path) => {
       await adapter.writeText(path, "new edit");
@@ -140,6 +170,41 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect(await adapter.writeBytesIfAbsent("download.bin", payload, "operation")).toBe(true);
     expect(await adapter.readBytes("download.bin")).toEqual(payload);
     expect((await plugin.app.vault.adapter.list(plugin.manifest.dir!)).files).toEqual([]);
+  });
+
+  it("leaves a changed private copy intact, including when its ID is reused", async () => {
+    const { plugin, adapter } = createAdapter();
+    expect(await supportsProtectedCopy(plugin.app.vault.adapter)).toBe(true);
+    const storage = plugin.app.vault.adapter;
+    const copy = storage.copy.bind(storage);
+    vi.spyOn(storage, "copy").mockImplementationOnce(async (source, path) => {
+      await copy(source, path);
+      await adapter.writeText(source, "edit");
+    });
+    const data = new TextEncoder().encode("note");
+    expect(await adapter.writeBytesIfAbsent("a.md", data, "same")).toBe(true);
+    expect(await adapter.writeBytesIfAbsent("b.md", data, "same")).toBe(false);
+    const { files } = await storage.list(plugin.manifest.dir!);
+    expect(files).toHaveLength(1);
+    expect(await storage.read(files[0])).toBe("edit");
+    expect(await storage.exists("b.md")).toBe(false);
+  });
+
+  it("discards a short private write without copying it to the destination", async () => {
+    const { plugin, adapter } = createAdapter();
+    expect(await supportsProtectedCopy(plugin.app.vault.adapter)).toBe(true);
+    const storage = plugin.app.vault.adapter;
+    const write = storage.writeBinary.bind(storage);
+    const copy = vi.spyOn(storage, "copy");
+    const full = Object.assign(new Error("Disk full"), { code: "ENOSPC" });
+    vi.spyOn(storage, "writeBinary").mockImplementationOnce(async (path, data) => {
+      await write(path, data.slice(0, 1));
+      throw full;
+    });
+    await expect(adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(1, 2), "operation")).rejects.toBe(full);
+    expect(copy).not.toHaveBeenCalled();
+    expect(await storage.exists("download.bin")).toBe(false);
+    expect((await storage.list(plugin.manifest.dir!)).files).toEqual([]);
   });
 
   it("treats a note below a replaced parent as missing and propagates I/O errors", async () => {
@@ -157,6 +222,7 @@ describe("ObsidianSyncVaultAdapter", () => {
     new Error("Native copy failed"),
   ])("propagates a copy error after it writes a partial destination (%s)", async (failure) => {
     const { plugin, adapter } = createAdapter();
+    expect(await supportsProtectedCopy(plugin.app.vault.adapter)).toBe(true);
     const partial = Uint8Array.of(1);
     vi.spyOn(plugin.app.vault.adapter, "copy").mockImplementationOnce(async (_source, path) => {
       await adapter.writeBinary(path, partial);
@@ -165,6 +231,21 @@ describe("ObsidianSyncVaultAdapter", () => {
     await expect(adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(1, 2), "operation")).rejects.toBe(failure);
     expect(await adapter.readBytes("download.bin")).toEqual(partial);
     expect((await plugin.app.vault.adapter.list(plugin.manifest.dir!)).files).toEqual([]);
+  });
+
+  it("filters indexed snapshots in order and reads live rules after each yield", async () => {
+    const plugin = createTestPlugin();
+    const files = Array.from({ length: 1001 }, (_, i) => Object.assign(new TFile(), {
+      path: `Notes/${i}.md`, stat: { size: i, mtime: 1, ctime: 1 },
+    }));
+    vi.spyOn(plugin.app.vault, "getFiles").mockReturnValue(files);
+    const getRules = vi.fn(() => DEFAULT_SYNC_FILE_RULES)
+      .mockReturnValueOnce(DEFAULT_SYNC_FILE_RULES)
+      .mockReturnValueOnce({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Notes"] });
+    const adapter = new ObsidianSyncVaultAdapter(plugin, getRules);
+    const listed = await adapter.listFiles();
+    expect(listed.map(file => file.size)).toEqual([...Array.from({ length: 500 }, (_, i) => i), 1000]);
+    expect(getRules).toHaveBeenCalledTimes(4); // Three batches and the hidden folder list.
   });
 
   it("lists files from included hidden folders through the adapter", async () => {

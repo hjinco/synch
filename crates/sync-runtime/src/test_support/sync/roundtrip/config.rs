@@ -1,11 +1,18 @@
 //! Exercise config restores against the same encrypted server and store as normal sync.
 use super::selection::DeviceRules;
 use super::*;
-use crate::{blob, rules::PathRules, store::EntryRow, vault};
+use crate::{blob, rules::PathRules};
+use sync_content::ports;
+use sync_vault_store::EntryRow;
 
-impl blob::Fetch for Device {
+impl ports::Hash for Device {
     type Error = String;
     type Bytes = Vec<u8>;
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>)> {
+        Ok((disk::hash(&bytes), bytes))
+    }
+}
+impl blob::Fetch for Device {
     type Crypto = TestCrypto;
     fn invalid(message: &str) -> String {
         message.into()
@@ -14,7 +21,7 @@ impl blob::Fetch for Device {
         &self.disk().identity.as_ref().unwrap().cipher
     }
     async fn download(&self, id: &str) -> Result<Vec<u8>> {
-        self.vault.downloads.borrow_mut().push(id.into());
+        self.vault.trace.downloads.borrow_mut().push(id.into());
         self.download().wait().await;
         self.remote
             .blobs
@@ -22,9 +29,6 @@ impl blob::Fetch for Device {
             .get(id)
             .cloned()
             .ok_or_else(|| "missing blob".into())
-    }
-    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>)> {
-        Ok((disk::hash(&bytes), bytes))
     }
 }
 
@@ -37,7 +41,7 @@ impl operations::config::Vault for Device {
     fn rules(&self) -> Result<Rc<PathRules>> {
         Ok(self.current_rules()?.rules.clone())
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output> {
         store::query(self.disk().tables(), query).await
     }
     async fn download(&self, row: &EntryRow, id: &str) -> Result<blob::Verified<Vec<u8>>> {
@@ -47,10 +51,12 @@ impl operations::config::Vault for Device {
         Ok(&self.disk().gate)
     }
     async fn remove(&self, path: &str) -> Result<()> {
-        vault::remove(&self.disk().writer, path).await.map(drop)
+        sync_vault_io::remove(&self.disk().writer, path)
+            .await
+            .map(drop)
     }
     async fn create(&self, path: &str, bytes: &Vec<u8>) -> Result<bool> {
-        vault::create(
+        sync_vault_io::create(
             &self.disk().writer,
             path,
             bytes,
@@ -59,7 +65,7 @@ impl operations::config::Vault for Device {
         .await
     }
     async fn write(&self, path: &str, bytes: &Vec<u8>) -> Result<()> {
-        vault::write(&self.disk().writer, path, bytes).await
+        sync_vault_io::write(&self.disk().writer, path, bytes).await
     }
     type Tables = Disk;
     fn tables(&self) -> &Disk {
@@ -100,7 +106,7 @@ async fn canceled() -> (Device, Device, String) {
     b.remove(APP).await;
     assert_eq!(b.disk().state(&id)["dirty"]["op"], "delete");
     b.select(DeviceRules::RegularFiles);
-    (&b).scan().await.unwrap();
+    b.scan().await.unwrap();
     assert!(b.vault.mutations().await.unwrap().is_empty());
     (a, b, id)
 }
@@ -119,7 +125,7 @@ fn reenable_after_canceled_delete_restores_only_if_still_missing() {
             }
             b.download().open();
             assert_eq!(restore.await.unwrap(), usize::from(!recreated));
-            (&b).scan().await.unwrap();
+            b.scan().await.unwrap();
             if recreated {
                 assert_eq!(b.disk().text(APP).as_deref(), Some(LOCAL));
                 let state = b.disk().state(&id);
@@ -160,7 +166,7 @@ fn skipped_config_rechecks_live_rules_before_installing_or_caching() {
         assert_eq!(b.disk().state(&id), state);
         b.select(DeviceRules::WithConfig);
         assert_eq!(reapply(&b).await.unwrap(), 1);
-        (&b).scan().await.unwrap();
+        b.scan().await.unwrap();
         assert_eq!(b.disk().text(APP).as_deref(), Some(REMOTE));
         assert_eq!(
             b.disk().cached.borrow()[blob].1,
@@ -195,7 +201,7 @@ fn disabling_main_settings_during_the_delete_check_keeps_the_remote_file() {
         lookup.open();
         assert!(!push.await.unwrap());
         assert_eq!(b.remote.cursor.get(), 1);
-        (&b).scan().await.unwrap();
+        b.scan().await.unwrap();
         assert!(b.vault.mutations().await.unwrap().is_empty());
         let state = b.disk().state(&id);
         assert_eq!(state["remote"]["revision"], 1);
@@ -217,12 +223,12 @@ fn failed_restore_retries_without_a_new_remote_revision_live_or_after_restart() 
                 b.start_connected().await.unwrap();
             }
             b.select(DeviceRules::WithConfig);
-            assert!(b.vault.markers.borrow().is_empty());
+            assert!(b.vault.selection.markers.borrow().is_empty());
             assert_eq!(b.cursor(), b.remote.cursor.get());
             let state = b.disk().state(&id);
             let blob = state["remote"]["blobId"].as_str().unwrap();
             let bytes = b.remote.blobs.borrow_mut().remove(blob).unwrap();
-            b.vault.downloads.borrow_mut().clear();
+            b.vault.trace.downloads.borrow_mut().clear();
             // The JS host schedules the requested pull on the next turn.
             let mut requested = None;
             let result = b
@@ -244,12 +250,12 @@ fn failed_restore_retries_without_a_new_remote_revision_live_or_after_restart() 
                 assert_eq!(b.disk().text(APP), None);
                 b.restart();
                 assert!(!b.engine.core.pending_config(&&b).unwrap());
-                (&b).scan().await.unwrap();
+                b.scan().await.unwrap();
                 assert!(b.engine.core.pending_config(&&b).unwrap());
                 b.start_connected().await.unwrap();
             }
             b.engine.core.scheduler.flush_and_wait(&b).await.unwrap();
-            assert_eq!(b.vault.downloads.borrow().as_slice(), [blob, blob]);
+            assert_eq!(b.vault.trace.downloads.borrow().as_slice(), [blob, blob]);
             assert_eq!(b.cursor(), 1);
             assert_eq!(b.disk().text(APP).as_deref(), Some(REMOTE));
             assert!(b.vault.mutations().await.unwrap().is_empty());

@@ -1,11 +1,10 @@
 use crate::{
     blob::Verified,
     coordinator::{self, Coordinator, Resources, Store},
-    mutation::Row,
     rules::{PathRules, portable},
-    store::{EntryRow, Op, Query, RemoteBlob, RemoteWrites},
 };
 use std::{cell::Cell, rc::Rc};
+use sync_vault_store::{EntryRow, Op, RemoteBlob, RemoteWrites, Row, read};
 
 // A scan replaces the entire set. A restore queued behind another scan must
 // never acknowledge entries from the newer scan, even if the IDs match.
@@ -59,9 +58,12 @@ pub trait Vault {
     fn invalid(message: &'static str) -> Error<Self>;
     fn owners(&self) -> &Self::Owners;
     fn rules(&self) -> Result<Rc<PathRules>, Error<Self>>;
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error<Self>>;
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, Error<Self>>;
     async fn remotes(&self) -> Result<Vec<Row>, Error<Self>> {
-        self.query(Query::Remotes).await
+        self.query(read::Remotes).await
+    }
+    async fn reserve_config(&self) -> Result<crate::memory::Hold, Error<Self>> {
+        Ok(Default::default())
     }
     async fn download(
         &self,
@@ -110,7 +112,7 @@ pub(crate) async fn apply<V: Vault>(
         let writing = Cell::new(false);
         applied += usize::from(
             coordinator::retry(
-                async || restore(state, vault, &id, automatic, &writing, &check).await,
+                async || Box::pin(restore(state, vault, &id, automatic, &writing, &check)).await,
                 |e| !writing.get() && vault.owners().changed(e),
             )
             .await?,
@@ -128,94 +130,109 @@ async fn restore<V: Vault>(
     check: &impl Fn() -> Result<(), Error<V>>,
 ) -> Result<bool, Error<V>> {
     let watch = state.watch();
-    let Some(mut remote) = vault
-        .query::<Option<EntryRow>>(Query::Remote(id.into()))
-        .await?
-    else {
+    // Read every side together. A legacy write cannot replace a v3 base,
+    // even when the remote and local sides are both legacy.
+    let Some(snapshot) = vault.query(read::state(id.into())).await? else {
         return Ok(false);
     };
-    let Some(path) = remote.path.as_deref() else {
+    if snapshot.has_v3() || snapshot.dirty.is_some() {
+        return Ok(false);
+    }
+    let Some(mut remote) = snapshot.remote.clone().map(EntryRow::from) else {
         return Ok(false);
     };
-    if !allowed(vault.rules()?.as_ref(), path)
-        || vault
-            .query::<Option<serde::de::IgnoredAny>>(Query::Dirty(id.into()))
-            .await?
-            .is_some()
-    {
+    let Some(path) = snapshot.remote.as_ref().and_then(|row| row.path.as_deref()) else {
         return Ok(false);
-    }
-    let local = vault.query::<Option<Row>>(Query::Local(id.into())).await?;
-    let missing = local.as_ref().is_some_and(|r| r.deleted);
-    if automatic && (!missing || remote.deleted) {
-        return Ok(false);
-    }
-    if local.is_some()
-        && let Some(current) = vault.query::<Option<Row>>(Query::Entry(id.into())).await?
-        && missing == remote.deleted
-        && current.revision == Some(remote.revision)
-        && current.blob_id == remote.blob_id
-        && current.hash == remote.hash
-    {
-        return Ok(false);
-    }
-    let content = if remote.deleted {
-        remote.blob_id = None;
-        None
-    } else {
-        let Some(blob) = remote.blob_id.as_deref().filter(|id| !id.is_empty()) else {
-            return Ok(false);
-        };
-        check()?;
-        Some((blob, vault.download(&remote, blob).await?))
     };
-    let _guard = watch
-        .request(Resources {
-            entries: vec![id.into()],
-            paths: vec![path.into()],
-        })
-        .resolve(vault.owners())
-        .await?;
     if !allowed(vault.rules()?.as_ref(), path) {
         return Ok(false);
     }
-    remote.local_mtime = None;
-    remote.local_size = None;
-    writing.set(true);
-    // Keep suppression through the commit, which takes ownership of the remote row.
-    let held_path = path.to_owned();
-    check()?;
-    let _events = vault.event_gate()?.hold([held_path.as_str()]);
-    check()?;
-    let blob = match content {
-        None => {
-            vault.remove(path).await?;
-            None
-        }
-        Some((blob_id, file)) => {
-            if missing {
-                if !vault.create(path, &file.bytes).await? {
-                    return Ok(false);
-                }
-            } else {
-                vault.write(path, &file.bytes).await?;
-            }
-            file.ciphertext.map(|bytes| RemoteBlob {
-                blob_id: blob_id.into(),
-                hash: file.hash,
-                entry_id: remote.entry_id.clone(),
-                bytes,
-                cached_at: vault.now(),
-            })
-        }
-    };
-    let op = Op::Upsert {
-        entry: remote,
-        local_path: None,
-        with_blob: blob.is_some(),
-    };
-    if !vault.tables().commit_remote(op, Rc::from([blob])).await? {
-        return Err(V::invalid("Could not save restored vault config"));
+    let local = snapshot.local.as_ref();
+    let missing = local.is_some_and(|r| r.deleted);
+    if automatic && (!missing || remote.deleted) {
+        return Ok(false);
     }
-    Ok(true)
+    if local.is_some_and(|current| {
+        current.entry_id == remote.entry_id
+            && current.deleted == remote.deleted
+            && current.content_fields() == remote.content_fields()
+    }) {
+        return Ok(false);
+    }
+    let hold = if remote.deleted {
+        crate::memory::Hold::default()
+    } else {
+        vault.reserve_config().await?
+    };
+    hold.scope(async {
+        let content = if remote.deleted {
+            remote.blob_id = None;
+            None
+        } else {
+            let Some(blob) = remote.blob_id.as_deref().filter(|id| !id.is_empty()) else {
+                return Ok(false);
+            };
+            check()?;
+            Some((blob, vault.download(&remote, blob).await?))
+        };
+        let _guard = watch
+            .request(Resources {
+                entries: vec![id.into()],
+                paths: vec![path.into()],
+            })
+            .resolve(vault.owners())
+            .await?;
+        // Discovery locks competing owners too. A stale remote tombstone or
+        // replacement must not touch a new owner's local file.
+        if vault
+            .owners()
+            .owner(path)
+            .await?
+            .is_some_and(|owner| owner != id)
+            || vault.query(read::state(id.into())).await?.as_ref() != Some(&snapshot)
+            || !allowed(vault.rules()?.as_ref(), path)
+        {
+            return Ok(false);
+        }
+        remote.local_mtime = None;
+        remote.local_size = None;
+        writing.set(true);
+        // Keep suppression through the commit, which takes ownership of the remote row.
+        let held_path = path.to_owned();
+        check()?;
+        let _events = vault.event_gate()?.hold([held_path.as_str()]);
+        check()?;
+        let blob = match content {
+            None => {
+                vault.remove(path).await?;
+                None
+            }
+            Some((blob_id, file)) => {
+                if missing {
+                    if !vault.create(path, &file.bytes).await? {
+                        return Ok(false);
+                    }
+                } else {
+                    vault.write(path, &file.bytes).await?;
+                }
+                file.ciphertext.map(|bytes| RemoteBlob {
+                    blob_id: blob_id.into(),
+                    hash: file.hash,
+                    entry_id: remote.entry_id.clone(),
+                    bytes,
+                    cached_at: vault.now(),
+                })
+            }
+        };
+        let op = Op::Upsert {
+            entry: remote,
+            local_path: None,
+            with_blob: blob.is_some(),
+        };
+        if !vault.tables().commit_remote(op, Rc::from([blob])).await? {
+            return Err(V::invalid("Could not save restored vault config"));
+        }
+        Ok(true)
+    })
+    .await
 }

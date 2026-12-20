@@ -1,6 +1,7 @@
 import { vaultPlatform, type VaultPlatform } from "./vault";
 import { localStateErrors } from "../errors";
 import type { SyncContentRuntime } from "../content/runtime";
+import type { SyncFileRules, VaultConfigSyncRules } from "../rules/types";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { socketIO, type SessionClient } from "./connection";
 import type { SyncChangeSourceContext, SyncEngineDeps } from "./platform";
@@ -28,11 +29,26 @@ export function createRuntimeHost(
   client: SessionClient,
   release: RuntimeHost["release"],
 ): RuntimeHost {
-  const rules = () => JSON.stringify({
-    fileRules: deps.getSyncFileRules(),
-    vaultConfigRules: deps.getVaultConfigSyncRules(),
-    configDir: deps.getConfigDir(),
-  });
+  // The plugin replaces settings on change. Other hosts may mutate a folder
+  // list in place, so only reuse JSON under an explicit snapshot contract.
+  let previous: {
+    fileRules: SyncFileRules;
+    vaultConfigRules: VaultConfigSyncRules;
+    configDir: string;
+    json: string;
+  } | undefined;
+  function rules() {
+    const fileRules = deps.getSyncFileRules();
+    const vaultConfigRules = deps.getVaultConfigSyncRules();
+    const configDir = deps.getConfigDir();
+    if (previous && previous.fileRules === fileRules &&
+      previous.vaultConfigRules === vaultConfigRules && previous.configDir === configDir) {
+      return previous.json;
+    }
+    const json = JSON.stringify({ fileRules, vaultConfigRules, configDir });
+    if (deps.immutableRuleSnapshots) previous = { fileRules, vaultConfigRules, configDir, json };
+    return json;
+  }
   const { vaultAdapter } = deps;
   const lookupFile = vaultAdapter.lookupFile?.bind(vaultAdapter);
   const resolvePath = vaultAdapter.resolvePath?.bind(vaultAdapter) ??

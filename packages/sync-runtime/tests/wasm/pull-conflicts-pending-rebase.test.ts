@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { testFile } from "../support/fixtures/sync";
 import { hashBytes } from "@synch/sync-runtime/content";
@@ -30,7 +30,7 @@ it.for([undefined, "prefer-remote"] as const)(
 );
 
 it("falls back on dense edits without retaining large line buffers in Wasm", async ({ store }) => {
-  const { initSync, wasmBase64 } = await import("../../src/wasm/bindings.js");
+  const { initSync, wasmBase64 } = await import("./bindings.js");
   const { memory } = initSync({ module: Buffer.from(wasmBase64, "base64") });
   const base = "a\n".repeat(500_000);
   const local = base + "local";

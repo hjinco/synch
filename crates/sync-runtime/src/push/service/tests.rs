@@ -1,12 +1,17 @@
 use super::*;
+use crate::blob::StoredBytes;
 use crate::{
     push::{
-        payload::{
+        blocked::UploadBlock,
+        v2::admission::UploadResult,
+        v2::payload::{
             self,
             fixture::{Fake, sha},
         },
-        uploads::Uploads,
-        workspace::UploadResult,
+        v2::{
+            Open, Staged, WholeFile, prepare,
+            uploads::{PendingPut, ReadyContent, Uploads, Verified},
+        },
     },
     test_support::Gate,
 };
@@ -14,6 +19,7 @@ use serde_json::{from_value, json};
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashSet},
+    rc::Rc,
 };
 
 mod transfers;
@@ -24,7 +30,7 @@ type Corrupt = fn(&mut Vec<serde_json::Value>);
 struct Vault<'a> {
     // Only transfer scenarios need real hashing, encryption and upload retries.
     files: &'a [Fake],
-    staged: RefCell<HashMap<usize, payload::Upload<&'a Fake>>>,
+    staged: RefCell<HashMap<usize, Rc<payload::Upload<&'a Fake>>>>,
     uploads: Uploads,
     missing: Cell<bool>,
     pending: RefCell<BTreeSet<usize>>,
@@ -94,8 +100,9 @@ impl<'a> Vault<'a> {
         } else {
             format!("{id}.md")
         };
+        let hash = (!delete).then_some(hash);
         json!({"entryId":id.to_string(),"mutationId":id.to_string(),"op":if delete{"delete"}else{"upsert"},
-            "baseRevision":self.base_revisions.get(&id).copied().unwrap_or(0),"blobId":id.to_string(),"hash":hash,"metadataHash":hash,
+            "baseRevision":self.base_revisions.get(&id).copied().unwrap_or(0),"blobId":(!delete).then(||id.to_string()),"hash":hash,"metadataHash":hash,
             "path":path})
     }
     async fn reconcile(&self) -> Result<(), String> {
@@ -120,7 +127,7 @@ impl<'a> Vault<'a> {
         result
     }
 }
-impl Upload for Vault<'_> {
+impl FileIo for Vault<'_> {
     type File = usize;
     type Error = String;
     fn invalid(message: &str) -> String {
@@ -132,6 +139,20 @@ impl Upload for Vault<'_> {
     fn mutation_id(&self, id: &usize) -> String {
         id.to_string()
     }
+    fn failed(&self, id: &usize, reason: &str) -> Result<(), String> {
+        self.errors.borrow_mut().push((*id, reason.into()));
+        Ok(())
+    }
+    fn release(&self, id: &usize) {
+        assert!(self.owned.borrow_mut().remove(id));
+        if let Some(upload) = self.staged.borrow_mut().remove(id) {
+            upload.release();
+        }
+        self.released.borrow_mut().push(*id);
+    }
+}
+
+impl WholeFile for Vault<'_> {
     async fn open(&self, id: &usize) -> Result<Open, String> {
         assert!(self.owned.borrow_mut().insert(*id));
         self.peak
@@ -145,64 +166,88 @@ impl Upload for Vault<'_> {
         }
         Ok(Open::Inspect(from_value(self.header(*id)).unwrap()))
     }
-    async fn size(&self, _: &usize) -> Result<Option<u64>, String> {
+    async fn size(&self, _: &usize) -> Result<Option<StoredBytes>, String> {
         Ok(None)
     }
-    async fn block(&self, id: &usize, bytes: Option<u64>) -> Result<(), String> {
-        assert_eq!(bytes, None);
+    async fn block(&self, id: &usize, block: UploadBlock) -> Result<(), String> {
+        assert_eq!(block, UploadBlock::IncompatiblePath);
         self.pending.borrow_mut().remove(id);
         Ok(())
     }
-    async fn stage(&self, id: &usize, plan: prepare::UploadPlan<'_>) -> Result<Staged, String> {
+    async fn prepare(
+        &self,
+        id: &usize,
+        plan: prepare::UploadPlan<'_>,
+        _: &Admission,
+    ) -> Result<Staged, String> {
         assert!(!plan.reuse_base && plan.retain_ciphertext);
         if let Some(host) = self.files.get(*id) {
             let upload = payload::Upload::reserve(
                 host,
                 payload::Request {
                     path: plan.path,
-                    blob_id: plan.blob_id,
-                    hash: plan.hash,
+                    identity: plan.identity,
                     metadata: "metadata",
-                    plaintext_bytes: Some(host.file.len() as f64),
-                    limit: 0,
+                    source: payload::SourceInfo {
+                        bytes: Some(crate::blob::LogicalBytes(host.file.len() as f64)),
+                        mtime: None,
+                    },
+                    file_limit: sync_content::upload::V2FileLimit::from_policy(0),
                 },
                 (),
             )
             .await?;
-            let result = self
-                .uploads
-                .stage(
-                    &upload,
-                    "vault",
-                    plan.blob_id,
-                    plan.reuse_base,
-                    plan.retain_ciphertext,
-                )
-                .await;
-            if matches!(result, Ok(UploadResult::Ready)) {
-                assert!(self.staged.borrow_mut().insert(*id, upload).is_none());
-                return Ok(Staged::Ready);
-            }
-            upload.release();
-            assert_eq!(result?, UploadResult::Quota);
-            return Ok(Staged::Quota);
+            let upload = Rc::new(upload);
+            assert!(
+                self.staged
+                    .borrow_mut()
+                    .insert(*id, upload.clone())
+                    .is_none()
+            );
+            return Ok(
+                match self
+                    .uploads
+                    .prepare(
+                        upload.as_ref(),
+                        "vault",
+                        plan.identity.blob_id(),
+                        plan.reuse_base,
+                        plan.retain_ciphertext,
+                    )
+                    .await?
+                {
+                    UploadResult::Ready(Verified::Put(put)) => Staged::Pending(put),
+                    UploadResult::Ready(Verified::Reuse(proof)) => {
+                        Staged::Ready(upload.ready(&from_value(self.header(*id)).unwrap(), proof))
+                    }
+                    other => panic!("Unexpected file verification: {other:?}"),
+                },
+            );
         }
         Ok(if self.retry {
             Staged::Retry
         } else {
-            Staged::Ready
+            Staged::Ready(ReadyContent {
+                mutation_id: id.to_string(),
+                entry_id: id.to_string(),
+                base_revision: self.base_revisions.get(id).copied().unwrap_or(0),
+                reference: sync_content::ContentRef::WholeV2(plan.identity.blob_id().into()),
+                hash: plan.identity.hash().into(),
+                proof: crate::push::v2::uploads::PublicationProof::Uploaded,
+            })
         })
     }
-    fn failed(&self, id: &usize, reason: &str) -> Result<(), String> {
-        self.errors.borrow_mut().push((*id, reason.into()));
-        Ok(())
-    }
-    fn release(&self, id: &usize) {
-        assert!(self.owned.borrow_mut().remove(id));
-        if let Some(upload) = self.staged.borrow_mut().remove(id) {
-            upload.release();
-        }
-        self.released.borrow_mut().push(*id);
+    async fn upload(&self, id: &usize, put: PendingPut) -> Result<Staged, String> {
+        let upload = self.staged.borrow()[id].clone();
+        Ok(
+            match self.uploads.upload(upload.as_ref(), put, || Ok(())).await? {
+                UploadResult::Ready(proof) => {
+                    Staged::Ready(upload.ready(&from_value(self.header(*id)).unwrap(), proof))
+                }
+                UploadResult::Quota => Staged::Quota,
+                other => panic!("Unexpected PUT result: {other:?}"),
+            },
+        )
     }
 }
 impl QueueIo for Vault<'_> {
@@ -281,7 +326,7 @@ impl Commit for Vault<'_> {
     type Verification = ();
     async fn verify(
         &self,
-        files: &[Submission<'_, usize>],
+        files: &[Submission<'_, Self>],
     ) -> Result<(Vec<Option<Deferral>>, ()), String> {
         Ok((
             files
@@ -293,12 +338,12 @@ impl Commit for Vault<'_> {
             (),
         ))
     }
-    async fn send(&self, batch: &[Submission<'_, usize>], _: ()) -> Result<Vec<Reply>, String> {
+    async fn send(&self, batch: &[Submission<'_, Self>], _: ()) -> Result<Vec<Reply>, String> {
         let files: Vec<_> = batch
             .iter()
             .map(|submission| {
                 assert_eq!(
-                    submission.request.mutation_id,
+                    submission.publication.request().mutation_id,
                     self.mutation_id(submission.file)
                 );
                 *submission.file
@@ -648,6 +693,7 @@ fn restored_deletes_reconcile_after_release_and_blocked_files_never_send() {
     let done = v.finish();
     assert!(done.has_more);
     assert_eq!(*v.persisted.borrow(), [2]);
+    assert!(v.errors.borrow().contains(&(1, "incompatible_path".into())));
 }
 
 #[test]

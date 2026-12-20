@@ -1,4 +1,4 @@
-import { setIcon, setTooltip, Setting } from "obsidian";
+import { Notice, setIcon, setTooltip, Setting } from "obsidian";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
 import type { SynchBlockedSyncFile, SynchStorageDisplayState } from "../../contracts";
@@ -76,18 +76,29 @@ export function populateSyncStatusSetting(
     }
   };
   refreshSyncSpinner();
+  const setSyncEnabled = async (enabled: boolean): Promise<void> => {
+    try {
+      await controller.setSyncEnabled(enabled);
+    } catch {
+      new Notice(t(enabled ? "error.autoSyncResume" : "sync.pauseSaveFailed"));
+    }
+  };
+  if (controller.hasUnsavedPause()) {
+    syncSetting.addButton((button) =>
+      button.setButtonText(t("sync.retryPauseSave")).onClick(() => setSyncEnabled(false)),
+    );
+  }
+  const enabled = controller.isSyncEnabled();
   syncSetting.addButton((button) =>
     button
-      .setButtonText(controller.isSyncEnabled() ? t("sync.stop") : t("sync.start"))
-      .onClick(async () => {
-        await controller.setSyncEnabled(!controller.isSyncEnabled());
-      }),
+      .setButtonText(enabled ? t("sync.stop") : t("sync.start"))
+      .onClick(() => setSyncEnabled(!enabled)),
   );
   if (controller.getSyncIntervalMs() > 0) {
     syncSetting.addButton((button) =>
       button
         .setButtonText(t("sync.now"))
-        .setDisabled(!controller.isSyncEnabled())
+        .setDisabled(!enabled)
         .onClick(async () => {
           await controller.syncNow();
         }),

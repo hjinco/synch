@@ -1,7 +1,7 @@
 use crate::{
     SessionStore,
     coordinator::Coordinator,
-    operations::{FileOperation, FileSelection, Operations, PullMode, ScanHost, queue_scan},
+    operations::{FileOperation, Operations, PullMode, ScanHost, queue_scan},
     pull::{Options, PullService, Workspace},
     scheduler::{
         self, Tick, Timer,
@@ -14,7 +14,7 @@ use crate::{
 };
 use std::{cell::RefCell, rc::Rc};
 
-const PENDING_CHANGES: &str = "Pull-only sync requires a read-only replica with no pending local changes. \
+pub(super) const PENDING_CHANGES: &str = "Pull-only sync requires a read-only replica with no pending local changes. \
     Use a fresh backup directory or resolve the pending changes with `synch sync` first.";
 
 /// Platform operations for a one-shot replica. The runtime owns admission,
@@ -22,6 +22,16 @@ const PENDING_CHANGES: &str = "Pull-only sync requires a read-only replica with 
 #[allow(async_fn_in_trait)]
 pub trait Replica<T>: Isolated {
     type Workspace: Workspace<Error = Self::Error>;
+
+    /// A v2-only workspace must never decode a v3 listing.
+    async fn pull_v3(
+        &self,
+        _attachment: &crate::operations::Attachment<T>,
+        _rules: crate::operations::FileVersion,
+        _socket: Self::Socket,
+    ) -> Result<(), Self::Error> {
+        Err(Self::Socket::protocol_error())
+    }
 
     /// Keep platform resources and progress reporting alive until the pull finishes.
     async fn with_workspace(
@@ -41,6 +51,8 @@ pub trait SessionHost<S: Socket>:
     Host<Socket = S, Error = S::Error> + scheduler::Runtime<Error = S::Error>
 {
     type Abort: Abort;
+    fn invalidate_stages(&self) {}
+    fn close_stages(&self) {}
     fn lifetimes(&self) -> &Lifetimes<S, Self::Abort>;
 }
 
@@ -77,7 +89,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 
     pub async fn entry_id_for_path(&self, path: String) -> Result<Option<String>, S::Error> {
         self.read_attached(async move |store| {
-            crate::store::entry_id_for_path(store.tables(), path)
+            sync_vault_store::entry_id_for_path(store.tables(), path)
                 .await
                 .map_err(Into::into)
         })
@@ -85,11 +97,84 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         .map(Option::flatten)
     }
 
+    /// Resolve open documents in display order. Missing or unreadable documents
+    /// must not suppress presence for other panes.
+    pub async fn presence_entry_ids(
+        &self,
+        host: &impl crate::operations::Runtime<Error = S::Error>,
+        paths: Vec<Option<String>>,
+    ) -> Result<Vec<Option<String>>, S::Error> {
+        // Keep the active pane's slot even if the path is invalid or excluded.
+        let mut result = vec![None; paths.len()];
+        let Some(attachment) = self.attached() else {
+            return Ok(result);
+        };
+        let rules = attachment.watch.call(T::changed, || host.current_rules())?;
+        let (indices, paths): (Vec<_>, Vec<_>) = paths
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, path)| {
+                let path = path?;
+                rules
+                    .rules
+                    .select(&path, false)
+                    .included
+                    .then_some((index, path))
+            })
+            .unzip();
+        if paths.is_empty() {
+            return Ok(result);
+        }
+
+        let tables = attachment.store.tables();
+        let mut ids = Vec::with_capacity(paths.len());
+        // Bound the number of full records decoded at once. The watch limit
+        // applies to distinct IDs, so missing paths must not consume it.
+        for batch in paths.chunks(100) {
+            attachment.watch.check(T::changed)?;
+            match sync_vault_store::entry_ids_for_paths(tables, batch).await {
+                Ok(found) => ids.extend(found),
+                Err(_) if batch.len() == 1 => ids.push(None),
+                Err(_) => {
+                    // A single malformed record can invalidate the entire batch.
+                    for path in batch {
+                        attachment.watch.check(T::changed)?;
+                        let id = sync_vault_store::entry_id_for_path(tables, path.clone()).await;
+                        ids.push(id.ok().flatten());
+                    }
+                }
+            }
+        }
+
+        let current = attachment.watch.call(T::changed, || host.current_rules())?;
+        let unchanged = Rc::ptr_eq(&rules, &current);
+        for ((index, path), id) in indices.into_iter().zip(paths).zip(ids) {
+            if unchanged || current.rules.select(&path, false).included {
+                result[index] = id;
+            }
+        }
+        Ok(result)
+    }
+
     pub async fn path_for_entry(&self, id: String) -> Result<Option<String>, S::Error> {
+        self.path_for_entry_if(id, |_| Ok(true)).await
+    }
+
+    /// The settings callback can itself replace the store. Check the attachment
+    /// after filtering, just as we do after reading the entry.
+    pub async fn path_for_entry_if(
+        &self,
+        id: String,
+        include: impl FnOnce(&str) -> Result<bool, S::Error>,
+    ) -> Result<Option<String>, S::Error> {
         self.read_attached(async move |store| {
-            crate::store::path_for_entry(store.tables(), id)
+            let path = sync_vault_store::path_for_entry(store.tables(), id)
                 .await
-                .map_err(Into::into)
+                .map_err(Into::into)?;
+            match path {
+                Some(path) if include(&path)? => Ok(Some(path)),
+                _ => Ok(None),
+            }
         })
         .await
         .map(Option::flatten)
@@ -97,7 +182,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 
     pub async fn has_pending_mutations(&self) -> Result<bool, S::Error> {
         self.read_attached(async |store| {
-            crate::store::has_pending(store.tables())
+            sync_vault_store::has_pending(store.tables())
                 .await
                 .map_err(Into::into)
         })
@@ -130,14 +215,12 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         authorize: impl AsyncFnOnce() -> Result<String, S::Error>,
         open: impl FnOnce(T, FileOperation<R>, String) -> Result<H, S::Error>,
     ) -> Result<crate::push::service::PushResult, S::Error> {
-        let check = || attachment.watch.check(|| host.store_changed("push"));
-        check()?;
-        self.core
-            .ensure_scanned(host, async || queue_scan(host.clone())?.await.map(drop))
+        let changed = || host.store_changed("push");
+        let watch = &attachment.watch;
+        self.core.ensure_transfer_scan(host, watch, "push").await?;
+        watch
+            .during(changed, async || host.replay_files(&attachment).await)
             .await?;
-        check()?;
-        host.replay_files(&attachment).await?;
-        check()?;
         let policy = attachment.file_operation(host, "push")?;
         if !self.core.scanned() {
             return Err(host.changed());
@@ -146,22 +229,23 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let (vault, cursor) = policy
             .prepare_push(authorize, async || attachment.store.cursor().await)
             .await?;
-        let io = open(attachment.store.clone(), policy.clone(), vault.clone())?;
-        check()?;
-        crate::push::adapter::drain(
-            io,
-            cursor,
-            batch,
-            crate::push::adapter::Session {
-                state: attachment.state,
-                store: attachment.store,
-                vault,
-                uploads: &self.uploads,
-            },
-            policy,
-            async || queue_scan(host.clone())?.await.map(drop),
-        )
-        .await
+        let io = watch.call(changed, || {
+            open(attachment.store.clone(), policy.clone(), vault.clone())
+        })?;
+        self.uploads
+            .drain(
+                io,
+                cursor,
+                batch,
+                crate::push::adapter::Session {
+                    state: attachment.state,
+                    store: attachment.store,
+                    vault,
+                },
+                policy,
+                async || queue_scan(host.clone())?.await.map(drop),
+            )
+            .await
     }
 }
 
@@ -170,10 +254,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 pub struct SyncRuntime<S: Socket, T> {
     pub(crate) session: super::Session<S::Error>,
     pub(crate) core: Operations,
-    uploads: crate::push::uploads::Uploads,
+    uploads: crate::push::adapter::Uploads,
     pub(crate) links: Connections<S>,
     pub(crate) activities: RefCell<super::activity::Activities>,
-    rules: RefCell<Option<(String, Rc<FileSelection>)>>,
     store: RefCell<Option<(T, Coordinator)>>,
 }
 
@@ -185,7 +268,6 @@ impl<S: Socket, T> Default for SyncRuntime<S, T> {
             uploads: Default::default(),
             links: Connections::default(),
             activities: RefCell::default(),
-            rules: RefCell::default(),
             store: RefCell::new(None),
         }
     }
@@ -200,6 +282,10 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         if changed {
             self.change_store();
         }
+    }
+
+    pub fn active_protocol(&self) -> Option<crate::realtime::SyncProtocol> {
+        Some(self.links.session()?.negotiated().ok()?.protocol)
     }
 
     pub fn store(&self) -> Option<T>
@@ -229,18 +315,6 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         self.core.change_store();
     }
 
-    // Settings can change in place. Cache the parsed snapshot by value.
-    pub fn rules(&self, key: String) -> Result<Rc<FileSelection>, serde_json::Error> {
-        if let Some((previous, rules)) = self.rules.borrow().as_ref()
-            && previous == &key
-        {
-            return Ok(rules.clone());
-        }
-        let rules = Rc::new(FileSelection::new(serde_json::from_str(&key)?));
-        self.rules.replace(Some((key, rules.clone())));
-        Ok(rules)
-    }
-
     /// Reserve synchronously so another caller cannot start a session before
     /// the executor polls the first store read. Dropping the future releases the slot.
     pub fn pull_only<I: Replica<T, Socket = S, Error = S::Error>>(
@@ -261,7 +335,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             check_session::<I>(&watch)?;
             let attachment =
                 attachment.ok_or_else(|| I::invalid("Sync store is not initialized."))?;
-            let pending = crate::store::has_local_changes(attachment.store.tables())
+            let pending = sync_vault_store::has_local_changes(attachment.store.tables())
                 .await
                 .map_err(Into::into)?;
             check_session::<I>(&attachment.watch)?;
@@ -275,6 +349,9 @@ impl<S: Socket, T> SyncRuntime<S, T> {
                 async || attachment.store.cursor().await,
                 true,
                 async |socket| {
+                    if socket.negotiated()?.protocol == crate::realtime::SyncProtocol::V3 {
+                        return Box::pin(io.pull_v3(&attachment, rules, socket)).await;
+                    }
                     io.with_workspace(
                         &attachment,
                         rules,
@@ -315,7 +392,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         Ok(started)
     }
 
-    pub async fn resume(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
+    pub(crate) async fn resume(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
         self.links.resume(&self.core.scheduler, host).await?;
         self.core.scheduler.refresh_polling(host);
         Ok(())
@@ -326,7 +403,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             .scheduler
             .track_session(async {
                 if self.links.policy(&self.core.scheduler, host).await? {
-                    self.core.scheduler.run_sync(host, false).await?;
+                    self.core.scheduler.run_scheduled(host).await?;
                 }
                 Ok(())
             })
@@ -400,6 +477,11 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     pub fn stop<H: SessionHost<S>>(&self, host: &H, all: bool) -> Result<(), S::Error> {
         self.session.invalidate();
         self.core.scheduler.stop_sync();
+        // A replica exclusively owns the transfer stages until its lease
+        // ends. Only shutdown closes them and cancels the replica socket.
+        if !self.core.scheduler.schedule.borrow().read_only() {
+            host.invalidate_stages();
+        }
         if all {
             host.lifetimes().cancel_history();
         }
@@ -416,12 +498,12 @@ impl<S: Socket, T> SyncRuntime<S, T> {
 
     pub fn shutdown<
         H: SessionHost<S>,
-        D: crate::transfer::Host,
+        D: sync_resources::transfer::Host,
         R: AsyncFnOnce() -> Result<(), S::Error>,
     >(
         self: Rc<Self>,
         host: H,
-        transfers: crate::transfer::Driver<D>,
+        transfers: sync_resources::transfer::Driver<D>,
         release: R,
     ) -> impl Future<Output = Result<(), S::Error>> + use<S, T, H, D, R> {
         self.activities.borrow_mut().invalidate();
@@ -430,6 +512,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             move || {
                 // Admission is closed before any rejection or socket callback
                 // can reenter. Cancel sockets immediately, even with active I/O.
+                host.close_stages();
                 let drained = transfers.close();
                 host.lifetimes().cancel_replica();
                 let stopped = runtime.stop(&host, true);
@@ -462,7 +545,8 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             Timer::Poll => {
                 scheduler
                     .track_session(scheduler.poll_sources(host, async || {
-                        queue_scan(host.scan_io())?.await.map(Into::into)
+                        let watch = scheduler.watch_store();
+                        Self::scan_files(host, &watch).await.map(Into::into)
                     }))
                     .await
             }

@@ -1,15 +1,36 @@
 use super::*;
 use crate::blob::{self, Fetch};
+use crate::{realtime::ReadSource, scheduler::StoreWatch};
+use sync_content::ports;
 use sync_platform::Bytes;
 
+#[allow(async_fn_in_trait)]
 pub trait PreviewHost: Reader {
+    async fn retained(
+        &self,
+        _remote: crate::transport::v3::Remote,
+    ) -> Result<
+        (
+            String,
+            Content<<<Self as PreviewHost>::Fetch as ports::Hash>::Bytes, Self::Text>,
+        ),
+        Self::Error,
+    > {
+        Err(Self::Fetch::invalid("Retained preview unavailable"))
+    }
+
     type Fetch: Fetch<Error = Self::Error>;
     type Text;
 
-    fn fetch(&self) -> Result<Self::Fetch, Self::Error>;
+    async fn fetch(
+        &self,
+        store: StoreWatch,
+        source: ReadSource,
+        expected: Option<u64>,
+    ) -> Result<(Self::Fetch, crate::memory::Hold), Self::Error>;
     fn text(
         &self,
-        bytes: &<Self::Fetch as Fetch>::Bytes,
+        bytes: &<Self::Fetch as ports::Hash>::Bytes,
     ) -> Result<Option<Self::Text>, Self::Error>;
 }
 
@@ -26,7 +47,8 @@ pub enum Content<B, T> {
     Unavailable(&'static str),
 }
 
-type Output<H> = Rendered<<<H as PreviewHost>::Fetch as Fetch>::Bytes, <H as PreviewHost>::Text>;
+type Output<H> =
+    Rendered<<<H as PreviewHost>::Fetch as ports::Hash>::Bytes, <H as PreviewHost>::Text>;
 
 impl<E> History<E> {
     pub async fn preview_version<H: PreviewHost<Error = E>, L: Local<Error = E>>(
@@ -37,8 +59,14 @@ impl<E> History<E> {
         version: Version,
     ) -> Result<Output<H>, E> {
         let entry = active(self.during(local.entry(&path)).await?).map_err(L::invalid)?;
-        self.preview(host, &entry.entry_id, Some(version), path)
-            .await
+        self.preview(
+            host,
+            ReadSource::Standalone,
+            &entry.entry_id,
+            Some(version),
+            path,
+        )
+        .await
     }
 
     pub async fn preview_deleted<H: PreviewHost<Error = E>>(
@@ -48,34 +76,55 @@ impl<E> History<E> {
         id: &str,
         fallback: String,
     ) -> Result<Output<H>, E> {
-        let version = self
-            .session(sessions, async |session| self.latest(&session, id).await)
+        let (source, version) = self
+            .session(sessions, async |session| {
+                let source = ReadSource::Session(session.protocol()?);
+                Ok((source, self.latest(&session, id).await?))
+            })
             .await?;
-        self.preview(host, id, version, fallback).await
+        self.preview(host, source, id, version, fallback).await
     }
 
     pub(super) async fn preview<H: PreviewHost<Error = E>>(
         &self,
         host: &H,
+        source: ReadSource,
         id: &str,
         version: Option<Version>,
         fallback: String,
     ) -> Result<Output<H>, E> {
+        if let Some(v) = version.as_ref()
+            && v.op == Operation::Upsert
+            && v.content_ref.is_some()
+        {
+            let remote = v
+                .retained(id.parse().map_err(H::Fetch::invalid)?)
+                .map_err(H::Fetch::invalid)?;
+            let (path, content) = self.during(Box::pin(host.retained(remote))).await?;
+            return Ok(Rendered {
+                path,
+                reason: Some(v.reason.clone()),
+                captured_at: Some(v.captured_at),
+                content,
+            });
+        }
         if let Some(v) = version.as_ref()
             && let Some(blob_id) = v.content_blob()
         {
             let metadata = self
                 .during(host.decrypt(&v.encrypted_metadata, v.context(id)))
                 .await?;
-            let fetch = host.fetch()?;
+            let (fetch, hold) = self
+                .during(host.fetch(self.store.clone(), source, v.root_cipher_bytes))
+                .await?;
             let bytes = self
-                .during(blob::download(
+                .during(hold.scope(blob::download(
                     &fetch,
                     blob_id,
                     metadata.hash.as_deref(),
                     "Version preview hash does not match metadata.",
                     false,
-                ))
+                )))
                 .await?
                 .bytes;
             let content = classify(bytes, |bytes| host.text(bytes))?;
@@ -96,7 +145,7 @@ impl<E> History<E> {
     }
 }
 
-fn classify<B: Bytes, T, E>(
+pub fn classify<B: Bytes, T, E>(
     bytes: B,
     text: impl FnOnce(&B) -> Result<Option<T>, E>,
 ) -> Result<Content<B, T>, E> {

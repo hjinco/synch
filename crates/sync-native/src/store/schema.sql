@@ -38,12 +38,27 @@ CREATE TABLE entries (
     pending_created_at REAL,
     remote_path_key TEXT,
     local_path_key TEXT,
-    extra TEXT
+    extra TEXT,
+    -- JSON RevisionInfo for each side. NULL retains the legacy blob reference.
+    remote_v3 TEXT,
+    base_v3 TEXT,
+    local_v3 TEXT,
+    pending_v3 TEXT,
+    pending_base_v3 TEXT
 );
 CREATE UNIQUE INDEX local_path ON entries(local_path_key) WHERE local_path_key IS NOT NULL;
 CREATE UNIQUE INDEX remote_path ON entries(remote_path_key) WHERE remote_path_key IS NOT NULL;
+CREATE INDEX installing ON entries(id)
+    WHERE remote_known=1 AND remote_v3 IS NOT NULL AND remote_revision>base_revision;
 CREATE INDEX pending_queue ON entries(pending_status, pending_created_at, id) WHERE pending_status IS NOT NULL;
 CREATE INDEX mutation_id ON entries(pending_mutation_id) WHERE pending_mutation_id IS NOT NULL;
 CREATE TABLE blobs (id TEXT PRIMARY KEY, hash TEXT NOT NULL, bytes BLOB NOT NULL, entry_id TEXT NOT NULL, cached_at REAL NOT NULL);
 CREATE TABLE markers (id TEXT PRIMARY KEY, path TEXT NOT NULL, revision INTEGER NOT NULL);
 CREATE TABLE journal (id TEXT PRIMARY KEY, intent TEXT NOT NULL, source BLOB, target BLOB);
+CREATE TABLE upload_parts (
+    entry TEXT NOT NULL,
+    mutation TEXT NOT NULL,
+    part TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY(entry, mutation, part)
+) WITHOUT ROWID;

@@ -1,0 +1,32 @@
+import { Notice, Setting } from "obsidian";
+
+export function addReportArea(container: HTMLElement, text: string, rows = 20): HTMLTextAreaElement {
+  const setting = new Setting(container);
+  setting.settingEl.addClass("synch-diagnostics-log-setting");
+  let area!: HTMLTextAreaElement;
+  setting.addTextArea(component => {
+    component.setValue(text);
+    area = component.inputEl;
+    area.readOnly = true;
+    area.rows = rows;
+    area.classList.add("synch-diagnostics-textarea");
+  });
+  return area;
+}
+
+export async function copyReport(
+  text: string, area: HTMLTextAreaElement, messages: { copied: string; copyFailed: string },
+): Promise<void> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      new Notice(messages.copied);
+      return;
+    }
+  } catch {
+    // The system clipboard can be unavailable in an embedded webview.
+  }
+  area.focus();
+  area.select();
+  new Notice(messages.copyFailed);
+}

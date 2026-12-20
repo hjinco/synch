@@ -28,18 +28,20 @@ export class ContextRequestCache {
     this.deps.onInvalidate();
   }
 
+  isFresh(): boolean {
+    this.syncContext();
+    return this.checkedAt !== null && Date.now() - this.checkedAt < this.deps.intervalMs;
+  }
+
   run<T>(
     load: () => Promise<T>,
     onSuccess: (value: T) => void,
     onError: (error: unknown) => void,
     force = false,
   ): Promise<void> {
-    this.syncContext();
+    const fresh = this.isFresh();
     if (this.pending) return this.pending;
-    if (!force && this.checkedAt !== null &&
-      Date.now() - this.checkedAt < this.deps.intervalMs) {
-      return Promise.resolve();
-    }
+    if (!force && fresh) return Promise.resolve();
 
     const generation = this.generation;
     const isCurrent = () => {

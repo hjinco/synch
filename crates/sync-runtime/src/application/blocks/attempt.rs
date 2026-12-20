@@ -1,0 +1,154 @@
+//! Persist the source before planning, then advance the same operation
+//! through transfer and commit with conditional entry writes.
+use super::*;
+use sync_content::v3::SealedRevision;
+use sync_vault_store::{Mutation, Record, UploadPhase};
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(super) fn set_edit(
+        &self,
+        input: &mut StateInput,
+        file: &File,
+        id: Id,
+        sealed: &SealedRevision,
+    ) {
+        let row = file.row(self.host.now());
+        let mut local = Row::from(row.clone());
+        local.revision = None;
+        input.local = Some(local);
+        input.dirty = Some(Mutation {
+            mutation_id: id.to_string(),
+            entry_id: row.entry_id,
+            op: Operation::Upsert,
+            status: None,
+            blocked_reason: None,
+            blocked_encrypted_size_bytes: None,
+            blocked_max_file_size_bytes: None,
+            base_revision: input.base.revision,
+            base_v3: input.base.v3.clone(),
+            base_blob_id: input.base.blob_id.clone(),
+            base_hash: input.base.hash.clone(),
+            v3: row.v3,
+            blob_id: None,
+            hash: row.hash,
+            encrypted_metadata: sealed.wire().into(),
+            created_at: row.updated_at,
+        });
+    }
+
+    /// A scan has no remote effects. Give each restart a new operation so
+    /// incomplete parts and late completions cannot belong to the next plan.
+    pub(super) async fn start_plan(
+        &self,
+        entry: Id,
+        path: &str,
+        expected: FileDigest,
+        old: Option<StateRow>,
+        verified: bool,
+    ) -> Result<StateRow, H::Error> {
+        if old
+            .as_ref()
+            .is_some_and(|s| s.base.revision > 0 && s.base.v3.is_none())
+        {
+            return Err(H::invalid("Verify the legacy base before planning"));
+        }
+        let mut next: StateInput = old
+            .clone()
+            .unwrap_or_else(|| Record::empty(entry.to_string()).state())
+            .into();
+        if verified
+            && old
+                .as_ref()
+                .and_then(|s| s.dirty.as_ref())
+                .is_some_and(|p| p.queued_block())
+        {
+            // The queue already authenticated the draft against this source.
+            let draft = next.dirty.as_mut().unwrap();
+            draft.mutation_id = self.host.uuid()?.to_string();
+            draft.created_at = self.host.now();
+            // On restart even a same-size save with a coarse or preserved
+            // timestamp must be hashed before trusting this interrupted scan.
+            next.local.as_mut().unwrap().local_mtime = None;
+        } else {
+            self.draft_edit(&mut next, entry, path, expected).await?;
+        }
+        let mut resources = Resources {
+            entries: vec![entry.to_string()],
+            paths: vec![path.to_owned()],
+        };
+        if let Some(base) = next.base.path.as_ref().filter(|b| *b != path) {
+            resources.paths.push(base.clone());
+        }
+        let _guard = self.coordinator.acquire(&resources, &[]).await.unwrap();
+        self.admit(path, true).await?;
+        if self.edit_snapshot(entry, path, old.as_ref()).await? != old {
+            return Err(H::invalid("Upload edit changed before planning"));
+        }
+        let (write, state) = PushWrite::upload(old, next, UploadPhase::Planning, self.vault);
+        self.write_block(write).await?;
+        Ok(state)
+    }
+
+    pub(super) async fn verify_plan(
+        &self,
+        target: &File,
+        snapshot: &StateRow,
+    ) -> Result<(), H::Error> {
+        self.admit(&target.path, true).await?;
+        if self
+            .edit_snapshot(target.revision.entry_id, &target.path, Some(snapshot))
+            .await?
+            .as_ref()
+            != Some(snapshot)
+        {
+            return Err(H::invalid("Upload edit changed"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn dispatch(
+        &self,
+        file: &File,
+        plan: StateRow,
+        id: Id,
+        sealed: &SealedRevision,
+    ) -> (PushWrite, StateRow) {
+        let mut input = plan.clone().into();
+        self.set_edit(&mut input, file, id, sealed);
+        PushWrite::upload(Some(plan), input, UploadPhase::Sending, self.vault)
+    }
+}
+
+impl File {
+    pub(super) fn edit_resources(&self, state: Option<&StateRow>) -> Resources {
+        let mut resources = self.resources();
+        if let Some(base) = state
+            .and_then(|s| s.base.path.as_ref())
+            .filter(|p| **p != self.path)
+        {
+            resources.paths.push(base.clone());
+        }
+        resources
+    }
+}
+
+impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
+    pub(super) async fn edit_snapshot(
+        &self,
+        entry: Id,
+        path: &str,
+        expected: Option<&StateRow>,
+    ) -> Result<Option<StateRow>, H::Error> {
+        let Some(base) = expected
+            .and_then(|s| s.base.path.as_deref())
+            .filter(|&p| p != path)
+        else {
+            return self.snapshot(entry, path).await;
+        };
+        self.admit(base, true).await?;
+        if self.host.writer().exists(base).await? {
+            return Err(H::invalid("Rename source reappeared"));
+        }
+        self.owned(entry, &[base, path]).await
+    }
+}

@@ -1,34 +1,9 @@
-//! Commit request serialization and decoding of current and legacy acknowledgements.
-use super::{MAX_SAFE_INTEGER, Request, ServerRejection};
-use crate::Operation;
-use serde::{Deserialize, Serialize};
+//! Match acknowledgements by mutation and entry before applying any effect.
+use super::{Published, ServerRejection};
+use crate::MAX_SAFE_INTEGER;
+use serde::Deserialize;
 use serde_json::Value;
-
-/// The complete server-visible projection of a queued mutation. The path and
-/// content hash travel inside the authenticated metadata envelope.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WireMutation<'a> {
-    mutation_id: &'a str,
-    entry_id: &'a str,
-    op: Operation,
-    base_revision: u64,
-    blob_id: Option<&'a str>,
-    encrypted_metadata: &'a str,
-}
-
-impl Request {
-    pub(in crate::push) fn wire<'a>(&'a self, encrypted_metadata: &'a str) -> WireMutation<'a> {
-        WireMutation {
-            mutation_id: &self.mutation_id,
-            entry_id: &self.entry_id,
-            op: self.mutation.op,
-            base_revision: self.mutation.base_revision,
-            blob_id: self.mutation.blob_id.as_deref(),
-            encrypted_metadata,
-        }
-    }
-}
+use std::collections::HashMap;
 
 #[derive(Deserialize)]
 pub struct BatchReply {
@@ -38,8 +13,12 @@ pub struct BatchReply {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
-    pub(super) mutation_id: String,
-    pub(super) entry_id: String,
+    mutation_id: String,
+    entry_id: String,
+    #[serde(default)]
+    restored_from_version_id: Value,
+    #[serde(default)]
+    restored_from_revision: Value,
     #[serde(flatten)]
     outcome: Outcome,
 }
@@ -94,7 +73,53 @@ pub(super) enum Decision {
     },
 }
 
+impl BatchReply {
+    /// An ambiguous result cannot acknowledge a restore. Independent
+    /// mutations in the same response can still be confirmed.
+    pub(crate) fn unique_replies(self) -> HashMap<String, Option<Reply>> {
+        let mut replies = HashMap::new();
+        for reply in self.results {
+            let slot = replies.entry(reply.mutation_id.clone());
+            slot.and_modify(|previous| *previous = None)
+                .or_insert(Some(reply));
+        }
+        replies
+    }
+}
+
 impl Reply {
+    pub(crate) fn restore(
+        self,
+        entry: &str,
+        mutation: &str,
+        base: u64,
+        version: &str,
+        source: u64,
+    ) -> Result<Result<u64, ServerRejection>, &'static str> {
+        if matches!(self.outcome, Outcome::Accepted { .. })
+            && (self.restored_from_version_id.as_str() != Some(version)
+                || self.restored_from_revision.as_u64() != Some(source))
+        {
+            return Err("Mismatched restore acknowledgement");
+        }
+        self.single(entry, mutation, base)
+    }
+
+    pub(crate) fn single(
+        self,
+        entry: &str,
+        mutation: &str,
+        base: u64,
+    ) -> Result<Result<u64, ServerRejection>, &'static str> {
+        if self.entry_id != entry || self.mutation_id != mutation {
+            return Err("Mismatched block acknowledgement");
+        }
+        match self.outcome.for_base(base)? {
+            Decision::Accepted { cursor, .. } => Ok(Ok(cursor)),
+            Decision::Rejected { error, .. } => Ok(Err(error)),
+        }
+    }
+
     /// Entry identified by a successful wire acknowledgement, before local application.
     pub fn acknowledgement(&self) -> Option<(&str, u64)> {
         match &self.outcome {
@@ -102,10 +127,12 @@ impl Reply {
             _ => None,
         }
     }
+}
 
+impl Outcome {
     /// Call only after matching both identities to the submitted request.
-    pub(super) fn for_base(self, base: u64) -> Result<Decision, &'static str> {
-        match self.outcome {
+    fn for_base(self, base: u64) -> Result<Decision, &'static str> {
+        match self {
             Outcome::Accepted { revision, cursor } => {
                 // The encrypted metadata authenticates exactly the next revision.
                 let revision = revision
@@ -129,13 +156,51 @@ impl Reply {
                     code: code.as_str().ok_or("Invalid push commit result.")?.into(),
                     message: message.as_str().unwrap_or_default().into(),
                 };
+                let received = revision(&received_base_revision, &details["receivedBaseRevision"]);
+                // Reversed stale revisions can discard a pending deletion.
+                // Only the submitted base can authorize a conflict repair.
+                if error.code == "stale_revision" && received.is_some_and(|n| n != base) {
+                    return Err("Push rejection belongs to another base revision.");
+                }
                 Ok(Decision::Rejected {
                     error,
                     expected: revision(&expected_base_revision, &details["expectedBaseRevision"]),
-                    received: revision(&received_base_revision, &details["receivedBaseRevision"]),
+                    received,
                 })
             }
             Outcome::Invalid => Err("Invalid push commit result."),
         }
     }
+}
+
+/// Match by mutation ID, then check the entry and base revision against the
+/// original submission. Only a complete batch yields decisions, in request order.
+pub(super) fn validate(
+    batch: &[&impl Published],
+    results: Vec<Reply>,
+) -> Result<Vec<Decision>, String> {
+    let mut by_id = HashMap::with_capacity(results.len());
+    for result in results {
+        if by_id
+            .insert(result.mutation_id, (result.entry_id, result.outcome))
+            .is_some()
+        {
+            return Err("Duplicate push commit result.".into());
+        }
+    }
+    let mut decisions = Vec::with_capacity(batch.len());
+    for publication in batch {
+        let item = publication.key();
+        let (entry_id, outcome) = by_id
+            .remove(item.mutation_id)
+            .ok_or_else(|| format!("Commit batch did not include {}.", item.mutation_id))?;
+        if entry_id != item.entry_id {
+            return Err("Push commit result belongs to another entry.".into());
+        }
+        decisions.push(outcome.for_base(item.base_revision)?);
+    }
+    if !by_id.is_empty() {
+        return Err("Unexpected push commit result.".into());
+    }
+    Ok(decisions)
 }

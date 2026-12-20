@@ -34,9 +34,7 @@ impl FileSelection {
             return Ok(Exclusion::Rule(excluded));
         }
         let stored = resolve().await?;
-        Ok(Exclusion::Storage(
-            !current()?.rules.select(&stored, false).included,
-        ))
+        Ok(Exclusion::Storage(!current()?.rules.included(&stored)))
     }
 
     /// None requires looking up the actual spelling on disk and checking it
@@ -57,7 +55,7 @@ impl FileSelection {
         if !prefixes.iter().any(|dir| folded.starts_with(dir)) {
             return Some(false);
         }
-        (!self.rules.select(path, false).included).then_some(true)
+        (!self.rules.included(path)).then_some(true)
     }
 }
 

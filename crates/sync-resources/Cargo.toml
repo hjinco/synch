@@ -1,0 +1,12 @@
+[package]
+name = "sync-resources"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sync-platform = { path = "../sync-platform" }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

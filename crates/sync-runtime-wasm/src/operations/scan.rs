@@ -15,9 +15,22 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name=hashConcurrency)]
     fn workers(this: &Scan) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
-    async fn list(this: &Scan) -> Result<crate::local::Listing, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(super) fn deleted(this: &Scan, paths: Vec<String>) -> Result<(), JsValue>;
+    fn list(this: &Scan) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(method, getter, js_name = scanEvents)]
+    fn scan_events(this: &Scan) -> Option<crate::diagnostics::Sink>;
+}
+
+impl Scan {
+    pub(super) fn deleted(&self, paths: Vec<String>) -> Result<(), JsValue> {
+        if let Some(sink) = self.scan_events() {
+            for path in paths {
+                sink.emit(&serde_json::json!({
+                    "type": "local_file_queued", "operation": "delete", "source": "scan", "path": path
+                }))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl sync_runtime::operations::ScanHost for Run {
@@ -34,21 +47,34 @@ impl sync_runtime::operations::ScanHost for Run {
     > {
         let scan = Scan::from(self.vault.clone());
         let cipher = crate::crypto::open_cipher(&scan)?;
-        let options = sync_runtime::reconcile::Options::new(
+        let width = scan.workers();
+        #[cfg(feature = "test-support")]
+        let width = store.scan_hash_concurrency().or(width);
+        let mut options = sync_runtime::reconcile::Options::new(
             scan.lookup(),
             scan.aliases(),
             scan.check_hidden(),
-            scan.workers(),
+            width,
         );
+        let stages =
+            sync_resources::memory::LocalStages::new(self.live.stages.as_ref(), js_sys::Date::now);
+        options.concurrency = stages.scan_width(options.concurrency);
         Ok((options, async move || {
-            let listing = scan.list().await?;
+            let protocol = self.edit_protocol().await?;
+            let listing = stages
+                .disk(async |hold| {
+                    Ok(crate::platform::wait_held(scan.list(), hold)
+                        .await?
+                        .unchecked_into::<crate::local::Listing>())
+                })
+                .await?;
             Ok(crate::local::Io::with_cipher(
                 scan.clone().into(),
-                store.clone().into(),
+                store.clone(),
                 cipher.clone(),
                 &self.live.budget,
             )
-            .with_source(listing))
+            .with_source(listing, stages.clone(), self.engine.clone(), protocol))
         }))
     }
     fn stale_listing(&self, error: &JsValue) -> bool {

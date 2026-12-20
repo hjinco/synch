@@ -1,49 +1,32 @@
 mod gate;
 use crate::Operation;
-pub use gate::ReplayGate;
+pub(crate) use gate::ReplayGate;
 use serde::{Deserialize, Serialize};
-
-/// Only metadata crosses the boundary. The host verifies journal ciphertext
-/// and compares file bytes under the original memory reservation and locks.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Snapshot {
-    #[serde(flatten)]
-    entries: EntryState,
-    intent: Intent,
-}
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EntryState {
-    pub remote_revision: Option<u64>,
-    pub remote_blob_id: Option<String>,
-    pub local: Option<Local>,
-    pub pending: Option<Pending>,
+    remote_revision: Option<u64>,
+    remote_blob_id: Option<String>,
+    local: Option<Local>,
+    pending: Option<Pending>,
 }
 
 #[derive(Deserialize)]
-pub struct Local {
-    pub path: Option<String>,
-    pub hash: Option<String>,
-    pub deleted: bool,
+struct Local {
+    path: Option<String>,
+    hash: Option<String>,
+    deleted: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Pending {
-    pub mutation_id: String,
-    pub op: Operation,
-    pub base_revision: u64,
-    pub base_blob_id: Option<String>,
-    pub hash: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum Intent {
-    Download(DownloadMetadata),
-    Merge(MergeMetadata),
+struct Pending {
+    mutation_id: String,
+    op: Operation,
+    base_revision: u64,
+    base_blob_id: Option<String>,
+    hash: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,27 +52,6 @@ struct MergeMetadata {
     installed: bool,
     keep_source: bool,
     staged: bool,
-}
-
-pub enum Recovery {
-    Done,
-    Download(Download),
-    Merge(Merge),
-}
-
-impl Snapshot {
-    pub fn start(self) -> Recovery {
-        match self.intent {
-            Intent::Download(intent) => self
-                .entries
-                .download(intent)
-                .map_or(Recovery::Done, Recovery::Download),
-            Intent::Merge(intent) => self
-                .entries
-                .merge(intent)
-                .map_or(Recovery::Done, Recovery::Merge),
-        }
-    }
 }
 
 impl EntryState {
@@ -149,29 +111,46 @@ impl EntryState {
         } else {
             &path
         };
+        let renamed = local_path != &path;
+        let path = local_path.clone();
+        // A crash may leave the marker behind the store. A matching remote
+        // revision and blob also prove that installation has taken place.
         let same_revision = self.remote_revision == Some(revision);
         let installed =
             installed || (same_revision && self.remote_blob_id.as_ref() == Some(&base_blob_id));
+        let phase = if !installed {
+            MergePhase::Prepared {
+                original_pending: pending.mutation_id == source_mutation_id,
+            }
+        } else if same_revision
+            && pending.base_revision == revision
+            && pending.base_blob_id == Some(base_blob_id)
+        {
+            MergePhase::Rebased {
+                pending_hash: pending.hash,
+                local: self.local,
+            }
+        } else {
+            MergePhase::Installed
+        };
+        let staging = match (staged, keep_source) {
+            (false, _) => MergeStaging::Unavailable,
+            (true, false) => MergeStaging::Replace,
+            (true, true) => MergeStaging::KeepSource,
+        };
         Some(Merge {
-            path: local_path.clone(),
-            renamed: local_path != &path,
-            installed,
-            keep_source,
-            staged,
-            same_base: same_revision
-                && pending.base_revision == revision
-                && pending.base_blob_id == Some(base_blob_id),
-            original_pending: pending.mutation_id == source_mutation_id,
-            pending_hash: pending.hash,
-            local: self.local,
+            path,
+            renamed,
+            phase,
+            staging,
             source_hash,
             merged_hash,
         })
     }
 }
 
-pub struct Download {
-    pub path: String,
+struct Download {
+    path: String,
     renamed: bool,
     source_hash: Option<String>,
     target_hash: String,
@@ -181,7 +160,7 @@ pub struct Download {
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case")]
-pub enum Write {
+enum Write {
     None,
     VerifyPartial,
     Replace,
@@ -190,7 +169,7 @@ pub enum Write {
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum AfterWrite {
+enum AfterWrite {
     Done,
     Rebase,
     Commit,
@@ -202,7 +181,7 @@ pub enum AfterWrite {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum DownloadAction {
+enum DownloadAction {
     Done,
     ReadOwner,
     Install {
@@ -213,7 +192,7 @@ pub enum DownloadAction {
 }
 
 impl Download {
-    pub fn plan(
+    fn plan(
         &self,
         disk: Option<&str>,
         displaced: bool,
@@ -264,23 +243,38 @@ impl Download {
     }
 }
 
-pub struct Merge {
-    pub path: String,
+/// Inferred from the journal and entry store. Only a rebased mutation
+/// has a follow-up edit that cleanup must preserve.
+enum MergePhase {
+    Prepared {
+        original_pending: bool,
+    },
+    Installed,
+    Rebased {
+        pending_hash: Option<String>,
+        local: Option<Local>,
+    },
+}
+
+#[derive(PartialEq)]
+enum MergeStaging {
+    Unavailable,
+    Replace,
+    KeepSource,
+}
+
+struct Merge {
+    path: String,
     renamed: bool,
-    installed: bool,
-    keep_source: bool,
-    staged: bool,
-    same_base: bool,
-    original_pending: bool,
-    pending_hash: Option<String>,
-    local: Option<Local>,
+    phase: MergePhase,
+    staging: MergeStaging,
     source_hash: String,
     merged_hash: String,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case")]
-pub enum MergeAction {
+enum MergeAction {
     Done,
     Preserve,
     Commit,
@@ -290,31 +284,34 @@ pub enum MergeAction {
 }
 
 impl Merge {
-    pub fn plan(&self, disk: Option<&str>) -> MergeAction {
+    fn plan(&self, disk: Option<&str>) -> MergeAction {
         // If only cleanup failed, preserve the already queued follow-up mutation.
-        if self.installed
-            && self.same_base
-            && self.pending_hash.as_deref() == disk
-            && self.local.as_ref().is_some_and(|local| {
-                local.hash.as_deref() == disk
-                    && local.deleted == disk.is_none()
-                    && local.path.as_deref() == disk.map(|_| self.path.as_str())
-            })
+        if let MergePhase::Rebased {
+            pending_hash,
+            local: Some(local),
+        } = &self.phase
+            && pending_hash.as_deref() == disk
+            && local.hash.as_deref() == disk
+            && local.deleted == disk.is_none()
+            && local.path.as_deref() == disk.map(|_| self.path.as_str())
         {
             return MergeAction::Done;
         }
-        if self.keep_source && self.staged {
+        if self.staging == MergeStaging::KeepSource {
             return MergeAction::Preserve;
         }
         let merged = disk == Some(self.merged_hash.as_str());
-        let original = disk == Some(self.source_hash.as_str());
         if !self.renamed && merged {
             return MergeAction::Commit;
         }
-        if !self.renamed && !self.installed && self.original_pending && original {
+        let MergePhase::Prepared { original_pending } = self.phase else {
+            return MergeAction::Rebase;
+        };
+        let original = disk == Some(self.source_hash.as_str());
+        if !self.renamed && original_pending && original {
             return MergeAction::Done;
         }
-        if self.installed || !self.staged || merged {
+        if self.staging == MergeStaging::Unavailable || merged {
             return MergeAction::Rebase;
         }
         if !self.renamed && !original && disk.is_some() {
@@ -326,9 +323,10 @@ impl Merge {
 }
 
 mod copy;
-pub use copy::*;
+pub use copy::PathKind;
+use copy::{CopyIo, save_copy};
 mod write;
-pub use write::*;
+use write::*;
 mod journal;
 pub(crate) use journal::recover;
 mod replay;

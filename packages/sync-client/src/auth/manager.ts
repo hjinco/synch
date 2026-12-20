@@ -9,6 +9,14 @@ import {
 import { sessionReadiness, type AuthReadiness, type AuthStatus } from "./session";
 import type { AuthSessionTokenStore } from "./session-token-store";
 
+export type AuthInitializationResult =
+  | { kind: "verified" }
+  | { kind: "fallback_verified"; verificationError: unknown }
+  | { kind: "anonymous" }
+  | { kind: "rejected" }
+  | { kind: "pending_network" }
+  | { kind: "cancelled" };
+
 // Auth events that require user notification. Message formatting lives in the
 // host app layer.
 export type AuthNoticeEvent =
@@ -49,16 +57,48 @@ export class AuthManager {
     this.authClient = deps.authClient;
   }
 
-  async initialize(): Promise<void> {
-    this.authSessionToken = await this.deps.sessionTokenStore.read();
-    if (this.status.state === "signed_in") {
-      this.status = { state: "not_signed_in" };
+  // A successful authenticated request can verify a saved session before its
+  // display name is needed. A rejected request may only concern the resource.
+  async initialize(verifySession?: () => Promise<void>, signal?: AbortSignal): Promise<AuthInitializationResult> {
+    const previous = this.status;
+    const token = (await this.deps.sessionTokenStore.read()).trim();
+    if (signal?.aborted || previous !== this.status) return { kind: "cancelled" };
+    this.authSessionToken = token;
+    this.status = { state: "not_signed_in" };
+    if (!token) return { kind: "anonymous" };
+    if (detectOffline(this.deps.isOffline)) {
+      this.status = { state: "pending_network" };
+      return { kind: "pending_network" };
     }
-    if (!this.authSessionToken) {
-      return;
-    }
+    if (!verifySession) return this.checkStoredSession(signal);
 
-    await this.refreshReadiness();
+    const status = this.status;
+    try {
+      await verifySession();
+    } catch (verificationError) {
+      if (signal?.aborted || status !== this.status) return { kind: "cancelled" };
+      if (isOfflineLikeError(verificationError, this.deps.isOffline)) {
+        this.status = { state: "pending_network" };
+        return { kind: "pending_network" };
+      }
+      const result = await this.checkStoredSession(signal);
+      return result.kind === "verified" ? { kind: "fallback_verified", verificationError } : result;
+    }
+    if (signal?.aborted || status !== this.status) return { kind: "cancelled" };
+    this.status = { state: "signed_in", displayName: null };
+    return { kind: "verified" };
+  }
+
+  private async checkStoredSession(signal?: AbortSignal): Promise<AuthInitializationResult> {
+    // A newer verification can use the same saved token. Only this lookup's
+    // own result can confirm a failure from the original verifier.
+    const checked = await this.refreshIdentity(signal);
+    if (signal?.aborted || checked !== this.status) return { kind: "cancelled" };
+    return { kind: this.getReadiness().state };
+  }
+
+  async ensureDisplayName(): Promise<void> {
+    if (this.status.state === "signed_in" && this.status.displayName === null) await this.refreshIdentity();
   }
 
   getAuthSessionToken(): string {
@@ -241,7 +281,7 @@ export class AuthManager {
     }
 
     this.authSessionToken = poll.accessToken;
-    this.applyVerifiedSession(session);
+    this.status = verifiedStatus(session);
     await this.deps.sessionTokenStore.write(this.authSessionToken);
     this.deps.refreshUi();
     return true;
@@ -279,32 +319,39 @@ export class AuthManager {
     });
   }
 
-  private async refreshIdentity(): Promise<void> {
-    try {
-      const session = await this.authClient.getAuthenticatedUser(
-        this.deps.getApiBaseUrl(),
-        this.authSessionToken,
-      );
-      if (!session) {
-        this.status = { state: "needs_relogin" };
-        return;
-      }
+  // Manual sync and an online event can both retry the same startup check.
+  private identityRequest?: { status: AuthStatus; done: Promise<AuthStatus | undefined> };
 
-      this.applyVerifiedSession(session);
-    } catch (error) {
-      this.status = isOfflineLikeError(error, this.deps.isOffline)
-        ? { state: "pending_network" }
-        : { state: "needs_relogin" };
+  private async refreshIdentity(signal?: AbortSignal): Promise<AuthStatus | undefined> {
+    const status = this.status;
+    if (this.identityRequest?.status === status) return this.identityRequest.done;
+    const done = this.loadIdentity(status, signal);
+    this.identityRequest = { status, done };
+    try {
+      return await done;
     } finally {
-      this.deps.refreshUi();
+      if (this.identityRequest?.done === done) this.identityRequest = undefined;
     }
   }
 
-  private applyVerifiedSession(session: AuthenticatedUserSession): void {
-    this.status = {
-      state: "signed_in",
-      displayName: session.email || session.name || "",
-    };
+  private async loadIdentity(status: AuthStatus, signal?: AbortSignal): Promise<AuthStatus | undefined> {
+    const displayOnly = status.state === "signed_in";
+    let next: AuthStatus;
+    try {
+      const session = await this.authClient.getAuthenticatedUser(this.deps.getApiBaseUrl(), this.authSessionToken);
+      // A missing profile during a display-only lookup cannot revoke a verified session.
+      if (displayOnly && !session) return;
+      next = session ? verifiedStatus(session) : { state: "needs_relogin" };
+    } catch (error) {
+      if (displayOnly) return;
+      next = isOfflineLikeError(error, this.deps.isOffline)
+        ? { state: "pending_network" }
+        : { state: "needs_relogin" };
+    }
+    if (signal?.aborted || status !== this.status) return;
+    this.status = next;
+    this.deps.refreshUi();
+    return next;
   }
 
   private async clearLocalAuthSession(): Promise<void> {
@@ -312,6 +359,10 @@ export class AuthManager {
     this.status = { state: "not_signed_in" };
     await this.deps.sessionTokenStore.clear();
   }
+}
+
+function verifiedStatus(session: AuthenticatedUserSession): AuthStatus {
+  return { state: "signed_in", displayName: session.email || session.name || "" };
 }
 
 function withQueryParam(url: string, name: string, value: string): string {

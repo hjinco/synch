@@ -1,4 +1,4 @@
-import { describe, expect, vi } from "vitest";
+import { describe, expect, vi } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { decryptSyncBlob } from "../support/crypto";

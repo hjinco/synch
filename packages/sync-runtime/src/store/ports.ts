@@ -49,8 +49,12 @@ export type EntryLookup =
   /** The record whose visible remote path, `remotePathKey`, is this one. */
   | { remotePath: string }
   | { mutationId: string }
+  /** V3 remote revisions ahead of their installed base, ordered by entry ID. */
+  | { installing: { after: string; limit: number } }
   /** Status "pending", ordered by `pendingCreatedAt` and entry ID. Skip `exclude`, then apply `limit`. */
   | { pending: { limit: number | null; exclude: string[] } }
+  /** Page v2 size warnings in pending order, including records that predate reasons. */
+  | { sizeBlocked: { limit: number; exclude: string[] } }
   /** Status "blocked" with this `pendingBlockedReason`. */
   | { blocked: PendingMutationBlockedReason }
   | "all";
@@ -65,6 +69,7 @@ export interface EntryReads {
 
 /** Delete `remove`, then put `put` and `blobs`. A record may be in both when it releases a unique path. */
 export interface EntryWrites {
+  retireUploads?: [entryId: string, mutation: string][];
   remove: string[];
   put: EntryRecord[];
   blobs: BlobRecord[];
@@ -103,8 +108,10 @@ export type EntryScanFields = "reconcile" | "local" | "remote" | "remotePaths";
 export interface SyncEntryTables {
   readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]>;
   /** Deliver projected pages in primary key order from one snapshot with a fixed total.
-   * Call visit synchronously for each page, including one empty page for an empty snapshot. */
-  scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void): Promise<void>;
+   * Call visit synchronously for each page, including one empty page for an empty snapshot.
+   * A compatible Wasm reader can opt into paired local/remote rows for reconciliation.
+   * Stores may always send ordinary record arrays. */
+  scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void, paired?: boolean): Promise<void>;
   /**
    * Atomically read the records and blob hashes, call `decide` synchronously and apply its writes.
    * Rows follow the order of `reads`. A missing blob is `null`. Throwing from `decide` aborts.
@@ -129,16 +136,37 @@ export interface DeferredSyncFileStore {
   get(entryId: string): Promise<DeferredSyncFile | undefined>;
   getMany(entryIds: string[]): Promise<(DeferredSyncFile | undefined)[]>;
   list(): Promise<DeferredSyncFile[]>;
-  /** Atomically record the deferral and release any vacated remote path claim. */
-  put(files: DeferredSyncFile[]): Promise<void>;
+  /** V3 keeps the installed source for verification. V2 releases vacated remote paths atomically. */
+  put(files: DeferredSyncFile[], preserveSource?: boolean): Promise<void>;
   remove(entryIds: string[]): Promise<void>;
 }
 
-export interface TextMergeJournal {
+export interface FileWriteJournal {
   get(entryId: string): Promise<PullWriteIntent | undefined>;
   listEntryIds(): Promise<string[]>;
   put(intent: PullWriteIntent): Promise<void>;
   remove(entryId: string): Promise<void>;
+}
+
+/** Scratch objects are scoped to one plan. Pages and manifests reserve an ID
+ * but do not participate in length + SHA-256 block lookups. */
+export interface PlanObject {
+  id: string;
+  fingerprint?: string;
+  verified?: boolean;
+}
+
+export interface PlanIndex {
+  isEmpty(): Promise<boolean>;
+  find(fingerprint: string): Promise<PlanObject | null>;
+  reserve(objects: PlanObject[]): Promise<void>;
+}
+
+/** Private metadata for one upload. No paths, keys or file contents. */
+export interface PlanScratch extends PlanIndex {
+  rememberPage(id: string, records: Uint8Array): Promise<void>;
+  loadPage(id: string): Promise<Uint8Array>;
+  close(): Promise<void>;
 }
 
 export interface SyncStore
@@ -149,7 +177,12 @@ export interface SyncStore
     SyncEntryTables,
     SyncBlobStore,
     SyncStoreLifecycle {
-  readonly textMerges: TextMergeJournal;
+  /** Bounded per-mutation records. Entry replacement must retire the old journal atomically. */
+  readUploadPart(entryId: string, mutation: string, part: string): Promise<string | null>;
+  writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string): Promise<boolean>;
+  openPlanScratch?(): Promise<PlanScratch>;
+  withPlanIndex?<T>(work: (index: PlanIndex) => Promise<T>): Promise<T>;
+  readonly fileWriteJournal: FileWriteJournal;
   /** Present on hosts offering device-specific file selection. */
   readonly deferredFiles?: DeferredSyncFileStore;
 }

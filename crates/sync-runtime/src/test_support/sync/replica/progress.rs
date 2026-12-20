@@ -13,7 +13,12 @@ impl Host<Rc<Vault>> for Reports {
     type Error = String;
     async fn counts(&self, vault: &Rc<Vault>) -> Result<store::Progress> {
         self.reads.set(self.reads.get() + 1);
-        let counts = store::query(vault.disk.tables(), Query::Progress).await?;
+        let counts = store::count(
+            store::read_checked(vault.disk.tables(), &[store::Lookup::All])
+                .await?
+                .iter()
+                .flatten(),
+        );
         self.gate.wait().await;
         if self.fail.get() {
             return Err("counts failed".into());
@@ -232,8 +237,8 @@ fn counts_that_finish_after_shutdown_never_reach_the_application() {
     host.gate.close();
     let mut refresh = Box::pin(engine.refresh_progress(&host));
     assert!(refresh.as_mut().now_or_never().is_none());
-    let transfers =
-        crate::transfer::Driver::new(crate::test_support::transfers::Runtime::default());
+    let executor = sync_native::Executor::default();
+    let transfers = crate::transfer::Driver::new(executor.tasks(|| "closed", |_| false));
     engine
         .clone()
         .shutdown(device, transfers, async || Ok(()))

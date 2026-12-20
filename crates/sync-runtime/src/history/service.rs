@@ -1,8 +1,6 @@
 use super::*;
-use crate::{
-    operations::{ScanHost, history_mutation},
-    store::{self, Query, Tables},
-};
+use crate::operations::{ScanHost, history_mutation};
+use sync_vault_store::{self as store, Tables, read};
 
 /// Platform stores share the entry and dirty queries. The vault key stays
 /// with the host that authenticates and reseals the historical metadata.
@@ -18,17 +16,23 @@ pub trait Stored: Errors {
 }
 impl<I: Stored> Local for I {
     async fn entry(&self, path: &str) -> Result<Option<Active>, Self::Error> {
-        store::query(self.tables(), Query::EntryAt(path.into()))
+        store::query(self.tables(), read::EntryAt(path.into()))
             .await
+            .map(|row| {
+                row.map(|r| Active {
+                    entry_id: r.entry_id,
+                    revision: r.revision,
+                    deleted: r.deleted,
+                })
+            })
             .map_err(Into::into)
     }
 }
 impl<I: Stored> Prepare for I {
     async fn dirty(&self, id: &str) -> Result<bool, Self::Error> {
-        let row: Option<serde::de::IgnoredAny> =
-            store::query(self.tables(), Query::Dirty(id.into()))
-                .await
-                .map_err(Into::into)?;
+        let row = store::query(self.tables(), read::dirty(id.into()))
+            .await
+            .map_err(Into::into)?;
         Ok(row.is_some())
     }
     async fn reseal(
@@ -119,10 +123,21 @@ impl<E> History<E> {
         path: &str,
         version: Version,
     ) -> Result<(), E> {
-        // Reject dirty entries and reseal metadata before opening a socket.
-        let entry = active(self.during(local.entry(path)).await?).map_err(L::invalid)?;
-        let prepared = self.prepare_active(local, entry, version).await?;
+        let entry = listed(self.during(local.entry(path)).await?)
+            .ok_or_else(|| L::invalid("The active file is not synced."))?;
+        self.require_clean(local, &entry).await?;
         self.session(sessions, async |session| {
+            if session.protocol()? == crate::realtime::SyncProtocol::V3 {
+                return self
+                    .during(session.restore_v3(path, &entry, &version))
+                    .await;
+            }
+            if version.content_ref.is_some() {
+                return Err(L::invalid(
+                    "Cannot restore v3 history with a legacy request",
+                ));
+            }
+            let prepared = self.prepare_active(local, entry, version).await?;
             self.restore_active(&session, prepared).await
         })
         .await
@@ -177,7 +192,9 @@ impl<E> History<E> {
                 .request(&session, Request::Deleted, &payload, S::Session::decode)
                 .await?;
             Ok(DeletedPage {
-                entries: self.deleted(reader, page.entries).await?,
+                entries: self
+                    .deleted(reader, page.entries, session.protocol()?)
+                    .await?,
                 has_more: page.has_more,
                 next_before: page.next_before,
             })

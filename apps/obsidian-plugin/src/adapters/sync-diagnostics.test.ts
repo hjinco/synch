@@ -1,8 +1,31 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncDiagnostics } from "./sync-diagnostics";
 
 describe("persistent sync diagnostics", () => {
+  it("persists formatted records in order alongside JS events", async () => {
+    const plugin = createTestPlugin();
+    const logs = new ObsidianSyncDiagnostics(plugin);
+    await logs.initialize();
+    const listener = vi.fn();
+    logs.subscribe(listener);
+    logs.recordFormatted({ level: "info", event: "file_sync_completed", details: { path: "노트.md", revision: 3 } });
+    logs.record({ type: "sync_completed", source: "manual" });
+    expect(listener).toHaveBeenCalledTimes(2);
+    await logs.close();
+    const reopened = new ObsidianSyncDiagnostics(plugin);
+    try {
+      await reopened.initialize();
+      const text = reopened.getSnapshot().text;
+      expect(text).toContain('path="노트.md" revision=3');
+      expect(text.match(/session_started|file_sync_completed|sync_completed/g)).toEqual([
+        "session_started", "file_sync_completed", "sync_completed", "session_started",
+      ]);
+    } finally {
+      await reopened.close();
+    }
+  });
+
   it("restores committed records before orderly shutdown and clears pending and saved records", async () => {
     const plugin = createTestPlugin();
     plugin.manifest.version = "test";
@@ -41,12 +64,12 @@ describe("persistent sync diagnostics", () => {
     const clearing = logs.clear();
     logs.record({ type: "local_file_queued", operation: "modify", path: "after-clear.md" });
     await Promise.all([restoring, clearing, logs.close()]);
-    expect(logs.count).toBe(1);
+    expect(logs.getSnapshot().count).toBe(1);
     expect(logs.getSnapshot().text).toContain("after-clear.md");
 
     const reopened = new ObsidianSyncDiagnostics(plugin);
     await reopened.initialize();
-    expect(reopened.count).toBe(2);
+    expect(reopened.getSnapshot().count).toBe(2);
     expect(reopened.getSnapshot().text).toContain("after-clear.md");
     await reopened.close();
   });
@@ -69,7 +92,7 @@ describe("persistent sync diagnostics", () => {
     syncStopped.resolve();
 
     await Promise.all([restoring, closing, loading]);
-    expect(reloaded.count).toBe(5);
+    expect(reloaded.getSnapshot().count).toBe(5);
     const text = reloaded.getSnapshot().text;
     expect(text.match(/session_started|sync_started|sync_completed/g)).toEqual([
       "session_started", "sync_started", "sync_completed", "session_started", "sync_started",
@@ -90,10 +113,10 @@ describe("persistent sync diagnostics", () => {
       logs.record({ type: "sync_completed", source: "manual" });
       await Promise.all([restoring, clearing]);
       expect(open).toHaveBeenCalled();
-      expect(logs.count).toBe(1);
+      expect(logs.getSnapshot().count).toBe(1);
       expect(logs.getSnapshot().text).toContain("sync_completed");
       await logs.clear();
-      expect(logs.count).toBe(0);
+      expect(logs.getSnapshot().count).toBe(0);
     } finally {
       open.mockRestore();
       await logs.close();
@@ -117,12 +140,12 @@ describe("persistent sync diagnostics", () => {
     const retry = logs.clear();
     logs.record({ type: "sync_completed", source: "manual" });
     await retry;
-    expect(logs.count).toBe(1);
+    expect(logs.getSnapshot().count).toBe(1);
     expect(logs.getSnapshot().text).toContain("sync_completed");
     await logs.close();
     const reopened = new ObsidianSyncDiagnostics(plugin);
     await reopened.initialize();
-    expect(reopened.count).toBe(2);
+    expect(reopened.getSnapshot().count).toBe(2);
     expect(reopened.getSnapshot().text).toContain("sync_completed");
     await reopened.close();
   });

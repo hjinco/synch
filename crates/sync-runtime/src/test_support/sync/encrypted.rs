@@ -2,6 +2,7 @@
 //! The production Payloads implementation authenticates, verifies and caches them.
 use super::*;
 use crate::{crypto::Cipher, test_support::TestCrypto};
+use sync_content::ports;
 
 pub(super) type Budget = crate::memory::ByteBudget<Vec<u8>, String>;
 pub(super) type Reservation = crate::memory::ContentReservation<Vec<u8>, String>;
@@ -19,7 +20,7 @@ pub(crate) struct Host<T> {
     spellings: std::rc::Rc<roundtrip::aliases::Spellings>,
     pub cached: disk::Cache,
     cannot_compare: std::rc::Rc<Cell<bool>>,
-    tables: std::rc::Rc<store::fixture::Memory>,
+    tables: std::rc::Rc<crate::test_support::Memory>,
     next: std::rc::Rc<Cell<usize>>,
     device: &'static str,
 }
@@ -63,32 +64,30 @@ impl<T> Host<T> {
     }
 }
 
-impl<T> sync_platform::Content for Host<T> {
-    type Error = String;
-    type Bytes = Vec<u8>;
-    type Reservation = encrypted::Reservation;
-    type Transfer = ();
-    fn retain(&self, r: &Self::Reservation, bytes: f64) -> Result<()> {
-        r.retain(bytes)
-    }
-    fn release(&self, r: &Self::Reservation) {
-        r.release()
-    }
+impl<T> ports::Read for Host<T> {
     async fn read(&self, path: &str) -> Result<Vec<u8>> {
         Ok(self.files.borrow()[&self.existing(path)?].clone())
     }
+}
+impl<T> ports::Hash for Host<T> {
+    type Error = String;
+    type Bytes = Vec<u8>;
     async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>)> {
         Ok((disk::hash(&bytes), bytes))
     }
+}
+impl<T> ports::Stages<String> for Host<T> {
+    type Transfer = ();
     async fn begin(&self, _: &(), _: &str) -> Result<()> {
         Ok(())
     }
-    fn end(&self, _: &(), _: &str, _: bool) -> std::result::Result<(), Self::Error> {
+    fn end(&self, _: &(), _: &str, _: bool) -> std::result::Result<(), String> {
         Ok(())
     }
 }
 
-impl<T> sync_platform::VaultContent for Host<T> {
+impl<T> sync_vault_io::VaultContent for Host<T> {
+    type Reservation = encrypted::Reservation;
     async fn exists(&self, path: &str) -> Result<bool> {
         Ok(self.spellings.existing(&self.files, path).is_some())
     }
@@ -118,7 +117,7 @@ impl payload::Host for Host<Downloads> {
         Ok(())
     }
     fn observe(&self, _: &(), _: f64) {}
-    async fn download(&self, id: &str, _: &()) -> Result<Vec<u8>> {
+    async fn download(&self, id: &str, _hold: crate::memory::Hold, _: &()) -> Result<Vec<u8>> {
         self.context
             .blobs
             .borrow()

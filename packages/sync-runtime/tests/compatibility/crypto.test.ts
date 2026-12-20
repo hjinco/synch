@@ -1,6 +1,6 @@
 import * as crypto from "node:crypto";
 import * as vaultCrypto from "@synch/vault-crypto";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "bun:test";
 import {
   decryptSyncBlob, decryptSyncMetadata, encryptSyncBlob, encryptSyncMetadata,
 } from "../support/crypto";

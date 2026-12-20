@@ -1,21 +1,25 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import { t } from "../../i18n";
-import { getCreatedElementTexts, resetObsidianMocks } from "../../test-stubs/obsidian";
+import {
+  buttonTexts, findLatestButton, getCreatedElementTexts, getNotices, resetObsidianMocks,
+} from "../../test-stubs/obsidian";
+import type { SynchEntryVersion } from "../contracts";
 import type { VersionHistorySyncPort } from "./sync-port";
 import { SynchVersionHistoryController } from "./version-history-controller";
-import { SYNCH_VERSION_HISTORY_VIEW_TYPE, SynchVersionHistoryView } from "./version-history-view";
+import {
+  SYNCH_VERSION_HISTORY_VIEW_TYPE, SynchVersionHistoryView, type VersionHistoryViewController,
+} from "./version-history-view";
 
 describe("SynchVersionHistoryController", () => {
-  it("creates one right-side history leaf when none exists", async () => {
+  it("creates a right-side history leaf once and reuses it on repeated calls", async () => {
     const workspace = createWorkspaceMock();
     const controller = createController(workspace);
 
     await controller.ensurePane();
 
-    expect(workspace.ensureSideLeaf).toHaveBeenCalledTimes(1);
     expect(workspace.ensureSideLeaf).toHaveBeenCalledWith(
       SYNCH_VERSION_HISTORY_VIEW_TYPE,
       "right",
@@ -26,13 +30,7 @@ describe("SynchVersionHistoryController", () => {
       },
     );
     expect(workspace.leaves).toHaveLength(1);
-  });
 
-  it("reuses the existing history leaf on repeated ensure calls", async () => {
-    const workspace = createWorkspaceMock();
-    const controller = createController(workspace);
-
-    await controller.ensurePane();
     await controller.ensurePane();
 
     expect(workspace.ensureSideLeaf).toHaveBeenCalledTimes(1);
@@ -99,8 +97,10 @@ describe("SynchVersionHistoryController", () => {
     expect(getCreatedElementTexts()).toContain(t("version.loadingHistory"));
     expect(listVersions).not.toHaveBeenCalled();
 
+    const refresh = vi.spyOn(view, "refresh");
     controller.updateStoreAvailability("ready");
-    await vi.waitFor(() => expect(getCreatedElementTexts()).toContain(t("loadMore")));
+    await refresh.mock.results[0].value;
+    expect(getCreatedElementTexts()).toContain(t("loadMore"));
     await controller.listActiveFileVersions(cursor, 25);
     controller.updateStoreAvailability("unavailable");
     controller.updateStoreAvailability("ready");
@@ -125,15 +125,51 @@ describe("SynchVersionHistoryController", () => {
     leaf.view = view;
     await view.onOpen();
 
+    const refresh = vi.spyOn(view, "refresh");
     controller.updateStoreAvailability("unavailable");
-    await vi.waitFor(() => {
-      expect(getCreatedElementTexts()).toContain("Connect and sign in before viewing version history.");
-    });
+    await refresh.mock.results[0].value;
+    expect(getCreatedElementTexts()).toContain("Connect and sign in before viewing version history.");
     expect(listVersions).not.toHaveBeenCalled();
 
     controller.updateStoreAvailability("ready");
-    await vi.waitFor(() => expect(getCreatedElementTexts()).toContain("This file has not synced yet."));
+    await refresh.mock.results[1].value;
+    expect(getCreatedElementTexts()).toContain("This file has not synced yet.");
     expect(listVersions).toHaveBeenCalledExactlyOnceWith(file.path, null, 25);
+  });
+
+  it.each(["delete", "upsert"] as const)("confirms the effect of a %s version before restoring", async op => {
+    resetObsidianMocks();
+    const deleted = op === "delete";
+    const version: SynchEntryVersion = {
+      versionId: "version-1", sourceRevision: 1, op, hasBlob: !deleted, reason: "before_restore", capturedAt: 1,
+    };
+    const restoreActiveFileVersion = vi.fn<VersionHistoryViewController["restoreActiveFileVersion"]>(async () => {});
+    const view = new SynchVersionHistoryView(createLeaf("history"), {
+      listActiveFileVersions: async () => ({
+        status: "ready", path: "note.md", dirty: false, versions: [version], hasMore: false, nextBefore: null,
+      }),
+      previewActiveFileVersion: vi.fn<VersionHistoryViewController["previewActiveFileVersion"]>(),
+      restoreActiveFileVersion,
+    });
+    await view.onOpen();
+    const action = t(deleted ? "version.deleteFile" : "version.restore");
+    const capturedAt = new Date(version.capturedAt).toLocaleString();
+    expect(getCreatedElementTexts()).toContain(t(deleted ? "version.deletedState" : "version.beforeRestore"));
+    expect(getCreatedElementTexts()).toContain(action);
+
+    const cancelled = view["restoreVersion"](version);
+    const prompt = t(deleted ? "version.deleteConfirm" : "version.restoreConfirm", { capturedAt });
+    expect(getCreatedElementTexts()).toContain(prompt);
+    expect(buttonTexts()).toEqual([t("cancel"), action]);
+    await findLatestButton(t("cancel"))!.click();
+    await cancelled;
+    expect(restoreActiveFileVersion).not.toHaveBeenCalled();
+
+    const confirmed = view["restoreVersion"](version);
+    await findLatestButton(action)!.click();
+    await confirmed;
+    expect(restoreActiveFileVersion).toHaveBeenCalledExactlyOnceWith(version.versionId);
+    expect(getNotices()[0]?.message).toBe(t(deleted ? "version.fileDeleted" : "version.restored"));
   });
 
   it("includes current file text when previewing an active text version", async () => {

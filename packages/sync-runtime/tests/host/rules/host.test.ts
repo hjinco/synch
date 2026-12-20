@@ -1,9 +1,12 @@
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import {
   DEFAULT_SYNC_FILE_RULES,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  filterSyncPaths,
+  findConflictPaths,
   getConflictOriginalPath,
   isReservedSyncPath,
+  isSyncableVaultPath,
   normalizeSyncConflictPolicy,
   normalizeSyncFileRules,
   normalizeVaultConfigSyncRules,
@@ -40,6 +43,27 @@ it("reads only known settings and validates folder paths before converting UTF-1
   expect(normalizeSyncFileRules(settings).includePdf).toBe(false);
   expect(() => normalizeSyncFileRules({ excludedFolders: ["bad\uD800"] }))
     .toThrow("Invalid Unicode in vault path");
+});
+
+it("filters a listing exactly like individually normalized vault paths", () => {
+  const files = { ...rules.fileRules, excludedFolders: ["Skip"], includedHiddenFolders: [".notes"] };
+  const paths = [
+    "note.md", "Note.MD", ".notes/🌱.md", "새 폴더/노트.md", "Skip/note.md", "😀.pdf", ".other/file.md",
+    "", " / ", "/ example.md /", ".obsidian/app.json", ".synch/key.md", "other.txt", "note.md",
+  ];
+  const expected = paths.map(name => {
+    const normalized = normalizeVaultPath(name);
+    return Number(!!normalized && shouldSyncPath(normalized, files, rules.configDir));
+  });
+  expect(paths.map(path => Number(isSyncableVaultPath(path, files, rules.configDir)))).toEqual(expected);
+  expect([...filterSyncPaths(paths, files, rules.configDir)]).toEqual(expected);
+  expect(filterSyncPaths([], files, rules.configDir).length).toBe(0);
+  for (const invalid of ["\uD800", "\uDFFF"]) {
+    expect(() => isSyncableVaultPath(invalid, files, rules.configDir)).toThrow("Invalid Unicode");
+    expect(() => isSyncableVaultPath("note.md", files, invalid)).toThrow("Invalid Unicode");
+    expect(() => filterSyncPaths([...paths, invalid], files, rules.configDir)).toThrow("Invalid Unicode");
+    expect(() => filterSyncPaths(paths, files, invalid)).toThrow("Invalid Unicode");
+  }
 });
 
 it("sorts normalized folders in the host locale before Rust prunes descendants", () => {
@@ -85,6 +109,23 @@ it("forwards the optional config directory to Wasm", () => {
   expect(() => isReservedSyncPath("note.md", "\uD800")).toThrow("Invalid Unicode in vault path");
 });
 
+it("returns only conflict copies with their original indices and names", () => {
+  const paths = [
+    "a.md", "한글/😀.sync-conflict-20260424-001419.md", "x.sync-conflict-bad.md",
+    "photo (conflict 00000000-0000-4000-8000-000000000123).png",
+    "a.sync-conflict-20260424-001419-2.md", "한글/😀.sync-conflict-20260424-001419.md",
+    ".sync-conflict-20260424-001419", "note (conflict broken).md",
+  ];
+  expect(findConflictPaths([])).toEqual([]);
+  expect(findConflictPaths(paths)).toEqual(paths.flatMap((path, index) => {
+    const original = getConflictOriginalPath(path);
+    return original ? [[index, original]] : [];
+  }));
+  for (const invalid of ["\uD800", "\uDFFF"]) {
+    expect(() => findConflictPaths([...paths, invalid])).toThrow("Invalid Unicode");
+  }
+});
+
 it("decodes nullable conflict paths from Wasm", () => {
   expect(getConflictOriginalPath("note.md")).toBeNull();
   expect(getConflictOriginalPath("한글/😀.sync-conflict-20260424-001419.md")).toBe("한글/😀.md");
@@ -107,4 +148,38 @@ it("matches the JS alias key for composed, decomposed and context-sensitive name
     expect(vaultPathAliasKey(path)).toBe(path.normalize("NFC").toLowerCase());
   }
   expect(() => vaultPathAliasKey("notes/\uD800")).toThrow("Invalid Unicode in vault path");
+});
+
+it("reuses immutable snapshots until file rules, config settings or the config directory change", async () => {
+  let serializations = 0;
+  let fileRules = {
+    ...rules.fileRules, excludedFolders: ["Private"],
+    toJSON() {
+      serializations++;
+      return { ...rules.fileRules, excludedFolders: this.excludedFolders };
+    },
+  };
+  let config = rules.vaultConfigRules;
+  let dir = ".obsidian";
+  const runtime = createSyncEngine(testPlatform({
+    immutableRuleSnapshots: true,
+    getSyncFileRules: () => fileRules,
+    getVaultConfigSyncRules: () => config,
+    getConfigDir: () => dir,
+  }));
+  try {
+    expect(runtime.shouldSyncPath("Private/note.md")).toBe(false);
+    expect(runtime.shouldSyncPath(".obsidian/app.json")).toBe(false);
+    expect(serializations).toBe(1);
+    fileRules = { ...fileRules, excludedFolders: [] };
+    expect(runtime.shouldSyncPath("Private/note.md")).toBe(true);
+    config = { ...config, enabled: true, mainSettings: true };
+    expect(runtime.shouldSyncPath(".obsidian/app.json")).toBe(true);
+    dir = ".settings";
+    expect(runtime.shouldSyncPath(".obsidian/app.json")).toBe(false);
+    expect(runtime.shouldSyncPath(".settings/app.json")).toBe(true);
+    expect(serializations).toBe(4);
+  } finally {
+    await runtime.dispose();
+  }
 });

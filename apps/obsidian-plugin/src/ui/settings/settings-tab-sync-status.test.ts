@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "bun:test";
 
 import {
   buttonTexts,
@@ -193,7 +193,7 @@ describe("SynchSettingTab sync status", () => {
     const setConflictPolicy = vi.fn(async () => {});
     const tab = openConnectedSettingsTab({ getConflictPolicy: () => "prefer-remote", setConflictPolicy });
 
-    expect(getSettingNames().at(-2)).toBe(t("sync.conflictPolicy"));
+    expect(getSettingNames()).toContain(t("sync.conflictPolicy"));
     const dropdown = getDropdownComponents().find((control) => control.options.has("prefer-remote"));
     expect(dropdown?.value).toBe("prefer-remote");
     expect([...dropdown?.options.entries() ?? []]).toEqual([
@@ -210,8 +210,10 @@ describe("SynchSettingTab sync status", () => {
     const setSyncIntervalMs = vi.fn(async () => {});
     openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, setSyncIntervalMs });
 
-    expect(getSettingNames().at(-3)).toBe(t("sync.frequency"));
-    expect(getSettingNames().at(-1)).toBe(t("diagnostics.header"));
+    expect(getSettingNames().slice(-4)).toEqual([
+      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.header"), t("checks.title"),
+    ]);
+    expect(buttonTexts().slice(-2)).toEqual([t("diagnostics.open"), t("checks.run")]);
     const dropdown = getDropdownComponents()[0];
     expect(dropdown?.value).toBe("180000");
     expect([...dropdown?.options.entries() ?? []]).toContainEqual([
@@ -222,9 +224,11 @@ describe("SynchSettingTab sync status", () => {
     expect(setSyncIntervalMs).toHaveBeenCalledWith(300_000);
   });
 
-  it("opens, copies, and clears the current sync diagnostics from the final setting", async () => {
+  it("opens, copies, and clears the current sync diagnostics from the log setting", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
     let logText = "Synch sync diagnostics\nentry";
     let logCount = 1;
     const logListeners = new Set<() => void>();
@@ -236,7 +240,6 @@ describe("SynchSettingTab sync status", () => {
     });
     const getSyncLogs = vi.fn(() => ({ count: logCount, text: logText }));
     openConnectedSettingsTab({
-      getSyncLogCount: () => logCount,
       getSyncLogs,
       clearSyncLogs,
       subscribeSyncLogs: (listener) => {
@@ -255,7 +258,8 @@ describe("SynchSettingTab sync status", () => {
     logText = "Synch sync diagnostics\nentry\nfile_sync_completed";
     for (let i = 0; i < 10; i++) notifyLogChanged();
     expect(getSyncLogs).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(getTextComponents().at(-1)?.inputEl.value).toBe(logText));
+    vi.advanceTimersByTime(50);
+    expect(getTextComponents().at(-1)?.inputEl.value).toBe(logText);
     expect(getSyncLogs).toHaveBeenCalledTimes(2);
     const copyButton = findButton(t("diagnostics.copy"));
     await copyButton?.click();
@@ -269,7 +273,8 @@ describe("SynchSettingTab sync status", () => {
     const clearButton = findButton(t("diagnostics.clear"));
     await clearButton?.click();
     expect(clearSyncLogs).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(getCreatedElements().map((element) => element.text)).toContain(t("diagnostics.empty")));
+    vi.advanceTimersByTime(50);
+    expect(getCreatedElements().map((element) => element.text)).toContain(t("diagnostics.empty"));
     expect(getNotices()).toContainEqual({
       message: t("diagnostics.cleared"),
       timeout: undefined,
@@ -398,6 +403,22 @@ describe("SynchSettingTab sync status", () => {
     await getButtonComponents()[1]?.click();
     expect(setSyncEnabled).toHaveBeenCalledWith(true);
     expect(getExtraButtonComponents()).toEqual([]);
+  });
+
+  it("can retry saving a pause without starting sync", async () => {
+    const setSyncEnabled = vi.fn(async (_enabled: boolean) => {}).mockRejectedValueOnce(new Error("disk full"));
+    openConnectedSettingsTab({
+      getSyncState: () => "paused",
+      isSyncEnabled: () => false,
+      hasUnsavedPause: () => true,
+      setSyncEnabled,
+    });
+    const retry = findButton(t("sync.retryPauseSave"));
+    await retry?.click();
+    expect(getNotices().map((notice) => notice.message)).toContain(t("sync.pauseSaveFailed"));
+    await retry?.click();
+    expect(setSyncEnabled.mock.calls).toEqual([[false], [false]]);
+    expect(buttonTexts()).toContain(t("sync.start"));
   });
 
   it("does not show a spinner while sync is offline", () => {

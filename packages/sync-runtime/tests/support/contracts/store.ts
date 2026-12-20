@@ -1,5 +1,5 @@
 import { pushWithConcurrentEdit } from "../fixtures/acceptance";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import type { RemoteWriteIntent, SyncStore } from "@synch/sync-runtime/store";
 import { decryptPendingMetadata, queueMutation, TEST_VAULT_KEY } from "../fixtures/sync";
 import { applyLocalState, applyReconcileEntryUpdates, applyRemoteState, clearDirtyEntryByMutationId, clearLocalState, clearRemoteState, commitPushEntries, getEntryStateById, getLocalStateById, getLocalStateByPath, getRemoteStateById, getRemoteStateByPath, readPushEntries } from "../entries";
@@ -31,6 +31,45 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
         seen.push(...page.map(row => row.entryId));
       });
       expect(seen).toEqual(ids);
+    });
+
+    it("omits empty pending fields on clean pages and preserves edits on mixed pages", async () => {
+      const store = await open();
+      await applyLocalState(store, { ...local, localMtime: 12.25 });
+      const scan = async () => {
+        const rows: Record<string, unknown>[] = [];
+        await store.scanEntries("reconcile", json => rows.push(...JSON.parse(json)));
+        return rows;
+      };
+      const [clean] = await scan();
+      expect(clean).toMatchObject({ entryId: file.entryId, localMtime: 12.25, dirty: false });
+      expect(clean).not.toHaveProperty("pendingMutationId");
+      expect(clean).not.toHaveProperty("pendingEncryptedMetadata");
+      await queueMutation(store, { ...file, entryId: "edited", mutationId: "edit", path: "edit.md" });
+      const mixed = await scan();
+      expect(mixed).toHaveLength(2);
+      expect(mixed.find(row => row.entryId === "edited")).toMatchObject({
+        dirty: true, pendingMutationId: "edit", pendingEncryptedMetadata: expect.any(String),
+      });
+      expect(mixed.find(row => row.entryId === file.entryId)).toMatchObject(clean);
+    });
+
+    it("pages only size warnings in queue order after exclusions", async () => {
+      const store = await open();
+      await applyReconcileEntryUpdates(store, ["path", "early", "b", "a"].map((entryId, index) => ({
+        entryId,
+        dirty: {
+          entryId, op: "upsert", mutationId: entryId, baseRevision: 0, blobId: entryId,
+          hash: "hash", encryptedMetadata: "opaque", createdAt: Math.min(2, index),
+          status: "blocked", blockedReason: index === 0 ? "incompatible_path" : "file_too_large",
+        },
+      })));
+      const rows = await store.readEntries([
+        { sizeBlocked: { limit: 2, exclude: [] } },
+        { sizeBlocked: { limit: 1, exclude: ["early", "a"] } },
+        { pending: { limit: 1, exclude: [] } },
+      ]);
+      expect(rows.map(page => page.map(row => row.entryId))).toEqual([["early", "a"], ["b"], []]);
     });
 
     it("keeps both sides of concurrent entry updates", async () => {
@@ -109,6 +148,7 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       await applyLocalState(store, { ...local, path: "moved.md" });
       await queueMutation(store, { ...file, path: "moved.md", mutationId: "move", baseRevision: 1 });
       const former = await getEntryStateById(store, file.entryId);
+      if (!former) throw new Error("Expected former owner");
       const replacement = { ...local, entryId: "replacement" };
       await applyLocalState(store, replacement);
       const [expected] = await readPushEntries(store, [replacement.entryId]);
@@ -191,12 +231,12 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
         journalId: "install", createdAt: 1, source: null, target: { blobId: "first", hash: "a", ciphertext: "YQ==" },
         pendingMutationId: null,
       };
-      await store.textMerges.put(intent);
-      expect(await store.textMerges.listEntryIds()).toEqual([file.entryId]);
-      expect(await store.textMerges.get(file.entryId)).toEqual(intent);
-      await store.textMerges.remove(file.entryId);
-      expect(await store.textMerges.get(file.entryId)).toBeUndefined();
-      expect(await store.textMerges.listEntryIds()).toEqual([]);
+      await store.fileWriteJournal.put(intent);
+      expect(await store.fileWriteJournal.listEntryIds()).toEqual([file.entryId]);
+      expect(await store.fileWriteJournal.get(file.entryId)).toEqual(intent);
+      await store.fileWriteJournal.remove(file.entryId);
+      expect(await store.fileWriteJournal.get(file.entryId)).toBeUndefined();
+      expect(await store.fileWriteJournal.listEntryIds()).toEqual([]);
     });
   });
 }

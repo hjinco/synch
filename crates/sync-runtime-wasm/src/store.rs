@@ -6,11 +6,12 @@ use crate::local::{decode, encode};
 use js_sys::{Array, Promise};
 use serde::de::DeserializeOwned;
 use std::{cell::RefCell, rc::Rc};
-use sync_runtime::store::connection::{self, Connection};
-use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record};
+use sync_vault_store::connection::{self, Connection};
+use sync_vault_store::{self as store, Invalid, Lookup, Op, Plan, Query, Record, read};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+#[cfg(feature = "test-support")]
 #[wasm_bindgen(js_name=createEmptyEntryRecord,unchecked_return_type="import('../store/entry-record').EntryRecord")]
 pub fn empty_entry(entry_id: &js_sys::JsString) -> Result<JsValue, JsValue> {
     // Keep the caller's exact JS identifier, including any unpaired UTF-16 units.
@@ -29,6 +30,18 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "import('../store/ports').SyncEntryTables")]
     #[derive(Clone)]
     pub type Tables;
+    #[wasm_bindgen(method, catch, js_name = readUploadPart)]
+    fn get_part(this: &Tables, entry: &str, mutation: &str, part: &str)
+    -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = writeUploadPart)]
+    fn put_part(
+        this: &Tables,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+        expected: JsValue,
+        value: &str,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readEntries)]
     fn read_entries(this: &Tables, lookups: JsValue) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = scanEntries)]
@@ -36,6 +49,7 @@ extern "C" {
         this: &Tables,
         fields: JsValue,
         visit: &js_sys::Function,
+        paired: bool,
     ) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = transactEntries)]
     fn transact_entries(
@@ -66,6 +80,76 @@ impl From<Invalid> for Failure {
     }
 }
 
+thread_local! {
+    pub(crate) static JOURNAL_FULL: JsValue = js_sys::Error::new("Insufficient space for upload journal").into();
+}
+
+/// An opt-in wire format for identical live sides. Restore the same
+/// projection before validating v3 and handing records to the runtime.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairedPage {
+    paired: Vec<Paired>,
+}
+
+// Sequence order matches pair() in entry-store.ts.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Paired {
+    entry_id: String,
+    path: String,
+    revision: u64,
+    hash: String,
+    blob_id: Option<String>,
+    mtime: f64,
+    size: f64,
+    local_updated: f64,
+    remote_updated: f64,
+    // Only an explicit null encodes a legacy pair.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    v3: Option<Box<store::RevisionInfo>>,
+}
+
+impl From<Paired> for Record {
+    fn from(row: Paired) -> Self {
+        Self {
+            entry_id: row.entry_id,
+            local_known: true,
+            local_deleted: false,
+            local_path: Some(row.path.clone()),
+            local_hash: Some(row.hash.clone()),
+            local_blob_id: row.blob_id.clone(),
+            local_v3: row.v3.clone(),
+            local_mtime: Some(row.mtime),
+            local_size: Some(row.size),
+            local_updated_at: row.local_updated,
+            remote_known: true,
+            remote_deleted: false,
+            remote_path: Some(row.path),
+            remote_hash: Some(row.hash.clone()),
+            remote_blob_id: row.blob_id.clone(),
+            remote_v3: row.v3.clone(),
+            remote_revision: row.revision,
+            remote_updated_at: row.remote_updated,
+            base_deleted: false,
+            base_revision: row.revision,
+            base_hash: Some(row.hash),
+            base_blob_id: row.blob_id,
+            base_v3: row.v3,
+            ..Self::default()
+        }
+    }
+}
+
+fn scan_page(json: &str, fields: store::ScanFields) -> Result<Vec<Record>, serde_json::Error> {
+    if matches!(fields, store::ScanFields::Reconcile) && json.starts_with('{') {
+        let page: PairedPage = serde_json::from_str(json)?;
+        Ok(page.paired.into_iter().map(Record::from).collect())
+    } else {
+        serde_json::from_str(json)
+    }
+}
+
 struct ScanOutput<T> {
     total: usize,
     seen: usize,
@@ -74,6 +158,54 @@ struct ScanOutput<T> {
 
 impl store::Tables for Tables {
     type Error = Failure;
+    async fn upload_part(
+        &self,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+    ) -> Result<Option<String>, Failure> {
+        let value = crate::platform::wait_held(
+            self.get_part(entry, mutation, part),
+            sync_resources::memory::Hold::current(),
+        )
+        .await?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        value
+            .as_string()
+            .map(Some)
+            .ok_or_else(|| Failure("Invalid upload journal record".into()))
+    }
+    async fn write_upload_part(
+        &self,
+        entry: &str,
+        mutation: &str,
+        part: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, Failure> {
+        let promise = self.put_part(
+            entry,
+            mutation,
+            part,
+            expected.map_or(JsValue::NULL, JsValue::from_str),
+            value,
+        );
+        crate::platform::wait_held(promise, sync_resources::memory::Hold::current())
+            .await
+            .map_err(|error| {
+                if js_sys::Reflect::get(&error, &"name".into())
+                    .is_ok_and(|name| name == "QuotaExceededError")
+                {
+                    JOURNAL_FULL.with(Clone::clone)
+                } else {
+                    error
+                }
+            })?
+            .as_bool()
+            .ok_or_else(|| Failure("Invalid upload journal result".into()))
+    }
     async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>, Failure> {
         let promise = self
             .read_entries(encode(lookups).map_err(Failure)?)
@@ -92,8 +224,11 @@ impl store::Tables for Tables {
         let output = result.clone();
         let visit = Closure::<dyn FnMut(String, usize) -> Result<(), JsValue>>::new(
             move |json: String, total: usize| {
-                let page: Vec<Record> = serde_json::from_str(&json)
+                let page = scan_page(&json, fields)
                     .map_err(|_| js_sys::Error::new("Invalid sync entry batch"))?;
+                for record in &page {
+                    record.validate_v3().map_err(invalid)?;
+                }
                 let mut output = output.borrow_mut();
                 let scan = output.get_or_insert_with(|| ScanOutput {
                     total,
@@ -114,8 +249,12 @@ impl store::Tables for Tables {
                 Ok(())
             },
         );
-        self.scan_entries(encode(&fields)?, visit.as_ref().unchecked_ref())
-            .await?;
+        self.scan_entries(
+            encode(&fields)?,
+            visit.as_ref().unchecked_ref(),
+            matches!(fields, store::ScanFields::Reconcile),
+        )
+        .await?;
         let scan = result
             .take()
             .filter(|scan| scan.seen == scan.total)
@@ -201,12 +340,12 @@ impl Tables {
     pub(crate) async fn local_at(
         &self,
         path: &str,
-    ) -> Result<Option<sync_runtime::mutation::Row>, JsValue> {
+    ) -> Result<Option<sync_vault_store::Row>, JsValue> {
         store::local_at(self, path)
             .await
             .map_err(|Failure(error)| error)
     }
-    pub(crate) async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
+    pub(crate) async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, JsValue> {
         store::query(self, query)
             .await
             .map_err(|Failure(error)| error)
@@ -216,7 +355,7 @@ impl Tables {
     }
 }
 
-fn invalid(error: sync_runtime::store::Invalid) -> JsValue {
+fn invalid(error: sync_vault_store::Invalid) -> JsValue {
     js_sys::Error::new(&error.0).into()
 }
 
@@ -361,6 +500,7 @@ impl SyncRuntime {
             .ok_or_else(|| js_sys::Error::new("Local sync store is not initialized.").into())
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=getEntryIdForPath, unchecked_return_type="string | null")]
     pub async fn entry_id_for_path(&self, path: &js_sys::JsString) -> Result<JsValue, JsValue> {
         if self.store().is_none() {
@@ -374,6 +514,7 @@ impl SyncRuntime {
             .unwrap_or(JsValue::NULL))
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=getPathForEntryId, unchecked_return_type="string | null")]
     pub async fn path_for_entry(&self, id: String) -> Result<JsValue, JsValue> {
         Ok(self
@@ -384,6 +525,7 @@ impl SyncRuntime {
             .unwrap_or(JsValue::NULL))
     }
 
+    #[cfg(feature = "test-support")]
     #[wasm_bindgen(js_name=hasPendingMutations)]
     pub async fn pending(&self) -> Result<bool, JsValue> {
         self.engine.has_pending_mutations().await
@@ -408,7 +550,7 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = getMany)]
     async fn many(this: &Markers, ids: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn put(this: &Markers, files: JsValue) -> Result<(), JsValue>;
+    async fn put(this: &Markers, files: JsValue, preserve_source: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn remove(this: &Markers, ids: JsValue) -> Result<(), JsValue>;
 }
@@ -453,7 +595,14 @@ impl sync_runtime::application::pull::PullStore for Store {
 
     async fn save(&self, files: &[Marker]) -> Result<(), JsValue> {
         if let Some(markers) = self.deferred_files() {
-            markers.put(encode(files)?).await?;
+            markers.put(encode(files)?, false).await?;
+        }
+        Ok(())
+    }
+
+    async fn save_selection(&self, files: &[Marker]) -> Result<(), JsValue> {
+        if let Some(markers) = self.deferred_files() {
+            markers.put(encode(files)?, true).await?;
         }
         Ok(())
     }

@@ -4,9 +4,9 @@ use js_sys::Promise;
 use sync_runtime::Operation;
 use sync_runtime::diagnostics::files::FileStatus;
 
-use sync_runtime::local::Stat;
+use sync_vault_store::Stat;
 
-use sync_runtime::push::commit;
+use sync_runtime::push::{commit, v2};
 use sync_runtime::realtime::Request as SocketRequest;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -18,6 +18,7 @@ extern "C" {
     #[wasm_bindgen(
         extends = crate::platform::Primitives,
         extends = crate::platform::Files,
+        extends = crate::platform::VaultFiles,
         extends = local::Host,
         extends = crate::blob::BlobFetch
     )]
@@ -96,7 +97,7 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
         &self,
         path: &str,
         size: Option<f64>,
-    ) -> Result<<JsUploads as sync_platform::Content>::Transfer, JsValue> {
+    ) -> Result<<JsUploads as sync_content::ports::Stages<JsValue>>::Transfer, JsValue> {
         Ok(self.io.upload_log().transfer(path, size))
     }
     fn event(
@@ -117,14 +118,15 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
         self.io.stalled()
     }
     type Payload = JsValue;
-    fn encode(&self, rows: &[commit::WireMutation<'_>]) -> Result<JsValue, JsValue> {
+    fn encode_v2(&self, rows: &[v2::WireMutation<'_>]) -> Result<JsValue, JsValue> {
         encode(&rows)
     }
-    async fn send(&self, payload: JsValue) -> Result<Vec<commit::Reply>, JsValue> {
-        let reply = self
-            .socket
-            .request(SocketRequest::CommitMany, payload)
-            .await?;
+    async fn send(
+        &self,
+        request: SocketRequest,
+        payload: JsValue,
+    ) -> Result<Vec<commit::Reply>, JsValue> {
+        let reply = self.socket.request(request, payload).await?;
         Ok(decode::<commit::BatchReply>(&reply)?.results)
     }
 
@@ -158,12 +160,8 @@ impl Io {
             policy,
             vault,
         } = upload;
-        let writer = local::Io::new(
-            self.clone().into(),
-            store.clone().into(),
-            &runtime.live.budget,
-        );
-        let context = runtime.live.upload_content(vault, policy)?;
+        let writer = local::Io::new(self.clone().into(), store.clone(), &runtime.live.budget);
+        let context = runtime.live.upload_content(socket, vault, policy)?;
         let uploads = JsUploads {
             js: self.clone(),
             cipher: writer.cipher()?,

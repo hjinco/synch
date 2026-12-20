@@ -5,7 +5,7 @@ use crate::connection::{Events, Signal};
 use js_sys::{Error, Function, Object, Reflect};
 use std::rc::Rc;
 use sync_runtime::realtime::{
-    Fault, Input, Notification, Request, Subscription, Ticket,
+    Deployment, DeploymentState, Fault, Input, Notification, Request, Subscription, Ticket,
     channel::{Channel, Host},
 };
 use wasm_bindgen::prelude::*;
@@ -94,6 +94,7 @@ fn request_frame(request: Request, id: &str, input: &JsValue) -> Result<Object, 
 pub(crate) struct RealtimeSession(Rc<Channel<Live>>);
 
 struct Live {
+    opened: crate::connection::Opened,
     io: Io,
     events: Events,
 }
@@ -109,6 +110,12 @@ impl Host for Live {
     }
     fn fault(errors: &Errors, fault: Fault) -> JsValue {
         errors.fault(fault)
+    }
+    async fn confirm_deployment(
+        &self,
+        observed: DeploymentState,
+    ) -> Result<DeploymentState, JsValue> {
+        decode(self.opened.confirm_deployment(encode(&observed)?).await?)
     }
     fn start(&self) -> Result<(), JsValue> {
         self.io.start()
@@ -127,6 +134,11 @@ impl Host for Live {
     }
     fn cancel(cancel: Function) -> Result<(), JsValue> {
         cancel.call0(&JsValue::UNDEFINED).map(drop)
+    }
+    fn encode_v3(
+        batch: &[sync_runtime::realtime::V3Mutation<'_>],
+    ) -> std::result::Result<Self::Body, Self::Error> {
+        encode(batch)
     }
     fn send(&self, request: Request, id: &str, input: &JsValue) -> Result<(), JsValue> {
         let frame = request_frame(request, id, input)?;
@@ -158,17 +170,21 @@ impl Host for Live {
 
 impl RealtimeSession {
     pub(crate) async fn open(
-        io: Io,
+        opened: crate::connection::Opened,
         events: Events,
         signal: &Signal,
-        cursor: f64,
+        hello: JsValue,
+        deployment: Deployment,
     ) -> Result<Self, JsValue> {
+        let io = opened.transport();
         let session = Self(Rc::new(Channel::new(
             Live {
+                opened,
                 io: io.clone(),
                 events,
             },
             io.errors(),
+            deployment,
         )));
         session
             .0
@@ -179,7 +195,7 @@ impl RealtimeSession {
                         .await?
                         .map(|close| (close.code(), close.reason())))
                 },
-                cursor.into(),
+                hello,
             )
             .await?;
         Ok(session)

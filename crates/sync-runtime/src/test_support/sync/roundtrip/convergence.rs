@@ -93,7 +93,7 @@ fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
         a.live.lose_reply.set(true);
         assert_eq!(a.push().await.err().unwrap(), live::REPLY_LOST);
         a.restart();
-        b.disk().fail_write.set(Some(PATH));
+        b.disk().fail.write.set(Some(PATH));
         assert_eq!(
             b.pull(PullMode::Scheduled).await.unwrap_err(),
             "write failed"
@@ -101,7 +101,7 @@ fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
         assert_eq!(b.disk().journals.borrow().len(), 1);
         b.disk().put(PATH, "second");
         b.restart();
-        (&b).recover().await.unwrap();
+        b.recover().await.unwrap();
         c.edit(PATH, "third").await;
         c.live.fail_upload.set(Some("disconnected"));
         assert_eq!(c.push().await.err().unwrap(), "disconnected");
@@ -111,7 +111,7 @@ fn lost_ack_and_interrupted_download_preserve_three_offline_versions() {
         assert_eq!(b.copies(), ["second"]);
         assert_eq!(c.copies(), ["third"]);
         for (d, path) in [(&b, "second.bin"), (&c, "third.bin")] {
-            let copy = d.disk().conflicts.borrow()[0]
+            let copy = d.disk().trace.conflicts.borrow()[0]
                 .conflict_path
                 .clone()
                 .unwrap();
@@ -252,4 +252,66 @@ fn independent_markdown_edits_merge_in_every_reconnect_order() {
             });
         }
     }
+}
+
+#[test]
+fn a_replacement_can_arrive_before_the_revision_that_releases_its_path() {
+    crate::test_support::run_ready(async {
+        let [a, b, c] = three();
+        a.publish(PATH, "original").await;
+        let original = a.entry_id(PATH).await;
+        for d in [&b, &c] {
+            d.pull(PullMode::Scheduled).await.unwrap();
+        }
+        a.rename(PATH, "archive.bin").await;
+        a.push().await.unwrap();
+        a.publish(PATH, "replacement").await;
+        // The latest-state listing no longer contains the intermediate rename.
+        a.publish("archive.bin", "edited after rename").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        a.remote.page_limit.set(None);
+        c.pull(PullMode::Scheduled).await.unwrap();
+        converge(
+            [&a, &b, &c],
+            &Files::from([
+                (PATH.into(), "replacement".into()),
+                ("archive.bin".into(), "edited after rename".into()),
+            ]),
+        )
+        .await;
+        for d in [&b, &c] {
+            assert_eq!(d.entry_id("archive.bin").await, original);
+            assert_ne!(d.entry_id(PATH).await, original);
+            assert!(d.copies().is_empty());
+        }
+    });
+}
+
+#[test]
+fn a_swap_preserves_both_identities_even_when_the_temporary_name_is_never_seen() {
+    crate::test_support::run_ready(async {
+        let [a, b, c] = three();
+        a.publish("a.md", "left").await;
+        a.publish("b.md", "right").await;
+        let left = a.entry_id("a.md").await;
+        let right = a.entry_id("b.md").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        for (from, to) in [("a.md", "temp.md"), ("b.md", "a.md"), ("temp.md", "b.md")] {
+            a.rename(from, to).await;
+            a.push().await.unwrap();
+        }
+        converge(
+            [&a, &b, &c],
+            &Files::from([
+                ("a.md".into(), "right".into()),
+                ("b.md".into(), "left".into()),
+            ]),
+        )
+        .await;
+        for d in [&a, &b, &c] {
+            assert_eq!(d.entry_id("a.md").await, right);
+            assert_eq!(d.entry_id("b.md").await, left);
+            assert!(d.copies().is_empty());
+        }
+    });
 }

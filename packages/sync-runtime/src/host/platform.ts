@@ -29,6 +29,7 @@ export interface SyncVaultConfigSource {
 }
 
 export type SyncTerminalStopReason =
+  | { type: "update_required"; error: Error }
   | { type: "sync_paused"; error: Error }
   | { type: "remote_vault_unavailable"; error: RemoteVaultUnavailableError }
   | { type: "sync_history_mismatch"; error: Error }
@@ -42,9 +43,14 @@ export interface SyncEngineDeps extends SyncAccess {
   vaultConfigSource: SyncVaultConfigSource;
   changeSource: SyncChangeSource;
   getConfigDir: () => string;
+  readDeployment: (base: string) => Promise<"v2" | "v3" | "unknown">;
+  confirmDeployment: (base: string, observed: "v2" | "v3") => Promise<"v2" | "v3">;
+  clientInfo?: { type: "obsidian-plugin" | "cli"; version: string };
   createWebSocket?: WebSocketFactory["create"];
   getRemoteVaultKey: () => Uint8Array;
   getConflictPolicy?: () => SyncConflictPolicy;
+  /** Both rule getters return new objects when any value (including nested folders) changes. */
+  immutableRuleSnapshots?: boolean;
   getSyncFileRules: () => SyncFileRules;
   getVaultConfigSyncRules: () => VaultConfigSyncRules;
   diagnostics: SyncDiagnostics;

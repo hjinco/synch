@@ -2,13 +2,17 @@ use std::fmt;
 use sync_runtime::{
     realtime::Fault,
     scheduler::errors::{ErrorFacts, Kind},
-    store::Invalid,
 };
+use sync_vault_store::Invalid;
 
-#[derive(Clone, Debug)]
+pub(crate) const SERVER_GUIDE: &str =
+    "https://github.com/hjinco/synch/blob/main/docs/server-upgrade.md";
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Error {
     Local(String),
     Connection(String),
+    SelfHostedUpdateRequired,
     Remote {
         code: String,
         message: String,
@@ -20,12 +24,16 @@ pub enum Error {
     Unavailable(String),
     FilesChanged(Vec<String>),
     StaleLocal,
+    JournalFull,
+    StorageFull,
+    StagingFull,
 }
 pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     pub fn kind(&self) -> Option<Kind> {
         match self {
             Self::Connection(_) => Some(Kind::Connection),
+            Self::SelfHostedUpdateRequired => Some(Kind::UpdateRequired),
             Self::Unavailable(_) => Some(Kind::Unavailable),
             Self::History => Some(Kind::History),
             Self::Dependencies(ids) => Some(Kind::Dependencies(ids.clone())),
@@ -49,17 +57,26 @@ impl Error {
         Self::Connection("Sync connection closed".into())
     }
     pub fn congested(&self) -> bool {
-        matches!(self,Self::Remote{status,..} if sync_runtime::transfer::congested(*status,None,None))
+        matches!(self,Self::Remote{status,..} if sync_resources::transfer::congested(*status,None,None))
     }
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Connection(s) | Self::Local(s) | Self::Unavailable(s) => f.write_str(s),
+            Self::SelfHostedUpdateRequired => write!(
+                f,
+                "server_update_required: Update the Synch server to the latest version to resume sync. Local edits are preserved. {SERVER_GUIDE}"
+            ),
+            Self::Remote { code, .. } if code == "server_update_required" => {
+                f.write_str("Sync is unavailable. Try again later. Local edits are preserved.")
+            }
             Self::Remote { message, code, .. } => write!(f, "{code}: {message}"),
             Self::Dependencies(_) => f.write_str("Waiting for pending path owners"),
             Self::History => f.write_str("Local sync history is ahead of the remote vault"),
             Self::FilesChanged(_) => f.write_str("File changed during sync"),
+            Self::StorageFull | Self::StagingFull => f.write_str("Insufficient disk space"),
+            Self::JournalFull => f.write_str("Insufficient space for upload journal"),
             Self::StaleLocal => f.write_str("Vault changed during a local read"),
         }
     }
@@ -78,6 +95,11 @@ impl From<Fault> for Error {
         }
     }
 }
+impl From<&'static str> for Error {
+    fn from(message: &'static str) -> Self {
+        Self::Local(message.into())
+    }
+}
 impl From<Invalid> for Error {
     fn from(e: Invalid) -> Self {
         Self::Local(e.0)
@@ -85,11 +107,20 @@ impl From<Invalid> for Error {
 }
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+        ) {
+            return Self::StorageFull;
+        }
         Self::Local(e.to_string())
     }
 }
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            return Self::StorageFull;
+        }
         Self::Local(e.to_string())
     }
 }

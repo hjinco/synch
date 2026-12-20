@@ -27,7 +27,7 @@ impl Files for Io {
         let writer = self
             .copy_writer()
             .ok_or_else(|| Error::new("Conflict file writer is not configured."))?;
-        sync_runtime::vault::conflict_copy(&writer, path, at, &self.uuid()?, async || {
+        sync_vault_io::conflict_copy(&writer, path, at, &self.uuid()?, async || {
             crate::platform::bytes(
                 crate::platform::wait(crate::platform::Files::read(self.as_ref(), path)).await?,
             )

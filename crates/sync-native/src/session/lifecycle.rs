@@ -13,6 +13,16 @@ use tokio::sync::watch::Receiver;
 
 impl SessionHost<Socket> for Run {
     type Abort = Cancellation;
+    fn invalidate_stages(&self) {
+        if let Some(queue) = &self.live.stages {
+            queue.invalidate();
+        }
+    }
+    fn close_stages(&self) {
+        if let Some(queue) = &self.live.stages {
+            queue.close();
+        }
+    }
     fn lifetimes(&self) -> &connection::Lifetimes<Socket, Cancellation> {
         &self.live.connections
     }
@@ -30,10 +40,18 @@ impl Run {
         mut signal: Signal,
         events: Listener<Run>,
     ) -> Result<Socket> {
+        let open = Socket::open(
+            self.access.clone(),
+            self.store.app_data(),
+            token,
+            cursor,
+            events,
+            self.tasks.clone(),
+        );
         tokio::select! {
             biased;
-            _=signal.wait_for(|aborted|*aborted)=>Err(Error::closed()),
-            result=Socket::open(self.access.clone(),token,cursor,events,self.tasks.clone())=>result,
+            _ = signal.wait_for(|aborted| *aborted) => Err(Error::closed()),
+            result = open => result,
         }
     }
 }
@@ -85,9 +103,7 @@ impl Host for Run {
     }
     async fn unblock(&self, s: &Socket, c: &Changes) -> Result<()> {
         self.engine
-            .unblock(self, c, |store| {
-                (store.clone(), s.policy().max_file_size_bytes)
-            })
+            .unblock(self, s, c, |store| (store.clone(), s.file_limit()))
             .await
     }
     fn notify_blocked(&self) -> Result<()> {
@@ -262,7 +278,7 @@ impl ApplicationHost<Socket> for Run {
 }
 impl CommandHost<Socket> for Run {
     type Executor = LocalTasks<Error>;
-    fn transfers(&self) -> sync_runtime::transfer::Driver<Self::Executor> {
+    fn transfers(&self) -> sync_resources::transfer::Driver<Self::Executor> {
         self.live.transfers.clone()
     }
     async fn close_store(_: Store) -> Result<()> {
@@ -279,9 +295,16 @@ impl Run {
                 "Scanned {} files ({} to upload, {} to delete).",
                 s.files_scanned, s.files_queued_for_upsert, s.files_queued_for_delete
             );
+            #[cfg(synch_fixed_e2e)]
+            if std::env::var_os("SYNCH_TEST_OFFLINE_SCAN").is_some() {
+                return Err(invalid("Stopped before connecting"));
+            }
             Ok(())
         })
-        .await?;
+        .await;
+        #[cfg(synch_fixed_e2e)]
+        self.report_fixed().await?;
+        let result = result?;
         if !result.complete {
             return Err(self
                 .terminal
@@ -323,7 +346,11 @@ impl Run {
     }
     pub async fn pull(self) -> Result<()> {
         let result = async { self.pull_only()?.await }.await;
+        #[cfg(synch_fixed_e2e)]
+        let probe = self.clone();
         let closed = self.dispose(false).await;
+        #[cfg(synch_fixed_e2e)]
+        probe.report_fixed().await?;
         result.and(closed)?;
         println!("Pull complete.");
         Ok(())

@@ -1,8 +1,8 @@
-use super::Prepared;
+use super::{Completion, admission::Admission};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::{collections::HashSet, rc::Rc};
 
-// Includes entries waiting for a worker, preparing, ready and being committed.
+// All stages count towards the same ownership limit, including queued ciphertext.
 const MAX_OWNED: usize = 100;
 const MAX_COMMIT: usize = 100;
 
@@ -17,8 +17,18 @@ pub struct Candidate {
 enum Stage {
     Waiting,
     Preparing,
-    Ready(Prepared),
+    Prepared,
+    // The executor owns a PUT slot but has not polled its future yet.
+    Scheduled,
+    Uploading,
+    Ready(Completion),
     Committing,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Dispatch {
+    Upload(String),
+    Release(String),
 }
 
 struct Entry {
@@ -33,7 +43,7 @@ pub struct Queue {
     // Admission order also determines commit order among completed uploads.
     entries: Vec<Entry>,
     source_empty: bool,
-    yielding: bool,
+    pub(super) admission: Rc<Admission>,
 }
 
 impl Queue {
@@ -46,7 +56,7 @@ impl Queue {
             deferred: HashSet::new(),
             entries: vec![],
             source_empty: false,
-            yielding: false,
+            admission: Rc::default(),
         }
     }
 
@@ -106,11 +116,11 @@ impl Queue {
     }
 
     pub fn yield_work(&mut self) {
-        self.yielding = true;
+        self.admission.stop();
     }
 
     pub fn capacity(&self) -> usize {
-        if self.yielding || self.source_empty {
+        if self.admission.stopped() || self.source_empty {
             0
         } else {
             MAX_OWNED - self.entries.len()
@@ -134,18 +144,27 @@ impl Queue {
     }
 
     pub fn start(&mut self) -> Vec<String> {
-        if self.yielding {
+        if self.admission.stopped() {
             return vec![];
         }
-        let active = self
-            .entries
-            .iter()
-            .filter(|e| e.stage == Stage::Preparing)
-            .count();
+        // v2 sends one file per request. Keep room for a single next PUT
+        // when transport is saturated, even if the byte budget is generous.
+        let mut workers = self.concurrency;
+        let mut room = self.concurrency + 1;
+        for entry in &self.entries {
+            match entry.stage {
+                Stage::Preparing => {
+                    workers -= 1;
+                    room -= 1;
+                }
+                Stage::Prepared | Stage::Scheduled | Stage::Uploading => room -= 1,
+                Stage::Waiting | Stage::Ready(_) | Stage::Committing => {}
+            }
+        }
         self.entries
             .iter_mut()
             .filter(|e| e.stage == Stage::Waiting)
-            .take(self.concurrency - active)
+            .take(workers.min(room))
             .map(|e| {
                 e.stage = Stage::Preparing;
                 e.id.clone()
@@ -153,13 +172,83 @@ impl Queue {
             .collect()
     }
 
-    pub fn ready(&mut self, id: &str, outcome: Prepared) -> Result<(), &'static str> {
+    pub fn prepared(&mut self, id: &str) -> Result<(), &'static str> {
         let entry = self
             .entries
             .iter_mut()
             .find(|e| e.id == id && e.stage == Stage::Preparing)
+            .ok_or("Unexpected push preparation")?;
+        entry.stage = Stage::Prepared;
+        Ok(())
+    }
+
+    /// Send each v2 PUT as soon as a network slot is free, without waiting
+    /// for slower readers. On yield only already dispatched PUTs must drain.
+    pub fn dispatch(&mut self) -> Vec<Dispatch> {
+        let active = self
+            .entries
+            .iter()
+            .filter(|e| matches!(e.stage, Stage::Scheduled | Stage::Uploading))
+            .count();
+        let limit = if self.admission.stopped() {
+            MAX_OWNED
+        } else {
+            self.concurrency - active
+        };
+        self.entries
+            .iter_mut()
+            .filter(|e| e.stage == Stage::Prepared)
+            .take(limit)
+            .map(|e| {
+                if self.admission.stopped() {
+                    e.stage = Stage::Waiting;
+                    Dispatch::Release(e.id.clone())
+                } else {
+                    e.stage = Stage::Scheduled;
+                    Dispatch::Upload(e.id.clone())
+                }
+            })
+            .collect()
+    }
+
+    /// A reserved slot may wait in the executor while another task stops the
+    /// drain. Only the first poll checks this gate. Entered PUTs must settle.
+    pub fn begin_upload(&mut self, id: &str, interrupt: bool) -> Result<bool, &'static str> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && e.stage == Stage::Scheduled)
+            .ok_or("Unexpected push upload")?;
+        if self.admission.stopped() || interrupt {
+            self.yield_work();
+            return Ok(false);
+        }
+        entry.stage = Stage::Uploading;
+        Ok(true)
+    }
+
+    pub fn cancelled(&mut self, id: &str) -> Result<(), &'static str> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && matches!(e.stage, Stage::Preparing | Stage::Scheduled))
+            .ok_or("Unexpected push cancellation")?;
+        entry.stage = Stage::Waiting;
+        self.yield_work();
+        Ok(())
+    }
+
+    /// Deletes, verified reuse and local decisions can finish during preparation.
+    pub fn ready(&mut self, id: &str, outcome: Completion) -> Result<(), &'static str> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && matches!(e.stage, Stage::Preparing | Stage::Uploading))
             .ok_or("Unexpected push completion")?;
         entry.stage = Stage::Ready(outcome);
+        if outcome == Completion::Quota {
+            self.yield_work();
+        }
         Ok(())
     }
 
@@ -168,17 +257,19 @@ impl Queue {
         &mut self,
         expired: bool,
         waiting_for_memory: bool,
-    ) -> Option<Vec<(String, Prepared)>> {
-        let finished = !self
-            .entries
-            .iter()
-            .any(|e| e.stage == Stage::Preparing || (!self.yielding && e.stage == Stage::Waiting));
+    ) -> Option<Vec<(String, Completion)>> {
+        let finished = !self.entries.iter().any(|e| {
+            matches!(
+                e.stage,
+                Stage::Preparing | Stage::Prepared | Stage::Scheduled | Stage::Uploading
+            ) || (!self.admission.stopped() && e.stage == Stage::Waiting)
+        });
         let ready = self
             .entries
             .iter()
             .filter(|e| matches!(e.stage, Stage::Ready(_)))
             .count();
-        if ready == 0 && finished && (self.source_empty || self.yielding) {
+        if ready == 0 && finished && (self.source_empty || self.admission.stopped()) {
             return None;
         }
         let count = batch_size(ready, expired, finished, waiting_for_memory);

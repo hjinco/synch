@@ -1,13 +1,8 @@
 use crate::coordinator::Owners;
 use crate::crypto::JsBytes;
 use std::rc::Rc;
-use sync_runtime::vault;
-use sync_runtime::{
-    blob::Verified,
-    operations::config::Vault,
-    rules::PathRules,
-    store::{EntryRow, Query},
-};
+use sync_runtime::{blob::Verified, operations::config::Vault, rules::PathRules};
+use sync_vault_store::{EntryRow, read};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -26,8 +21,9 @@ struct Adapter {
     runtime: crate::scheduler::Run,
 
     store: crate::operations::Store,
-    authorization: std::cell::OnceCell<js_sys::Promise>,
-    cipher: crate::crypto::OperationCipher,
+    watch: sync_runtime::scheduler::StoreWatch,
+    source: sync_runtime::realtime::ReadSource,
+    fetch: std::cell::OnceCell<crate::blob::JsFetch>,
     io: Io,
     owners: Owners,
 }
@@ -44,11 +40,11 @@ impl Vault for Adapter {
                 .clone(),
         )
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, JsValue> {
         self.store.query(query).await
     }
-    async fn remotes(&self) -> Result<Vec<sync_runtime::mutation::Row>, JsValue> {
-        Ok(sync_runtime::store::remote_rows(self.tables()).await?)
+    async fn reserve_config(&self) -> Result<sync_resources::memory::Hold, JsValue> {
+        crate::blob::reserve_auxiliary(&self.runtime, None).await
     }
     async fn download(&self, row: &EntryRow, blob: &str) -> Result<Verified<JsBytes>, JsValue> {
         let mismatch = format!(
@@ -56,34 +52,36 @@ impl Vault for Adapter {
             row.entry_id, row.revision
         );
 
-        let cipher = self.cipher.get(|| crate::crypto::open_cipher(&self.io))?;
-        let js = crate::blob::BlobFetch::from(self.io.clone());
-        let authorization = match self.authorization.get() {
-            Some(token) => token.clone(),
+        // All files in one restore use the same authorization and route.
+        let fetch = match self.fetch.get() {
+            Some(fetch) => fetch,
             None => {
-                let token = js.authorize("download")?;
-                self.authorization.get_or_init(|| token).clone()
+                let fetch = crate::blob::JsFetch::new(
+                    &self.runtime,
+                    self.watch.clone(),
+                    self.source,
+                    None,
+                    self.io.clone().into(),
+                    crate::crypto::open_cipher(&self.io)?,
+                )?;
+                self.fetch.get_or_init(|| fetch)
             }
         };
-        let fetch = crate::blob::JsFetch {
-            transfers: self.runtime.live.transfers.clone(),
-            js,
-            authorization,
-            cipher,
-        };
-        sync_runtime::blob::download(&fetch, blob, row.hash.as_deref(), &mismatch, true).await
+        sync_runtime::blob::download(fetch, blob, row.hash.as_deref(), &mismatch, true).await
     }
     fn event_gate(&self) -> Result<&sync_runtime::local::events::EventGate, JsValue> {
         Ok(self.runtime.engine.event_gate())
     }
     async fn remove(&self, path: &str) -> Result<(), JsValue> {
-        vault::remove(&self.io.writer(), path).await.map(drop)
+        sync_vault_io::remove(&self.io.writer(), path)
+            .await
+            .map(drop)
     }
     async fn create(&self, path: &str, bytes: &JsBytes) -> Result<bool, JsValue> {
-        vault::create(&self.io.writer(), path, bytes, &self.io.uuid()?).await
+        sync_vault_io::create(&self.io.writer(), path, bytes, &self.io.uuid()?).await
     }
     async fn write(&self, path: &str, bytes: &JsBytes) -> Result<(), JsValue> {
-        vault::write(&self.io.writer(), path, bytes).await
+        sync_vault_io::write(&self.io.writer(), path, bytes).await
     }
     type Tables = crate::store::Tables;
     fn tables(&self) -> &Self::Tables {
@@ -101,16 +99,18 @@ pub(crate) async fn restore(
     runtime: &crate::scheduler::Run,
     io: Io,
     ids: Option<Vec<String>>,
+    source: sync_runtime::realtime::ReadSource,
 ) -> Result<usize, JsValue> {
     runtime
         .engine
-        .restore_config(runtime, ids, |store| Adapter {
+        .restore_config(runtime, ids, |store, watch| Adapter {
             runtime: runtime.clone(),
             owners: runtime.io.owners(&store),
             store,
             io,
-            cipher: Default::default(),
-            authorization: Default::default(),
+            watch,
+            source,
+            fetch: Default::default(),
         })
         .await
 }

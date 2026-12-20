@@ -8,6 +8,5 @@ export * from "./remote-vault";
 export * from "./file-sync";
 export type {
   StorageRowSettingControls,
-  SyncDiagnosticsSettingControls,
   SyncRowSettingControls,
 } from "./shared";

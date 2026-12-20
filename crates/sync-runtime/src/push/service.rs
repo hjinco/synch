@@ -3,11 +3,13 @@
 pub use super::driver::Deferral;
 pub use super::run::{PushResult, Stale, StopReason};
 use super::{
-    Candidate, Prepared,
-    commit::{Action, Reply, Request, ServerRejection},
+    Candidate, Completion,
+    admission::Admission,
+    blocked::Reason,
+    commit::{Action, Published, Reply, ServerRejection},
     driver::{Driver, Step},
-    prepare,
     progress::Progress,
+    queue::Dispatch,
 };
 use futures_util::{
     FutureExt, StreamExt,
@@ -16,37 +18,30 @@ use futures_util::{
 };
 use std::{cell::RefCell, collections::HashMap, future::poll_fn, task::Poll};
 
-pub enum Open {
-    Deferred,
-    Retry,
-    Inspect(prepare::Input),
+pub(super) enum Work<I: Upload> {
+    Prepared(I::Pending),
+    // An unpolled preparation has no file resources to release.
+    Unopened,
+    Cancelled,
+    Complete(Outcome<I::Publication>),
 }
 
-pub enum Staged {
-    Ready,
-    Retry,
-    Quota,
-    Blocked,
-    TooLarge { stored_bytes: u64 },
-}
-
-enum Outcome {
-    Ready(Box<Request>),
+pub(super) enum Outcome<P> {
+    Ready(P),
     Retry,
     Deferred,
-    IncompatiblePath,
-    FileTooLarge,
+    Blocked(Reason),
     Quota,
 }
 
-impl Outcome {
-    fn prepared(&self) -> Prepared {
+impl<P> Outcome<P> {
+    fn completion(&self) -> Completion {
         match self {
-            Self::Ready(_) => Prepared::Ready,
-            Self::Retry => Prepared::Retry,
-            Self::Deferred => Prepared::Deferred,
-            Self::Quota => Prepared::Quota,
-            Self::IncompatiblePath | Self::FileTooLarge => Prepared::Blocked,
+            Self::Ready(_) => Completion::Ready,
+            Self::Retry => Completion::Retry,
+            Self::Deferred => Completion::Deferred,
+            Self::Quota => Completion::Quota,
+            Self::Blocked(_) => Completion::Blocked,
         }
     }
 }
@@ -58,40 +53,51 @@ struct Page<F> {
 
 // These futures borrow per-run resources and need no Send bound on Wasm.
 #[allow(async_fn_in_trait)]
-pub trait Upload {
+pub(super) trait FileIo {
     type File: Clone;
     type Error;
     fn invalid(message: &str) -> Self::Error;
     async fn authenticate(&self, file: &Self::File) -> Result<(), Self::Error>;
     fn mutation_id(&self, file: &Self::File) -> String;
-    async fn open(&self, file: &Self::File) -> Result<Open, Self::Error>;
-    async fn size(&self, file: &Self::File) -> Result<Option<u64>, Self::Error>;
-    async fn block(&self, file: &Self::File, bytes: Option<u64>) -> Result<(), Self::Error>;
-    async fn stage(
-        &self,
-        file: &Self::File,
-        plan: prepare::UploadPlan<'_>,
-    ) -> Result<Staged, Self::Error>;
     fn failed(&self, file: &Self::File, reason: &str) -> Result<(), Self::Error>;
     fn release(&self, file: &Self::File);
 }
 
+/// The queue owns task lifetimes and transfer slots. A protocol owns the
+/// work deferred to a slot and the proof required to submit a mutation.
+#[allow(async_fn_in_trait)]
+pub(super) trait Upload: FileIo + Sized {
+    type Pending;
+    type Publication: Published;
+    async fn stage(
+        &self,
+        id: &str,
+        file: &Self::File,
+        admission: &Admission,
+    ) -> Result<Work<Self>, Self::Error>;
+    async fn transfer(
+        &self,
+        file: &Self::File,
+        pending: Self::Pending,
+    ) -> Result<Work<Self>, Self::Error>;
+}
+
 /// A prepared file travels with the exact request used to match its reply.
-pub struct Submission<'a, F> {
-    pub file: &'a F,
-    pub request: &'a Request,
+pub(super) struct Submission<'a, I: Upload> {
+    pub file: &'a I::File,
+    pub publication: &'a I::Publication,
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Commit: Upload {
+pub(super) trait Commit: Upload {
     type Verification;
     async fn verify(
         &self,
-        files: &[Submission<'_, Self::File>],
+        files: &[Submission<'_, Self>],
     ) -> Result<(Vec<Option<Deferral>>, Self::Verification), Self::Error>;
     async fn send(
         &self,
-        files: &[Submission<'_, Self::File>],
+        files: &[Submission<'_, Self>],
         verification: Self::Verification,
     ) -> Result<Vec<Reply>, Self::Error>;
     fn forget(&self, id: &str) -> Result<(), Self::Error>;
@@ -108,7 +114,7 @@ pub trait Commit: Upload {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait QueueIo: Upload {
+pub(super) trait QueueIo: Upload {
     fn interrupted(&self) -> Result<bool, Self::Error>;
     fn memory_waiting(&self) -> Result<bool, Self::Error>;
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
@@ -180,17 +186,19 @@ type Job<'a, I> = LocalBoxFuture<
     'a,
     (
         String,
-        <I as Upload>::File,
-        Result<Outcome, <I as Upload>::Error>,
+        <I as FileIo>::File,
+        Result<Work<I>, <I as FileIo>::Error>,
     ),
 >;
 
 struct Workers<'a, I: QueueIo> {
     io: &'a I,
     progress: &'a Progress,
+    admission: &'a Admission,
     run: &'a RefCell<Driver>,
     waiting: HashMap<String, I::File>,
-    ready: HashMap<String, (I::File, Outcome)>,
+    prepared: HashMap<String, (I::File, I::Pending)>,
+    ready: HashMap<String, (I::File, Outcome<I::Publication>)>,
     jobs: FuturesUnordered<Job<'a, I>>,
     timer: Option<LocalBoxFuture<'a, ()>>,
     expired: bool,
@@ -201,7 +209,27 @@ impl<'a, I: QueueIo> Workers<'a, I> {
     fn start(&mut self) -> Result<(), I::Error> {
         let io = self.io;
         let progress = self.progress;
+        let admission = self.admission;
         let interrupt = io.interrupted()?;
+        let run = self.run;
+        let dispatch = run.borrow_mut().dispatch(interrupt);
+        for action in dispatch {
+            let (Dispatch::Upload(id) | Dispatch::Release(id)) = &action;
+            let (file, pending) = self
+                .prepared
+                .remove(id)
+                .ok_or_else(|| I::invalid("Missing prepared upload"))?;
+            match action {
+                Dispatch::Upload(id) => self.jobs.push(
+                    async move {
+                        let result = batch::upload(io, run, &id, &file, pending).await;
+                        (id, file, result)
+                    }
+                    .boxed_local(),
+                ),
+                Dispatch::Release(_) => io.release(&file),
+            }
+        }
         for id in self.run.borrow_mut().workers(interrupt) {
             let file = self
                 .waiting
@@ -209,7 +237,7 @@ impl<'a, I: QueueIo> Workers<'a, I> {
                 .ok_or_else(|| I::invalid("Missing push candidate"))?;
             self.jobs.push(
                 async move {
-                    let result = batch::prepare(io, &id, &file, progress).await;
+                    let result = batch::prepare(io, &id, &file, progress, admission).await;
                     (id, file, result)
                 }
                 .boxed_local(),
@@ -227,6 +255,9 @@ impl<'a, I: QueueIo> Workers<'a, I> {
                 self.expired = true;
                 return Poll::Ready(Ok(()));
             }
+            if !self.admission.stopped() && self.io.interrupted()? {
+                self.admission.stop();
+            }
             let Poll::Ready(Some((id, file, result))) = self.jobs.poll_next_unpin(cx) else {
                 // Polling can queue a memory reservation without completing a job.
                 // Only the outer driver can commit ready files to unblock it.
@@ -235,22 +266,32 @@ impl<'a, I: QueueIo> Workers<'a, I> {
                 }
                 return Poll::Pending;
             };
-            let outcome = match result {
-                Ok(value) => value,
+            match result {
+                Ok(Work::Unopened) => self.run.borrow_mut().cancelled(&id).map_err(I::invalid)?,
+                Ok(Work::Cancelled) => {
+                    self.io.release(&file);
+                    self.run.borrow_mut().cancelled(&id).map_err(I::invalid)?;
+                }
+                Ok(Work::Prepared(pending)) => {
+                    self.prepared.insert(id.clone(), (file, pending));
+                    self.run.borrow_mut().prepared(&id).map_err(I::invalid)?;
+                }
+                Ok(Work::Complete(outcome)) => {
+                    let completion = outcome.completion();
+                    self.ready.insert(id.clone(), (file, outcome));
+                    self.run
+                        .borrow_mut()
+                        .ready(id, completion)
+                        .map_err(I::invalid)?;
+                    if self.timer.is_none() && !self.expired {
+                        self.timer = Some(self.io.delay(100))
+                    }
+                }
                 Err(e) => {
                     self.io.release(&file);
                     self.io.failed(&file, "prepare_failed")?;
                     return Poll::Ready(Err(e));
                 }
-            };
-            let prepared = outcome.prepared();
-            self.ready.insert(id.clone(), (file, outcome));
-            self.run
-                .borrow_mut()
-                .ready(id, prepared)
-                .map_err(I::invalid)?;
-            if self.timer.is_none() && !self.expired {
-                self.timer = Some(self.io.delay(100))
             }
             Poll::Ready(self.start())
         })
@@ -271,26 +312,33 @@ impl<'a, I: QueueIo> Workers<'a, I> {
                 Either::Right((Err(e), _)) => e,
             };
             self.failure = Some(error);
-            self.release_ready();
+            self.release_queued();
             return work.await;
         }
     }
-    fn release_ready(&mut self) {
+    fn release_queued(&mut self) {
         self.timer = None;
+        for (_, (file, _)) in self.prepared.drain() {
+            self.io.release(&file)
+        }
         for (_, (file, _)) in self.ready.drain() {
             self.io.release(&file)
         }
     }
     async fn drain(&mut self) {
-        self.release_ready();
+        // Joining a lazy future must not start a new request after failure.
+        self.admission.stop();
+        self.release_queued();
         self.waiting.clear();
-        while let Some((_, file, _)) = self.jobs.next().await {
-            self.io.release(&file)
+        while let Some((_, file, result)) = self.jobs.next().await {
+            if !matches!(result, Ok(Work::Unopened)) {
+                self.io.release(&file)
+            }
         }
     }
 }
 
-pub struct PushService {
+pub(super) struct PushService {
     driver: Driver,
 }
 impl PushService {
@@ -299,18 +347,25 @@ impl PushService {
             driver: Driver::new(cursor, priority, workers),
         }
     }
+    pub(super) fn admission(&self) -> std::rc::Rc<Admission> {
+        self.driver.admission()
+    }
+
     pub async fn push_pending<I: QueueIo + Commit>(
         self,
         io: &I,
         rescan: impl AsyncFn() -> Result<(), I::Error>,
     ) -> Result<PushResult, I::Error> {
+        let admission = self.admission();
         let run = RefCell::new(self.driver);
         let progress = Progress::default();
         let mut workers = Workers {
             io,
             progress: &progress,
+            admission: &admission,
             run: &run,
             waiting: HashMap::new(),
+            prepared: HashMap::new(),
             ready: HashMap::new(),
             jobs: FuturesUnordered::new(),
             timer: None,
@@ -369,7 +424,7 @@ impl PushService {
                             let d = run.borrow();
                             (d.ids(), d.prefix())
                         };
-                        let mut batch: Batch<I::File> = vec![];
+                        let mut batch: Batch<I> = vec![];
                         for id in ids {
                             let (file, outcome) = workers
                                 .ready

@@ -2,7 +2,7 @@ import { testPull } from "../support/operations";
 import * as crypto from "node:crypto";
 import { decryptSyncBlob } from "../support/crypto";
 import { encodeBase64 } from "@synch/vault-crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
 import {
@@ -80,8 +80,8 @@ describe("interrupted download recovery", () => {
     Object.assign(t.adapter, {
       statFile: async (name: string) => ({ size: await t.adapter.getFileSize(name), ...times }),
     });
-    const put = t.store.textMerges.put.bind(t.store.textMerges);
-    vi.spyOn(t.store.textMerges, "put").mockImplementationOnce(async intent => {
+    const put = t.store.fileWriteJournal.put.bind(t.store.fileWriteJournal);
+    vi.spyOn(t.store.fileWriteJournal, "put").mockImplementationOnce(async intent => {
       await put(intent);
       const hash = t.runtime.hashAndReturnBytes.bind(t.runtime);
       vi.spyOn(t.runtime, "hashAndReturnBytes").mockImplementationOnce(async bytes => {
@@ -93,7 +93,7 @@ describe("interrupted download recovery", () => {
     await t.service().pullOnce(t.session());
     expect(times[field]).toBe(2);
     expect([...t.adapter.files.keys()].map(name => t.adapter.text(name))).toContain("replaced");
-    expect(await t.store.textMerges.listEntryIds()).toEqual([]);
+    expect(await t.store.fileWriteJournal.listEntryIds()).toEqual([]);
   });
 
   it("backs up a large attachment and preserves a concurrent edit", async () => {
@@ -104,7 +104,7 @@ describe("interrupted download recovery", () => {
     await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
     expect(write).toHaveBeenCalledOnce();
     expect(read).toHaveBeenCalled();
-    const intent = await t.store.textMerges.get("entry");
+    const intent = await t.store.fileWriteJournal.get("entry");
     if (intent?.kind !== "download" || !(intent.source?.ciphertext instanceof Uint8Array)) {
       throw new Error("Expected encrypted source backup");
     }
@@ -119,15 +119,78 @@ describe("interrupted download recovery", () => {
     const path = "picture.bin";
     const t = await fixture(path);
     await t.interruptDownload();
-    const intent = await t.store.textMerges.get("entry");
+    const intent = await t.store.fileWriteJournal.get("entry");
     if (intent?.kind !== "download" || !(intent.target.ciphertext instanceof Uint8Array)) {
       throw new Error("Expected binary recovery ciphertext");
     }
-    await t.store.textMerges.put({
+    await t.store.fileWriteJournal.put({
       ...intent, target: { ...intent.target, ciphertext: encodeBase64(intent.target.ciphertext) },
     });
     await t.service().recoverPendingWrites();
     expect(t.adapter.text(path)).toBe(remote);
-    expect(await t.store.textMerges.listEntryIds()).toEqual([]);
+    expect(await t.store.fileWriteJournal.listEntryIds()).toEqual([]);
+  });
+});
+
+describe("host-managed attachment replacement", () => {
+  const path = "picture.bin";
+
+  it("journals only digests and releases the original after the database commits", async () => {
+    const t = await attachment(path, encode("original"));
+    const write = vi.spyOn(t.adapter, "writeBinary");
+    const targetHash = await hashText(remote);
+    const put = vi.spyOn(t.store.fileWriteJournal, "put");
+    const order: string[] = [];
+    Object.assign(t.adapter, {
+      recoverInterruptedWrites: async () => { order.push("recover"); },
+      replaceAttachment: async (op: string, name: string, expected: string, target: string, bytes: Uint8Array) => {
+        order.push("capture");
+        expect([name, expected, target]).toEqual([path, t.hash, targetHash]);
+        expect(bytes).toEqual(encode(remote));
+        const intent = await t.store.fileWriteJournal.get("entry");
+        expect(intent).toMatchObject({ kind: "download", capturedHash: t.hash, journalId: op, source: null });
+        if (intent?.kind !== "download") throw new Error("Missing download intent");
+        expect(intent.target.ciphertext).toBeUndefined();
+        t.adapter.files.set(path, bytes.slice());
+        return true;
+      },
+      finishReplacement: async (op: string) => {
+        order.push("commit");
+        expect(await t.store.getEntryById("entry")).toMatchObject({ revision: 3, hash: targetHash });
+        expect(await t.store.fileWriteJournal.get("entry")).toMatchObject({ journalId: op });
+      },
+    });
+    await t.service().pullOnce(t.session());
+    expect(order).toEqual(["recover", "capture", "commit"]);
+    expect(write).not.toHaveBeenCalled();
+    expect(put).toHaveBeenCalledOnce();
+    expect(await t.store.fileWriteJournal.listEntryIds()).toEqual([]);
+  });
+
+  it.each(["original", remote, partial, "later edit"])("reconciles a host-restored file without writing it again (%s)", async value => {
+    const t = await attachment(path, encode("original"));
+    const write = vi.spyOn(t.adapter, "writeBinary");
+    const finish = vi.fn();
+    let captured = false;
+    Object.assign(t.adapter, {
+      recoverInterruptedWrites: async () => {
+        if (captured) t.adapter.files.set(path, encode(value));
+      },
+      replaceAttachment: async () => {
+        captured = true;
+        t.adapter.files.delete(path);
+        throw new Error("interrupted capture");
+      },
+      finishReplacement: finish,
+    });
+    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted capture");
+    expect(await t.store.fileWriteJournal.listEntryIds()).toEqual(["entry"]);
+    await t.service().recoverPendingWrites();
+    expect(t.adapter.text(path)).toBe(value);
+    expect(await t.store.fileWriteJournal.listEntryIds()).toEqual([]);
+    expect((await t.store.getEntryById("entry"))?.revision).toBe(value === remote ? 3 : 2);
+    expect(await t.store.getCursor()).toBe(0);
+    expect(write).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
   });
 });

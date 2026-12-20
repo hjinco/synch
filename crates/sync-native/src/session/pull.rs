@@ -12,8 +12,8 @@ use sync_runtime::{
         *,
     },
     realtime,
-    vault::{self, Writer},
 };
+use sync_vault_io::Writer;
 pub struct Pull {
     pub(super) run: Run,
     pub(super) socket: Socket,
@@ -28,8 +28,14 @@ impl PullPlatform for Pull {
     type Store = Store;
     type Content = Download;
     type Target = Target;
+    fn socket(&self) -> &Socket {
+        &self.socket
+    }
     fn options(&self) -> Options {
-        Options::new(true, true, None, None)
+        Options {
+            capture_replacements: true,
+            ..Options::new(true, true, None, None)
+        }
     }
     async fn authorize(&self) -> Result<String> {
         self.run.access.token().await?;
@@ -55,7 +61,13 @@ impl PullPlatform for Pull {
     }
     fn content(&self, f: &PullFiles<Run>, vault: String) -> Result<Download> {
         Ok(Io {
-            context: self.run.live.blob_transfers(vault, f.policy.clone()),
+            context: content::DownloadContext {
+                vault,
+                downloads: self
+                    .run
+                    .live
+                    .pull_downloads(&self.socket, f.policy.clone())?,
+            },
             run: self.run.clone(),
         })
     }
@@ -169,13 +181,13 @@ impl Apply for Target {
         self.slot.hash(p).await
     }
     async fn remove(&self, p: &str) -> Result<bool> {
-        vault::remove(&self.policy.host.vault, p).await
+        sync_vault_io::remove(&self.policy.host.vault, p).await
     }
     async fn move_file(&self, a: &str, b: &str) -> Result<()> {
-        vault::rename(&self.policy.host.vault, a, b).await
+        sync_vault_io::rename(&self.policy.host.vault, a, b).await
     }
     async fn respell(&self, a: &str, b: &str) -> Result<()> {
-        vault::respell(&self.policy.host.vault, a, b).await
+        sync_vault_io::respell(&self.policy.host.vault, a, b).await
     }
     async fn only_child(&self, p: &str) -> Result<bool> {
         let path = self.policy.host.vault.path(p)?.canonicalize()?;
@@ -209,7 +221,7 @@ impl Apply for Target {
         self.policy.host.engine.event_gate()
     }
     fn writable(&self, p: &str) -> Result<()> {
-        vault::writable(&self.policy.host.vault, p)
+        sync_vault_io::writable(&self.policy.host.vault, p)
     }
     fn event(&self, file: &FileEvent, status: FileStatus<'_>) -> Result<()> {
         if let Some(observer) = &self.policy.host.observer {

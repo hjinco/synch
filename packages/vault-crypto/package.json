@@ -8,10 +8,10 @@
     "./*": "./src/*.ts"
   },
   "scripts": {
-    "test": "vitest --config vitest.config.mts",
-    "typecheck": "tsc --noEmit --skipLibCheck"
+    "test": "bun test --preload ../../scripts/test-setup.mjs --isolate ./src",
+    "typecheck": "bun check --noEmit --skipLibCheck"
   },
   "devDependencies": {
-    "vitest": "^5.1.2"
+    "bun-types": "1.5.0"
   }
 }

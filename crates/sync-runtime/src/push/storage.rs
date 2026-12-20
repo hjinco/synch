@@ -1,9 +1,8 @@
 //! Push reads typed entry projections. The store retains the original state
 //! for a conditional write while acceptance only sees the fields it needs.
 use super::{acceptance::Write, ports::AcceptanceStore, workspace::*};
-use crate::{
-    mutation::{Row, Update},
-    store::{self, Lookup, Mutation, Op, PushWrite, Reconcile, StateInput, StateRow, Tables},
+use sync_vault_store::{
+    self as store, Lookup, Mutation, Op, PushWrite, Row, StateInput, StateRow, Tables, Update,
 };
 
 #[allow(async_fn_in_trait)]
@@ -12,11 +11,11 @@ pub trait Backend: store::RemoteWrites {
     fn entries(&self) -> &impl Tables<Error: Into<Self::Error>>;
 
     async fn pending_mutation(&self, id: &str) -> Result<Option<Mutation>, Self::Error> {
-        Ok(store::by_id(self.entries(), id)
-            .await
-            .map_err(Into::into)?
-            .and_then(|r| r.pending())
-            .map(Into::into))
+        let record = store::by_id(self.entries(), id).await.map_err(Into::into)?;
+        if record.as_ref().is_some_and(store::Record::has_v3) {
+            return Err(Self::invalid("Cannot dispatch v3 state via legacy sync"));
+        }
+        Ok(record.and_then(|r| r.pending()).map(Into::into))
     }
 
     async fn pending_page(
@@ -31,6 +30,9 @@ pub trait Backend: store::RemoteWrites {
         let rows = store::read_checked(self.entries(), &[lookup])
             .await
             .map_err(Into::into)?;
+        if rows.iter().flatten().any(store::Record::has_v3) {
+            return Err(Self::invalid("Cannot dispatch v3 state via legacy sync"));
+        }
         Ok(rows
             .into_iter()
             .flatten()
@@ -97,8 +99,9 @@ impl<B: Backend> Entries for B {
         self.run(Op::ClearLocal(id.into())).await.map(drop)
     }
     async fn apply(&self, update: Update) -> Result<(), B::Error> {
-        let update = Reconcile::from(&update);
-        self.run(Op::Reconcile(vec![update])).await.map(drop)
+        self.run(crate::mutation::reconcile([update]))
+            .await
+            .map(drop)
     }
     async fn replace(
         &self,
@@ -108,14 +111,9 @@ impl<B: Backend> Entries for B {
         local: Option<Row>,
     ) -> Result<(), B::Error> {
         identity.apply(&mut original);
-        self.run(Op::Reconcile(vec![Reconcile {
-            entry_id: id.into(),
-            local,
-            dirty: Some(Some(original)),
-            ..Default::default()
-        }]))
-        .await
-        .map(drop)
+        self.run(Op::replace_pending(id, local, original))
+            .await
+            .map(drop)
     }
 }
 
@@ -156,7 +154,7 @@ fn next_state(original: Option<&StateRow>, write: Write) -> Result<StateInput, &
 pub(super) struct BatchStore<'a, S: Backend> {
     pub check_store: &'a dyn Fn() -> Result<(), S::Error>,
     pub tables: &'a S,
-    pub blobs: crate::store::RemoteBlobs<S::Bytes>,
+    pub blobs: sync_vault_store::RemoteBlobs<S::Bytes>,
 }
 impl<S: Backend> AcceptanceStore for BatchStore<'_, S> {
     type Error = S::Error;
@@ -168,7 +166,7 @@ impl<S: Backend> AcceptanceStore for BatchStore<'_, S> {
             .flatten()
             .filter_map(|state| state.local.as_ref()?.local_size)
         {
-            if size.fract() != 0.0 || !(0.0..=crate::MAX_SAFE_INTEGER as f64).contains(&size) {
+            if !sync_platform::is_safe_size(size) {
                 return Err(S::invalid("Invalid push entry data: invalid localSize"));
             }
         }

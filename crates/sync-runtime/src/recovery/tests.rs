@@ -1,11 +1,47 @@
+mod decisions;
 use super::*;
-use crate::{
-    local_fixture::*,
-    mutation::{Row, Update},
-};
-use futures_util::FutureExt;
+use crate::local_fixture::*;
+use crate::test_support::run_immediate;
 use serde_json::json;
 use std::cell::Cell;
+use sync_vault_store::{Row, Update};
+
+/// Decode the metadata fixtures into the same decisions used by journal replay.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    #[serde(flatten)]
+    entries: EntryState,
+    intent: Intent,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Intent {
+    Download(DownloadMetadata),
+    Merge(MergeMetadata),
+}
+
+enum Recovery {
+    Done,
+    Download(Download),
+    Merge(Merge),
+}
+
+impl Snapshot {
+    fn start(self) -> Recovery {
+        match self.intent {
+            Intent::Download(intent) => self
+                .entries
+                .download(intent)
+                .map_or(Recovery::Done, Recovery::Download),
+            Intent::Merge(intent) => self
+                .entries
+                .merge(intent)
+                .map_or(Recovery::Done, Recovery::Merge),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Journal {
@@ -119,16 +155,42 @@ impl MergeIo for Journal {
 fn base() -> Row {
     row("a", "a.md", Some(3))
 }
-fn download(renamed: bool) -> Download {
-    let snapshot: Snapshot =
-    serde_json::from_value(json!({"remoteRevision":2,"local":{"path":if renamed{"b.md"}else{"a.md"},"deleted":false},
-        "pending":{"mutationId":"new","op":"upsert","baseRevision":2,"hash":"old"},
-        "intent":{"kind":"download","installedPath":"a.md","revision":3,"sourceHash":"old","targetHash":"same"}})).unwrap();
-    let Recovery::Download(run) = snapshot.start() else {
-        panic!("expected download")
-    };
-    run
+impl Journal {
+    fn replay_download(&self, path: &str) -> Result<ReplayOutcome> {
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "remoteRevision": 2,
+            "local": {"path": path, "deleted": false},
+            "pending": {"mutationId": "new", "op": "upsert", "baseRevision": 2, "hash": "old"},
+            "intent": {
+                "kind": "download", "installedPath": "a.md", "revision": 3,
+                "sourceHash": "old", "targetHash": "same"
+            }
+        }))
+        .unwrap();
+        let Recovery::Download(run) = snapshot.start() else {
+            panic!("expected download")
+        };
+        run_immediate(replay_download(self, &base(), run))
+    }
+
+    fn replay_merge(&self) -> Result<ReplayOutcome> {
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "remoteRevision": 2,
+            "pending": {"mutationId": "original", "op": "upsert", "baseRevision": 2, "hash": "old"},
+            "intent": {
+                "kind": "merge", "path": "a.md", "revision": 3, "baseBlobId": "blob-a",
+                "sourceMutationId": "original", "sourceHash": "old", "mergedHash": "merged",
+                "installed": false, "staged": true, "keepSource": false
+            }
+        }))
+        .unwrap();
+        let Recovery::Merge(run) = snapshot.start() else {
+            panic!("expected merge")
+        };
+        run_immediate(replay_merge(self, &base(), run))
+    }
 }
+
 #[test]
 fn renamed_download_queues_repaired_content_against_incoming_revision() {
     let io = Journal {
@@ -136,12 +198,7 @@ fn renamed_download_queues_repaired_content_against_incoming_revision() {
         repair: true,
         ..Default::default()
     };
-    assert!(
-        replay_download(&io, &base(), download(true))
-            .now_or_never()
-            .unwrap()
-            .unwrap()
-    );
+    assert_eq!(io.replay_download("b.md"), Ok(ReplayOutcome::Resolved));
     assert_eq!(
         *io.log.calls.borrow(),
         [
@@ -161,12 +218,7 @@ fn binary_repair_moves_the_live_file_before_creation_and_discards_stage_last() {
         binary: true,
         ..Default::default()
     };
-    assert!(
-        replay_download(&io, &base(), download(true))
-            .now_or_never()
-            .unwrap()
-            .unwrap()
-    );
+    assert_eq!(io.replay_download("b.md"), Ok(ReplayOutcome::Resolved));
     assert_eq!(
         &io.log.calls.borrow()[..5],
         ["disk", "inspect", "move", "create", "discard"]
@@ -178,12 +230,7 @@ fn excluded_rename_keeps_the_journal_without_touching_disk() {
         excluded: true,
         ..Default::default()
     };
-    assert!(
-        !replay_download(&io, &base(), download(true))
-            .now_or_never()
-            .unwrap()
-            .unwrap()
-    );
+    assert_eq!(io.replay_download("b.md"), Ok(ReplayOutcome::Deferred));
     assert!(io.log.calls.borrow().is_empty());
 }
 #[test]
@@ -192,12 +239,7 @@ fn independent_save_stops_download_replay_before_install_or_cleanup_of_dirty_sta
         hash: Cell::new(Some("edit")),
         ..Default::default()
     };
-    assert!(
-        replay_download(&io, &base(), download(false))
-            .now_or_never()
-            .unwrap()
-            .unwrap()
-    );
+    assert_eq!(io.replay_download("a.md"), Ok(ReplayOutcome::Resolved));
     assert_eq!(*io.log.calls.borrow(), ["disk", "check"]);
 }
 #[test]
@@ -208,12 +250,7 @@ fn failed_rebase_never_clears_or_notifies() {
         ..Default::default()
     };
     io.log.fail.set(true);
-    assert_eq!(
-        replay_download(&io, &base(), download(true))
-            .now_or_never()
-            .unwrap(),
-        Err("locked")
-    );
+    assert_eq!(io.replay_download("b.md"), Err("locked"));
     assert_eq!(io.log.calls.borrow().last().unwrap(), "remote");
 }
 #[test]
@@ -225,10 +262,7 @@ fn preserve_rechecks_disk_after_copy_including_a_concurrent_deletion() {
             ..Default::default()
         };
         assert!(
-            preserve(&io, &base(), "a.md", "merged", Some("old".into()))
-                .now_or_never()
-                .unwrap()
-                .unwrap()
+            run_immediate(preserve(&io, &base(), "a.md", "merged", Some("old".into()))).unwrap()
         );
         if latest == Some("same") {
             assert_eq!(*io.log.calls.borrow(), ["copy", "disk", "installed"]);
@@ -248,18 +282,7 @@ fn repaired_merge_is_marked_before_commit_otherwise_rebase_the_live_edit() {
             repair,
             ..Default::default()
         };
-        let snapshot: Snapshot = serde_json::from_value(json!({"remoteRevision":2,
-            "pending":{"mutationId":"original","op":"upsert","baseRevision":2,"hash":"old"},
-            "intent":{"kind":"merge","path":"a.md","revision":3,"baseBlobId":"blob-a","sourceMutationId":"original","sourceHash":"old","mergedHash":"merged","installed":false,"staged":true,"keepSource":false}})).unwrap();
-        let Recovery::Merge(run) = snapshot.start() else {
-            panic!("expected merge")
-        };
-        assert!(
-            replay_merge(&io, &base(), run)
-                .now_or_never()
-                .unwrap()
-                .unwrap()
-        );
+        assert_eq!(io.replay_merge(), Ok(ReplayOutcome::Resolved));
         let expected = if repair {
             vec![
                 "disk", "repair", "backup", "replace", "mark", "commit", "notify",

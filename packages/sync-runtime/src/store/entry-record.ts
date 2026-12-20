@@ -1,3 +1,4 @@
+import type { RevisionInfo } from "./entries";
 import type {
   CachedSyncBlobRow,
   PendingMutationBlockedReason,
@@ -11,7 +12,7 @@ export type PendingMutationOp = PendingMutationRow["op"];
 /**
  * Denormalized per-entry persistence record stored by the sync store
  * adapters (Dexie in the Obsidian plugin, SQLite in the CLI). Rust owns its
- * layout and every transition. See `crates/sync-runtime/src/store`.
+ * layout and every transition. See `crates/sync-vault-store/src`.
  */
 export interface EntryRecord {
   entryId: string;
@@ -19,6 +20,7 @@ export interface EntryRecord {
   remoteKnown: boolean;
   remotePath: string | null;
   remoteRevision: number;
+  remoteV3?: RevisionInfo;
   remoteBlobId: string | null;
   remoteHash: string | null;
   remoteDeleted: boolean;
@@ -26,12 +28,14 @@ export interface EntryRecord {
 
   basePath: string | null;
   baseRevision: number;
+  baseV3?: RevisionInfo;
   baseBlobId: string | null;
   baseHash: string | null;
   baseDeleted: boolean;
 
   localKnown: boolean;
   localPath: string | null;
+  localV3?: RevisionInfo;
   localBlobId: string | null;
   localHash: string | null;
   localDeleted: boolean;
@@ -47,8 +51,10 @@ export interface EntryRecord {
   pendingBlockedEncryptedSizeBytes: number | null;
   pendingBlockedMaxFileSizeBytes: number | null;
   pendingBaseRevision: number | null;
+  pendingBaseV3?: RevisionInfo;
   pendingBaseBlobId: string | null;
   pendingBaseHash: string | null;
+  pendingV3?: RevisionInfo;
   pendingBlobId: string | null;
   pendingHash: string | null;
   pendingEncryptedMetadata: string | null;
@@ -67,8 +73,6 @@ export interface BlobRecord extends CachedSyncBlobRow {
   role: SyncBlobRole;
   refEntryId: string | null;
 }
-
-export { createEmptyEntryRecord } from "../wasm/bindings.js";
 
 export function toBlobRecord(blob: CachedSyncBlobRow): BlobRecord {
   return {

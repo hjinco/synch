@@ -10,7 +10,7 @@ import {
   type EntryLookup,
   type EntryReads,
   type SyncStore,
-  type TextMergeJournal,
+  type FileWriteJournal,
 } from "@synch/sync-runtime/store";
 
 type TestSyncEntryInput = Omit<SyncEntryRow, "localMtime" | "localSize"> &
@@ -24,20 +24,20 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
   private connection: SyncConnection | null = null;
   private readonly entries = new Map<string, EntryRecord>();
   private readonly deferred = new Map<string, DeferredSyncFile>();
-  private readonly mergeIntents = new Map<string, PullWriteIntent>();
+  private readonly writeIntents = new Map<string, PullWriteIntent>();
   private readonly blobs = new Map<string, CachedSyncBlobRow>();
-  readonly textMerges: TextMergeJournal = {
-    get: async (id) => structuredClone(this.mergeIntents.get(id)),
-    listEntryIds: async () => [...this.mergeIntents.keys()],
-    put: async (intent) => { this.mergeIntents.set(intent.entryId, structuredClone(intent)); },
-    remove: async (id) => { this.mergeIntents.delete(id); },
+  readonly fileWriteJournal: FileWriteJournal = {
+    get: async (id) => structuredClone(this.writeIntents.get(id)),
+    listEntryIds: async () => [...this.writeIntents.keys()],
+    put: async (intent) => { this.writeIntents.set(intent.entryId, structuredClone(intent)); },
+    remove: async (id) => { this.writeIntents.delete(id); },
   };
   readonly deferredFiles: DeferredSyncFileStore = {
     get: async (id) => this.deferred.get(id),
     getMany: async (ids) => ids.map((id) => this.deferred.get(id)),
     list: async () => [...this.deferred.values()].map((file) => ({ ...file })),
-    put: async (files) => {
-      await this.deferEntries(files);
+    put: async (files, preserveSource) => {
+      if (!preserveSource) await this.deferEntries(files);
       for (const file of files) this.deferred.set(file.entryId, { ...file });
     },
     remove: async (ids) => { for (const id of ids) this.deferred.delete(id); },
@@ -81,12 +81,28 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
     return lookups.map((lookup) => this.lookup(lookup));
   }
 
+  private readonly uploads = new Map<string, Map<string, string>>();
+
+  async readUploadPart(entryId: string, mutation: string, part: string) {
+    return this.uploads.get(JSON.stringify([entryId, mutation]))?.get(part) ?? null;
+  }
+
+  async writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string) {
+    const key = JSON.stringify([entryId, mutation]);
+    const rows = this.uploads.get(key) ?? new Map<string, string>();
+    if (this.entries.get(entryId)?.pendingMutationId !== mutation || (rows.get(part) ?? null) !== expected) return false;
+    rows.set(part, value);
+    this.uploads.set(key, rows);
+    return true;
+  }
+
   async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
     const writes = decide(
       reads.entries.map((lookup) => this.lookup(lookup)),
       reads.blobs.map((id) => this.blobs.get(id)?.hash ?? null),
     );
     if (!writes) return false;
+    for (const key of writes.retireUploads ?? []) this.uploads.delete(JSON.stringify(key));
     for (const id of writes.remove) this.entries.delete(id);
     for (const row of writes.put) this.entries.set(row.entryId, structuredClone(row));
     for (const blob of writes.blobs) this.blobs.set(blob.blobId, cloneBlob(blob));
@@ -121,6 +137,11 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
     const rows = [...this.entries.values()];
     const where = (match: (row: EntryRecord) => boolean) => rows.filter(match).map((row) => structuredClone(row));
     if (lookup === "all") return where(() => true);
+    if ("installing" in lookup) {
+      const { after, limit } = lookup.installing;
+      return where(row => row.entryId > after && row.remoteKnown && row.remoteV3 != null && row.remoteRevision > row.baseRevision)
+        .sort((a, b) => a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0).slice(0, limit);
+    }
     if ("id" in lookup) return where((row) => row.entryId === lookup.id);
     if ("localPath" in lookup) return where((row) => row.localPathKey === lookup.localPath);
     if ("remotePath" in lookup) return where((row) => row.remotePathKey === lookup.remotePath);
@@ -128,8 +149,11 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
     if ("blocked" in lookup) {
       return where((row) => row.pendingStatus === "blocked" && row.pendingBlockedReason === lookup.blocked);
     }
-    const { limit, exclude } = lookup.pending;
-    const pending = where((row) => row.pendingStatus === "pending" && !exclude.includes(row.entryId))
+    const blocked = "sizeBlocked" in lookup;
+    const { limit, exclude } = blocked ? lookup.sizeBlocked : lookup.pending;
+    const pending = where((row) => !exclude.includes(row.entryId) && (blocked
+      ? row.pendingStatus === "blocked" && (row.pendingBlockedReason ?? "file_too_large") === "file_too_large"
+      : row.pendingStatus === "pending"))
       .sort((a, b) => (a.pendingCreatedAt ?? 0) - (b.pendingCreatedAt ?? 0) ||
         (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0));
     return limit === null ? pending : pending.slice(0, limit);

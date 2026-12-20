@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import {
   buttonTexts,
@@ -56,14 +56,12 @@ async function openDeletedFiles(files: SynchDeletedFile[], overrides: Partial<Sy
 describe("SynchSettingTab remote vault settings", () => {
   beforeEach(resetObsidianMocks);
 
-  it("shows a remote vault management button after connection", () => {
-    openConnectedSettingsTab();
-    expect(buttonTexts()).toContain(t("vault.manageRemote"));
-  });
-
   it("only offers create, connect, and sign out before connection", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true });
+    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
     expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
+    expect(getSettingNames()).not.toContain(t("vault.manage"));
+    expect(getSettingNames()).not.toContain(t("vault.setting"));
+    expect(getSettingNames()).not.toContain(t("deleted.header"));
     expect(getSettingNames()).not.toContain(t("fileSync.header"));
     expect(getSettingNames()).not.toContain(t("subscription.label"));
     expect(getSettingNames()).not.toContain(t("diagnostics.header"));
@@ -82,31 +80,13 @@ describe("SynchSettingTab remote vault settings", () => {
     expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
   });
 
-  it("shows vault management and sync connection controls only after connection", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
-
-    expect(getSettingNames()).not.toContain(t("vault.manage"));
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
-
-    resetObsidianMocks();
-
+  it("shows management, disconnect and deleted file controls after connection", () => {
     openConnectedSettingsTab();
 
     expect(getSettingNames()).toContain(t("vault.manage"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
+    expect(buttonTexts()).toContain(t("vault.manageRemote"));
     expect(buttonTexts()).toContain(t("sync.disconnect"));
-  });
-
-  it("shows deleted file restore controls only for connected vaults", () => {
-    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
-
-    expect(getSettingNames()).not.toContain(t("deleted.header"));
-    expect(buttonTexts()).not.toContain(t("vault.viewDeletedFiles"));
-
-    resetObsidianMocks();
-
-    openConnectedSettingsTab();
-
     expect(getSettingNames()).toContain(t("deleted.header"));
     expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
   });
@@ -132,6 +112,49 @@ describe("SynchSettingTab remote vault settings", () => {
     await clickModalButton(t("deleted.restoreSelectedCount", { count: 1 }));
 
     expect(restoreDeletedFiles).toHaveBeenCalledWith([readyFile()]);
+  });
+
+  it("identifies failed files and clears the errors after a successful retry", async () => {
+    const restoreDeletedFiles = vi.fn<SynchSettingsController["restoreDeletedFiles"]>()
+      .mockResolvedValueOnce({
+        restored: 1,
+        failures: [{ entryId: otherFile().entryId, message: "Path occupied" }],
+      })
+      .mockResolvedValueOnce({ restored: 1, failures: [] });
+    await openDeletedFiles([readyFile(), otherFile()], { restoreDeletedFiles });
+    await getToggleComponents().slice(-3)[0]?.change(true);
+    await clickModalButton(t("deleted.restoreSelectedCount", { count: 2 }));
+
+    const error = "Notes/other.md — Path occupied";
+    expect(getCreatedElementTexts()).toContain(error);
+    expect(getCreatedElementTexts()).not.toContain("Notes/ready.md — Path occupied");
+    const start = getCreatedElementTexts().length;
+    await findLatestButton(t("deleted.restoreSelectedCount", { count: 1 }))?.click();
+    await nextTask();
+    expect(restoreDeletedFiles).toHaveBeenLastCalledWith([otherFile()]);
+    expect(getCreatedElementTexts().slice(start)).not.toContain(error);
+  });
+
+  it("keeps the restore error for a file no longer listed until manual refresh", async () => {
+    let files = [readyFile()];
+    await openDeletedFiles(files, {
+      listDeletedFiles: async () => ({ files, hasMore: false, nextBefore: null }),
+      restoreDeletedFiles: async () => {
+        files = [];
+        return { restored: 0, failures: [{ entryId: readyFile().entryId, message: "Sync again" }] };
+      },
+    });
+    await getToggleComponents().at(-1)?.change(true);
+    await clickModalButton(t("deleted.restoreSelectedCount", { count: 1 }));
+
+    const error = "Notes/ready.md — Sync again";
+    expect(getCreatedElementTexts()).toContain(error);
+    const start = getCreatedElementTexts().length;
+    await findLatestButton(t("refresh"))?.click();
+    await nextTask();
+    const refreshed = getCreatedElementTexts().slice(start);
+    expect(refreshed).toContain(t("deleted.empty"));
+    expect(refreshed).not.toContain(error);
   });
 
   it("toggles all loaded deleted files from the modal", async () => {
@@ -211,6 +234,20 @@ describe("SynchSettingTab remote vault settings", () => {
     await nextTask();
 
     expect(purgeDeletedFiles).not.toHaveBeenCalled();
+  });
+
+  it("keeps pagination available when no deletion on the first page can be opened", async () => {
+    const nextBefore = { deletedAt: 10, entryId: "unavailable" };
+    const listDeletedFiles = vi.fn()
+      .mockResolvedValueOnce({ files: [], hasMore: true, nextBefore })
+      .mockResolvedValueOnce({ files: [readyFile()], hasMore: false, nextBefore: null });
+    openConnectedSettingsTab({ listDeletedFiles });
+    await clickModalButton(t("vault.viewDeletedFiles"));
+    expect(getCreatedElementTexts()).not.toContain(t("deleted.empty"));
+    await findLatestButton(t("loadMore"))?.click();
+    await nextTask();
+    expect(listDeletedFiles).toHaveBeenNthCalledWith(2, nextBefore, 25);
+    expect(getSettingNames()).toContain(readyFile().path);
   });
 
   it("loads additional deleted file pages from the modal", async () => {

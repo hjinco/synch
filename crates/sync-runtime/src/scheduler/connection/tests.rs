@@ -24,6 +24,7 @@ struct Device {
     unblocked: Cell<bool>,
     unsupported: Cell<bool>,
 
+    missing_hello: Cell<bool>,
     fail_open: Cell<bool>,
     sessions: IsolatedSessions<Rc<Device>>,
     events: RefCell<Option<Rc<Events<Rc<Device>>>>>,
@@ -55,8 +56,22 @@ impl Socket for Rc<Device> {
         self.record("close");
         Ok(())
     }
-    fn supports_presence(&self) -> bool {
-        !self.unsupported.get()
+    fn protocol_error() -> Self::Error {
+        "Unexpected sync protocol"
+    }
+    fn negotiated(&self) -> Result<crate::realtime::NegotiatedSession> {
+        use crate::realtime::{Capabilities, Deployment, NegotiatedSession, SyncProtocol};
+        if self.missing_hello.get() {
+            return Err("closed");
+        }
+        Ok(NegotiatedSession {
+            capabilities: Capabilities {
+                deployment: Deployment::SelfHosted,
+                api_version: None,
+                presence: !self.unsupported.get(),
+            },
+            protocol: SyncProtocol::V2,
+        })
     }
     fn storage(&self, watch: bool) -> Result {
         self.send(if watch { "storage" } else { "unwatch storage" })
@@ -174,7 +189,7 @@ impl Host for Rc<Device> {
     fn storage(&self, socket: Option<&Self>) -> Result {
         self.storage_attached.borrow_mut().push(socket.is_some());
         if let Some(ids) = self.watch_on_storage.take() {
-            self.links.change(self, Change::Entries(ids))?;
+            self.links.change(self, Change::Presence(Some(ids)))?;
         }
         Ok(())
     }
@@ -275,35 +290,65 @@ fn concurrent_callers_join_one_open_and_restart_discards_the_late_socket() {
 fn only_successful_watches_replace_the_last_sent_list() {
     let (ops, links, io) = setup();
     let change = |c| links.change(&io, c).unwrap();
-    change(Change::Entries(vec![" a ".into(), "b".into(), "a".into()]));
-    change(Change::Watching(true));
+    change(Change::Presence(Some(vec![
+        " a ".into(),
+        "b".into(),
+        "a".into(),
+    ])));
     links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
     assert_eq!(
         io.take(),
         ["connecting", "token", "open", "watch a,b", "live", "ready"]
     );
-    change(Change::Entries(vec!["b".into(), "a".into()]));
+    change(Change::Presence(Some(vec!["b".into(), "a".into()])));
     io.fail_send.set(Some("send failed"));
-    change(Change::Entries(vec!["new".into()]));
-    change(Change::Watching(false));
-    change(Change::Watching(false));
-    change(Change::Watching(true));
+    change(Change::Presence(Some(vec!["new".into()])));
+    change(Change::Presence(None));
+    change(Change::Presence(None));
+    change(Change::Presence(Some(vec![])));
     assert_eq!(
         io.take(),
         ["watch new", "send failed", "reset", "unwatch", "watch "]
     );
     io.fail_send.set(Some("send failed"));
     for _ in 0..3 {
-        change(Change::Entries(vec!["retry".into()]));
+        change(Change::Presence(Some(vec!["retry".into()])));
     }
     assert_eq!(io.take(), ["watch retry", "send failed", "watch retry"]);
+}
+
+#[test]
+fn failed_unsubscribe_allows_retry_or_restoring_the_same_watch() {
+    for restore in [false, true] {
+        let (ops, links, io) = setup();
+        let change = |c| links.change(&io, c).unwrap();
+        let watch = || Change::Presence(Some(vec!["note".into()]));
+        change(watch());
+        links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+        change(Change::Availability(true));
+        io.take();
+        io.fail_send.set(Some("send failed"));
+        change(Change::Presence(None));
+        assert_eq!(
+            io.take(),
+            ["unavailable", "reset", "unwatch", "send failed"]
+        );
+        for _ in 0..2 {
+            change(if restore {
+                watch()
+            } else {
+                Change::Presence(None)
+            });
+        }
+        assert_eq!(io.take(), [if restore { "watch note" } else { "unwatch" }]);
+    }
 }
 
 #[test]
 fn clear_is_deduplicated_only_after_success_and_until_publication_or_availability_changes() {
     let (ops, links, io) = setup();
     let change = |c| links.change(&io, c).unwrap();
-    change(Change::Watching(true));
+    change(Change::Presence(Some(vec![])));
     links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
     io.take();
     change(Change::Clear);
@@ -559,8 +604,7 @@ fn reconnect_restores_watches_using_the_new_sockets_capabilities() {
     let (ops, links, io) = setup();
     let change = |c| links.change(&io, c).unwrap();
     change(Change::Storage(true));
-    change(Change::Entries(vec!["note".into()]));
-    change(Change::Watching(true));
+    change(Change::Presence(Some(vec!["note".into()])));
     io.unsupported.set(true);
     links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
     assert_eq!(
@@ -638,6 +682,31 @@ fn listening_device() -> Rc<Device> {
     let io = Rc::new(Device::default());
     io.ops.schedule.borrow_mut().start().unwrap();
     io
+}
+
+#[test]
+fn surfaced_socket_faults_are_scoped_to_one_drain() {
+    let io = listening_device();
+    let listener = io.listener();
+    let observed = io.links.observe_errors();
+    listener.error(&"replaced").unwrap();
+    assert!(observed(&"replaced"));
+    assert!(!observed(&"disk error"));
+    listener.error(&"closed").unwrap();
+    assert!(!observed(&"closed"));
+    let handshake = io.links.observe_errors();
+    assert!(!handshake(&"replaced"));
+    listener.error(&"second fault").unwrap();
+    assert!(handshake(&"second fault"));
+    assert!(observed(&"replaced"));
+    assert!(observed(&"second fault"));
+    drop(handshake);
+    drop(observed);
+    let next = io.links.observe_errors();
+    assert!(!next(&"replaced"));
+    listener.error(&"replaced").unwrap();
+    assert!(next(&"replaced"));
+    assert_eq!(io.take(), ["replaced", "second fault", "replaced"]);
 }
 
 #[test]
@@ -782,9 +851,8 @@ fn cancellation_rotates_only_the_restartable_group() {
 fn storage_restoration_can_replace_the_watch_list_before_presence_is_sent() {
     let io = listening_device();
     io.links.change(&io, Change::Storage(true)).unwrap();
-    io.links.change(&io, Change::Watching(true)).unwrap();
     io.links
-        .change(&io, Change::Entries(vec!["old".into()]))
+        .change(&io, Change::Presence(Some(vec!["old".into()])))
         .unwrap();
     io.watch_on_storage.replace(Some(vec!["new".into()]));
     io.links
@@ -868,7 +936,9 @@ fn a_transport_error_and_repeated_close_schedule_one_reconnect() {
 #[test]
 fn a_closed_socket_during_watch_restores_the_subscription_without_reporting_an_error() {
     let io = listening_device();
-    io.links.change(&io, Change::Watching(true)).unwrap();
+    io.links
+        .change(&io, Change::Presence(Some(vec![])))
+        .unwrap();
     io.fail_send.set(Some("closed"));
     io.links
         .ensure(&io.ops, &io)
@@ -979,4 +1049,29 @@ fn a_failed_subscription_cannot_pause_the_vault_replaced_by_classification() {
     io.fail_send.set(Some("paused"));
     io.links.change(&io, Change::Storage(true)).unwrap();
     assert!(!io.stopped.get());
+}
+
+#[test]
+fn unnegotiated_sockets_cannot_serve_shared_or_isolated_work() {
+    let (ops, links, io) = setup();
+    io.missing_hello.set(true);
+    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+    assert!(links.session().is_none());
+    let log = io.take();
+    assert!(log.iter().any(|e| e == "close"));
+    assert!(!log.iter().any(|e| e == "ready"));
+    for replica in [true, false] {
+        assert_eq!(
+            isolated(
+                &io,
+                &ops.watch_store(),
+                async || Ok(0),
+                replica,
+                async |_| -> Result { panic!("unnegotiated session used") }
+            )
+            .now_or_never(),
+            Some(Err("closed"))
+        );
+        assert_eq!(io.take(), ["token", "open", "close"]);
+    }
 }

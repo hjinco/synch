@@ -4,16 +4,18 @@ use crate::{
     crypto::Cipher,
     local_fixture::{EmptyOwners, Result},
     mutation::Metadata,
-    mutation::{Context, Pending, Writer},
-    store::{
-        self, Op, Query,
-        fixture::{Memory, apply, ask},
-    },
+    mutation::{Context, Writer},
+    test_support::Memory,
 };
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use sync_native::NativeCrypto;
+use sync_vault_store::{
+    self as store, Op, Pending,
+    fixture::{apply, ask},
+    read,
+};
 use zeroize::Zeroizing;
 
 struct Store {
@@ -22,6 +24,8 @@ struct Store {
     next: Cell<usize>,
     locked: Cell<bool>,
     reads: Cell<usize>,
+    delay_delete: bool,
+    offline: Cell<bool>,
 }
 impl Default for Store {
     fn default() -> Self {
@@ -31,6 +35,8 @@ impl Default for Store {
             next: Cell::default(),
             locked: Cell::default(),
             reads: Cell::default(),
+            delay_delete: false,
+            offline: Cell::default(),
         }
     }
 }
@@ -81,10 +87,13 @@ impl Paths for Store {
     }
 }
 impl Events for Store {
-    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+    fn protect_legacy(&self) -> bool {
+        self.offline.get()
+    }
+    async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>> {
         Ok(store::local_at(&self.tables, path).await.unwrap())
     }
-    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+    async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
         Ok(store::query(&self.tables, q).await.unwrap())
     }
     async fn commit(&self, op: Op) -> Result<()> {
@@ -164,6 +173,29 @@ fn write(hash: &str, mtime: f64, old: Option<&str>, during_pull: bool) -> Event 
 }
 fn run(s: &Store, path: &str, event: Event) -> Result<bool> {
     record(s, path, event, &|| Ok(())).now_or_never().unwrap()
+}
+
+#[test]
+fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
+    let s = synced();
+    run(&s, "a.md", write("submitted", 20., None, false)).unwrap();
+    let request = s.tables.get("a").unwrap().pending().unwrap();
+    let op = Op::DispatchV2(vec![(request.entry_id, request.mutation_id)]);
+    assert!(store::run(&s.tables, op).now_or_never().unwrap().unwrap());
+    let before = s.tables.get("a").unwrap().pending().unwrap();
+    let result = record(&s, "a.md", delete(), &|| {
+        s.offline.set(true);
+        Ok(())
+    })
+    .now_or_never()
+    .unwrap();
+    assert_eq!(result, Ok(true));
+    let pending = s.tables.get("a").unwrap().pending().unwrap();
+    assert!(pending.deleted_after_v2());
+    assert_eq!(pending.mutation_id, before.mutation_id);
+    assert_eq!(pending.encrypted_metadata, before.encrypted_metadata);
+    run(&s, "a.md", write("recreated", 21., None, false)).unwrap();
+    assert_eq!(s.tables.get("a").unwrap().pending().unwrap(), before);
 }
 
 #[test]
@@ -358,6 +390,13 @@ fn restored_delete_beyond_the_first_hundred_keeps_its_identity() {
 
 impl Observer for Store {
     type Reservation = ();
+    async fn reserve_delete(&self) -> Result<Option<()>> {
+        if self.delay_delete {
+            std::future::pending().await
+        } else {
+            Ok(None)
+        }
+    }
     async fn reserve(&self, _: f64) -> Result<()> {
         Ok(())
     }
@@ -420,10 +459,12 @@ fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
         paths: vec!["a.md".into()],
     };
     let gate = EventGate::default();
-    let work = observe(
-        state,
+    let mut io = synced();
+    io.delay_delete = true;
+    let mut work = Box::pin(observe(
+        state.clone(),
         EmptyOwners,
-        synced(),
+        io,
         "a.md".into(),
         Change::Delete,
         Observation {
@@ -431,10 +472,15 @@ fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
             gate: &gate,
             check: &|| Ok(()),
         },
-    );
+    ));
     assert!(!watch.can_dispatch(&keys));
+    assert!(work.as_mut().now_or_never().is_none());
+    assert!(!watch.can_dispatch(&keys));
+    // An admitted transfer must still be able to acquire the path and finish.
+    let owner = state.acquire(&keys, &[]).now_or_never().unwrap().unwrap();
+    drop(owner);
     drop(work);
-    assert!(watch.can_dispatch(&keys));
+    assert!(state.watch().can_dispatch(&keys));
 }
 
 #[test]
@@ -499,4 +545,29 @@ fn suppressed_rename_and_untracked_delete_have_distinct_results() {
         Outcome::Skipped("ignored")
     );
     assert_eq!(run(Change::Delete), Outcome::Skipped("untracked-delete"));
+}
+
+#[test]
+fn legacy_events_preserve_local_only_v3_files_before_the_first_upload() {
+    let store = Store::default();
+    let id = "00000000-0000-4000-8000-00000000000b";
+    apply(
+        &store.tables,
+        json!({"applyLocal":{
+            "entryId": id, "path":"a.md", "deleted":false,"blobId":null,
+            "hash":"ab".repeat(32), "updatedAt": 1,
+            "v3":{"metadataKeyVersion":1,"contentKeyVersion":1,"length":1,
+                "contentRef":{"rootKind":"block","rootId":"00000000-0000-4000-8000-00000000000c"}}
+        }}),
+    )
+    .unwrap();
+    let previous = store.state(id);
+    for event in [
+        delete(),
+        Event::Delete { local_only: true },
+        write("new", 2., None, false),
+    ] {
+        assert_eq!(run(&store, "a.md", event), Err("invalid"));
+        assert_eq!(store.state(id), previous);
+    }
 }

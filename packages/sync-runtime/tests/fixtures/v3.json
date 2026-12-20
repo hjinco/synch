@@ -1,0 +1,13 @@
+{
+  "vaultKeyBase64": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+  "expected": {
+    "empty": "UzNCAQEBAQEBAQEBAQEBAZaO4UixnUdomQpnZvIWBVM=",
+    "block": "UzNCAQICAgICAgICAgICAqogtwQZ/QNmIHjR5Gi9azBToqQA/K0=",
+    "revision": "{\"version\":2,\"keyVersion\":9,\"nonce\":\"AwMDAwMDAwMDAwMD\",\"ciphertext\":\"fA+BSfTvSS+8u+HdCvEZlyaTQ5+RN8VMkgGWgzm60m9Rkxnx0QesKepFgTAMMameZcAEW+nhQyZNs1/3kDsD\"}",
+    "manifest": "UzNNAQQEBAQEBAQEBAQEBCU0x4xmWAqU+3wKuWhCtZ5avtmxe2SiXZ1ecgXZ7C7aSRCrZ1xKp2YzkMJ9AAyY1bEdC02hwH5NFpFnmGmAS7iotsJS7i53n9+lBngcd1mYRSiFgqSDiIdxVliXibW9sJo+tWYSQRqLVBHa7RslnoWLmZCZ7GmKqYdA6HPPMAMhO46zqOEflwGmjzpV2Xx1HgOvMUdjP1dC3DNl5JBg0vDsgXzqAdkP",
+    "pageDigest": "8d19a69deef8fae08cc62bd0f270b97a1cf2565ff5bba65a47257f1f6766a8f1",
+    "pageCipherDigest": "dab00b5ee6f2bb643ab8e2ef09562959a631ef31f48b3cd1517b8c1d1ad2f312",
+    "pagedManifest": "UzNNAQYGBgYGBgYGBgYGBu1vv348RD9opHiDKdCx1k7sGhyVsoVsIWuXOq4Z5NCAeDovgBQqNzWbTgr17a2sEyemJwkwKcKYCb/7gg2N9wchbYARfkz/HTHR4LN558vUbcqtEjZqNkbEn+ZZTKwB5MaIkzQHhK6AT1Wbb1rjho4qRBVJ57FnvyhAF8vtJv2+vAbLBimFmZoG",
+    "movedManifest": "UzNNAQcHBwcHBwcHBwcHBzCWRfCkwtP6f9aFSCe/wg+k/7Qs7aytBrmlWteJdSrHL9tl5BB3lekO7xRZAjPyWm3678DN6+B4HHwmB6DLkFbQ5hIrrjb+VJUdgRAWZJGAjOE06YAuwajI5E5m1HMwy5OhSGvL6rpngTF4xuf1GSmUC/FmuMX8POP3Xwcv2kS6LrcE43Hrjq1p1vdJbL1bYLYVhN00menv+/mlcVbAkv3/9jbDkRQ7NVs98AU2W9Mtlww2be9mxKpXF9zRi8TOGc+rnZmnyr/fA8IkaXQ="
+  }
+}

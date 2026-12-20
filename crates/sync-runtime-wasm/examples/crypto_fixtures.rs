@@ -124,3 +124,153 @@ impl SyncCipher {
             .0)
     }
 }
+
+#[path = "../../sync-content/tests/support/v3.rs"]
+mod v3;
+
+#[wasm_bindgen]
+impl SyncCipher {
+    #[wasm_bindgen(js_name = v3Vectors)]
+    pub async fn v3_vectors(&self) -> Result<String, JsValue> {
+        Ok(v3::exercise(&self.0).await.map_err(error)?.to_string())
+    }
+}
+
+#[wasm_bindgen(js_name = partitionV3)]
+pub fn partition_v3(bytes: &[u8], fragment: usize) -> Result<Vec<u32>, JsValue> {
+    use sync_content::v3::partition::Partitioner;
+    if fragment == 0 {
+        return Err(Error::new("Empty fragment").into());
+    }
+    let mut lengths = Vec::new();
+    let mut worker = Partitioner::default();
+    for mut chunk in bytes.chunks(fragment) {
+        while !chunk.is_empty() {
+            if let Some(cut) = worker.push(&mut chunk)? {
+                lengths.push(cut.bytes.len() as u32);
+            }
+        }
+    }
+    worker.finish(
+        |cut| {
+            lengths.push(cut.bytes.len() as u32);
+            Ok(())
+        },
+        JsValue::from_str,
+    )?;
+    Ok(lengths)
+}
+
+#[path = "../src/plan_index.rs"]
+mod plan_index;
+
+#[wasm_bindgen(js_name = checkPlanIndex)]
+pub async fn check_plan_index(mut index: plan_index::PlanIndex) -> Result<(), JsValue> {
+    use sync_content::v3::{
+        Block, FileDigest, Id, MIN_BLOCK, PAGE_SIZE,
+        plan::{Assignment, Index, Origin},
+    };
+    let id = |n: u32| {
+        format!("00000000-0000-4000-8000-{n:012x}")
+            .parse::<Id>()
+            .unwrap()
+    };
+    let make = |n| Block {
+        id: id(n),
+        length: MIN_BLOCK as u32,
+        sha256: FileDigest::of(&n.to_be_bytes()).sha256,
+    };
+    assert!(index.is_empty().await?);
+    let blocks: Vec<_> = (1..=PAGE_SIZE as u32).map(make).collect();
+    index.verified(&blocks).await?;
+    let block = blocks[17];
+    index.verified(&[block, block]).await?;
+    assert!(!index.is_empty().await?);
+    assert_eq!(
+        index.find(block.file()).await?,
+        Some(Assignment {
+            block,
+            origin: Origin::Verified
+        })
+    );
+    let fresh = Assignment {
+        block: make(9000),
+        origin: Origin::Fresh,
+    };
+    index.reserve(fresh.block.id, Some(fresh)).await?;
+    assert_eq!(index.find(fresh.block.file()).await?, Some(fresh));
+    let spare = make(9001);
+    assert!(
+        index
+            .verified(&[
+                spare,
+                Block {
+                    length: 99,
+                    ..block
+                }
+            ])
+            .await
+            .is_err()
+    );
+    assert_eq!(index.find(spare.file()).await?, None);
+    index.reserve(spare.id, None).await?;
+    assert!(index.verified(&[spare]).await.is_err());
+    Ok(())
+}
+
+#[path = "../../sync-content/tests/support/scan.rs"]
+mod scan;
+
+#[path = "../../sync-content/tests/support/pages.rs"]
+mod pages;
+
+#[wasm_bindgen(js_name = checkPlanScan)]
+pub async fn check_plan_scan(index: plan_index::PlanIndex) -> Result<(), JsValue> {
+    pages::exercise().await;
+    scan::exercise(index, 65_536).await?;
+    Ok(())
+}
+
+#[path = "../../sync-content/tests/support/prior.rs"]
+mod prior;
+
+#[wasm_bindgen(js_name = checkPriorPlan)]
+pub async fn check_prior_plan(index: plan_index::PlanScratch) -> Result<(), JsValue> {
+    use sync_content::v3::{
+        Id, Page,
+        plan::{Host, PlannedPage, Previous, Scan},
+    };
+    use sync_runtime::application::blocks::manifest::Scratch;
+
+    struct Planner<'a>(&'a plan_index::Spill, usize);
+    impl Host for Planner<'_> {
+        type Error = JsValue;
+        fn fresh_id(&mut self) -> Result<Id, JsValue> {
+            self.1 += 1;
+            Ok(prior::id(self.1))
+        }
+        async fn load_page(&mut self, id: Id) -> Result<Page, JsValue> {
+            self.0.load(id).await
+        }
+        async fn stage_page(&mut self, _: PlannedPage) -> Result<(), JsValue> {
+            panic!("unexpected new page")
+        }
+    }
+    let scratch = plan_index::Spill::new(index, Default::default());
+    let base = prior::base(9, async |id, page| scratch.remember(id, page).await).await?;
+    let bytes = prior::edit();
+    let scope = prior::scope();
+    let mut scan = Scan::new(
+        scope,
+        scratch.index(),
+        Planner(&scratch, 30),
+        Some((scope, Previous::Manifest(prior::id(20), &base))),
+        bytes.len() as u64,
+    )
+    .await?;
+    for chunk in bytes.chunks(16384) {
+        scan.push(chunk).await?;
+    }
+    prior::check(scan.finish().await?.0, &bytes);
+    scratch.close().await
+}

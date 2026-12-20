@@ -1,7 +1,6 @@
 import { decryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
-import { SyncTokenManager } from "@synch/sync-client/remote";
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "bun:test";
 import { createDexieSyncStore, readDexieSyncStoreConnection } from "../adapters/dexie-store";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
 import { t } from "../i18n";
@@ -21,7 +20,7 @@ it.each([
   { nextId: "vault-b", lateStatus: 403 },
   { nextId: "vault-a", lateStatus: 200 },
   { nextId: "vault-a", lateStatus: 403 },
-])("keeps the new $nextId connection after an old bootstrap returns $lateStatus", async ({ nextId, lateStatus }) => {
+])("keeps the new $nextId connection after an old token request returns $lateStatus", async ({ nextId, lateStatus }) => {
   const plugin = await createConnectedPlugin();
   const note = { path: "reconnected.md", stat: { mtime: 1, size: 1 } };
   let noteExists = false;
@@ -37,8 +36,9 @@ it.each([
     workspace: { getLeavesOfType: () => [] },
   });
   const oldStore = await createDexieSyncStore(plugin);
+  const localVaultId = await oldStore.readLocalVaultId();
   await oldStore.writeSyncConnection({
-    remoteVaultId: "vault-a", localVaultId: await oldStore.readLocalVaultId(), lastPulledCursor: 12,
+    remoteVaultId: "vault-a", localVaultId, lastPulledCursor: 12,
   });
   await oldStore.close();
 
@@ -47,22 +47,26 @@ it.each([
     kdfOverrides: { memoryKiB: 8, iterations: 1, parallelism: 1 },
   });
   const vault = { id: nextId, name: "New connection", activeKeyVersion: 1, createdAt: "2026-04-22" };
-  const restoring = Promise.withResolvers<void>();
-  const lateBootstrap = Promise.withResolvers<unknown>();
+  const tokenRequested = Promise.withResolvers<void>();
+  const lateToken = Promise.withResolvers<unknown>();
   let bootstraps = 0;
+  const tokenRequests: unknown[] = [];
   setRequestUrlMock(async (input) => {
     if (!input || typeof input !== "object" || !("url" in input)) throw new Error("Missing URL");
     const path = new URL(String(input.url)).pathname;
     if (path === "/v1/auth/get-session") return { status: 200, json: { user: { id: "user-1" } } };
-    if (path === "/v1/obsidian-plugin/version-check") {
-      return { status: 200, json: { status: "ok", apiMajor: 1, minVersion: "0.0.1" } };
-    }
     if (path === "/v1/organizations") return { status: 404, json: {} };
     if (path === "/v1/vaults") return { status: 200, json: { vaults: [vault] } };
-    if (path === "/v1/vaults/vault-a/bootstrap" && bootstraps === 0) {
-      bootstraps++;
-      restoring.resolve();
-      return lateBootstrap.promise;
+    if (path === "/v1/sync/token") {
+      if (!("body" in input) || typeof input.body !== "string") throw new Error("Missing token request body");
+      tokenRequests.push(JSON.parse(input.body));
+      // Force a runtime refresh after startup verified the original session.
+      if (tokenRequests.length === 1) return { status: 200, json: {
+        token: "expiring", vaultId: "vault-a", localVaultId, expiresAt: Math.floor(Date.now() / 1000) + 10,
+      } };
+      if (tokenRequests.length > 2) throw new Error("offline");
+      tokenRequested.resolve();
+      return lateToken.promise;
     }
     if (path === `/v1/vaults/${nextId}/bootstrap`) {
       bootstraps++;
@@ -77,27 +81,37 @@ it.each([
     return true;
   });
   vi.spyOn(SyncController.prototype, "detachLocalVaultFromServer").mockResolvedValue();
-  const startTransport = vi.spyOn(SyncTokenManager.prototype, "getTokenForActiveRemoteVault").mockRejectedValue(new Error("offline"));
   const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
   try {
     await initializePluginController(controller);
     const oldStartup = controller.ensureAutoSyncState();
-    await restoring.promise;
+    await tokenRequested.promise;
+    expect(tokenRequests).toEqual(Array(2).fill({ vaultId: "vault-a", localVaultId }));
     await controller.disconnectRemoteVault();
-    await controller.connectRemoteVaultFromPrompt();
-    await controller.syncNow();
-    const attempts = startTransport.mock.calls.length;
-    expect(attempts).toBeGreaterThan(0);
+    // The runtime may serialize the new transport behind the old token request.
+    // Release that request only once the replacement store has opened.
+    const storeReady = Promise.withResolvers<void>();
+    const start = SyncController.prototype.ensureAutoSyncState;
+    vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockImplementationOnce(function (this: SyncController) {
+      storeReady.resolve();
+      return start.call(this);
+    });
+    const reconnect = controller.connectRemoteVaultFromPrompt();
+    await storeReady.promise;
     const nextConnection = await readDexieSyncStoreConnection(plugin);
     expect(nextConnection?.remoteVaultId).toBe(nextId);
 
-    lateBootstrap.resolve(lateStatus === 200
-      ? { status: 200, json: { vault: { ...vault, id: "vault-a", name: "Old connection" }, wrappers: [] } }
+    lateToken.resolve(lateStatus === 200
+      ? { status: 200, json: { token: "old-token", vaultId: "vault-a", localVaultId, expiresAt: Math.floor(Date.now() / 1000) + 120 } }
       : { status: 403, json: { error: "forbidden", message: "Old grant revoked" } });
-    await oldStartup;
+    await Promise.all([oldStartup, reconnect]);
+    await controller.syncNow();
 
-    expect(bootstraps).toBe(2);
-    expect(startTransport).toHaveBeenCalledTimes(attempts);
+    expect(bootstraps).toBe(1);
+    expect(tokenRequests.length).toBeGreaterThan(2);
+    for (const request of tokenRequests.slice(2)) {
+      expect(request).toEqual({ vaultId: nextId, localVaultId: nextConnection?.localVaultId });
+    }
     expect(controller.hasConnectedRemoteVault()).toBe(true);
     expect(controller.getRemoteVaultStatusLabel()).toBe(t("vault.loaded", { label: vault.name }));
     expect(await readDexieSyncStoreConnection(plugin)).toEqual(nextConnection);
@@ -119,7 +133,7 @@ it.each([
       await store.close();
     }
   } finally {
-    lateBootstrap.resolve({ status: 403, json: { error: "forbidden" } });
+    lateToken.resolve({ status: 403, json: { error: "forbidden" } });
     await controller.stop();
   }
 });

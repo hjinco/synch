@@ -1,4 +1,4 @@
-import { onTestFinished, vi } from "vitest";
+import { onTestFinished, vi } from "bun:test";
 import { type SyncConflictPolicy, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import { encryptedBlobs, remotePage, type createVaultAdapter } from "../support/scenarios/pull";
 import type { SyncRealtimeSession } from "../support/remote/session-contracts";
@@ -83,7 +83,6 @@ export async function syncPage(
       if (request.sinceCursor < cursor) return session.listEntryStates(request);
       return {
         targetCursor: request.sinceCursor,
-        totalEntries: 0,
         hasMore: false,
         nextAfter: null,
         entries: [],

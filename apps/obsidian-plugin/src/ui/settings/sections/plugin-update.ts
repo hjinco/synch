@@ -1,6 +1,8 @@
 import type { App, Setting } from "obsidian";
 
-import { t } from "../../../i18n";
+import { openExternalUrl } from "../../../adapters/external-browser";
+import { getServerDeployment } from "../../../config";
+import { getSynchLocale, t, type SynchLocale } from "../../../i18n";
 import type { AppWithSettings } from "../../contracts";
 import type { SynchSettingsController } from "../controller";
 
@@ -12,11 +14,13 @@ export interface PluginUpdateRowContent {
   desc: string;
 }
 
-/**
- * First settings row, present only while a plugin update is available or
- * required (see {@link getPluginUpdateRowContent}). Its button jumps to
- * Obsidian's Community plugins tab, where the update is installed.
- */
+function serverGuideUrl(locale: SynchLocale): string {
+  const root = "https://github.com/hjinco/synch/blob/main/docs";
+  if (locale === "en") return `${root}/server-upgrade.md`;
+  const suffix = { ko: "ko", ja: "ja", de: "de", "zh-cn": "zh-CN", "zh-tw": "zh-TW" }[locale];
+  return `${root}/i18n/server-upgrade.${suffix}.md`;
+}
+
 export function populatePluginUpdateSetting(
   setting: Setting,
   app: App,
@@ -28,6 +32,18 @@ export function populatePluginUpdateSetting(
   }
 
   setting.setName(content.name).setDesc(content.desc);
+  const { state } = controller.getServerCompatibilityStatus();
+  if (state === "server_update_required" || state === "server_update_recommended") {
+    setting.addButton(button => button
+      .setButtonText(t("plugin.serverGuide"))
+      .onClick(() => openExternalUrl(serverGuideUrl(getSynchLocale()))));
+    if (state === "server_update_required" && controller.hasConnectedRemoteVault()) {
+      setting.addButton(button => button
+        .setButtonText(t("plugin.retryServer"))
+        .onClick(() => controller.syncNow()));
+    }
+    return;
+  }
   setting.addButton((button) =>
     button
       .setButtonText(t("plugin.openCommunityPlugins"))
@@ -48,12 +64,12 @@ export function getPluginUpdateRowContent(
   controller: SynchSettingsController,
 ): PluginUpdateRowContent | null {
   const serverCompatibility = controller.getServerCompatibilityStatus();
-  if (
-    serverCompatibility.state === "update_required" ||
-    serverCompatibility.state === "incompatible"
-  ) {
+  if (serverCompatibility.state === "sync_unavailable") return null;
+  if (serverCompatibility.state !== "idle") {
+    if (serverCompatibility.state !== "update_required" &&
+        getServerDeployment(controller.getApiBaseUrl()) !== "self_hosted") return null;
     return {
-      name: t("plugin.updateRequired"),
+      name: serverCompatibility.state === "update_required" ? t("plugin.updateRequired") : t("plugin.serverUpdate"),
       desc: serverCompatibility.message,
     };
   }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import {
   resetObsidianMocks,
@@ -87,30 +87,14 @@ describe("SynchPluginController community plugin update check", () => {
   });
 
   it("skips community update checks for self-hosted servers", async () => {
-    const request = vi.fn(async (input: unknown) => {
-      const url = String((input as { url?: string }).url ?? "");
-      if (url.includes("/v1/obsidian-plugin/version-check")) {
-        return {
-          status: 200,
-          json: {
-            status: "ok",
-            minVersion: "0.0.9",
-            apiMajor: 1,
-          },
-        };
-      }
-
-      throw new Error(`unexpected request ${url}`);
-    });
+    const request = vi.fn();
     setRequestUrlMock(request);
     const controller = await startPluginController(
       createPluginWithSettings({ apiBaseUrl: "https://custom.synch.test" }),
     );
-    expect(request).toHaveBeenCalledTimes(1);
-
     await controller.ensureCommunityPluginUpdateCheck();
 
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).not.toHaveBeenCalled();
     expect(controller.getCommunityPluginUpdateStatus()).toEqual({
       state: "idle",
       currentVersion: "0.0.1",

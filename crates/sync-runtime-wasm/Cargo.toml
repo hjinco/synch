@@ -7,9 +7,16 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+test-support = ["sync-runtime/test-support"]
+
 [dependencies]
+sync-content = { path = "../sync-content" }
 sync-platform = { path = "../sync-platform" }
+sync-resources = { path = "../sync-resources" }
 sync-runtime = { path = "../sync-runtime" }
+sync-vault-io = { path = "../sync-vault-io" }
+sync-vault-store = { path = "../sync-vault-store" }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
@@ -20,3 +27,9 @@ serde = "1"
 [[example]]
 name = "crypto_fixtures"
 crate-type = ["cdylib"]
+
+[dev-dependencies]
+base64 = "0.22"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)'] }

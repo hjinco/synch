@@ -4,16 +4,38 @@ use crate::realtime::presence_ids;
 #[derive(Default)]
 pub(super) struct Subscriptions {
     pub storage: Cell<bool>,
-    watching: Cell<bool>,
-    ids: RefCell<Vec<String>>,
-    sent: RefCell<Option<Vec<String>>>,
+    // None disables presence. An empty list still subscribes to availability.
+    requested: RefCell<Option<Vec<String>>>,
+    sent: RefCell<SentWatch>,
     available: Cell<bool>,
     cleared: Cell<bool>,
 }
+
+#[derive(Default)]
+enum SentWatch {
+    #[default]
+    Disabled,
+    Watching(Vec<String>),
+    // After a send error, retry even if the next request matches the last
+    // success. A failed unsubscribe has already cleared local availability.
+    Unknown,
+}
+
+impl SentWatch {
+    fn matches(&self, requested: Option<&[String]>) -> bool {
+        match (self, requested) {
+            (Self::Disabled, None) => true,
+            (Self::Watching(sent), Some(ids)) => {
+                sent == ids || (sent.len() == ids.len() && ids.iter().all(|id| sent.contains(id)))
+            }
+            _ => false,
+        }
+    }
+}
+
 pub enum Change<T> {
     Storage(bool),
-    Watching(bool),
-    Entries(Vec<String>),
+    Presence(Option<Vec<String>>),
     Availability(bool),
     Publish(String, T),
     Clear,
@@ -77,21 +99,20 @@ impl<S: Socket> Connections<S> {
             return Ok(());
         }
         let w = &self.watches;
-        let ids = w.watching.get().then(|| w.ids.borrow().clone());
-        let same = match (&ids, &*w.sent.borrow()) {
-            (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|id| b.contains(id)),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
+        if w.sent.borrow().matches(w.requested.borrow().as_deref()) {
             return Ok(());
         }
-        if let Err(e) = socket.watch(ids.as_deref()) {
-            return self.report(io, epoch, &e);
-        }
-        // Only a successful send on this socket replaces the last watch.
+        // Sending can synchronously close the socket and reset the watch.
+        let ids = w.requested.borrow().clone();
+        let result = socket.watch(ids.as_deref());
         if self.attached(epoch) {
-            w.sent.replace(ids);
+            w.sent.replace(match result {
+                Ok(()) => ids.map_or(SentWatch::Disabled, SentWatch::Watching),
+                Err(_) => SentWatch::Unknown,
+            });
+        }
+        if let Err(e) = result {
+            return self.report(io, epoch, &e);
         }
         Ok(())
     }
@@ -113,19 +134,14 @@ impl<S: Socket> Connections<S> {
                     self.storage(io, &socket, enabled)?;
                 }
             }
-            Change::Watching(enabled) => {
-                if w.watching.replace(enabled) && !enabled {
-                    w.ids.take();
+            Change::Presence(ids) => {
+                let enabled = ids.is_some();
+                let was_enabled = w.requested.replace(ids.map(presence_ids)).is_some();
+                if was_enabled && !enabled {
                     self.availability(io, false)?;
                     io.reset_presence()?;
                 }
                 self.watch(io)?;
-            }
-            Change::Entries(ids) => {
-                w.ids.replace(presence_ids(ids));
-                if w.watching.get() {
-                    self.watch(io)?;
-                }
             }
             Change::Availability(enabled) => self.availability(io, enabled)?,
             change @ (Change::Publish(..) | Change::Clear) => {
@@ -133,7 +149,7 @@ impl<S: Socket> Connections<S> {
                     return Ok(());
                 };
                 let epoch = self.epoch.get();
-                if !w.watching.get()
+                if w.requested.borrow().is_none()
                     || !w.available.get()
                     || !socket.supports_presence()
                     || !self.attached(epoch)

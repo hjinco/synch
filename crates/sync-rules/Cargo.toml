@@ -1,0 +1,19 @@
+[package]
+name = "sync-rules"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Keep NFC and lowercase on Unicode 16, matching the existing Node 24 path keys.
+icu_casemap = "~2.0.0"
+icu_locale_core = { version = "2", default-features = false }
+icu_normalizer = { version = "~2.0.0", default-features = false, features = ["compiled_data"] }
+serde = { version = "1", features = ["derive"] }
+sync-content = { path = "../sync-content" }
+sync-merge = { path = "../sync-merge" }
+sync-platform = { path = "../sync-platform" }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+serde_json = "1"

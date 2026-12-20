@@ -1,24 +1,31 @@
-use super::{Mutation, Rejection, RejectionInput, rejection};
-use crate::{
-    Operation,
-    push::run::{Accepted, PushRun, Rejected},
-};
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
-
-use super::ports::MAX_SAFE_REVISION as MAX_SAFE_INTEGER;
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Request {
-    pub(super) mutation_id: String,
-    pub(super) entry_id: String,
-    #[serde(flatten)]
-    pub(super) mutation: Mutation,
-}
+use super::run::{Accepted, PushRun, Rejected};
+use crate::Operation;
+use serde::Serialize;
+use std::collections::VecDeque;
 
 mod wire;
-pub use wire::{BatchReply, Reply, WireMutation};
+pub use wire::{BatchReply, Reply};
+
+/// Borrow the identity used for both local checks and reply matching.
+/// Only a verified publication can enter a commit batch.
+#[derive(Clone, Copy)]
+pub(super) struct Key<'a> {
+    pub mutation_id: &'a str,
+    pub entry_id: &'a str,
+    pub base_revision: u64,
+    pub op: Operation,
+}
+
+pub(super) struct Rejection<'a> {
+    pub action: Action,
+    pub forget: Option<&'a str>,
+}
+
+pub(super) trait Published {
+    fn key(&self) -> Key<'_>;
+    fn forget_on_accept(&self) -> Option<&str>;
+    fn reject(&self, code: &str, expected: Option<u64>, received: Option<u64>) -> Rejection<'_>;
+}
 
 #[derive(Debug, Default)]
 pub struct ServerRejection {
@@ -27,7 +34,7 @@ pub struct ServerRejection {
 }
 
 #[derive(Default)]
-pub struct Receipt {
+pub(super) struct Receipt {
     effects: Effects,
     repairs: VecDeque<Repair>,
     accepted: Vec<Accepted>,
@@ -48,9 +55,9 @@ pub(super) struct RepairEffect {
     pub action: Action,
 }
 
-#[derive(Serialize, Clone, Copy)]
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
-pub enum Action {
+pub(crate) enum Action {
     Stale,
     Replace,
     Copy,
@@ -117,35 +124,26 @@ impl Receipt {
 
 /// Validate the entire reply before the host releases any staged blob or
 /// changes local state. Return indices in request order, even on replay.
-pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt, String> {
-    let mut by_id = HashMap::new();
-    for result in results {
-        if by_id.insert(result.mutation_id.clone(), result).is_some() {
-            return Err("Duplicate push commit result.".into());
-        }
-    }
+pub(super) fn match_results(
+    batch: &[&impl Published],
+    results: Vec<Reply>,
+) -> Result<Receipt, String> {
+    let decisions = wire::validate(batch, results)?;
     let mut receipt = Receipt::default();
-    for item in batch {
-        let result = by_id
-            .remove(&item.mutation_id)
-            .ok_or_else(|| format!("Commit batch did not include {}.", item.mutation_id))?;
-        if result.entry_id != item.entry_id {
-            return Err("Push commit result belongs to another entry.".into());
-        }
-        let deleted = item.mutation.op == Operation::Delete;
-        let base_revision = item.mutation.base_revision;
-        let blob_id = item.mutation.blob_id.clone();
+    for (publication, decision) in batch.iter().zip(decisions) {
+        let item = publication.key();
+        let deleted = item.op == Operation::Delete;
         let position = receipt.effects.revisions.len();
-        match result.for_base(base_revision)? {
+        match decision {
             wire::Decision::Accepted { revision, cursor } => {
                 receipt.effects.revisions.push(Some(revision));
                 receipt.accepted.push(Accepted {
-                    entry_id: item.entry_id,
+                    entry_id: item.entry_id.to_owned(),
                     cursor,
                     deleted,
                 });
-                if !deleted {
-                    receipt.effects.forget.extend(blob_id);
+                if let Some(id) = publication.forget_on_accept() {
+                    receipt.effects.forget.push(id.to_owned());
                 }
             }
             wire::Decision::Rejected {
@@ -153,22 +151,11 @@ pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt
                 expected,
                 received,
             } => {
-                let rejection = rejection(RejectionInput {
-                    mutation: item.mutation,
-                    code: error.code.clone(),
-                    expected,
-                    received,
-                });
-                if matches!(rejection, Rejection::ReplaceBase | Rejection::ForgetAndFail) {
-                    receipt.effects.forget.extend(blob_id);
+                let Rejection { action, forget } =
+                    publication.reject(&error.code, expected, received);
+                if let Some(id) = forget {
+                    receipt.effects.forget.push(id.to_owned());
                 }
-                let action = match rejection {
-                    Rejection::Stale => Action::Stale,
-                    Rejection::Conflict if deleted => Action::Clear,
-                    Rejection::Conflict => Action::Copy,
-                    Rejection::ReplaceBase => Action::Replace,
-                    Rejection::ForgetAndFail | Rejection::Fail => Action::Fail,
-                };
                 receipt.effects.revisions.push(None);
                 receipt.effects.repairs.push(RepairEffect {
                     index: position,
@@ -177,21 +164,18 @@ pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt
                 });
                 receipt.repairs.push_back(Repair {
                     action,
-                    entry_id: item.entry_id,
-                    base_revision,
+                    entry_id: item.entry_id.to_owned(),
+                    base_revision: item.base_revision,
                 });
             }
         }
-    }
-    if !by_id.is_empty() {
-        return Err("Unexpected push commit result.".into());
     }
     Ok(receipt)
 }
 
 /// A rename may reuse the deleted path. Only a different tracked owner makes
 /// it safe to send a deletion while a file is present there.
-pub fn verify_delete(
+pub(super) fn verify_delete(
     current: bool,
     present: bool,
     different_owner: bool,

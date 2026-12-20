@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 
 import type { HttpClient, HttpRequestInput } from "@synch/sync-transport/http";
 import { BillingClient, parseBillingStatus } from "./client";

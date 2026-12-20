@@ -138,6 +138,51 @@ fn retries_from_fresh_evidence_and_rebinds_the_newer_edit() {
 }
 
 #[test]
+fn equal_bytes_do_not_retarget_a_newer_pending_upload() {
+    let mut reverted = snapshot();
+    reverted["local"]["blobId"] = json!("new");
+    reverted["dirty"]["mutationId"] = json!("later");
+    reverted["dirty"]["blobId"] = json!("new");
+    reverted["dirty"]["hash"] = json!("h");
+    reverted["dirty"]["encryptedMetadata"] = json!("edited");
+    let store = Store {
+        snapshots: vec![reverted],
+        ..Default::default()
+    };
+    apply(&store, ack()).unwrap();
+    let writes = store.writes.borrow();
+    let [Write::Update(update)] = writes.as_slice() else {
+        panic!("expected a rebase")
+    };
+    assert_eq!(update.remote.blob_id.as_deref(), Some("b"));
+    assert_eq!(update.dirty.as_ref().unwrap().encrypted_metadata, "rebound");
+    // Keep the local reference belonging to the rebased edit.
+    assert!(update.local.is_none());
+}
+
+#[test]
+fn a_late_acknowledgement_does_not_refresh_a_deleted_or_unidentified_local_file() {
+    for (key, value) in [
+        ("deleted", json!(true)),
+        ("hash", Value::Null),
+        ("entryId", json!("other")),
+    ] {
+        let mut state = snapshot();
+        state["local"][key] = value;
+        let store = Store {
+            snapshots: vec![state],
+            ..Default::default()
+        };
+        apply(&store, ack()).unwrap();
+        let writes = store.writes.borrow();
+        let [Write::Update(update)] = writes.as_slice() else {
+            panic!("expected acknowledged remote")
+        };
+        assert!(update.local.is_none());
+    }
+}
+
+#[test]
 fn a_newer_pull_wins_and_delete_clears_only_the_acknowledged_base() {
     let mut newer = snapshot();
     newer["remote"]["revision"] = json!(5);
@@ -194,7 +239,7 @@ fn invalid_identity_and_crypto_failure_never_write_or_retry() {
 
 #[test]
 fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() {
-    use crate::push::prepare::{Action, UploadPlan, inspect};
+    use crate::push::v2::prepare::{Action, UploadPlan, inspect};
 
     for (original, path, retain_ciphertext) in
         [("a.md", "moved.md", true), ("a.mp4", "moved.mp4", false)]
@@ -237,13 +282,12 @@ fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() 
             inspect(&rename).unwrap(),
             Action::Upload(UploadPlan {
                 path,
-                blob_id: "b",
-                hash: "h",
+                identity: sync_content::ContentIdentity::whole_v2(Some("b"), Some("h")).unwrap(),
                 reuse_base: true,
                 retain_ciphertext,
             })
         );
-        let accepted = Acknowledgement::new(&rename, 5, 13);
+        let accepted = rename.acknowledgement(5, 13);
         let store = Store {
             snapshots: vec![moved],
             ..Default::default()
