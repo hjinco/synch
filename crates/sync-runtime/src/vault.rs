@@ -67,8 +67,8 @@ pub trait Writer {
     ) -> Result<Option<bool>, Self::Error> {
         self.create(path, bytes, operation).await
     }
-    /// Binary settings (e.g. theme assets) require a recoverable capture.
-    async fn replace_config_held(
+    /// Binary replacements require a recoverable capture of the original.
+    async fn replace_binary_held(
         &self,
         _path: &str,
         _expected: &str,

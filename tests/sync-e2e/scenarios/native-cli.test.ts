@@ -120,6 +120,18 @@ describe.each(testRuntimes())("Rust CLI with a Wasm peer (%s)", runtime => {
       await peer.sync();
       expect(await peer.vault.readText("local.md")).toBe("from Rust");
 
+      // Replacing a large original still needs a streaming comparison even
+      // when the incoming revision fits in a single block.
+      const large = "x".repeat(9 * 1024 ** 2);
+      await peer.write("shrinking.md", large);
+      await peer.sync();
+      await successful(["sync"]);
+      expect((await stat(path.join(vault, "shrinking.md"))).size).toBe(large.length);
+      await peer.write("shrinking.md", "one line\n");
+      await peer.sync();
+      await successful(["sync"]);
+      expect(await readFile(path.join(vault, "shrinking.md"), "utf8")).toBe("one line\n");
+
       await peer.write("conflict.png", new Uint8Array([1]));
       await peer.sync();
       await successful(["sync"]);

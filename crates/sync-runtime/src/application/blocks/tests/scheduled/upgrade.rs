@@ -1,6 +1,7 @@
 use super::{legacy::v2_replica, stale::restart, *};
 
 fn echo(client: &Client, size: usize) -> Value {
+    legacy::dispatch_v2(client);
     let p = client.state().dirty.unwrap();
     let mut row = json!({
         "entryId": p.entry_id, "updatedSeq": 2, "updatedAt": 10,
@@ -25,8 +26,8 @@ fn accepted_v2_edit_survives_offline_scan_and_rebases_the_latest_save_once() {
     for late in [false, true] {
         let a = v2_replica();
         a.edit(b"submitted");
-        let saved = a.state();
         let head = echo(&a, 9);
+        let saved = a.state();
         if late {
             a.write(b"latest save");
         }
@@ -105,9 +106,29 @@ fn accepted_v2_delete_and_rename_recover_on_either_drain() {
 }
 
 #[test]
+fn push_first_schedules_a_pull_for_a_competing_revision_of_an_unsent_v2_edit() {
+    let a = v2_replica();
+    a.edit(b"remote");
+    let head = echo(&a, 6);
+    a.edit(b"local");
+    let saved = a.state();
+    assert!(saved.dirty.as_ref().unwrap().queued_v2);
+    page(&a, &head);
+    let result = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert!(result.should_pull_after_push && result.has_more);
+    assert_eq!(result.stale_mutations[0].base_revision, 1);
+    page(&a, &head);
+    block_on(a.queue().pull(None)).unwrap();
+    assert_eq!(a.state(), saved);
+    assert_eq!(a.0.markers.borrow()[0].revision, 2);
+    assert_eq!(a.0.server.puts.get(), 0);
+}
+
+#[test]
 fn uncertain_v2_outcome_keeps_original_intent_and_does_not_block_an_independent_create() {
     let a = v2_replica();
     a.edit(b"uncertain");
+    legacy::dispatch_v2(&a);
     let saved = a.state();
     a.edit(b"different");
     let head = echo(&a, 9);
@@ -212,7 +233,10 @@ fn an_unsent_v2_create_uses_the_live_bytes_after_an_offline_upgrade() {
         let client = restart(&client);
         client.write(latest);
         scan::scan(&client);
-        assert_eq!(client.state(), saved);
+        assert_eq!(
+            client.state().dirty.unwrap().hash,
+            Some(digest(&FileDigest::of(latest).sha256))
+        );
         client.0.server.page(32, false);
         let result = block_on(client.queue().push(vec![], || false)).unwrap();
         assert_eq!(result.mutations_pushed, 1);

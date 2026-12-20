@@ -251,11 +251,51 @@ fn install_v2(reader: &Client, bytes: &[u8]) {
     block_on(reader.blocks().persist(None, state)).unwrap();
 }
 
+pub(super) fn dispatch_v2(client: &Client) {
+    let pending = client.state().dirty.unwrap();
+    let op = Op::DispatchV2(vec![(pending.entry_id, pending.mutation_id)]);
+    assert!(block_on(store::run(&client.0.tables, op)).unwrap());
+}
+
 pub(super) fn v2_replica() -> Client {
     let reader = Client::new(&Rc::default());
     install_v2(&reader, b"original");
     reader.0.cursor.set(1);
     reader
+}
+
+#[test]
+fn remote_move_rechecks_an_untracked_save_on_a_v2_source_without_a_size() {
+    let reader = v2_replica();
+    let entry = id(2);
+    let root = id(5);
+    let envelope = block_on(Local(&reader).seal_draft(
+        Revision {
+            entry_id: entry,
+            revision: 2,
+            op: Operation::Upsert,
+            content_ref: Some(ContentRef::WholeV2(root)),
+        },
+        &Metadata {
+            path: "moved.md".into(),
+            content_key_version: Some(KeyVersion::MIN),
+            length: Some(8),
+            sha256: Some(FileDigest::of(b"original").sha256),
+        },
+    ))
+    .unwrap();
+    reader.write(b"latest local save");
+    reader.0.server.pages.borrow_mut().push_back(
+        json!({"targetCursor":2,"hasMore":false,"entries":[{
+            "entryId":entry,"updatedSeq":2,"updatedAt":8,"deleted":false,"revision":2,
+            "encryptedMetadata":envelope, "contentRef":{"rootId":root,"rootKind":"whole"},
+            "rootCipherBytes":sync_content::crypto::encrypted_blob_size(8)
+        }]}),
+    );
+    block_on(reader.queue().pull(None)).unwrap();
+    assert_eq!(reader.received(), b"latest local save");
+    assert!(!reader.writer().files.borrow().contains_key("moved.md"));
+    assert_eq!(reader.0.cursor.get(), 1);
 }
 
 fn deletion(reader: &Client, entry: Id, revision: u64, path: &str, blob: Option<Id>) -> Value {

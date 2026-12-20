@@ -2,10 +2,58 @@ import { createVault, signUp, signUpSession } from "@synch/sync-testkit/account"
 import { startUpgradeServer } from "@synch/sync-testkit/server";
 import { expect, it, onTestFinished } from "bun:test";
 import { cli } from "./cli";
+import { seedLegacy } from "./legacy";
 import { offlinePeer } from "./offline-peer";
 import { digest } from "./wasm";
 
 const encode = (text: string) => new TextEncoder().encode(text);
+
+it.each(["refused write", "snapshot growth"])("protects the remote settings owner on first sync after %s", async fault => {
+  const server = await startUpgradeServer();
+  onTestFinished(() => server.close());
+  const cookie = await signUp(server.baseUrl);
+  const remote = await createVault(server.baseUrl, cookie);
+  const path = ".obsidian/app.json";
+  const settings = encode('{"id":1}');
+  await seedLegacy(server.baseUrl, remote, { [path]: settings });
+  await server.upgrade();
+  const peer = await offlinePeer(server.baseUrl, cookie, true, remote, true);
+  peer.device.updateConfigRules({ enabled: true, mainSettings: true });
+  await peer.adapter.mkdir(".obsidian");
+  await peer.vault.save(path, encode("device defaults"));
+  await peer.runtime.reconcileOnce();
+  const [drafts] = await peer.store.readEntries(["all"]);
+  expect(drafts).toHaveLength(1);
+  expect(drafts[0]!.pendingMutationId).toBeTruthy();
+  expect(drafts[0]).toMatchObject({ queuedV2MutationId: drafts[0]!.pendingMutationId });
+  const { writeTextIfUnchanged, getFileSize } = peer.adapter;
+  let interrupted = false;
+  if (fault === "refused write") {
+    peer.adapter.writeTextIfUnchanged = async () => {
+      interrupted = true;
+      return false;
+    };
+  } else {
+    peer.adapter.getFileSize = async name => {
+      const size = await getFileSize.call(peer.adapter, name);
+      if (name !== path) return size;
+      // The live file is already larger by the time the bounded read starts.
+      interrupted = true;
+      return size - 1;
+    };
+  }
+  await peer.runtime.syncOnce(undefined);
+  Object.assign(peer.adapter, { writeTextIfUnchanged, getFileSize });
+  expect(interrupted).toBe(true);
+  expect(peer.device.errors).toEqual([]);
+  expect(peer.network.uploads).toHaveLength(0);
+  expect(await peer.adapter.readBytes(path)).toEqual(encode("device defaults"));
+  expect(await peer.store.getCursor()).toBe(0);
+  await peer.sync();
+  expect(await peer.adapter.readBytes(path)).toEqual(settings);
+  expect(peer.network.uploads).toHaveLength(0);
+  expect(await peer.store.getCursor()).toBe(1);
+});
 
 it.each([
   ["unknown", "v2"], ["unknown", "v3"], ["v2", "v2"], ["v2", "v3"], ["v3", "v3"],
@@ -160,6 +208,26 @@ it("sends no commit when the only new file is deleted during upload", async () =
   await peer.sync();
   expect(peer.network.sent.some(frame => JSON.parse(frame).type === "commit_mutations")).toBe(false);
   expect(await peer.store.getCursor()).toBe(0);
+});
+
+it("shrinks a large Markdown file downloaded by the CLI before upgrade", async () => {
+  const server = await startUpgradeServer();
+  onTestFinished(() => server.close());
+  const session = await signUpSession(server.baseUrl);
+  if (!session.bearer) throw new Error("Missing local test session");
+  const remote = await createVault(server.baseUrl, session.cookie);
+  const native = await cli(server.baseUrl, session.bearer, remote.id, true);
+  const original = "x".repeat(9 * 1024 * 1024);
+  await seedLegacy(server.baseUrl, remote, { "note.md": encode(original) });
+  expect(await native.pull()).toBe(1);
+  expect((await native.note()).length).toBe(original.length);
+  await server.upgrade();
+  const peer = await offlinePeer(server.baseUrl, session.cookie, false, remote, true);
+  await peer.runtime.pullOnlyOnce();
+  await peer.write("modify", "note.md", "short");
+  await peer.sync();
+  expect(await native.pull()).toBe(2);
+  expect(await native.note()).toBe("short");
 });
 
 it.each(["v2", "v3"])("uses the last confirmed %s on CLI scans across process restarts", async version => {

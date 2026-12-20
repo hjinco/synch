@@ -18,12 +18,23 @@ pub enum Sink {
 pub struct Writes {
     pub create: bool,
     pub replace_text: bool,
+    pub replace_binary: bool,
     pub manifest: Option<Sink>,
     pub rename: bool,
     pub remove: bool,
 }
 
 impl Writes {
+    pub(in crate::application::blocks) fn direct_text(
+        path: &str,
+        old: u64,
+        reader: Option<Reader>,
+    ) -> bool {
+        // Direct text replacement reads the original as a single block on native hosts.
+        rules::supports_text_replacement(path)
+            && (matches!(reader, Some(Reader::Snapshot { .. })) || old <= MAX_BLOCK as u64)
+    }
+
     pub(in crate::application::blocks) fn installs(
         self,
         path: &str,
@@ -48,14 +59,26 @@ impl Writes {
             Some(ContentRef::Block(_)) if length <= MAX_BLOCK as u64 => {}
             _ => return false,
         }
-        // Native direct publication still uses its one-block source reader.
-        let snapshot = matches!(reader, Some(Reader::Snapshot { .. }));
-        (snapshot || length.max(previous.unwrap_or(0)) <= MAX_BLOCK as u64)
-            && reader.is_some_and(|reader| reader.verifies(length))
-            && match previous {
-                None => self.create,
-                Some(_) => self.replace_text && rules::supports_text_replacement(path),
+        if !reader.is_some_and(|r| r.verifies(length)) {
+            return false;
+        }
+        match previous {
+            None => self.create,
+            Some(old) if rules::supports_text_replacement(path) => {
+                if Self::direct_text(path, old, reader) {
+                    self.replace_text
+                } else {
+                    matches!(self.manifest, Some(Sink::Private { replace: true, .. }))
+                }
             }
+            Some(_) => {
+                self.replace_binary
+                    && matches!(
+                        self.manifest,
+                        Some(Sink::Buffered | Sink::Private { replace: true, .. })
+                    )
+            }
+        }
     }
 }
 
@@ -169,15 +192,14 @@ where
         let writer = host.writer();
         let result = if let Some(hash) = expected {
             let managed = host.config_path(path)? == rules::ConfigPath::Enabled;
-            if !managed && !rules::supports_text_replacement(path) {
-                return Err(H::invalid("Conditional binary replacement unavailable"));
-            }
+            let binary = !managed && !rules::supports_text_replacement(path);
             if !host.fits_verification(path).await? {
                 return Ok(false);
             }
             let current = host.source(path).await?;
             let writes = host.writes(path);
-            if (!managed && !writes.replace_text)
+            if (binary && !writes.replace_binary)
+                || (!managed && !binary && !writes.replace_text)
                 || writes.manifest != Some(Sink::Buffered)
                 || !host
                     .reader()
@@ -188,9 +210,13 @@ where
             if digest(&FileDigest::from_buffer(&current).sha256) != hash {
                 return Ok(false);
             }
-            let comparison = host.comparison(path, &current)?;
+            let comparison = if binary {
+                None
+            } else {
+                host.comparison(path, &current)?
+            };
             let text = if comparison.is_none() {
-                if !managed {
+                if !managed && !binary {
                     return Ok(false);
                 }
                 None
@@ -212,12 +238,12 @@ where
                         .replace_held(path, &comparison.expected(&current), &text, self.hold)
                         .await?
                 }
-                _ if managed && writes.rename && writes.create => {
+                _ if (managed || binary) && writes.replace_binary => {
                     let limit =
                         u32::try_from(current.len()).map_err(|_| H::buffer_unavailable())?;
                     drop(current);
                     writer
-                        .replace_config_held(
+                        .replace_binary_held(
                             path,
                             hash,
                             &bytes,

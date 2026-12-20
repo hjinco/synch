@@ -18,7 +18,6 @@ export function socketIO(
   return {
     async localDeployment() {
       const base = deps.getApiBaseUrl();
-      if (!deps.readDeployment) throw new Error("Missing sync deployment store");
       const stored = await deps.readDeployment(base);
       if (base !== deps.getApiBaseUrl()) throw new Error("Sync server changed during local work");
       return [apiHostname(base), stored] as const;
@@ -42,7 +41,6 @@ export function socketIO(
         transport,
         hostname: apiHostname(base),
         async confirmDeployment(observed: "v2" | "v3") {
-          if (!deps.confirmDeployment) throw new Error("Missing sync deployment store");
           return deps.confirmDeployment(base, observed);
         },
       };

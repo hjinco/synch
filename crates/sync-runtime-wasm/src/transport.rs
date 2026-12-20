@@ -25,11 +25,7 @@ pub fn minimum_api_version() -> Option<String> {
 
 #[wasm_bindgen(js_name = serverUpgradeDeadline)]
 pub fn server_upgrade_deadline() -> Option<String> {
-    Some(
-        sync_runtime::realtime::rollout()?
-            .self_hosted_grace?
-            .deadline(),
-    )
+    sync_runtime::realtime::server_upgrade_deadline().map(str::to_owned)
 }
 
 // The same hostname classifier drives settings and both realtime clients.

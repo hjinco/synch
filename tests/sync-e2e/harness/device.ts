@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, type SyncConflictPolicy } from "@synch/sync-runtime/rules";
 import type { SyncStore } from "@synch/sync-runtime/store";
@@ -85,15 +86,19 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   change(event: Parameters<SyncChangeSourceContext["handleLocalChange"]>[0]) {
     return this.events.handleLocalChange(event);
   }
+  private async changedFile(path: string) {
+    const currentStat = async () => await this.vault.statFile?.(path) ?? null;
+    return { stat: await currentStat() ?? undefined, currentStat, readBytes: () => this.vault.readBytes(path) };
+  }
   async write(path: string, content: string | Uint8Array) {
     const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
     await this.vault.writeBinary(path, bytes);
-    await this.change({ operation: "modify", path, file: { readBytes: () => this.vault.readBytes(path) } });
+    await this.change({ operation: "modify", path, file: await this.changedFile(path) });
   }
   async rename(from: string, to: string) {
     await this.vault.rename(from, to);
     await this.change({
-      operation: "rename", oldPath: from, path: to, fromIncluded: true, file: { readBytes: () => this.vault.readBytes(to) },
+      operation: "rename", oldPath: from, path: to, fromIncluded: true, file: await this.changedFile(to),
     });
   }
   async remove(path: string) {
@@ -113,10 +118,49 @@ export class VaultDevice<V extends SyncVaultAdapter> {
   }
 }
 
+class MemoryVault extends InMemoryVaultAdapter {
+  readonly blockReader = "snapshot";
+  readonly blockWrites = { create: true, replaceText: true, replaceBinary: true, rename: true, remove: true };
+
+  async statFile(path: string) {
+    return (await this.listFiles()).find(file => file.path === path) ?? null;
+  }
+
+  async writeBytesIfAbsent(path: string, bytes: Uint8Array) {
+    if (await this.exists(path)) return false;
+    await this.writeBinary(path, bytes);
+    return true;
+  }
+
+  canCompareTextForWrite() { return true; }
+
+  async writeTextIfUnchanged(path: string, expected: string | Uint8Array, replacement: string) {
+    const bytes = typeof expected === "string" ? Buffer.from(expected) : expected;
+    if (!Buffer.from(await this.readBytes(path)).equals(bytes)) return false;
+    await this.writeText(path, replacement);
+    return true;
+  }
+
+  async replaceBinaryIfUnchanged(path: string, expected: string, bytes: Uint8Array, _operation: string, limit: number) {
+    const current = await this.readBytes(path);
+    if (current.length > limit || createHash("sha256").update(current).digest("hex") !== expected) return false;
+    await this.writeBinary(path, bytes);
+    return true;
+  }
+
+  async moveVerifiedFile(from: string, to: string | null, hash: string, limit: number) {
+    if (to && await this.exists(to)) return false;
+    if (await this.getFileSize(from) > limit || createHash("sha256").update(await this.readBytes(from)).digest("hex") !== hash) return false;
+    if (to) await this.rename(from, to);
+    else await this.remove(from);
+    return true;
+  }
+}
+
 export class Device extends VaultDevice<InMemoryVaultAdapter> {
   constructor(
     name: string, baseUrl: string, remote: TestVault, key: Uint8Array,
-    vault = new InMemoryVaultAdapter(), store?: SyncStore,
+    vault: InMemoryVaultAdapter = new MemoryVault(), store?: SyncStore,
     contentRuntime?: SyncEngineDeps["contentRuntime"],
   ) {
     super(name, baseUrl, remote, key, vault, store, contentRuntime);

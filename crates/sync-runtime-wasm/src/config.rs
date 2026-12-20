@@ -27,6 +27,7 @@ struct Adapter {
 
     store: crate::operations::Store,
     watch: sync_runtime::scheduler::StoreWatch,
+    source: sync_runtime::realtime::ReadSource,
     fetch: std::cell::OnceCell<crate::blob::JsFetch>,
     io: Io,
     owners: Owners,
@@ -63,7 +64,7 @@ impl Vault for Adapter {
                 let fetch = crate::blob::JsFetch::new(
                     &self.runtime,
                     self.watch.clone(),
-                    sync_runtime::realtime::ReadSource::Standalone,
+                    self.source,
                     None,
                     self.io.clone().into(),
                     crate::crypto::open_cipher(&self.io)?,
@@ -101,6 +102,7 @@ pub(crate) async fn restore(
     runtime: &crate::scheduler::Run,
     io: Io,
     ids: Option<Vec<String>>,
+    source: sync_runtime::realtime::ReadSource,
 ) -> Result<usize, JsValue> {
     runtime
         .engine
@@ -110,6 +112,7 @@ pub(crate) async fn restore(
             store,
             io,
             watch,
+            source,
             fetch: Default::default(),
         })
         .await

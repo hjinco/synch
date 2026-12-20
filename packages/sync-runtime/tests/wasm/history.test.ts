@@ -131,7 +131,7 @@ describe("Version history", () => {
     const bytes = new Uint8Array([0xff, 0xd8, 0xff]);
     const version = await createEntryVersion({ path: "Images/photo.png", bytes });
     const blobClient = await encryptedBlobs({ "blob-old": bytes });
-    const open = vi.fn();
+    const open = vi.fn(async () => testSession());
     const service = await createService(store, { blobClient, open });
     await expect(service.previewEntryVersionForPath("Images/photo.png", version)).resolves.toEqual({
       status: "image",
@@ -141,7 +141,7 @@ describe("Version history", () => {
       mimeType: "image/jpeg",
       bytes,
     });
-    expect(open).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledOnce();
   });
 
   it("rejects invalid UTF-16 before a path can resolve to a different file in WASM", async ({ store }) => {

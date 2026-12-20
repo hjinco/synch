@@ -134,6 +134,7 @@ impl Client {
             writes: Cell::new(manifest::Writes {
                 create: true,
                 replace_text: true,
+                replace_binary: false,
                 manifest: Some(manifest::Sink::Buffered),
                 rename: true,
                 remove: true,

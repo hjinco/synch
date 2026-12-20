@@ -2,6 +2,7 @@ import { hashBytes } from "@synch/sync-runtime/content";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { expect, it, vi } from "bun:test";
 import { createTestPlugin } from "../test-support/test-plugin";
+import { supportsProtectedCopy } from "./replacements/host-files";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { moveVerified } from "./verified-move";
 
@@ -14,6 +15,7 @@ async function setup() {
   const plugin = createTestPlugin();
   const storage = plugin.app.vault.adapter;
   await storage.write(from, "base");
+  expect(await supportsProtectedCopy(storage)).toBe(true);
   const hash = await hashBytes(new TextEncoder().encode("base"));
   const open = () => new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
   const move = (to: string | null, limit = 4) => open().moveVerifiedFile(from, to, hash, limit, operation);

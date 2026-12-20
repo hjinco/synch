@@ -116,14 +116,20 @@ impl adapter::Host for Push {
     async fn send(&self, request: Request, p: Value) -> Result<Vec<commit::Reply>> {
         let reply = self.socket.request(request, p).await?;
         let results = serde_json::from_value::<commit::BatchReply>(reply)?.results;
-        if let Some(observer) = &self.policy.host.observer {
-            for result in &results {
+        self.policy.host.observe_commits(&results);
+        Ok(results)
+    }
+}
+
+impl Run {
+    pub(super) fn observe_commits(&self, results: &[commit::Reply]) {
+        if let Some(observer) = &self.observer {
+            for result in results {
                 if let Some((id, cursor)) = result.acknowledgement() {
                     observer.accepted(id, cursor);
                 }
             }
         }
-        Ok(results)
     }
 }
 impl TransferHost for Run {

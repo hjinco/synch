@@ -591,7 +591,22 @@ fn auxiliary_downloads_recheck_the_original_attachment_in_queue_and_before_retry
         let a = Rc::new(a);
         let mut executor = sync_native::Executor::default();
         let transfers = crate::transfer::Driver::new(executor.tasks(|| "closed".into(), |_| false));
+        if matches!(source, ReadSource::Standalone) {
+            assert!(
+                a.engine
+                    .auxiliary_downloads(&transfers, a.engine.core.scheduler.watch_store(), source)
+                    .is_err()
+            );
+            a.start_connected().now_or_never().unwrap().unwrap();
+        }
         let open = || {
+            if matches!(source, ReadSource::Standalone) && a.engine.links.session().is_none() {
+                crate::scheduler::Driver::connect(a.as_ref())
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+            }
             a.engine
                 .auxiliary_downloads(&transfers, a.engine.core.scheduler.watch_store(), source)
                 .unwrap()
@@ -636,6 +651,13 @@ fn auxiliary_downloads_recheck_the_original_attachment_in_queue_and_before_retry
             Ok(vec![1u8])
         }));
         assert_eq!(data.unwrap(), [1]);
-        assert_eq!(a.live.opens.get(), 0);
+        assert_eq!(
+            a.live.opens.get(),
+            if matches!(source, ReadSource::Standalone) {
+                3
+            } else {
+                0
+            }
+        );
     }
 }

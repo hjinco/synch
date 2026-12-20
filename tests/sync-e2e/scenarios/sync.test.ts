@@ -1,10 +1,57 @@
-import { afterAll, aroundEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
+import { afterAll, aroundEach, beforeAll, beforeEach, onTestFinished, describe, expect, it, vi } from "bun:test";
 import { createVault, signUp, type TestVault } from "@synch/sync-testkit/account";
-import { startServer, type TestServer } from "@synch/sync-testkit/server";
+import { seedLegacy } from "../fixed/legacy";
+import { startUpgradeServer, startServer, type TestServer } from "@synch/sync-testkit/server";
 import { Device } from "../harness/device";
 import { testRuntimes } from "../harness/server";
 
-describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
+const runtimes = testRuntimes();
+
+it.runIf(runtimes.includes("node"))("upgrades existing replicas with remote moves and offline edits", async () => {
+  const server = await startUpgradeServer();
+  const devices: Device[] = [];
+  onTestFinished(async () => {
+    await Promise.all(devices.map(device => device.close()));
+    await server.close();
+  });
+  const remote = await createVault(server.baseUrl, await signUp(server.baseUrl));
+  const a = new Device("A", server.baseUrl, remote, remote.key);
+  const b = new Device("B", server.baseUrl, remote, await remote.unlock());
+  devices.push(a, b);
+  for (const device of devices) await device.initialize(remote);
+  await a.connect();
+  await a.write("move.md", "original");
+  await a.write("edit.md", "original");
+  await a.write("merge.md", "one\ntwo\nthree\n");
+  await a.sync();
+  await b.connect();
+  await b.sync();
+  await a.disconnect();
+  await b.disconnect();
+
+  await a.rename("move.md", "moved.md");
+  await a.rename("edit.md", "edited.md");
+  await a.write("edited.md", "updated");
+  await a.write("merge.md", "ONE\ntwo\nthree\n");
+  await b.write("merge.md", "one\ntwo\nTHREE\n");
+  await server.upgrade();
+  await a.connect();
+  await a.sync();
+  await b.connect();
+  await b.sync();
+  await a.sync();
+  for (const device of devices) {
+    expect(await device.vault.readText("moved.md")).toBe("original");
+    expect(await device.vault.readText("edited.md")).toBe("updated");
+    expect(await device.vault.readText("merge.md")).toBe("ONE\ntwo\nTHREE\n");
+    expect(await device.runtime.hasPendingMutations()).toBe(false);
+    expect(await device.runtime.getEntryIdForPath("move.md")).toBeFalsy();
+    expect(await device.runtime.getEntryIdForPath("edit.md")).toBeFalsy();
+  }
+});
+
+describe.each([...runtimes, ...(runtimes.includes("node") ? ["legacy" as const] : [])])("encrypted sync (%s, Wasm + Wasm)", runtime => {
+  const legacy = runtime === "legacy";
   let server: TestServer;
   let cookie: string;
   let remote: TestVault;
@@ -12,7 +59,7 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
   let b: Device;
   let devices: Device[];
 
-  beforeAll(async () => { server = await startServer(runtime); cookie = await signUp(server.baseUrl); });
+  beforeAll(async () => { server = legacy ? await startUpgradeServer() : await startServer(runtime); cookie = await signUp(server.baseUrl); });
   afterAll(async () => { await server?.close(); });
   beforeEach(async () => {
     devices = [];
@@ -54,6 +101,13 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
     await a.disconnect();
     await b.disconnect();
   }
+  async function seedMergeBase(content = "one\ntwo\nthree\n") {
+    if (legacy) return seed("note.md", content);
+    // Converting a legacy file retains the exact base even for rapid edits.
+    await seedLegacy(server.baseUrl, remote, { "note.md": new TextEncoder().encode(content) });
+    await a.runtime.pullOnlyOnce();
+    await b.runtime.pullOnlyOnce();
+  }
   async function syncInOrder(first: Device, second: Device) {
     await first.connect();
     await settle(first);
@@ -78,6 +132,13 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
     await settle(a, b);
     expect(await b.vault.readText(path)).toBe(secret);
     expect(await b.vault.readBytes("image.png")).toEqual(new Uint8Array([0, 255, 23, 0, 14]));
+    const commits = a.network.sent.map(text => JSON.parse(text)).filter(frame => frame.type === "commit_mutations");
+    expect(commits.length).toBeGreaterThan(0);
+    for (const mutation of commits.flatMap(frame => frame.mutations)) {
+      expect(!!mutation.contentRef).toBe(!legacy);
+    }
+    expect(a.diagnostics.getSnapshot().text).toContain('file_sync_completed direction="upload"');
+    expect(b.diagnostics.getSnapshot().text).toContain('file_sync_completed direction="download"');
     expect(a.network.uploads.length).toBeGreaterThan(0);
     expect(b.network.downloads).toEqual(expect.arrayContaining(a.network.uploads));
     for (const text of [...a.network.sent, ...b.network.received, ...a.network.uploads.map(bytes => new TextDecoder().decode(bytes))]) {
@@ -153,11 +214,33 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
     b.errors.length = 0;
     await b.runtime.syncNow();
     await expect.poll(() => b.vault.readText("paper.pdf")).toBe("desktop edit");
-    const copies = (await b.vault.listFiles()).filter((file) => file.path.includes(".sync-conflict-"));
+    const copies = (await b.vault.listFiles()).filter((file) => file.path.includes(legacy ? ".sync-conflict-" : " (conflict "));
     expect(await Promise.all(copies.map((file) => b.vault.readText(file.path)))).toEqual(["phone-only edit"]);
   });
 
-  it("syncs the replacement at a reused path while its original file is excluded", async () => {
+  it.runIf(!legacy)("keeps both local files when an excluded rename still owns the original remote path", async () => {
+    await seed("a.pdf", "original");
+    await b.rename("a.pdf", "Archive/a.pdf");
+    await b.write("a.pdf", "replacement");
+    b.updateFileRules({ excludedFolders: ["Archive"] });
+    await b.connect();
+    await b.runtime.syncNow();
+    expect(await b.runtime.hasPendingMutations()).toBe(true);
+    expect(await b.vault.readText("Archive/a.pdf")).toBe("original");
+    expect(await b.vault.readText("a.pdf")).toBe("replacement");
+    expect(await a.vault.readText("a.pdf")).toBe("original");
+
+    await b.disconnect();
+    b.errors.length = 0;
+    await b.rename("a.pdf", "replacement.pdf");
+    b.updateFileRules({ excludedFolders: [] });
+    await syncInOrder(b, a);
+    expect(await a.vault.readText("Archive/a.pdf")).toBe("original");
+    expect(await a.vault.readText("replacement.pdf")).toBe("replacement");
+    expect(await b.snapshot()).toEqual(await a.snapshot());
+  });
+
+  it.runIf(legacy)("syncs the replacement at a reused path while its original file is excluded", async () => {
     await seed("a.pdf", "original");
     await b.rename("a.pdf", "Archive/a.pdf");
     await b.write("a.pdf", "replacement");
@@ -176,7 +259,7 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
 
   it("preserves Markdown bytes and the BOM through download, scan and text merge", async () => {
     const encode = (text: string) => new TextEncoder().encode(text);
-    await seed("note.md", encode("\uFEFFone\ntwo\nthree\n"));
+    await seedMergeBase("\uFEFFone\ntwo\nthree\n");
     expect((await b.runtime.reconcileOnce()).filesQueuedForUpsert).toBe(0);
     await a.write("note.md", encode("\uFEFFONE\ntwo\nthree\n"));
     // The local edit reaches disk before the receiving device delivers its event.
@@ -198,7 +281,7 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
     await stable();
   });
 
-  it("recovers an interrupted download before a scan can upload the truncated note", async () => {
+  it("recovers an interrupted download before a scan can upload a partial note", async () => {
     const path = "note.md";
     const original = "Title\n\nKeep this paragraph.\n";
     const complete = original + "Remote addition.\n";
@@ -209,7 +292,8 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
 
     const uploads = b.network.uploads.length;
     const interrupted = vi.spyOn(b.vault, "writeText").mockImplementationOnce(async (name) => {
-      await b.vault.writeBinary(name, new TextEncoder().encode("Title\n"));
+      // Conditional writes leave the original intact. The legacy writer may leave a prefix.
+      if (legacy) await b.vault.writeBinary(name, new TextEncoder().encode("Title\n"));
       throw new Error("interrupted note write");
     });
     try {
@@ -233,7 +317,7 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
   for (const reversed of [false, true]) {
     const order = reversed ? "B then A" : "A then B";
     it(`merges independent text edits (${order})`, async () => {
-      await seed();
+      await seedMergeBase();
       await a.write("note.md", "ONE\ntwo\nthree\n");
       await b.write("note.md", "one\ntwo\nTHREE\n");
       await syncInOrder(...(reversed ? [b, a] as const : [a, b] as const));
@@ -255,9 +339,13 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
       const copies = (await second.vault.listFiles()).filter(file => file.path !== path);
       expect(copies).toHaveLength(1);
       expect(await copies[0].readBytes()).toEqual(reversed ? left : right);
-      expect(second.conflicts).toHaveLength(1);
-      // Conflict copies are deliberately local-only according to the file sync policy.
-      expect((await first.vault.listFiles()).map(file => file.path)).toEqual([path]);
+      if (legacy) {
+        expect(second.conflicts).toHaveLength(1);
+        expect((await first.vault.listFiles()).map(file => file.path)).toEqual([path]);
+      } else {
+        expect(copies[0].path).toContain(" (conflict ");
+        expect(await first.snapshot()).toEqual(await second.snapshot());
+      }
       await stable();
     });
 
@@ -288,10 +376,10 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
       const first = reversed ? b : a;
       const second = reversed ? a : b;
       const canonicalPath = await first.runtime.getPathForEntryId(entryId!);
-      expect(canonicalPath).toBe(reversed ? "note.md" : "moved.md");
+      expect(canonicalPath).toBe(legacy && reversed ? "note.md" : "moved.md");
       expect(await second.runtime.getPathForEntryId(entryId!)).toBe(canonicalPath);
       const contents = await Promise.all((await second.vault.listFiles()).map(file => second.vault.readText(file.path)));
-      expect(contents.sort()).toEqual(["edited during rename\n", "one\ntwo\nthree\n"]);
+      expect(contents.sort()).toEqual(legacy ? ["edited during rename\n", "one\ntwo\nthree\n"] : ["edited during rename\n"]);
       expect((await first.vault.listFiles()).map(file => file.path)).toEqual([canonicalPath!]);
       await stable();
     });
@@ -309,14 +397,24 @@ describe.each(testRuntimes())("encrypted sync (%s, Wasm + Wasm)", runtime => {
 
   it("preserves different files independently created at the same path", async () => {
     await a.write("same.md", "left\n"); await b.write("same.md", "right\n");
-    await syncInOrder(a, b);
+    if (!legacy) {
+      // A different entry ID cannot claim an occupied name. Resume once it is free.
+      await a.connect(); await settle(a);
+      await b.connect(); await b.runtime.syncNow();
+      expect(await b.vault.readText("same.md")).toBe("right\n");
+      expect(await b.runtime.hasPendingMutations()).toBe(true);
+      await b.rename("same.md", "other.md");
+      await settle(b, a);
+    } else {
+      await syncInOrder(a, b);
+    }
     const contents = await Promise.all((await b.vault.listFiles()).map(file => b.vault.readText(file.path)));
     expect(contents.sort()).toEqual(["left\n", "right\n"]);
     await stable();
   });
 
   it("rebases after a real stale revision rejection and retries the encrypted commit", async () => {
-    await seed();
+    await seedMergeBase();
     await a.write("note.md", "ONE\ntwo\nthree\n");
     await b.write("note.md", "one\ntwo\nTHREE\n");
     const gate = b.network.holdNextCommit();

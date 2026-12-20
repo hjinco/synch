@@ -15,6 +15,7 @@ import {
 import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
 import { finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
 import { moveVerified } from "./verified-move";
+import { supportsProtectedCopy } from "./replacements/host-files";
 import { copyIfAbsent } from "./replacements/files";
 
 export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
@@ -43,14 +44,14 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   get blockWrites() {
     const storage = this.plugin.app.vault.adapter;
-    const capture = this.blockReader !== undefined && typeof storage.rename === "function"
-      && typeof storage.copy === "function" && typeof storage.exists === "function"
-      && typeof storage.mkdir === "function" && typeof storage.list === "function";
+    const create = this.blockReader !== undefined && typeof storage.copy === "function"
+      && typeof storage.writeBinary === "function" && typeof storage.remove === "function"
+      && typeof storage.exists === "function" && typeof storage.mkdir === "function";
+    const capture = create && typeof storage.rename === "function" && typeof storage.list === "function";
     return {
-      // Creation also needs to write and clean up the private copy.
-      create: this.blockReader !== undefined && typeof storage.copy === "function" && typeof storage.writeBinary === "function"
-        && typeof storage.remove === "function" && typeof storage.exists === "function",
+      create,
       replaceText: typeof storage.process === "function",
+      replaceBinary: capture,
       rename: capture,
       remove: capture,
     };
@@ -253,13 +254,17 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     await this.plugin.app.vault.adapter.writeBinary(path, toArrayBuffer(content));
   }
 
-  async replaceConfigIfUnchanged(
+  async replaceBinaryIfUnchanged(
     path: string, expected: string, bytes: Uint8Array, id: string, limit: number,
   ): Promise<boolean> {
-    const allowed = () => this.syncConfig?.(path) === true && this.allowed(path);
-    if (!allowed()) return false;
+    const signal = this.connection?.() ?? undefined;
+    const config = path.startsWith(this.configDir() + "/");
+    const allowed = config
+      ? () => this.syncConfig?.(path) === true && this.allowed(path)
+      : () => this.isSyncablePath(path);
+    if (signal?.aborted || !allowed()) return false;
     const installed = await replaceAttachment(
-      this.plugin.app, id, path, expected, await hashBytes(bytes), bytes, this.connection?.() ?? undefined, limit, allowed,
+      this.plugin.app, id, path, expected, await hashBytes(bytes), bytes, signal, limit, { config, allowed },
     );
     if (installed) await this.finishReplacement(id, Math.max(limit, bytes.length));
     return installed;
@@ -283,6 +288,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async writeBytesIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter;
+    if (!await supportsProtectedCopy(adapter)) return false;
     const scratch = this.stagedWritePath(operationId);
     if (await adapter.exists(scratch)) return false;
     let written = false;

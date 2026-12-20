@@ -1,7 +1,20 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { SharedBandwidth } from "./bandwidth";
+import { isContentTransfer, SharedBandwidth } from "./bandwidth";
 
 afterEach(() => vi.useRealTimers());
+
+it("counts direct uploads and object bodies without charging transfer control requests", () => {
+  const url = "https://example.test/v1/sync/transfers/id";
+  const body = new ArrayBuffer(16);
+  expect(isContentTransfer({ url, method: "PUT", body })).toBe(true);
+  expect(isContentTransfer({ url, method: "PUT" })).toBe(false);
+  expect(isContentTransfer({ url, method: "GET" })).toBe(false);
+  expect(isContentTransfer({ url: url + "/members/root/0", method: "PUT", body: "{}" })).toBe(false);
+  for (const route of ["/objects/id", "/blobs/id"]) {
+    expect(isContentTransfer({ url: url + route, method: "PUT", body })).toBe(true);
+    expect(isContentTransfer({ url: url + route, method: "GET" })).toBe(true);
+  }
+});
 
 it("shares one budget, allowing small bodies past a large attachment", async () => {
   vi.useFakeTimers();

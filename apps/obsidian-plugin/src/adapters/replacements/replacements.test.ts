@@ -35,7 +35,7 @@ async function setup() {
     await host.writeBinary(stage, incoming);
     await storage.rename(path, source);
   };
-  return { app, host, storage, id, source, stage, expected, target, replace, finish, copies, interrupt };
+  return { plugin, app, host, storage, id, source, stage, expected, target, replace, finish, copies, interrupt };
 }
 
 describe("managed settings replacement", () => {
@@ -53,7 +53,7 @@ describe("managed settings replacement", () => {
       if (from === asset) enabled = false;
     });
     expect(await replaceAttachment(t.app, t.id, asset, t.expected, t.target, incoming,
-      undefined, original.length, () => enabled)).toBe(false);
+      undefined, original.length, { config: true, allowed: () => enabled })).toBe(false);
     expect(enabled).toBe(false);
     expect(await t.host.readBytes(asset)).toEqual(original);
     expect(await t.host.interruptedWriteSize()).toBeNull();
@@ -90,6 +90,36 @@ describe("managed settings replacement", () => {
 });
 
 describe("attachment replacement", () => {
+  it.each(["stage", "capture"])("respects folder exclusions changed during %s", async phase => {
+    const t = await setup();
+    const rules = { ...DEFAULT_SYNC_FILE_RULES, includeVideos: true, excludedFolders: [] as string[] };
+    const host = new ObsidianSyncVaultAdapter(t.plugin, () => rules);
+    const read = t.storage.readBinary.bind(t.storage);
+    vi.spyOn(t.storage, "readBinary").mockImplementation(async name => {
+      const bytes = await read(name);
+      if (name === (phase === "stage" ? t.stage : t.source)) rules.excludedFolders = ["Media"];
+      return bytes;
+    });
+    const rename = vi.spyOn(t.storage, "rename");
+    expect(await host.replaceBinaryIfUnchanged(path, t.expected, incoming, t.id, original.length)).toBe(false);
+    expect(rules.excludedFolders).toEqual(["Media"]);
+    if (phase === "stage") expect(rename).not.toHaveBeenCalledWith(path, t.source);
+    expect(await host.readBytes(path)).toEqual(original);
+    expect(await host.interruptedWriteSize()).toBeNull();
+  });
+
+  it("keeps the original connection signal while hashing a replacement", async () => {
+    const t = await setup();
+    const controller = new AbortController();
+    const host = new ObsidianSyncVaultAdapter(t.plugin, () => ({ ...DEFAULT_SYNC_FILE_RULES, includeVideos: true }),
+      () => controller.signal.aborted ? null : controller.signal);
+    const replacement = host.replaceBinaryIfUnchanged(path, t.expected, incoming, t.id, original.length);
+    controller.abort();
+    expect(await replacement).toBe(false);
+    expect(await host.readBytes(path)).toEqual(original);
+    expect(await host.interruptedWriteSize()).toBeNull();
+  });
+
   it("prices private files again after a recovery read exceeds its limit", async () => {
     const t = await setup();
     expect(await t.host.interruptedWriteSize()).toBeNull();
@@ -428,16 +458,26 @@ describe("attachment replacement", () => {
   });
 
   it("does not capture when no-clobber copy or durable intent storage is unavailable", async () => {
-    for (const broken of ["copy", "all-collisions", "storage"]) {
+    for (const broken of ["copy", "EEXIST", "ENOTSUP", "storage"]) {
       const t = await setup();
       if (broken === "copy") vi.spyOn(t.storage, "copy").mockImplementation(async (from, to) => {
         await t.host.writeBinary(to, await t.host.readBytes(from));
       });
-      else if (broken === "all-collisions") {
-        vi.spyOn(t.storage, "copy").mockRejectedValue(Object.assign(new Error("unsupported"), { code: "EEXIST" }));
+      else if (broken !== "storage") {
+        vi.spyOn(t.storage, "copy").mockRejectedValue(Object.assign(new Error("unsupported"), { code: broken }));
       } else vi.spyOn(t.app, "saveLocalStorage").mockImplementation(() => {});
       const rename = vi.spyOn(t.storage, "rename");
       await expect(t.replace()).rejects.toThrow();
+      const conditional = t.host.replaceBinaryIfUnchanged(path, t.expected, incoming, t.id, original.length);
+      if (broken === "storage") await expect(conditional).rejects.toThrow();
+      else {
+        expect(await conditional).toBe(false);
+        const to = "Media/renamed.mp4";
+        expect(await t.host.moveVerifiedFile(path, to, t.expected, original.length, t.id)).toBe(false);
+        expect(await t.host.moveVerifiedFile(path, null, t.expected, original.length, t.id)).toBe(false);
+        expect(await t.host.writeBytesIfAbsent(to, incoming, t.id)).toBe(false);
+        expect(await t.storage.exists(to)).toBe(false);
+      }
       expect(rename).not.toHaveBeenCalled();
       expect(await t.host.readBytes(path)).toEqual(original);
     }

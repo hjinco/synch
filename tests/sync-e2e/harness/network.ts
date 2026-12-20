@@ -32,7 +32,7 @@ export class DeviceNetwork {
       if (input.method === "PUT" && input.body instanceof ArrayBuffer) this.uploads.push(new Uint8Array(input.body.slice(0)));
     },
     response: (input, status, buffer) => {
-      if (status >= 200 && status < 300 && (!input.method || input.method === "GET") && input.url.includes("/blobs/")) {
+      if (status >= 200 && status < 300 && (!input.method || input.method === "GET") && (input.url.includes("/blobs/") || input.url.includes("/objects/"))) {
         const bytes = new Uint8Array(buffer);
         this.downloads.push(bytes.slice());
         if (this.tamperBlob) bytes[bytes.length - 1] ^= 1;

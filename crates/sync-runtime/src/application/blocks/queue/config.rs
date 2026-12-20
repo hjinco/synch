@@ -88,9 +88,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         mode: Mode,
     ) -> Result<bool, H::Error> {
         let revision = target.revision;
-        let result = self.install_setting(remote, target, mode).await?;
-        self.finish_install(result, revision, self.read_only || mode != Mode::Pull)
-            .await
+        let path = target.path.clone();
+        let result = match self.install_setting(remote, target, mode).await {
+            Err(error) if mode == Mode::Pull && self.blocks.host.defer_install_error(&error)? => {
+                Installation::Deferred
+            }
+            result => result?,
+        };
+        let applied = self
+            .finish_install(result, revision, self.read_only || mode != Mode::Pull)
+            .await?;
+        if !applied && mode == Mode::Pull {
+            self.protect_uninstalled_path(revision, path).await?;
+        }
+        Ok(applied)
     }
 
     async fn install_setting(
@@ -306,10 +317,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 current = Some(state);
             } else if !record.remote_known
                 && record.base_revision == 0
-                && state
-                    .dirty
-                    .as_ref()
-                    .is_some_and(|p| p.op == Operation::Upsert && p.queued_block && p.v3.is_some())
+                && state.dirty.as_ref().is_some_and(|p| {
+                    p.op == Operation::Upsert
+                        && if p.v3.is_some() {
+                            p.queued_block
+                        } else {
+                            p.queued_v2
+                        }
+                })
             {
                 draft = Some(state);
             } else {

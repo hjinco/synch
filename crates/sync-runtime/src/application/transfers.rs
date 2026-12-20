@@ -58,7 +58,6 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             ReadSource::Session(protocol) => protocol,
             ReadSource::Standalone => match self.links.session() {
                 Some(socket) => socket.negotiated()?.protocol,
-                None if crate::realtime::RELEASE_ROLLOUT.is_none() => SyncProtocol::V2,
                 None => return Err(S::protocol_error()),
             },
         };

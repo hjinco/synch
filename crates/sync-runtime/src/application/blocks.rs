@@ -91,6 +91,8 @@ pub trait Host: Clone + 'static {
     fn rejected(&self, error: ServerRejection) -> Self::Error;
     fn uuid(&self) -> Result<Id, Self::Error>;
     fn now(&self) -> f64;
+    /// Observe completed transfers only after the local entry commits.
+    fn file_completed(&self, _upload: bool, _path: &str, _op: Operation, _revision: u64) {}
     fn http(&self) -> &Self::Http;
     fn writer(&self) -> &Self::Writer;
     fn budget(&self) -> &ByteBudget<Self::Bytes, Self::Error>;

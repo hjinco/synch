@@ -1,7 +1,7 @@
 import { MockWebSocket } from "@synch/sync-runtime/testing/integration";
 import { vi } from "bun:test";
 
-export function createPeer(cursor = 0, maxFileSizeBytes = 100000) {
+export function createPeer(cursor = 0, maxFileSizeBytes = 100000, apiVersion = "2026.12.13") {
   const sockets: MockWebSocket[] = [];
   const helloSent = Promise.withResolvers<void>();
   const pageRequested = Promise.withResolvers<void>();
@@ -15,7 +15,7 @@ export function createPeer(cursor = 0, maxFileSizeBytes = 100000) {
         if (frame.type === "hello") {
           helloSent.resolve();
           void hello.promise.then(() => this.emitMessage({
-            type: "hello_ack", apiVersion: "2026.12.13", requestId: frame.requestId, cursor,
+            type: "hello_ack", apiVersion, requestId: frame.requestId, cursor,
             policy: { storageLimitBytes: 1000000, maxFileSizeBytes },
             storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
           }));

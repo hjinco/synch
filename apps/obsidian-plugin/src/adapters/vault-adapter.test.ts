@@ -4,6 +4,7 @@ import { TFile } from "obsidian";
 import { describe, expect, it, vi } from "bun:test";
 
 import { createTestPlugin } from "../test-support/test-plugin";
+import { supportsProtectedCopy } from "./replacements/host-files";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
 function createAdapter() {
@@ -129,6 +130,7 @@ describe("ObsidianSyncVaultAdapter", () => {
 
   it("preserves a file created while an interrupted download is being installed", async () => {
     const { plugin, adapter } = createAdapter();
+    expect(await supportsProtectedCopy(plugin.app.vault.adapter)).toBe(true);
     const copy = plugin.app.vault.adapter.copy.bind(plugin.app.vault.adapter);
     vi.spyOn(plugin.app.vault.adapter, "copy").mockImplementationOnce(async (source, path) => {
       await adapter.writeText(path, "new edit");
@@ -144,6 +146,7 @@ describe("ObsidianSyncVaultAdapter", () => {
 
   it("leaves a changed private copy intact, including when its ID is reused", async () => {
     const { plugin, adapter } = createAdapter();
+    expect(await supportsProtectedCopy(plugin.app.vault.adapter)).toBe(true);
     const storage = plugin.app.vault.adapter;
     const copy = storage.copy.bind(storage);
     vi.spyOn(storage, "copy").mockImplementationOnce(async (source, path) => {
@@ -161,6 +164,7 @@ describe("ObsidianSyncVaultAdapter", () => {
 
   it("discards a short private write without copying it to the destination", async () => {
     const { plugin, adapter } = createAdapter();
+    expect(await supportsProtectedCopy(plugin.app.vault.adapter)).toBe(true);
     const storage = plugin.app.vault.adapter;
     const write = storage.writeBinary.bind(storage);
     const copy = vi.spyOn(storage, "copy");
@@ -190,6 +194,7 @@ describe("ObsidianSyncVaultAdapter", () => {
     new Error("Native copy failed"),
   ])("propagates a copy error after it writes a partial destination (%s)", async (failure) => {
     const { plugin, adapter } = createAdapter();
+    expect(await supportsProtectedCopy(plugin.app.vault.adapter)).toBe(true);
     const partial = Uint8Array.of(1);
     vi.spyOn(plugin.app.vault.adapter, "copy").mockImplementationOnce(async (_source, path) => {
       await adapter.writeBinary(path, partial);

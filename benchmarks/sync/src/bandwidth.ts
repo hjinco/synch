@@ -1,3 +1,12 @@
+import type { HttpRequestInput } from "@synch/sync-transport/http";
+
+// A single block travels in the initial transfer PUT. Manifest declarations,
+// transfer status and renewals are control requests on the same route.
+export function isContentTransfer({ method, url, body }: HttpRequestInput) {
+  if (method === "PUT") return body instanceof ArrayBuffer;
+  return (!method || method === "GET") && (url.includes("/blobs/") || url.includes("/objects/"));
+}
+
 export interface BandwidthStep { afterMs: number; bytesPerSecond: number }
 
 /** Application-level fair sharing model, not TCP or kernel traffic shaping.

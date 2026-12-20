@@ -49,6 +49,19 @@ fn buffered_publication_requires_the_specific_operation_and_a_verifiable_base() 
             );
         }
         assert!(replace.installs(PATH, root, limit, Some(limit), snapshot));
+        let binary = Writes {
+            replace_binary: true,
+            ..create
+        };
+        assert!(binary.installs("image.png", root, limit, Some(limit + 1), snapshot));
+        assert!(!binary.installs(PATH, root, limit, Some(limit), snapshot));
+        assert!(!binary.installs(
+            "image.png",
+            root,
+            1,
+            Some(limit + 1),
+            Some(Reader::Snapshot { limit })
+        ));
     }
 }
 
@@ -73,6 +86,16 @@ fn a_private_stage_grants_neither_local_ranges_nor_unconditional_publication() {
         assert!(!writes.installs(PATH, Some(ContentRef::Block(id(2))), 1, None, None));
         for reader in [Reader::Sequential, Reader::Ranges] {
             assert_eq!(reader.reservation(size, true), Some(SLOT));
+            assert_eq!(
+                writes.installs(
+                    "shrunk.md",
+                    Some(ContentRef::Block(id(2))),
+                    1,
+                    Some(size),
+                    Some(reader)
+                ),
+                replace
+            );
             assert_eq!(
                 writes.installs("file.bin", root, size, Some(size), Some(reader)),
                 replace

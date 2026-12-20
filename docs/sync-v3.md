@@ -2,10 +2,10 @@
 
 ## Self-hosted upgrade grace period
 
-Start this checklist with the first plugin release after the one-month self-hosted upgrade grace period.
+Start this checklist with the first plugin release after **January 15, 2027**.
 Leave installed builds on their original policy.
 
-- [ ] Remove [self_hosted_grace](../crates/sync-protocol/src/realtime/compatibility.rs)
+- [ ] End [self-hosted legacy support](../crates/sync-protocol/src/realtime/compatibility.rs)
   and set [MIN_SUPPORTED_API_VERSION](../crates/sync-protocol/src/realtime/version.rs)
   to **2026.12.15** for new releases.
 - [ ] Remove the upcoming-deadline notice from the plugin and CLI. Verify

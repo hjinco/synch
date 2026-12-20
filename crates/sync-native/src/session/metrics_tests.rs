@@ -140,7 +140,6 @@ async fn fixed_stage_permits_are_shared_but_disposal_only_revokes_this_session()
 
 #[tokio::test]
 async fn scan_and_watcher_share_a_digest_window_and_cancel_queued_work() -> Result<()> {
-    use futures_util::FutureExt;
     use sync_resources::memory::LocalStages;
     use sync_runtime::{
         local::events::{FileRead, Observer},
@@ -195,7 +194,12 @@ async fn scan_and_watcher_share_a_digest_window_and_cancel_queued_work() -> Resu
     assert!(listing.lookup("missing.md").await?.is_none());
     let hold = budget.request_hash(1).await?;
     let mut scan = Box::pin(list());
-    assert!(scan.as_mut().now_or_never().is_none());
+    // Listing resolves the saved deployment asynchronously before reserving memory.
+    tokio::select! {
+        _ = &mut scan => panic!("scan bypassed the held reservation"),
+        _ = async { while budget.pending() == 0 { tokio::task::yield_now().await; } } => {}
+        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("scan never queued"),
+    }
     assert_eq!(budget.pending(), 1);
     run.live.stages.as_ref().unwrap().invalidate();
     assert!(scan.await.is_err());

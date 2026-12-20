@@ -5,6 +5,7 @@ use crate::store::PendingRow;
 
 pub(super) enum Publication {
     Recovered,
+    Stale,
     Deferred,
     Sent(u64, Operation),
 }
@@ -23,6 +24,16 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let (state, pending) = if pending.v3.is_some() {
             (state, pending)
         } else {
+            // A preflight listing can discover a competing revision before
+            // the incremental pull. Resolve it through the normal stale path.
+            if pending.queued_v2
+                && pending.base_revision > 0
+                && head
+                    .as_ref()
+                    .is_some_and(|item| item.revision > pending.base_revision)
+            {
+                return Ok(Publication::Stale);
+            }
             converted = match Box::pin(self.upgrade_for_push(state, head)).await? {
                 upgrade::Outcome::Accepted => return Ok(Publication::Recovered),
                 upgrade::Outcome::Deferred => return Ok(Publication::Deferred),
@@ -31,6 +42,17 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             (&*converted, converted.dirty.as_ref().unwrap())
         };
         let result = self.publish_v3(state, pending, interactive).await?;
+        if result.is_some()
+            && let Some(path) = state
+                .local
+                .as_ref()
+                .and_then(|l| l.path.as_deref())
+                .or(state.base.path.as_deref())
+        {
+            self.blocks
+                .host
+                .file_completed(true, path, pending.op, pending.base_revision + 1);
+        }
         Ok(result.map_or(Publication::Deferred, |seq| {
             Publication::Sent(seq, pending.op)
         }))

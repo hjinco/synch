@@ -136,6 +136,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             _ => false,
         };
+        let original;
         let decision = if unchanged {
             Decision::Unsent(head.map(|(row, _)| row))
         } else if let Some((row, wire)) = head
@@ -143,6 +144,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             && exact_echo(state, p, path, row, wire)
         {
             Decision::Accepted(row)
+        } else if p.queued_v2
+            && base.revision > 0
+            && head.is_some_and(|(row, _)| row.revision > base.revision)
+        {
+            // A draft that never left this device can enter ordinary conflict
+            // resolution, but only against the exact revision it edited.
+            let entry = state.entry_id.parse().map_err(H::invalid)?;
+            let Some(version) = blocks
+                .find_version(
+                    entry,
+                    |v| v.source_revision == base.revision,
+                    || self.check(),
+                )
+                .await?
+            else {
+                return Ok(Outcome::Deferred);
+            };
+            if version.root_cipher_bytes.is_none() {
+                return Ok(Outcome::Deferred);
+            }
+            let retained = version.retained(entry).map_err(H::invalid)?;
+            let Some(target) = blocks.try_authenticate(&retained).await? else {
+                return Ok(Outcome::Deferred);
+            };
+            original = target.row;
+            changes::same_revision(base, &original).map_err(H::invalid)?;
+            Decision::Unsent(Some(&original))
         } else {
             return Ok(Outcome::Deferred);
         };

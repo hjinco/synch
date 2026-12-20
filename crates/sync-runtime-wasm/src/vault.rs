@@ -35,8 +35,8 @@ extern "C" {
     #[wasm_bindgen(method, catch, getter, js_name = writeTextIfUnchanged)]
     fn replace_method(this: &Writer) -> Result<Option<Function>, JsValue>;
 
-    #[wasm_bindgen(method, catch, getter, js_name = replaceConfigIfUnchanged)]
-    fn config_method(this: &Writer) -> Result<Option<Function>, JsValue>;
+    #[wasm_bindgen(method, catch, getter, js_name = replaceBinaryIfUnchanged)]
+    fn binary_method(this: &Writer) -> Result<Option<Function>, JsValue>;
 
     type TextDecoder;
     #[wasm_bindgen(constructor, catch)]
@@ -124,7 +124,7 @@ impl vault::Writer for Writer {
         self.replace_held(path, expected, text, Hold::current())
             .await
     }
-    async fn replace_config_held(
+    async fn replace_binary_held(
         &self,
         path: &str,
         expected: &str,
@@ -133,7 +133,7 @@ impl vault::Writer for Writer {
         source_limit: u32,
         hold: Hold,
     ) -> Result<Option<bool>, JsValue> {
-        let Some(replace) = self.config_method()? else {
+        let Some(replace) = self.binary_method()? else {
             return Ok(None);
         };
         let args = js_sys::Array::new();

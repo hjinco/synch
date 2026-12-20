@@ -16,7 +16,7 @@ fn receive(s: &mut Session<u32>, frame: &Value) -> Event<u32> {
 }
 
 fn connected() -> Session<u32> {
-    let mut s = Session::default();
+    let mut s = Session::new(Deployment::SelfHosted);
     let frames = frames();
     let ticket = s.begin(Request::Hello, 1).unwrap();
     assert_eq!(ticket.id, frames["hello"]["requestId"]);
@@ -42,13 +42,13 @@ fn capabilities_are_bound_to_the_local_endpoint_and_the_validated_hello() {
         s.begin(Request::Hello, 1).unwrap();
         let mut ack = frames()["helloAck"].take();
         ack["deployment"] = json!("official_cloud");
-        ack["apiVersion"] = json!("2026.03.12.10");
+        ack["apiVersion"] = json!("2026.12.15.10");
         assert_eq!(receive(&mut s, &ack), Event::Reply(1, Ok(Request::Hello)));
         let negotiated = s.negotiated.unwrap();
-        assert_eq!(negotiated.protocol, SyncProtocol::V2);
+        assert_eq!(negotiated.protocol, SyncProtocol::V3);
         let initial = negotiated.capabilities;
         assert_eq!(initial.deployment, deployment);
-        assert_eq!(initial.api_version, ApiVersion::parse("2026.03.12.10"));
+        assert_eq!(initial.api_version, ApiVersion::parse("2026.12.15.10"));
         assert!(initial.presence);
 
         let mut update = ack;
@@ -66,7 +66,7 @@ fn capabilities_are_bound_to_the_local_endpoint_and_the_validated_hello() {
 }
 
 #[test]
-fn missing_or_invalid_legacy_releases_remain_unconfirmed() {
+fn absent_legacy_version_is_accepted_but_invalid_versions_are_rejected() {
     assert_eq!(connected().capabilities().unwrap().api_version, None);
     for version in [
         Value::Null,
@@ -78,9 +78,10 @@ fn missing_or_invalid_legacy_releases_remain_unconfirmed() {
         s.begin(Request::Hello, 1).unwrap();
         let mut ack = frames()["helloAck"].take();
         ack["apiVersion"] = version;
-        assert_eq!(receive(&mut s, &ack), Event::Reply(1, Ok(Request::Hello)));
-        assert_eq!(s.capabilities().unwrap().api_version, None);
-        assert_eq!(s.negotiated.unwrap().protocol, SyncProtocol::V2);
+        assert!(
+            matches!(receive(&mut s, &ack), Event::Reply(1, Err(Fault::Server {code, ..})) if code == "server_update_required")
+        );
+        assert!(s.negotiated.is_none());
     }
 }
 
@@ -186,7 +187,7 @@ fn a_failed_request_does_not_reset_the_live_session() {
 
 #[test]
 fn hello_uses_the_policy_limit_even_when_the_usage_snapshot_is_older() {
-    let mut s = Session::<u32>::default();
+    let mut s = Session::<u32>::new(Deployment::SelfHosted);
     let ticket = s.begin(Request::Hello, 1).unwrap();
     let mut ack = frames()["helloAck"].clone();
     ack["requestId"] = json!(ticket.id);
@@ -233,7 +234,7 @@ fn invalid_policy_or_usage_never_partially_replaces_session_limits() {
 
 #[test]
 fn presence_requires_negotiation_and_valid_positions_and_caps_unique_ids() {
-    let mut s = Session::<u32>::default();
+    let mut s = Session::<u32>::new(Deployment::SelfHosted);
     assert!(s.subscription(Subscription::ClearPresence).is_none());
     assert!(s.subscription(Subscription::WatchStorage).is_some());
     let mut hello = frames()["helloAck"].take();
@@ -360,55 +361,37 @@ fn missing_version_only_allows_self_hosted_servers_during_grace_before_cutover()
             DeploymentState::V2,
             DeploymentState::V3,
         ] {
-            for grace in [None, Some(UpgradeGrace::new("2026.12.14", 2026, 12, 15))] {
-                let rollout = Rollout {
-                    first_v3: "2026.12.15",
-                    self_hosted_grace: grace,
-                };
-                let selected = NegotiatedSession::select(deployment, &ack, Some(rollout), saved);
-                if deployment == Deployment::SelfHosted
-                    && saved != DeploymentState::V3
-                    && grace.is_some()
-                {
-                    assert_eq!(selected.unwrap().protocol, SyncProtocol::V2);
-                } else {
-                    assert!(
-                        matches!(selected, Err(Fault::Server { code, .. }) if code == "server_update_required")
-                    );
-                }
+            let selected = NegotiatedSession::select(deployment, &ack, saved);
+            if deployment == Deployment::SelfHosted && saved != DeploymentState::V3 {
+                assert_eq!(selected.unwrap().protocol, SyncProtocol::V2);
+            } else {
+                assert!(
+                    matches!(selected, Err(Fault::Server { code, .. }) if code == "server_update_required")
+                );
             }
         }
     }
 }
 
 #[test]
-fn rollout_limits_legacy_sync_to_eligible_deployments() {
+fn default_negotiation_uses_v3_from_the_first_supported_release() {
     use Deployment::*;
     use SyncProtocol::*;
-    let grace = Rollout {
-        first_v3: "2027.01.01.10",
-        self_hosted_grace: Some(crate::realtime::UpgradeGrace::new("2026.12.15", 2027, 1, 1)),
-    };
-    let required = Rollout {
-        self_hosted_grace: None,
-        ..grace
-    };
-    for (deployment, release, policy, expected) in [
-        (SelfHosted, json!("2026.12.15"), grace, Some(V2)),
-        (SelfHosted, json!("2026.12.14.5"), grace, None),
-        (SelfHosted, json!("2027.01.01.9"), grace, Some(V2)),
-        (SelfHosted, json!("2027.01.01.10"), grace, Some(V3)),
-        (SelfHosted, json!("2027.01.01.9"), required, None),
-        (SelfHosted, json!("2027.01.02"), required, Some(V3)),
-        (Managed, json!("2027.01.01.9"), grace, None),
-        (Managed, json!("2027.01.01.10"), grace, Some(V3)),
-        (Unknown, json!("2026.12.15"), grace, None),
-        (SelfHosted, Value::Null, grace, None),
-        (SelfHosted, json!("2027.02.29"), grace, None),
-        (SelfHosted, json!(20270101), grace, None),
+    for (deployment, release, expected) in [
+        (SelfHosted, json!("2026.12.13"), Some(V2)),
+        (SelfHosted, json!("2026.12.14.5"), Some(V2)),
+        (SelfHosted, json!("2026.12.15"), Some(V3)),
+        (SelfHosted, json!("2026.12.15.10"), Some(V3)),
+        (SelfHosted, json!("2027.01.16"), Some(V3)),
+        (Managed, json!("2026.12.14"), None),
+        (Managed, json!("2026.12.15"), Some(V3)),
+        (Unknown, json!("2026.12.14"), None),
+        (Unknown, json!("2026.12.15"), Some(V3)),
+        (SelfHosted, Value::Null, None),
+        (SelfHosted, json!("2027.02.29"), None),
+        (SelfHosted, json!(20270101), None),
     ] {
         let mut session = Session::new(deployment);
-        session.rollout = Some(policy);
         session.begin(Request::Hello, 1).unwrap();
         let mut ack = frames()["helloAck"].take();
         ack["apiVersion"] = release;

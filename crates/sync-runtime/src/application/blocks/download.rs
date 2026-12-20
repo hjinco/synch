@@ -392,10 +392,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .installation_deferred(InstallDeferral::UnsupportedWrite)?;
             return Ok(Installation::Deferred);
         }
-        let Payload::Direct(block) = target.payload else {
-            return self
-                .install_staged(&target, remote, old, prior_length, replay, guard)
-                .await;
+        let block = match target.payload {
+            Payload::Direct(block)
+                if prior_length.is_none_or(|old| {
+                    manifest::Writes::direct_text(path, old, self.host.reader())
+                }) =>
+            {
+                block
+            }
+            _ => {
+                return self
+                    .install_staged(&target, remote, old, prior_length, replay, guard)
+                    .await;
+            }
         };
         drop(guard);
         let content = self.fetch(remote, path, block).await?;
@@ -527,7 +536,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             }
         }
         self.admit(path, false).await?;
+        let revision = row.revision;
         self.persist(Some(intent), installed(row)).await?;
+        self.host
+            .file_completed(false, path, Operation::Upsert, revision);
         Ok(Installation::Applied)
     }
 }

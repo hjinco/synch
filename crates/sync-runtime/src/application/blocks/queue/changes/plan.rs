@@ -92,10 +92,9 @@ pub(super) fn plan_change(
         return Ok(Plan::Finish(Action::Defer));
     };
     // A pre-upgrade base has no v3 descriptor. Only a clean, fully
-    // identified v2 installation can authorize a deletion.
+    // identified v2 installation can authorize a move or deletion.
     if base.v3.is_none()
-        && (!row.deleted
-            || base.revision == 0
+        && (base.revision == 0
             || base.path.is_none()
             || state.dirty.is_some()
             || local.legacy_identity().is_none()
@@ -137,7 +136,9 @@ pub(super) fn plan_change(
         let local_edited = local.hash != base.hash;
         let remote_edited = row.hash != base.hash || row.v3 != base.v3;
         if local.hash.is_some() && local.hash == row.hash {
-            if local.v3.as_ref().and_then(|v| v.length) != row.v3.as_ref().and_then(|v| v.length) {
+            if pricing::previous_length(local)
+                .is_some_and(|size| Some(size) != row.v3.as_ref().and_then(|v| v.length))
+            {
                 return Err("Inconsistent move length");
             }
             return Ok(if base_path == path {

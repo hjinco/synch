@@ -43,7 +43,14 @@ export function testPlatform(
     throw new Error("http mock is not configured");
   },
 ): SyncEngineDeps {
+  const deployments = new Map<string, "v2" | "v3">();
   return {
+    async readDeployment(base) { return deployments.get(base) ?? "unknown"; },
+    async confirmDeployment(base, observed) {
+      if (deployments.get(base) === "v3") return "v3";
+      deployments.set(base, observed);
+      return observed;
+    },
     vaultAdapter: vault,
     vaultConfigSource: { listFiles: () => vault.listFilesUnder(CONFIG_DIR) },
     changeSource: { start() {} },

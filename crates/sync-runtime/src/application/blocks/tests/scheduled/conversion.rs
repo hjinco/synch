@@ -98,6 +98,7 @@ fn restart_on_either_side_of_conversion_keeps_one_edit_and_the_original_base() {
             } else {
                 a.change(None);
             }
+            legacy::dispatch_v2(&a);
             let old = a.state();
             list(&a);
             let queue = a.queue();

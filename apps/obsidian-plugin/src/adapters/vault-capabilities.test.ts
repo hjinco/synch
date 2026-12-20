@@ -46,16 +46,18 @@ it.each([false, true])("uses readBinary for scans, uploads and live verification
   }
 });
 
+const copyOperations = ["create", "replaceBinary", "rename", "remove"];
+const captureOperations = ["replaceBinary", "rename", "remove"];
 it.each([
-  ["copy", ["create", "rename", "remove"]], ["writeBinary", ["create"]], ["process", ["replaceText"]],
-  ["rename", ["rename", "remove"]], ["remove", ["create"]],
-  ["list", ["rename", "remove"]], ["mkdir", ["rename", "remove"]],
-  ["stat", ["create", "rename", "remove", "read"]], ["readBinary", ["create", "rename", "remove", "read"]],
+  ["copy", copyOperations], ["writeBinary", copyOperations], ["process", ["replaceText"]],
+  ["rename", captureOperations], ["remove", copyOperations], ["exists", copyOperations],
+  ["list", captureOperations], ["mkdir", copyOperations],
+  ["stat", [...copyOperations, "read"]], ["readBinary", [...copyOperations, "read"]],
 ] as const)("checks dependencies when the storage adapter loses %s", (method, unavailable) => {
   const plugin = createTestPlugin();
   const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
   const { blockAccess } = vaultFiles(adapter);
-  const operations = ["create", "replaceText", "rename", "remove", "read"];
+  const operations = [...copyOperations, "replaceText", "read"];
   expect(operations.every(blockAccess)).toBe(true);
   Object.assign(plugin.app.vault.adapter, { [method]: undefined });
   expect(operations.filter(op => !blockAccess(op))).toEqual([...unavailable]);

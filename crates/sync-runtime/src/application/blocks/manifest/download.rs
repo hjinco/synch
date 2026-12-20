@@ -92,7 +92,22 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             Whole(W),
         }
         let stage = match target.payload {
-            Payload::Direct(_) => return Err(H::invalid("Unexpected direct block")),
+            Payload::Direct(block) => {
+                // Attachments and large originals use the same conditional
+                // publication and recovery journal even for a single new block.
+                let bytes = self.fetch(remote, path, block).await?.into_bytes();
+                let file = block.file();
+                let stage = self
+                    .stage(ResourceStage::Disk, async {
+                        self.host
+                            .begin_download(self.grant()?, path, file, true)
+                            .await?
+                            .append(bytes)
+                            .await
+                    })
+                    .await?;
+                Ready::Manifest(stage)
+            }
             Payload::Manifest(file) => {
                 let stage = self
                     .stage(
@@ -193,6 +208,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if expected.is_some() {
             self.host.finish_download(operation).await?;
         }
+        self.host
+            .file_completed(false, path, Operation::Upsert, remote.revision);
         Ok(Installation::Applied)
     }
 }

@@ -4,7 +4,7 @@ import {
   shouldSyncVaultConfigPath, vaultPathAliasKey,
 } from "@synch/sync-runtime/rules";
 import { ensureDirectory } from "./files";
-import { operationId, requireCopy, ROOT } from "./host-files";
+import { operationId, requireCopy, ROOT, supportsProtectedCopy } from "./host-files";
 import { ReplacementFiles, type Replacement } from "./transaction";
 
 // Local to this installation of this vault, independent of login and the
@@ -158,14 +158,15 @@ export function finishReplacement(app: App, id: string, limit?: number): Promise
 
 export function replaceAttachment(
   app: App, id: string, path: string, expected: string, target: string, bytes: Uint8Array, signal?: AbortSignal, sourceLimit?: number,
-  configAllowed?: () => boolean,
+  policy?: { config: boolean; allowed(): boolean },
 ): Promise<boolean> {
   return exclusive(app, async () => {
     const record: Replacement = { id, path, expected, target, started: Date.now(), phase: "staging" };
-    if (configAllowed) {
-      if (!path.startsWith(app.vault.configDir + "/") || !configAllowed()) return false;
-      record.config = true;
-    }
+    const allowed = () => !signal?.aborted && (!policy || (
+      policy.config === path.startsWith(app.vault.configDir + "/") && policy.allowed()
+    ));
+    if (!allowed()) return false;
+    if (policy?.config) record.config = true;
     if (!valid(app, record)) throw new Error("Invalid attachment replacement");
     const key = vaultPathAliasKey(path);
     let records = pending(app);
@@ -181,15 +182,19 @@ export function replaceAttachment(
       throw new Error("Invalid or pending attachment replacement");
     }
     const { adapter } = app.vault;
-    await requireCopy(adapter);
+    if (policy) {
+      // Conditional installs can defer this file before any live bytes move.
+      if (!await supportsProtectedCopy(adapter)) return false;
+    } else {
+      await requireCopy(adapter);
+    }
     await ensureDirectory(adapter, ROOT);
     const files = new ReplacementFiles(adapter, record, next => update(app, id, next));
     let installed = false;
     try {
       await files.prepare(bytes);
       remember(app, path);
-      if (signal?.aborted || !await files.capture(sourceLimit, configAllowed) || signal?.aborted) return false;
-      if (configAllowed && !configAllowed()) return false;
+      if (!await files.capture(sourceLimit, allowed) || !allowed()) return false;
       installed = await files.publish(bytes.length);
       return installed;
     } finally {

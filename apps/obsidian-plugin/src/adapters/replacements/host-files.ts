@@ -15,11 +15,20 @@ export function isReplacementPath(path: string): boolean {
   return suffix === ".source" || suffix === ".incoming" || (parent === ROOT && suffix === ".partial");
 }
 
-const checked = new WeakSet<DataAdapter>();
+// Concurrent downloads on one vault share a single probe. Retry I/O failures.
+const checked = new WeakMap<DataAdapter, Promise<boolean>>();
+
+export function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
+  const existing = checked.get(adapter);
+  if (existing) return existing;
+  const result = checkCopy(adapter).then(observation => observation === "protected").catch(error => {
+    checked.delete(adapter);
+    throw error;
+  });
+  checked.set(adapter, result);
+  return result;
+}
 
 export async function requireCopy(adapter: DataAdapter): Promise<void> {
-  if (!checked.has(adapter)) {
-    if (await checkCopy(adapter) !== "protected") throw new Error("Storage cannot safely copy a file");
-    checked.add(adapter);
-  }
+  if (!await supportsProtectedCopy(adapter)) throw new Error("Storage cannot safely copy a file");
 }

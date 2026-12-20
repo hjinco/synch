@@ -43,7 +43,7 @@ impl AppData {
         let db =
             Connection::open_with_flags(self.registry_path()?, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         check_version(&db, 1)?;
-        // Registries created before the first rollout handshake have no table.
+        // Registries created before protocol tracking have no table.
         let exists: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='deployments')",
             [],

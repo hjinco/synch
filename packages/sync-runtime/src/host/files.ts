@@ -141,6 +141,7 @@ export function vaultFiles(vault: SyncVaultAccess) {
       const writes = vault.blockWrites;
       switch (operation) {
         case "create": return writes?.create === true && typeof vault.writeBytesIfAbsent === "function";
+        case "replaceBinary": return writes?.replaceBinary === true && typeof vault.replaceBinaryIfUnchanged === "function";
         case "replaceText": return writes?.replaceText === true && typeof vault.writeTextIfUnchanged === "function"
           && typeof vault.canCompareTextForWrite === "function";
         case "rename": return writes?.rename === true && typeof vault.moveVerifiedFile === "function";

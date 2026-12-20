@@ -178,6 +178,9 @@ fn run(s: &Store, path: &str, event: Event) -> Result<bool> {
 fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
     let s = synced();
     run(&s, "a.md", write("submitted", 20., None, false)).unwrap();
+    let request = s.tables.get("a").unwrap().pending().unwrap();
+    let op = Op::DispatchV2(vec![(request.entry_id, request.mutation_id)]);
+    assert!(store::run(&s.tables, op).now_or_never().unwrap().unwrap());
     let before = s.tables.get("a").unwrap().pending().unwrap();
     let result = record(&s, "a.md", delete(), &|| {
         s.offline.set(true);

@@ -6,7 +6,7 @@ import type { SyncEngine as SyncRuntime, SyncEngineDeps } from "@synch/sync-runt
 import { createTestSyncStore, listEntries, replaceDirtyEntry } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
-import { SharedBandwidth } from "./bandwidth";
+import { isContentTransfer, SharedBandwidth } from "./bandwidth";
 import { FilesystemVault } from "./vault";
 import { SyncMetrics } from "./metrics";
 import { directScenario, type Scenario } from "./profiles";
@@ -82,7 +82,7 @@ export class Device {
       if (this.measuring && message.type === "commit_mutations_committed" && message.results?.some((r: { status: string }) => r.status === "accepted")) this.metrics.commitAcknowledged(message.results.some(r => r.status === "accepted" && this.noteIds.has(r.entryId)));
     },
     beforeRequest: input => {
-      if (!this.measuring || !input.url.includes("/blobs/")) return;
+      if (!this.measuring || !isContentTransfer(input)) return;
       if (input.method === "PUT" && input.body instanceof ArrayBuffer) {
         this.metrics.uploadStarted(input.body.byteLength);
         const attachment = this.profile.fixture === "mixed" && input.body.byteLength >= 8 * 1024 ** 2;
@@ -92,7 +92,7 @@ export class Device {
       return delay(this.profile.downloadDelayMs);
     },
     response: (input, status, bytes) => {
-      if (!this.measuring || !input.url.includes("/blobs/")) return;
+      if (!this.measuring || !isContentTransfer(input)) return;
       if (input.method !== "PUT") this.downloadedBytes += bytes.byteLength;
       if (status >= 200 && status < 300 && input.method === "PUT" && this.profile.fixture === "mixed" && input.body instanceof ArrayBuffer && input.body.byteLength >= 8 * 1024 ** 2) this.metrics.attachmentUploadCompleted();
     },
@@ -106,14 +106,20 @@ export class Device {
       getSyncToken: () => remote.token(this.localId),
       invalidateSyncToken() {},
       httpClient: { request: async input => {
-        const shaped = this.measuring && input.url.includes("/blobs/") ? this.bandwidth : undefined;
+        const shaped = this.measuring && isContentTransfer(input) ? this.bandwidth : undefined;
         if (input.method === "PUT" && input.body instanceof ArrayBuffer) await shaped?.transfer(input.body.byteLength);
         const response = await this.transport.httpClient.request(input);
         if (input.method !== "PUT" && response.arrayBuffer) await shaped?.transfer(response.arrayBuffer.byteLength);
         return response;
       } },
     };
+    let protocol: "unknown" | "v2" | "v3" = "unknown";
     this.runtime = createRuntime({
+      readDeployment: async () => protocol,
+      async confirmDeployment(_base, observed) {
+        if (protocol !== "v3") protocol = observed;
+        return protocol;
+      },
       clientInfo: { type: "obsidian-plugin", version: "0.8.0" },
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
       // Older comparison targets construct their own authorized HTTP client.

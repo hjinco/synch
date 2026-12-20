@@ -325,12 +325,12 @@ impl Socket {
         if access.cli_version.is_some()
             && deployment == realtime::Deployment::SelfHosted
             && ch.deployment_state() == realtime::DeploymentState::V2
-            && let Some(grace) = realtime::rollout().and_then(|p| p.self_hosted_grace)
+            && let Some(deadline) = realtime::server_upgrade_deadline()
             && !access.upgrade_warned.replace(true)
         {
             eprintln!(
                 "Warning: Sync still works. Update the Synch server to the latest version by {}. {}",
-                grace.deadline(),
+                deadline,
                 crate::error::SERVER_GUIDE
             );
         }

@@ -165,6 +165,7 @@ export async function measureReconcile(directory: string, fixture: Fixture, widt
   const key = crypto.getRandomValues(new Uint8Array(32));
   const contentRuntime = new TimedContent();
   const runtime = createSyncEngine({
+    readDeployment: async () => "unknown", confirmDeployment: unexpected,
     contentRuntime,
     ...createSyncAccess({
       getApiBaseUrl: () => "https://offline.invalid", getSyncToken: unexpected,

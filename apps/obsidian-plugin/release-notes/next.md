@@ -7,6 +7,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 - Synch can sync selected Obsidian settings, themes and plugins. Re-enabling a category restores skipped updates even when no other files have changed.
 - Download-only sync now works for files uploaded before and after a server update. If an untracked local file is in the way, Synch keeps it and reports the download as incomplete.
 - Synch can download files larger than 8 MiB, including files uploaded before the server update.
+- Synch checks the original attachment before replacing it with an updated copy from another device.
 - Synch verifies local files before applying remote renames and deletions, including for files larger than 8 MiB. Renaming a file no longer uploads unchanged contents.
 - If you rename a file on one device and edit it on another, Synch keeps the edits under the new name. If another file already uses that name, Synch waits until the name is free.
 - You can preview and restore earlier versions of a file, including versions saved before the server update. Synch asks for confirmation if restoring a version will delete the file. You can also preview deleted notes.
@@ -17,7 +18,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 ## Changed
 
 - After a restart, Synch uses the last confirmed server version to scan files and queue offline edits before reconnecting.
-- If your self-hosted server needs an update, Synch settings show the deadline and a guide to installing the latest version while sync continues. After the deadline, newer plugin releases pause sync until you update the server. Local edits are preserved.
+- If Synch settings show a server update notice, sync still works. Follow the guide in settings to update your self-hosted server by **January 15, 2027**. Plugin releases after that date pause sync until you update the server. Local edits are preserved.
 - If the server requires a newer plugin, Synch pauses sync and directs you to Community plugins in Obsidian. Local edits stay on your device.
 - Once Synch connects to a server running 2026.12.15 or later, it pauses sync if that server falls below the minimum version, even after a restart.
 - Synch prepares new files in parallel during the initial scan and gives Obsidian more time to respond when scanning large vaults.

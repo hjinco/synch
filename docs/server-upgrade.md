@@ -4,7 +4,7 @@ English · [한국어](i18n/server-upgrade.ko.md) · [日本語](i18n/server-upg
 
 Check the server version in Synch settings or run `synch status`. Synch Cloud users can skip this guide.
 
-If you see an upgrade notice, sync still works during the one-month grace period. Update the server to the latest version by the date in the notice, or send this guide to your administrator. Plugin releases after the grace period will pause sync on older servers and keep your local edits.
+If you see an upgrade notice, sync still works. Update the server to the latest version by **January 15, 2027**, or send this guide to your administrator. Plugin releases after that date will pause sync on older servers and keep your local edits.
 
 ## Before the upgrade
 

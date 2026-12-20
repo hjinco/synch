@@ -9,8 +9,8 @@ mod protocol;
 mod version;
 pub use capabilities::{Capabilities, Deployment};
 pub use compatibility::{
-    DeploymentState, LocalEdits, NegotiatedSession, RELEASE_ROLLOUT, ReadSource, Rollout,
-    SyncProtocol, UpgradeGrace, rollout,
+    DeploymentState, LocalEdits, NegotiatedSession, ReadSource, SyncProtocol,
+    server_upgrade_deadline,
 };
 pub use protocol::*;
 use serde::Serialize;
@@ -97,7 +97,6 @@ pub struct Session<T> {
     pub cursor: u64,
     deployment: Deployment,
     deployment_state: DeploymentState,
-    rollout: Option<Rollout>,
     negotiated: Option<NegotiatedSession>,
     pub policy: Policy,
     pub storage: Storage,
@@ -118,7 +117,6 @@ impl<T> Session<T> {
             cursor: 0,
             deployment,
             deployment_state: DeploymentState::Unknown,
-            rollout: compatibility::rollout(),
             negotiated: None,
             policy: Policy::default(),
             storage: Storage::default(),
@@ -227,18 +225,13 @@ impl<T> Session<T> {
         if self.negotiated.is_some() {
             return Err(Fault::invalid("sync websocket already completed hello"));
         }
-        let session =
-            NegotiatedSession::select(self.deployment, body, self.rollout, self.deployment_state)?;
+        let session = NegotiatedSession::select(self.deployment, body, self.deployment_state)?;
         let cursor = integer(&body["cursor"])
             .ok_or_else(|| Fault::invalid("sync websocket returned invalid cursor"))?;
         self.storage(body, true)?;
         self.renewal_ms = Self::renewal_delay(body);
         self.cursor = cursor;
-        // A legacy build accepts unversioned replies. Only a rollout
-        // handshake can confirm the deployment's protocol.
-        if self.rollout.is_some() {
-            self.deployment_state = self.deployment_state.observe(session.protocol);
-        }
+        self.deployment_state = self.deployment_state.observe(session.protocol);
         self.negotiated = Some(session);
         Ok(())
     }

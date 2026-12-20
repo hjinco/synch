@@ -92,17 +92,16 @@ impl<H: Host, T> Blocks<'_, H, T> {
             Purpose::Other
         };
         let previous = if let Some(row) = observed.and_then(|s| s.local.as_ref()) {
-            // Installed v2 rows may predate length tracking. Never guess a
-            // snapshot size from the protocol block limit.
+            // A pre-upgrade row can lack a length. Both snapshot admission and
+            // native selection of direct versus staged writes need its real size.
             match previous_length(row) {
                 Some(n) => Some(n),
-                None if matches!(self.host.reader(), Some(manifest::Reader::Snapshot { .. })) => {
+                None => {
                     let Some(size) = self.host.verification_size(path).await? else {
                         return Ok(None);
                     };
                     Some(size)
                 }
-                None => Some(MAX_BLOCK as u64),
             }
         } else {
             None

@@ -1,7 +1,7 @@
 import { SyncContentRuntime, applyReconcileEntryUpdates, createBytesInFlightBudget, createFixedBudget, createTestSyncStore } from "@synch/sync-runtime/testing";
 import { createHash } from "node:crypto";
 import { createVault, signUp } from "@synch/sync-testkit/account";
-import { startServer, type TestServer } from "@synch/sync-testkit/server";
+import { startServer, startUpgradeServer, type TestServer } from "@synch/sync-testkit/server";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "bun:test";
 import { snapshotVault } from "../../../apps/obsidian-plugin/src/test-support/snapshot-vault";
 import { VaultDevice } from "./device";
@@ -19,7 +19,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
   let server: TestServer;
   let cookie: string;
   beforeAll(async () => {
-    server = await startServer("node");
+    server = protocol === "v2" ? await startUpgradeServer() : await startServer("node");
     cookie = await signUp(server.baseUrl);
   });
   afterAll(async () => { await server?.close(); });
@@ -95,6 +95,23 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       await peer.runtime.pullOnlyOnce();
       expect(await peer.vault.adapter.exists(settings)).toBe(false);
       expect(await peer.store.getCursor()).toBe(3);
+    });
+
+    it.runIf(protocol === "v3")("replaces existing attachments across the manifest boundary", async () => {
+      const sender = await setup();
+      const peer = await setup(undefined, { remote: sender.remote });
+      for (const size of [3, 5, 9 * MiB, 4]) {
+        const bytes = new Uint8Array(size).fill(255);
+        await sender.vault.save(path, bytes);
+        expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+        await peer.runtime.pullOnlyOnce();
+        const received = await peer.vault.adapter.readBytes(path);
+        expect(hash(received)).toBe(hash(bytes));
+        // Simulate Obsidian indexing the downloaded file before the next scan.
+        await peer.vault.save(path, received);
+        expect((await peer.runtime.reconcileOnce()).filesQueuedForUpsert).toBe(0);
+        expect(await peer.vault.adapter.interruptedWriteSize()).toBeNull();
+      }
     });
 
     it.runIf(protocol === "v3")("replaces binary theme assets in managed settings across the manifest boundary", async () => {

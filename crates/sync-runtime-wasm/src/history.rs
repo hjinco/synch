@@ -253,6 +253,14 @@ impl PreviewHost for Io {
         source: sync_runtime::realtime::ReadSource,
         expected: Option<u64>,
     ) -> Result<(Self::Fetch, sync_resources::memory::Hold), JsValue> {
+        use sync_runtime::realtime::ReadSource;
+        let source = match source {
+            ReadSource::Standalone => {
+                self.with_session(async |session| Ok(ReadSource::Session(session.protocol()?)))
+                    .await?
+            }
+            source => source,
+        };
         let hold = crate::blob::reserve_auxiliary(&self.run, expected).await?;
         let fetch = crate::blob::JsFetch::new(
             &self.run,

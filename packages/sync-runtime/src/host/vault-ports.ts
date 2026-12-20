@@ -55,6 +55,7 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
   readonly blockWrites?: {
     readonly create?: boolean;
     readonly replaceText?: boolean;
+    readonly replaceBinary?: boolean;
     readonly rename?: boolean;
     readonly remove?: boolean;
   };
@@ -72,8 +73,8 @@ export interface SyncVaultAccess extends FileReads, SyncVaultWriter, SyncVaultPa
   replaceAttachment?(operation: string, path: string, expected: string, target: string, bytes: Uint8Array, sourceLimit?: number): Promise<boolean>;
   /** Release the captured file after the entry store commits. */
   finishReplacement?(operation: string, limit?: number): Promise<void>;
-  /** Replace a managed binary asset after checking its captured digest. */
-  replaceConfigIfUnchanged?(path: string, expected: string, bytes: Uint8Array, operation: string, sourceLimit: number): Promise<boolean>;
+  /** Replace a binary asset after checking its captured digest. */
+  replaceBinaryIfUnchanged?(path: string, expected: string, bytes: Uint8Array, operation: string, sourceLimit: number): Promise<boolean>;
   /** Install recovery bytes only if the destination still has no file. */
   writeBytesIfAbsent?(path: string, bytes: Uint8Array, operationId: string): Promise<boolean>;
   discardStagedWrite?(operationId: string): Promise<void>;

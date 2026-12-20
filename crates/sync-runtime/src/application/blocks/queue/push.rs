@@ -120,6 +120,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         progress.total_entries -= 1;
                         continue;
                     };
+                    let completed = match completed {
+                        Err(e) if H::server_code(&e).as_deref() == Some("stale_revision") => {
+                            Ok(Publication::Stale)
+                        }
+                        other => other,
+                    };
                     let (seq, op) = match completed {
                         Ok(Publication::Sent(seq, op)) => (seq, op),
                         Ok(Publication::Recovered) => {
@@ -139,27 +145,25 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             progress.total_entries -= 1;
                             continue;
                         }
-                        Err(e) => match H::server_code(&e).as_deref() {
-                            Some("stale_revision") => {
-                                self.selection.remember(true);
-                                result.stale_mutations.push(Stale {
-                                    entry_id: p.entry_id.clone(),
-                                    base_revision: p.base_revision,
-                                });
-                                result.should_pull_after_push = true;
-                                // The pull can produce a merge, a conflict copy or a
-                                // rebased rename. Resume the interrupted drain once.
-                                result.has_more = true;
-                                stop.set(true);
-                                continue;
-                            }
-                            Some("quota_exceeded") => {
-                                result.stop_reason = Some(StopReason::StorageQuotaExceeded);
-                                stop.set(true);
-                                continue;
-                            }
-                            _ => return Err(e),
-                        },
+                        Err(e) if H::server_code(&e).as_deref() == Some("quota_exceeded") => {
+                            result.stop_reason = Some(StopReason::StorageQuotaExceeded);
+                            stop.set(true);
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                        Ok(Publication::Stale) => {
+                            self.selection.remember(true);
+                            result.stale_mutations.push(Stale {
+                                entry_id: p.entry_id.clone(),
+                                base_revision: p.base_revision,
+                            });
+                            result.should_pull_after_push = true;
+                            // The pull can produce a merge, a conflict copy or a
+                            // rebased rename. Resume the interrupted drain once.
+                            result.has_more = true;
+                            stop.set(true);
+                            continue;
+                        }
                     };
                     checkpoint.acknowledge(seq);
                     result.files_deleted += usize::from(op == Operation::Delete);

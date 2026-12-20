@@ -100,11 +100,6 @@ impl<H: Host> Channel<H> {
             errors,
         }
     }
-    /// Configure this deployment before opening either kind of socket.
-    pub fn with_rollout(mut self, rollout: super::Rollout) -> Self {
-        self.state.get_mut().rollout = Some(rollout);
-        self
-    }
     /// Restore this endpoint's record before opening the socket.
     pub fn with_deployment_state(mut self, state: DeploymentState) -> Self {
         let session = self.state.get_mut();
@@ -157,10 +152,6 @@ impl<H: Host> Channel<H> {
     }
     async fn confirm_deployment(&self) -> Result<(), H::Error> {
         let observed = self.deployment_state();
-        if observed == DeploymentState::Unknown {
-            // Pre-rollout builds cannot establish a protocol from the API version.
-            return Ok(());
-        }
         // Another vault may already have confirmed v3. Keep the socket out of
         // service until the transaction has committed and the result agrees.
         let stored = self.live()?.confirm_deployment(observed).await?;
@@ -168,10 +159,8 @@ impl<H: Host> Channel<H> {
             return Ok(());
         }
         self.state.borrow_mut().deployment_state = observed.merge(stored);
-        let fault = match (observed, stored, self.state.borrow().rollout) {
-            (DeploymentState::V2, DeploymentState::V3, Some(_)) => {
-                super::version::update_required()
-            }
+        let fault = match (observed, stored) {
+            (DeploymentState::V2, DeploymentState::V3) => super::version::update_required(),
             _ => Fault::invalid("Failed to persist the negotiated sync protocol"),
         };
         Err(H::fault(&self.errors, fault))
@@ -321,10 +310,7 @@ impl<H: Host> Channel<H> {
         input: &H::Body,
         reply: Option<Response<H>>,
     ) -> Result<(), H::Error> {
-        if !self.confirmed.get()
-            && request != Request::Hello
-            && self.state.borrow().rollout.is_some()
-        {
+        if !self.confirmed.get() && request != Request::Hello {
             self.live()?;
             return Err(self.connection("sync deployment not yet confirmed"));
         }

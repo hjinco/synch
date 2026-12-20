@@ -130,9 +130,16 @@ export function checkCopy(adapter: DataAdapter): Promise<CopyObservation> {
     const first = await files.write(stage, crypto.getRandomValues(new Uint8Array(32)));
     const second = await files.write(live, crypto.getRandomValues(new Uint8Array(32)));
     // A provider that rejects every copy cannot restore a moved original.
-    if (!await copyIfAbsent(adapter, stage, source)) return "unavailable";
-    if (await files.read(source) !== first) return "unexpected";
-    const copied = await copyIfAbsent(adapter, stage, live);
+    let copied: boolean;
+    try {
+      if (!await copyIfAbsent(adapter, stage, source)) return "unavailable";
+      if (await files.read(source) !== first) return "unexpected";
+      copied = await copyIfAbsent(adapter, stage, live);
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error
+        && (error.code === "ENOTSUP" || error.code === "EOPNOTSUPP" || error.code === "ENOSYS")) return "unavailable";
+      throw error;
+    }
     if (await files.read(live) !== second) return "overwritten";
     if (await files.read(stage) !== first) return "unexpected";
     return copied ? "accepted" : "protected";

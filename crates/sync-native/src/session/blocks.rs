@@ -112,6 +112,14 @@ impl blocks::Host for Direct {
     fn uuid(&self) -> Result<Id> {
         Id::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(invalid)
     }
+    fn file_completed(&self, _: bool, path: &str, _: sync_runtime::Operation, revision: u64) {
+        if let Some(observer) = &self.policy.host.observer {
+            observer.file(
+                path,
+                sync_runtime::FileStatus::FileSyncCompleted { revision },
+            );
+        }
+    }
     fn now(&self) -> f64 {
         local::now()
     }
@@ -184,6 +192,7 @@ impl blocks::Host for Direct {
         blocks::manifest::Writes {
             create: true,
             replace_text: replace,
+            replace_binary: replace,
             manifest: Some(blocks::manifest::Sink::Private {
                 create: true,
                 replace,
@@ -279,8 +288,8 @@ impl blocks::Host for Direct {
         .await
     }
     async fn commit_batch(&self, mutations: &[V3Mutation<'_>]) -> Result<BatchReply> {
-        Ok(serde_json::from_value(
-            self.socket.commit_v3(mutations).await?,
-        )?)
+        let batch: BatchReply = serde_json::from_value(self.socket.commit_v3(mutations).await?)?;
+        self.policy.host.observe_commits(&batch.results);
+        Ok(batch)
     }
 }

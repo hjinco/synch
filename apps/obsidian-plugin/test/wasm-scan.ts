@@ -49,12 +49,13 @@ async function measure(excluded: number) {
   } } as unknown as Plugin;
   const store = new ScanStore();
   const engine = createSyncEngine({
+    readDeployment: async () => "unknown", confirmDeployment: unexpected,
     vaultAdapter: new ObsidianSyncVaultAdapter(plugin, () => rules),
     vaultConfigSource: { listFiles: async () => [] }, changeSource: { start() {} },
     immutableRuleSnapshots: true,
     getSyncFileRules: () => rules, getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
     getConfigDir: () => plugin.app.vault.configDir, getRemoteVaultKey: () => new Uint8Array(32),
-    getApiBaseUrl: unexpected, getSyncToken: unexpected, authorizedRequests: { request: unexpected },
+    getApiBaseUrl: () => "https://offline.invalid", getSyncToken: unexpected, authorizedRequests: { request: unexpected },
     hasActiveRemoteVaultSession: () => true, shouldDeferSyncWork: () => false,
     diagnostics: new InMemorySyncDiagnostics("bench"), onSyncError: unexpected,
     notifySyncConflict: unexpected, notifyRollbackDetected: unexpected,

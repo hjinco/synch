@@ -207,6 +207,20 @@ impl blocks::Host for Direct {
     fn uuid(&self) -> Result<Id> {
         self.primitives().uuid()?.parse().map_err(invalid)
     }
+    fn file_completed(&self, upload: bool, path: &str, op: sync_runtime::Operation, revision: u64) {
+        let io = self.primitives();
+        let log = if upload {
+            io.upload_log()
+        } else {
+            io.download_log()
+        };
+        // A diagnostic sink cannot invalidate a committed file.
+        let _ = log.event(
+            op,
+            path,
+            sync_runtime::FileStatus::FileSyncCompleted { revision },
+        );
+    }
     fn now(&self) -> f64 {
         self.primitives().now()
     }
@@ -315,6 +329,7 @@ impl blocks::Host for Direct {
         blocks::manifest::Writes {
             create: self.supports("create"),
             replace_text: self.supports("replaceText"),
+            replace_binary: self.supports("replaceBinary"),
             manifest: Some(blocks::manifest::Sink::Buffered),
             rename: self.supports("rename"),
             remove: self.supports("remove"),

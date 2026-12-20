@@ -61,7 +61,7 @@ it("refreshes status indicators only for sync and storage events", () => {
   expect(handleUiEvent).toHaveBeenCalledTimes(4);
 });
 
-async function loadPlugin({ syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0, apiBaseUrl = "http://127.0.0.1:8787" } = {}) {
+async function loadPlugin({ syncEnabled = true, connected = true, plugin = createPlugin(), cursor = 0, apiVersion = "2026.12.13", apiBaseUrl = "http://127.0.0.1:8787" } = {}) {
   vi.spyOn(plugin, "loadData").mockResolvedValue({ [SYNCH_SETTINGS_KEY]: { syncEnabled, apiBaseUrl } });
   const layout = Promise.withResolvers<void>();
   const workspace = {
@@ -97,7 +97,7 @@ async function loadPlugin({ syncEnabled = true, connected = true, plugin = creat
     }
   }
 
-  const peer = createPeer(cursor);
+  const peer = createPeer(cursor, undefined, apiVersion);
   const auth = Promise.withResolvers<unknown>();
   const noticeHidden = Promise.withResolvers<void>();
   const hide = Notice.prototype.hide;
@@ -315,7 +315,7 @@ it.each([
   ["https://api.synch.run", t("sync.unavailable")],
   ["http://127.0.0.1:8787", t("plugin.serverUpdateRequired")],
 ])("shows the right notice for %s and clears it on retry", async (apiBaseUrl, message) => {
-  const app = await loadPlugin({ apiBaseUrl });
+  const app = await loadPlugin({ apiBaseUrl, apiVersion: "2026.12.15" });
   try {
     app.layout.resolve();
     app.auth.resolve(verified);

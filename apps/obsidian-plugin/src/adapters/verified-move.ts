@@ -1,4 +1,5 @@
 import type { DataAdapter } from "obsidian";
+import { supportsProtectedCopy } from "./replacements/host-files";
 import { copyIfAbsent, digest, ensureDirectory, StorageCheckError } from "./replacements/files";
 
 // DataAdapter.rename can overwrite its destination. Use it only for a fresh
@@ -11,7 +12,7 @@ export async function moveVerified(
   const dir = ".trash/synch-" + operation;
   const matches = async (path: string) => await digest(storage, path, limit) === hash;
   try {
-    if (signal?.aborted) return false;
+    if (signal?.aborted || !await supportsProtectedCopy(storage)) return false;
     const starting = await storage.exists(from);
     if (starting) {
       if (to !== null && await storage.exists(to)) return false;

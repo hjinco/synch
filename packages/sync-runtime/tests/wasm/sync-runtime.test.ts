@@ -3,7 +3,8 @@ import { formatDiagnosticEvent, type SyncDiagnosticRecord } from "@synch/sync-ru
 import { testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { describe, expect, vi } from "bun:test";
+import { testSession } from "../support/remote/realtime-session";
+import { describe, expect, onTestFinished, vi } from "bun:test";
 import { createDeferred } from "../support/clock/deferred";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
 import { InMemoryVaultAdapter } from "../support/memory/in-memory-vault-adapter";
@@ -21,6 +22,11 @@ import { SyncRealtimeClient } from "../../src/transport/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../support/remote/socket";
 import { CONFIG_DIR, createTestRuntime } from "./runtime-helpers";
 import { applyRemoteState } from "../support/entries";
+
+function mockLegacySession() {
+  const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockImplementation(async () => testSession());
+  onTestFinished(() => { open.mockRestore(); });
+}
 
 describe("SyncRuntime", () => {
   it.for([
@@ -718,6 +724,7 @@ describe("SyncRuntime", () => {
   });
 
   it("retries a settings restore after a bounded download fails, without committing partial state", async ({ store }) => {
+    mockLegacySession();
     const vault = new InMemoryVaultAdapter();
     const path = CONFIG_DIR + "/app.json";
     const bytes = encodeUtf8('{"theme":"remote"}');
@@ -759,6 +766,7 @@ describe("SyncRuntime", () => {
   });
 
   it("rereads JS config rules after download and commits the entry and ciphertext together", async ({ store }) => {
+    mockLegacySession();
     const vault = new InMemoryVaultAdapter();
     const path = `${CONFIG_DIR}/app.json`;
     const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };

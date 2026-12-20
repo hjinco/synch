@@ -4,7 +4,7 @@
 
 Prüfen Sie die Serverversion in den Synch-Einstellungen oder mit `synch status`. Wenn Sie Synch Cloud nutzen, übernimmt Synch die Aktualisierung.
 
-Während der einmonatigen Übergangsfrist können Sie trotz des Hinweises weiter synchronisieren. Aktualisieren Sie den Server bis zum angegebenen Datum auf die neueste Version oder leiten Sie diese Anleitung an die zuständige Person weiter. Plugin-Versionen, die nach der Frist erscheinen, pausieren die Synchronisierung mit älteren Servern und behalten Ihre lokalen Änderungen bei.
+Sie können trotz des Hinweises weiter synchronisieren. Aktualisieren Sie den Server bis zum **15. Januar 2027** auf die neueste Version oder leiten Sie diese Anleitung an die zuständige Person weiter. Plugin-Versionen, die nach der Frist erscheinen, pausieren die Synchronisierung mit älteren Servern und behalten Ihre lokalen Änderungen bei.
 
 ## Vor dem Upgrade
 

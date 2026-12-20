@@ -12,6 +12,11 @@ pub struct ApiVersion {
 }
 
 impl ApiVersion {
+    pub(super) const FIRST_V3: Self = Self {
+        date: NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+        build: 0,
+    };
+
     pub fn parse(value: &str) -> Option<Self> {
         let (date, suffix) = value.split_at_checked(10)?;
         let mut parts = date.split('.');

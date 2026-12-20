@@ -25,16 +25,26 @@ struct Socket {
 }
 
 fn setup() -> (Rc<Channel<Socket>>, Rc<Trace>) {
-    setup_with_policy(None, DeploymentState::Unknown)
+    setup_with_state(DeploymentState::Unknown)
 }
 
-fn setup_with_policy(
-    policy: Option<crate::realtime::Rollout>,
-    state: DeploymentState,
-) -> (Rc<Channel<Socket>>, Rc<Trace>) {
+fn opened() -> (Rc<Channel<Socket>>, Rc<Trace>) {
+    let (channel, trace) = setup();
+    trace.immediate.set(true);
+    channel
+        .open(async { Ok(None) }, Value::Null)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    trace.immediate.set(false);
+    trace.events.borrow_mut().clear();
+    (channel, trace)
+}
+
+fn setup_with_state(state: DeploymentState) -> (Rc<Channel<Socket>>, Rc<Trace>) {
     let trace = Rc::new(Trace::default());
     let channel = Rc::new_cyclic(|weak| {
-        let ch = Channel::new(
+        Channel::new(
             Socket {
                 channel: weak.clone(),
                 trace: trace.clone(),
@@ -42,11 +52,7 @@ fn setup_with_policy(
             (),
             Deployment::SelfHosted,
         )
-        .with_deployment_state(state);
-        match policy {
-            Some(rollout) => ch.with_rollout(rollout),
-            None => ch,
-        }
+        .with_deployment_state(state)
     });
     (channel, trace)
 }
@@ -158,7 +164,7 @@ fn v2_writes_require_a_negotiated_socket_before_allocating_a_ticket() {
             channel
                 .request(Request::V2(kind), Value::Null)
                 .now_or_never(),
-            Some(Err("sync websocket has no negotiated session".into()))
+            Some(Err("sync deployment not yet confirmed".into()))
         );
     }
     assert!(trace.events.borrow().is_empty());
@@ -196,7 +202,7 @@ fn synchronous_hello_sets_session_state_before_start() {
         channel.open(async { Ok(None) }, Value::Null).now_or_never(),
         Some(Ok(()))
     );
-    assert_eq!(channel.deployment_state(), DeploymentState::Unknown);
+    assert_eq!(channel.deployment_state(), DeploymentState::V2);
     assert_eq!(trace.renewal.get(), None);
     assert_eq!(channel.cursor(), 6);
     assert_eq!(channel.storage().storage_used_bytes, 24_300_000);
@@ -205,16 +211,16 @@ fn synchronous_hello_sets_session_state_before_start() {
 
 #[test]
 fn renewal_timeout_and_late_ack_leave_unrelated_requests_alive() {
-    let (channel, trace) = setup();
+    let (channel, trace) = opened();
     let mut pending = pin!(channel.request(Request::States, Value::Null));
     assert!(pending.as_mut().now_or_never().is_none());
     channel.renew(Some(Value::String("fresh".into()))).unwrap();
-    channel.timeout("sync-request-2", 2).unwrap();
+    channel.timeout("sync-request-3", 3).unwrap();
     assert_eq!(trace.renewal.take(), Some(5_000));
     channel
         .receive(
             "reauthenticated",
-            Some("sync-request-2"),
+            Some("sync-request-3"),
             &Value::Null,
             || unreachable!(),
         )
@@ -224,7 +230,7 @@ fn renewal_timeout_and_late_ack_leave_unrelated_requests_alive() {
     channel
         .receive(
             "reauthentication_failed",
-            Some("sync-request-3"),
+            Some("sync-request-4"),
             &Value::Null,
             || unreachable!(),
         )
@@ -233,7 +239,7 @@ fn renewal_timeout_and_late_ack_leave_unrelated_requests_alive() {
     channel
         .receive(
             "entry_states_listed",
-            Some("sync-request-1"),
+            Some("sync-request-2"),
             &Value::Null,
             || unreachable!(),
         )
@@ -244,7 +250,7 @@ fn renewal_timeout_and_late_ack_leave_unrelated_requests_alive() {
 
 #[test]
 fn close_settles_every_request_even_when_one_timer_fails() {
-    let (channel, trace) = setup();
+    let (channel, trace) = opened();
     let mut a = pin!(channel.request(Request::States, Value::Null));
     let mut b = pin!(channel.request(Request::States, Value::Null));
     assert!(a.as_mut().now_or_never().is_none());
@@ -271,7 +277,7 @@ fn close_settles_every_request_even_when_one_timer_fails() {
 
 #[test]
 fn synchronous_close_during_send_settles_the_request_and_cancels_its_deadline() {
-    let (channel, trace) = setup();
+    let (channel, trace) = opened();
     trace.close_on_send.set(true);
     assert_eq!(
         channel.request(Request::States, Value::Null).now_or_never(),
@@ -285,7 +291,7 @@ fn synchronous_close_during_send_settles_the_request_and_cancels_its_deadline() 
 
 #[test]
 fn synchronous_timeout_cancels_late_timer_without_sending() {
-    let (channel, trace) = setup();
+    let (channel, trace) = opened();
     trace.expire_on_arm.set(true);
     assert_eq!(
         channel.request(Request::States, Value::Null).now_or_never(),
@@ -299,7 +305,7 @@ fn synchronous_timeout_cancels_late_timer_without_sending() {
 
 #[test]
 fn only_current_heartbeat_timeout_reports_and_disconnects() {
-    let (channel, trace) = setup();
+    let (channel, trace) = opened();
     channel.heartbeat(&Value::Null).unwrap();
     channel.heartbeat(&Value::Null).unwrap();
     channel
@@ -311,14 +317,14 @@ fn only_current_heartbeat_timeout_reports_and_disconnects() {
         )
         .unwrap();
     channel.heartbeat(&Value::Null).unwrap();
-    channel.timeout("heartbeat", 1).unwrap();
+    channel.timeout("heartbeat", 2).unwrap();
     assert_eq!(
         *trace.events.borrow(),
         ["arm", "send", "cancel", "arm", "send"]
     );
     trace.events.borrow_mut().clear();
-    channel.timeout("heartbeat", 2).unwrap();
-    channel.timeout("heartbeat", 2).unwrap();
+    channel.timeout("heartbeat", 3).unwrap();
+    channel.timeout("heartbeat", 3).unwrap();
     assert_eq!(
         *trace.events.borrow(),
         ["detach", "cancel", "error", "closed", "disconnect"]
@@ -352,7 +358,7 @@ fn missing_hello_policy_disconnects_before_starting_heartbeat() {
 
 #[test]
 fn mismatched_heartbeat_rejects_pending_requests_and_cancels_both_deadlines() {
-    let (channel, trace) = setup();
+    let (channel, trace) = opened();
     let mut pending = pin!(channel.request(Request::States, Value::Null));
     assert!(pending.as_mut().now_or_never().is_none());
     channel.heartbeat(&Value::Null).unwrap();
@@ -487,14 +493,14 @@ fn policy_received_before_open_resumes_survives_session_start() {
 
 #[test]
 fn request_timeout_rejects_all_waiters_and_ignores_late_deadlines() {
-    let (channel, trace) = setup();
+    let (channel, trace) = opened();
     let mut a = pin!(channel.request(Request::States, Value::Null));
     let mut b = pin!(channel.request(Request::States, Value::Null));
     assert!(a.as_mut().now_or_never().is_none());
     assert!(b.as_mut().now_or_never().is_none());
     trace.events.borrow_mut().clear();
-    channel.timeout("sync-request-1", 1).unwrap();
     channel.timeout("sync-request-2", 2).unwrap();
+    channel.timeout("sync-request-3", 3).unwrap();
     for result in [a.now_or_never(), b.now_or_never()] {
         assert_eq!(result, Some(Err("sync websocket request timed out".into())));
     }
@@ -590,7 +596,7 @@ fn a_different_close_reason_still_reports_its_own_error() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn only_typed_v3_commits_can_write_on_v3_and_never_on_v2() {
-    use crate::realtime::{Rollout, V2Request, V3Mutation, V3Proof};
+    use crate::realtime::{V2Request, V3Mutation, V3Proof};
     use sync_content::{
         ContentRef, Operation,
         crypto::Cipher,
@@ -677,13 +683,7 @@ fn only_typed_v3_commits_can_write_on_v3_and_never_on_v2() {
         .unwrap();
     assert!(v2.commit_v3(&[staged]).now_or_never().unwrap().is_err());
 
-    let (channel, trace) = setup_with_policy(
-        Some(Rollout {
-            first_v3: "2027.01.01",
-            self_hosted_grace: None,
-        }),
-        DeploymentState::Unknown,
-    );
+    let (channel, trace) = setup();
     let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
     assert!(opening.as_mut().now_or_never().is_none());
     let mut ack = super::super::tests::frames()["helloAck"].take();
@@ -729,14 +729,9 @@ fn only_typed_v3_commits_can_write_on_v3_and_never_on_v2() {
 fn confirmed_cutover_survives_reconnects_and_rejects_downgrades_during_grace() {
     use DeploymentState::*;
     use serde_json::json;
-    let grace = crate::realtime::Rollout {
-        first_v3: "2027.01.01",
-        self_hosted_grace: Some(crate::realtime::UpgradeGrace::new("2026.12.15", 2027, 1, 1)),
-    };
     let connect = |saved: DeploymentState, version: Value, invalid: Option<&str>| {
         let stored = serde_json::to_string(&saved).unwrap();
-        let (channel, trace) =
-            setup_with_policy(Some(grace), serde_json::from_str(&stored).unwrap());
+        let (channel, trace) = setup_with_state(serde_json::from_str(&stored).unwrap());
         let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
         assert!(opening.as_mut().now_or_never().is_none());
         let mut ack = super::super::tests::frames()["helloAck"].take();
@@ -758,7 +753,7 @@ fn confirmed_cutover_survives_reconnects_and_rejects_downgrades_during_grace() {
         (channel.deployment_state(), result)
     };
 
-    let old = json!("2026.12.15");
+    let old = json!("2026.12.14");
     let new = json!("2027.01.01");
     let (before, result) = connect(Unknown, old.clone(), None);
     result.unwrap();
@@ -777,8 +772,8 @@ fn confirmed_cutover_survives_reconnects_and_rejects_downgrades_during_grace() {
 }
 
 #[test]
-fn a_build_without_rollout_cannot_reopen_a_recorded_v3_deployment() {
-    let (channel, trace) = setup_with_policy(None, DeploymentState::V3);
+fn unversioned_server_cannot_reopen_a_recorded_v3_deployment() {
+    let (channel, trace) = setup_with_state(DeploymentState::V3);
     trace.immediate.set(true);
     let result = channel
         .open(async { Ok(None) }, Value::Null)
@@ -792,16 +787,12 @@ fn a_build_without_rollout_cannot_reopen_a_recorded_v3_deployment() {
 #[test]
 fn storage_must_confirm_the_protocol_before_any_sync_work_starts() {
     use DeploymentState::*;
-    let grace = crate::realtime::Rollout {
-        first_v3: "2027.01.01",
-        self_hosted_grace: Some(crate::realtime::UpgradeGrace::new("2026.12.15", 2027, 1, 1)),
-    };
     for (version, stored, expected) in [
-        ("2026.12.15", Ok(V3), "server_update_required"),
+        ("2026.12.14", Ok(V3), "server_update_required"),
         ("2027.01.01", Err("disk full".to_owned()), "disk full"),
         ("2027.01.01", Ok(V2), "Failed to persist"),
     ] {
-        let (channel, trace) = setup_with_policy(Some(grace), Unknown);
+        let (channel, trace) = setup_with_state(Unknown);
         trace.confirming.set(true);
         let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
         assert!(opening.as_mut().now_or_never().is_none());

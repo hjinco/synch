@@ -148,9 +148,21 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     .await?
             }
         };
-        // The server cannot see encrypted paths. A pending create or
-        // rename here must not publish a second claim during the gap.
-        if !applied && !self.read_only && self.store.deferred() {
+        if !applied {
+            self.protect_uninstalled_path(revision, path).await?;
+        }
+        Ok(applied)
+    }
+
+    // The server cannot see encrypted paths. A pending create or rename
+    // must not publish a second claim before the remote owner is installed.
+    pub(super) async fn protect_uninstalled_path(
+        &self,
+        revision: Revision,
+        path: String,
+    ) -> Result<(), H::Error> {
+        let blocks = &self.blocks;
+        if !self.read_only && self.store.deferred() {
             let local = store::local_at(blocks.tables, &path)
                 .await
                 .map_err(Into::into)?;
@@ -161,7 +173,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 }
             }
         }
-        Ok(applied)
+        Ok(())
     }
 
     pub(super) async fn finish_install(
@@ -404,9 +416,19 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         } else {
             None
         };
+        let source_size = async || {
+            let Some(local) = &state.local else {
+                return Ok::<_, H::Error>(None);
+            };
+            if let Some(size) = pricing::previous_length(local) {
+                return Ok(Some(size));
+            }
+            blocks.admit(&source, false).await?;
+            host.verification_size(&source).await
+        };
         let (bytes, purpose, limit, kind) = if let Some((_, target)) = replacement {
             let local = if candidate.is_some() || matches!(plan, Plan::ReplaceMoved) {
-                let Some(size) = state.local.as_ref().and_then(|r| r.v3.as_ref()?.length) else {
+                let Some(size) = source_size().await? else {
                     return Ok(Action::Defer);
                 };
                 size
@@ -441,19 +463,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     (cost.bytes, upload_purpose(path), cost.verification_limit)
                 })
             } else {
-                let Some(local) = &state.local else {
+                let Some(size) = source_size().await? else {
                     return Ok(Action::Defer);
                 };
-                let size = match pricing::previous_length(local) {
-                    Some(size) => size,
-                    None => {
-                        blocks.admit(&source, false).await?;
-                        let Some(size) = host.verification_size(&source).await? else {
-                            return Ok(Action::Defer);
-                        };
-                        size
-                    }
-                };
+                if matches!(plan, Plan::Move) && !row.deleted && size != length {
+                    // The legacy source changed on disk before its watcher ran.
+                    return Ok(Action::recheck(Rescan::source(state)));
+                }
                 let Some(bytes) = blocks.move_cost(size) else {
                     return Ok(Action::Defer);
                 };

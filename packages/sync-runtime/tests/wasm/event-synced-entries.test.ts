@@ -62,6 +62,8 @@ describe("local event synced entries", () => {
       return new Uint8Array(2);
     }, stat);
     await listed.promise;
+    // Let the asynchronous deployment lookup finish and the first read queue.
+    await new Promise(resolve => setTimeout(resolve, 0));
     const other = holdFileRead(runtime, 1);
     size = 2;
     await release();

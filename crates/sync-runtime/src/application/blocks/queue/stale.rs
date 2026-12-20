@@ -3,6 +3,27 @@ use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
+    async fn protect_dispatch(
+        &self,
+        replay: &mut selection::Replay,
+        entry: Id,
+        path: &str,
+        revision: u64,
+    ) -> Result<(), H::Error> {
+        self.check()?;
+        let marker = Marker {
+            entry_id: entry.to_string(),
+            path: path.to_owned(),
+            revision,
+        };
+        self.store
+            .save_selection(std::slice::from_ref(&marker))
+            .await?;
+        replay.protect(entry, marker);
+        self.selection.remember(true);
+        Ok(())
+    }
+
     // The incoming revision has already been authenticated. Resolve an
     // outstanding dispatch before choosing which bytes to merge or preserve.
     pub(super) async fn reconcile_dispatch(
@@ -22,13 +43,24 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if row.revision <= state.base.revision {
             return Ok(true);
         }
-        if p.v3.is_none() {
-            return Ok(matches!(
-                self.legacy_outcome(&state, Some((row, envelope))).await?,
-                upgrade::Outcome::Accepted
-            ));
-        }
         let entry = row.entry_id.parse().map_err(H::invalid)?;
+        if p.v3.is_none() {
+            let resolved = matches!(
+                self.legacy_outcome(&state, Some((row, envelope))).await?,
+                upgrade::Outcome::Accepted | upgrade::Outcome::Converted(_)
+            );
+            // If the original revision is unavailable, keep this draft out
+            // of push while allowing unrelated entries to drain.
+            if !resolved && p.queued_v2 && p.base_revision > 0 {
+                let path = row
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| H::invalid("Missing pending path"))?;
+                self.protect_dispatch(replay, entry, path, row.revision)
+                    .await?;
+            }
+            return Ok(resolved);
+        }
         if p.blocked.is_some()
             || p.queued_block && !replay.marked(entry)
             || state
@@ -63,19 +95,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 // revision and queues any save made after dispatch.
                 return Ok(true);
             }
-            self.check()?;
             // Remember the authenticated head before retrying the receipt or
             // releasing the old journal. Successful application clears it.
-            let marker = Marker {
-                entry_id: state.entry_id.clone(),
-                path: path.clone(),
-                revision: row.revision,
-            };
-            self.store
-                .save_selection(std::slice::from_ref(&marker))
+            self.protect_dispatch(replay, entry, &path, row.revision)
                 .await?;
-            replay.protect(entry, marker);
-            self.selection.remember(true);
             if !direct && !state.sending() {
                 // A newer head can hide our accepted revision. A replay is
                 // safe only with the original request inside the receipt window.
