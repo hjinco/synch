@@ -53,7 +53,12 @@ export class DiagnosticsModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     new Setting(contentEl).setName("Plugin diagnostics").setHeading();
-    const area = addReportArea(contentEl, "Running checks…", this.suites.length ? 17 : 5);
+    const area = addReportArea(
+      contentEl,
+      "Running checks…",
+      "Plugin diagnostics report",
+      this.suites.length ? 17 : 5,
+    );
     const actions = new Setting(contentEl);
     actions.settingEl.addClass("synch-diagnostics-actions");
     actions.addButton(button => button.setButtonText("Close").onClick(() => this.close()));

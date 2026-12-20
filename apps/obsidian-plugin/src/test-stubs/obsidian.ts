@@ -15,6 +15,7 @@ const markdownRenderCalls: MarkdownRenderCall[] = [];
 const settingNames: string[] = [];
 const settingDescriptions: string[] = [];
 const settingClasses: string[][] = [];
+const settings: Setting[] = [];
 const createdElements: StoredElementRecord[] = [];
 const openModals: Modal[] = [];
 const notices: Array<{ message: string; timeout?: number }> = [];
@@ -39,9 +40,32 @@ interface MarkdownRenderCall {
 
 class MockElement {
   text = "";
+  readonly attributes: Record<string, string>;
   private readonly eventListeners = new Map<string, Array<() => void>>();
 
-  constructor(private readonly record: StoredElementRecord | null = null) {}
+  constructor(private readonly record: StoredElementRecord | null = null) {
+    this.attributes = record ? record.attributes : {};
+  }
+
+  get id(): string {
+    return this.attributes.id ?? "";
+  }
+
+  set id(value: string) {
+    if (value) {
+      this.attributes.id = value;
+    } else {
+      delete this.attributes.id;
+    }
+  }
+
+  get textContent(): string {
+    return this.text;
+  }
+
+  set textContent(value: string) {
+    this.setText(value);
+  }
 
   empty(): void {}
 
@@ -95,9 +119,17 @@ class MockElement {
   }
 
   setAttribute(name: string, value: string): void {
-    if (this.record) {
-      this.record.attributes[name] = value;
-    }
+    this.attributes[name] = value;
+  }
+
+  getAttribute(name: string): string | null {
+    return Object.prototype.hasOwnProperty.call(this.attributes, name)
+      ? this.attributes[name]
+      : null;
+  }
+
+  removeAttribute(name: string): void {
+    delete this.attributes[name];
   }
 
   remove(): void {
@@ -158,12 +190,33 @@ export class MockButtonComponent {
 
 export class MockTextComponent {
   private keydownCallback: ((event: MockKeyboardEvent) => void) | null = null;
+  private readonly inputAttributes: Record<string, string> = {};
   inputEl = {
     type: "text",
     value: "",
     autocomplete: "",
     readOnly: false,
-    setAttribute(_name: string, _value: string): void {},
+    attributes: this.inputAttributes,
+    get id(): string {
+      return this.attributes.id ?? "";
+    },
+    set id(value: string) {
+      if (value) {
+        this.attributes.id = value;
+      } else {
+        delete this.attributes.id;
+      }
+    },
+    setAttribute: (name: string, value: string): void => {
+      this.inputAttributes[name] = value;
+    },
+    getAttribute: (name: string): string | null =>
+      Object.prototype.hasOwnProperty.call(this.inputAttributes, name)
+        ? this.inputAttributes[name]
+        : null,
+    removeAttribute: (name: string): void => {
+      delete this.inputAttributes[name];
+    },
     rows: 0,
     classList: {
       add(_value: string): void {},
@@ -271,6 +324,7 @@ export class MockProgressBarComponent {
 export class MockDropdownComponent {
   options = new Map<string, string>();
   value = "";
+  selectEl = new MockElement();
   private changeCallback: ((value: string) => void | Promise<void>) | null = null;
 
   addOption(value: string, display: string): this {
@@ -528,6 +582,7 @@ export class Setting {
 
   constructor(_containerEl: unknown) {
     settingClasses.push(this.settingEl.classes);
+    settings.push(this);
   }
 
   private nameIndex: number | null = null;
@@ -711,6 +766,10 @@ export function getSettingClasses(): string[][] {
   return settingClasses.map((classes) => [...classes]);
 }
 
+export function getSettings(): Setting[] {
+  return [...settings];
+}
+
 export function getNotices(): Array<{ message: string; timeout?: number }> {
   return notices.map((notice) => ({ ...notice }));
 }
@@ -735,6 +794,7 @@ export function resetObsidianMocks(): void {
   settingNames.length = 0;
   settingDescriptions.length = 0;
   settingClasses.length = 0;
+  settings.length = 0;
   notices.length = 0;
 }
 

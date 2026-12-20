@@ -35,6 +35,7 @@ describe("diagnostics viewer", () => {
     await findLatestButton("진단 실행")!.click();
     await ready();
     expect(report().readOnly).toBe(true);
+    expect(report().getAttribute("aria-label")).toBe("Plugin diagnostics report");
     expect(report().value).toContain("Synchrun 0.0.1 · Obsidian API");
     expect(report().value).toContain("4 passed, 0 failed");
     expect(report().value.match(/\[PASS\] File replacement/g)).toHaveLength(4);

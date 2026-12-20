@@ -1,6 +1,12 @@
 import { Notice, Setting } from "obsidian";
+import { labelSettingControl } from "../accessible-form";
 
-export function addReportArea(container: HTMLElement, text: string, rows = 20): HTMLTextAreaElement {
+export function addReportArea(
+  container: HTMLElement,
+  text: string,
+  label: string,
+  rows = 20,
+): HTMLTextAreaElement {
   const setting = new Setting(container);
   setting.settingEl.addClass("synch-diagnostics-log-setting");
   let area!: HTMLTextAreaElement;
@@ -10,6 +16,7 @@ export function addReportArea(container: HTMLElement, text: string, rows = 20): 
     area.readOnly = true;
     area.rows = rows;
     area.classList.add("synch-diagnostics-textarea");
+    labelSettingControl(setting, area, { label });
   });
   return area;
 }
