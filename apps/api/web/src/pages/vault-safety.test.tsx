@@ -236,4 +236,116 @@ describe("vault safety", () => {
     await screen.findByRole("dialog", { name: "Connect “New team vault” in Obsidian" });
     expect(screen.getByText(/select “New team vault”/)).toBeTruthy();
   });
+
+  it("shows quota summary bar, per-vault storage, Upgrade links, and blocks vault creation at limit", async () => {
+    const freeOrg = {
+      ...organization,
+      billingUrl: "https://synch.run/billing?organizationId=org-1",
+      plan: {
+        id: "free",
+        name: "Sync Free",
+        limits: { syncedVaults: 1, storageLimitBytes: 1_000_000_000 },
+      },
+    };
+    fetchMock.mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url === "/v1/organizations") return json({ organizations: [freeOrg] });
+      return json({
+        vaults: [
+          {
+            id: "v1",
+            name: "Personal Notes",
+            organizationId: "org-1",
+            createdAt: "2026-12-12T00:00:00.000Z",
+            storageUsedBytes: 142_000_000,
+            storageLimitBytes: 1_000_000_000,
+          },
+        ],
+      });
+    });
+
+    render(
+      <VaultsPage
+        organizationId="org-1"
+        openOrganization={vi.fn()}
+        t={await translator("vaults", "en")}
+        locale="en"
+      />,
+    );
+
+    await screen.findByText("Personal Notes");
+    const quota = screen.getByRole("region", { name: "Plan quota summary" });
+    expect(within(quota).getByText("Free")).toBeTruthy();
+    expect(within(quota).getByText("1 of 1 vault used")).toBeTruthy();
+    expect(within(quota).getByText("142 MB of 1 GB")).toBeTruthy();
+    expect(within(quota).getByRole("link", { name: "Billing" }).getAttribute("href")).toBe(
+      "https://synch.run/billing?organizationId=org-1",
+    );
+    expect(within(quota).getByRole("link", { name: "Upgrade to Plus" }).getAttribute("href")).toBe(
+      "https://synch.run/billing?organizationId=org-1",
+    );
+    expect(screen.getByText(/142 MB \/ 1 GB/)).toBeTruthy();
+
+    const createButton = screen.getByRole("button", { name: "Create vault" }) as HTMLButtonElement;
+    expect(createButton.disabled).toBe(true);
+    await userEvent.click(createButton);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(cryptoMock.createPasswordWrappedRemoteVaultKey).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Owner" }));
+    expect(await screen.findByRole("menuitem", { name: "Upgrade" })).toBeTruthy();
+  });
+
+  it("excludes deleting vaults from active vault count and hides billing links on self-hosted", async () => {
+    const selfHostedOrg = {
+      ...organization,
+      billingUrl: null,
+      plan: {
+        id: "starter",
+        name: "Sync Starter",
+        limits: { syncedVaults: 1, storageLimitBytes: 1_000_000_000 },
+      },
+    };
+    fetchMock.mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("get-session")) return json(session);
+      if (url === "/v1/organizations") return json({ organizations: [selfHostedOrg] });
+      return json({
+        vaults: [
+          {
+            id: "v-deleting",
+            name: "Deleting Notes",
+            organizationId: "org-1",
+            createdAt: "2026-12-12T00:00:00.000Z",
+            deletionStatus: "running",
+            storageUsedBytes: 50_000_000,
+            storageLimitBytes: 1_000_000_000,
+          },
+        ],
+      });
+    });
+
+    render(
+      <VaultsPage
+        organizationId="org-1"
+        openOrganization={vi.fn()}
+        t={await translator("vaults", "en")}
+        locale="en"
+      />,
+    );
+
+    await screen.findByText("Deleting Notes");
+    const quota = screen.getByRole("region", { name: "Plan quota summary" });
+    expect(within(quota).getByText("0 of 1 vault used")).toBeTruthy();
+    expect(within(quota).queryByRole("link", { name: "Billing" })).toBeNull();
+    expect(within(quota).queryByRole("link", { name: "Upgrade to Plus" })).toBeNull();
+
+    const createButton = screen.getByRole("button", { name: "Create vault" }) as HTMLButtonElement;
+    expect(createButton.disabled).toBe(false);
+
+    await userEvent.click(screen.getByRole("button", { name: "Owner" }));
+    expect(screen.queryByRole("menuitem", { name: "Upgrade" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Manage billing" })).toBeNull();
+  });
 });

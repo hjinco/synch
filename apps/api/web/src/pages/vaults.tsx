@@ -29,8 +29,12 @@ import { fontWeights } from "@/lib/font-weight";
 import { typeClass } from "@/lib/size-context";
 import {
   canManage,
+  formatBytes,
+  isUpgradeablePlan,
+  localizedBillingUrl,
   preferredOrganization,
   rememberOrganization,
+  type OrganizationPlan,
   type OrganizationSummary,
 } from "../lib/organizations";
 import type { PageProps } from "../lib/i18n";
@@ -43,6 +47,8 @@ export interface Vault {
   organizationId: string;
   createdAt: string;
   deletionStatus?: string | null;
+  storageUsedBytes?: number;
+  storageLimitBytes?: number;
 }
 
 function deletionMessage(status: string) {
@@ -59,10 +65,142 @@ function deletionMessage(status: string) {
 const isDeleting = (vault: Vault) =>
   Boolean(vault.deletionStatus);
 
+function planLabel(plan: OrganizationPlan, t: PageProps<"vaults">["t"]): string {
+  switch (plan.id) {
+    case "free":
+      return t("planFree");
+    case "starter":
+      return t("planStarter");
+    case "plus":
+      return t("planPlus");
+    case "self_hosted":
+      return t("planSelfHosted");
+    default:
+      return plan.name;
+  }
+}
+
+function QuotaSummaryBar({
+  plan,
+  activeVaultCount,
+  totalStorageUsedBytes,
+  billingUrl,
+  t,
+}: {
+  plan: OrganizationPlan;
+  activeVaultCount: number;
+  totalStorageUsedBytes: number;
+  billingUrl: string | null;
+  t: PageProps<"vaults">["t"];
+}) {
+  const label = planLabel(plan, t);
+  const vaultLimit = plan.limits.syncedVaults;
+  const storageLimitBytes = plan.limits.storageLimitBytes;
+  const vaultSummary = vaultLimit > 0
+    ? t(vaultLimit === 1 ? "vaultCount" : "vaultCountPlural", {
+        used: activeVaultCount,
+        limit: vaultLimit,
+      })
+    : t(activeVaultCount === 1 ? "vaultCountUnlimited" : "vaultCountUnlimitedPlural", {
+        used: activeVaultCount,
+      });
+  const storagePercent = storageLimitBytes > 0
+    ? Math.min(100, Math.max(0, Math.round((totalStorageUsedBytes / storageLimitBytes) * 100)))
+    : 0;
+  const storageSummary = storageLimitBytes > 0
+    ? t("storageOf", {
+        used: formatBytes(totalStorageUsedBytes),
+        limit: formatBytes(storageLimitBytes),
+      })
+    : t("storageUsed", { used: formatBytes(totalStorageUsedBytes) });
+  const upgradeable = isUpgradeablePlan(plan);
+
+  return (
+    <section
+      aria-label={t("quotaSummaryLabel")}
+      className="mb-6 flex flex-col gap-3 rounded-xl border border-border bg-muted/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span
+          className={cn(
+            typeClass("caption", "compact"),
+            "inline-flex items-center rounded-md border border-border bg-background px-2 py-0.5 text-foreground",
+          )}
+          style={{ fontVariationSettings: fontWeights.semibold }}
+        >
+          {label}
+        </span>
+        <span
+          className={cn(
+            typeClass("caption", "compact"),
+            "text-muted-foreground tabular-nums",
+          )}
+        >
+          {vaultSummary}
+        </span>
+        <span className="hidden select-none text-border sm:inline" aria-hidden="true">
+          ·
+        </span>
+        <div className="flex items-center gap-2.5">
+          {storageLimitBytes > 0 && (
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={storagePercent}
+              aria-label={storageSummary}
+              className="h-[3px] w-20 overflow-hidden rounded-full bg-border"
+            >
+              <div
+                className="h-full rounded-full bg-foreground transition-[width]"
+                style={{ width: `${storagePercent}%` }}
+              />
+            </div>
+          )}
+          <span
+            className={cn(
+              typeClass("caption", "compact"),
+              "text-muted-foreground tabular-nums",
+            )}
+          >
+            {storageSummary}
+          </span>
+        </div>
+      </div>
+      {billingUrl && (
+        <div className="flex shrink-0 items-center gap-3">
+          {upgradeable ? (
+            <>
+              <a
+                href={billingUrl}
+                className={cn(
+                  typeClass("caption", "compact"),
+                  "text-muted-foreground transition-colors hover:text-foreground",
+                )}
+                style={{ fontVariationSettings: fontWeights.semibold }}
+              >
+                {t("billing")}
+              </a>
+              <Button variant="primary" size="compact" asChild>
+                <a href={billingUrl}>{t("upgradeToPlus")}</a>
+              </Button>
+            </>
+          ) : (
+            <Button variant="tertiary" size="compact" asChild>
+              <a href={billingUrl}>{t("manageBilling")}</a>
+            </Button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function VaultRow({
   index,
   vault,
   createdLabel,
+  storageLabel,
   t,
   actionsDisabled,
   onDelete,
@@ -70,6 +208,7 @@ function VaultRow({
   index: number;
   vault: Vault;
   createdLabel: string;
+  storageLabel: string | null;
   t: PageProps<"vaults">["t"];
   actionsDisabled: boolean;
   onDelete: () => void;
@@ -98,7 +237,7 @@ function VaultRow({
               "text-muted-foreground tabular-nums",
             )}
           >
-            {createdLabel}
+            {storageLabel ? `${createdLabel} · ${storageLabel}` : createdLabel}
           </p>
           {vault.deletionStatus && (
             <Badge
@@ -290,6 +429,17 @@ export function VaultsPage({
   const firstVault =
     loaded && organization && organizations.length === 1 && vaults.length === 0;
   const showSkeleton = loading && !loaded;
+  const activeVaults = vaults.filter((vault) => !isDeleting(vault));
+  const activeVaultCount = activeVaults.length;
+  const vaultLimit = organization?.plan?.limits.syncedVaults ?? 0;
+  const atVaultLimit = Boolean(vaultLimit > 0 && activeVaultCount >= vaultLimit);
+  const billingUrl = organization?.billingUrl
+    ? localizedBillingUrl(organization.billingUrl, locale)
+    : null;
+  const totalStorageUsedBytes = activeVaults.reduce(
+    (sum, vault) => sum + (vault.storageUsedBytes ?? 0),
+    0,
+  );
 
   function createdDate(vault: Vault) {
     const date = new Date(vault.createdAt);
@@ -301,6 +451,16 @@ export function VaultsPage({
           day: "numeric",
         }).format(date);
     return t("created", { date: formatted });
+  }
+
+  function vaultStorageLabel(vault: Vault): string | null {
+    if (vault.storageUsedBytes === undefined && !organization?.plan) return null;
+    const used = vault.storageUsedBytes ?? 0;
+    const limit =
+      vault.storageLimitBytes && vault.storageLimitBytes > 0
+        ? vault.storageLimitBytes
+        : (organization?.plan?.limits.storageLimitBytes ?? 0);
+    return limit > 0 ? `${formatBytes(used)} / ${formatBytes(limit)}` : formatBytes(used);
   }
 
   return (
@@ -340,9 +500,15 @@ export function VaultsPage({
               <Button
                 leadingIcon={Plus}
                 type="button"
-                variant="primary"
-                disabled={loading || refreshRequired}
+                variant={atVaultLimit ? "secondary" : "primary"}
+                disabled={loading || refreshRequired || atVaultLimit}
+                title={
+                  atVaultLimit && organization.plan
+                    ? t("vaultLimitReached", { plan: planLabel(organization.plan, t) })
+                    : undefined
+                }
                 onClick={() => {
+                  if (atVaultLimit) return;
                   setCreating(organization);
                   void loadVaultCrypto().catch(() => {});
                 }}
@@ -381,6 +547,16 @@ export function VaultsPage({
 
         {firstVault && <VaultSetup t={t} email={user?.email ?? ""} />}
 
+        {!firstVault && organization && loaded && organization.plan && (
+          <QuotaSummaryBar
+            plan={organization.plan}
+            activeVaultCount={activeVaultCount}
+            totalStorageUsedBytes={totalStorageUsedBytes}
+            billingUrl={billingUrl}
+            t={t}
+          />
+        )}
+
         {!firstVault && (
           <section
             id="vault-list"
@@ -399,6 +575,7 @@ export function VaultsPage({
                         index={index}
                         vault={vault}
                         createdLabel={createdDate(vault)}
+                        storageLabel={vaultStorageLabel(vault)}
                         t={t}
                         actionsDisabled={
                           loading || refreshRequired || isDeleting(vault)

@@ -1,5 +1,5 @@
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
-import { OrganizationApiUnavailableError } from "../sharing/client";
+import { OrganizationApiUnavailableError, type SharingOrganizationSummary } from "../sharing/client";
 import { RemoteVaultClient } from "./client";
 import { type BootstrapRemoteVaultInput, type CreateRemoteVaultInput, validateCreateInput } from "./input";
 import { findPasswordWrapper, unwrapRemoteVaultKey } from "./keys";
@@ -116,7 +116,7 @@ export class RemoteVaultManager {
     return listed.vaults;
   }
 
-  async listCreatableOrganizations(): Promise<{ id: string; name: string }[]> {
+  async listCreatableOrganizations(): Promise<SharingOrganizationSummary[]> {
     this.ensureAuthenticated();
     try {
       return (await this.remoteVaultClient.listOrganizations(

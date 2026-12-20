@@ -226,8 +226,24 @@ export function buildSynchSettingDefinitions(
 
   if (!isOfficialCloud) definitions.push(serverVersion);
 
+  const organizationRole = controller.getOrganizationRole();
+  const showSubscription =
+    isOfficialCloud &&
+    (hasConnectedRemoteVault
+      ? organizationRole === "owner"
+      : organizationRole === null || organizationRole === "owner");
+
   // Onboarding follows the current connection state, including after disconnect.
   if (!hasConnectedRemoteVault) {
+    if (showSubscription) {
+      definitions.push({
+        name: t("subscription.label"),
+        render: (setting) => {
+          void controller.ensureSubscriptionStatusCheck();
+          populateSubscriptionSetting(setting, controller, requestRefresh);
+        },
+      });
+    }
     definitions.push({
       name: t("authentication"),
       render: (setting) => {
@@ -242,9 +258,7 @@ export function buildSynchSettingDefinitions(
     return definitions;
   }
 
-  const organizationRole = controller.getOrganizationRole();
-
-  if (isOfficialCloud && organizationRole === "owner") {
+  if (showSubscription) {
     definitions.push({
       name: t("subscription.label"),
       render: (setting) => {

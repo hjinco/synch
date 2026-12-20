@@ -32,10 +32,20 @@ export class OrganizationService {
 		private readonly config: { billingBaseURL?: string },
 	) {}
 
+	private billingUrl(organizationId: string): string | null {
+		return this.config.billingBaseURL
+			? new URL(
+					`/billing?organizationId=${encodeURIComponent(organizationId)}`,
+					this.config.billingBaseURL,
+				).toString()
+			: null;
+	}
+
 	async listOrganizations(userId: string) {
 		return Promise.all(
 			(await this.store.organizations(userId)).map(async (org) => ({
 				...org,
+				billingUrl: this.billingUrl(org.id),
 				plan: await this.policy.readOrganizationPolicy(org.id),
 			})),
 		);
@@ -100,12 +110,7 @@ export class OrganizationService {
 		await this.refreshes.flush();
 		return {
 			id: organizationId,
-			billingUrl: this.config.billingBaseURL
-				? new URL(
-						`/billing?organizationId=${encodeURIComponent(organizationId)}`,
-						this.config.billingBaseURL,
-					).toString()
-				: null,
+			billingUrl: this.billingUrl(organizationId),
 			name: organization!.name,
 			role: actor.role,
 			plan,

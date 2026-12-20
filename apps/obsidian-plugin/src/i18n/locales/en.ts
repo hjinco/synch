@@ -245,6 +245,10 @@ export const en = {
     "vault.backupHeader": "Back Up Your Vault",
     "vault.backupHint": "Back up your vault before continuing.",
     "vault.backupRisk": "Creating a remote vault can affect this local Obsidian vault's file structure or sync state.",
+    "vault.limitReachedHeader": "Vault limit reached",
+    "vault.limitReachedDesc": ({ plan, limit }: { plan: string; limit: number }) =>
+      `Your ${plan} plan allows up to ${limit} synced ${limit === 1 ? "vault" : "vaults"}. Upgrade your plan or delete an existing remote vault to create a new one.`,
+    "vault.limitReachedMultiOrgDesc": "All organizations you can create vaults in have reached their synced vault limit. Upgrade a plan or delete an existing remote vault to create a new one.",
     "vault.confirmPassword": "Confirm password",
     "vault.confirmPasswordDesc": "Repeat the same password.",
     "vault.connect": "Connect vault",

@@ -392,6 +392,47 @@ describe("SynchSettingTab", () => {
     expect(getSettingDescriptions()).toContain(t("subscription.checking"));
   });
 
+  it("shows subscription status and upgrade action for signed-in official cloud users without a connected vault", async () => {
+    const ensureSubscriptionStatusCheck = vi.fn(async () => {});
+    const openUpgradePage = vi.fn();
+    openSettingsTab({
+      hasAuthenticatedSession: () => true,
+      hasConnectedRemoteVault: () => false,
+      getOrganizationRole: () => null,
+      ensureSubscriptionStatusCheck,
+      getSubscriptionStatus: () => ({
+        state: "loaded",
+        planId: "free",
+        billingInterval: null,
+        active: false,
+        status: "none",
+        cancelAtPeriodEnd: false,
+        periodEnd: null,
+      }),
+      openUpgradePage,
+    });
+
+    expect(ensureSubscriptionStatusCheck).toHaveBeenCalledTimes(1);
+    expect(getSettingNames()).toContain(t("subscription.label"));
+    expect(getSettingDescriptions()).toContain(t("subscription.freePlan"));
+    await findButton(t("subscription.upgrade"))?.click();
+    expect(openUpgradePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides subscription settings for signed-in self-hosted users without a connected vault", () => {
+    const ensureSubscriptionStatusCheck = vi.fn(async () => {});
+    openSettingsTab({
+      hasAuthenticatedSession: () => true,
+      hasConnectedRemoteVault: () => false,
+      getApiBaseUrl: () => "https://custom.synch.test",
+      getOrganizationRole: () => null,
+      ensureSubscriptionStatusCheck,
+    });
+
+    expect(ensureSubscriptionStatusCheck).not.toHaveBeenCalled();
+    expect(getSettingNames()).not.toContain(t("subscription.label"));
+  });
+
   it("hides subscription settings for custom API servers", () => {
     const ensureSubscriptionStatusCheck = vi.fn(async () => {});
     openConnectedSettingsTab({
