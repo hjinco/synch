@@ -185,9 +185,6 @@ importers:
 
   .:
     dependencies:
-      '@hono/node-server':
-        specifier: ^2.0.12
-        version: 2.0.12(hono@4.12.14)
       '@hono/zod-validator':
         specifier: ^0.7.6
         version: 0.7.6(hono@4.12.14)(zod@4.3.6)
@@ -215,9 +212,6 @@ importers:
       jose:
         specifier: ^6.2.2
         version: 6.2.2
-      ws:
-        specifier: ^8.20.0
-        version: 8.20.0
       zod:
         specifier: ^4.3.6
         version: 4.3.6
@@ -330,6 +324,9 @@ importers:
       wrangler:
         specifier: ^4.172.1
         version: 4.172.1(@types/node@25.6.0)(vitest@5.1.2(@types/node@25.6.0)(jsdom@30.1.1(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@25.6.0)(typescript@7.0.2))(vite@8.4.2(@types/node@25.6.0)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.23.15)))
+      ws:
+        specifier: ^8.20.0
+        version: 8.20.0
 
 packages:
 
@@ -1296,12 +1293,6 @@ packages:
 
   '@fontsource-variable/inter@5.3.0':
     resolution: {integrity: sha512-OupL48va4JNofb97w6NYeF9S7W/kHNKM0Er8Dem5nqi4jeOLrVJDoE8tZEpnMJmtkvNbB1EIPPwHcdkF6b1oUA==}
-
-  '@hono/node-server@2.0.12':
-    resolution: {integrity: sha512-eWpQYr67tqJLeaSUl0Q+TquuYfUdTibpOJlUMV2FfUP7+KqCC5TufnwnlXL6mobZBJbGAYRd7ZvEBDCbLInjhg==}
-    engines: {node: '>=20'}
-    peerDependencies:
-      hono: ^4
 
   '@hono/zod-validator@0.7.6':
     resolution: {integrity: sha512-Io1B6d011Gj1KknV4rXYz4le5+5EubcWEU/speUjuw9XMMIaP3n78yXLhjd2A3PXaXaUwEAluOiAyLqhBEJgsw==}
@@ -4889,10 +4880,6 @@ snapshots:
   '@floating-ui/utils@0.2.12': {}
 
   '@fontsource-variable/inter@5.3.0': {}
-
-  '@hono/node-server@2.0.12(hono@4.12.14)':
-    dependencies:
-      hono: 4.12.14
 
   '@hono/zod-validator@0.7.6(hono@4.12.14)(zod@4.3.6)':
     dependencies:

@@ -1,4 +1,3 @@
-import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 
@@ -11,45 +10,30 @@ import {
 } from "../../../server/modules/sync";
 import { testId } from "../../../../test/helpers/uuid";
 import type { BunCoordinatorNamespace } from "./coordinator-namespace";
-import { createNodeWebSocketUpgradeHandler } from "./websocket";
+import { serveBun } from "./server";
 
 const SECRET = "test-sync-token-secret-test-sync-token-secret";
 
-describe("createNodeWebSocketUpgradeHandler", () => {
-	let server: Server | null = null;
-	let closeWebSockets: (() => Promise<void>) | null = null;
-
+describe("Bun WebSocket upgrades", () => {
+	let listener: ReturnType<typeof serveBun> | undefined;
 	afterEach(async () => {
-		await closeWebSockets?.();
-		closeWebSockets = null;
-		server?.closeAllConnections();
-		server?.close();
-		server = null;
+		await listener?.close();
+		listener = undefined;
 	});
 
-	async function startUpgradeServer(
+	function startUpgradeServer(
 		verifySyncToken: VerifySyncTokenService["verifySyncToken"],
 		getOrCreateRuntime: BunCoordinatorNamespace["getOrCreateRuntime"],
 	) {
-		server = createServer();
-		await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
-		const address = server.address();
-		if (!address || typeof address === "string") {
-			throw new Error("server is not listening on a TCP port");
-		}
-		const baseUrl = `http://127.0.0.1:${address.port}`;
-		const handler = createNodeWebSocketUpgradeHandler(
-			{
-				coordinatorNamespace: {
-					getOrCreateRuntime,
-				} as unknown as BunCoordinatorNamespace,
+		listener = serveBun({
+			hostname: "127.0.0.1", port: 0, requestTimeoutMs: 300_000,
+			runtime: () => ({
+				coordinatorNamespace: { getOrCreateRuntime },
 				syncTokenVerifier: { verifySyncToken },
-			},
-			baseUrl,
-		);
-		server.on("upgrade", handler.handleUpgrade);
-		closeWebSockets = () => handler.close(1001, "test shutdown");
-		return baseUrl;
+				fetch: () => new Response(null, { status: 404 }),
+			}),
+		});
+		return listener.url.origin;
 	}
 
 	it.each([
@@ -63,7 +47,7 @@ describe("createNodeWebSocketUpgradeHandler", () => {
 		const getOrCreateRuntime = vi.fn((): never => {
 			throw new Error("coordinator must not be created for invalid vaultId");
 		});
-		const baseUrl = await startUpgradeServer(verifySyncToken, getOrCreateRuntime);
+		const baseUrl = startUpgradeServer(verifySyncToken, getOrCreateRuntime);
 
 		const rejected = await expectUpgradeRejection(`${baseUrl}/v1/vaults/${rawVaultId}/socket`);
 		expect(rejected.status).toBe(400);
@@ -81,7 +65,7 @@ describe("createNodeWebSocketUpgradeHandler", () => {
 		const getOrCreateRuntime = vi.fn((): never => {
 			throw new Error("coordinator must not be created without a valid sync token");
 		});
-		const baseUrl = await startUpgradeServer(
+		const baseUrl = startUpgradeServer(
 			(token, expectedVaultId) => verifier.verifySyncToken(token, expectedVaultId),
 			getOrCreateRuntime,
 		);
@@ -115,7 +99,7 @@ describe("createNodeWebSocketUpgradeHandler", () => {
 		const getOrCreateRuntime = vi.fn((): never => {
 			throw new Error("coordinator must not be created for a mismatched vault");
 		});
-		const baseUrl = await startUpgradeServer(
+		const baseUrl = startUpgradeServer(
 			(token, expectedVaultId) => verifier.verifySyncToken(token, expectedVaultId),
 			getOrCreateRuntime,
 		);
@@ -150,7 +134,7 @@ describe("createNodeWebSocketUpgradeHandler", () => {
 		const getOrCreateRuntime = vi.fn((): never => {
 			throw new Error("coordinator should not be opened after SharingError rejection");
 		});
-		const baseUrl = await startUpgradeServer(
+		const baseUrl = startUpgradeServer(
 			async () => {
 				throw new SharingError(503, "sync_paused", "vault sync is temporarily paused for repair");
 			},

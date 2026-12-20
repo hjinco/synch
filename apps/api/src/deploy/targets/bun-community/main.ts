@@ -1,8 +1,5 @@
-import { serve } from "@hono/node-server";
-import type { Server as NodeHttpServer } from "node:http";
-
 import { parseBunServerConfig, type BunBlobConfig } from "./config";
-import { createNodeWebSocketUpgradeHandler } from "../../runtimes/bun/websocket";
+import { serveBun } from "../../runtimes/bun/server";
 import { shutdownBunServer } from "../../runtimes/bun/shutdown";
 import { LocalDiskBlobObjectStorage } from "../../runtimes/bun/local-disk-object-storage";
 import { S3BlobObjectStorage } from "../../runtimes/bun/s3-object-storage";
@@ -44,19 +41,12 @@ async function main(): Promise<void> {
 		blobStorage,
 	});
 
-	const webSockets = createNodeWebSocketUpgradeHandler(runtime, config.publicUrl);
-	// Without a custom createServer option, @hono/node-server always creates an HTTP/1 server.
-	const server = serve({
-		fetch: (request, env) => runtime.fetch(request, env),
+	const server = serveBun({
+		runtime: () => runtime,
 		port: config.port,
 		hostname: config.host,
-		serverOptions: {
-			requestTimeout: config.requestTimeoutMs,
-			headersTimeout: Math.min(60_000, config.requestTimeoutMs),
-			connectionsCheckingInterval: Math.min(30_000, config.requestTimeoutMs),
-		},
-	}) as NodeHttpServer;
-	server.on("upgrade", webSockets.handleUpgrade);
+		requestTimeoutMs: config.requestTimeoutMs,
+	});
 
 	console.log(
 		`[self-host] listening on ${config.host}:${config.port}, data dir ${config.dataDir}`,
@@ -71,7 +61,6 @@ async function main(): Promise<void> {
 		console.log(`[self-host] received ${signal}, draining active requests`);
 		shutdownPromise = shutdownBunServer({
 			server,
-			webSockets,
 			dispose: runtime.dispose,
 		})
 			.then((result) => {

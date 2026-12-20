@@ -1,6 +1,5 @@
-import type { Http2Bindings, HttpBindings } from "@hono/node-server";
 import { createVaultPurgeWorker } from "../../../server/composition/vault";
-import { serveStatic } from "@hono/node-server/serve-static";
+import { serveStatic } from "hono/bun";
 import { createClient } from "@libsql/client";
 import { drizzle as drizzleLibsql } from "drizzle-orm/libsql";
 import { migrate as migrateLibsql } from "drizzle-orm/libsql/migrator";
@@ -129,15 +128,7 @@ export async function createBunRuntime(config: BunRuntimeConfig) {
 	}, 5 * 60 * 1000);
 	sharingRefreshTimer.unref();
 	return {
-		async fetch(request: Request, env?: HttpBindings | Http2Bindings) {
-			const response = await application.app.fetch(request);
-			// A streaming upload can finish early, e.g. on quota or size errors.
-			// Don't reuse an HTTP/1 socket while the adapter drains the request.
-			if (env && !env.incoming.complete && "shouldKeepAlive" in env.outgoing) {
-				env.outgoing.shouldKeepAlive = false;
-			}
-			return response;
-		},
+		fetch: (request: Request) => application.app.fetch(request),
 		coordinatorNamespace,
 		syncTokenVerifier: application.syncTokenVerifier,
 		dispose: async () => {

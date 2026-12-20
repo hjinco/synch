@@ -5,14 +5,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { onTestFinished, describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
-import { signUpAndCreateVault, bootServer, closeServer, bootSubprocessServer, killAndWaitForExit, uploadBlob, connectSocket, nextMessage, sendHello, commitFirstEntry, listEntryStates } from "./harness";
+import { signUpAndCreateVault, bootServer, bootSubprocessServer, killAndWaitForExit, uploadBlob, connectSocket, nextMessage, sendHello, commitFirstEntry, listEntryStates } from "./harness";
 
 describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it("rejects a coordinator file restored under a different vault ID", async () => {
-		const { dataDir, runtime, server, wss } = await bootServer();
+		const { dataDir, runtime, server } = await bootServer();
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
 		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => closeServer(server, wss));
+		onTestFinished(() => server.close());
 
 		const namespace = runtime.coordinatorNamespace;
 		await namespace.getOrCreateRuntime(testId("restored")).ready;
@@ -109,7 +109,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		// file is left uncheckpointed and `locking_mode=EXCLUSIVE` must let a
 		// fresh process recover it - see the SIGKILL test below for that.
 		device.terminate();
-		await closeServer(first.server, first.wss);
+		await first.server.close();
 		await first.runtime.dispose();
 
 		// "Restart": open a brand new runtime against the same data directory,
@@ -118,7 +118,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		const second = await bootServer(first.dataDir);
 		onTestFinished(() => rmSync(first.dataDir, { recursive: true, force: true }));
 		onTestFinished(() => second.runtime.dispose());
-		onTestFinished(() => closeServer(second.server, second.wss));
+		onTestFinished(() => second.server.close());
 
 		const { token: token2 } = await second.api.issueSyncToken(sessionCookie, vaultId, testId("device-b"));
 		const device2 = await connectSocket(second.baseUrl, vaultId, token2);

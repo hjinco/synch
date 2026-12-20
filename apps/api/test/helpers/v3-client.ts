@@ -156,7 +156,14 @@ export async function expectCiphertext(response: Promise<Response>, expected: Te
 	expect(result.status).toBe(200);
 	expect(result.headers.get("content-type")).toBe("application/octet-stream");
 	expect(result.headers.get("cache-control")).toBe("private, no-store");
-	expect(result.headers.get("content-length")).toBe(String(expected.sizeBytes));
+	// Bun streams HTTP/1.1 bodies using chunked framing. A response must
+	// specify exactly one framing mechanism and deliver the expected bytes.
+	const length = result.headers.get("content-length");
+	if (length === null) expect(result.headers.get("transfer-encoding")).toBe("chunked");
+	else {
+		expect(length).toBe(String(expected.sizeBytes));
+		expect(result.headers.has("transfer-encoding")).toBe(false);
+	}
 	const bytes = new Uint8Array(await result.arrayBuffer());
 	expect(bytes.length).toBe(expected.sizeBytes);
 	expect(await digest({ ...expected, bytes })).toBe(await digest(expected));

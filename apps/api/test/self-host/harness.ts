@@ -1,7 +1,5 @@
 import { testId } from "../helpers/uuid";
-import { serve, type ServerType } from "@hono/node-server";
 import { type ChildProcess, spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { reserveFreePort } from "./port";
 import { tmpdir } from "node:os";
@@ -11,7 +9,7 @@ import { expect } from "vitest";
 import WebSocket from "ws";
 import { type OidcProviderConfig } from "../../src/server/modules/auth/oidc/config";
 import { createBunRuntime, type BunRuntime } from "../../src/deploy/targets/bun-community/application";
-import { createNodeWebSocketUpgradeHandler } from "../../src/deploy/runtimes/bun/websocket";
+import { serveBun } from "../../src/deploy/runtimes/bun/server";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";
 import { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL, type BlobObjectStorage } from "../../src/server/modules/sync";
 import { createApiRequest, createTestApiClient } from "../helpers/api-client";
@@ -63,15 +61,12 @@ export async function bootServer(
 	// Keep the bound port while initializing the runtime with its public URL.
 	// A probe that closes first can lose the port to another test worker.
 	let runtime: BunRuntime | undefined;
-	const server = serve({
-		hostname: "127.0.0.1", port: 0,
-		fetch: (request, env) => runtime?.fetch(request, env) ?? new Response(null, { status: 503 }),
+	const server = serveBun({
+		hostname: "127.0.0.1", port: 0, requestTimeoutMs: 300_000,
+		runtime: () => runtime,
 	});
 	try {
-		await once(server, "listening");
-		const address = server.address();
-		if (!address || typeof address === "string") throw new Error("Missing self-host test port");
-		const baseUrl = `http://127.0.0.1:${address.port}`;
+		const baseUrl = server.url.origin;
 		runtime = await createBunRuntime({
 			dataDir,
 			publicUrl: baseUrl,
@@ -81,23 +76,13 @@ export async function bootServer(
 			blobStorage: storage ?? new LocalDiskBlobObjectStorage(path.join(dataDir, "blobs")),
 			oidc,
 		});
-		const wss = createNodeWebSocketUpgradeHandler(runtime, baseUrl);
-		server.on("upgrade", wss.handleUpgrade);
-		return { dataDir, runtime, server, wss, baseUrl, api: bunApiClient(baseUrl) };
+		return { dataDir, runtime, server, baseUrl, api: bunApiClient(baseUrl) };
 	} catch (error) {
-		server.close();
+		await server.terminate();
 		await runtime?.dispose();
 		if (existingDataDir === undefined) rmSync(dataDir, { recursive: true, force: true });
 		throw error;
 	}
-}
-
-export async function closeServer(server: ServerType, wss: ReturnType<typeof createNodeWebSocketUpgradeHandler>) {
-	// The upgrade handler also drains disconnect jobs that still use SQLite.
-	await Promise.all([
-		wss.close(1001, "test shutdown"),
-		new Promise<void>(resolve => server.close(() => resolve())),
-	]);
 }
 
 export async function waitForHealth(baseUrl: string, deadline = Date.now() + 10_000): Promise<void> {

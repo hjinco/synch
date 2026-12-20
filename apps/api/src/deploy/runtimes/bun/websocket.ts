@@ -1,247 +1,134 @@
-import type { IncomingMessage } from "node:http";
-import type { Duplex } from "node:stream";
-import { WebSocketServer, type RawData } from "ws";
+import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 
+import type { SocketSession } from "../../../server/engine";
 import { SharingError } from "../../../server/modules/sharing";
 import {
 	decodeSocketRequest,
 	readSyncTokenFromRequest,
+	selectSyncWebSocketProtocol,
 	syncAccessPublicError,
-	SYNC_WEBSOCKET_PROTOCOL,
 	type VerifySyncToken,
 } from "../../../server/modules/sync";
 import { trimmedUuid } from "../../../server/platform/uuid";
+import type { BunCoordinatorRuntime } from "./coordinator";
 import type { BunCoordinatorNamespace } from "./coordinator-namespace";
 
 const SOCKET_PATH_PATTERN = /^\/v1\/vaults\/([^/]+)\/socket$/;
 
-const HTTP_STATUS_TEXT: Record<number, string> = {
-	400: "Bad Request",
-	401: "Unauthorized",
-	403: "Forbidden",
-	404: "Not Found",
-	409: "Conflict",
-	429: "Too Many Requests",
-	503: "Service Unavailable",
-};
-
-function writeHttpError(
-	socket: Duplex,
-	status: number,
-	body: { error: string; message: string },
-): void {
-	const reason = HTTP_STATUS_TEXT[status] ?? "Error";
-	const payload = JSON.stringify(body);
-	socket.once("finish", () => socket.destroy());
-	socket.end(
-		`HTTP/1.1 ${status} ${reason}\r\n` +
-			"Connection: close\r\n" +
-			"Content-Type: application/json; charset=utf-8\r\n" +
-			`Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n` +
-			payload,
-	);
+export type SocketData = { coordinator: BunCoordinatorRuntime; session: SocketSession };
+export interface UpgradeRuntime {
+	coordinatorNamespace: Pick<BunCoordinatorNamespace, "getOrCreateRuntime">;
+	syncTokenVerifier: VerifySyncToken;
 }
 
 function parseVaultId(encodedVaultId: string): string | null {
-	let decoded: string;
 	try {
-		decoded = decodeURIComponent(encodedVaultId);
+		const parsed = trimmedUuid.safeParse(decodeURIComponent(encodedVaultId));
+		return parsed.success ? parsed.data : null;
 	} catch {
 		return null;
 	}
-	const parsed = trimmedUuid.safeParse(decoded);
-	return parsed.success ? parsed.data : null;
 }
 
-function toFetchRequest(req: IncomingMessage, url: URL): Request {
-	const headers = new Headers();
-	for (const [key, value] of Object.entries(req.headers)) {
-		if (value === undefined) {
-			continue;
-		}
-		for (const entry of Array.isArray(value) ? value : [value]) {
-			headers.append(key, entry);
-		}
-	}
-	return new Request(url, { method: req.method ?? "GET", headers });
+function reject(status: number, error: string, message: string): Response {
+	return Response.json({ error, message }, { status });
 }
 
-function decodeText(data: RawData): string {
-	if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
-	if (Buffer.isBuffer(data)) return data.toString("utf8");
-	return Buffer.from(data).toString("utf8");
-}
-
-/**
- * Wires `/v1/vaults/:vaultId/socket` upgrades to the right vault's
- * in-process coordinator. Shared between the real CLI entrypoint
- * (`deploy/targets/bun-community/main.ts`) and tests that boot the runtime against an ephemeral
- * port, so both exercise the exact same upgrade path.
- */
-export function createNodeWebSocketUpgradeHandler(
-	runtime: {
-		coordinatorNamespace: BunCoordinatorNamespace;
-		syncTokenVerifier: VerifySyncToken;
-	},
-	publicUrl: string,
-) {
-	const pendingTasks = new Set<Promise<unknown>>();
+export function createBunWebSockets(track: <T>(task: Promise<T>) => Promise<T>) {
+	const sockets = new Set<ServerWebSocket<SocketData>>();
+	const closed = Promise.withResolvers<void>();
 	let closing = false;
-	const wss = new WebSocketServer({
-		noServer: true,
-		handleProtocols: (protocols) =>
-			protocols.has(SYNC_WEBSOCKET_PROTOCOL) ? SYNC_WEBSOCKET_PROTOCOL : false,
-	});
 
-	async function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-		if (closing) {
-			socket.destroy();
-			return;
-		}
-		const url = new URL(req.url ?? "/", publicUrl);
-		const match = SOCKET_PATH_PATTERN.exec(url.pathname);
-		if (!match) {
-			socket.destroy();
-			return;
-		}
+	async function upgrade(request: Request, server: Server<SocketData>, runtime: UpgradeRuntime) {
+		const match = SOCKET_PATH_PATTERN.exec(new URL(request.url).pathname);
+		if (!match) return reject(404, "not_found", "unknown route");
 		const vaultId = parseVaultId(match[1]);
-		if (!vaultId) {
-			writeHttpError(socket, 400, {
-				error: "invalid_request",
-				message: "invalid vault id",
-			});
-			return;
-		}
-		const request = toFetchRequest(req, url);
-		const token = readSyncTokenFromRequest(request);
+		if (!vaultId) return reject(400, "invalid_request", "invalid vault id");
 
-		let coordinator;
-		let session;
+		const token = readSyncTokenFromRequest(request);
 		try {
-			// Verify the sync token and vault binding before opening a per-vault SQLite coordinator.
+			// Verify the token and vault binding before creating any SQLite files.
 			await runtime.syncTokenVerifier.verifySyncToken(token, vaultId);
-			coordinator = runtime.coordinatorNamespace.getOrCreateRuntime(vaultId);
+			if (closing || request.signal.aborted) return new Response(null, { status: 503 });
+			const coordinator = runtime.coordinatorNamespace.getOrCreateRuntime(vaultId);
 			await coordinator.ready;
-			session = await coordinator.socketConnectionService.prepareSocketSession(
-				token,
-				vaultId,
-			);
+			const session = await coordinator.socketConnectionService.prepareSocketSession(token, vaultId);
+			if (closing || request.signal.aborted) return new Response(null, { status: 503 });
+
+			// Without an explicit selection Bun can echo the first offered protocol,
+			// which may contain credentials. An empty value declines negotiation.
+			const protocol = selectSyncWebSocketProtocol(request) ?? "";
 			coordinator.socketConnectionService.assertSessionAccess(session);
+			if (!server.upgrade(request, {
+				headers: { "Sec-WebSocket-Protocol": protocol },
+				data: { coordinator, session },
+			})) return reject(400, "invalid_request", "invalid websocket upgrade");
 		} catch (error) {
 			const mapped = syncAccessPublicError(error);
-			if (mapped) {
-				writeHttpError(socket, mapped.status, {
-					error: mapped.code,
-					message: mapped.message,
-				});
-				return;
-			}
-			if (error instanceof SharingError) {
-				writeHttpError(socket, error.status, {
-					error: error.code,
-					message: error.message,
-				});
-				return;
-			}
+			if (mapped) return reject(mapped.status, mapped.code, mapped.message);
+			if (error instanceof SharingError) return reject(error.status, error.code, error.message);
 			throw error;
 		}
+	}
 
-		if (closing) {
-			socket.destroy();
-			return;
-		}
-
-		wss.handleUpgrade(req, socket, head, (ws) => {
-			ws.binaryType = "arraybuffer";
-			const connectionId = coordinator.socketGateway.registerSocket(ws, session);
-
-			ws.on("message", (data, isBinary) => {
-				const frame = isBinary ? (data instanceof ArrayBuffer ? data : null) : decodeText(data);
-				const parsed = decodeSocketRequest(coordinator.socketGateway, connectionId, frame);
-				if (!parsed) return;
-				track(coordinator.socketMessageHandler.handle(connectionId, parsed))
-					.catch((error: unknown) => {
-						console.error("[bun-websocket] message handling failed", error);
-					});
-			});
-			let disconnected = false;
-			const onDisconnect = () => {
-				if (disconnected) {
-					return;
-				}
-				disconnected = true;
-				track(
-					Promise.resolve(
-						coordinator.socketMessageHandler.handleDisconnect(connectionId),
-					),
-				).catch((error: unknown) => {
-					console.error("[bun-websocket] presence disconnect failed", error);
-				});
-				coordinator.socketGateway.unregisterSocket(ws);
-				track(coordinator.services.handleSocketClose()).catch((error: unknown) => {
-					console.error("[bun-websocket] socket close handling failed", error);
-				});
-			};
-			ws.on("close", onDisconnect);
-			ws.on("error", onDisconnect);
-
+	const websocket: WebSocketHandler<SocketData> = {
+		// Retain the previous ws payload limit and bound outbound buffering.
+		maxPayloadLength: 100 * 1024 * 1024,
+		closeOnBackpressureLimit: true,
+		open(ws) {
+			if (closing) {
+				ws.close(1012, "server restarting");
+				return;
+			}
+			const { coordinator, session } = ws.data;
+			sockets.add(ws);
+			coordinator.socketGateway.registerSocket(ws, session);
 			track(coordinator.socketConnectionService.completeSocketOpen(session)).catch((error: unknown) => {
 				ws.close(1012, "could not schedule session maintenance");
 				console.error("[bun-websocket] completeSocketOpen failed", error);
 			});
-		});
-	}
-
-	function track<T>(task: Promise<T>): Promise<T> {
-		pendingTasks.add(task);
-		void task.then(
-			() => pendingTasks.delete(task),
-			() => pendingTasks.delete(task),
-		);
-		return task;
-	}
-
-	async function drainPendingTasks(): Promise<void> {
-		while (pendingTasks.size > 0) {
-			await Promise.allSettled(pendingTasks);
-		}
-	}
-
-	async function close(code: number, reason: string): Promise<void> {
-		closing = true;
-		for (const ws of wss.clients) {
-			if (ws.readyState === ws.OPEN) {
-				ws.close(code, reason);
-			}
-		}
-		await new Promise<void>((resolve, reject) => {
-			wss.close((error) => {
-				if (error) {
-					reject(error);
-					return;
-				}
-				resolve();
-			});
-		});
-		await drainPendingTasks();
-	}
-
-	function terminate(): void {
-		closing = true;
-		for (const ws of wss.clients) {
-			ws.terminate();
-		}
-	}
-
-	return {
-		wss,
-		handleUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-			void track(handleUpgrade(req, socket, head)).catch((error: unknown) => {
-				console.error("[bun-websocket] upgrade failed", error);
-				socket.destroy();
+		},
+		message(ws, data) {
+			const { socketGateway, socketMessageHandler } = ws.data.coordinator;
+			const id = socketGateway.connectionIdFor(ws);
+			if (!id || closing) return;
+			const frame = typeof data === "string" ? data :
+				data.byteLength === data.buffer.byteLength ? data.buffer :
+					data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+			const parsed = decodeSocketRequest(socketGateway, id, frame);
+			if (parsed) track(socketMessageHandler.handle(id, parsed)).catch((error: unknown) => {
+				console.error("[bun-websocket] message handling failed", error);
 			});
 		},
-		close,
-		terminate,
+		drain(ws) {
+			ws.data.coordinator.socketGateway.handleDrain(ws);
+		},
+		close(ws) {
+			if (!sockets.delete(ws)) return;
+			const { socketGateway, socketMessageHandler, services } = ws.data.coordinator;
+			const id = socketGateway.connectionIdFor(ws);
+			socketGateway.unregisterSocket(ws);
+			if (id) track(socketMessageHandler.handleDisconnect(id)).catch((error: unknown) => {
+				console.error("[bun-websocket] presence disconnect failed", error);
+			});
+			track(services.handleSocketClose()).catch((error: unknown) => {
+				console.error("[bun-websocket] socket close handling failed", error);
+			});
+			if (closing && !sockets.size) closed.resolve();
+		},
+	};
+
+	return {
+		websocket,
+		upgrade,
+		async close(code: number, reason: string) {
+			closing = true;
+			for (const socket of sockets) socket.close(code, reason);
+			if (sockets.size) await closed.promise;
+		},
+		terminate() {
+			closing = true;
+			for (const socket of sockets) socket.terminate();
+		},
 	};
 }

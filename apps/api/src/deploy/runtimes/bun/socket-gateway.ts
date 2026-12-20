@@ -1,15 +1,20 @@
-import type { WebSocket as WsWebSocket } from "ws";
+import type { ServerWebSocket } from "bun";
 
 import type { ServerControlMessage, SocketGateway } from "../../../server/modules/sync";
 import type { SocketSession } from "../../../server/engine";
 import { shouldReplaceSocketSession } from "../../../server/engine";
 import { SocketBroadcaster } from "../../../server/modules/sync";
 
-type SocketRecord = { id: string; session: SocketSession };
+type Socket = Pick<ServerWebSocket<unknown>, "readyState" | "send" | "close" | "terminate" | "getBufferedAmount">;
+type SocketRecord = {
+	id: string;
+	session: SocketSession;
+	drain?: PromiseWithResolvers<boolean>;
+};
 
 /** Bun socket adapter; application code sees only opaque connection IDs. */
-export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements SocketGateway {
-	private readonly sockets = new Map<WsWebSocket, SocketRecord>();
+export class BunSocketGateway extends SocketBroadcaster<Socket> implements SocketGateway {
+	private readonly sockets = new Map<Socket, SocketRecord>();
 
 	async openSocket(): Promise<Response> {
 		throw new Error(
@@ -17,7 +22,7 @@ export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements 
 		);
 	}
 
-	registerSocket(socket: WsWebSocket, session: SocketSession): string {
+	registerSocket(socket: Socket, session: SocketSession): string {
 		const id = crypto.randomUUID();
 		this.sockets.set(socket, { id, session });
 		this.closeSupersededSockets(socket, session);
@@ -28,12 +33,21 @@ export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements 
 		return this.sockets.size;
 	}
 
-	connectionIdFor(socket: WsWebSocket): string | null {
+	connectionIdFor(socket: Socket): string | null {
 		return this.sockets.get(socket)?.id ?? null;
 	}
 
-	unregisterSocket(socket: WsWebSocket): void {
+	unregisterSocket(socket: Socket): void {
+		this.sockets.get(socket)?.drain?.resolve(false);
 		this.sockets.delete(socket);
+	}
+
+	handleDrain(socket: Socket): void {
+		const record = this.sockets.get(socket);
+		if (record?.drain && socket.getBufferedAmount() === 0) {
+			record.drain.resolve(true);
+			record.drain = undefined;
+		}
 	}
 
 	attachSocketSession(connectionId: string, session: SocketSession): void {
@@ -47,13 +61,13 @@ export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements 
 
 	readSocketSession(connectionId: string): SocketSession | null {
 		for (const [socket, record] of this.sockets) {
-			if (record.id === connectionId && socket.readyState === socket.OPEN) return record.session;
+			if (record.id === connectionId && socket.readyState === WebSocket.OPEN) return record.session;
 		}
 		return null;
 	}
 
 	listSocketSessions() {
-		return [...this.sockets].filter(([socket]) => socket.readyState === socket.OPEN)
+		return [...this.sockets].filter(([socket]) => socket.readyState === WebSocket.OPEN)
 			.map(([socket, record]) => ({
 				connectionId: record.id,
 				session: record.session,
@@ -68,13 +82,21 @@ export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements 
 
 	async sendSocketBinary(connectionId: string, frame: ArrayBuffer, signal: AbortSignal) {
 		const socket = this.socketFor(connectionId);
-		if (!socket || !this.canSend(socket) || signal.aborted) return false;
-		// A stalled peer must not leave a frame in ws's send queue after
-		// the vault slot is released. terminate also settles pending writes.
-		const abort = () => socket.terminate();
+		if (!socket || signal.aborted || !this.canSend(socket)) return false;
+		const record = this.sockets.get(socket)!;
+		const sent = this.send(socket, frame);
+		if (sent !== -1) return sent > 0;
+
+		// Bun accepted the frame into the socket buffer. Keep the transfer
+		// slot until every queued frame drains, or discard all on abort.
+		const drain = record.drain ??= Promise.withResolvers<boolean>();
+		const abort = () => {
+			drain.resolve(false);
+			socket.terminate();
+		};
 		signal.addEventListener("abort", abort, { once: true });
 		try {
-			return await new Promise<boolean>(resolve => socket.send(frame, error => resolve(!error)));
+			return await drain.promise;
 		} finally {
 			signal.removeEventListener("abort", abort);
 		}
@@ -84,7 +106,7 @@ export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements 
 		return this.sockets.keys();
 	}
 
-	protected sessionForBroadcast(socket: WsWebSocket): SocketSession | null {
+	protected sessionForBroadcast(socket: Socket): SocketSession | null {
 		return this.sockets.get(socket)?.session ?? null;
 	}
 
@@ -97,14 +119,14 @@ export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements 
 		for (const socket of this.sockets.keys()) this.closeNativeSocket(socket, code, reason);
 	}
 
-	private socketFor(connectionId: string): WsWebSocket | null {
+	private socketFor(connectionId: string): Socket | null {
 		for (const [socket, record] of this.sockets) {
 			if (record.id === connectionId) return socket;
 		}
 		return null;
 	}
 
-	private closeSupersededSockets(current: WsWebSocket, session: SocketSession): void {
+	private closeSupersededSockets(current: Socket, session: SocketSession): void {
 		for (const [socket, record] of this.sockets) {
 			if (
 				socket !== current &&
@@ -120,8 +142,8 @@ export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements 
 		}
 	}
 
-	private canSend(socket: WsWebSocket): boolean {
-		if (socket.readyState !== socket.OPEN) return false;
+	private canSend(socket: Socket): boolean {
+		if (socket.readyState !== WebSocket.OPEN) return false;
 		const session = this.sockets.get(socket)?.session;
 		if (!session || !(session.authExpiresAt > Date.now())) {
 			this.closeNativeSocket(socket, 1012, "refresh sync credentials");
@@ -130,18 +152,23 @@ export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements 
 		return true;
 	}
 
-	protected trySend(socket: WsWebSocket, encoded: string): boolean {
-		if (!this.canSend(socket)) return false;
-		try {
-			socket.send(encoded);
-			return true;
-		} catch {
-			return false;
-		}
+	protected trySend(socket: Socket, encoded: string): boolean {
+		return this.canSend(socket) && this.send(socket, encoded) !== 0;
 	}
 
-	private closeNativeSocket(socket: WsWebSocket, code: number, reason: string): void {
-		if (socket.readyState === socket.CLOSING || socket.readyState === socket.CLOSED) return;
+	private send(socket: Socket, frame: string | ArrayBuffer): number {
+		try {
+			const sent = socket.send(frame);
+			if (sent !== 0) return sent;
+		} catch {
+			// A dropped frame requires the client to reconnect and resync.
+		}
+		socket.terminate();
+		return 0;
+	}
+
+	private closeNativeSocket(socket: Socket, code: number, reason: string): void {
+		if (socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) return;
 		try {
 			socket.close(code, reason);
 		} catch {

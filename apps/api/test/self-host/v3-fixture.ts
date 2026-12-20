@@ -7,13 +7,13 @@ import { runVaultClient } from "../helpers/vault-client.mjs";
 import { decodeDownload } from "../helpers/v3-binary";
 import { shareVault } from "../helpers/v3-sharing";
 import { syncDevice, testSocket, type Maintenance } from "../helpers/v3-socket";
-import { bootServer, closeServer, connectSocket, decodeMessage, signUpAndCreateVault } from "./harness";
+import { bootServer, connectSocket, decodeMessage, signUpAndCreateVault } from "./harness";
 
 export async function setup(storage?: BlobObjectStorage) {
-	const { server, wss, api, dataDir, runtime, baseUrl } = await bootServer(undefined, undefined, storage);
+	const { server, api, dataDir, runtime, baseUrl } = await bootServer(undefined, undefined, storage);
 	onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
 	onTestFinished(() => runtime.dispose());
-	onTestFinished(() => closeServer(server, wss));
+	onTestFinished(() => server.close());
 	const vault = await signUpAndCreateVault(api);
 	const client = () => bunDevice({ api, baseUrl }, vault.sessionCookie, vault.vaultId);
 	async function otherVault() {

@@ -1,126 +1,88 @@
-import { createServer, type Server } from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { shutdownBunServer, type NodeWebSocketShutdown } from "./shutdown";
+import { serveBun } from "./server";
+import { shutdownBunServer } from "./shutdown";
+
+function listen(fetch: (request: Request) => Promise<Response>, requestTimeoutMs = 300_000) {
+	const unused = (): never => { throw new Error("unexpected WebSocket upgrade"); };
+	const server = serveBun({
+		hostname: "127.0.0.1", port: 0, requestTimeoutMs,
+		runtime: () => ({
+			coordinatorNamespace: { getOrCreateRuntime: unused },
+			syncTokenVerifier: { verifySyncToken: unused },
+			fetch,
+		}),
+	});
+	onTestFinished(() => server.terminate());
+	return server;
+}
+
+it("allows slow responses after receiving the entire request with or without a body", async () => {
+	const server = listen(async request => {
+		await request.text();
+		// Bun rounds short idle timeouts to multi-second timer ticks.
+		await new Promise(resolve => setTimeout(resolve, 5_000));
+		return new Response("done");
+	}, 1_000);
+	await Promise.all([{}, { method: "POST", body: "complete" }].map(async init => {
+		const response = await fetch(server.url.href, init);
+		expect(await response.text()).toBe("done");
+	}));
+});
 
 describe("shutdownBunServer", () => {
-	let server: Server | null = null;
-
-	afterEach(() => {
-		server?.closeAllConnections();
-		server?.close();
-		server = null;
-	});
-
-	it("waits for an active HTTP request before disposing runtime storage", async () => {
-		let releaseRequest: () => void = () => {};
-		const requestReleased = new Promise<void>((resolve) => {
-			releaseRequest = resolve;
-		});
-		let markRequestStarted: () => void = () => {};
-		const requestStarted = new Promise<void>((resolve) => {
-			markRequestStarted = resolve;
+	it.each(["connected", "disconnected"])("waits for a %s HTTP handler before disposing storage", async mode => {
+		const started = Promise.withResolvers<void>();
+		const aborted = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const server = listen(async request => {
+			request.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+			started.resolve();
+			await release.promise;
+			return new Response("done");
 		});
 
-		server = createServer(async (_request, response) => {
-			markRequestStarted();
-			await requestReleased;
-			response.end("done");
-		});
-		await listen(server);
-
-		const responsePromise = fetch(serverUrl(server), {
-			headers: { connection: "close" },
-		}).then((response) => response.text());
-		await requestStarted;
-
+		const controller = new AbortController();
+		const response = fetch(server.url.href, { signal: controller.signal }).then(
+			result => result.text(), () => null,
+		);
+		await started.promise;
+		if (mode === "disconnected") {
+			controller.abort();
+			await aborted.promise;
+		}
 		const dispose = vi.fn();
-		const webSockets = immediateWebSocketShutdown();
-		const shutdown = shutdownBunServer({
-			server,
-			webSockets,
-			dispose,
-			timeoutMs: 1_000,
-		});
-
-		await Promise.resolve();
+		const shutdown = shutdownBunServer({ server, dispose, timeoutMs: 1_000 });
+		await new Promise(resolve => setTimeout(resolve, 10));
 		expect(dispose).not.toHaveBeenCalled();
-
-		releaseRequest();
-		expect(await responsePromise).toBe("done");
-		expect(await shutdown).toEqual({ forced: false });
-		expect(dispose).toHaveBeenCalledOnce();
-	});
-
-	it("waits for WebSocket work to drain before disposing runtime storage", async () => {
-		server = createServer();
-		await listen(server);
-
-		let releaseWebSockets: () => void = () => {};
-		const webSocketsClosed = new Promise<void>((resolve) => {
-			releaseWebSockets = resolve;
-		});
-		const webSockets: NodeWebSocketShutdown = {
-			close: vi.fn(async () => await webSocketsClosed),
-			terminate: vi.fn(),
-		};
-		const dispose = vi.fn();
-		const shutdown = shutdownBunServer({
-			server,
-			webSockets,
-			dispose,
-			timeoutMs: 1_000,
-		});
-
-		await Promise.resolve();
-		expect(dispose).not.toHaveBeenCalled();
-
-		releaseWebSockets();
+		release.resolve();
+		expect(await response).toBe(mode === "connected" ? "done" : null);
 		expect(await shutdown).toEqual({ forced: false });
 		expect(dispose).toHaveBeenCalledOnce();
 	});
 
 	it("force-closes connections after the drain timeout", async () => {
-		server = createServer();
-		await listen(server);
-
-		const webSockets: NodeWebSocketShutdown = {
+		const server = {
 			close: vi.fn(() => new Promise<void>(() => {})),
-			terminate: vi.fn(),
+			terminate: vi.fn(async () => {}),
 		};
 		const dispose = vi.fn();
-		const closeAllConnections = vi.spyOn(server, "closeAllConnections");
-
-		const result = await shutdownBunServer({
-			server,
-			webSockets,
-			dispose,
-			timeoutMs: 5,
-			forceSettleMs: 5,
-		});
-
+		const result = await shutdownBunServer({ server, dispose, timeoutMs: 5, forceSettleMs: 5 });
 		expect(result).toEqual({ forced: true });
-		expect(closeAllConnections).toHaveBeenCalledOnce();
-		expect(webSockets.terminate).toHaveBeenCalledOnce();
+		expect(server.close).toHaveBeenCalledOnce();
+		expect(server.terminate).toHaveBeenCalledOnce();
+		expect(dispose).toHaveBeenCalledOnce();
+	});
+
+	it("reports a failed shutdown after terminating the remaining connections", async () => {
+		const error = new Error("close failed");
+		const server = {
+			close: vi.fn(async () => { throw error; }),
+			terminate: vi.fn(async () => {}),
+		};
+		const dispose = vi.fn();
+		expect(await shutdownBunServer({ server, dispose })).toEqual({ forced: true, error });
+		expect(server.terminate).toHaveBeenCalledOnce();
 		expect(dispose).toHaveBeenCalledOnce();
 	});
 });
-
-function immediateWebSocketShutdown(): NodeWebSocketShutdown {
-	return {
-		close: vi.fn(async () => {}),
-		terminate: vi.fn(),
-	};
-}
-
-async function listen(server: Server): Promise<void> {
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-}
-
-function serverUrl(server: Server): string {
-	const address = server.address();
-	if (!address || typeof address === "string") {
-		throw new Error("server is not listening on a TCP port");
-	}
-	return `http://127.0.0.1:${address.port}`;
-}

@@ -8,7 +8,7 @@ import { OIDC_RETRY_COOLDOWN_MS } from "../../src/server/modules/auth/oidc/auth"
 import { uniqueId } from "../helpers/api-client";
 import { createFakeIdp } from "../helpers/fake-idp";
 import { startFakeIdpServer } from "./fake-idp-server";
-import { API_ROOT, spawnServer, killAndWaitForExit, SELF_HOST_ALLOWED_EMAIL, listPublicFiles, bootServer, closeServer } from "./harness";
+import { API_ROOT, spawnServer, killAndWaitForExit, SELF_HOST_ALLOWED_EMAIL, listPublicFiles, bootServer } from "./harness";
 
 const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
 
@@ -41,10 +41,10 @@ async function startOidcSignIn(baseUrl: string): Promise<{ url: URL; cookie: str
 
 describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it("serves the built assets, server-rendered auth pages and known SPA routes", async () => {
-		const { dataDir, runtime, server, wss, baseUrl } = await bootServer();
+		const { dataDir, runtime, server, baseUrl } = await bootServer();
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
 		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => closeServer(server, wss));
+		onTestFinished(() => server.close());
 
 		const publicFiles = listPublicFiles(path.join(API_ROOT, "public"));
 		expect(publicFiles).toEqual(expect.arrayContaining(["favicon.ico"]));
@@ -107,10 +107,10 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			throw new Error("expected a fully-configured OIDC provider for this test");
 		}
 
-		const { dataDir, runtime, server, wss, baseUrl } = await bootServer(undefined, oidc);
+		const { dataDir, runtime, server, baseUrl } = await bootServer(undefined, oidc);
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
 		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => closeServer(server, wss));
+		onTestFinished(() => server.close());
 
 		const assertedEmail = `${uniqueId("oidc-bun-e2e")}@idp.example`;
 		const authorize = await startOidcSignIn(baseUrl);
@@ -158,10 +158,10 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			throw new Error("expected a fully-configured OIDC provider for this test");
 		}
 
-		const { dataDir, runtime, server, wss, baseUrl } = await bootServer(undefined, oidc);
+		const { dataDir, runtime, server, baseUrl } = await bootServer(undefined, oidc);
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
 		onTestFinished(() => runtime.dispose());
-		onTestFinished(() => closeServer(server, wss));
+		onTestFinished(() => server.close());
 
 		const signUpBody = JSON.stringify({
 			email: SELF_HOST_ALLOWED_EMAIL,

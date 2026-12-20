@@ -107,10 +107,10 @@
 		"typescript-legacy": "npm:typescript@5.9.3",
 		"vite": "^8.4.2",
 		"vitest": "^5.1.2",
-		"wrangler": "^4.172.1"
+		"wrangler": "^4.172.1",
+		"ws": "^8.20.0"
 	},
 	"dependencies": {
-		"@hono/node-server": "^2.0.12",
 		"@hono/zod-validator": "^0.7.6",
 		"@libsql/client": "^0.15.15",
 		"@polar-sh/better-auth": "^2.0.0",
@@ -120,7 +120,6 @@
 		"drizzle-orm": "^0.45.2",
 		"hono": "^4.12.14",
 		"jose": "^6.2.2",
-		"ws": "^8.20.0",
 		"zod": "^4.3.6"
 	},
 	"msw": {

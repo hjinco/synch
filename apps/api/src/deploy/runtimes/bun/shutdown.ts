@@ -1,14 +1,9 @@
-import type { Server } from "node:http";
+import type { serveBun } from "./server";
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 30_000;
 const DEFAULT_FORCE_SETTLE_MS = 1_000;
 
-export interface NodeWebSocketShutdown {
-	close(code: number, reason: string): Promise<void>;
-	terminate(): void;
-}
-
-export interface NodeShutdownResult {
+export interface ShutdownResult {
 	forced: boolean;
 	error?: unknown;
 }
@@ -19,16 +14,12 @@ export interface NodeShutdownResult {
  * from hanging forever on an unresponsive client.
  */
 export async function shutdownBunServer(input: {
-	server: Server;
-	webSockets: NodeWebSocketShutdown;
+	server: Pick<ReturnType<typeof serveBun>, "close" | "terminate">;
 	dispose: () => void | Promise<void>;
 	timeoutMs?: number;
 	forceSettleMs?: number;
-}): Promise<NodeShutdownResult> {
-	const closing = Promise.all([
-		closeHttpServer(input.server),
-		input.webSockets.close(1012, "server restarting"),
-	]).then(
+}): Promise<ShutdownResult> {
+	const closing = input.server.close().then(
 		() => ({ status: "closed" as const }),
 		(error: unknown) => ({ status: "failed" as const, error }),
 	);
@@ -44,27 +35,17 @@ export async function shutdownBunServer(input: {
 		return { forced: false };
 	}
 
-	input.server.closeAllConnections();
-	input.webSockets.terminate();
-	await withTimeout(closing, input.forceSettleMs ?? DEFAULT_FORCE_SETTLE_MS, undefined);
+	const forced = Promise.all([closing, input.server.terminate()]).then(
+		([result]) => result,
+		(error: unknown) => ({ status: "failed" as const, error }),
+	);
+	const settled = await withTimeout(forced, input.forceSettleMs ?? DEFAULT_FORCE_SETTLE_MS, result);
 	await input.dispose();
 
 	return {
 		forced: true,
-		...(result.status === "failed" ? { error: result.error } : {}),
+		...(settled.status === "failed" ? { error: settled.error } : {}),
 	};
-}
-
-function closeHttpServer(server: Server): Promise<void> {
-	return new Promise((resolve, reject) => {
-		server.close((error) => {
-			if (error) {
-				reject(error);
-				return;
-			}
-			resolve();
-		});
-	});
 }
 
 async function withTimeout<T, U>(task: Promise<T>, timeoutMs: number, timeoutValue: U): Promise<T | U> {
