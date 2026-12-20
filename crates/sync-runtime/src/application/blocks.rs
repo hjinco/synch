@@ -5,7 +5,7 @@ mod attempt;
 mod dispatch;
 mod download;
 mod legacy;
-pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
+pub use legacy::{WholeStage, WholeUse, WholeWork};
 mod pricing;
 mod rescan;
 use rescan::{Installation, Rescan};
