@@ -300,6 +300,76 @@
   margin-bottom: 0.75rem;
 }
 
+.synch-preview-toolbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.synch-preview-mode-toggle {
+  align-items: center;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s, 4px);
+  display: inline-flex;
+  gap: 0.2rem;
+  padding: 0.2rem;
+}
+
+.synch-preview-mode-button {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  height: auto;
+  padding: 0.25rem 0.65rem;
+}
+
+.synch-preview-mode-button:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.synch-preview-mode-button.is-active {
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-weight: var(--font-medium);
+}
+
+.synch-preview-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.synch-preview-copy {
+  align-items: center;
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.synch-preview-copy-icon {
+  align-items: center;
+  display: inline-flex;
+  height: 1em;
+  width: 1em;
+}
+
+.synch-preview-copy-icon svg {
+  height: 1em;
+  width: 1em;
+}
+
+.synch-preview-body {
+  min-width: 0;
+}
+
 .synch-preview-content {
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
