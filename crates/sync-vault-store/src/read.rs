@@ -7,6 +7,7 @@ use crate::{BlockedReason, Row};
 mod private {
     pub trait Sealed {}
     impl<T> Sealed for super::ById<T> {}
+    impl Sealed for super::States<'_> {}
     impl Sealed for super::EntryAt {}
     impl Sealed for super::Pending {}
     impl Sealed for super::Remotes {}
@@ -72,6 +73,21 @@ pub fn state(id: String) -> ById<StateRow> {
     ById {
         id,
         project: |r| Some(r.state()),
+    }
+}
+
+/// One result per requested ID, including missing entries and duplicates.
+pub struct States<'a>(pub &'a [&'a str]);
+impl Read for States<'_> {
+    type Output = Vec<Option<StateRow>>;
+    async fn execute<S: Tables>(self, store: &S) -> Result<Self::Output, S::Error> {
+        let states = super::states(store, self.0).await?;
+        for (id, state) in self.0.iter().zip(&states) {
+            if state.as_ref().is_some_and(|s| s.entry_id != *id) {
+                return Err(super::Invalid("Unexpected transfer state ID".into()).into());
+            }
+        }
+        Ok(states)
     }
 }
 

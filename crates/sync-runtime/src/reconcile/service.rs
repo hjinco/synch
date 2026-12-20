@@ -5,7 +5,7 @@ use crate::{
     mutation::{self, Edit, Writer},
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use sync_vault_store::{Pending, ReconcileState, Row, Update, read};
+use sync_vault_store::{Pending, ReconcileState, Row, StateRow, Update, read};
 
 #[derive(Deserialize)]
 pub struct Listed {
@@ -169,6 +169,84 @@ async fn hashes<S: Scan>(
     failure.map_or(Ok(results), Err)
 }
 
+impl Entry {
+    fn has_v3(&self) -> bool {
+        self.base_is_v3
+            || self.remote.as_ref().is_some_and(|r| r.v3.is_some())
+            || self.local.as_ref().is_some_and(|r| r.v3.is_some())
+            || self.dirty.as_ref().is_some_and(|r| r.v3.is_some())
+    }
+
+    // A legacy deletion may decrypt a rename and a canceled setting may
+    // read a restore candidate. Both host calls invalidate our read-ahead.
+    fn may_await_transfer(&self, protect_legacy: bool) -> bool {
+        match &self.dirty {
+            Some(p) => protect_legacy && p.v3.is_none() && p.op == crate::Operation::Delete,
+            None => {
+                self.local.as_ref().is_some_and(|l| l.deleted)
+                    && self
+                        .remote
+                        .as_ref()
+                        .is_some_and(|r| !r.deleted && r.path.is_some())
+            }
+        }
+    }
+
+    fn needs_transfer_state(&self, protect_legacy: bool, watch: &Watch) -> bool {
+        self.dirty.is_some()
+            && if protect_legacy {
+                !watch.recovery_pending(&self.entry_id)
+            } else {
+                self.has_v3()
+            }
+    }
+}
+
+// Keep the store's vector in place. StateRow contains up to four complete
+// revisions, and moving an entire batch again is costly on Wasm.
+#[derive(Default)]
+struct TransferChecks {
+    indices: Vec<usize>,
+    states: Vec<Option<StateRow>>,
+    next: usize,
+}
+
+impl TransferChecks {
+    async fn state<S: Scan>(
+        &mut self,
+        io: &S,
+        watch: &Watch,
+        entries: &[Entry],
+        index: usize,
+        protect_legacy: bool,
+    ) -> Result<Option<&StateRow>, S::Error> {
+        // A protocol or recovery change can change the next required index.
+        // Limit both the search distance for sparse edits and full rows in memory.
+        if self.indices.get(self.next) != Some(&index) {
+            *self = Self::default();
+            let mut ids = Vec::new();
+            for (offset, e) in entries[index..].iter().take(BATCH).enumerate() {
+                if e.needs_transfer_state(protect_legacy, watch) {
+                    self.indices.push(index + offset);
+                    ids.push(e.entry_id.as_str());
+                }
+                // Stopping at the first possible await avoids re-reading a
+                // window of up to 128 rows for every consecutive deletion.
+                if ids.len() == 128 || e.may_await_transfer(protect_legacy) {
+                    break;
+                }
+            }
+            self.states = io.local().query(read::States(&ids)).await?;
+        }
+        let state = self
+            .states
+            .get(self.next)
+            .ok_or_else(|| S::Local::invalid("Missing transfer state result"))?;
+        self.next += 1;
+        Ok(state.as_ref())
+    }
+}
+
 // Keep transfer journals out of legacy missing-file, exclusion and rename
 // handling. A completed installation can be scanned like any other file.
 // Read the complete snapshot only for protected pending rows: the compact native
@@ -182,15 +260,20 @@ async fn protect_transfers<S: Scan>(
     changes: &mut Changes,
 ) -> Result<Vec<Entry>, S::Error> {
     let mut kept = 0;
+    let mut checks = TransferChecks::default();
     for i in 0..entries.len() {
+        let protect_legacy = io.local().protect_legacy();
+        let pending = if entries[i].needs_transfer_state(protect_legacy, watch) {
+            checks.state(io, watch, &entries, i, protect_legacy).await?
+        } else {
+            None
+        };
         let e = &mut entries[i];
-        if io.local().protect_legacy()
+        if protect_legacy
             && (watch.recovery_pending(&e.entry_id)
                 || e.dirty.as_ref().is_some_and(|p| p.v3.is_none())
-                    && !io
-                        .local()
-                        .query(read::dirty(e.entry_id.clone()))
-                        .await?
+                    && !pending
+                        .and_then(|s| s.dirty.as_ref())
                         .is_some_and(|p| p.queued_v2() && p.v3.is_none()))
         {
             // A save or disappearance cannot tell us if a previous commit
@@ -201,6 +284,8 @@ async fn protect_transfers<S: Scan>(
                 .filter(|p| p.v3.is_none() && p.op == crate::Operation::Delete)
             {
                 // A v2 delete may have been sealed after an unsent rename.
+                // Do not reuse prefetched states across a separate host await.
+                checks = TransferChecks::default();
                 files.remove(&local::Paths::decrypt(io.local(), p).await?);
             }
             for path in e
@@ -213,11 +298,7 @@ async fn protect_transfers<S: Scan>(
             }
             continue;
         }
-        if e.base_is_v3
-            || e.remote.as_ref().is_some_and(|r| r.v3.is_some())
-            || e.local.as_ref().is_some_and(|r| r.v3.is_some())
-            || e.dirty.as_ref().is_some_and(|r| r.v3.is_some())
-        {
+        if e.has_v3() {
             // An installed tombstone owns no local path. A new file at
             // the same spelling will receive its own identity.
             if e.base_is_v3
@@ -260,13 +341,16 @@ async fn protect_transfers<S: Scan>(
                 } else {
                     None
                 };
-                let pending = if e.dirty.is_some() || setting.is_some() {
-                    io.local().query(read::state(e.entry_id.clone())).await?
+                let restored;
+                let pending = if setting.is_some() && e.dirty.is_none() {
+                    checks = TransferChecks::default();
+                    restored = io.local().query(read::state(e.entry_id.clone())).await?;
+                    restored.as_ref()
                 } else {
-                    None
+                    pending
                 };
                 if let Some(path) = setting
-                    && let Some(state) = pending.as_ref()
+                    && let Some(state) = pending
                     && state.editable_v3(crate::VAULT_KEY_VERSION)
                 {
                     if state.dirty.is_some() && !rules.included(path)? {
@@ -278,10 +362,7 @@ async fn protect_transfers<S: Scan>(
                         continue;
                     }
                 }
-                if pending
-                    .as_ref()
-                    .is_some_and(|s| s.editable_v3(crate::VAULT_KEY_VERSION))
-                {
+                if pending.is_some_and(|s| s.editable_v3(crate::VAULT_KEY_VERSION)) {
                     // An unsent draft is already represented by its local side.
                     // Exclusion rules must never clear its pending mutation.
                     if e.local.as_ref().is_some_and(|r| r.deleted) {

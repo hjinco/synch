@@ -34,6 +34,22 @@ function storedEntry(entry: Pick<SyncEntryRow, "entryId" | "path" | "revision"> 
 }
 
 describe("DexieSyncStore", () => {
+  it("reads ID groups in a single snapshot with missing and repeated keys", async () => {
+    // Dexie binds the native transaction method as it opens the database.
+    const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
+    onTestFinished(() => { transactions.mockRestore(); });
+    const store = await openTestStore();
+    await store.upsertEntry(storedEntry({ entryId: "b", path: "B.md", revision: 1 }));
+    await store.upsertEntry(storedEntry({ entryId: "a", path: "A.md", revision: 1 }));
+    const ids = ["b", "missing", "a", "b"];
+    transactions.mockClear();
+    const rows = await store.readEntries(ids.map(id => ({ id })));
+    expect(rows.map(group => group.map(row => row.entryId))).toEqual([["b"], [], ["a"], ["b"]]);
+    expect(transactions).toHaveBeenCalledOnce();
+    const mixed = await store.readEntries([{ id: "b" }, { remotePath: "A.md" }, { id: "missing" }]);
+    expect(mixed.map(group => group.map(row => row.entryId))).toEqual([["b"], ["a"], []]);
+  });
+
   it("preserves path lookup order, misses and duplicates across both unique indexes", async () => {
     const store = await openTestStore();
     await store.upsertEntry(storedEntry({ entryId: "z", path: "한글.md", revision: 1 }));

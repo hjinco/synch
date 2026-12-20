@@ -113,6 +113,11 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   }
 
   async readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]> {
+    if (lookups.length > 1 && lookups.every(lookup => lookup !== "all" && "id" in lookup)) {
+      // bulkGet preserves input order, duplicate keys and holes in one snapshot.
+      const rows = await this.db.entries.bulkGet(lookups.map(lookup => lookup.id));
+      return rows.map(row => row ? [row] : []);
+    }
     if (lookups.length > 2 && lookups.every(lookup =>
       lookup !== "all" && ("localPath" in lookup || "remotePath" in lookup)
     )) {

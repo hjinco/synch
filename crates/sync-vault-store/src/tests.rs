@@ -716,6 +716,8 @@ fn typed_reads_match_wire_queries_for_renames_and_pending_edits() {
         check(&store, read::dirty(id.into()), json!({"dirty":id}));
         check(&store, read::state(id.into()), json!({"state":id}));
     }
+    let ids = ["a", "missing", "a"];
+    check(&store, read::States(&ids), json!({"states":ids}));
     for path in ["old.md", "new.md"] {
         check(&store, read::EntryAt(path.into()), json!({"entryAt":path}));
     }

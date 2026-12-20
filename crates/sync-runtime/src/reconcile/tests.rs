@@ -19,6 +19,7 @@ struct Vault {
     files: Vec<(String, f64)>,
     config: Vec<(String, f64)>,
     entries: Vec<Entry>,
+    transfers: Option<transfers::Reads>,
     excluded: HashSet<String>,
     hidden: HashSet<String>,
     lookup: HashMap<String, String>,
@@ -144,8 +145,12 @@ impl crate::local::events::Events for Vault {
     async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>> {
         panic!("unexpected local path lookup: {path}")
     }
-    async fn query<Q: read::Read>(&self, _query: Q) -> Result<Q::Output> {
-        unreachable!("scan uses fixture entries")
+    fn protect_legacy(&self) -> bool {
+        self.transfers.is_some()
+    }
+    async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output> {
+        let transfers = self.transfers.as_ref().expect("unexpected transfer read");
+        Ok(sync_vault_store::query(transfers, query).await.unwrap())
     }
     async fn commit(&self, op: Op) -> Result<()> {
         match op {
@@ -205,6 +210,7 @@ fn run(v: &Vault) -> Summary {
 }
 
 mod paths;
+mod transfers;
 
 #[test]
 fn short_page_in_either_listing_aborts_before_reads_or_deletions() {
