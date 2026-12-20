@@ -28,6 +28,7 @@ interface CreatedElementRecord {
 
 interface StoredElementRecord extends CreatedElementRecord {
   removed: boolean;
+  element?: MockElement;
 }
 
 interface MarkdownRenderCall {
@@ -39,7 +40,8 @@ interface MarkdownRenderCall {
 
 class MockElement {
   text = "";
-  private readonly eventListeners = new Map<string, Array<() => void>>();
+  private readonly children: MockElement[] = [];
+  private readonly eventListeners = new Map<string, Array<(event: unknown) => void>>();
 
   constructor(private readonly record: StoredElementRecord | null = null) {}
 
@@ -77,6 +79,8 @@ class MockElement {
     };
     createdElements.push(record);
     const element = new MockElement(record);
+    record.element = element;
+    this.children.push(element);
     if (options?.cls) {
       element.addClass(options.cls);
     }
@@ -104,12 +108,26 @@ class MockElement {
     if (this.record) {
       this.record.removed = true;
     }
+    for (const child of this.children) {
+      child.remove();
+    }
   }
 
-  addEventListener(name: string, callback: () => void): void {
+  addEventListener(name: string, callback: (event: unknown) => void): void {
     const callbacks = this.eventListeners.get(name) ?? [];
     callbacks.push(callback);
     this.eventListeners.set(name, callbacks);
+  }
+
+  dispatchEvent(event: { type?: string }): boolean {
+    const name = event.type;
+    if (!name) {
+      return true;
+    }
+    for (const callback of this.eventListeners.get(name) ?? []) {
+      callback(event);
+    }
+    return true;
   }
 }
 
@@ -693,6 +711,18 @@ export function getCreatedElements(): CreatedElementRecord[] {
       classes: [...element.classes],
       attributes: { ...element.attributes },
     }));
+}
+
+export function dispatchCreatedElementEvent(
+  predicate: (element: CreatedElementRecord) => boolean,
+  event: { type: string; [key: string]: unknown },
+): boolean {
+  const match = createdElements.find((element) => !element.removed && predicate(element));
+  if (!match?.element) {
+    return false;
+  }
+  match.element.dispatchEvent(event);
+  return true;
 }
 
 export function getMarkdownRenderCalls(): MarkdownRenderCall[] {
