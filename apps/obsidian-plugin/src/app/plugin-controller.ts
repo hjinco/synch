@@ -126,6 +126,9 @@ export class SynchPluginController implements SynchSettingsController {
       notifyError: (error, phase) => {
         this.notifyError(error, getErrorContextKeyForPhase(phase));
       },
+      notifyConflict: (message) => {
+        this.showConflictNotice(message);
+      },
       formatSyncConflictNotice: (event) => {
         if (event.reason === "remote_path_collision" && event.conflictPath) {
           return t("sync.pathCollision", { path: event.conflictPath });
@@ -173,6 +176,7 @@ export class SynchPluginController implements SynchSettingsController {
     },
     onVaultUnavailable: () => this.clearStorageIssue(),
     onStop: () => {
+      this.conflictController.stop();
       this.cancelStorageRecheck();
       this.storageIssue = null;
       this.vaultSettingsService.clear();
@@ -196,7 +200,12 @@ export class SynchPluginController implements SynchSettingsController {
     hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),
     refreshUi: () => this.refreshUi(),
   });
-  private readonly conflictController = new SynchConflictController({ plugin: this.plugin });
+  private readonly conflictController = new SynchConflictController({
+    plugin: this.plugin,
+    onConflictCountChange: () => {
+      this.emitUiEvent({ type: "conflict-count-changed" });
+    },
+  });
   private readonly remoteVaultController = new SynchRemoteVaultController({
     plugin: this.plugin,
     remoteVaultManager: this.remoteVaultManager,
@@ -805,6 +814,14 @@ export class SynchPluginController implements SynchSettingsController {
     await this.conflictController.openPane();
   }
 
+  getConflictCount(): number {
+    return this.conflictController.getConflictCount();
+  }
+
+  refreshConflictCount(): number {
+    return this.conflictController.refreshConflictCount();
+  }
+
   refreshConflictViews(paths?: readonly string[]): void {
     this.conflictController.refreshViews(paths);
   }
@@ -912,6 +929,25 @@ export class SynchPluginController implements SynchSettingsController {
 
   private notifyError(error: unknown, contextKey: SynchErrorContextKey): void {
     new Notice(formatSynchErrorNotice(error, contextKey));
+  }
+
+  private showConflictNotice(message: string): void {
+    this.conflictController.queueCountRefresh();
+    const notice = new Notice(message);
+    notice.messageEl.addClass("synch-conflict-notice");
+    notice.messageEl.setAttribute("role", "button");
+    notice.messageEl.setAttribute("tabindex", "0");
+    const openConflicts = () => {
+      notice.hide();
+      void this.openConflictPane();
+    };
+    notice.messageEl.addEventListener("click", openConflicts);
+    notice.messageEl.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openConflicts();
+      }
+    });
   }
 
   private cancelStorageRecheck(): void {

@@ -131,6 +131,7 @@ export default class SynchPlugin extends Plugin {
     void layoutReady.then(() => {
       if (this.controller !== controller) return;
       this.registerConflictViewEvents(controller);
+      controller.refreshConflictCount();
       void this.startSync(controller);
       void controller.ensureVersionHistoryPane();
       void this.blockedFileDecorator?.refresh();
@@ -288,7 +289,11 @@ export default class SynchPlugin extends Plugin {
 
   private handleUiEvent(event: SynchUiEvent): void {
     this.settingsTab?.handleUiEvent(event);
-    if (event.type === "sync-status-changed" || event.type === "storage-status-changed") {
+    if (
+      event.type === "sync-status-changed" ||
+      event.type === "storage-status-changed" ||
+      event.type === "conflict-count-changed"
+    ) {
       this.refreshStatusIndicators();
     }
     if (event.type === "blocked-file-changed") {

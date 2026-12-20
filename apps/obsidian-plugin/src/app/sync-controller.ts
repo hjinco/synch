@@ -59,6 +59,7 @@ export interface SyncControllerDeps {
   diagnostics: SyncDiagnostics;
   notifyError: (error: unknown, phase: SyncFailurePhase) => void;
   notify?: (message: string, timeout?: number) => void;
+  notifyConflict?: (message: string) => void;
   formatSyncConflictNotice?: (event: {
     op: "upsert" | "delete";
     reason?: "local_pending_mutation" | "remote_path_collision";
@@ -569,7 +570,11 @@ export class SyncController {
   }): void {
     const message = this.deps.formatSyncConflictNotice?.(event);
     if (message) {
-      this.notify(message);
+      if (this.deps.notifyConflict) {
+        this.deps.notifyConflict(message);
+      } else {
+        this.notify(message);
+      }
     }
   }
 

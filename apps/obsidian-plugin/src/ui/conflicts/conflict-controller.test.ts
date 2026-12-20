@@ -581,4 +581,117 @@ describe("reviewed conflict snapshots", () => {
     expect(scans).toHaveBeenCalledOnce();
     expect(reads).toHaveBeenCalledTimes(2);
   });
+
+  it("writes custom per-hunk merged text and trashes the copy when snapshots match", async () => {
+    const vault = createVault([
+      vaultFile("note.md", "header\noriginal line\nfooter\n", 1),
+      vaultFile(copyPath, "header\ncopy line\nfooter\n", 2),
+    ]);
+    const controller = createController(vault);
+    const displayed = await controller.previewConflict(copyPath);
+    expect(displayed.merged).toBeNull();
+
+    const mergedText = "header\noriginal line\ncopy line\nfooter\n";
+    await controller.resolveConflict(copyPath, { type: "merge-custom", mergedText }, displayed);
+
+    expect(vault.files.get("note.md")?.content).toBe(mergedText);
+    expect(vault.files.has(copyPath)).toBe(false);
+    expect(vault.trashed).toEqual([copyPath]);
+  });
+
+  it.each(["note.md", copyPath] as const)(
+    "rejects custom merge and preserves both files if %s changed after previewConflict",
+    async (changedPath) => {
+      const vault = createVault([
+        vaultFile("note.md", "header\noriginal\n", 1),
+        vaultFile(copyPath, "header\ncopy\n", 2),
+      ]);
+      const controller = createController(vault);
+      const displayed = await controller.previewConflict(copyPath);
+
+      await vault.modify({ path: changedPath }, "header\nconcurrent edit\n");
+
+      await expect(
+        controller.resolveConflict(copyPath, { type: "merge-custom", mergedText: "header\nmerged\n" }, displayed),
+      ).rejects.toThrow("files changed");
+
+      expect(vault.files.get(changedPath)?.content).toBe("header\nconcurrent edit\n");
+      expect(vault.files.has(copyPath)).toBe(true);
+      expect(vault.trashed).toEqual([]);
+    },
+  );
+
+  it("tracks live conflict count across refresh, hide, and resolve", async () => {
+    const vault = createVault([
+      vaultFile("note.md", "orig\n", 1),
+      vaultFile(copyPath, "copy\n", 2),
+      vaultFile("other.md", "orig2\n", 1),
+      vaultFile("other.sync-conflict-20260424-001420.md", "copy2\n", 2),
+    ]);
+    const onCountChange = vi.fn();
+    const controller = new SynchConflictController({
+      plugin: createPlugin(vault),
+      onConflictCountChange: onCountChange,
+    });
+
+    expect(controller.refreshConflictCount()).toBe(2);
+    expect(controller.getConflictCount()).toBe(2);
+    expect(onCountChange).toHaveBeenCalledTimes(1);
+
+    controller.hideConflict("other.sync-conflict-20260424-001420.md");
+    expect(controller.getConflictCount()).toBe(1);
+    expect(onCountChange).toHaveBeenCalledTimes(2);
+
+    await resolvePreview(controller, copyPath, "keep-original");
+    expect(controller.getConflictCount()).toBe(0);
+    expect(onCountChange).toHaveBeenCalledTimes(3);
+  });
+
+  it("makes sync conflict notices clickable to open the conflict pane", async () => {
+    const vault = createAppendedConflict();
+    const plugin = createPlugin(vault);
+    const createdLeaf = { setViewState: vi.fn(async () => undefined) };
+    const revealLeaf = vi.fn(async () => undefined);
+    Object.assign(plugin.app.workspace, {
+      getLeavesOfType: () => [],
+      getRightLeaf: () => createdLeaf,
+      revealLeaf,
+    });
+
+    const controller = new SynchPluginController({
+      plugin,
+      refreshUi: vi.fn(),
+    });
+    const showConflictNotice = (
+      controller as unknown as { showConflictNotice(message: string): void }
+    ).showConflictNotice.bind(controller);
+
+    const listeners = new Map<string, Array<() => void>>();
+    const noticeStub = await import("../../test-stubs/obsidian");
+    const addListenerSpy = vi.spyOn(noticeStub.Notice.prototype, "hide");
+    // Access the created Notice's messageEl listeners via prototype hook
+    const origAdd = Object.getPrototypeOf(new noticeStub.Notice("probe").messageEl).addEventListener;
+    vi.spyOn(
+      Object.getPrototypeOf(new noticeStub.Notice("probe").messageEl),
+      "addEventListener",
+    ).mockImplementation(function (this: unknown, name: string, cb: () => void) {
+      const list = listeners.get(name) ?? [];
+      list.push(cb);
+      listeners.set(name, list);
+      return origAdd.call(this, name, cb);
+    });
+
+    showConflictNotice("Sync conflict detected.");
+    const clickHandlers = listeners.get("click") ?? [];
+    expect(clickHandlers.length).toBeGreaterThan(0);
+    clickHandlers[clickHandlers.length - 1]!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(addListenerSpy).toHaveBeenCalled();
+    expect(createdLeaf.setViewState).toHaveBeenCalledWith({
+      type: "synch-conflict-view",
+      active: true,
+    });
+    expect(revealLeaf).toHaveBeenCalledWith(createdLeaf);
+  });
 });
