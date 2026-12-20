@@ -161,6 +161,7 @@ export interface SyncDiagnosticError {
 export interface SyncDiagnosticsSnapshot {
   count: number;
   text: string;
+  records: readonly SyncDiagnosticRecord[];
 }
 
 export interface SyncDiagnostics {

@@ -37,15 +37,26 @@ describe("SynchSettingTab", () => {
       t("auth.openSignInAgain"),
       t("cancel"),
       t("diagnostics.open"),
+<<<<<<< HEAD
+=======
+      t("checks.run"),
+>>>>>>> e8ea486a (feat(obsidian-plugin): add searchable sync activity modal and always-on diagnostics)
     ]);
 
     await getButtonComponents()[1]?.click();
 
     expect(cancelDeviceLogin).toHaveBeenCalledTimes(1);
+<<<<<<< HEAD
     expect(findButton(t("auth.signInOnThisDevice"))).toBeTruthy();
   });
 
   it("shows the idle sign-in action above server settings and persistent diagnostics when signed out", () => {
+=======
+    expect(buttonTexts()).toContain(t("auth.signInOnThisDevice"));
+  });
+
+  it("shows the idle sign-in action above server settings and diagnostics when signed out", () => {
+>>>>>>> e8ea486a (feat(obsidian-plugin): add searchable sync activity modal and always-on diagnostics)
     openSettingsTab({ hasAuthenticatedSession: () => false, isDeviceLoginInProgress: () => false });
 
     expect(getSettingNames()).toEqual([
@@ -180,6 +191,16 @@ describe("SynchSettingTab", () => {
     await unlockedUrlInput?.change("https://new.sync.example.com");
     await unlockedSaveButton?.click();
     expect(updateApiBaseUrl).toHaveBeenCalledWith("https://new.sync.example.com");
+  });
+
+  it("shows sync diagnostics when signed in without a connected remote vault", () => {
+    openSettingsTab({
+      hasAuthenticatedSession: () => true,
+      hasConnectedRemoteVault: () => false,
+    });
+
+    expect(getSettingNames()).toContain(t("diagnostics.header"));
+    expect(buttonTexts()).toContain(t("diagnostics.open"));
   });
 
   it("shows a first-row update notice that opens Community plugins when an update is available", async () => {

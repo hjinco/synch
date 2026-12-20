@@ -107,7 +107,7 @@ describe("registerSynchCommands", () => {
 
     expect(commands.get("stop-sync")?.name).toBe(t("sync.stop"));
     expect(commands.get("start-sync")?.name).toBe(t("sync.start"));
-    expect(commands.get("open-sync-logs")?.name).toBe(t("diagnostics.open"));
+    expect(commands.get("open-sync-logs")?.name).toBe(t("diagnostics.openCommand"));
     expect(commands.get("open-deleted-files")?.name).toBe(t("deleted.header"));
   });
 

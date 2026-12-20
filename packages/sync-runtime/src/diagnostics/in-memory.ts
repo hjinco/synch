@@ -49,6 +49,7 @@ export class InMemorySyncDiagnostics implements SyncDiagnostics {
     return {
       count: this.records.length,
       text: formatDiagnosticText(this.pluginVersion, this.records),
+      records: this.records.slice(),
     };
   }
 

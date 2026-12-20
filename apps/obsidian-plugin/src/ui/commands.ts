@@ -68,7 +68,7 @@ export function registerSynchCommands(
   });
   plugin.addCommand({
     id: "open-sync-logs",
-    name: t("diagnostics.open"),
+    name: t("diagnostics.openCommand"),
     callback: () => controller.openSyncLogs(),
   });
   plugin.addCommand({

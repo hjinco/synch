@@ -1,3 +1,5 @@
+import type { SyncDiagnosticRecord } from "@synch/sync-runtime/diagnostics";
+
 /**
  * Obsidian's undocumented settings-modal API, present on `App` at runtime.
  * Kept optional so callers degrade gracefully if Obsidian changes it.
@@ -26,6 +28,7 @@ export type SynchSyncState =
 export interface SynchSyncLogs {
   count: number;
   text: string;
+  records: readonly SyncDiagnosticRecord[];
 }
 
 export interface SynchStorageStatus {
