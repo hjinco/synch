@@ -1,5 +1,5 @@
 {
-	"version": "2026.12.15",
+	"version": "2026.12.20",
 	"minClientVersion": {
 		"obsidian-plugin": "0.8.0",
 		"cli": "0.1.0"
