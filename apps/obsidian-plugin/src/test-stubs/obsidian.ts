@@ -24,6 +24,7 @@ interface CreatedElementRecord {
   text: string;
   classes: string[];
   attributes: Record<string, string>;
+  click(): void;
 }
 
 interface StoredElementRecord extends CreatedElementRecord {
@@ -46,7 +47,12 @@ class MockElement {
   empty(): void {}
 
   addClass(value: string): void {
-    this.record?.classes.push(value);
+    if (!this.record) return;
+    for (const token of value.split(/\s+/).filter(Boolean)) {
+      if (!this.record.classes.includes(token)) {
+        this.record.classes.push(token);
+      }
+    }
   }
 
   removeClass(value: string): void {
@@ -68,15 +74,19 @@ class MockElement {
   }
 
   private createChild(tag: string, options?: { text?: string; cls?: string }): MockElement {
+    let element!: MockElement;
     const record: StoredElementRecord = {
       tag,
       text: options?.text ?? "",
       classes: [],
       attributes: {},
       removed: false,
+      click: () => {
+        element.click();
+      },
     };
     createdElements.push(record);
-    const element = new MockElement(record);
+    element = new MockElement(record);
     if (options?.cls) {
       element.addClass(options.cls);
     }
@@ -110,6 +120,12 @@ class MockElement {
     const callbacks = this.eventListeners.get(name) ?? [];
     callbacks.push(callback);
     this.eventListeners.set(name, callbacks);
+  }
+
+  click(): void {
+    for (const callback of this.eventListeners.get("click") ?? []) {
+      callback();
+    }
   }
 }
 
@@ -692,6 +708,7 @@ export function getCreatedElements(): CreatedElementRecord[] {
       text: element.text,
       classes: [...element.classes],
       attributes: { ...element.attributes },
+      click: element.click,
     }));
 }
 

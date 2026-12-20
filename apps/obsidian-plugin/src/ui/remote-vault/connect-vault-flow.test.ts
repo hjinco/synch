@@ -13,6 +13,7 @@ function setup() {
     vaults: [{ id: "vault", name: "Notes", personal: false, canManage: false, status: "active", shared: true, members: [] }],
   };
   const manager = {
+    userId: "user-self",
     client: { organizations: vi.fn(async () => [organization]) },
     localRequest: vi.fn(async () => null),
     recipientVerificationCode: vi.fn(async () => "verified-code"),
@@ -169,7 +170,30 @@ describe("vault connection safety", () => {
     const { flow, organization, vault } = setup();
     vault.status = "pending_key";
     organization.vaults.push({ ...vault, id: "revoked", status: "revoked" }, { ...vault, id: "unassigned", status: null });
-    expect(await flow.list()).toEqual([{ vault, organizationName: "Team", sharingEnabled: true }]);
+    expect(await flow.list()).toEqual([{ vault, organizationName: "Team", sharingEnabled: true, hasOtherAdmin: false }]);
+  });
+
+  it("computes hasOtherAdmin only when another active admin exists", async () => {
+    const { flow, vault } = setup();
+
+    // Solo owner / only self as active admin -> false
+    vault.members = [
+      { userId: "user-self", email: "self@example.com", name: "Self", canManage: true, status: "active" },
+    ];
+    expect((await flow.list())[0]?.hasOtherAdmin).toBe(false);
+
+    // Other non-admin or pending admin -> false
+    vault.members.push(
+      { userId: "user-member", email: "member@example.com", name: "Member", canManage: false, status: "active" },
+      { userId: "user-pending-admin", email: "pending@example.com", name: "Pending", canManage: true, status: "pending_key" },
+    );
+    expect((await flow.list())[0]?.hasOtherAdmin).toBe(false);
+
+    // Another active admin -> true
+    vault.members.push(
+      { userId: "user-admin", email: "admin@example.com", name: "Admin", canManage: true, status: "active" },
+    );
+    expect((await flow.list())[0]?.hasOtherAdmin).toBe(true);
   });
 
   it("blocks suspended shared vaults even for their owner", async () => {

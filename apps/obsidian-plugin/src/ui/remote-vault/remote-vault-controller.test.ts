@@ -136,4 +136,38 @@ describe("connection flow wiring", () => {
     getOpenModals().at(-1)?.close();
     await second;
   });
+
+  it("keeps create vault modal open with inline error when server creation fails", async () => {
+    const { controller, deps } = connectionFixture("owner", []);
+    const createRemoteVault = vi.fn(async () => {
+      throw new Error("Vault limit reached");
+    });
+    Object.assign(deps.remoteVaultManager, {
+      listCreatableOrganizations: vi.fn(async () => []),
+      createRemoteVault,
+    });
+
+    const flowPromise = controller.createRemoteVaultFromPrompt();
+    await nextTask();
+
+    const [nameInput, passwordInput, confirmPasswordInput] = getTextComponents();
+    const { getToggleComponents, getCreatedElements } = await import("../../test-stubs/obsidian");
+    await nameInput?.change("Personal");
+    await passwordInput?.change("correct horse battery staple");
+    await confirmPasswordInput?.change("correct horse battery staple");
+    await getToggleComponents()[0]?.change(true);
+    await latestButton(t("vault.create")).click();
+
+    expect(createRemoteVault).toHaveBeenCalledOnce();
+    expect(getOpenModals()).toHaveLength(1);
+    expect(
+      getCreatedElements().some(
+        (el) => el.classes.includes("synch-modal-error") && el.text === "Vault limit reached",
+      ),
+    ).toBe(true);
+    expect(deps.notifyError).not.toHaveBeenCalled();
+
+    getOpenModals().at(-1)?.close();
+    await flowPromise;
+  });
 });

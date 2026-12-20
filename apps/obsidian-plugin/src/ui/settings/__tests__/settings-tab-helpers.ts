@@ -137,6 +137,7 @@ export function createSettingsTab(
     createRemoteVaultFromPrompt: vi.fn(async () => {}),
     connectRemoteVaultFromPrompt: vi.fn(async () => {}),
     openVaultSharing: vi.fn(async () => {}),
+    changeVaultPassword: vi.fn(async () => {}),
     openRemoteVaultManagementPage: vi.fn(() => {}),
     disconnectRemoteVault: vi.fn(async () => {}),
     updateApiBaseUrl: vi.fn(async () => {}),

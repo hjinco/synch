@@ -16,6 +16,7 @@ export interface ConnectableVault {
   vault: SharingVault;
   organizationName: string;
   sharingEnabled: boolean;
+  hasOtherAdmin: boolean;
 }
 
 export interface ConnectVaultFlowDeps extends VaultAccessContext {
@@ -48,6 +49,7 @@ export class ConnectVaultFlow {
           canManage: false, status: "active", members: [] },
         organizationName: "",
         sharingEnabled: false,
+        hasOtherAdmin: false,
       }));
     }
     this.assertCurrentAccount();
@@ -58,6 +60,12 @@ export class ConnectVaultFlow {
           vault,
           organizationName: organization.role === "owner" ? "" : organization.name,
           sharingEnabled: organization.sharing.enabled,
+          hasOtherAdmin: (vault.members ?? []).some(
+            (member) =>
+              member.userId !== this.deps.manager.userId &&
+              member.canManage &&
+              member.status === "active",
+          ),
         })),
     );
   }

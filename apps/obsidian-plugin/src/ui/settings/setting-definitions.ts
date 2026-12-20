@@ -14,6 +14,7 @@ import {
   getPluginUpdateRowContent,
   populateDiagnosticChecksSetting,
   populateAuthenticationSetting,
+  populateChangeVaultPasswordSetting,
   populateDeletedFilesSetting,
   populateExcludedFolderRow,
   populateExcludedFoldersSetting,
@@ -273,6 +274,13 @@ export function buildSynchSettingDefinitions(
   }
 
   if (hasConnectedRemoteVault) {
+    definitions.push({
+      name: t("vault.changePassword"),
+      desc: t("vault.changePasswordDesc"),
+      render: (setting) => {
+        populateChangeVaultPasswordSetting(setting, controller);
+      },
+    });
     definitions.push({
       name: t("deleted.header"),
       aliases: [t("vault.viewDeletedFiles")],

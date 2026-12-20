@@ -18,6 +18,7 @@ import {
   type StatusValue,
 } from "../components/common";
 import {
+  ChangeVaultPasswordDialog,
   CreateVaultDialog,
   DeleteVaultDialog,
   loadVaultCrypto,
@@ -65,6 +66,7 @@ function VaultRow({
   createdLabel,
   t,
   actionsDisabled,
+  onChangePassword,
   onDelete,
 }: {
   index: number;
@@ -72,6 +74,7 @@ function VaultRow({
   createdLabel: string;
   t: PageProps<"vaults">["t"];
   actionsDisabled: boolean;
+  onChangePassword: () => void;
   onDelete: () => void;
 }) {
   const { ref, isActive } = useFluidListItem(index);
@@ -115,6 +118,7 @@ function VaultRow({
         name={vault.name}
         t={t}
         disabled={actionsDisabled}
+        onChangePassword={onChangePassword}
         onDelete={onDelete}
       />
     </article>
@@ -165,6 +169,7 @@ export function VaultsPage({
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState<StatusValue>({ message: "" });
   const [creating, setCreating] = useState<OrganizationSummary | null>(null);
+  const [changingPassword, setChangingPassword] = useState<Vault | null>(null);
   const [deleting, setDeleting] = useState<Vault | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [connecting, setConnecting] = useState<string | null>(null);
@@ -270,7 +275,7 @@ export function VaultsPage({
     };
   }, [t, locale, loadVaults, retry]);
 
-  const dialogOpen = Boolean(creating || deleting || deletingAccount || connecting !== null);
+  const dialogOpen = Boolean(creating || changingPassword || deleting || deletingAccount || connecting !== null);
   const refreshDelay = vaults.some((vault) => isDeleting(vault) && vault.deletionStatus !== "failed")
     ? 2500
     : vaults.some(isDeleting) ? 60_000 : null;
@@ -403,6 +408,10 @@ export function VaultsPage({
                         actionsDisabled={
                           loading || refreshRequired || isDeleting(vault)
                         }
+                        onChangePassword={() => {
+                          setChangingPassword(vault);
+                          void loadVaultCrypto().catch(() => {});
+                        }}
                         onDelete={() => setDeleting(vault)}
                       />
                     ))}
@@ -478,6 +487,22 @@ export function VaultsPage({
             </Button>
           </DialogFooter>
         </Modal>
+      )}
+
+      {changingPassword && user && (
+        <ChangeVaultPasswordDialog
+          t={t}
+          vault={changingPassword}
+          userId={user.id}
+          onClose={() => setChangingPassword(null)}
+          onSuccess={(name) => {
+            setChangingPassword(null);
+            setStatus({
+              message: t("passwordChanged", { name }),
+              tone: "success",
+            });
+          }}
+        />
       )}
 
       {deleting && user && (

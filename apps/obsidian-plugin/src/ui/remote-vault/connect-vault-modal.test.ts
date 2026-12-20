@@ -21,10 +21,10 @@ const inlineError = (message: string) => getCreatedElements().some((element) =>
   element.classes.includes("synch-modal-error") && element.text === message,
 );
 
-function setup(status: "active" | "pending_key" = "active") {
+function setup(status: "active" | "pending_key" = "active", hasOtherAdmin = true) {
   const item: ConnectableVault = {
     vault: { id: "vault", name: "Team notes", personal: false, canManage: false, status, shared: true, members: [] },
-    organizationName: "Team", sharingEnabled: true,
+    organizationName: "Team", sharingEnabled: true, hasOtherAdmin,
   };
   const flow = {
     assertCurrentAccount: vi.fn(),
@@ -71,7 +71,7 @@ describe("connect vault onboarding", () => {
   });
 
   it("offers password connection without recovery controls on older servers", async () => {
-    const { item, selectTeamVault } = setup();
+    const { item, selectTeamVault } = setup("active", false);
     item.sharingEnabled = false;
     item.vault.personal = true;
     item.vault.shared = false;
@@ -79,6 +79,39 @@ describe("connect vault onboarding", () => {
     const { result } = await selectTeamVault();
     expect(getTextComponents()).toHaveLength(1);
     expect(buttonTexts()).not.toContain(t("sharing.recovery"));
+    expect(getCreatedElementTexts()).toContain(t("vault.recoveryUnavailablePlan"));
+    getOpenModals().at(-1)?.close();
+    await expect(result).resolves.toBe(false);
+  });
+
+  it("hides recovery button and explains solo limitation when no other admin exists", async () => {
+    const { selectTeamVault } = setup("active", false);
+    const { result } = await selectTeamVault();
+    expect(buttonTexts()).not.toContain(t("sharing.recovery"));
+    expect(getCreatedElementTexts()).toContain(t("vault.recoveryUnavailableSolo"));
+    getOpenModals().at(-1)?.close();
+    await expect(result).resolves.toBe(false);
+  });
+
+  it("shows recovery button when sharing is enabled and another active admin exists", async () => {
+    const { selectTeamVault } = setup("active", true);
+    const { result } = await selectTeamVault();
+    expect(buttonTexts()).toContain(t("sharing.recovery"));
+    getOpenModals().at(-1)?.close();
+    await expect(result).resolves.toBe(false);
+  });
+
+  it("toggles password visibility on unlock and enrollment inputs", async () => {
+    const { selectTeamVault } = setup("active", true);
+    const { result } = await selectTeamVault();
+    const [passwordInput] = getTextComponents();
+    const toggles = getCreatedElements().filter((el) => el.classes.includes("synch-password-toggle"));
+
+    expect(toggles).toHaveLength(1);
+    expect(passwordInput?.inputEl.type).toBe("password");
+    toggles[0]?.click();
+    expect(passwordInput?.inputEl.type).toBe("text");
+
     getOpenModals().at(-1)?.close();
     await expect(result).resolves.toBe(false);
   });
@@ -148,6 +181,8 @@ describe("connect vault onboarding", () => {
     request.status = "approved";
     await button(t("vault.checkApproval")).click();
     const [password, confirm] = getTextComponents().slice(-2);
+    const rules = getCreatedElements().filter((el) => el.classes.includes("synch-password-rule"));
+    expect(rules).toHaveLength(7);
     await password?.change("my new password");
     await confirm?.change("my new password");
     await button(t("vault.saveAndConnect")).click();

@@ -1,4 +1,4 @@
-import { DotsHorizontal, Trash01 } from "@untitledui/icons";
+import { DotsHorizontal, Key01, Trash01 } from "@untitledui/icons";
 import { DropdownMenu, DropdownContent, DropdownTrigger } from "./ui/dropdown";
 import { Button } from "./ui/button";
 import { MenuItem } from "./ui/menu-item";
@@ -8,11 +8,13 @@ export function VaultActions({
   name,
   t,
   disabled,
+  onChangePassword,
   onDelete,
 }: {
   name: string;
   t: Translator<"vaults">;
   disabled: boolean;
+  onChangePassword: () => void;
   onDelete: () => void;
 }) {
   return (
@@ -33,6 +35,13 @@ export function VaultActions({
       <DropdownContent align="end" className="w-max min-w-24 max-w-[var(--available-width)]">
         <MenuItem
           index={0}
+          icon={Key01}
+          label={t("changePassword")}
+          onSelect={onChangePassword}
+          disabled={disabled}
+        />
+        <MenuItem
+          index={1}
           icon={Trash01}
           label={t("delete")}
           destructive

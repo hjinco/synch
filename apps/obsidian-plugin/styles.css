@@ -211,6 +211,92 @@
   min-height: 1.2em;
 }
 
+.synch-password-setting .setting-item-control {
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.synch-password-toggle {
+  flex: 0 0 auto;
+}
+
+.synch-password-rules {
+  display: grid;
+  gap: 0.35rem 0.75rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  list-style: none;
+  margin: 0.25rem 0 0.85rem;
+  padding: 0;
+}
+
+@media (max-width: 480px) {
+  .synch-password-rules {
+    grid-template-columns: 1fr;
+  }
+}
+
+.synch-password-rule {
+  align-items: flex-start;
+  color: var(--text-muted);
+  display: flex;
+  font-size: var(--font-ui-smaller);
+  gap: 0.35rem;
+  line-height: 1.35;
+}
+
+.synch-password-rule.is-passed {
+  color: var(--text-normal);
+}
+
+.synch-password-rule-icon {
+  color: var(--text-faint);
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 14px;
+  margin-top: 1px;
+  width: 14px;
+}
+
+.synch-password-rule.is-passed .synch-password-rule-icon {
+  color: var(--text-success);
+}
+
+.synch-password-rule-icon svg {
+  height: 14px;
+  width: 14px;
+}
+
+.synch-password-warning {
+  align-items: flex-start;
+  background: rgba(var(--color-orange-rgb), 0.12);
+  border: 1px solid rgba(var(--color-orange-rgb), 0.3);
+  border-radius: var(--radius-m);
+  color: var(--text-warning);
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+  padding: 0.65rem 0.75rem;
+}
+
+.synch-password-warning-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 16px;
+  margin-top: 1px;
+  width: 16px;
+}
+
+.synch-password-warning-icon svg {
+  height: 16px;
+  width: 16px;
+}
+
+.synch-password-warning-text {
+  font-size: var(--font-ui-small);
+  line-height: 1.4;
+  margin: 0;
+}
+
 .synch-deleted-files-modal {
   display: flex;
   flex-direction: column;

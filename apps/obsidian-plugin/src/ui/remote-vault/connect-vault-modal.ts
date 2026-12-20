@@ -2,6 +2,10 @@ import { App, Modal, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
 import { submitOnEnter } from "../keyboard";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
+import {
+  attachPasswordVisibilityToggle,
+  createPasswordRulesChecklist,
+} from "./password-ui";
 
 export function openConnectVaultModal(
   app: App,
@@ -170,12 +174,20 @@ export class ConnectVaultModal extends Modal {
       return;
     }
     const { vault } = item;
-    if (vault.status === "active" && !this.recovering) {
+    const canRecoverWithAdmin = item.sharingEnabled && item.hasOtherAdmin;
+    if (vault.status === "active" && (!this.recovering || !canRecoverWithAdmin)) {
       this.passwordForm(vault.id, false);
-      if (item.sharingEnabled) this.addButton(this.row("synch-connect-secondary"), t("sharing.recovery"), async () => {
-        this.recovering = true;
-        await this.refresh();
-      });
+      if (canRecoverWithAdmin) {
+        this.addButton(this.row("synch-connect-secondary"), t("sharing.recovery"), async () => {
+          this.recovering = true;
+          await this.refresh();
+        });
+      } else {
+        this.bodyEl.createEl("p", {
+          text: t(item.sharingEnabled ? "vault.recoveryUnavailableSolo" : "vault.recoveryUnavailablePlan"),
+          cls: "synch-connect-notice",
+        });
+      }
       return;
     }
     if (vault.status === "active") this.addButton(this.row("synch-connect-secondary"), t("vault.usePassword"), async () => {
@@ -239,24 +251,33 @@ export class ConnectVaultModal extends Modal {
       await this.flow.connect(vaultId, password, enrollment ? confirmation : undefined);
       this.connected = true;
     };
-    this.row("synch-connect-field")
-      .setName(t(enrollment ? "sharing.setPassword" : "vault.password"))
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
-        text.inputEl.setAttribute("aria-label", t(enrollment ? "sharing.setPassword" : "vault.password"));
-        text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
-        submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
+    let checklist: ReturnType<typeof createPasswordRulesChecklist> | null = null;
+    const passwordRow = this.row("synch-connect-field")
+      .setName(t(enrollment ? "sharing.setPassword" : "vault.password"));
+    passwordRow.addText((text) => {
+      text.inputEl.type = "password";
+      text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
+      text.inputEl.setAttribute("aria-label", t(enrollment ? "sharing.setPassword" : "vault.password"));
+      text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
+        password = value;
+        checklist?.update(value);
       });
-    if (enrollment) this.row("synch-connect-field")
-      .setName(t("vault.confirmPassword"))
-      .addText((text) => {
+      submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
+      attachPasswordVisibilityToggle(passwordRow, text.inputEl);
+    });
+    if (enrollment) {
+      checklist = createPasswordRulesChecklist(this.bodyEl);
+      const confirmRow = this.row("synch-connect-field")
+        .setName(t("vault.confirmPassword"));
+      confirmRow.addText((text) => {
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "new-password";
         text.inputEl.setAttribute("aria-label", t("vault.confirmPassword"));
         text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => { confirmation = value; });
         submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
+        attachPasswordVisibilityToggle(confirmRow, text.inputEl);
       });
+    }
     submitButton = this.primary(t(enrollment ? "vault.saveAndConnect" : "vault.connect"), submit);
   }
 }

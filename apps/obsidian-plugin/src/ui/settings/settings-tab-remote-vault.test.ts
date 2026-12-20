@@ -84,11 +84,25 @@ describe("SynchSettingTab remote vault settings", () => {
     openConnectedSettingsTab();
 
     expect(getSettingNames()).toContain(t("vault.manage"));
+    expect(getSettingNames()).toContain(t("vault.changePassword"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
     expect(buttonTexts()).toContain(t("vault.manageRemote"));
+    expect(buttonTexts()).toContain(t("vault.changePassword"));
     expect(buttonTexts()).toContain(t("sync.disconnect"));
     expect(getSettingNames()).toContain(t("deleted.header"));
     expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
+  });
+
+  it("opens vault password rotation from settings for connected vaults", async () => {
+    const changeVaultPassword = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getOrganizationRole: () => "member",
+      changeVaultPassword,
+    });
+
+    expect(getSettingNames()).toContain(t("vault.changePassword"));
+    await findButton(t("vault.changePassword"))?.click();
+    expect(changeVaultPassword).toHaveBeenCalledOnce();
   });
 
   it("shows an empty deleted files modal", async () => {

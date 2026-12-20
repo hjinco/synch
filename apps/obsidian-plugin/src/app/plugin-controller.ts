@@ -7,7 +7,9 @@ import {
   isReservedSyncPath,
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
+import { unwrapRemoteVaultKeyWithPassword } from "@synch/vault-crypto";
 import { SharingModal } from "../ui/sharing/sharing-modal";
+import { openChangeVaultPasswordModal } from "../ui/remote-vault/change-password-modal";
 import type { PresenceSelection, UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
 
@@ -842,6 +844,81 @@ export class SynchPluginController implements SynchSettingsController {
         openExternalUrl(url.toString());
       }).open();
     } catch (error) { this.notifyError(error, "error.vaultConnection"); }
+  }
+
+  async changeVaultPassword(): Promise<void> {
+    const vaultId = this.remoteVaultManager.getActiveSession()?.summary.vaultId ?? this.connectedVaultId();
+    if (!vaultId) {
+      return;
+    }
+
+    try {
+      const apiBaseUrl = this.getApiBaseUrl();
+      const token = this.authManager.getAuthSessionToken();
+      const { manager, isCurrentAccount } = await this.createVaultAccessContext();
+      const remoteVaultClient = new RemoteVaultClient(defaultHttpClient);
+
+      const changed = await openChangeVaultPasswordModal(
+        this.plugin.app,
+        async ({ currentPassword, newPassword, confirmPassword }) => {
+          if (!isCurrentAccount()) {
+            throw new Error(t("sharing.accountChanged"));
+          }
+
+          const bootstrap = await remoteVaultClient.getRemoteVaultBootstrap(
+            apiBaseUrl,
+            token,
+            vaultId,
+          );
+          const wrapper =
+            bootstrap.wrappers.find(
+              (candidate) =>
+                candidate.kind === "password" &&
+                candidate.revokedAt === null &&
+                candidate.keyVersion === bootstrap.vault.activeKeyVersion &&
+                candidate.userId === manager.userId,
+            ) ??
+            bootstrap.wrappers.find(
+              (candidate) =>
+                candidate.kind === "password" &&
+                candidate.revokedAt === null &&
+                candidate.keyVersion === bootstrap.vault.activeKeyVersion,
+            ) ??
+            bootstrap.wrappers.find(
+              (candidate) => candidate.kind === "password" && candidate.revokedAt === null,
+            );
+          if (!wrapper) {
+            throw new Error("No active password wrapper found for this vault.");
+          }
+
+          let key: Uint8Array;
+          try {
+            key = await unwrapRemoteVaultKeyWithPassword(currentPassword, wrapper.envelope, {
+              vaultId,
+              userId: manager.userId,
+            });
+          } catch (error) {
+            if (error instanceof DOMException && error.name === "OperationError") {
+              // eslint-disable-next-line preserve-caught-error -- Keep the Web Crypto error out of user-facing diagnostics.
+              throw new Error(t("vault.currentPasswordIncorrect"));
+            }
+            throw error;
+          }
+
+          try {
+            await manager.changePassword(vaultId, key, newPassword, confirmPassword);
+          } finally {
+            key.fill(0);
+          }
+        },
+      );
+
+      if (changed) {
+        new Notice(t("vault.passwordChanged"));
+      }
+    } catch (error) {
+      this.notifyError(error, "error.vaultConnection");
+    }
   }
 
   openRemoteVaultManagementPage(): void {

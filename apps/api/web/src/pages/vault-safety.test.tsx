@@ -5,20 +5,33 @@ import type { Translator } from "../lib/i18n";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VaultsPage } from "./vaults";
-import { CreateVaultDialog, DeleteVaultDialog } from "../components/vault-dialogs";
+import {
+  ChangeVaultPasswordDialog,
+  CreateVaultDialog,
+  DeleteVaultDialog,
+} from "../components/vault-dialogs";
 import { translator } from "../lib/i18n";
 import { session, organization, json, useFlowFetch } from "./flow-fixtures";
+import { evaluateVaultPasswordRules } from "../../../../../packages/vault-crypto/src/password-policy";
 
 const fetchMock = useFlowFetch();
 
 const cryptoMock = vi.hoisted(() => ({
+  evaluateVaultPasswordRules: vi.fn(),
   validateVaultPassword: vi.fn(),
   createPasswordWrappedRemoteVaultKey: vi.fn(),
+  unwrapRemoteVaultKeyWithPassword: vi.fn(),
+  wrapRemoteVaultKeyWithPassword: vi.fn(),
 }));
 vi.mock("../../vendor/vault-crypto.js", () => cryptoMock);
 beforeEach(() => {
+  cryptoMock.evaluateVaultPasswordRules
+    .mockReset()
+    .mockImplementation(evaluateVaultPasswordRules);
   cryptoMock.validateVaultPassword.mockReset().mockReturnValue({ ok: true });
   cryptoMock.createPasswordWrappedRemoteVaultKey.mockReset();
+  cryptoMock.unwrapRemoteVaultKeyWithPassword.mockReset();
+  cryptoMock.wrapRemoteVaultKeyWithPassword.mockReset();
 });
 
 function SwitchingVaults({ t }: { t: Translator<"vaults"> }) {
@@ -214,8 +227,8 @@ describe("vault safety", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(actions));
     await userEvent.keyboard("{ArrowDown}");
-    const deleteItem = await screen.findByRole("menuitem", { name: "Delete" });
-    await waitFor(() => expect(document.activeElement).toBe(deleteItem));
+    const changePasswordItem = await screen.findByRole("menuitem", { name: "Change vault password" });
+    await waitFor(() => expect(document.activeElement).toBe(changePasswordItem));
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(actions.getAttribute("aria-expanded")).toBe("false"));
     await waitFor(() => expect(document.activeElement).toBe(actions));
@@ -235,5 +248,167 @@ describe("vault safety", () => {
     });
     await screen.findByRole("dialog", { name: "Connect “New team vault” in Obsidian" });
     expect(screen.getByText(/select “New team vault”/)).toBeTruthy();
+  });
+
+  it("shows visibility toggles, live seven-rule checklist, and solo warning in CreateVaultDialog", async () => {
+    render(
+      <CreateVaultDialog
+        organizationId="org-1"
+        t={await translator("vaults", "en")}
+        onClose={() => {}}
+        onSuccess={() => {}}
+      />,
+    );
+    const user = userEvent.setup();
+    const passwordInput = screen.getByLabelText("Vault password") as HTMLInputElement;
+    const confirmInput = screen.getByLabelText("Confirm vault password") as HTMLInputElement;
+    const rulesList = screen.getByRole("list", { name: "Password requirements" });
+    const ruleItems = within(rulesList).getAllByRole("listitem");
+
+    expect(ruleItems).toHaveLength(7);
+    expect(passwordInput.type).toBe("password");
+    expect(confirmInput.type).toBe("password");
+    expect(
+      screen.getByText(/Solo vault: If you forget this password, it cannot be reset/),
+    ).toBeTruthy();
+
+    const toggles = screen.getAllByRole("button", { name: "Show password" });
+    expect(toggles).toHaveLength(2);
+    await user.click(toggles[0]);
+    expect(passwordInput.type).toBe("text");
+    expect(screen.getByRole("button", { name: "Hide password" }).getAttribute("aria-pressed")).toBe("true");
+
+    await user.type(passwordInput, "short");
+    await waitFor(() => {
+      expect(rulesList.querySelector('[data-rule="min_length"]')?.getAttribute("data-passed")).toBe("false");
+      expect(rulesList.querySelector('[data-rule="required"]')?.getAttribute("data-passed")).toBe("true");
+    });
+
+    await user.clear(passwordInput);
+    await user.type(passwordInput, "cedar-river-49-lamp");
+    await waitFor(() => {
+      for (const item of within(rulesList).getAllByRole("listitem")) {
+        expect(item.getAttribute("data-passed")).toBe("true");
+      }
+    });
+  });
+
+  it("rotates an existing vault password without replacing the vault key and zeroes the buffer", async () => {
+    const existingEnvelope = { version: 2, keyVersion: 1, wrap: { ciphertext: "old" } };
+    const rewrappedEnvelope = { version: 2, keyVersion: 1, wrap: { ciphertext: "new" } };
+    const rawKey = new Uint8Array([9, 8, 7]);
+    cryptoMock.unwrapRemoteVaultKeyWithPassword.mockResolvedValue(rawKey);
+    cryptoMock.wrapRemoteVaultKeyWithPassword.mockResolvedValue(rewrappedEnvelope);
+    fetchMock
+      .mockResolvedValueOnce(
+        json({
+          vault: { id: "vault-1", activeKeyVersion: 1 },
+          wrappers: [
+            {
+              id: "wrap-1",
+              keyVersion: 1,
+              kind: "password",
+              userId: "user-1",
+              envelope: existingEnvelope,
+              revokedAt: null,
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(json({ wrapper: { id: "wrap-2" } }));
+
+    const success = vi.fn();
+    render(
+      <ChangeVaultPasswordDialog
+        vault={{
+          id: "vault-1",
+          name: "Personal",
+          organizationId: "org-1",
+          createdAt: "2026-01-01",
+        }}
+        userId="user-1"
+        t={await translator("vaults", "en")}
+        onClose={() => {}}
+        onSuccess={success}
+      />,
+    );
+
+    const user = userEvent.setup();
+    expect(screen.getAllByRole("button", { name: "Show password" })).toHaveLength(3);
+    expect(within(screen.getByRole("list", { name: "Password requirements" })).getAllByRole("listitem")).toHaveLength(7);
+
+    await user.type(screen.getByLabelText("Current password"), "old-vault-passphrase");
+    await user.type(screen.getByLabelText("New vault password"), "cedar-river-49-lamp");
+    await user.type(screen.getByLabelText("Confirm new password"), "cedar-river-49-lamp");
+    await user.click(screen.getByRole("button", { name: "Update password" }));
+
+    await waitFor(() => expect(success).toHaveBeenCalledWith("Personal"));
+    expect(cryptoMock.unwrapRemoteVaultKeyWithPassword).toHaveBeenCalledWith(
+      "old-vault-passphrase",
+      existingEnvelope,
+      { vaultId: "vault-1", userId: "user-1" },
+    );
+    expect(cryptoMock.wrapRemoteVaultKeyWithPassword).toHaveBeenCalledWith(
+      "cedar-river-49-lamp",
+      rawKey,
+      { binding: { vaultId: "vault-1", userId: "user-1" } },
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(requestUrl(fetchMock.mock.calls[0][0])).toBe("/v1/vaults/vault-1/bootstrap");
+    expect(requestUrl(fetchMock.mock.calls[1][0])).toBe("/v1/vaults/vault-1/password-wrapper");
+    expect(fetchMock.mock.calls[1][1]?.method).toBe("PUT");
+    expect(jsonBody(fetchMock.mock.calls[1][1]?.body)).toEqual({
+      envelope: rewrappedEnvelope,
+    });
+    expect([...rawKey]).toEqual([0, 0, 0]);
+  });
+
+  it("reports an incorrect current password during rotation without uploading", async () => {
+    const existingEnvelope = { version: 2, keyVersion: 1, wrap: { ciphertext: "old" } };
+    cryptoMock.unwrapRemoteVaultKeyWithPassword.mockRejectedValue(
+      new DOMException("Decryption failed", "OperationError"),
+    );
+    fetchMock.mockResolvedValueOnce(
+      json({
+        vault: { id: "vault-1", activeKeyVersion: 1 },
+        wrappers: [
+          {
+            id: "wrap-1",
+            keyVersion: 1,
+            kind: "password",
+            userId: "user-1",
+            envelope: existingEnvelope,
+            revokedAt: null,
+          },
+        ],
+      }),
+    );
+
+    const success = vi.fn();
+    render(
+      <ChangeVaultPasswordDialog
+        vault={{
+          id: "vault-1",
+          name: "Personal",
+          organizationId: "org-1",
+          createdAt: "2026-01-01",
+        }}
+        userId="user-1"
+        t={await translator("vaults", "en")}
+        onClose={() => {}}
+        onSuccess={success}
+      />,
+    );
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Current password"), "wrong-current-password");
+    await user.type(screen.getByLabelText("New vault password"), "cedar-river-49-lamp");
+    await user.type(screen.getByLabelText("Confirm new password"), "cedar-river-49-lamp");
+    await user.click(screen.getByRole("button", { name: "Update password" }));
+
+    await screen.findByText("Current password is incorrect.");
+    expect(cryptoMock.wrapRemoteVaultKeyWithPassword).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(success).not.toHaveBeenCalled();
   });
 });
