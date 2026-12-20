@@ -1,5 +1,6 @@
 import { App, ConfirmationModal, Setting } from "obsidian";
 
+import { openExternalUrl } from "../../adapters/external-browser";
 import { formatVaultPasswordValidationError, t } from "../../i18n";
 import {
   createFormErrorRegion,
@@ -12,6 +13,14 @@ import type {
   CreateRemoteVaultInput,
 } from "@synch/sync-client/remote";
 import { validateVaultPassword } from "@synch/vault-crypto";
+
+export async function openVaultLimitModal(
+  app: App,
+  options: { message: string; billingUrl?: string | null },
+): Promise<void> {
+  const modal = new VaultLimitModal(app, options);
+  await modal.openAndWait();
+}
 
 export async function openCreateRemoteVaultModal(
   app: App,
@@ -248,6 +257,53 @@ class ConfirmCreateRemoteVaultBackupModal extends ConfirmationModal {
   onClose(): void {
     this.contentEl.empty();
     this.resolver?.(this.confirmed);
+    this.resolver = null;
+  }
+}
+
+class VaultLimitModal extends ConfirmationModal {
+  private resolver: (() => void) | null = null;
+
+  constructor(
+    app: App,
+    private readonly options: { message: string; billingUrl?: string | null },
+  ) {
+    super(app);
+  }
+
+  async openAndWait(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      this.resolver = resolve;
+      this.open();
+    });
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    this.setTitle(t("vault.limitReachedHeader"));
+    contentEl.createEl("p", {
+      cls: "synch-modal-hint",
+      text: this.options.message,
+    });
+
+    this.addCancelButton(t("close"));
+
+    const billingUrl = this.options.billingUrl;
+    if (billingUrl) {
+      this.addButton((button) => {
+        button
+          .setButtonText(t("subscription.upgrade"))
+          .setCta()
+          .onClick(() => {
+            openExternalUrl(billingUrl);
+          });
+      });
+    }
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+    this.resolver?.();
     this.resolver = null;
   }
 }

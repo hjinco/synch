@@ -222,8 +222,25 @@ export function buildSynchSettingDefinitions(
     });
   }
 
+  const organizationRole = controller.getOrganizationRole();
+  const isBillingManager = isBillingManagerRole(organizationRole);
+  const showSubscription =
+    isOfficialCloud &&
+    (hasConnectedRemoteVault
+      ? isBillingManager
+      : organizationRole === null || isBillingManager);
+
   // Onboarding follows the current connection state, including after disconnect.
   if (!hasConnectedRemoteVault) {
+    if (showSubscription) {
+      definitions.push({
+        name: t("subscription.label"),
+        render: (setting) => {
+          void controller.ensureSubscriptionStatusCheck();
+          populateSubscriptionSetting(setting, controller, requestRefresh);
+        },
+      });
+    }
     definitions.push({
       name: t("authentication"),
       aliases: [t("auth.signOut")],
@@ -268,10 +285,7 @@ export function buildSynchSettingDefinitions(
     ],
   });
 
-  const organizationRole = controller.getOrganizationRole();
-  const isBillingManager = isBillingManagerRole(organizationRole);
-
-  if (isOfficialCloud && isBillingManager) {
+  if (showSubscription) {
     definitions.push({
       name: t("subscription.label"),
       render: (setting) => {

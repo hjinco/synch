@@ -1,8 +1,8 @@
 import type { Plugin } from "obsidian";
 
-import { getSynchLocale, type SynchErrorContextKey } from "../../i18n";
+import { getSynchLocale, t, type SynchErrorContextKey } from "../../i18n";
 import { openExternalUrl } from "../../adapters/external-browser";
-import { openCreateRemoteVaultModal } from "./remote-vault-modals";
+import { openCreateRemoteVaultModal, openVaultLimitModal } from "./remote-vault-modals";
 import { hasExistingVaultFiles } from "../../adapters/local-vault-content";
 import { ConnectVaultFlow, type VaultAccessContext } from "./connect-vault-flow";
 import { openConnectVaultModal } from "./connect-vault-modal";
@@ -47,10 +47,42 @@ export class SynchRemoteVaultController {
       }
 
       const organizations = await this.deps.remoteVaultManager.listCreatableOrganizations();
+      let creatableOrganizations = organizations;
+      if (organizations.some((org) => (org.plan?.limits.syncedVaults ?? 0) > 0)) {
+        const remoteVaults = await this.deps.remoteVaultManager.listRemoteVaults();
+        const vaultCountByOrganization = new Map<string, number>();
+        for (const vault of remoteVaults) {
+          vaultCountByOrganization.set(
+            vault.organizationId,
+            (vaultCountByOrganization.get(vault.organizationId) ?? 0) + 1,
+          );
+        }
+        creatableOrganizations = organizations.filter((org) => {
+          const limit = org.plan?.limits.syncedVaults ?? 0;
+          return limit <= 0 || (vaultCountByOrganization.get(org.id) ?? 0) < limit;
+        });
+
+        if (creatableOrganizations.length === 0) {
+          const primaryOrg = organizations.find((org) => Boolean(org.billingUrl)) ?? organizations[0];
+          const billingUrl = primaryOrg?.billingUrl
+            ? localizeBillingUrl(primaryOrg.billingUrl, getSynchLocale())
+            : null;
+          const message =
+            organizations.length === 1 && primaryOrg?.plan
+              ? t("vault.limitReachedDesc", {
+                  plan: primaryOrg.plan.name,
+                  limit: primaryOrg.plan.limits.syncedVaults,
+                })
+              : t("vault.limitReachedMultiOrgDesc");
+          await openVaultLimitModal(this.deps.plugin.app, { message, billingUrl });
+          return;
+        }
+      }
+
       const input = await openCreateRemoteVaultModal(
         this.deps.plugin.app,
         getLocalVaultName(this.deps.plugin.app),
-        organizations,
+        creatableOrganizations,
       );
       if (!input) {
         return;
@@ -130,4 +162,12 @@ export class SynchRemoteVaultController {
       await this.deps.resetSyncConnection();
     }
   }
+}
+
+function localizeBillingUrl(billingUrl: string, locale: string): string {
+  const url = new URL(billingUrl);
+  if (locale !== "en") {
+    url.pathname = `/${locale}/billing`;
+  }
+  return url.toString();
 }
