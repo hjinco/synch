@@ -15,7 +15,7 @@ import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  Notice, createMockPlugin, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
+  Notice, createMockPlugin, findLatestButton, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
 } from "./test-stubs/obsidian";
 import type { SynchSettingTab } from "./ui/settings/settings-tab";
 
@@ -405,7 +405,9 @@ it.each(["https://api.synch.run", "https://self-hosted.example.org"])(
       await app.noticeHidden;
       expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({ name: t("sync.paused") }));
       const disconnect = app.commands.get("disconnect-vault")!.callback!;
-      await disconnect();
+      const pendingDisconnect = disconnect();
+      await findLatestButton(t("vault.disconnect"))?.click();
+      await pendingDisconnect;
       expect(app.settings.getSettingDefinitions()).toContainEqual(expect.objectContaining({
         name: t("sync.label"), aliases: [t("vault.create"), t("vault.connect")],
       }));
