@@ -80,8 +80,7 @@ change reaches `main` before the release commit, start a new deployment.
 
 A release commit can exist even if deployment fails. The workflow publishes
 the image and advances the Cloudflare self-host branch `api-latest` only
-after deployment, D1 migrations and the Docker upgrade check succeed. If you select `defer_migrations`, run the deployment again with that
-option cleared to apply migrations and publish.
+after deployment, D1 migrations and the Docker upgrade check succeed.
 
 **API CI** still tests Docker upgrades on API changes. To try a commit before
 publication, check it out and run `docker compose up -d --build` from `apps/api`.
@@ -111,7 +110,7 @@ or a missing commit image for an existing Git release stops publication.
 
 ## First publication
 
-1. Run **Deploy API** on `main` with `defer_migrations` cleared.
+1. Run **Deploy API** on `main`.
 2. Open the `synch-api` package settings under the `hjinco` GitHub account and
    set **Change visibility → Public**. GHCR packages are private on first
    publication even when the source repository is public. If the package
