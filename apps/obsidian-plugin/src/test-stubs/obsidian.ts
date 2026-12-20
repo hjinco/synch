@@ -28,6 +28,7 @@ interface CreatedElementRecord {
 
 interface StoredElementRecord extends CreatedElementRecord {
   removed: boolean;
+  element: MockElement;
 }
 
 interface MarkdownRenderCall {
@@ -74,9 +75,11 @@ class MockElement {
       classes: [],
       attributes: {},
       removed: false,
+      element: null as unknown as MockElement,
     };
-    createdElements.push(record);
     const element = new MockElement(record);
+    record.element = element;
+    createdElements.push(record);
     if (options?.cls) {
       element.addClass(options.cls);
     }
@@ -111,12 +114,19 @@ class MockElement {
     callbacks.push(callback);
     this.eventListeners.set(name, callbacks);
   }
+
+  click(): void {
+    for (const callback of this.eventListeners.get("click") ?? []) {
+      callback();
+    }
+  }
 }
 
 export class MockButtonComponent {
   buttonEl = Object.assign(new MockSettingElement(), { click: () => { void this.click(); } });
   text = "";
   disabled = false;
+  cta = false;
   private clickCallback: (() => void | Promise<void>) | null = null;
 
   setButtonText(value: string): this {
@@ -125,6 +135,7 @@ export class MockButtonComponent {
   }
 
   setCta(): this {
+    this.cta = true;
     return this;
   }
 
@@ -684,7 +695,7 @@ export function getCreatedElementTexts(): string[] {
   return [...createdElementTexts];
 }
 
-export function getCreatedElements(): CreatedElementRecord[] {
+export function getCreatedElements(): Array<CreatedElementRecord & { click: () => void }> {
   return createdElements
     .filter((element) => !element.removed)
     .map((element) => ({
@@ -692,6 +703,7 @@ export function getCreatedElements(): CreatedElementRecord[] {
       text: element.text,
       classes: [...element.classes],
       attributes: { ...element.attributes },
+      click: () => element.element.click(),
     }));
 }
 

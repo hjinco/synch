@@ -1,8 +1,17 @@
-import { Notice, setIcon, setTooltip, Setting } from "obsidian";
+import { App, ButtonComponent, Notice, setIcon, setTooltip, Setting } from "obsidian";
+import { isStorageFullStatus } from "../../../adapters/storage-warning";
+import { getServerDeployment } from "../../../config";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
-import type { SynchBlockedSyncFile, SynchStorageDisplayState } from "../../contracts";
-import { formatStorageDescription, formatSyncDescription, getStoragePercent, shouldShowSyncSpinner } from "../format";
+import type { SynchBlockedSyncFile, SynchStorageDisplayState, SynchStorageStatus } from "../../contracts";
+import {
+  formatStorageDescription,
+  formatSyncDescription,
+  getStoragePercent,
+  isBillingManagerRole,
+  shouldShowSyncSpinner,
+} from "../format";
+import { openDeletedFilesModal } from "./remote-vault";
 import {
   BlockedFileWarningControls,
   ProgressBarControl,
@@ -118,31 +127,128 @@ export function populateSyncStatusSetting(
 
 export function populateStorageStatusSetting(
   storageSetting: Setting,
+  app: App,
   controller: SynchSettingsController,
+  refresh: RefreshSettings,
 ): StorageRowSettingControls {
+  let storageProgressBar: ProgressBarControl | null = null;
+  let actionButtons: ButtonComponent[] = [];
+  let resumeButton: ButtonComponent | null = null;
+  let actionSignature = "";
+
+  const formatRowDescription = (
+    storageStatus: SynchStorageStatus | null,
+    storageDisplayState: SynchStorageDisplayState,
+  ): string => {
+    const base = formatStorageDescription(storageStatus, storageDisplayState);
+    const isOfficialCloud =
+      getServerDeployment(controller.getApiBaseUrl()) === "official_cloud";
+    const isBillingManager = isBillingManagerRole(controller.getOrganizationRole());
+    if (storageDisplayState !== "normal" && isOfficialCloud && !isBillingManager) {
+      return `${base} ${t("storage.askAdminToUpgrade")}`;
+    }
+    return base;
+  };
+
+  const syncActionButtons = (
+    storageStatus: SynchStorageStatus | null,
+    storageDisplayState: SynchStorageDisplayState,
+  ): void => {
+    const showActions = storageDisplayState !== "normal";
+    const isOfficialCloud =
+      getServerDeployment(controller.getApiBaseUrl()) === "official_cloud";
+    const canUpgrade =
+      showActions &&
+      isOfficialCloud &&
+      isBillingManagerRole(controller.getOrganizationRole());
+    const showDeletedFiles = showActions;
+    const showResumeSync =
+      storageDisplayState === "needs_more_storage" ||
+      (showActions && !controller.isSyncEnabled());
+    const isOverLimit = storageStatus !== null && isStorageFullStatus(storageStatus);
+
+    const nextSignature = `${canUpgrade}:${showDeletedFiles}:${showResumeSync}`;
+    if (nextSignature !== actionSignature) {
+      for (const button of actionButtons) {
+        button.buttonEl.remove();
+      }
+      actionButtons = [];
+      resumeButton = null;
+      actionSignature = nextSignature;
+
+      if (canUpgrade) {
+        storageSetting.addButton((button) => {
+          button
+            .setButtonText(t("subscription.upgrade"))
+            .setCta()
+            .onClick(() => {
+              controller.openUpgradePage();
+            });
+          actionButtons.push(button);
+        });
+      }
+
+      if (showDeletedFiles) {
+        storageSetting.addButton((button) => {
+          button
+            .setButtonText(t("storage.deletedFiles"))
+            .onClick(() => {
+              openDeletedFilesModal(app, controller, refresh);
+            });
+          actionButtons.push(button);
+        });
+      }
+
+      if (showResumeSync) {
+        storageSetting.addButton((button) => {
+          button
+            .setButtonText(t("storage.resumeSync"))
+            .setDisabled(isOverLimit)
+            .onClick(async () => {
+              try {
+                if (controller.isSyncEnabled()) {
+                  await controller.syncNow();
+                } else {
+                  await controller.setSyncEnabled(true);
+                }
+              } catch {
+                new Notice(t("error.autoSyncResume"));
+              }
+            });
+          actionButtons.push(button);
+          resumeButton = button;
+        });
+      }
+      return;
+    }
+
+    resumeButton?.setDisabled(isOverLimit);
+  };
+
   const storageStatus = controller.getStorageStatus();
   const storageDisplayState = controller.getStorageDisplayState();
-  let storageProgressBar: ProgressBarControl | null = null;
   storageSetting
     .setName(t("storage.label"))
-    .setDesc(formatStorageDescription(storageStatus, storageDisplayState))
+    .setDesc(formatRowDescription(storageStatus, storageDisplayState))
     .addProgressBar((progressBar) => {
       storageProgressBar = progressBar;
       progressBar.setValue(storageStatus ? getStoragePercent(storageStatus) : 0);
     });
   applyStorageDisplayState(storageSetting, storageDisplayState);
+  syncActionButtons(storageStatus, storageDisplayState);
 
   return {
     refreshStorageStatus(): void {
       const nextStorageStatus = controller.getStorageStatus();
       const nextStorageDisplayState = controller.getStorageDisplayState();
       storageSetting.setDesc(
-        formatStorageDescription(nextStorageStatus, nextStorageDisplayState),
+        formatRowDescription(nextStorageStatus, nextStorageDisplayState),
       );
       storageProgressBar?.setValue(
         nextStorageStatus ? getStoragePercent(nextStorageStatus) : 0,
       );
       applyStorageDisplayState(storageSetting, nextStorageDisplayState);
+      syncActionButtons(nextStorageStatus, nextStorageDisplayState);
     },
   };
 }
@@ -151,6 +257,10 @@ function applyStorageDisplayState(
   storageSetting: Setting,
   storageDisplayState: SynchStorageDisplayState,
 ): void {
+  storageSetting.settingEl.toggleClass(
+    "synch-storage-approaching",
+    storageDisplayState === "approaching_limit",
+  );
   storageSetting.settingEl.toggleClass(
     "synch-storage-warning",
     storageDisplayState === "near_limit",

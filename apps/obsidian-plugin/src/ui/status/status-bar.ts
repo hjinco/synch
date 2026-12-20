@@ -90,10 +90,13 @@ export function updateStatusAttributes(element: HTMLElement, source: SynchStatus
   const hasStorageWarning = storage !== "normal";
   const label = storage === "needs_more_storage"
     ? t("storage.needsMore")
-    : hasStorageWarning
+    : storage === "near_limit"
       ? t("status.storageAlmostFull")
-      : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
+      : storage === "approaching_limit"
+        ? t("status.storageApproachingLimit")
+        : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
 
+  element.toggleClass("synch-status-storage-approaching", storage === "approaching_limit");
   element.toggleClass("synch-status-storage-warning", storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", storage === "needs_more_storage");
   element.setAttribute("aria-label", label);

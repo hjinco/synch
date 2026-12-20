@@ -34,12 +34,115 @@
   padding-inline: 0;
 }
 
+.synch-storage-approaching,
+.synch-storage-warning,
+.synch-storage-needs-more {
+  align-items: stretch;
+  border-radius: var(--radius-m);
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-block: 0.5rem;
+  padding: 1rem;
+}
+
+.synch-storage-approaching {
+  background: rgba(var(--color-yellow-rgb), 0.08);
+  border: 1px solid rgba(var(--color-yellow-rgb), 0.25);
+}
+
+.synch-storage-warning {
+  background: rgba(var(--color-orange-rgb), 0.12);
+  border: 1px solid rgba(var(--color-orange-rgb), 0.35);
+}
+
+.synch-storage-needs-more {
+  background: rgba(var(--color-red-rgb), 0.12);
+  border: 1px solid rgba(var(--color-red-rgb), 0.35);
+}
+
+.synch-storage-approaching .setting-item-info,
+.synch-storage-warning .setting-item-info,
+.synch-storage-needs-more .setting-item-info {
+  margin-inline-end: 0;
+  width: 100%;
+}
+
+.synch-storage-approaching .setting-item-control,
+.synch-storage-warning .setting-item-control,
+.synch-storage-needs-more .setting-item-control {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.synch-storage-approaching .setting-item-control progress,
+.synch-storage-warning .setting-item-control progress,
+.synch-storage-needs-more .setting-item-control progress {
+  appearance: none;
+  flex: 1 0 100%;
+  height: 0.5rem;
+  width: 100%;
+}
+
+.synch-storage-approaching .setting-item-control progress::-webkit-progress-bar,
+.synch-storage-warning .setting-item-control progress::-webkit-progress-bar,
+.synch-storage-needs-more .setting-item-control progress::-webkit-progress-bar {
+  background: var(--background-modifier-border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.synch-storage-approaching .setting-item-control progress {
+  accent-color: var(--color-yellow);
+}
+
+.synch-storage-approaching .setting-item-control progress::-webkit-progress-value {
+  background: var(--color-yellow);
+  border-radius: 999px;
+}
+
+.synch-storage-warning .setting-item-control progress {
+  accent-color: var(--text-warning);
+}
+
+.synch-storage-warning .setting-item-control progress::-webkit-progress-value {
+  background: var(--text-warning);
+  border-radius: 999px;
+}
+
+.synch-storage-needs-more .setting-item-control progress {
+  accent-color: var(--text-error);
+}
+
+.synch-storage-needs-more .setting-item-control progress::-webkit-progress-value {
+  background: var(--text-error);
+  border-radius: 999px;
+}
+
+.synch-storage-approaching .setting-item-description {
+  color: var(--text-warning);
+}
+
 .synch-storage-warning .setting-item-description {
   color: var(--text-warning);
 }
 
 .synch-storage-needs-more .setting-item-description {
   color: var(--text-error);
+}
+
+.synch-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.synch-notice-action {
+  font-size: var(--font-ui-small);
+  height: auto;
+  padding: 0.3rem 0.65rem;
 }
 
 .synch-status-bar {
@@ -61,6 +164,7 @@
   color: var(--text-error);
 }
 
+.synch-status-bar.synch-status-storage-approaching,
 .synch-status-bar.synch-status-storage-warning {
   color: var(--text-warning);
 }
@@ -107,6 +211,7 @@
   display: none;
 }
 
+.synch-mobile-status-indicator.synch-status-storage-approaching,
 .synch-mobile-status-indicator.synch-status-storage-warning {
   color: var(--text-warning);
 }

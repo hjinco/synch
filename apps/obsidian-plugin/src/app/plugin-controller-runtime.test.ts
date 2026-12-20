@@ -6,7 +6,7 @@ import { t } from "../i18n";
 import { SYNCH_SETTINGS_KEY } from "../settings/schema";
 import { createPeer } from "../../test/sync-peer";
 import { createTestPlugin } from "../test-support/test-plugin";
-import { getNotices, resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
+import { getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
 import { createConnectedPlugin, sessionResponse, startPluginController, storedConnection } from "./__tests__/readiness-helpers";
 
 afterEach(() => {
@@ -197,8 +197,24 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
   peer.hello.resolve();
   peer.page.resolve();
   try {
+    const openedSettings: string[] = [];
+    (plugin.app as unknown as { setting?: { open: () => void; openTabById: (id: string) => void } }).setting = {
+      open: () => openedSettings.push("open"),
+      openTabById: (id) => openedSettings.push(id),
+    };
     await controller.ensureAutoSyncState();
     expect(getNotices().map(notice => notice.message)).toContain(t("storage.quotaExceeded"));
+    const openSettingsAction = getCreatedElements().find(
+      (element) => element.tag === "button" && element.text === t("storage.openSettings"),
+    );
+    expect(openSettingsAction).toBeDefined();
+    expect(
+      getCreatedElements().find(
+        (element) => element.tag === "button" && element.text === t("subscription.upgrade"),
+      ),
+    ).toBeUndefined();
+    openSettingsAction?.click();
+    expect(openedSettings).toEqual(["open", plugin.manifest.id]);
     expect(controller.getStorageDisplayState()).toBe("needs_more_storage");
     expect(visibleSyncSettings).toContain(false);
     expect(upload).toHaveBeenCalledOnce();
@@ -211,6 +227,32 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
     expect(controller.getSyncState()).toBe("up_to_date");
     expect(upload).toHaveBeenCalledTimes(2);
     expect(controller.getStorageDisplayState()).toBe("normal");
+  } finally { await controller.stop(); }
+});
+
+it("includes an Upgrade button in the over-quota notice for official cloud billing managers", async () => {
+  let switchToOfficialCloud = () => {};
+  const upload = vi.fn(() => {
+    switchToOfficialCloud();
+    return { status: 413, json: { error: "quota_exceeded" } };
+  });
+  const { controller, peer } = await openVault({ note: "offline edit", upload });
+  const openUpgradePage = vi.spyOn(controller, "openUpgradePage").mockImplementation(() => {});
+  switchToOfficialCloud = () => {
+    vi.spyOn(controller, "getApiBaseUrl").mockReturnValue("https://api.synch.run");
+  };
+  vi.spyOn(controller, "getOrganizationRole").mockReturnValue("admin");
+  peer.hello.resolve();
+  peer.page.resolve();
+  try {
+    await controller.ensureAutoSyncState();
+    expect(getNotices().map((notice) => notice.message)).toContain(t("storage.quotaExceeded"));
+    const upgradeAction = getCreatedElements().find(
+      (element) => element.tag === "button" && element.text === t("subscription.upgrade"),
+    );
+    expect(upgradeAction).toBeDefined();
+    upgradeAction?.click();
+    expect(openUpgradePage).toHaveBeenCalledTimes(1);
   } finally { await controller.stop(); }
 });
 

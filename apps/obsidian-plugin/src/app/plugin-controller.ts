@@ -34,6 +34,7 @@ import {
   RemoteVaultManager,
 } from "@synch/sync-client/remote";
 
+import { getServerDeployment } from "../config";
 import { getSynchLocale, t, type SynchErrorContextKey } from "../i18n";
 import { formatSynchErrorNotice } from "./status/error-notices";
 import { formatAuthNotice, formatAuthStatusLabel } from "./status/auth-status-label";
@@ -80,6 +81,8 @@ import { SyncController } from "./sync-controller";
 import type { PresenceRelay } from "../ui/presence/presence-relay";
 
 import { getStorageDisplayState as resolveStorageDisplayState } from "../adapters/storage-warning";
+import { isBillingManagerRole } from "../ui/settings/format";
+import { openSynchSettings } from "../ui/status/status-bar";
 
 export interface SynchPluginControllerDeps {
   plugin: Plugin;
@@ -235,7 +238,7 @@ export class SynchPluginController implements SynchSettingsController {
       this.needsMoreStorage = true;
       await this.pauseAfterSyncError();
       this.emitUiEvent({ type: "storage-status-changed" });
-      new Notice(t("storage.quotaExceeded"));
+      this.showStorageQuotaExceededNotice();
     },
     onRemoteVaultUnavailable: async (error) => {
       this.clearStorageIssue();
@@ -936,7 +939,11 @@ export class SynchPluginController implements SynchSettingsController {
   async purgeDeletedFiles(
     files: SynchDeletedFile[],
   ): Promise<SynchDeletedFilesPurgeResult> {
-    return await this.versionHistoryController.purgeDeletedFiles(files);
+    const result = await this.versionHistoryController.purgeDeletedFiles(files);
+    if (result.purged > 0) {
+      this.syncController.watchStorageStatus();
+    }
+    return result;
   }
 
   finishVersionHistoryStartup(): void {
@@ -963,6 +970,34 @@ export class SynchPluginController implements SynchSettingsController {
 
   private notifyError(error: unknown, contextKey: SynchErrorContextKey): void {
     new Notice(formatSynchErrorNotice(error, contextKey));
+  }
+
+  private showStorageQuotaExceededNotice(): void {
+    const notice = new Notice(t("storage.quotaExceeded"), 0);
+    const actionsEl = notice.messageEl.createDiv({ cls: "synch-notice-actions" });
+    const openSettingsButton = actionsEl.createEl("button", {
+      cls: "synch-notice-action",
+      text: t("storage.openSettings"),
+    });
+    openSettingsButton.setAttribute("type", "button");
+    openSettingsButton.addEventListener("click", () => {
+      openSynchSettings(this.plugin);
+      notice.hide();
+    });
+
+    const isOfficialCloud =
+      getServerDeployment(this.getApiBaseUrl()) === "official_cloud";
+    if (isOfficialCloud && isBillingManagerRole(this.getOrganizationRole())) {
+      const upgradeButton = actionsEl.createEl("button", {
+        cls: "synch-notice-action mod-cta",
+        text: t("subscription.upgrade"),
+      });
+      upgradeButton.setAttribute("type", "button");
+      upgradeButton.addEventListener("click", () => {
+        this.openUpgradePage();
+        notice.hide();
+      });
+    }
   }
 
   private getActiveRemoteVaultKey(): Uint8Array {
