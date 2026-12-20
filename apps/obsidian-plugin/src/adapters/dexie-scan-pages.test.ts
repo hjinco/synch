@@ -23,6 +23,15 @@ function records(length: number) {
   return Array.from({ length }, (_, i) => clean(String(i).padStart(4, "0")));
 }
 
+function pending(entryId: string): EntryRecord {
+  return {
+    ...clean(entryId), dirty: true, pendingMutationId: "mutation-" + entryId,
+    pendingOp: "upsert", pendingStatus: "pending", pendingBaseRevision: 1,
+    pendingBaseBlobId: entryId, pendingBaseHash: "hash", pendingBlobId: "upload-" + entryId,
+    pendingHash: "next-hash", pendingEncryptedMetadata: "ciphertext-" + entryId, pendingCreatedAt: 2.25,
+  };
+}
+
 function legacyDatabase(name: string, version: number) {
   const db = new Dexie(name);
   db.version(version).stores(version === 1 ? {
@@ -36,11 +45,12 @@ function legacyDatabase(name: string, version: number) {
   return db;
 }
 
-async function fixture(length: number) {
+async function fixture(length: number, overrides: EntryRecord[] = []) {
   const plugin = createPlugin();
   const db = new SyncDexieDatabase(syncStoreDbName(getOrCreateLocalVaultId(plugin)));
   onTestFinished(() => db.close());
   await db.entries.bulkPut(records(length));
+  if (overrides.length) await db.entries.bulkPut(overrides);
   const open = async () => {
     const store = await createDexieSyncStore(plugin);
     onTestFinished(() => store.close());
@@ -49,19 +59,25 @@ async function fixture(length: number) {
   return { db, open, store: await open() };
 }
 
-async function scan(store: SyncStore, onFirst?: () => void) {
-  const paths: (string | null)[] = [];
+type Paired = [entryId: string, path: string, ...unknown[]];
+
+async function scanRows(store: SyncStore, onFirst?: () => void) {
+  const seen: (Paired | EntryRecord)[] = [];
   const totals = new Set<number>();
   await store.scanEntries("reconcile", (json, total) => {
     if (!totals.size) onFirst?.();
     totals.add(total);
-    const page = JSON.parse(json) as { paired: [string, string][] } | EntryRecord[];
-    const rows = Array.isArray(page) ? page.map(r => r.localPath) : page.paired.map(r => r[1]);
+    const page = JSON.parse(json) as { paired: Paired[] } | EntryRecord[];
+    const rows = Array.isArray(page) ? page : page.paired;
     expect(rows.length).toBeLessThanOrEqual(500);
-    paths.push(...rows);
+    seen.push(...rows);
   }, true);
-  expect([...totals]).toEqual([paths.length]);
-  return paths;
+  expect([...totals]).toEqual([seen.length]);
+  return seen;
+}
+
+async function scan(store: SyncStore, onFirst?: () => void) {
+  return (await scanRows(store, onFirst)).map(row => Array.isArray(row) ? row[1] : row.localPath);
 }
 
 function upsert(store: SyncStore, entryId: string, path = entryId + ".md") {
@@ -140,7 +156,7 @@ describe("Dexie reconcile pages", () => {
     expect((await scan(store)).at(-1)).toBe("changed.md");
   });
 
-  it("reads a local rename from the source and only reuses unaffected clean pages", async () => {
+  it("keeps neighboring pages through repeated renames and reloads just the renamed entry", async () => {
     const { db, store } = await fixture(1000);
     const expected = await scan(store);
     for (const path of ["draft.md", "renamed.md"]) {
@@ -152,7 +168,106 @@ describe("Dexie reconcile pages", () => {
     }
     expected[42] = "renamed.md";
     expect(await scan(store)).toEqual(expected);
-    expect(await db.scanPages.toCollection().primaryKeys()).toEqual([["0999", "0499"]]);
+    const page = await db.scanPages.get(["0499", 0]);
+    expect(page?.parts).toEqual([expect.any(String), ["0042"], expect.any(String)]);
+    expect(JSON.stringify(page)).not.toContain("renamed.md");
+    const reads = vi.spyOn(IDBObjectStore.prototype, "getAll");
+    try {
+      expect(await scan(store)).toEqual(expected);
+      expect(reads).not.toHaveBeenCalled();
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it("keeps pending edits and tombstones in key order across cached page boundaries", async () => {
+    const overrides: EntryRecord[] = [
+      pending("0000"),
+      { ...createEmptyEntryRecord("0001"), localKnown: true, remoteKnown: true, remoteRevision: 4 },
+      { ...clean("0234"), localHash: "unpublished" },
+      { ...clean("0235"), localBlobId: "other-blob" },
+      { ...pending("0499"), pendingOp: "delete", localDeleted: true, pendingBlobId: null, pendingHash: null },
+      pending("0500"),
+      { ...clean("0999"), remoteKnown: false, remotePath: null, remotePathKey: undefined },
+    ];
+    const { db, store, open } = await fixture(1000, overrides);
+    const expected = records(1000).map(row => row.entryId);
+    const check = async (reader: SyncStore) => {
+      const rows = await scanRows(reader);
+      expect(rows.map(row => Array.isArray(row) ? row[0] : row.entryId)).toEqual(expected);
+      expect(rows[0]).toMatchObject({
+        dirty: true, pendingMutationId: "mutation-0000", pendingStatus: "pending", pendingOp: "upsert",
+        pendingBaseRevision: 1, pendingBaseBlobId: "0000", pendingBaseHash: "hash",
+        pendingBlobId: "upload-0000", pendingHash: "next-hash", pendingEncryptedMetadata: "ciphertext-0000",
+        pendingCreatedAt: 2.25,
+      });
+      expect(rows[1]).toMatchObject({ localDeleted: true, remoteDeleted: true, remoteRevision: 4 });
+      expect(rows[234]).toMatchObject({ localHash: "unpublished", remoteHash: "hash" });
+      expect(rows[235]).toMatchObject({ localBlobId: "other-blob", remoteBlobId: "0235" });
+      expect(rows[499]).toMatchObject({ pendingOp: "delete", localDeleted: true, pendingHash: null });
+      expect(rows[500]).toMatchObject({ pendingMutationId: "mutation-0500" });
+      expect(rows[999]).toMatchObject({ remoteKnown: false, remotePath: null });
+    };
+    await check(store);
+    const pages = await db.scanPages.toArray();
+    expect(pages.map(page => page.parts.filter(Array.isArray))).toEqual([
+      [["0000", "0001"], ["0234", "0235"], ["0499"]], [["0500"], ["0999"]],
+    ]);
+    expect(JSON.stringify(pages)).not.toMatch(/ciphertext-|upload-|mutation-|unpublished|other-blob/);
+    await store.close();
+    await check(await open());
+  });
+
+  it("falls back before emitting any cached runs when one of several source IDs is missing", async () => {
+    const { db, store } = await fixture(1000, [pending("0100"), pending("0400")]);
+    await scan(store);
+    expect(await db.scanPages.count()).toBe(2);
+    // Simulate a stale page whose total still matches the source.
+    await db.transaction("rw", db.entries, async () => {
+      await db.entries.delete("0400");
+      await db.entries.put(clean("0300a"));
+    });
+    const expected = (await db.entries.toArray()).map(row => row.localPath);
+    expect(await scan(store)).toEqual(expected);
+    expect(await scan(store)).toEqual(expected);
+  });
+
+  it("rebuilds a mixed page if a stored ID is replaced by another valid key", async () => {
+    const { db, store } = await fixture(500, [pending("0042")]);
+    const expected = await scan(store);
+    const page = await db.scanPages.get(["0499", 0]);
+    const parts = page!.parts.map(part => typeof part === "string" ? part : ["0043"]);
+    await db.scanPages.update(["0499", 0], { parts });
+    expect(await scan(store)).toEqual(expected);
+    expect((await db.scanPages.get(["0499", 0]))?.parts).toEqual(page!.parts);
+  });
+
+  it("rejects a malformed live pending revision before queuing any deletions", async () => {
+    const { db, store } = await fixture(500, [pending("0042")]);
+    await scan(store);
+    expect(await db.scanPages.count()).toBe(1);
+    await db.table("entries").update("0042", { pendingBaseV3: null });
+    const contentRuntime = new SyncContentRuntime();
+    onTestFinished(() => contentRuntime.dispose());
+    const service = testScan({
+      contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => new Uint8Array(32),
+      scanner: { listFiles: async () => [] },
+    });
+    const writes = vi.spyOn(store, "transactEntries");
+    await expect(service.reconcileOnce()).rejects.toThrow("Invalid sync entry batch");
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("caps live lookups at 64 per page, including across disjoint segments", async () => {
+    const sparse = (start: number, length: number) =>
+      Array.from({ length }, (_, i) => pending(String(start + i * 7).padStart(4, "0")));
+    const allowed = sparse(0, 64);
+    const { db, store } = await fixture(1000, [...allowed, ...sparse(500, 65)]);
+    const expected = await scan(store);
+    const pages = await db.scanPages.toArray();
+    expect(pages).toHaveLength(1);
+    expect(pages[0].parts.filter(Array.isArray).flat()).toEqual(allowed.map(row => row.entryId));
+    expect(await scan(store)).toEqual(expected);
   });
 
   it("rolls back invalidation with a rejected write and propagates visitor errors once", async () => {
@@ -241,7 +356,9 @@ describe("Dexie reconcile pages", () => {
     const { db, store } = await fixture(1000);
     const snapshot = await scan(store);
     const page = await db.scanPages.get(["0999", "0499"]);
-    await db.scanPages.update(["0999", "0499"], { json: page!.json.replace("0999.md", "oops.md") });
+    const [json] = page!.parts;
+    if (typeof json !== "string") throw new Error("Expected a cached clean page");
+    await db.scanPages.update(["0999", "0499"], { parts: [json.replace("0999.md", "oops.md")] });
     const contentRuntime = new SyncContentRuntime();
     onTestFinished(() => contentRuntime.dispose());
     const readBytes = vi.fn(async () => new Uint8Array(4));

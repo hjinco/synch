@@ -4,7 +4,7 @@
 import Dexie, { type Table, type Transaction } from "dexie/dist/dexie.mjs";
 
 import type { DeferredSyncFile, PullWriteIntent } from "@synch/sync-runtime/store";
-import type { PageKey, ScanPage } from "./scan-pages";
+import type { PageKey, ScanPage } from "./scan-projection";
 import type { ScratchRow } from "./plan-index";
 import type { BlobRecord, EntryRecord, MetadataRecord } from "./records";
 

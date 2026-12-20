@@ -2,33 +2,10 @@ import Dexie from "dexie/dist/dexie.mjs";
 import type { EntryWrites } from "@synch/sync-runtime/store";
 import { METADATA_ID, PROGRESS_SNAPSHOT_VERSION, type SyncDexieDatabase } from "./database";
 import type { EntryRecord } from "./records";
-
-// A page covers the primary-key range (after, last]. Holes are read from
-// entries in the same snapshot. Only complete, clean paired rows are cached.
-// IndexedDB excludes missing fields from compound keys. A numeric lower
-// bound sorts before every string, including the empty string.
-export type PageKey = [last: string, after: string | 0];
-export interface ScanPage {
-  after: string | 0;
-  last: string;
-  count: number;
-  json: string;
-  checksum: number;
-}
+import { project, restore, type Encoder, type PageKey, type ScanPage } from "./scan-projection";
 
 // Bound the extra memory for a cold scan. Further scans fill remaining holes.
 const MAX_FILL_CHARS = 4 * 1024 * 1024;
-const PAIRED_PREFIX = '{"paired":[';
-
-// Detect accidental damage to the derived projection or its range. This is
-// separate from content authentication and Rust's validation of each record.
-function checksum(page: Omit<ScanPage, "checksum">): number {
-  let hash = 0x811c9dc5;
-  for (const text of [JSON.stringify([page.after, page.last, page.count]), page.json]) {
-    for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
-  }
-  return hash;
-}
 
 // Search and reuse require non-overlapping ranges. A broken key could
 // otherwise mask the page that an edit should invalidate.
@@ -44,12 +21,6 @@ export async function pageRanges(cache: SyncDexieDatabase["scanPages"]): Promise
     prior = last;
   }
   return ranges;
-}
-
-function valid(page: ScanPage | undefined, [last, after]: PageKey, size: number): page is ScanPage {
-  return !!page && page.last === last && page.after === after &&
-    Number.isSafeInteger(page.count) && page.count > 0 && page.count <= size &&
-    typeof page.json === "string" && page.json.startsWith(PAIRED_PREFIX) && page.checksum === checksum(page);
 }
 
 /** Repeated writes into a hole must leave its neighbors intact. */
@@ -140,7 +111,7 @@ function quotaExceeded(error: unknown): boolean {
 
 export async function scanPages(
   db: SyncDexieDatabase, size: number,
-  encode: (rows: EntryRecord[]) => string,
+  encode: Encoder,
   visit: (json: string, total: number) => void,
 ): Promise<void> {
   const { entries, metadata, scanPages: cache } = db;
@@ -160,20 +131,19 @@ export async function scanPages(
       const drop: PageKey[] = [];
       const fills: ScanPage[] = [];
       let budget = MAX_FILL_CHARS;
+      const send = (json: string) => visit(json, total);
       const live = (rows: EntryRecord[], after?: string) => {
-        const json = encode(rows);
-        visit(json, total);
-        if (enabled && rows.length >= size / 2 && json.length <= budget && json.startsWith(PAIRED_PREFIX)) {
-          budget -= json.length;
-          const page: Omit<ScanPage, "checksum"> = {
-            after: after ?? 0, last: rows[rows.length - 1].entryId, count: rows.length, json,
-          };
-          fills.push({ ...page, checksum: checksum(page) });
+        if (!enabled || rows.length < size / 2) return send(encode(rows));
+        const fill = project(rows, after, budget, encode, send);
+        if (fill) {
+          budget -= fill.length;
+          fills.push(fill.page);
         }
       };
       for (const key of enabled ? keys : []) {
         const page = await cache.get(key);
-        if (!valid(page, key, size)) {
+        const parts = page && await restore(entries, page, key, size, encode);
+        if (!page || !parts) {
           drop.push(key);
           continue;
         }
@@ -182,7 +152,7 @@ export async function scanPages(
         }
         cursor.seen += page.count;
         if (cursor.seen > total) throw incomplete();
-        visit(page.json, total);
+        parts.forEach(send);
         cursor.after = page.last;
       }
       if (cursor.seen < total) await readRange(entries, size, cursor, live);
