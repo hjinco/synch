@@ -2,18 +2,21 @@ import { App, Modal, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
 import { submitOnEnter } from "../keyboard";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
+import { addPasswordRevealToggle } from "./password-field";
 
 export function openConnectVaultModal(
   app: App,
   flow: ConnectVaultFlow,
   preferredVaultId: string | null,
+  onCreateVault?: () => void,
 ): Promise<boolean> {
-  return new ConnectVaultModal(app, flow, preferredVaultId).openAndWait();
+  return new ConnectVaultModal(app, flow, preferredVaultId, onCreateVault).openAndWait();
 }
 
 export class ConnectVaultModal extends Modal {
   private resolve: ((connected: boolean) => void) | null = null;
   private connected = false;
+  private createRequested = false;
   private busy = false;
   private closed = false;
   private controls: ButtonComponent[] = [];
@@ -22,7 +25,12 @@ export class ConnectVaultModal extends Modal {
   private selectedId: string | null = null;
   private recovering = false;
 
-  constructor(app: App, private readonly flow: ConnectVaultFlow, private readonly preferredId: string | null) {
+  constructor(
+    app: App,
+    private readonly flow: ConnectVaultFlow,
+    private readonly preferredId: string | null,
+    private readonly onCreateVault?: () => void,
+  ) {
     super(app);
   }
 
@@ -50,6 +58,9 @@ export class ConnectVaultModal extends Modal {
   onClose(): void {
     this.closed = true;
     this.contentEl.empty();
+    if (this.createRequested) {
+      this.onCreateVault?.();
+    }
     this.resolve?.(this.connected);
     this.resolve = null;
   }
@@ -71,7 +82,7 @@ export class ConnectVaultModal extends Modal {
     return control;
   }
 
-  private primary(label: string, action: () => Promise<void>): ButtonComponent {
+  private primary(label: string, action: () => Promise<void> | void): ButtonComponent {
     return this.addButton(this.row("synch-connect-primary"), label, action, true);
   }
 
@@ -100,7 +111,7 @@ export class ConnectVaultModal extends Modal {
       if (button) button.buttonEl.ariaBusy = "false";
       this.busy = false;
       this.controls.forEach((button) => { button.setDisabled(false); });
-      if (this.connected) this.close();
+      if (this.connected || this.createRequested) this.close();
     }
   }
 
@@ -147,7 +158,14 @@ export class ConnectVaultModal extends Modal {
         arrow.setAttribute("aria-hidden", "true");
       }
     }
-    if (!items.length) this.bodyEl.createEl("p", { text: t(loading ? "loading" : "vault.noVaults"), cls: "synch-connect-hint" });
+    if (!items.length) {
+      this.bodyEl.createEl("p", { text: t(loading ? "loading" : "vault.noVaults"), cls: "synch-connect-hint" });
+      if (!loading) {
+        this.primary(t("vault.create"), () => {
+          this.createRequested = true;
+        });
+      }
+    }
     const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
     help.createEl("summary", { text: t("vault.missingShared") });
     help.createEl("p", { text: t("vault.acceptOnWeb") });
@@ -239,24 +257,32 @@ export class ConnectVaultModal extends Modal {
       await this.flow.connect(vaultId, password, enrollment ? confirmation : undefined);
       this.connected = true;
     };
-    this.row("synch-connect-field")
+    let passwordInputEl!: HTMLInputElement;
+    const passwordSetting = this.row("synch-connect-field")
       .setName(t(enrollment ? "sharing.setPassword" : "vault.password"))
       .addText((text) => {
+        passwordInputEl = text.inputEl;
         text.inputEl.type = "password";
         text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
         text.inputEl.setAttribute("aria-label", t(enrollment ? "sharing.setPassword" : "vault.password"));
         text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
         submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
       });
-    if (enrollment) this.row("synch-connect-field")
-      .setName(t("vault.confirmPassword"))
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text.inputEl.autocomplete = "new-password";
-        text.inputEl.setAttribute("aria-label", t("vault.confirmPassword"));
-        text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => { confirmation = value; });
-        submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
-      });
+    addPasswordRevealToggle(passwordSetting, passwordInputEl);
+    if (enrollment) {
+      let confirmInputEl!: HTMLInputElement;
+      const confirmSetting = this.row("synch-connect-field")
+        .setName(t("vault.confirmPassword"))
+        .addText((text) => {
+          confirmInputEl = text.inputEl;
+          text.inputEl.type = "password";
+          text.inputEl.autocomplete = "new-password";
+          text.inputEl.setAttribute("aria-label", t("vault.confirmPassword"));
+          text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => { confirmation = value; });
+          submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
+        });
+      addPasswordRevealToggle(confirmSetting, confirmInputEl);
+    }
     submitButton = this.primary(t(enrollment ? "vault.saveAndConnect" : "vault.connect"), submit);
   }
 }

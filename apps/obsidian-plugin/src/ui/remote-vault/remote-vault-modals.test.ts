@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import {
   findButton,
   getCreatedElementTexts,
+  getExtraButtonComponents,
+  getSettingDescriptions,
   getTextComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
@@ -65,5 +67,52 @@ describe("create vault modal", () => {
       password: "correct horse battery staple",
       confirmPassword: "correct horse battery staple",
     });
+  });
+
+  it("prefills the vault name and shows plain unrecoverable-password guidance", () => {
+    void openCreateRemoteVaultModal(new App(), "Personal");
+
+    const [nameInput] = getTextComponents();
+    expect(nameInput?.value).toBe("Personal");
+    expect(getCreatedElementTexts()).toContain(t("vault.createHint"));
+    expect(getSettingDescriptions()).toContain(t("vault.passwordDescCreate"));
+    expect(t("vault.createHint").toLowerCase()).not.toContain("wrap");
+    expect(t("vault.passwordDescCreate").toLowerCase()).not.toContain("wrap");
+  });
+
+  it("toggles visibility and ARIA state independently for password and confirm password", async () => {
+    void openCreateRemoteVaultModal(new App(), "Personal");
+
+    const [, passwordInput, confirmPasswordInput] = getTextComponents();
+    const [passwordToggle, confirmToggle] = getExtraButtonComponents();
+
+    expect(passwordInput?.inputEl.type).toBe("password");
+    expect(confirmPasswordInput?.inputEl.type).toBe("password");
+    expect(passwordToggle?.icon).toBe("eye");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.showPassword"));
+    expect(confirmToggle?.icon).toBe("eye");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.showPassword"));
+
+    await passwordToggle?.click();
+    expect(passwordInput?.inputEl.type).toBe("text");
+    expect(passwordToggle?.icon).toBe("eye-off");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("true");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.hidePassword"));
+    expect(confirmPasswordInput?.inputEl.type).toBe("password");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+
+    await confirmToggle?.click();
+    expect(confirmPasswordInput?.inputEl.type).toBe("text");
+    expect(confirmToggle?.icon).toBe("eye-off");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("true");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.hidePassword"));
+
+    await passwordToggle?.click();
+    expect(passwordInput?.inputEl.type).toBe("password");
+    expect(passwordToggle?.icon).toBe("eye");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.showPassword"));
   });
 });

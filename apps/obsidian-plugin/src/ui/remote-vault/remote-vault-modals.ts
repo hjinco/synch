@@ -2,6 +2,7 @@ import { App, Modal, Setting } from "obsidian";
 
 import { formatVaultPasswordValidationError, t } from "../../i18n";
 import { submitOnEnter } from "../keyboard";
+import { addPasswordRevealToggle } from "./password-field";
 import type {
   CreateRemoteVaultInput,
 } from "@synch/sync-client/remote";
@@ -104,10 +105,12 @@ class CreateRemoteVaultModal extends Modal {
         submitOnEnter(text.inputEl, submitCreate);
       });
 
-    new Setting(contentEl)
+    let passwordInputEl!: HTMLInputElement;
+    const passwordSetting = new Setting(contentEl)
       .setName(t("vault.password"))
       .setDesc(t("vault.passwordDescCreate"))
       .addText((text) => {
+        passwordInputEl = text.inputEl;
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "new-password";
         text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
@@ -117,11 +120,14 @@ class CreateRemoteVaultModal extends Modal {
         });
         submitOnEnter(text.inputEl, submitCreate);
       });
+    addPasswordRevealToggle(passwordSetting, passwordInputEl);
 
-    new Setting(contentEl)
+    let confirmPasswordInputEl!: HTMLInputElement;
+    const confirmPasswordSetting = new Setting(contentEl)
       .setName(t("vault.confirmPassword"))
       .setDesc(t("vault.confirmPasswordDesc"))
       .addText((text) => {
+        confirmPasswordInputEl = text.inputEl;
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "new-password";
         text
@@ -133,6 +139,7 @@ class CreateRemoteVaultModal extends Modal {
           });
         submitOnEnter(text.inputEl, submitCreate);
       });
+    addPasswordRevealToggle(confirmPasswordSetting, confirmPasswordInputEl);
 
     passwordErrorEl = contentEl.createEl("p", {
       cls: "synch-modal-error",

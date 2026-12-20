@@ -143,6 +143,8 @@
     "createNameLabel": "Vault 名",
     "createPasswordLabel": "Vault パスワード",
     "createConfirmPasswordLabel": "Vault パスワード（確認）",
+    "showPassword": "パスワードを表示",
+    "hidePassword": "パスワードを隠す",
     "createPasswordHint": "パスワードを安全に保管してください。紛失時の復旧にはvaultキーを持つ別のvault管理者の承認が必要です。",
     "createConfirm": "Vault を作成",
     "creating": "作成中...",

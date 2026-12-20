@@ -1,13 +1,15 @@
 import { DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Banner, BannerDescription } from "@/components/ui/banner";
 import { Field, FieldLabel, FieldError } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, type InputProps } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useState, type SubmitEvent } from "react";
 import { BusyButton, Modal } from "./common";
 import { ApiError, request } from "../lib/api";
+import { icons } from "@/lib/icons";
+import { nestedRadius, useShape } from "@/lib/shape-context";
 import { cn } from "@/lib/utils";
-import { typeClass } from "@/lib/size-context";
+import { typeClass, useSize } from "@/lib/size-context";
 import type { Translator } from "../lib/i18n";
 import type { Vault, DeletionStatus } from "../pages/vaults";
 
@@ -28,6 +30,61 @@ interface DialogProps {
   onSuccess: (name: string) => void;
 }
 
+function PasswordInput({
+  revealed,
+  onToggle,
+  showLabel,
+  hideLabel,
+  disabled,
+  className,
+  ...props
+}: Omit<InputProps, "type"> & {
+  revealed: boolean;
+  onToggle: () => void;
+  showLabel: string;
+  hideLabel: string;
+}) {
+  const shape = useShape();
+  const sizeClasses = useSize(props.size);
+  const compact = sizeClasses.variant === "compact";
+  const inset = compact ? 2 : 4;
+  const buttonRadius = nestedRadius(shape.bgRadius, inset);
+  const Icon = revealed ? icons["eye-off"] : icons.eye;
+
+  return (
+    <span data-slot="input-password" className="relative block w-full min-w-0">
+      <Input
+        {...props}
+        type={revealed ? "text" : "password"}
+        disabled={disabled}
+        className={cn(compact ? "pr-[30px]" : "pr-[40px]", className)}
+      />
+      <span
+        className="absolute inset-y-0 flex items-center"
+        style={{ right: inset }}
+      >
+        <button
+          type="button"
+          aria-label={revealed ? hideLabel : showLabel}
+          aria-pressed={revealed}
+          disabled={disabled}
+          onClick={onToggle}
+          className={cn(
+            "flex shrink-0 cursor-pointer items-center justify-center text-muted-foreground outline-none",
+            "transition-colors duration-80 hover:bg-hover hover:text-foreground",
+            "focus-visible:ring-1 focus-visible:ring-foreground/40",
+            "disabled:pointer-events-none disabled:opacity-50",
+            compact ? "size-6" : "size-7",
+          )}
+          style={{ borderRadius: buttonRadius }}
+        >
+          <Icon size={sizeClasses.icon} strokeWidth={1.5} aria-hidden />
+        </button>
+      </span>
+    </span>
+  );
+}
+
 export function CreateVaultDialog({
   t,
   organizationId,
@@ -37,6 +94,8 @@ export function CreateVaultDialog({
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmation, setShowConfirmation] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -132,13 +191,16 @@ export function CreateVaultDialog({
               <FieldLabel htmlFor="create-password">
                 {t("createPasswordLabel")}
               </FieldLabel>
-              <Input
+              <PasswordInput
                 id="create-password"
                 aria-describedby="create-password-hint"
-                type="password"
                 autoComplete="new-password"
                 value={password}
                 disabled={busy}
+                revealed={showPassword}
+                showLabel={t("showPassword")}
+                hideLabel={t("hidePassword")}
+                onToggle={() => setShowPassword((value) => !value)}
                 onChange={(event) => {
                   setPassword(event.target.value);
                   setError("");
@@ -152,12 +214,15 @@ export function CreateVaultDialog({
               <FieldLabel htmlFor="create-password-confirm">
                 {t("createConfirmPasswordLabel")}
               </FieldLabel>
-              <Input
+              <PasswordInput
                 id="create-password-confirm"
-                type="password"
                 autoComplete="new-password"
                 value={confirmation}
                 disabled={busy}
+                revealed={showConfirmation}
+                showLabel={t("showPassword")}
+                hideLabel={t("hidePassword")}
+                onToggle={() => setShowConfirmation((value) => !value)}
                 onChange={(event) => {
                   setConfirmation(event.target.value);
                   setError("");

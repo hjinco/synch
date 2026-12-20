@@ -145,6 +145,8 @@
     "createNameLabel": "Vault name",
     "createPasswordLabel": "Vault password",
     "createConfirmPasswordLabel": "Confirm vault password",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password",
     "createPasswordHint": "Keep this password safe. If it is lost, recovery requires another vault administrator who still has the vault key.",
     "createConfirm": "Create vault",
     "creating": "Creating...",
