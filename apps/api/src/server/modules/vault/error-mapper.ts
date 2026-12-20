@@ -9,15 +9,20 @@ export function mapVaultApplicationError(error: unknown): Response | undefined {
 	}
 
 	const vaultError = error;
+	const code = vaultErrorPublicCode(vaultError.code);
 	const message = vaultErrorMessage(vaultError.code, vaultError.details);
 	const status = vaultErrorStatus(vaultError.code);
 	return new Response(
-		JSON.stringify({ error: vaultError.code, message }, null, 2),
+		JSON.stringify({ code, error: vaultError.code, message }, null, 2),
 		{
 			status,
 			headers: { "content-type": "application/json; charset=utf-8" },
 		},
 	);
+}
+
+function vaultErrorPublicCode(code: VaultApplicationErrorCode): string {
+	return code === "forbidden" ? "vault_access_denied" : code;
 }
 
 function isVaultApplicationErrorLike(

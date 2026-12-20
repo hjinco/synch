@@ -192,7 +192,12 @@ export function buildSynchSettingDefinitions(
   } else {
     definitions.push({
       name: t("sync.label"),
-      aliases: [t("sync.start"), t("sync.stop"), t("sync.now")],
+      aliases: [
+        t("sync.start"),
+        t("sync.stop"),
+        t("sync.now"),
+        t("plugin.retryServer"),
+      ],
       render: (setting) => {
         void controller.ensureVaultSettings();
         host.setSyncRowControls(populateSyncStatusSetting(setting, controller));

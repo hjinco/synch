@@ -5,6 +5,9 @@
 - Add inline Upgrade, Deleted files, and Resume sync recovery actions to the Storage settings row and interactive actions to the over-quota notice.
 - Add an Upgrade to Plus button and plan storage limits in the Subscription settings row.
 
+- Added inline `View deleted files` and `Upgrade` / `Manage subscription` recovery actions to the Storage row in Settings when storage is near or over limit.
+- Added a distinct server-repair pause status with a `Retry connection` action and localized notice when the server pauses vault sync.
+
 ## Changed
 - Keep exact storage usage (bytes, limit, and percentage) visible when storage quota is exceeded.
 - Show the Subscription settings row to organization admins as well as owners.
@@ -13,6 +16,9 @@
 - Improve the UI for creating and connecting vaults.
 - Check that a custom server is reachable and valid before saving its address.
 - Warn before merging files when connecting a personal remote vault to a non-empty local vault.
+
+- Preserved exact storage usage numbers (`used / limit` and percentage) alongside the warning when storage quota is exceeded.
+- Localized backend sync and vault policy errors across all 6 supported languages (`en`, `ko`, `ja`, `de`, `zh-tw`, `zh-cn`).
 
 ## Fixed
 

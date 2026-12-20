@@ -456,6 +456,10 @@
   color: var(--text-warning);
 }
 
+.synch-sync-server-paused .setting-item-description {
+  color: var(--text-warning);
+}
+
 .synch-storage-warning .setting-item-description {
   color: var(--text-warning);
 }
@@ -481,6 +485,26 @@
   font-size: var(--font-ui-small);
   height: auto;
   padding: 0.3rem 0.65rem;
+}
+
+.synch-storage-warning .setting-item-control progress::-webkit-progress-value {
+  background-color: var(--text-warning);
+}
+
+.synch-storage-warning .setting-item-control progress {
+  accent-color: var(--text-warning);
+}
+
+.synch-storage-needs-more .setting-item-control progress::-webkit-progress-value {
+  background-color: var(--text-error);
+}
+
+.synch-storage-needs-more .setting-item-control progress {
+  accent-color: var(--text-error);
+}
+
+.synch-status-bar.synch-status-server-paused {
+  color: var(--text-warning);
 }
 
 .synch-status-bar {

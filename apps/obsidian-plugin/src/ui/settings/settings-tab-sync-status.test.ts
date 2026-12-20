@@ -646,6 +646,114 @@ describe("SynchSettingTab sync status", () => {
     expect(findButton(t("storage.resumeSync"))?.disabled).toBe(true);
   });
 
+  it("shows inline recovery controls when storage is near limit or needs more storage", async () => {
+    const openUpgradePage = vi.fn(() => {});
+    const listDeletedFiles = vi.fn(async () => ({ files: [], hasMore: false, nextBefore: null }));
+    openConnectedSettingsTab({
+      getStorageStatus: () => ({ storageUsedBytes: 100, storageLimitBytes: 100 }),
+      getStorageDisplayState: () => "needs_more_storage",
+      getApiBaseUrl: () => "https://api.synch.run",
+      getOrganizationRole: () => "owner",
+      getSubscriptionStatus: () => ({
+        state: "loaded",
+        planId: "free",
+        billingInterval: null,
+        active: false,
+        planName: "Free",
+        status: "free",
+        cancelAtPeriodEnd: false,
+        periodEnd: null,
+      }),
+      openUpgradePage,
+      listDeletedFiles,
+    });
+
+    const deletedFilesButton = findButton(t("storage.deletedFiles"));
+    const upgradeButton = findButton(t("subscription.upgrade"));
+    expect(deletedFilesButton).toBeDefined();
+    expect(upgradeButton).toBeDefined();
+
+    await upgradeButton?.click();
+    expect(openUpgradePage).toHaveBeenCalledTimes(1);
+
+    await deletedFilesButton?.click();
+    await nextTask();
+    expect(listDeletedFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Manage subscription instead of Upgrade for active official cloud owners near limit", async () => {
+    const openBillingManagementPage = vi.fn(() => {});
+    openConnectedSettingsTab({
+      getStorageStatus: () => ({ storageUsedBytes: 95, storageLimitBytes: 100 }),
+      getStorageDisplayState: () => "near_limit",
+      getApiBaseUrl: () => "https://api.synch.run",
+      getOrganizationRole: () => "owner",
+      getSubscriptionStatus: () => ({
+        state: "loaded",
+        planId: "plus",
+        billingInterval: "monthly",
+        active: true,
+        planName: "Plus",
+        status: "active",
+        cancelAtPeriodEnd: false,
+        periodEnd: null,
+      }),
+      openBillingManagementPage,
+    });
+
+    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
+    expect(findButton(t("subscription.upgrade"))).toBeUndefined();
+    const manageButton = findButton(t("subscription.manage"));
+    expect(manageButton).toBeDefined();
+
+    await manageButton?.click();
+    expect(openBillingManagementPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides billing recovery controls on self-hosted servers while keeping Deleted files", () => {
+    openConnectedSettingsTab({
+      getStorageStatus: () => ({ storageUsedBytes: 100, storageLimitBytes: 100 }),
+      getStorageDisplayState: () => "needs_more_storage",
+      getApiBaseUrl: () => "https://sync.example.com",
+      getOrganizationRole: () => "owner",
+    });
+
+    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
+    expect(findButton(t("subscription.upgrade"))).toBeUndefined();
+    expect(findButton(t("subscription.manage"))).toBeUndefined();
+  });
+
+  it("hides billing recovery controls for non-billing organization members while keeping Deleted files", () => {
+    openConnectedSettingsTab({
+      getStorageStatus: () => ({ storageUsedBytes: 100, storageLimitBytes: 100 }),
+      getStorageDisplayState: () => "needs_more_storage",
+      getApiBaseUrl: () => "https://api.synch.run",
+      getOrganizationRole: () => "member",
+    });
+
+    expect(findButton(t("storage.deletedFiles"))).toBeDefined();
+    expect(findButton(t("subscription.upgrade"))).toBeUndefined();
+    expect(findButton(t("subscription.manage"))).toBeUndefined();
+  });
+
+  it("shows server_paused sync state with a Retry connection button", async () => {
+    const setSyncEnabled = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getSyncState: () => "server_paused",
+      getSyncProgress: () => ({ completedEntries: 12, totalEntries: 12 }),
+      isSyncEnabled: () => false,
+      setSyncEnabled,
+    });
+
+    expect(getSettingDescriptions()[0]).toBe(t("sync.state.server_paused"));
+    expect(getSettingClasses()[0]).toContain("synch-sync-server-paused");
+    const retryButton = findButton(t("plugin.retryServer"));
+    expect(retryButton).toBeDefined();
+
+    await retryButton?.click();
+    expect(setSyncEnabled).toHaveBeenCalledWith(true);
+  });
+
   it("shows that more storage is needed when quota state has no live usage snapshot", () => {
     openConnectedSettingsTab({
       getStorageStatus: () => null,

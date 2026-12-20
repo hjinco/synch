@@ -222,6 +222,7 @@ export class SyncController {
   }
 
   async resetLocalSyncState(): Promise<void> {
+    this.serverPaused = false;
     this.syncRuntime.stopAutoSync();
     try {
       await this.syncRuntime.closeStore();
@@ -236,7 +237,8 @@ export class SyncController {
     this.setSyncStatus("not_ready");
   }
 
-  getSyncState(): UserVisibleSyncState {
+  getSyncState(): UserVisibleSyncState | "server_paused" {
+    if (this.serverPaused) return "server_paused";
     return this.reconcileCount > 0 ? "reconciling" : this.syncStatus;
   }
 
@@ -486,7 +488,12 @@ export class SyncController {
       if (this.serverPaused) return;
       this.serverPaused = true;
       this.recordSyncError(error, phase);
+      const wasAlreadyPaused = this.syncStatus === "paused";
       this.stopAutoSyncAndMarkPaused();
+      if (wasAlreadyPaused) {
+        this.deps.onSyncStatusChange?.();
+      }
+      this.deps.notifyError(error, phase);
       await this.deps.onSyncPaused?.();
       return;
     }
