@@ -33,7 +33,7 @@ a release and does not indicate protocol or database compatibility. Switching
 to an older image does not undo database migrations.
 
 Check the running version with `synch status`, the Synch settings in Obsidian
-for a self-hosted server, or the public `GET /health` response. Node and
+for a self-hosted server, or the public `GET /health` response. Bun and
 Cloudflare builds embed the `version` field from `apps/api/metadata.json`. A custom build
 reports the version in its source tree, even if it includes local changes.
 

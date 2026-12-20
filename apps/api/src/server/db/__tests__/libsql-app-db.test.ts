@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import * as schema from "../d1";
-import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
+import { createLibsqlDb } from "../../../deploy/runtimes/bun/app-db";
 import { pingDatabase } from "../client";
 import { VaultSyncStatusRepository } from "../../modules/sync/status-repository";
 import type { VaultSyncStatusSummary } from "../../engine";
@@ -46,7 +46,7 @@ describe("libSQL app DB", () => {
 		return createLibsqlDb(client);
 	}
 
-	/** libSQL enforces foreign keys by default (unlike bare better-sqlite3, which needs an explicit PRAGMA) - seed real parents rather than relying on dangling IDs. */
+	/** libSQL enforces foreign keys by default. Seed real parents for these rows. */
 	async function seedOrgAndUser(db: Awaited<ReturnType<typeof openMigratedDb>>) {
 		await db.insert(schema.organization).values({
 			id: "org-1",

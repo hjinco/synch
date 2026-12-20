@@ -1,6 +1,6 @@
 export type Client = "node-wasm" | "rust-native";
 export const smokeIds = ["pull-notes-no-delay", "push-mixed-no-delay"];
-export type Runtime = "node" | "cloudflare";
+export type Runtime = "self-host" | "cloudflare";
 export const reconcileIds = [
   "initial-notes-1k", "initial-notes-10k", "initial-notes-50k",
   "initial-attachments", "initial-mixed", "reopen-unchanged-10k",

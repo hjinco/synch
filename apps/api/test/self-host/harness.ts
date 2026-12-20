@@ -10,22 +10,30 @@ import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
 import WebSocket from "ws";
 import { type OidcProviderConfig } from "../../src/server/modules/auth/oidc/config";
-import { createNodeRuntime, type NodeRuntime } from "../../src/deploy/targets/node-community/application";
-import { createNodeWebSocketUpgradeHandler } from "../../src/deploy/runtimes/node/websocket";
-import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/node/local-disk-object-storage";
+import { createBunRuntime, type BunRuntime } from "../../src/deploy/targets/bun-community/application";
+import { createNodeWebSocketUpgradeHandler } from "../../src/deploy/runtimes/bun/websocket";
+import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";
 import { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL, type BlobObjectStorage } from "../../src/server/modules/sync";
 import { createApiRequest, createTestApiClient } from "../helpers/api-client";
 
 export const API_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-export const TSX_BIN = path.join(API_ROOT, "node_modules/.bin/tsx");
+export function spawnServer(env: Record<string, string>) {
+	const childEnv: NodeJS.Dict<string> = { PATH: process.env.PATH, HOST: "127.0.0.1", ...env };
+	return spawn("bun", ["--no-env-file", "src/deploy/targets/bun-community/main.ts"], {
+		cwd: API_ROOT,
+		// Wrangler augments ProcessEnv with required Worker bindings. Pass only the test values.
+		env: childEnv as NodeJS.ProcessEnv,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+}
 
 export const SELF_HOST_ALLOWED_EMAIL = "self-host-e2e@test.invalid";
 
-function nodeApiClient(baseUrl: string) {
+function bunApiClient(baseUrl: string) {
 	return createTestApiClient(createApiRequest(baseUrl, (request) => fetch(request)));
 }
 
-export async function signUpAndCreateVault(client: ReturnType<typeof nodeApiClient>) {
+export async function signUpAndCreateVault(client: ReturnType<typeof bunApiClient>) {
 	const owner = await client.signUpAccount({
 		email: SELF_HOST_ALLOWED_EMAIL,
 		password: "correct horse battery staple",
@@ -47,14 +55,14 @@ export function listPublicFiles(dir: string, prefix = ""): string[] {
 	return files.sort();
 }
 
-/** Boots a full self-hosted Node runtime (libSQL app DB + SQLite coordinator + local disk blobs) against an ephemeral port. */
+/** Boots a full self-hosted Bun runtime (libSQL app DB + SQLite coordinator + local disk blobs) against an ephemeral port. */
 export async function bootServer(
 	existingDataDir?: string, oidc?: OidcProviderConfig, storage?: BlobObjectStorage,
 ) {
 	const dataDir = existingDataDir ?? mkdtempSync(path.join(tmpdir(), "synch-self-host-e2e-"));
 	// Keep the bound port while initializing the runtime with its public URL.
 	// A probe that closes first can lose the port to another test worker.
-	let runtime: NodeRuntime | undefined;
+	let runtime: BunRuntime | undefined;
 	const server = serve({
 		hostname: "127.0.0.1", port: 0,
 		fetch: (request, env) => runtime?.fetch(request, env) ?? new Response(null, { status: 503 }),
@@ -64,7 +72,7 @@ export async function bootServer(
 		const address = server.address();
 		if (!address || typeof address === "string") throw new Error("Missing self-host test port");
 		const baseUrl = `http://127.0.0.1:${address.port}`;
-		runtime = await createNodeRuntime({
+		runtime = await createBunRuntime({
 			dataDir,
 			publicUrl: baseUrl,
 			betterAuthSecret: "test-secret-test-secret-test-secret",
@@ -75,7 +83,7 @@ export async function bootServer(
 		});
 		const wss = createNodeWebSocketUpgradeHandler(runtime, baseUrl);
 		server.on("upgrade", wss.handleUpgrade);
-		return { dataDir, runtime, server, wss, baseUrl, api: nodeApiClient(baseUrl) };
+		return { dataDir, runtime, server, wss, baseUrl, api: bunApiClient(baseUrl) };
 	} catch (error) {
 		server.close();
 		await runtime?.dispose();
@@ -109,36 +117,18 @@ export async function waitForHealth(baseUrl: string, deadline = Date.now() + 10_
 	}
 }
 
-/**
- * Spawns the real CLI entrypoint (`deploy/targets/node-community/main.ts`, via `tsx`) as an actual OS
- * process, so it can be killed with SIGKILL. An in-process `runtime.dispose()`
- * always closes SQLite cleanly (checkpointing the WAL); a SIGKILL leaves an
- * uncheckpointed `-wal` file behind, which is the actual crash-recovery path
- * `locking_mode = EXCLUSIVE` + WAL replay needs to be exercised against.
- */
+/** Kill the actual Bun server to exercise uncheckpointed WAL recovery. */
 export async function bootSubprocessServer(dataDir: string, extraEnv: Record<string, string> = {}) {
 	const port = await reserveFreePort();
 	const baseUrl = `http://127.0.0.1:${port}`;
-	// `detached: true` makes this child the leader of its own process group.
-	// `tsx`'s CLI itself spawns a grandchild node process (rather than
-	// exec-ing in place) to run the actual app, so SIGKILL-ing just the
-	// direct child pid leaves that grandchild running - and still holding
-	// the vault's exclusive SQLite lock forever. Killing the whole group
-	// (via a negative pid, see `killAndWaitForExit`) reaches it too.
-	const child = spawn(TSX_BIN, ["src/deploy/targets/node-community/main.ts"], {
-		cwd: API_ROOT,
-			env: {
-			...process.env,
-			DATA_DIR: dataDir,
-			PORT: String(port),
-			PUBLIC_URL: baseUrl,
-			BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret",
-			AUTH_ALLOWED_EMAILS: SELF_HOST_ALLOWED_EMAIL,
-			SYNC_TOKEN_SECRET: "test-sync-token-secret-test-sync",
-			...extraEnv,
-		},
-		stdio: ["ignore", "pipe", "pipe"],
-		detached: true,
+	const child = spawnServer({
+		DATA_DIR: dataDir,
+		PORT: String(port),
+		PUBLIC_URL: baseUrl,
+		BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret",
+		AUTH_ALLOWED_EMAILS: SELF_HOST_ALLOWED_EMAIL,
+		SYNC_TOKEN_SECRET: "test-sync-token-secret-test-sync",
+		...extraEnv,
 	});
 	let stderr = "";
 	child.stderr?.on("data", (chunk: Buffer) => {
@@ -149,9 +139,14 @@ export async function bootSubprocessServer(dataDir: string, extraEnv: Record<str
 			reject(new Error(`self-host process exited early (code=${code}, signal=${signal}): ${stderr}`));
 		});
 	});
-	await Promise.race([waitForHealth(baseUrl), exited]);
+	try {
+		await Promise.race([waitForHealth(baseUrl), exited]);
+	} catch (error) {
+		await killAndWaitForExit(child);
+		throw error;
+	}
 	child.removeAllListeners("exit");
-	return { baseUrl, child, api: nodeApiClient(baseUrl) };
+	return { baseUrl, child, api: bunApiClient(baseUrl) };
 }
 
 export function killAndWaitForExit(child: ChildProcess): Promise<void> {
@@ -160,17 +155,6 @@ export function killAndWaitForExit(child: ChildProcess): Promise<void> {
 	}
 	return new Promise((resolve) => {
 		child.once("exit", () => resolve());
-		// Negative pid targets the whole process group (see the `detached: true`
-		// comment in `bootSubprocessServer` for why a plain `child.kill()` isn't
-		// enough to reach tsx's grandchild node process).
-		if (typeof child.pid === "number") {
-			try {
-				process.kill(-child.pid, "SIGKILL");
-				return;
-			} catch {
-				// group already gone; fall through to killing the direct child
-			}
-		}
 		child.kill("SIGKILL");
 	});
 }

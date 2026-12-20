@@ -44,7 +44,7 @@ external provider. Use a feature directory when several files change together.
 | What happens at a deadline or for a particular role? | Pass values directly to [invitation policy](sharing/invitations/policy.test.ts) or [member policy](sharing/organizations/policy.test.ts). |
 | What happens if a dependency fails? | Supply a failing queue in [vault deletion](vault/delete-vault.test.ts). |
 | Do writes stay consistent? | Use the [migrated SQLite fixture](../../../test/helpers/account-db.ts) as in [sharing](sharing/sharing.test.ts). |
-| Does the deployed request path still work? | Run the [Cloudflare integration](../../../test/integration/) and [Node end-to-end](../../../test/self-host/) suites. |
+| Does the deployed request path still work? | Run the [Cloudflare integration](../../../test/integration/) and [Bun end-to-end](../../../test/self-host/) suites. |
 
 The [architecture tests](../../../test/unit/architecture.test.ts) check module
 imports, policy dependencies, engine boundaries and deployment isolation.

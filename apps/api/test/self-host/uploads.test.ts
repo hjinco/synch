@@ -6,7 +6,7 @@ import path from "node:path";
 import { onTestFinished, describe, expect, it } from "vitest";
 import { signUpAndCreateVault, listPublicFiles, waitForHealth, bootSubprocessServer, killAndWaitForExit, connectSocket, sendHello } from "./harness";
 
-describe("self-hosted Node runtime: end-to-end sync", () => {
+describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it.each(["timeout", "disconnect"] as const)("survives five concurrent upload failures (%s), then retries after restart", async (mode) => {
 		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-interrupted-upload-"));
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));

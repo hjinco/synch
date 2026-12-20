@@ -7,7 +7,7 @@ import { digest } from "./wasm";
 let server: TestServer;
 let cookie: string;
 beforeAll(async () => {
-  server = await startServer("node");
+  server = await startServer("self-host");
   cookie = await signUp(server.baseUrl);
 });
 afterAll(async () => { await server?.close(); });

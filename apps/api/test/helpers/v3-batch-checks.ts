@@ -211,7 +211,7 @@ export function batchChecks(setup: SyncFixture) {
 		const send = (data: BodyInit) => owner.send("transfers/batch", "PUT", data, batchHeaders);
 		expect(await json(send(body.subarray(0, -1)), 400)).toMatchObject({ error: "invalid_batch" });
 		// Stream without Content-Length so the server reads the offending byte.
-		// Early header rejection can close the socket while Node is still writing.
+		// Early header rejection can close the socket while the client is still writing.
 		const oversized = new Uint8Array(1048577);
 		expect(await json(send(new Blob([oversized]).stream()), 413)).toMatchObject({ error: "batch_too_large" });
 		oversized.set(body);

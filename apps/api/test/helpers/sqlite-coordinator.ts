@@ -1,7 +1,7 @@
 import { testId } from "./uuid";
 import { BlobOperationLocks } from "../../src/server/engine/application/blobs/operation-locks";
 import { systemRuntime } from "../../src/server/engine/adapters/runtime";
-import type Database from "better-sqlite3";
+import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,8 +14,8 @@ import { CoordinatorHealthStore } from "../../src/server/engine/adapters/sqlite/
 import {
 	openExclusiveSqliteConnection,
 	SqliteCoordinatorStorageHandle,
-} from "../../src/deploy/runtimes/node/storage-handle";
-import { SqliteCoordinatorStorage } from "../../src/deploy/runtimes/node/storage-lifecycle";
+} from "../../src/deploy/runtimes/bun/storage-handle";
+import { SqliteCoordinatorStorage } from "../../src/deploy/runtimes/bun/storage-lifecycle";
 
 export const DEFAULT_TEST_LIMITS: VaultStateLimits = {
 	storageLimitBytes: 1_000_000_000,
@@ -23,7 +23,7 @@ export const DEFAULT_TEST_LIMITS: VaultStateLimits = {
 	versionHistoryRetentionDays: 1,
 };
 
-const openConnections: Array<{ sqlite: Database.Database; dir: string }> = [];
+const openConnections: Array<{ sqlite: Database; dir: string }> = [];
 let migratedSchema: Buffer | undefined;
 
 /**
@@ -100,7 +100,7 @@ export function closeAllTestSqliteCoordinators(): void {
 			continue;
 		}
 		try {
-			connection.sqlite.close();
+			connection.sqlite.close(true);
 		} catch {
 			// already closed by the test itself; ignore
 		}

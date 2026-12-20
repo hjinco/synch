@@ -10,7 +10,7 @@ import type * as schema from "./d1";
  * code written against this type - including better-auth's drizzle adapter,
  * which awaits query builders directly rather than calling `.all()/.get()` -
  * works unmodified against either. This is deliberately NOT the same choice
- * as the sync coordinator's `CoordinatorDb` (sync/better-sqlite3): this DB
+ * as the sync coordinator's `CoordinatorDb` (sync/bun:sqlite): this DB
  * doesn't need the DO's single-threaded-transaction atomicity trick, and
  * better-auth's adapter assumes async/thenable query results.
  *

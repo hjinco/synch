@@ -10,7 +10,7 @@ import { digest, wasm } from "./wasm";
 let server: TestServer;
 let session: Awaited<ReturnType<typeof signUpSession>>;
 beforeAll(async () => {
-  server = await startServer("node");
+  server = await startServer("self-host");
   session = await signUpSession(server.baseUrl);
 });
 afterAll(async () => { await server?.close(); });

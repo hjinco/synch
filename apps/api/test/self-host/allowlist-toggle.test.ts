@@ -1,19 +1,16 @@
-import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import metadata from "../../metadata.json";
 import { reserveFreePort } from "./port";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createNodeRuntime, type NodeRuntime } from "../../src/deploy/targets/node-community/application";
-import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/node/local-disk-object-storage";
+import { createBunRuntime, type BunRuntime } from "../../src/deploy/targets/bun-community/application";
+import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";
 
-const API_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const TSX_BIN = path.join(API_ROOT, "node_modules/.bin/tsx");
+import { spawnServer, killAndWaitForExit } from "./harness";
 
-describe("self-hosted Node runtime: password sign-up / allowlist gating", () => {
+describe("self-hosted Bun runtime: password sign-up / allowlist gating", () => {
 	let cleanup: (() => Promise<void> | void)[] = [];
 
 	afterEach(async () => {
@@ -23,14 +20,14 @@ describe("self-hosted Node runtime: password sign-up / allowlist gating", () => 
 		cleanup = [];
 	});
 
-	it("constructs the Node runtime with no AUTH_ALLOWED_EMAILS once password sign-up is disabled, and actually disables password sign-up", async () => {
+	it("constructs the Bun runtime with no AUTH_ALLOWED_EMAILS once password sign-up is disabled, and actually disables password sign-up", async () => {
 		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-self-host-allowlist-"));
 		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
 
-		let runtime: NodeRuntime | undefined;
+		let runtime: BunRuntime | undefined;
 		await expect(
 			(async () => {
-				runtime = await createNodeRuntime({
+				runtime = await createBunRuntime({
 					dataDir,
 					publicUrl: "http://127.0.0.1:8787",
 					betterAuthSecret: "test-secret-test-secret-test-secret",
@@ -74,32 +71,14 @@ describe("self-hosted Node runtime: password sign-up / allowlist gating", () => 
 		const port = await reserveFreePort();
 		const baseUrl = `http://127.0.0.1:${port}`;
 
-		const env = { ...process.env };
-		for (const key of ["AUTH_ALLOWED_EMAILS", "AUTH_EMAIL_PASSWORD"]) delete env[key];
-
-		const child = spawn(TSX_BIN, ["src/deploy/targets/node-community/main.ts"], {
-			cwd: API_ROOT,
-			env: {
-				...env,
-				DATA_DIR: dataDir,
-				PORT: String(port),
-				PUBLIC_URL: baseUrl,
-				BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret",
-				SYNC_TOKEN_SECRET: "test-sync-token-secret-test-sync",
-			},
-			stdio: ["ignore", "pipe", "pipe"],
+		const child = spawnServer({
+			DATA_DIR: dataDir,
+			PORT: String(port),
+			PUBLIC_URL: baseUrl,
+			BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret",
+			SYNC_TOKEN_SECRET: "test-sync-token-secret-test-sync",
 		});
-		cleanup.push(
-			() =>
-				new Promise<void>((resolve) => {
-					if (child.exitCode !== null || child.signalCode !== null) {
-						resolve();
-						return;
-					}
-					child.once("exit", () => resolve());
-					child.kill("SIGKILL");
-				}),
-		);
+		cleanup.push(() => killAndWaitForExit(child));
 
 		const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
 			(resolve, reject) => {

@@ -37,7 +37,7 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 		return {
 			prepare: async (_key: string, size: number, checksum: Uint8Array) => {
 				await mkdir(this.uploadsDir, { recursive: true });
-				await writeFile(temporaryPath, reader.chunks(size, checksum), { flag: "wx", flush: true });
+				await writeDurablePart(temporaryPath, reader.chunks(size, checksum));
 			},
 			put: async (key: string) => {
 				const target = this.resolveKeyPath(key);
@@ -58,7 +58,7 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 		// The caller has verified this private buffer. Only a complete write
 		// followed by an atomic rename makes the generation visible.
 		await this.writeAtomically(key, async temp => {
-			await writeFile(temp, bytes, { flag: "wx", flush: true });
+			await writeDurablePart(temp, bytes);
 			return true;
 		});
 		await this.ensureDurable(key);
@@ -178,6 +178,18 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 			throw new Error("blob key targets reserved storage directory");
 		}
 		return resolved;
+	}
+}
+
+async function writeDurablePart(filePath: string, bytes: Uint8Array | AsyncIterable<Uint8Array>) {
+	const file = await open(filePath, "wx");
+	try {
+		await writeFile(file, bytes);
+		// Bun's writeFile ignores the flush option for async iterables.
+		// Persist all ciphertext before the atomic rename can publish it.
+		await file.sync();
+	} finally {
+		await file.close();
 	}
 }
 

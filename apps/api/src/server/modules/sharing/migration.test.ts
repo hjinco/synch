@@ -3,7 +3,7 @@ import { readMigrationFiles } from "drizzle-orm/migrator";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { accountMigrations } from "../../../../test/helpers/account-db";
-import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
+import { createLibsqlDb } from "../../../deploy/runtimes/bun/app-db";
 import * as schema from "../../db/d1";
 import { getSubscriptionPlanPolicy } from "../subscription";
 import { createSharingService } from "./service";

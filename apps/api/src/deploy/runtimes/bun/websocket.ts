@@ -11,7 +11,7 @@ import {
 	type VerifySyncToken,
 } from "../../../server/modules/sync";
 import { trimmedUuid } from "../../../server/platform/uuid";
-import type { NodeCoordinatorNamespace } from "./coordinator-namespace";
+import type { BunCoordinatorNamespace } from "./coordinator-namespace";
 
 const SOCKET_PATH_PATTERN = /^\/v1\/vaults\/([^/]+)\/socket$/;
 
@@ -75,12 +75,12 @@ function decodeText(data: RawData): string {
 /**
  * Wires `/v1/vaults/:vaultId/socket` upgrades to the right vault's
  * in-process coordinator. Shared between the real CLI entrypoint
- * (`deploy/targets/node-community/main.ts`) and tests that boot the runtime against an ephemeral
+ * (`deploy/targets/bun-community/main.ts`) and tests that boot the runtime against an ephemeral
  * port, so both exercise the exact same upgrade path.
  */
 export function createNodeWebSocketUpgradeHandler(
 	runtime: {
-		coordinatorNamespace: NodeCoordinatorNamespace;
+		coordinatorNamespace: BunCoordinatorNamespace;
 		syncTokenVerifier: VerifySyncToken;
 	},
 	publicUrl: string,
@@ -161,7 +161,7 @@ export function createNodeWebSocketUpgradeHandler(
 				if (!parsed) return;
 				track(coordinator.socketMessageHandler.handle(connectionId, parsed))
 					.catch((error: unknown) => {
-						console.error("[node-websocket] message handling failed", error);
+						console.error("[bun-websocket] message handling failed", error);
 					});
 			});
 			let disconnected = false;
@@ -175,11 +175,11 @@ export function createNodeWebSocketUpgradeHandler(
 						coordinator.socketMessageHandler.handleDisconnect(connectionId),
 					),
 				).catch((error: unknown) => {
-					console.error("[node-websocket] presence disconnect failed", error);
+					console.error("[bun-websocket] presence disconnect failed", error);
 				});
 				coordinator.socketGateway.unregisterSocket(ws);
 				track(coordinator.services.handleSocketClose()).catch((error: unknown) => {
-					console.error("[node-websocket] socket close handling failed", error);
+					console.error("[bun-websocket] socket close handling failed", error);
 				});
 			};
 			ws.on("close", onDisconnect);
@@ -187,7 +187,7 @@ export function createNodeWebSocketUpgradeHandler(
 
 			track(coordinator.socketConnectionService.completeSocketOpen(session)).catch((error: unknown) => {
 				ws.close(1012, "could not schedule session maintenance");
-				console.error("[node-websocket] completeSocketOpen failed", error);
+				console.error("[bun-websocket] completeSocketOpen failed", error);
 			});
 		});
 	}
@@ -237,7 +237,7 @@ export function createNodeWebSocketUpgradeHandler(
 		wss,
 		handleUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => {
 			void track(handleUpgrade(req, socket, head)).catch((error: unknown) => {
-				console.error("[node-websocket] upgrade failed", error);
+				console.error("[bun-websocket] upgrade failed", error);
 				socket.destroy();
 			});
 		},

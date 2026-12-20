@@ -19,7 +19,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
   let server: TestServer;
   let cookie: string;
   beforeAll(async () => {
-    server = protocol === "v2" ? await startUpgradeServer() : await startServer("node");
+    server = protocol === "v2" ? await startUpgradeServer() : await startServer("self-host");
     cookie = await signUp(server.baseUrl);
   });
   afterAll(async () => { await server?.close(); });

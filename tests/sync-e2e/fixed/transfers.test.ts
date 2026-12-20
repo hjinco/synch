@@ -11,7 +11,7 @@ const scratch = 36 * MiB - 4 * (8 * MiB + 32);
 let server: TestServer;
 let session: Awaited<ReturnType<typeof signUpSession>>;
 beforeAll(async () => {
-  server = await startServer("node");
+  server = await startServer("self-host");
   session = await signUpSession(server.baseUrl);
 });
 afterAll(async () => { await server?.close(); });

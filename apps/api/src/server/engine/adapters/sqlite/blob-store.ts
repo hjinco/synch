@@ -90,7 +90,7 @@ export class CoordinatorBlobReferenceStore implements BlobReferenceStore {
 	constructor(private readonly handle: CoordinatorStorageHandle) {}
 
 	read(blobId: string, now: number): BlobReferenceFacts {
-		const row = this.handle.db.get<{ currentRef: number; historyRef: number }>(sql`
+		const [row] = this.handle.db.all<{ currentRef: number; historyRef: number }>(sql`
 			SELECT ${currentBlobReference(blobId)} AS currentRef,
 			       ${retainedBlobReference(now, blobId)} AS historyRef
 		`);

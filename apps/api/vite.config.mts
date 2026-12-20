@@ -30,7 +30,7 @@ export default defineConfig({
   ],
   // Wrangler watches web/ for source changes. Keep prerender output outside it.
   build: { outDir: resolve(import.meta.dirname, "generated"), target: "es2022" },
-  // Share the Start server build between workerd and the self-hosted Node bundle.
+  // Share the Start server build between workerd and the self-hosted Bun bundle.
   ssr: { noExternal: true, resolve: { conditions: ["workerd", "node", "module", "production"] } },
   environments: {
     client: { build: { outDir: resolve(import.meta.dirname, "public"), emptyOutDir: true } },

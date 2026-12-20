@@ -1,16 +1,16 @@
-import type Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
-import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import type { Database } from "bun:sqlite";
+import { drizzle } from "drizzle-orm/bun-sqlite";
+import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 
-import { resolveNodeAsset } from "./assets";
+import { resolveBunAsset } from "./assets";
 import * as doSchema from "../../../server/db/do";
 import { purgeCoordinatorState, type CoordinatorStorageLifecycle } from "../../../server/engine";
 
-const DEFAULT_MIGRATIONS_FOLDER = resolveNodeAsset("drizzle-do");
+const DEFAULT_MIGRATIONS_FOLDER = resolveBunAsset("drizzle-do");
 
 export class SqliteCoordinatorStorage implements CoordinatorStorageLifecycle {
 	constructor(
-		private readonly sqlite: Database.Database,
+		private readonly sqlite: Database,
 		private readonly migrationsFolder: string = DEFAULT_MIGRATIONS_FOLDER,
 	) {}
 

@@ -12,6 +12,8 @@ on:
       - "packages/sync-*/**"
       - "apps/obsidian-plugin/src/adapters/**"
       - "apps/obsidian-plugin/src/test-support/**"
+      - "apps/api/src/deploy/runtimes/bun/**"
+      - "apps/api/src/deploy/targets/bun-community/**"
       - "apps/api/src/server/engine/**"
       - "apps/api/src/server/modules/sync/**"
       - "crates/sync-*/**"

@@ -12,8 +12,8 @@ on:
         description: Benchmark workload suite
       server:
         type: choice
-        options: [node, cloudflare]
-        default: node
+        options: [self-host, cloudflare]
+        default: self-host
         description: API server
 
 permissions:
@@ -34,7 +34,7 @@ jobs:
         )
       )
     concurrency:
-      group: sync-benchmark-${{ github.event.issue.number || github.ref }}-${{ inputs.server || 'node' }}
+      group: sync-benchmark-${{ github.event.issue.number || github.ref }}-${{ inputs.server || 'self-host' }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -52,6 +52,9 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/setup-sync-wasm
       - run: node scripts/build-sync-wasm.mjs
@@ -68,14 +71,14 @@ jobs:
         run: >-
           pnpm bench:sync:compare --
           --base "${{ steps.baseline.outputs.ref }}" --candidate HEAD
-          --server "${{ inputs.server || 'node' }}" --suite "$SUITE"
-          --output "$RUNNER_TEMP/sync-benchmark-${{ inputs.server || 'node' }}.json"
+          --server "${{ inputs.server || 'self-host' }}" --suite "$SUITE"
+          --output "$RUNNER_TEMP/sync-benchmark-${{ inputs.server || 'self-host' }}.json"
       - name: Preserve raw results
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: sync-benchmark-${{ inputs.server || 'node' }}
-          path: ${{ runner.temp }}/sync-benchmark-${{ inputs.server || 'node' }}.json
+          name: sync-benchmark-${{ inputs.server || 'self-host' }}
+          path: ${{ runner.temp }}/sync-benchmark-${{ inputs.server || 'self-host' }}.json
           if-no-files-found: warn
           retention-days: 30
 

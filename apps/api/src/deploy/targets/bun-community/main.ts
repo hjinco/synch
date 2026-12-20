@@ -1,15 +1,15 @@
 import { serve } from "@hono/node-server";
 import type { Server as NodeHttpServer } from "node:http";
 
-import { parseNodeServerConfig, type NodeBlobConfig } from "./config";
-import { createNodeWebSocketUpgradeHandler } from "../../runtimes/node/websocket";
-import { shutdownNodeServer } from "../../runtimes/node/shutdown";
-import { LocalDiskBlobObjectStorage } from "../../runtimes/node/local-disk-object-storage";
-import { S3BlobObjectStorage } from "../../runtimes/node/s3-object-storage";
+import { parseBunServerConfig, type BunBlobConfig } from "./config";
+import { createNodeWebSocketUpgradeHandler } from "../../runtimes/bun/websocket";
+import { shutdownBunServer } from "../../runtimes/bun/shutdown";
+import { LocalDiskBlobObjectStorage } from "../../runtimes/bun/local-disk-object-storage";
+import { S3BlobObjectStorage } from "../../runtimes/bun/s3-object-storage";
 import type { BlobObjectStorage } from "../../../server/modules/sync";
-import { createNodeRuntime } from "./application";
+import { createBunRuntime } from "./application";
 
-function createBlobStorage(config: NodeBlobConfig): BlobObjectStorage {
+function createBlobStorage(config: BunBlobConfig): BlobObjectStorage {
 	if (config.kind === "s3") {
 		return new S3BlobObjectStorage({
 			endpoint: config.endpoint,
@@ -23,10 +23,10 @@ function createBlobStorage(config: NodeBlobConfig): BlobObjectStorage {
 }
 
 async function main(): Promise<void> {
-	const config = parseNodeServerConfig(process.env);
+	const config = parseBunServerConfig(process.env);
 	const blobStorage = createBlobStorage(config.blob);
 	if (blobStorage instanceof LocalDiskBlobObjectStorage) await blobStorage.initialize();
-	const runtime = await createNodeRuntime({
+	const runtime = await createBunRuntime({
 		dataDir: config.dataDir,
 		publicUrl: config.publicUrl,
 		corsOrigin: config.corsOrigin,
@@ -69,7 +69,7 @@ async function main(): Promise<void> {
 		}
 
 		console.log(`[self-host] received ${signal}, draining active requests`);
-		shutdownPromise = shutdownNodeServer({
+		shutdownPromise = shutdownBunServer({
 			server,
 			webSockets,
 			dispose: runtime.dispose,

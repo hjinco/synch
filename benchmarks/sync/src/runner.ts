@@ -35,7 +35,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
   try {
     signal?.throwIfAborted();
     if (scenario.operation === "reconcile") {
-      if (runtime !== "node" || measuredClient !== "node-wasm") throw new Error("Reconcile requires Node/Wasm");
+      if (runtime !== "self-host" || measuredClient !== "node-wasm") throw new Error("Reconcile requires Node/Wasm");
       const fixture = await materialize(scenario.fixture, directory);
       finishPhase("fixture");
       const files = fixture.entries.length;

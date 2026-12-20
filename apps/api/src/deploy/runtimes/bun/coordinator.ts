@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Database } from "bun:sqlite";
 import type { VerifiedVaultAccess } from "../../../server/engine";
 import { formatLogError } from "../../../server/platform/logging";
 
@@ -10,15 +10,15 @@ import type { AppDb } from "../../../server/db/client";
 import type { ClientSocketMessage } from "../../../server/modules/sync";
 import type { SocketSession } from "../../../server/engine";
 import type { BlobObjectStorage } from "../../../server/modules/sync";
-import { NodeMaintenanceScheduler } from "./node-maintenance-scheduler";
-import { NodeSocketGateway } from "./node-service";
+import { BunMaintenanceScheduler } from "./maintenance-scheduler";
+import { BunSocketGateway } from "./socket-gateway";
 import { SqliteCoordinatorStorageHandle } from "./storage-handle";
 import { SqliteCoordinatorStorage } from "./storage-lifecycle";
 import { VaultLockRegistry } from "./vault-lock";
 
 const ALARM_FAILURE_RETRY_MS = 30 * 1000;
 
-export interface NodeCoordinatorSharedDeps extends Pick<CoordinatorApplicationConfig, "policyReader" | "configuredLimits"> {
+export interface BunCoordinatorSharedDeps extends Pick<CoordinatorApplicationConfig, "policyReader" | "configuredLimits"> {
 	db: AppDb;
 	blobStorage: BlobObjectStorage;
 	syncTokenSecret: string;
@@ -29,37 +29,37 @@ export interface NodeCoordinatorSharedDeps extends Pick<CoordinatorApplicationCo
  * Per-vault coordinator, one SQLite file per vault (mirroring one Durable
  * Object per vault). The shared `createCoordinatorApplication` owns the
  * service graph; this runtime supplies SqliteCoordinatorStorage,
- * NodeSocketGateway and NodeMaintenanceScheduler in place of DO adapters.
+ * BunSocketGateway and BunMaintenanceScheduler in place of DO adapters.
  *
  * Keep socket messages ordered independently of access changes and vault
  * lifecycle operations. A message waiting for quota must let a pause,
  * revocation or purge take effect before it resumes.
  */
-export function createNodeCoordinatorRuntime(
+export function createBunCoordinatorRuntime(
 	vaultId: string,
-	sqlite: Database.Database,
-	deps: NodeCoordinatorSharedDeps,
+	sqlite: Database,
+	deps: BunCoordinatorSharedDeps,
 ) {
 	const lifecycle = new VaultLockRegistry();
 	const socketMessages = new VaultLockRegistry();
 	const storage = new SqliteCoordinatorStorage(sqlite);
 	const storageHandle = new SqliteCoordinatorStorageHandle(sqlite);
-	const socketService = new NodeSocketGateway();
+	const socketService = new BunSocketGateway();
 
 	// `handleAlarm` isn't available until `application` is constructed below,
 	// but the scheduler needs a callback now - same forward-reference-via-
 	// closure pattern the coordinator's own test helpers use for the DO path.
-	const maintenanceScheduler = new NodeMaintenanceScheduler(
+	const maintenanceScheduler = new BunMaintenanceScheduler(
 		storageHandle,
 		async () => {
 			try {
 				await application.services.handleAlarm();
 			} catch (error) {
 				// Mirrors `SyncCoordinator.alarm()`'s catch: an unhandled rejection
-				// here would crash the whole Node process (unlike a DO, where a
+				// here would crash the whole Bun process (unlike a DO, where a
 				// failed alarm invocation only affects that one object).
 				console.error(
-					"[node-coordinator] maintenance alarm failed",
+					"[bun-coordinator] maintenance alarm failed",
 					formatLogError(error),
 				);
 				maintenanceScheduler.retryAfter(ALARM_FAILURE_RETRY_MS);
@@ -87,7 +87,7 @@ export function createNodeCoordinatorRuntime(
 
 	const ready = (async () => {
 		await storage.migrate();
-		// Node policies are process configuration. Refresh lazily opened existing
+		// Bun policies are process configuration. Refresh lazily opened existing
 		// vaults before requests or maintenance; historical expiry dates stay intact.
 		await application.prepareStoredVault(vaultId);
 		await maintenanceScheduler.ensureArmed();
@@ -146,11 +146,12 @@ export function createNodeCoordinatorRuntime(
 			await application.stopMaintenance();
 			application.dispose();
 			maintenanceScheduler.dispose();
-			sqlite.close();
+			// Finalize outstanding Drizzle statements before releasing the exclusive WAL lock.
+			sqlite.close(true);
 		},
 	};
 }
 
-export type NodeCoordinatorRuntime = ReturnType<
-	typeof createNodeCoordinatorRuntime
+export type BunCoordinatorRuntime = ReturnType<
+	typeof createBunCoordinatorRuntime
 >;

@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LocalDiskBlobObjectStorage } from "./local-disk-object-storage";
 
@@ -107,6 +109,35 @@ describe("LocalDiskBlobObjectStorage", () => {
 		await storage.upload("vault/blob", streamOf("good"), 4);
 		expect(await new Response(await storage.download("vault/blob")).text()).toBe("good");
 		expect(readdirSync(path.join(dir, "vault"))).toEqual(["blob"]);
+	});
+
+	it.each(["stream", "buffer"])("never publishes a %s if syncing the part fails", async (mode) => {
+		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
+		const storage = new LocalDiskBlobObjectStorage(dir);
+		const key = "vault/v3/blocks/id/current";
+		const bytes = new TextEncoder().encode("new");
+		await storage.putCiphertext(key, new TextEncoder().encode("old"));
+		const probe = await open(dir, "r");
+		const prototype = Object.getPrototypeOf(probe) as typeof probe;
+		await probe.close();
+		const sync = vi.spyOn(prototype, "sync").mockRejectedValueOnce(new Error("sync failed"));
+		try {
+			if (mode === "stream") {
+				const source = storage.openCiphertext(streamOf("new"));
+				try {
+					const checksum = createHash("sha256").update(bytes).digest();
+					await expect(source.prepare(key, bytes.length, checksum)).rejects.toThrow("sync failed");
+				} finally {
+					await source.close();
+				}
+			} else {
+				await expect(storage.putCiphertext(key, bytes)).rejects.toThrow("sync failed");
+			}
+		} finally {
+			sync.mockRestore();
+		}
+		expect(await new Response(await storage.download(key)).text()).toBe("old");
+		expect(readdirSync(path.join(dir, ".uploads"))).toEqual([]);
 	});
 
 	it("rejects traversal keys", async () => {

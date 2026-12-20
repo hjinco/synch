@@ -112,7 +112,7 @@ it("seeks shared parents, resume cursors, exact revisions and cleanup deadlines 
 			ORDER BY expires_at, transfer_id LIMIT 100`, "idx_transfer_ttl"],
 	];
 	for (const [query, index] of queries) {
-		const plan = sqlite.prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+		const plan = sqlite.prepare<{ detail: string }, null[]>(`EXPLAIN QUERY PLAN ${query}`)
 			.all(...Array(query.split("?").length - 1).fill(null));
 		expect(plan.map(row => row.detail), query).toEqual([expect.stringContaining(index)]);
 	}

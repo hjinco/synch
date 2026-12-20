@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/node/storage-handle";
+import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/bun/storage-handle";
 import { createBlobDeletion } from "./deletion";
 import { BlobOperationLocks } from "./operation-locks";
 import { testId } from "../../../../../test/helpers/uuid";
@@ -478,8 +478,8 @@ it("recovers a claim from a reopened file with no in-memory state", async () => 
 	const claims = work.run(stores => claimForDeletion(stores, [m],
 		(id, physical) => blobObjectKey(vaultId, id, physical), clock.now()));
 	expect(claims).toEqual([]);
-	const file = sqlite.name;
-	sqlite.close();
+	const file = sqlite.filename;
+	sqlite.close(true);
 	const connection = openExclusiveSqliteConnection(file);
 	try {
 		const handle = new SqliteCoordinatorStorageHandle(connection);
@@ -493,9 +493,9 @@ it("recovers a claim from a reopened file with no in-memory state", async () => 
 		for (let i = 1; i <= 3; i++) await deletion.collectBatch(vaultId, clock.now() + i, clock.now() + i);
 		expect(restored.work.stores.state.readStorageUsedBytes()).toBe(0);
 		expect(restored.read(m)).toBeNull();
-		expect(connection.pragma("foreign_key_check")).toEqual([]);
+		expect(connection.query("PRAGMA foreign_key_check").all()).toEqual([]);
 	} finally {
-		connection.close();
+		connection.close(true);
 	}
 });
 

@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { testId } from "../helpers/uuid";
 import { bootServer, closeServer, connectSocket, decodeMessage, sendHello, signUpAndCreateVault } from "./harness";
 
-describe("self-hosted Node runtime: WebSocket upgrade authentication", () => {
+describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 	it("does not create vault SQLite databases on disk for rejected WebSocket upgrades", async () => {
 		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -31,7 +31,7 @@ describe("self-hosted Node runtime: WebSocket upgrade authentication", () => {
 		expect(existsSync(path.join(dataDir, "vaults", `${vaultId}.sqlite`))).toBe(true);
 	});
 
-	it("requires a supported client release before acknowledging a Node sync socket", async () => {
+	it("requires a supported client release before acknowledging a Bun sync socket", async () => {
 		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
 		onTestFinished(() => runtime.dispose());

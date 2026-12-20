@@ -4,10 +4,10 @@ import { mkdtempSync, readdirSync, rmSync, mkdirSync, writeFileSync, readFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { onTestFinished, describe, expect, it } from "vitest";
-import Database from "better-sqlite3";
+import { Database } from "bun:sqlite";
 import { signUpAndCreateVault, bootServer, closeServer, bootSubprocessServer, killAndWaitForExit, uploadBlob, connectSocket, nextMessage, sendHello, commitFirstEntry, listEntryStates } from "./harness";
 
-describe("self-hosted Node runtime: end-to-end sync", () => {
+describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it("rejects a coordinator file restored under a different vault ID", async () => {
 		const { dataDir, runtime, server, wss } = await bootServer();
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -22,7 +22,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 			db.prepare(`INSERT INTO coordinator_state (id, vault_id, storage_limit_bytes, max_file_size_bytes)
 				VALUES (1, unhex(?, '-'), 0, 0)`).run(testId("original"));
 		} finally {
-			db.close();
+			db.close(true);
 		}
 
 		await expect(namespace.getOrCreateRuntime(testId("restored")).ready).rejects.toThrow(/vault id mismatch/i);
@@ -71,7 +71,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 				}
 				for (const row of fresh) previousExpiries.set(row.version_id, row.expires_at);
 			} finally {
-				db.close();
+				db.close(true);
 			}
 		}
 	}, 30_000);

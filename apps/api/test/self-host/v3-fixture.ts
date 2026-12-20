@@ -15,10 +15,10 @@ export async function setup(storage?: BlobObjectStorage) {
 	onTestFinished(() => runtime.dispose());
 	onTestFinished(() => closeServer(server, wss));
 	const vault = await signUpAndCreateVault(api);
-	const client = () => nodeDevice({ api, baseUrl }, vault.sessionCookie, vault.vaultId);
+	const client = () => bunDevice({ api, baseUrl }, vault.sessionCookie, vault.vaultId);
 	async function otherVault() {
 		const other = await api.createVault(vault);
-		return nodeDevice({ api, baseUrl }, other.sessionCookie, other.vaultId);
+		return bunDevice({ api, baseUrl }, other.sessionCookie, other.vaultId);
 	}
 	async function setQuota(storageLimitBytes: number) {
 		const coordinator = new CoordinatorClient(runtime.coordinatorNamespace);
@@ -32,7 +32,7 @@ export async function setup(storage?: BlobObjectStorage) {
 			email: "member@test.invalid", password: "another correct horse battery", name: "Member",
 		});
 		const revoke = await shareVault(createApiRequest(baseUrl, req => fetch(req)), vault, account, runVaultClient);
-		return { member: await nodeDevice({ api, baseUrl }, account.sessionCookie, vault.vaultId), revoke };
+		return { member: await bunDevice({ api, baseUrl }, account.sessionCookie, vault.vaultId), revoke };
 	}
 	return { owner: await client(), peer: await client(), otherVault, setQuota, invite };
 }
@@ -56,7 +56,7 @@ export async function setupWithMaintenance(storage?: BlobObjectStorage) {
 	}
 }
 
-export function nodeDevice(
+export function bunDevice(
 	{ baseUrl, api }: Pick<Awaited<ReturnType<typeof bootServer>>, "baseUrl" | "api">,
 	sessionCookie: string, vaultId: string, deviceId?: string,
 ) {

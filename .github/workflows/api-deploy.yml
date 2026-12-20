@@ -91,7 +91,7 @@ jobs:
 
       - run: pnpm -C apps/api test:unit
 
-      - run: pnpm -C apps/api test:e2e:node
+      - run: pnpm -C apps/api test:e2e:bun
 
       - run: pnpm -C apps/api test:integration:cloudflare
         env:
@@ -99,8 +99,8 @@ jobs:
           BETTER_AUTH_SECRET: ci-better-auth-secret-that-is-long-enough
           SYNC_TOKEN_SECRET: ci-sync-token-secret-that-is-long-enough
 
-      - name: Build Node artifact
-        run: pnpm -C apps/api build:node
+      - name: Build Bun artifact
+        run: pnpm -C apps/api build:bun
 
       - name: Build Cloudflare community artifact
         run: pnpm -C apps/api build:cloudflare:community

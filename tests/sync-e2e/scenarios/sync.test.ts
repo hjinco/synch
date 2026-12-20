@@ -7,7 +7,7 @@ import { testRuntimes } from "../harness/server";
 
 const runtimes = testRuntimes();
 
-it.runIf(runtimes.includes("node"))("upgrades existing replicas with remote moves and offline edits", async () => {
+it.runIf(runtimes.includes("self-host"))("upgrades existing replicas with remote moves and offline edits", async () => {
   const server = await startUpgradeServer();
   const devices: Device[] = [];
   onTestFinished(async () => {
@@ -50,7 +50,7 @@ it.runIf(runtimes.includes("node"))("upgrades existing replicas with remote move
   }
 });
 
-describe.each([...runtimes, ...(runtimes.includes("node") ? ["legacy" as const] : [])])("encrypted sync (%s, Wasm + Wasm)", runtime => {
+describe.each([...runtimes, ...(runtimes.includes("self-host") ? ["legacy" as const] : [])])("encrypted sync (%s, Wasm + Wasm)", runtime => {
   const legacy = runtime === "legacy";
   let server: TestServer;
   let cookie: string;

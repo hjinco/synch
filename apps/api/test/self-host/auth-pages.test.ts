@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { reserveFreePort } from "./port";
 import { tmpdir } from "node:os";
@@ -9,7 +8,7 @@ import { OIDC_RETRY_COOLDOWN_MS } from "../../src/server/modules/auth/oidc/auth"
 import { uniqueId } from "../helpers/api-client";
 import { createFakeIdp } from "../helpers/fake-idp";
 import { startFakeIdpServer } from "./fake-idp-server";
-import { API_ROOT, TSX_BIN, SELF_HOST_ALLOWED_EMAIL, listPublicFiles, bootServer, closeServer } from "./harness";
+import { API_ROOT, spawnServer, killAndWaitForExit, SELF_HOST_ALLOWED_EMAIL, listPublicFiles, bootServer, closeServer } from "./harness";
 
 const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
 
@@ -40,7 +39,7 @@ async function startOidcSignIn(baseUrl: string): Promise<{ url: URL; cookie: str
 	return { url: new URL(body.url), cookie: setCookieHeader(response) };
 }
 
-describe("self-hosted Node runtime: end-to-end sync", () => {
+describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it("serves the built assets, server-rendered auth pages and known SPA routes", async () => {
 		const { dataDir, runtime, server, wss, baseUrl } = await bootServer();
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -87,10 +86,10 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		await expect(missing.json()).resolves.toMatchObject({ error: "not_found" });
 	});
 
-	it("completes an OIDC sign-in against the self-hosted Node runtime using a real fake-IdP HTTP server", async () => {
+	it("completes an OIDC sign-in against the self-hosted Bun runtime using a real fake-IdP HTTP server", async () => {
 		// Unlike the Workers-pool version of this test (test/integration/auth/oidc.test.ts),
 		// nothing here patches globalThis.fetch: the fake IdP is a real,
-		// locally-listening node:http server, and the Node runtime's own
+		// locally-listening node:http server, and the Bun runtime's own
 		// outbound calls to its token and JWKS endpoints go over a real socket -
 		// proving the OIDC round trip on the one runtime the Workers integration
 		// suite never exercises.
@@ -113,13 +112,13 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		onTestFinished(() => runtime.dispose());
 		onTestFinished(() => closeServer(server, wss));
 
-		const assertedEmail = `${uniqueId("oidc-node-e2e")}@idp.example`;
+		const assertedEmail = `${uniqueId("oidc-bun-e2e")}@idp.example`;
 		const authorize = await startOidcSignIn(baseUrl);
 		const nonce = authorize.url.searchParams.get("nonce") ?? "";
 		idp.tokenHandler = async () => ({
 			status: 200,
 			body: idp.tokenResponse(
-				await idp.signIdToken({ nonce, sub: uniqueId("oidc-node-sub"), email: assertedEmail }),
+				await idp.signIdToken({ nonce, sub: uniqueId("oidc-bun-sub"), email: assertedEmail }),
 			),
 		});
 
@@ -245,43 +244,23 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		const port = await reserveFreePort();
 		const baseUrl = `http://127.0.0.1:${port}`;
 
-		const env = { ...process.env };
-		delete env.OIDC_DISCOVERY_URL;
-		delete env.OIDC_CLIENT_ID;
-		delete env.OIDC_CLIENT_SECRET;
-
-		const child = spawn(TSX_BIN, ["src/deploy/targets/node-community/main.ts"], {
-			cwd: API_ROOT,
-			env: {
-				...env,
-				DATA_DIR: dataDir,
-				PORT: String(port),
-				PUBLIC_URL: baseUrl,
-				BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret",
-				AUTH_ALLOWED_EMAILS: SELF_HOST_ALLOWED_EMAIL,
-				SYNC_TOKEN_SECRET: "test-sync-token-secret-test-sync",
-				// Exactly one of the three OIDC_* variables that gate
-				// parseOidcProviderConfig - the other two below are the ones the
-				// boot failure must name.
-				OIDC_CLIENT_ID: "partial-oidc-client-id",
-			},
-			stdio: ["ignore", "pipe", "pipe"],
+		const child = spawnServer({
+			DATA_DIR: dataDir,
+			PORT: String(port),
+			PUBLIC_URL: baseUrl,
+			BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret",
+			AUTH_ALLOWED_EMAILS: SELF_HOST_ALLOWED_EMAIL,
+			SYNC_TOKEN_SECRET: "test-sync-token-secret-test-sync",
+			// Exactly one of the three OIDC_* variables that gate
+			// parseOidcProviderConfig - the other two below are the ones the
+			// boot failure must name.
+			OIDC_CLIENT_ID: "partial-oidc-client-id",
 		});
 		let stderr = "";
 		child.stderr?.on("data", (chunk: Buffer) => {
 			stderr += chunk.toString("utf8");
 		});
-		onTestFinished(
-			() =>
-				new Promise<void>((resolve) => {
-					if (child.exitCode !== null || child.signalCode !== null) {
-						resolve();
-						return;
-					}
-					child.once("exit", () => resolve());
-					child.kill("SIGKILL");
-				}),
-		);
+		onTestFinished(() => killAndWaitForExit(child));
 
 		const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
 			(resolve, reject) => {
@@ -296,7 +275,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 			},
 		);
 
-		// The Node runtime is the one place fail-loudly is achievable at boot -
+		// The Bun runtime is the one place fail-loudly is achievable at boot -
 		// unlike Cloudflare, which has no boot step and only surfaces this as a
 		// request-time error. `MissingOidcVariablesError`'s message names every
 		// missing variable, and that is what console.error prints to stderr here.

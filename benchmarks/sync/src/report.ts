@@ -20,7 +20,7 @@ export type Sample = {
 };
 export type Report = {
   schemaVersion: 1; kind: "run"; runtime: Runtime; definition: string;
-  source: { commit: string; dirtyHash: string | null; lockfile: string; cargoLockfile?: string };
+  source: { commit: string; dirtyHash: string | null; lockfile: string; cargoLockfile?: string; server?: "bun" | "node" };
   environment: Record<string, string | number>;
   options: { iterations: number; warmup: number; isolation: "fresh-process/prepared-session" | "fresh-process/local-store" };
   scenarios: { client?: Client; scenario: Scenario; samples: Sample[] }[];
@@ -64,8 +64,9 @@ export function validateReport(input: unknown): asserts input is Report | Compar
     assertComparable(base, candidate);
     return;
   }
-  if (value.kind !== "run" || !oneOf(value.runtime, ["node", "cloudflare"]) || !fingerprint(value.definition)) fail();
+  if (value.kind !== "run" || !oneOf(value.runtime, ["self-host", "node", "cloudflare"]) || !fingerprint(value.definition)) fail();
   const source = record(value.source), options = record(value.options), environment = record(value.environment);
+  if (source.server !== undefined && !oneOf(source.server, ["bun", "node"])) fail();
   if (typeof source.commit !== "string" || !/^[a-f0-9]{40,64}$/.test(source.commit)
     || !nonnegative(options.iterations) || !Number.isInteger(options.iterations) || options.iterations < 1 || options.iterations > 100
     || !nonnegative(options.warmup) || !Number.isInteger(options.warmup) || options.warmup > 10) fail();
@@ -104,7 +105,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         widths.hash !== tuning.widths?.hash || widths.metadata !== tuning.widths?.metadata) fail();
     } else if (scenario.widths !== undefined) fail();
     if (reconcile) {
-      if (value.runtime !== "node" || group.client !== "node-wasm"
+      if (value.runtime === "cloudflare" || group.client !== "node-wasm"
         || (!tuning && (!reconcileIds.some(id => scenario.id === id) || scenario.fixture !== scenario.id))
         || scenario.bandwidth !== undefined || delays.some(k => scenario[k] !== 0)) fail();
     } else if (!oneOf(scenario.fixture, ["bulk", "notes", "mixed", "large", "large-batch"])
@@ -262,6 +263,6 @@ export function renderReport(input: Report | Comparison): string {
     }
     text += "\nRSS includes the entire client process. Buffers are ArrayBuffer allocations. Peaks can occur at different times.\n";
   }
-  for (const [i, report] of reports.entries()) text += `\n${reports.length === 2 ? (i ? "Candidate" : "Base") : "Source"}: ${report.source.commit}${report.source.dirtyHash ? ` (working tree ${report.source.dirtyHash.slice(0, 12)})` : ""}\n`;
+  for (const [i, report] of reports.entries()) text += `\n${reports.length === 2 ? (i ? "Candidate" : "Base") : "Source"}: ${report.source.commit}${report.source.server ? " (" + report.source.server + ")" : ""}${report.source.dirtyHash ? ` (working tree ${report.source.dirtyHash.slice(0, 12)})` : ""}\n`;
   return text;
 }

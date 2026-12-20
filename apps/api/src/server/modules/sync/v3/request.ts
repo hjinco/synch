@@ -40,7 +40,7 @@ export function nextCursor(after: { parentId: string; batch: number } & (
 	return [scope, after.parentId, after.batch].join(".");
 }
 
-// Cloudflare and Node may represent an empty PUT with an empty stream.
+// Cloudflare and Bun may represent an empty PUT with an empty stream.
 // Stop a chunked or misdeclared body at the boundary, before allocation.
 export async function bounded(request: Request, maxBytes: number, signal = request.signal, overflow = "invalid_request") {
 	const length = request.headers.get("content-length");

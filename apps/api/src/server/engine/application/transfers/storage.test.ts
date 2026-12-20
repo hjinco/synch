@@ -9,9 +9,9 @@ import { objectRequest, restoredSessions, uploadPlan } from "../../../../../test
 import { author, createGcFixture } from "../../../../../test/helpers/vault-engine";
 import { testId } from "../../../../../test/helpers/uuid";
 import { block, page } from "../../../../../test/helpers/v3-objects";
-import { S3BlobObjectStorage } from "../../../../deploy/runtimes/node/s3-object-storage";
-import { LocalDiskBlobObjectStorage } from "../../../../deploy/runtimes/node/local-disk-object-storage";
-import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/node/storage-handle";
+import { S3BlobObjectStorage } from "../../../../deploy/runtimes/bun/s3-object-storage";
+import { LocalDiskBlobObjectStorage } from "../../../../deploy/runtimes/bun/local-disk-object-storage";
+import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/bun/storage-handle";
 import { blobObjectKey } from "../../../platform/blob/object-key";
 import { V3_UPLOAD_IDLE_MS } from "../../domain/blobs/v3-objects";
 import { settleWrite } from "./settlement";
@@ -454,8 +454,8 @@ it("survives reopening SQLite, permits an identical retry only after proven abse
 	const at = f.row().ioUntil!;
 	const [old] = f.sqlite.unitOfWork.stores.objects.dueWrites(at, 1);
 	await f.engine.stopMaintenance();
-	const file = f.sqlite.sqlite.name;
-	f.sqlite.sqlite.close();
+	const file = f.sqlite.sqlite.filename;
+	f.sqlite.sqlite.close(true);
 	const db = openExclusiveSqliteConnection(file);
 	try {
 		f.clock.advanceTo(at);
@@ -481,7 +481,7 @@ it("survives reopening SQLite, permits an identical retry only after proven abse
 		expect(new Uint8Array(await new Response(await disk.download(f.key)).arrayBuffer())).toEqual(bytes);
 		expect(stores.state.readStorageUsedBytes()).toBe(64);
 	} finally {
-		db.close();
+		db.close(true);
 	}
 });
 

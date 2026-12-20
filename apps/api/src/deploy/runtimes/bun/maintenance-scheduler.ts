@@ -4,11 +4,11 @@ import {
 	type MaintenanceAlarm,
 } from "../../../server/engine";
 
-// Node reduces delays above the signed 32-bit limit to 1 ms.
+// Keep long-lived alarms within the signed 32-bit timer range.
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /** One process-local wake-up timer per vault; jobs themselves remain in SQLite. */
-class NodeMaintenanceAlarm implements MaintenanceAlarm {
+class BunMaintenanceAlarm implements MaintenanceAlarm {
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private armedFor: number | null = null;
 
@@ -40,22 +40,22 @@ class NodeMaintenanceAlarm implements MaintenanceAlarm {
 	}
 }
 
-export class NodeMaintenanceScheduler extends PersistentMaintenanceScheduler {
-	private readonly nodeAlarm: NodeMaintenanceAlarm;
+export class BunMaintenanceScheduler extends PersistentMaintenanceScheduler {
+	private readonly bunAlarm: BunMaintenanceAlarm;
 
 	constructor(handle: CoordinatorStorageHandle, onAlarmDue: () => Promise<void>) {
-		const alarm = new NodeMaintenanceAlarm(onAlarmDue);
-		super(handle, alarm, "[node-coordinator]");
-		this.nodeAlarm = alarm;
+		const alarm = new BunMaintenanceAlarm(onAlarmDue);
+		super(handle, alarm, "[bun-coordinator]");
+		this.bunAlarm = alarm;
 	}
 
 	/** Retry a failed alarm invocation independently of individual job due dates. */
 	retryAfter(delayMs: number): void {
-		this.nodeAlarm.setAlarm(Date.now() + delayMs);
+		this.bunAlarm.setAlarm(Date.now() + delayMs);
 	}
 
 	/** Release the timer without deleting durable work so restart can recover it. */
 	dispose(): void {
-		this.nodeAlarm.deleteAlarm();
+		this.bunAlarm.deleteAlarm();
 	}
 }

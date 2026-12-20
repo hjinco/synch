@@ -95,7 +95,7 @@ describe("sqlite backend: blob staging", () => {
 		// The rejected stage must not have partially applied: no leftover blob
 		// row, and the quota counter must reflect only the first, successful
 		// stage. This is the transactional invariant the DO model gets for
-		// free from `this.getDb().transaction(...)`; better-sqlite3's sync
+		// free from `this.getDb().transaction(...)`; bun:sqlite's sync
 		// transaction must roll back the same way on a thrown error.
 		expect(blobStore.readBlob(testId("blob-b"))).toBeNull();
 		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(500);

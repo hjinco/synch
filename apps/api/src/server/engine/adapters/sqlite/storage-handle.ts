@@ -1,7 +1,9 @@
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import type * as doSchema from "../../../db/do";
 
-export type CoordinatorDb = BaseSQLiteDatabase<"sync", unknown, typeof doSchema>;
+// Drizzle's raw get() returns positional rows on Bun and named rows on Durable
+// SQLite. Use all() for raw SQL or a typed select().get() on both runtimes.
+export type CoordinatorDb = Omit<BaseSQLiteDatabase<"sync", unknown, typeof doSchema>, "get">;
 
 export interface CoordinatorSqlCursor<T> {
 	toArray(): T[];
@@ -23,7 +25,7 @@ export interface CoordinatorStorageHandle {
  * Both calls must run synchronously on the same connection. */
 export function runChanges(handle: CoordinatorStorageHandle, statement: { run(): unknown }): number {
 	const result = statement.run();
-	// better-sqlite3 already returns the count. Drizzle's Durable driver returns void.
+	// bun:sqlite already returns the count. Drizzle's Durable driver returns void.
 	if (result && typeof result === "object" && "changes" in result && typeof result.changes === "number") {
 		return result.changes;
 	}

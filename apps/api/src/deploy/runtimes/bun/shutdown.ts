@@ -18,7 +18,7 @@ export interface NodeShutdownResult {
  * only then releases runtime storage. A bounded force-close keeps shutdown
  * from hanging forever on an unresponsive client.
  */
-export async function shutdownNodeServer(input: {
+export async function shutdownBunServer(input: {
 	server: Server;
 	webSockets: NodeWebSocketShutdown;
 	dispose: () => void | Promise<void>;

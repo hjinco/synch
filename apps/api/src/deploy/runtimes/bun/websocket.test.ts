@@ -10,7 +10,7 @@ import {
 	VerifySyncTokenService,
 } from "../../../server/modules/sync";
 import { testId } from "../../../../test/helpers/uuid";
-import type { NodeCoordinatorNamespace } from "./coordinator-namespace";
+import type { BunCoordinatorNamespace } from "./coordinator-namespace";
 import { createNodeWebSocketUpgradeHandler } from "./websocket";
 
 const SECRET = "test-sync-token-secret-test-sync-token-secret";
@@ -29,7 +29,7 @@ describe("createNodeWebSocketUpgradeHandler", () => {
 
 	async function startUpgradeServer(
 		verifySyncToken: VerifySyncTokenService["verifySyncToken"],
-		getOrCreateRuntime: NodeCoordinatorNamespace["getOrCreateRuntime"],
+		getOrCreateRuntime: BunCoordinatorNamespace["getOrCreateRuntime"],
 	) {
 		server = createServer();
 		await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
@@ -42,7 +42,7 @@ describe("createNodeWebSocketUpgradeHandler", () => {
 			{
 				coordinatorNamespace: {
 					getOrCreateRuntime,
-				} as unknown as NodeCoordinatorNamespace,
+				} as unknown as BunCoordinatorNamespace,
 				syncTokenVerifier: { verifySyncToken },
 			},
 			baseUrl,

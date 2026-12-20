@@ -10,7 +10,7 @@ import ts from "typescript";
 
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url));
 export const testEmail = "sync-e2e@test.invalid";
-export type Runtime = "node" | "cloudflare";
+export type Runtime = "self-host" | "cloudflare";
 export interface TestServer { processId: number; baseUrl: string; logs(): string; close(): Promise<void>; }
 
 function signalTree(child: ChildProcess, signal: NodeJS.Signals) {
@@ -37,10 +37,22 @@ export function startServer(runtime: Runtime, checkoutRoot = defaultRoot, templa
 // Restart the same self-hosted vault on the same origin. Only the advertised
 // version changes. All processes use the checkout's API.
 export function startUpgradeServer(previous: LegacyServer = "versioned") {
-  return launchServer("node", defaultRoot, undefined, previous);
+  return launchServer("self-host", defaultRoot, undefined, previous);
 }
 
 type LegacyServer = "versioned" | "unversioned";
+
+// Comparison benchmarks overlay this harness on historical Node checkouts.
+export function selfHostTarget(checkoutRoot: string) {
+  const api = path.join(checkoutRoot, "apps/api");
+  const bun = path.join(api, "src/deploy/targets/bun-community/main.ts");
+  if (existsSync(bun)) return { runtime: "bun", command: "bun", entry: bun } as const;
+  const node = path.join(api, "src/deploy/targets/node-community/main.ts");
+  return {
+    runtime: "node", command: path.join(api, "node_modules/.bin/tsx"),
+    entry: existsSync(node) ? node : path.join(api, "src/self-host.ts"),
+  } as const;
+}
 
 async function launchServer(runtime: Runtime, checkoutRoot: string, template: string | undefined, previousVersion?: LegacyServer) {
   let legacy = previousVersion !== undefined;
@@ -78,28 +90,27 @@ async function launchServer(runtime: Runtime, checkoutRoot: string, template: st
       BETTER_AUTH_SECRET: "e2e-auth-secret-only-for-isolated-local-tests",
       SYNC_TOKEN_SECRET: "e2e-sync-secret-only-for-isolated-local-tests", AUTH_ALLOWED_EMAILS: testEmail,
     };
-    if (runtime === "node") {
-      // Benchmarks can launch checkouts from before the deployment targets split.
-      const main = path.join(apiRoot, "src/deploy/targets/node-community/main.ts");
-      const entry = existsSync(main) ? main : path.join(apiRoot, "src/self-host.ts");
-      const node = (args: string[]) => launch(path.join(apiRoot, "node_modules/.bin/tsx"), [...args, entry], {
+    if (runtime === "self-host") {
+      const { runtime: engine, command, entry } = selfHostTarget(checkoutRoot);
+      const selfHost = (preload?: string) => launch(command, [
+        ...(engine === "bun" ? ["--no-env-file"] : []), ...(preload ? ["--require", preload] : []), entry,
+      ], {
         ...vars, PUBLIC_URL: baseUrl, PORT: String(port), HOST: "127.0.0.1", DATA_DIR: directory,
       });
       if (legacy) {
         // Override the process-local JSON module before loading the API.
         // No changes to the checkout or production version selection.
-        const preload = path.join(directory, "previous.cjs");
+        const preload = path.join(directory, "previous.mjs");
         const metadata = JSON.stringify(path.join(apiRoot, "metadata.json"));
-        await writeFile(preload, previousVersion === "unversioned"
-          ? "delete require(" + metadata + ").version;\n"
-          : "require(" + metadata + ").version = '2026.12.14';\n");
-        child = node(["--require", preload]);
+        const change = previousVersion === "unversioned" ? "delete metadata.version" : "metadata.version = '2026.12.14'";
+        await writeFile(preload, `import metadata from ${metadata};\n${change};\n`);
+        child = selfHost(preload);
         restart = async previous => {
           await stop();
-          child = node(previous ? ["--require", preload] : []);
+          child = selfHost(previous ? preload : undefined);
           await ready(child);
         };
-      } else child = node([]);
+      } else child = selfHost();
     } else {
       const parsed = ts.parseConfigFileTextToJson("wrangler.jsonc", await readFile(path.join(apiRoot, "wrangler.jsonc"), "utf8"));
       if (parsed.error) throw new Error(ts.flattenDiagnosticMessageText(parsed.error.messageText, "\n"));

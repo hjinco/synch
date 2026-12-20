@@ -19,7 +19,7 @@ export type CoordinatorStub = {
 
 /**
  * Structural, not `DurableObjectStub`-typed: on Cloudflare this is a real DO
- * namespace binding; Node supplies the same fetch and typed authorization RPC.
+ * namespace binding; Bun supplies the same fetch and typed authorization RPC.
  * Fetch-only transports can use the authenticated internal HTTP endpoint.
  */
 export type CoordinatorNamespace = {

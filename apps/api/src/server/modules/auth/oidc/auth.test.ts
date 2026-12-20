@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAuthFeature } from "../../../composition/auth";
-import { createLibsqlDb } from "../../../../deploy/runtimes/node/app-db";
+import { createLibsqlDb } from "../../../../deploy/runtimes/bun/app-db";
 import { createFakeIdp } from "../../../../../test/helpers/fake-idp";
 import { OIDC_INIT_WAIT_MS, OIDC_RETRY_COOLDOWN_MS } from "./auth";
 import { parseOidcProviderConfig } from "./config";

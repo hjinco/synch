@@ -25,7 +25,7 @@ it("uses the same native worker across the vault store crate split", async () =>
 
 function report(): Report {
   return {
-    schemaVersion: 1, kind: "run", runtime: "node", definition: "a".repeat(64),
+    schemaVersion: 1, kind: "run", runtime: "self-host", definition: "a".repeat(64),
     source: { commit: "b".repeat(40), dirtyHash: null, lockfile: "c".repeat(64) }, environment: { node: "v24" },
     options: { iterations: 1, warmup: 0, isolation: "fresh-process/prepared-session" },
     scenarios: [{ scenario: scenarios[3], samples: [{ rehearsal: false, status: "passed", error: null, preparationMs: 10, verificationMs: 5,

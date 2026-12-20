@@ -16,7 +16,7 @@ const incoming = encode("remote\nsecond\nthird\n");
 const note = rows.filter(row => row.basePath === "note.md");
 
 async function migration(entries: typeof rows, accepted?: typeof rows[number]) {
-  const server = await startServer("node");
+  const server = await startServer("self-host");
   onTestFinished(() => server.close());
   const base = server.baseUrl;
   const cookie = await signUp(base);

@@ -1,5 +1,5 @@
 import { testId } from "../../../../test/helpers/uuid";
-import Database from "better-sqlite3";
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SqliteCoordinatorStorageHandle } from "./storage-handle";
@@ -21,14 +21,14 @@ describe("sqlite backend: storage lifecycle", () => {
 
 		expect(first.cursorStore.readVaultId()).toBe(testId("first"));
 		expect(second.cursorStore.readVaultId()).toBe(testId("second"));
-		expect(second.sqlite.pragma("journal_mode", { simple: true })).toBe("wal");
-		expect(second.sqlite.pragma("locking_mode", { simple: true })).toBe("exclusive");
+		expect(second.sqlite.query("PRAGMA journal_mode").values()[0][0]).toBe("wal");
+		expect(second.sqlite.query("PRAGMA locking_mode").values()[0][0]).toBe("exclusive");
 		await first.lifecycle.purgeVaultState();
 		expect(second.cursorStore.readVaultId()).toBe(testId("second"));
 	});
 
 	it("migrate() creates the coordinator schema", async () => {
-		const sqlite = new Database(":memory:");
+		using sqlite = new Database(":memory:");
 		const lifecycle = new SqliteCoordinatorStorage(sqlite);
 		await lifecycle.migrate();
 

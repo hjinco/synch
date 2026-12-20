@@ -16,7 +16,7 @@ describe("readVersionHistoryRetentionDays", () => {
 		expect(readVersionHistoryRetentionDays(selfHosted(36_500))).toBe(36_500);
 	});
 
-	it("rejects values the Node runtime would reject", () => {
+	it("rejects values the Bun runtime would reject", () => {
 		for (const value of ["", " ", "0", "-1", "1.5", "36501", "ninety", 1.5, 0]) {
 			expect(() => readVersionHistoryRetentionDays(selfHosted(value))).toThrow(
 				/VERSION_HISTORY_RETENTION_DAYS/,

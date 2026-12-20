@@ -1,13 +1,13 @@
-import Database from "better-sqlite3";
+import type { Database } from "bun:sqlite";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { expect, it } from "vitest";
 import { verifyV3Migration } from "../../../../test/helpers/v3-migration";
 import { purgeEntryHistory } from "../../../server/engine/application/blobs/lifecycle";
 import { SqliteCoordinatorUnitOfWork } from "../../../server/engine/adapters/sqlite/unit-of-work";
-import { SqliteCoordinatorStorageHandle } from "./storage-handle";
+import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "./storage-handle";
 import { SqliteCoordinatorStorage } from "./storage-lifecycle";
 
-function installLegacySchema(sqlite: Database.Database, version = 8) {
+function installLegacySchema(sqlite: Database, version = 8) {
 	const migrations = readMigrationFiles({ migrationsFolder: "./drizzle-do" });
 	for (const migration of migrations.slice(0, version + 1)) {
 		for (const statement of migration.sql) sqlite.exec(statement);
@@ -18,7 +18,7 @@ function installLegacySchema(sqlite: Database.Database, version = 8) {
 }
 
 it("rolls back the table and index rebuild on an ID collision", async () => {
-	const sqlite = new Database(":memory:");
+	const sqlite = openExclusiveSqliteConnection(":memory:");
 	try {
 		installLegacySchema(sqlite);
 		// A legacy SQLite TEXT column can also hold bytes from a manual import.
@@ -33,7 +33,7 @@ it("rolls back the table and index rebuild on an ID collision", async () => {
 			.toEqual({ n: 2 });
 		expect(sqlite.prepare("SELECT count(*) AS n FROM __drizzle_migrations").get()).toEqual({ n: 1 });
 	} finally {
-		sqlite.close();
+		sqlite.close(true);
 	}
 });
 
@@ -45,7 +45,7 @@ it.each([
 	"00112233-4455-4677-7899-aabbccddeeff",
 ])(
 	"rejects invalid nullable IDs without losing the old value (%s)", async invalid => {
-		const sqlite = new Database(":memory:");
+		const sqlite = openExclusiveSqliteConnection(":memory:");
 		try {
 			installLegacySchema(sqlite);
 			sqlite.prepare("INSERT INTO entries VALUES (?, 1, ?, 'encrypted', 0, 1, 1, 'user', ?, NULL)")
@@ -55,13 +55,13 @@ it.each([
 			});
 			expect(sqlite.prepare("SELECT blob_id FROM entries").get()).toEqual({ blob_id: invalid });
 		} finally {
-			sqlite.close();
+			sqlite.close(true);
 		}
 	},
 );
 
 it("preserves the Nil and Max UUIDs accepted by Zod", async () => {
-	const sqlite = new Database(":memory:");
+	const sqlite = openExclusiveSqliteConnection(":memory:");
 	try {
 		installLegacySchema(sqlite);
 		const ids = ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"];
@@ -72,12 +72,12 @@ it("preserves the Nil and Max UUIDs accepted by Zod", async () => {
 		const { stores } = new SqliteCoordinatorUnitOfWork(new SqliteCoordinatorStorageHandle(sqlite));
 		for (const id of ids) expect(stores.blobs.readBlob(id)?.blobId).toBe(id);
 	} finally {
-		sqlite.close();
+		sqlite.close(true);
 	}
 });
 
 it("upgrades populated 0008 vaults without changing identity, history or accounting", async () => {
-	const sqlite = new Database(":memory:");
+	const sqlite = openExclusiveSqliteConnection(":memory:");
 	try {
 		installLegacySchema(sqlite);
 
@@ -108,7 +108,7 @@ it("upgrades populated 0008 vaults without changing identity, history or account
 			.toEqual([{ bytes: "00112233445546778899AABBCCDDEEFF" }]);
 		expect(sqlite.prepare(`SELECT updated_by_user_id, created_by_user_id, user_id,
 			length(updated_by_local_vault_id), length(created_by_local_vault_id), length(local_vault_id)
-			FROM entries, entry_versions, local_vault_connections`).raw().get())
+			FROM entries, entry_versions, local_vault_connections`).values()[0])
 			.toEqual([user, user, user, 16, 16, 16]);
 		const work = new SqliteCoordinatorUnitOfWork(new SqliteCoordinatorStorageHandle(sqlite));
 		const { state, entries, versions, blobs, blobReferences, connections } = work.stores;
@@ -129,19 +129,19 @@ it("upgrades populated 0008 vaults without changing identity, history or account
 
 		connections.deleteLocalVaultConnection(user, local);
 		expect(sqlite.prepare("SELECT * FROM local_vault_connections").all()).toEqual([]);
-		expect(sqlite.pragma("integrity_check", { simple: true })).toBe("ok");
+		expect(sqlite.query("PRAGMA integrity_check").values()[0][0]).toBe("ok");
 	} finally {
-		sqlite.close();
+		sqlite.close(true);
 	}
 });
 
 it("upgrades a populated 0009 vault and purges shared pages with foreign keys enabled", async () => {
-	const sqlite = new Database(":memory:");
+	const sqlite = openExclusiveSqliteConnection(":memory:");
 	try {
 		installLegacySchema(sqlite, 9);
 		await verifyV3Migration(new SqliteCoordinatorStorageHandle(sqlite), new SqliteCoordinatorStorage(sqlite));
-		expect(sqlite.pragma("integrity_check", { simple: true })).toBe("ok");
+		expect(sqlite.query("PRAGMA integrity_check").values()[0][0]).toBe("ok");
 	} finally {
-		sqlite.close();
+		sqlite.close(true);
 	}
 });

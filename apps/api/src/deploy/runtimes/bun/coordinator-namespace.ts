@@ -2,10 +2,10 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 
 import type { CoordinatorStub } from "../../../server/modules/sync";
-import type { NodeCoordinatorRuntime } from "./coordinator";
+import type { BunCoordinatorRuntime } from "./coordinator";
 import {
-	createNodeCoordinatorRuntime,
-	type NodeCoordinatorSharedDeps,
+	createBunCoordinatorRuntime,
+	type BunCoordinatorSharedDeps,
 } from "./coordinator";
 import { openExclusiveSqliteConnection } from "./storage-handle";
 
@@ -20,12 +20,12 @@ const VAULT_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
  * `CoordinatorClient` already depends on, so nothing above it
  * (`proxy-routes.ts`, `routes.ts`) needs to change.
  */
-export class NodeCoordinatorNamespace {
-	private readonly runtimes = new Map<string, NodeCoordinatorRuntime>();
+export class BunCoordinatorNamespace {
+	private readonly runtimes = new Map<string, BunCoordinatorRuntime>();
 
 	constructor(
 		private readonly dataDir: string,
-		private readonly sharedDeps: NodeCoordinatorSharedDeps,
+		private readonly sharedDeps: BunCoordinatorSharedDeps,
 	) {}
 
 	getByName(vaultId: string): CoordinatorStub {
@@ -43,13 +43,13 @@ export class NodeCoordinatorNamespace {
 		};
 	}
 
-	getOrCreateRuntime(vaultId: string): NodeCoordinatorRuntime {
+	getOrCreateRuntime(vaultId: string): BunCoordinatorRuntime {
 		let runtime = this.runtimes.get(vaultId);
 		if (!runtime) {
 			const filePath = this.vaultFilePath(vaultId);
 			mkdirSync(path.dirname(filePath), { recursive: true });
 			const sqlite = openExclusiveSqliteConnection(filePath);
-			runtime = createNodeCoordinatorRuntime(vaultId, sqlite, this.sharedDeps);
+			runtime = createBunCoordinatorRuntime(vaultId, sqlite, this.sharedDeps);
 			this.runtimes.set(vaultId, runtime);
 		}
 		return runtime;

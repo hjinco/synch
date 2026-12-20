@@ -5,9 +5,9 @@ import {
 	type OidcProviderConfig,
 } from "../../server/modules/auth/oidc/config";
 import { type CloudflareRuntimeEnv, parseCloudflareHttpConfig } from "../runtimes/cloudflare/config";
-import { parseNodeServerConfig } from "../targets/node-community/config";
+import { parseBunServerConfig } from "../targets/bun-community/config";
 
-// OIDC config is hand-maintained twice: once as a zod schema (Node/self-host)
+// OIDC config is hand-maintained twice: once as a zod schema (Bun/self-host)
 // and once as a TypeScript binding type (Cloudflare Workers). Nothing forces
 // the two to recognize the same environment variable names, so it is easy for
 // one runtime to gain a variable the other silently ignores -- or for the same
@@ -36,7 +36,7 @@ const CANONICAL_VARIABLE_NAMES = Object.keys(
 	oidcAndAuthVariables,
 ) as Array<keyof typeof oidcAndAuthVariables>;
 
-const nodeRequiredEnv = {
+const bunRequiredEnv = {
 	BETTER_AUTH_SECRET: "auth-secret",
 	SYNC_TOKEN_SECRET: "sync-secret",
 };
@@ -52,8 +52,8 @@ const request = new Request("https://example.com");
 // baseline parses cleanly without it. That makes removing AUTH_EMAIL_PASSWORD
 // itself observable: it falls back to "enabled", which reinstates the
 // allowlist requirement and both parsers should then reject the env.
-function fullNodeEnv(): Record<string, unknown> {
-	return { ...nodeRequiredEnv, ...oidcAndAuthVariables };
+function fullBunEnv(): Record<string, unknown> {
+	return { ...bunRequiredEnv, ...oidcAndAuthVariables };
 }
 
 function fullCloudflareEnv(): Record<string, unknown> {
@@ -77,7 +77,7 @@ function captureError(run: () => unknown): unknown {
 
 // A normalized description of how a parser responded to a given env, used to
 // compare the two runtimes without caring about incidental differences in
-// error class or message wording (Node fails via zod's ZodError at parse
+// error class or message wording (Bun fails via zod's ZodError at parse
 // time, Cloudflare fails via a plain Error thrown mid-request -- that
 // difference is a deliberate, documented consequence of the two runtimes'
 // boot models, not a parity bug).
@@ -97,9 +97,9 @@ function toReaction(run: () => OidcProviderConfig | undefined): OidcReaction {
 	}
 }
 
-function observeNodeReaction(env: Record<string, unknown>): OidcReaction {
+function observeBunReaction(env: Record<string, unknown>): OidcReaction {
 	return toReaction(
-		() => parseNodeServerConfig(env as Record<string, string | undefined>).oidc,
+		() => parseBunServerConfig(env as Record<string, string | undefined>).oidc,
 	);
 }
 
@@ -109,10 +109,10 @@ function observeCloudflareReaction(env: Record<string, unknown>): OidcReaction {
 	);
 }
 
-describe("OIDC config parity between the Cloudflare and Node runtimes", () => {
+describe("OIDC config parity between the Cloudflare and Bun runtimes", () => {
 	it("produces equal OidcProviderConfig objects from both runtime parsers given the same env", () => {
-		const nodeConfig = parseNodeServerConfig(
-			fullNodeEnv() as Record<string, string | undefined>,
+		const bunConfig = parseBunServerConfig(
+			fullBunEnv() as Record<string, string | undefined>,
 		);
 		const cloudflareConfig = parseCloudflareHttpConfig(
 			fullCloudflareEnv() as unknown as CloudflareRuntimeEnv,
@@ -120,15 +120,15 @@ describe("OIDC config parity between the Cloudflare and Node runtimes", () => {
 			"allowlist",
 		);
 
-		expect(nodeConfig.oidc).toEqual(cloudflareConfig.oidc);
+		expect(bunConfig.oidc).toEqual(cloudflareConfig.oidc);
 	});
 
 	it("rejects the same partial OIDC configuration from both runtimes with identical missing-variable lists", () => {
 		const partialOidc = { OIDC_CLIENT_ID: oidcAndAuthVariables.OIDC_CLIENT_ID };
 
-		const nodeError = captureError(() =>
-			parseNodeServerConfig({
-				...nodeRequiredEnv,
+		const bunError = captureError(() =>
+			parseBunServerConfig({
+				...bunRequiredEnv,
 				AUTH_ALLOWED_EMAILS: "owner@example.com",
 				...partialOidc,
 			}),
@@ -145,9 +145,9 @@ describe("OIDC config parity between the Cloudflare and Node runtimes", () => {
 			),
 		);
 
-		expect(nodeError).toBeInstanceOf(MissingOidcVariablesError);
+		expect(bunError).toBeInstanceOf(MissingOidcVariablesError);
 		expect(cloudflareError).toBeInstanceOf(MissingOidcVariablesError);
-		expect((nodeError as MissingOidcVariablesError).missing).toEqual(
+		expect((bunError as MissingOidcVariablesError).missing).toEqual(
 			(cloudflareError as MissingOidcVariablesError).missing,
 		);
 	});
@@ -157,7 +157,7 @@ describe("OIDC config parity between the Cloudflare and Node runtimes", () => {
 	// it stays green if a future parser starts recognizing a differently
 	// spelled or additional variable that this exact fixture never exercises.
 	// Neither runtime exposes a runtime-reflectable list of the variable
-	// names it reads (Node's is a zod schema, but Cloudflare's is a
+	// names it reads (Bun's is a zod schema, but Cloudflare's is a
 	// TypeScript type erased at compile time, so there is no shared
 	// reflection surface to compare). Instead, each canonical variable is
 	// removed from an otherwise-complete env one at a time and both parsers'
@@ -170,12 +170,12 @@ describe("OIDC config parity between the Cloudflare and Node runtimes", () => {
 		it.each(CANONICAL_VARIABLE_NAMES)(
 			"both runtimes react identically when %s is removed",
 			(variable) => {
-				const nodeReaction = observeNodeReaction(omit(fullNodeEnv(), variable));
+				const bunReaction = observeBunReaction(omit(fullBunEnv(), variable));
 				const cloudflareReaction = observeCloudflareReaction(
 					omit(fullCloudflareEnv(), variable),
 				);
 
-				expect(nodeReaction).toEqual(cloudflareReaction);
+				expect(bunReaction).toEqual(cloudflareReaction);
 			},
 		);
 	});

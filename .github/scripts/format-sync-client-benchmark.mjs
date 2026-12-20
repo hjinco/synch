@@ -6,7 +6,7 @@ const [directory, output] = process.argv.slice(2);
 let text = "<!-- synch-sync-client-benchmark -->\n";
 let failed = false;
 try {
-  const files = (await readdir(directory)).filter(name => /^sync-benchmark-(node|cloudflare)\.json$/.test(name)).sort();
+  const files = (await readdir(directory)).filter(name => /^sync-benchmark-(self-host|node|cloudflare)\.json$/.test(name)).sort();
   if (files.length !== 1) { text += "\nExpected one server comparison. See workflow logs.\n"; failed = true; }
   for (const file of files) {
     if ((await stat(join(directory, file))).size > 5 * 1024 * 1024) throw new Error("Oversized report");

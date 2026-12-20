@@ -44,7 +44,7 @@ export class CoordinatorControlMessageHandler
 		this.presence = new SocketPresenceHandler(socketService);
 	}
 
-	// Node orders socket frames, but HTTP cancellations and new uploads can
+	// Bun orders socket frames, but HTTP cancellations and new uploads can
 	// run while a frame waits. Capture its transfers now and authorize it in
 	// handle() using the latest socket session when the queue reaches it.
 	async enqueue(

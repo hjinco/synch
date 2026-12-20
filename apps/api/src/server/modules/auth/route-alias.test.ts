@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createAuthFeature } from "../../composition/auth";
-import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
+import { createLibsqlDb } from "../../../deploy/runtimes/bun/app-db";
 import { registerAuthRoutes } from "./routes";
 
 const origin = "http://localhost:8787";

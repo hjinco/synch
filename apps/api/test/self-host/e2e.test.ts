@@ -6,8 +6,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { onTestFinished, describe, expect, it } from "vitest";
-import Database from "better-sqlite3";
-import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/node/local-disk-object-storage";
+import { Database } from "bun:sqlite";
+import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";
 import { CoordinatorClient } from "../../src/server/modules/sync";
 import { signUpAndCreateVault, bootServer, closeServer, uploadBlob, connectSocket, decodeMessage, nextMessage, sendHello, commitFirstEntry, requestEntryStates, listEntryStates } from "./harness";
 
@@ -24,7 +24,7 @@ class SlowDeleteDisk extends LocalDiskBlobObjectStorage {
 	}
 }
 
-describe("self-hosted Node runtime: end-to-end sync", () => {
+describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it("keeps a distinct loopback port for each concurrently initialized server", async () => {
 		const boots = await Promise.allSettled(Array.from({ length: 4 }, () => bootServer()));
 		const servers = boots.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
@@ -122,7 +122,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
       for (const page of ["organizations", "invitations"]) expect((await fetch(`${baseUrl}/${page}`)).status).toBe(200);
     }, 20000);
 
-	it("renews the existing Node socket and continues handling requests", async () => {
+	it("renews the existing Bun socket and continues handling requests", async () => {
 		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
 		onTestFinished(() => runtime.dispose());
@@ -373,7 +373,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		try {
 			db.prepare("UPDATE blobs SET delete_after=1 WHERE blob_id=unhex(?, '-')").run(testId("abandoned"));
 			db.exec("UPDATE maintenance_jobs SET due_at=1 WHERE key='blob_gc'");
-		} finally { db.close(); }
+		} finally { db.close(true); }
 
 		const disk = new SlowDeleteDisk(path.join(first.dataDir, "blobs"));
 		const second = await bootServer(first.dataDir, undefined, disk);

@@ -22,7 +22,7 @@ export function createLifecycle(deps: Dependencies) {
 	let initializing: { vaultId: string; ready: Promise<void> } | undefined;
 
 	async function prepareStoredVault(expectedVaultId?: string) {
-		// Node derives the ID from the filename. An empty file is valid.
+		// Bun derives the ID from the filename. An empty file is valid.
 		if (expectedVaultId !== undefined && !deps.state.vaultStateExistsFor(expectedVaultId)) return;
 		if (deps.configuredLimits) await deps.refreshStoredVaultPolicy(deps.configuredLimits);
 	}

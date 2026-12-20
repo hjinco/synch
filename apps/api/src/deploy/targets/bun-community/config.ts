@@ -10,7 +10,7 @@ const optionalNonBlankString = z.preprocess(
 );
 
 
-const baseNodeEnvSchema = z.object({
+const baseBunEnvSchema = z.object({
 	DATA_DIR: optionalNonBlankString.default("./data"),
 	PORT: z.coerce.number().int().min(1).max(65_535).default(8787),
 	// Keep uploads below the coordinator's 30-minute staged-blob GC grace.
@@ -50,7 +50,7 @@ const baseNodeEnvSchema = z.object({
 // whoever submits an address controls that inbox, so it must stay mandatory
 // wherever password sign-up is reachable. It becomes optional only once
 // AUTH_EMAIL_PASSWORD=disabled removes password sign-up entirely.
-const nodeEnvSchema = baseNodeEnvSchema.superRefine((env, ctx) => {
+const bunEnvSchema = baseBunEnvSchema.superRefine((env, ctx) => {
 	if (
 		requiresSignUpAllowlist(communityAuth.signUpAccess, env.AUTH_EMAIL_PASSWORD) &&
 		!env.AUTH_ALLOWED_EMAILS
@@ -63,7 +63,7 @@ const nodeEnvSchema = baseNodeEnvSchema.superRefine((env, ctx) => {
 	}
 });
 
-export type NodeBlobConfig =
+export type BunBlobConfig =
 	| { kind: "disk"; directory: string }
 	| {
 			kind: "s3";
@@ -74,7 +74,7 @@ export type NodeBlobConfig =
 			secretAccessKey: string;
 	  };
 
-export type NodeServerConfig = {
+export type BunServerConfig = {
 	host: string;
 	port: number;
 	requestTimeoutMs: number;
@@ -91,14 +91,14 @@ export type NodeServerConfig = {
 	githubClientSecret?: string;
 	syncTokenSecret: string;
 	syncTokenTtlSeconds?: number;
-	blob: NodeBlobConfig;
+	blob: BunBlobConfig;
 	oidc?: OidcProviderConfig;
 };
 
-export function parseNodeServerConfig(
+export function parseBunServerConfig(
 	input: Readonly<Record<string, string | undefined>>,
-): NodeServerConfig {
-	const env = nodeEnvSchema.parse(input);
+): BunServerConfig {
+	const env = bunEnvSchema.parse(input);
 	const publicUrl = parseUrl("PUBLIC_URL", env.PUBLIC_URL ?? `http://localhost:${env.PORT}`);
 	const corsOrigin = env.CORS_ORIGIN
 		? new URL(parseUrl("CORS_ORIGIN", env.CORS_ORIGIN)).origin
@@ -132,7 +132,7 @@ export function parseNodeServerConfig(
 	};
 }
 
-function parseBlobConfig(env: z.infer<typeof nodeEnvSchema>): NodeBlobConfig {
+function parseBlobConfig(env: z.infer<typeof bunEnvSchema>): BunBlobConfig {
 	if (env.BLOB_STORAGE === "disk") {
 		return {
 			kind: "disk",

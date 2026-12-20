@@ -5,7 +5,7 @@ import { options } from "./cli";
 import { SyncMetrics } from "./metrics";
 function report(): Report {
   return {
-    schemaVersion: 1, kind: "run", runtime: "node", definition: "a".repeat(64),
+    schemaVersion: 1, kind: "run", runtime: "self-host", definition: "a".repeat(64),
     source: { commit: "b".repeat(40), dirtyHash: null, lockfile: "c".repeat(64) }, environment: { node: "v24" },
     options: { iterations: 1, warmup: 0, isolation: "fresh-process/prepared-session" },
     scenarios: [{ scenario: scenarios[0], samples: [{ rehearsal: false, status: "passed", error: null, preparationMs: 10, verificationMs: 5,
@@ -15,8 +15,8 @@ function report(): Report {
   };
 }
 describe("durable comparison results", () => {
-  it("defaults to both smoke clients on Node and preserves explicit server selection", () => {
-    expect(options([])).toMatchObject({ runtime: "node", iterations: 1 });
+  it("defaults to both smoke clients on the self-hosted API and preserves explicit server selection", () => {
+    expect(options([])).toMatchObject({ runtime: "self-host", iterations: 1 });
     expect(options([], true).iterations).toBe(3);
     expect(options([]).groups.map(g => [g.client, g.scenario.id])).toEqual([
       ["node-wasm", "pull-notes-no-delay"], ["node-wasm", "push-mixed-no-delay"],

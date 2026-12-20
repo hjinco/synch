@@ -7,13 +7,13 @@ import { SocketBroadcaster } from "../../../server/modules/sync";
 
 type SocketRecord = { id: string; session: SocketSession };
 
-/** Node socket adapter; application code sees only opaque connection IDs. */
-export class NodeSocketGateway extends SocketBroadcaster<WsWebSocket> implements SocketGateway {
+/** Bun socket adapter; application code sees only opaque connection IDs. */
+export class BunSocketGateway extends SocketBroadcaster<WsWebSocket> implements SocketGateway {
 	private readonly sockets = new Map<WsWebSocket, SocketRecord>();
 
 	async openSocket(): Promise<Response> {
 		throw new Error(
-			"NodeSocketGateway.openSocket is unreachable: the Node runtime upgrades sockets directly.",
+			"BunSocketGateway.openSocket is unreachable: the Bun runtime upgrades sockets directly.",
 		);
 	}
 

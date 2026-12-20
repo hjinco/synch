@@ -73,7 +73,7 @@ async function handleRequest(
 
 /**
  * Boots a real `node:http` server exposing the fake IdP's discovery, JWKS,
- * authorize, and token endpoints - the Node-transport peer of
+ * authorize, and token endpoints - the HTTP counterpart of
  * `installFakeIdpFetch`, for the self-hosted e2e test that drives a full OIDC
  * round trip without patching `fetch`.
  *

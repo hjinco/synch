@@ -1,9 +1,9 @@
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { shutdownNodeServer, type NodeWebSocketShutdown } from "./shutdown";
+import { shutdownBunServer, type NodeWebSocketShutdown } from "./shutdown";
 
-describe("shutdownNodeServer", () => {
+describe("shutdownBunServer", () => {
 	let server: Server | null = null;
 
 	afterEach(() => {
@@ -36,7 +36,7 @@ describe("shutdownNodeServer", () => {
 
 		const dispose = vi.fn();
 		const webSockets = immediateWebSocketShutdown();
-		const shutdown = shutdownNodeServer({
+		const shutdown = shutdownBunServer({
 			server,
 			webSockets,
 			dispose,
@@ -65,7 +65,7 @@ describe("shutdownNodeServer", () => {
 			terminate: vi.fn(),
 		};
 		const dispose = vi.fn();
-		const shutdown = shutdownNodeServer({
+		const shutdown = shutdownBunServer({
 			server,
 			webSockets,
 			dispose,
@@ -91,7 +91,7 @@ describe("shutdownNodeServer", () => {
 		const dispose = vi.fn();
 		const closeAllConnections = vi.spyOn(server, "closeAllConnections");
 
-		const result = await shutdownNodeServer({
+		const result = await shutdownBunServer({
 			server,
 			webSockets,
 			dispose,

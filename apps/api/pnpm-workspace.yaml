@@ -1,6 +1,5 @@
 # The standalone Cloudflare template installs this directory on its own.
 allowBuilds:
-  better-sqlite3: true
   esbuild: true
   msw: false
   sharp: true

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { expect, it, onTestFinished } from "vitest";
-import { S3BlobObjectStorage } from "../../src/deploy/runtimes/node/s3-object-storage";
+import { S3BlobObjectStorage } from "../../src/deploy/runtimes/bun/s3-object-storage";
 import { expectCiphertext, json, mutation, object, plan } from "../helpers/v3-client";
 import { verifyStorageRecovery } from "../helpers/v3-recovery";
 import { commit, hello, states } from "../helpers/v3-socket";

@@ -17,7 +17,7 @@ type Attempt = {
 
 /**
  * Discovery belongs to OIDC requests, never the shared session/password context.
- * Keep a single in-flight attempt on Node, including after the caller's deadline:
+ * Keep a single in-flight attempt on Bun, including after the caller's deadline:
  * genericOAuth does not expose an AbortSignal for discovery. Discarding that
  * attempt and rebuilding would accumulate live fetches during a prolonged stall.
  * A late success remains usable; a settled failure can retry after the cooldown.
@@ -87,7 +87,7 @@ export function createOidcAuth(
 			return current.ready ? current.auth : current.result;
 		},
 		// Once initialized, the richer context is safe to use without waiting
-		// (including Better Auth's optional provider logout on Node).
+		// (including Better Auth's optional provider logout on Bun).
 		peek(): BetterAuth | undefined {
 			return current?.ready ? current.auth : undefined;
 		},

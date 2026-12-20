@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { check, customType, type SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { uuid } from "../../platform/uuid";
 
-export type StoredId = ArrayBuffer | Buffer;
+export type StoredId = ArrayBuffer | Uint8Array;
 
 export function encodeId(id: string): Buffer {
 	return Buffer.from(uuid.parse(id).replaceAll("-", ""), "hex");
@@ -11,7 +11,10 @@ export function encodeId(id: string): Buffer {
 
 export function decodeId(value: StoredId): string {
 	if (value.byteLength !== 16) throw new Error("Invalid stored UUID length");
-	const hex = (Buffer.isBuffer(value) ? value : Buffer.from(value)).toString("hex");
+	const bytes = ArrayBuffer.isView(value)
+		? Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+		: Buffer.from(value);
+	const hex = bytes.toString("hex");
 	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 

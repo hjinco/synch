@@ -59,7 +59,7 @@ it("recognizes policies at the engine root and inside modules", () => {
 
 function isInfrastructure(dependency: string): boolean {
 	const implementation = /^server\/(db|composition|(?:platform\/)?http|engine\/adapters)(\/|$)/.test(dependency);
-	const framework = /^(node:|cloudflare:)|^(hono|drizzle-orm|better-auth|@better-auth|@hono|@cloudflare|@libsql|@polar-sh|better-sqlite3|ws)(\/|$)/.test(dependency);
+	const framework = /^(node:|bun:|cloudflare:)|^(hono|drizzle-orm|better-auth|@better-auth|@hono|@cloudflare|@libsql|@polar-sh|bun|ws)(\/|$)/.test(dependency);
 	return implementation || framework;
 }
 
@@ -229,9 +229,9 @@ it("keeps deployment wiring at the target entrypoints", () => {
 });
 
 it.each([
-	["cloudflare-community/worker", /^(deploy\/(editions\/managed|runtimes\/node|targets\/(cloudflare-managed|node-community))|@polar-sh\/|better-sqlite3|@libsql\/)/],
-	["node-community/main", /^(deploy\/(editions\/managed|runtimes\/cloudflare|targets\/cloudflare-)|@polar-sh\/|cloudflare:|drizzle-orm\/(d1|durable-sqlite))/],
-	["cloudflare-managed/worker", /^(deploy\/(editions\/community|runtimes\/node|targets\/(cloudflare-community|node-community))|better-sqlite3|@libsql\/)/],
+	["cloudflare-community/worker", /^(deploy\/(editions\/managed|runtimes\/bun|targets\/(cloudflare-managed|bun-community))|@polar-sh\/|bun:|bun$|drizzle-orm\/bun-sqlite|@libsql\/)/],
+	["bun-community/main", /^(deploy\/(editions\/managed|runtimes\/cloudflare|targets\/cloudflare-)|@polar-sh\/|cloudflare:|drizzle-orm\/(d1|durable-sqlite))/],
+	["cloudflare-managed/worker", /^(deploy\/(editions\/community|runtimes\/bun|targets\/(cloudflare-community|bun-community))|bun:|bun$|drizzle-orm\/bun-sqlite|@libsql\/)/],
 ] as const)("isolates the dependencies of %s", (entry, forbidden) => {
 	const visited = new Set<string>();
 	function visit(file: string) {

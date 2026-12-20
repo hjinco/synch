@@ -10,8 +10,8 @@ import { onError } from "../../http/errors";
 import { createRequireTrustedWriteOrigin } from "../../platform/http/trusted-write-origin";
 import { registerAccountRoutes } from "../account";
 import type { AuthFeatureConfig } from "./better-auth";
-import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
-import { parseNodeServerConfig } from "../../../deploy/targets/node-community/config";
+import { createLibsqlDb } from "../../../deploy/runtimes/bun/app-db";
+import { parseBunServerConfig } from "../../../deploy/targets/bun-community/config";
 
 const baseURL = "http://localhost:8787";
 let client: Client;
@@ -28,7 +28,7 @@ function feature(
   clientSecret?: string,
   options: Partial<Pick<AuthFeatureConfig, "emailVerification" | "devMode" | "email" | "allowedEmails">> = {},
 ): AuthFeature {
-  const config = parseNodeServerConfig({
+  const config = parseBunServerConfig({
     BETTER_AUTH_SECRET: "a-long-test-secret-with-at-least-32-characters",
     SYNC_TOKEN_SECRET: "sync-secret",
     AUTH_ALLOWED_EMAILS: "owner@example.com",

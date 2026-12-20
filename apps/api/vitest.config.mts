@@ -50,7 +50,7 @@ export default defineConfig({
 					include: [
 						"@polar-sh/sdk/2026-10", "@polar-sh/better-auth",
 						"better-auth", "better-auth/api", "better-auth/plugins",
-						"@better-auth/drizzle-adapter", "drizzle-orm", "drizzle-orm/d1",
+						"better-auth/adapters/drizzle", "drizzle-orm", "drizzle-orm/d1",
 						"drizzle-orm/durable-sqlite", "drizzle-orm/sqlite-core",
 						"jose", "zod", "zod/mini", "hono", "hono/cors", "hono/factory",
 						"hono/http-exception", "hono/utils/accept", "@hono/zod-validator",
@@ -59,10 +59,8 @@ export default defineConfig({
 			},
 		},
 		include: ["test/**/*.test.ts"],
-		// self-host and unit tests need real Node capabilities (native
-		// better-sqlite3/ws bindings, raw net sockets, child processes) and run
-		// under vitest.unit.config.mts's plain node environment instead - they
-		// can't run inside the Miniflare/workerd sandbox this config uses.
+		// Self-host and unit suites use bun:sqlite and real TCP listeners.
+		// Only integration tests run in the workerd sandbox.
 		exclude: ["test/self-host/**", "test/unit/**"],
 		setupFiles: ["./test/setup.ts"],
 		testTimeout: 20_000,

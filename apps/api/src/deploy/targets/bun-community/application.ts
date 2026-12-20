@@ -15,13 +15,13 @@ import { createApiApplication } from "../../../server/composition/api";
 import * as schema from "../../../server/db/d1";
 import type { OidcProviderConfig } from "../../../server/modules/auth";
 import type { BlobObjectStorage } from "../../../server/modules/sync";
-import { createLibsqlDb } from "../../runtimes/node/app-db";
-import { resolveNodeAsset } from "../../runtimes/node/assets";
-import { NodeCoordinatorNamespace } from "../../runtimes/node/coordinator-namespace";
+import { createLibsqlDb } from "../../runtimes/bun/app-db";
+import { resolveBunAsset } from "../../runtimes/bun/assets";
+import { BunCoordinatorNamespace } from "../../runtimes/bun/coordinator-namespace";
 
-const DEFAULT_MIGRATIONS_FOLDER = resolveNodeAsset("drizzle");
+const DEFAULT_MIGRATIONS_FOLDER = resolveBunAsset("drizzle");
 
-const PUBLIC_DIR = resolveNodeAsset("public");
+const PUBLIC_DIR = resolveBunAsset("public");
 
 function rewritePublicAssetPath(urlPath: string): string {
   const pathname = urlPath.replace(/\/+$/, "");
@@ -29,7 +29,7 @@ function rewritePublicAssetPath(urlPath: string): string {
   return pathname.replace(/^\/+/, "");
 }
 
-export interface NodeRuntimeConfig {
+export interface BunRuntimeConfig {
 	dataDir: string;
 	publicUrl: string;
 	corsOrigin?: string;
@@ -50,8 +50,8 @@ export interface NodeRuntimeConfig {
 	migrationsFolder?: string;
 }
 
-/** Opens the Node Community app database and starts its sharing refresh timer. */
-export async function createNodeRuntime(config: NodeRuntimeConfig) {
+/** Opens the Bun Community app database and starts its sharing refresh timer. */
+export async function createBunRuntime(config: BunRuntimeConfig) {
 	mkdirSync(config.dataDir, { recursive: true });
 	const appDbPath = path.join(config.dataDir, "app.db");
 	const client = createClient({ url: `file:${appDbPath}` });
@@ -64,7 +64,7 @@ export async function createNodeRuntime(config: NodeRuntimeConfig) {
 	const corsOrigin = config.corsOrigin ?? publicOrigin;
 
 	const policy = communityPolicy(config.versionHistoryRetentionDays);
-	const coordinatorNamespace = new NodeCoordinatorNamespace(config.dataDir, {
+	const coordinatorNamespace = new BunCoordinatorNamespace(config.dataDir, {
 		...policy,
 		db,
 		blobStorage: config.blobStorage,
@@ -149,4 +149,4 @@ export async function createNodeRuntime(config: NodeRuntimeConfig) {
 	};
 }
 
-export type NodeRuntime = Awaited<ReturnType<typeof createNodeRuntime>>;
+export type BunRuntime = Awaited<ReturnType<typeof createBunRuntime>>;

@@ -158,7 +158,7 @@ jobs:
 
       - run: pnpm -C apps/api test:unit
 
-  node-e2e:
+  bun-e2e:
     needs: [detect, prepare]
     if: needs.detect.outputs.api-affected == 'true'
     runs-on: ubuntu-latest
@@ -175,13 +175,16 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - run: pnpm install --frozen-lockfile
 
       - uses: ./.github/actions/setup-sync-wasm
         with:
           build: "true"
 
-      - run: pnpm -C apps/api test:e2e:node
+      - run: pnpm -C apps/api test:e2e:bun
 
   cloudflare-integration:
     needs: [detect, prepare]
@@ -206,7 +209,7 @@ jobs:
         with:
           build: "true"
 
-      # The Node tests used to prepare these assets in the sequential job.
+      # The Bun tests used to prepare these assets in the sequential job.
       - run: pnpm -C apps/api build:public
 
       - run: pnpm -C apps/api test:integration:cloudflare
@@ -238,8 +241,8 @@ jobs:
         with:
           build: "true"
 
-      - name: Build Node artifact
-        run: pnpm -C apps/api build:node
+      - name: Build Bun artifact
+        run: pnpm -C apps/api build:bun
 
       - name: Build Cloudflare community artifact
         run: pnpm -C apps/api build:cloudflare:community
@@ -262,7 +265,7 @@ jobs:
 
   # Preserve the existing api check name while collecting every parallel result.
   api:
-    needs: [detect, prepare, checks, node-e2e, cloudflare-integration, build]
+    needs: [detect, prepare, checks, bun-e2e, cloudflare-integration, build]
     if: always()
     runs-on: ubuntu-latest
 

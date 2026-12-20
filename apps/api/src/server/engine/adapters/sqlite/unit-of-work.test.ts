@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { block, objectFixture } from "../../../../../test/helpers/v3-objects";
 import { testId } from "../../../../../test/helpers/uuid";
-import { drizzle } from "drizzle-orm/better-sqlite3";
+import { drizzle } from "drizzle-orm/bun-sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import * as schema from "../../../db/do";
 import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";

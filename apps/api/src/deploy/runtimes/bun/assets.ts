@@ -7,7 +7,7 @@ const assetRoot =
 		? moduleDirectory
 		: path.resolve(moduleDirectory, "../../../..");
 
-/** Resolves files copied next to the production Node bundle. */
-export function resolveNodeAsset(...segments: string[]): string {
+/** Resolves files copied next to the production Bun bundle. */
+export function resolveBunAsset(...segments: string[]): string {
 	return path.resolve(assetRoot, ...segments);
 }

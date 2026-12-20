@@ -6,7 +6,7 @@ import { author, createGcFixture, createTestEngine } from "../../../../../test/h
 import { commitMutation, sealUpload } from "../../../../../test/helpers/v3-commit";
 import { confirmUpload, restoredSessions, uploadPlan } from "../../../../../test/helpers/upload-sessions";
 import { testId } from "../../../../../test/helpers/uuid";
-import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/node/storage-handle";
+import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/bun/storage-handle";
 import { blobs, coordinatorState, entries, entryVersions, maintenanceJobs, mutationReceipts, transfers } from "../../../db/do";
 import { RECEIPT_TTL_MS, type V3Mutation } from "../../domain/replication/v3-mutation";
 
@@ -251,8 +251,8 @@ it("recovers a lost commit response on a freshly reopened SQLite connection", as
 	const result = await f.commit(file);
 	await f.engine.blobs.runGc();
 	await f.engine.stopMaintenance();
-	const path = f.sqlite.sqlite.name;
-	f.sqlite.sqlite.close();
+	const path = f.sqlite.sqlite.filename;
+	f.sqlite.sqlite.close(true);
 	const db = openExclusiveSqliteConnection(path);
 	try {
 		const { commitV3, stores } = restoredSessions(new SqliteCoordinatorStorageHandle(db), f.clock.now);
@@ -262,7 +262,7 @@ it("recovers a lost commit response on a freshly reopened SQLite connection", as
 		expect(stores.state.currentCursor()).toBe(1);
 		expect(stores.state.readStorageUsedBytes()).toBe(64);
 	} finally {
-		db.close();
+		db.close(true);
 	}
 });
 
