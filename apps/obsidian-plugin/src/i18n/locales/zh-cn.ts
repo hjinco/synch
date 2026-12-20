@@ -11,7 +11,7 @@ export const zhCn = {
     "vault.accessApproved": "访问已获批准。请设置自己的密码以连接。",
     "vault.copyCode": "复制验证码",
     "vault.codeCopied": "验证码已复制到剪贴板。",
-    "vault.codeCopyFailed": "无法复制验证码。",
+    "vault.codeCopyFailed": "无法复制验证码。请选中验证码后手动复制。",
     "vault.checkApproval": "检查审批",
     "vault.requestHelp": "需要新请求？",
     "vault.invitedNeedsEmpty": "受邀 vault 只能连接到空的本地 vault。请新建 Obsidian vault，在其中启用 Synch 后重新连接。",

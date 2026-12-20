@@ -20,3 +20,6 @@
 - Made the status bar item and conflict view controls (refresh, file opener, and dismiss) native keyboard-accessible buttons with screen-reader labels and kept conflict row dismiss visible on touch devices.
 - Improve screen reader labels and validation error announcements in vault creation, vault connection, sharing approval, server settings, and diagnostics modals. Verification code copy failures also appear in the connection dialog.
 - Preserve keyboard focus and scroll position across rerenders and screen transitions in folder selection, deleted files, conflicts, version history, and vault connection views.
+- Show loading state and prevent duplicate requests when previewing versions in version history.
+- Keep loaded rows and scroll position intact when paginating, toggling items, or previewing in Deleted files and folder selection modals.
+- Show clipboard confirmation or manual copy fallback notice when copying a vault verification code.

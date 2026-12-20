@@ -1,7 +1,7 @@
-import { App, Modal, Setting } from "obsidian";
+import { App, Modal, Setting, type ToggleComponent } from "obsidian";
 
 import { t } from "../../../i18n";
-import { FOCUS_KEY_ATTR, withPreservedFocus } from "../../focus";
+import { FOCUS_KEY_ATTR } from "../../focus";
 
 export function findCoveringParent(
   folder: string,
@@ -22,8 +22,14 @@ export interface FolderSelectionModalLabels {
   inherited: (parent: string) => string;
 }
 
+interface FolderRowControls {
+  setting: Setting;
+  toggle: ToggleComponent;
+}
+
 export class FolderSelectionModal extends Modal {
   private readonly selectedFolders: Set<string>;
+  private readonly folderRows = new Map<string, FolderRowControls>();
 
   constructor(
     app: App,
@@ -39,71 +45,70 @@ export class FolderSelectionModal extends Modal {
   }
 
   onOpen(): void {
-    this.render();
+    const { contentEl } = this;
+    contentEl.empty();
+    this.folderRows.clear();
+
+    new Setting(contentEl).setName(this.options.labels.header).setHeading();
+    contentEl.createEl("p", {
+      text: this.options.labels.selectHint,
+    });
+
+    if (this.options.availableFolders.length === 0) {
+      contentEl.createEl("p", {
+        text: this.options.labels.availableEmpty,
+      });
+    } else {
+      for (const folder of this.options.availableFolders) {
+        const setting = new Setting(contentEl).setName(folder);
+        let toggleControl!: ToggleComponent;
+        setting.addToggle((toggle) => {
+          toggle.toggleEl.setAttribute(FOCUS_KEY_ATTR, `folder:toggle:${folder}`);
+          toggleControl = toggle;
+          toggle.onChange((value) => this.handleToggle(folder, value));
+        });
+        this.folderRows.set(folder, { setting, toggle: toggleControl });
+      }
+      this.syncFolderRows();
+    }
+
+    new Setting(contentEl)
+      .addButton((button) => {
+        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:cancel");
+        button.setButtonText(t("cancel")).onClick(() => {
+          this.close();
+        });
+      })
+      .addButton((button) => {
+        button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:done");
+        button.setButtonText(t("done")).setCta().onClick(() => {
+          void this.options.onSubmit(
+            [...this.selectedFolders].sort((a, b) => a.localeCompare(b)),
+          );
+          this.close();
+        });
+      });
   }
 
-  private render(): void {
-    const { contentEl } = this;
-    withPreservedFocus(
-      contentEl,
-      () => {
-        contentEl.empty();
-        new Setting(contentEl).setName(this.options.labels.header).setHeading();
-        contentEl.createEl('p', {
-          text: this.options.labels.selectHint,
-        });
+  onClose(): void {
+    this.folderRows.clear();
+    this.contentEl.empty();
+  }
 
-        if (this.options.availableFolders.length === 0) {
-          contentEl.createEl('p', {
-            text: this.options.labels.availableEmpty,
-          });
-        } else {
-          const sortedSelected = [...this.selectedFolders].sort(
-            (left, right) => left.length - right.length,
-          );
-          for (const folder of this.options.availableFolders) {
-            const inheritedFrom = findCoveringParent(folder, sortedSelected);
-            const isInherited = inheritedFrom !== null;
-            const isOn = isInherited || this.selectedFolders.has(folder);
-
-            const setting = new Setting(contentEl).setName(folder);
-            if (isInherited) {
-              setting.setDesc(this.options.labels.inherited(inheritedFrom));
-            }
-            setting.addToggle((toggle) => {
-              toggle.toggleEl.setAttribute(FOCUS_KEY_ATTR, `folder:toggle:${folder}`);
-              toggle
-                .setValue(isOn)
-                .setDisabled(isInherited)
-                .onChange((value) => this.handleToggle(folder, value));
-            });
-          }
-        }
-
-        new Setting(contentEl)
-          .addButton((button) => {
-            button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:cancel");
-            button.setButtonText(t('cancel')).onClick(() => {
-              this.close();
-            });
-          })
-          .addButton((button) => {
-            button.buttonEl.setAttribute(FOCUS_KEY_ATTR, "folder:done");
-            button.setButtonText(t('done')).setCta().onClick(() => {
-              void this.options.onSubmit(
-                [...this.selectedFolders].sort((a, b) => a.localeCompare(b)),
-              );
-              this.close();
-            });
-          });
-      },
-      {
-        fallbackSelector: [
-          `[${FOCUS_KEY_ATTR}="folder:done"]`,
-          `[${FOCUS_KEY_ATTR}="folder:cancel"]`,
-        ],
-      },
+  private syncFolderRows(): void {
+    const sortedSelected = [...this.selectedFolders].sort(
+      (left, right) => left.length - right.length,
     );
+    for (const [folder, row] of this.folderRows) {
+      const inheritedFrom = findCoveringParent(folder, sortedSelected);
+      const isInherited = inheritedFrom !== null;
+      const isOn = isInherited || this.selectedFolders.has(folder);
+
+      row.setting.setDesc(
+        isInherited ? this.options.labels.inherited(inheritedFrom) : "",
+      );
+      row.toggle.setValue(isOn).setDisabled(isInherited);
+    }
   }
 
   private handleToggle(folder: string, value: boolean): void {
@@ -118,6 +123,6 @@ export class FolderSelectionModal extends Modal {
     } else {
       this.selectedFolders.delete(folder);
     }
-    this.render();
+    this.syncFolderRows();
   }
 }

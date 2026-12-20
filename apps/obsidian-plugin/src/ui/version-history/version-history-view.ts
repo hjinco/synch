@@ -42,6 +42,7 @@ export interface VersionHistoryViewController {
 export class SynchVersionHistoryView extends ItemView {
   private requestId = 0;
   private loading = false;
+  private previewingVersionId: string | null = null;
   private pendingRefresh = false;
   private closed = false;
   private state: VersionHistoryViewState | null = null;
@@ -50,6 +51,7 @@ export class SynchVersionHistoryView extends ItemView {
   private loadError = false;
   private announcer: LiveRegionAnnouncer | null = null;
   private pendingFocusKey: string | null = null;
+  private readonly previewButtons = new Map<string, HTMLButtonElement>();
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -204,6 +206,7 @@ export class SynchVersionHistoryView extends ItemView {
       () => {
         root.empty();
         root.addClass("synch-history-view");
+        this.previewButtons.clear();
 
         const heading = new Setting(root).setName(t("version.header")).setHeading();
         heading.settingEl.setAttribute("tabindex", "-1");
@@ -320,15 +323,17 @@ export class SynchVersionHistoryView extends ItemView {
     });
 
     const buttons = row.createDiv({ cls: "synch-history-row-actions" });
+    const previewing = this.previewingVersionId === version.versionId;
     const preview = buttons.createEl("button", {
-      text: t("preview"),
+      text: previewing ? t("preview.loading") : t("preview"),
       cls: "synch-history-preview",
       attr: { [FOCUS_KEY_ATTR]: `history:preview:${version.versionId}` },
     });
-    preview.disabled = this.loading;
+    preview.disabled = this.loading || previewing;
     preview.addEventListener("click", () => {
       void this.previewVersion(version);
     });
+    this.previewButtons.set(version.versionId, preview);
 
     const button = buttons.createEl("button", {
       text: restoreDisabled ? t("version.syncFirst") : restoreAction(version),
@@ -384,7 +389,24 @@ export class SynchVersionHistoryView extends ItemView {
     }
   }
 
+  private syncPreviewButton(versionId: string): void {
+    const preview = this.previewButtons.get(versionId);
+    if (!preview) {
+      return;
+    }
+    const previewing = this.previewingVersionId === versionId;
+    preview.setText(previewing ? t("preview.loading") : t("preview"));
+    preview.disabled = this.loading || previewing;
+  }
+
   private async previewVersion(version: SynchEntryVersion): Promise<void> {
+    if (this.previewingVersionId !== null) {
+      return;
+    }
+
+    this.previewingVersionId = version.versionId;
+    this.syncPreviewButton(version.versionId);
+
     try {
       const preview = await this.controller.previewActiveFileVersion(version.versionId);
       const restoreDisabled = this.state?.status === "ready" ? this.state.dirty : false;
@@ -400,6 +422,9 @@ export class SynchVersionHistoryView extends ItemView {
           message: error instanceof Error ? error.message : String(error),
         }),
       );
+    } finally {
+      this.previewingVersionId = null;
+      this.syncPreviewButton(version.versionId);
     }
   }
 }

@@ -1,4 +1,4 @@
-import { App, Modal, Setting, setIcon, type ButtonComponent } from "obsidian";
+import { App, Modal, Notice, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
 import {
   createFormErrorRegion,
@@ -232,12 +232,7 @@ export class ConnectVaultModal extends Modal {
         const code = await this.flow.verificationCode(vault.id);
         this.bodyEl.createEl("code", { text: code, cls: "synch-connect-code" });
         this.addButton(this.row("synch-connect-secondary"), t("vault.copyCode"), async () => {
-          try {
-            await navigator.clipboard.writeText(code);
-            this.announcer?.polite(t("vault.codeCopied"), { repeat: true });
-          } catch {
-            this.errorRegion.setError(t("vault.codeCopyFailed"));
-          }
+          await this.copyVerificationCode(code);
         });
         this.primary(t("vault.checkApproval"), () => this.refresh());
         const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
@@ -259,6 +254,21 @@ export class ConnectVaultModal extends Modal {
         this.finishScreenTransition();
       }
     }
+  }
+
+  private async copyVerificationCode(code: string): Promise<void> {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        this.announcer?.polite(t("vault.codeCopied"), { repeat: true });
+        new Notice(t("vault.codeCopied"));
+        return;
+      }
+    } catch {
+      // The system clipboard can be unavailable in an embedded webview.
+    }
+    this.errorRegion.setError(t("vault.codeCopyFailed"));
+    new Notice(t("vault.codeCopyFailed"));
   }
 
   private renderRestart(vaultId: string, parent = this.bodyEl): void {
