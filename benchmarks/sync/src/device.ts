@@ -131,7 +131,7 @@ export class Device {
       shouldDeferSyncWork: () => this.deferred, hasActiveRemoteVaultSession: () => true, isOffline: () => false,
       diagnostics: {
         record: event => { if (this.measuring && event.type === "file_sync_completed") this.metrics.fileCompleted(event.path); },
-        recordError: error, clear() {}, getSnapshot: () => ({ count: 0, text: "" }), subscribe: () => () => {},
+        recordError: error, clear() {}, getSnapshot: () => ({ count: 0, text: "", records: [] }), subscribe: () => () => {},
       },
       onSyncError: e => { error(e); return Promise.resolve(); }, notifySyncConflict: () => error("Unexpected conflict"),
       notifyRollbackDetected: () => error("Unexpected rollback"),
