@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { testId } from "../helpers/uuid";
-import { bootServer, closeServer, connectSocket, sendHello, signUpAndCreateVault } from "./harness";
+import { bootServer, closeServer, connectSocket, decodeMessage, sendHello, signUpAndCreateVault } from "./harness";
 
 describe("self-hosted Node runtime: WebSocket upgrade authentication", () => {
 	it("does not create vault SQLite databases on disk for rejected WebSocket upgrades", async () => {
@@ -43,7 +43,7 @@ describe("self-hosted Node runtime: WebSocket upgrade authentication", () => {
 			const socket = await connectSocket(baseUrl, vaultId, token);
 			onTestFinished(() => socket.terminate());
 			const messages: unknown[] = [];
-			socket.on("message", message => messages.push(JSON.parse(message.toString())));
+			socket.on("message", message => messages.push(decodeMessage(message)));
 			const closed = new Promise<{ code: number; reason: string }>(resolve =>
 				socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
 			socket.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0, ...client }));
