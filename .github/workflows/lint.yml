@@ -27,6 +27,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
       - uses: ./.github/actions/setup-sync-wasm
         with:
           build: "true"

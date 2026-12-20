@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "packageManager": "pnpm@12.28.0",
   "scripts": {
+    "prepare": "node -e \"if (!process.env.CI && require('node:fs').existsSync('.git')) require('node:child_process').spawnSync('lefthook', ['install'], { stdio: 'inherit', shell: process.platform === 'win32' })\"",
+    "format": "oxfmt --write \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
+    "format:check": "oxfmt --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
     "lint": "bun lint --no-script --config .oxlintrc.json --type-aware --max-warnings=0",
     "lint:obsidian": "pnpm -C apps/obsidian-plugin lint",
     "lint:all": "pnpm lint && pnpm lint:obsidian",
@@ -30,6 +33,8 @@
   },
   "devDependencies": {
     "@pnpm/lockfile.fs": "1100.2.20",
-    "@pnpm/lockfile.pruner": "1100.0.32"
+    "@pnpm/lockfile.pruner": "1100.0.32",
+    "lefthook": "^2.3.3",
+    "oxfmt": "^0.83.0"
   }
 }

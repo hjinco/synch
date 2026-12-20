@@ -5,6 +5,7 @@ packages:
   - "benchmarks/*"
 allowBuilds:
   esbuild: true
+  lefthook: false
   sharp: true
   workerd: true
   msw: false
