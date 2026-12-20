@@ -23,6 +23,16 @@ export class CoordinatorHealthStore {
 		activeCursorTtlMs: number,
 	): VaultHealthSnapshot | null {
 		const activeSince = now - activeCursorTtlMs;
+		const collectible = this.handle.db
+			.select({
+				count: sql<number>`count(*)`.as("collectible_count"),
+				oldestDeleteAfter: sql<number | null>`min(${doSchema.blobs.deleteAfter})`.as(
+					"oldest_delete_after",
+				),
+			})
+			.from(doSchema.blobs)
+			.where(collectiblePendingDelete(now))
+			.as("collectible_pending_delete");
 		// State row and stats read in one statement so the snapshot observes a
 		// single consistent view of all tables.
 		const state = this.handle.db
@@ -35,7 +45,7 @@ export class CoordinatorHealthStore {
 				lastGcAt: doSchema.coordinatorState.lastGcAt,
 				entryCount: scalarCount(
 					doSchema.entries,
-					eq(doSchema.entries.deleted, 0),
+					sql`${doSchema.entries.deleted} = 0`,
 				),
 				liveBlobCount: scalarCount(
 					doSchema.blobs,
@@ -49,25 +59,21 @@ export class CoordinatorHealthStore {
 					doSchema.blobs,
 					inArray(doSchema.blobs.state, ["pending_delete", "deleting"]),
 				),
-				collectiblePendingDeleteBlobCount: scalarCount(
-					doSchema.blobs,
-					collectiblePendingDelete(now),
-				),
+				collectiblePendingDeleteBlobCount: collectible.count,
 				// V3 reservations expire with their transfer. Only legacy uploads use the stale-stage warning.
 				oldestStagedBlobAt: sql<number | null>`(SELECT min(${doSchema.blobs.lastUploadedAt})
 					FROM ${doSchema.blobs} WHERE ${and(
 						eq(doSchema.blobs.state, "staged"),
 						eq(doSchema.blobs.kind, "whole"),
 					)})`,
-				oldestPendingDeleteAt: sql<
-					number | null
-				>`(SELECT min(${doSchema.blobs.deleteAfter}) FROM ${doSchema.blobs} WHERE ${collectiblePendingDelete(now)})`,
+				oldestPendingDeleteAt: collectible.oldestDeleteAfter,
 				activeLocalVaultCount: scalarCount(
 					doSchema.localVaultConnections,
 					gte(doSchema.localVaultConnections.lastConnectedAt, activeSince),
 				),
 			})
 			.from(doSchema.coordinatorState)
+			.leftJoin(collectible, sql`1 = 1`)
 			.where(eq(doSchema.coordinatorState.id, 1))
 			.get();
 		if (!state) {
@@ -82,7 +88,7 @@ export class CoordinatorHealthStore {
 			stagedBlobCount: Number(state.stagedBlobCount),
 			pendingDeleteBlobCount: Number(state.pendingDeleteBlobCount),
 			collectiblePendingDeleteBlobCount: Number(
-				state.collectiblePendingDeleteBlobCount,
+				state.collectiblePendingDeleteBlobCount ?? 0,
 			),
 			storageUsedBytes: Number(state.storageUsedBytes),
 			storageLimitBytes: Number(state.storageLimitBytes),
