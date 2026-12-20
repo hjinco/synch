@@ -5,6 +5,7 @@ import {
   SynchOpenFilePresence,
   type SynchPresenceHost,
 } from "./open-file-presence";
+import { colorForPresenceId, labelTextColorForPresenceId } from "./presence-codec";
 import type { PresenceWorkspace } from "./open-paths";
 import type { PresenceUpdatedPush } from "./presence-relay";
 
@@ -247,7 +248,16 @@ describe("open file presence", () => {
 
     presence.onUpdated(presenceUpdate("peer-1", "entry-a"));
     await flushPromises();
-    expect(lastPresenceValues(workspace.dispatch).carets).toHaveLength(1);
+    expect(lastPresenceValues(workspace.dispatch).carets).toEqual([
+      {
+        presenceId: "peer-1",
+        label: "Peer",
+        color: colorForPresenceId("peer-1"),
+        textColor: labelTextColorForPresenceId("peer-1"),
+        line: 1,
+        ch: 2,
+      },
+    ]);
 
     workspace.setPath("B.md");
     workspace.trigger("active-leaf-change");
