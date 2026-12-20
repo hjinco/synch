@@ -178,6 +178,8 @@ export const ja = {
     "server.versionUnknown": "不明",
     "server.url": "セルフホストサーバーURL",
     "server.urlDesc": "自分でホストしているSynchサーバーのURLを入力してください。",
+    "status.openConflicts": "競合を開く",
+    "status.openSettings": "Synch設定を開く",
     "status.storageAlmostFull": "Synchのストレージが残りわずかです。",
     "storage.checking": "ストレージ使用量を確認中...",
     "storage.label": "ストレージ",

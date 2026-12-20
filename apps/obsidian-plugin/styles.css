@@ -51,6 +51,12 @@
   min-width: 1.4em;
 }
 
+.synch-status-bar:focus-visible {
+  border-radius: var(--radius-s);
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
 .synch-status-bar.synch-status-up-to-date {
   color: var(--text-success);
 }
@@ -91,7 +97,7 @@
   border-radius: 50%;
   bottom: calc(1rem + env(safe-area-inset-bottom));
   box-shadow: 0 2px 8px var(--background-modifier-box-shadow);
-  color: var(--text-error);
+  color: var(--text-muted);
   cursor: pointer;
   display: inline-flex;
   height: 2.5rem;
@@ -105,6 +111,16 @@
 
 .synch-mobile-status-indicator.synch-mobile-status-indicator-hidden {
   display: none;
+}
+
+.synch-mobile-status-indicator.synch-status-up-to-date {
+  color: var(--text-success);
+}
+
+.synch-mobile-status-indicator.synch-status-offline,
+.synch-mobile-status-indicator.synch-status-attention-needed,
+.synch-mobile-status-indicator.synch-status-update-required {
+  color: var(--text-error);
 }
 
 .synch-mobile-status-indicator.synch-status-storage-warning {

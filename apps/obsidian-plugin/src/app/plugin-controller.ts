@@ -8,6 +8,8 @@ import {
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { SharingModal } from "../ui/sharing/sharing-modal";
+import { DeletedFilesModal } from "../ui/settings/modals";
+import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
 import type { PresenceSelection, UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
 
@@ -508,6 +510,33 @@ export class SynchPluginController implements SynchSettingsController {
 
   subscribeSyncLogs(listener: () => void): () => void {
     return this.diagnostics.subscribe(listener);
+  }
+
+  openSyncLogs(): void {
+    new SyncLogsModal(this.plugin.app, {
+      getSyncLogs: () => this.getSyncLogs(),
+      clearSyncLogs: () => this.clearSyncLogs(),
+      subscribeSyncLogs: (listener) => this.subscribeSyncLogs(listener),
+    }).open();
+  }
+
+  openDeletedFiles(): void {
+    new DeletedFilesModal(this.plugin.app, {
+      listDeletedFiles: async (before, limit) =>
+        await this.listDeletedFiles(before, limit),
+      previewDeletedFile: async (entryId, fallbackPath) =>
+        await this.previewDeletedFile(entryId, fallbackPath),
+      restoreDeletedFiles: async (files) => {
+        const result = await this.restoreDeletedFiles(files);
+        this.refreshUi();
+        return result;
+      },
+      purgeDeletedFiles: async (files) => {
+        const result = await this.purgeDeletedFiles(files);
+        this.refreshUi();
+        return result;
+      },
+    }).open();
   }
 
   private syncEnabledRequest = 0;

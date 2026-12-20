@@ -1,4 +1,4 @@
-import type { Plugin } from "obsidian";
+import { Notice, type Plugin } from "obsidian";
 
 import { t } from "../i18n";
 
@@ -12,7 +12,22 @@ export interface SynchCommandController {
   disconnectRemoteVault(): Promise<void>;
   openVersionHistoryPane(): Promise<void>;
   openConflictPane(): Promise<void>;
+  openSyncLogs(): void;
+  openDeletedFiles(): void;
+  isSyncEnabled(): boolean;
+  setSyncEnabled(enabled: boolean): Promise<void>;
   syncNow(): Promise<void>;
+}
+
+async function setSyncEnabledWithNotice(
+  controller: Pick<SynchCommandController, "setSyncEnabled">,
+  enabled: boolean,
+): Promise<void> {
+  try {
+    await controller.setSyncEnabled(enabled);
+  } catch {
+    new Notice(t(enabled ? "error.autoSyncResume" : "sync.pauseSaveFailed"));
+  }
 }
 
 export function registerSynchCommands(
@@ -23,6 +38,42 @@ export function registerSynchCommands(
     id: "sync-now",
     name: t("sync.now"),
     callback: () => controller.syncNow(),
+  });
+  plugin.addCommand({
+    id: "stop-sync",
+    name: t("sync.stop"),
+    checkCallback: (checking) => {
+      if (!controller.isSyncEnabled()) {
+        return false;
+      }
+      if (!checking) {
+        void setSyncEnabledWithNotice(controller, false);
+      }
+      return true;
+    },
+  });
+  plugin.addCommand({
+    id: "start-sync",
+    name: t("sync.start"),
+    checkCallback: (checking) => {
+      if (controller.isSyncEnabled()) {
+        return false;
+      }
+      if (!checking) {
+        void setSyncEnabledWithNotice(controller, true);
+      }
+      return true;
+    },
+  });
+  plugin.addCommand({
+    id: "open-sync-logs",
+    name: t("diagnostics.open"),
+    callback: () => controller.openSyncLogs(),
+  });
+  plugin.addCommand({
+    id: "open-deleted-files",
+    name: t("deleted.header"),
+    callback: () => controller.openDeletedFiles(),
   });
   plugin.addCommand({
     id: "show-auth-status",

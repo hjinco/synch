@@ -181,6 +181,8 @@ export const en = {
     "server.versionUnknown": "Unknown",
     "server.url": "Self-hosted server URL",
     "server.urlDesc": "Enter the URL for the Synch server you host.",
+    "status.openConflicts": "Open conflicts",
+    "status.openSettings": "Open Synch settings",
     "status.storageAlmostFull": "Synch storage is almost full.",
     "storage.checking": "Checking storage usage...",
     "storage.label": "Storage",

@@ -9,6 +9,8 @@ import type {
   SynchSyncState,
 } from "../contracts";
 
+import { openSynchStatusMenu } from "./status-menu";
+
 export interface SynchStatusBarState {
   getSyncState(): SynchSyncState;
   getSyncPercent(): number;
@@ -16,7 +18,19 @@ export interface SynchStatusBarState {
   getStorageDisplayState(): SynchStorageDisplayState;
 }
 
-const STATUS_BAR_STATE_CLASSES = [
+export interface SynchStatusBarActions {
+  isSyncEnabled(): boolean;
+  hasConnectedRemoteVault(): boolean;
+  setSyncEnabled(enabled: boolean): Promise<void>;
+  syncNow(): Promise<void>;
+  openSyncLogs(): void;
+  openDeletedFiles(): void;
+  openConflictPane(): Promise<void>;
+}
+
+export interface SynchStatusBarController extends SynchStatusBarState, SynchStatusBarActions {}
+
+export const STATUS_BAR_STATE_CLASSES = [
   "synch-status-not-ready",
   "synch-status-paused",
   "synch-status-pending",
@@ -83,7 +97,7 @@ export function openSynchSettings(plugin: Plugin): void {
   settings?.openTabById(plugin.manifest.id);
 }
 
-export function updateStatusAttributes(element: HTMLElement, source: SynchStatusBarState) {
+export function getStatusSummary(source: SynchStatusBarState) {
   const state = source.getSyncState();
   const percent = source.getSyncPercent();
   const storage = source.getStorageDisplayState();
@@ -93,15 +107,21 @@ export function updateStatusAttributes(element: HTMLElement, source: SynchStatus
     : hasStorageWarning
       ? t("status.storageAlmostFull")
       : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
+  const icon = hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state);
+  return { state, percent, storage, hasStorageWarning, label, icon };
+}
 
-  element.toggleClass("synch-status-storage-warning", storage === "near_limit");
-  element.toggleClass("synch-status-storage-needs-more", storage === "needs_more_storage");
-  element.setAttribute("aria-label", label);
-  element.setAttribute("data-synch-sync-state", state);
-  element.setAttribute("data-synch-sync-percent", String(percent));
-  element.setAttribute("data-synch-storage-warning", String(hasStorageWarning));
-  element.setAttribute("data-synch-storage-state", storage);
-  return { state, hasStorageWarning };
+export function updateStatusAttributes(element: HTMLElement, source: SynchStatusBarState) {
+  const summary = getStatusSummary(source);
+
+  element.toggleClass("synch-status-storage-warning", summary.storage === "near_limit");
+  element.toggleClass("synch-status-storage-needs-more", summary.storage === "needs_more_storage");
+  element.setAttribute("aria-label", summary.label);
+  element.setAttribute("data-synch-sync-state", summary.state);
+  element.setAttribute("data-synch-sync-percent", String(summary.percent));
+  element.setAttribute("data-synch-storage-warning", String(summary.hasStorageWarning));
+  element.setAttribute("data-synch-storage-state", summary.storage);
+  return summary;
 }
 
 export class SynchStatusBar {
@@ -110,7 +130,7 @@ export class SynchStatusBar {
 
   constructor(
     private readonly plugin: Plugin,
-    private readonly state: SynchStatusBarState,
+    private readonly state: SynchStatusBarController,
   ) {}
 
   initialize(): void {
@@ -118,12 +138,28 @@ export class SynchStatusBar {
     this.statusBar.addClass("synch-status-bar");
     this.statusBar.empty();
     this.statusBar.setAttribute("role", "button");
+    this.statusBar.setAttribute("tabindex", "0");
+    this.statusBar.setAttribute("aria-haspopup", "menu");
     this.icon = this.statusBar.createSpan({
       cls: "synch-status-bar-icon",
     });
     this.icon.setAttribute("aria-hidden", "true");
-    this.plugin.registerDomEvent(this.statusBar, "click", () => {
-      openSynchSettings(this.plugin);
+    const openMenu = () => {
+      if (!this.statusBar) {
+        return;
+      }
+      openSynchStatusMenu(this.plugin, this.state, this.statusBar);
+    };
+    this.plugin.registerDomEvent(this.statusBar, "click", openMenu);
+    this.plugin.registerDomEvent(this.statusBar, "keydown", (event: KeyboardEvent) => {
+      if (event.isComposing) {
+        return;
+      }
+      if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar") {
+        return;
+      }
+      event.preventDefault();
+      openMenu();
     });
     this.refresh();
   }
@@ -133,14 +169,14 @@ export class SynchStatusBar {
       return;
     }
 
-    const { state, hasStorageWarning } = updateStatusAttributes(this.statusBar, this.state);
+    const { state, icon } = updateStatusAttributes(this.statusBar, this.state);
     for (const className of STATUS_BAR_STATE_CLASSES) {
       this.statusBar.removeClass(className);
     }
     this.statusBar.addClass(getStatusBarStateClass(state));
     this.statusBar.removeAttribute("title");
     if (this.icon) {
-      setIcon(this.icon, hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state));
+      setIcon(this.icon, icon);
     }
   }
 }

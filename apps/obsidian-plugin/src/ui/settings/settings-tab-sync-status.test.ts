@@ -290,12 +290,30 @@ describe("SynchSettingTab sync status", () => {
     expect(syncNow).toHaveBeenCalledTimes(1);
   });
 
-  it("hides manual sync while realtime sync is selected", () => {
-    openConnectedSettingsTab({ getSyncIntervalMs: () => 0 });
+  it("keeps manual sync available while realtime sync is selected", async () => {
+    const syncNow = vi.fn(async () => {});
+    openConnectedSettingsTab({ getSyncIntervalMs: () => 0, syncNow });
 
-    expect(
-      getButtonComponents().some((button) => button.text === t("sync.now")),
-    ).toBe(false);
+    const syncNowButton = findButton(t("sync.now"));
+    expect(syncNowButton).toBeDefined();
+    expect(syncNowButton?.disabled).toBe(false);
+    await syncNowButton?.click();
+    expect(syncNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables manual sync in Settings while sync is paused", async () => {
+    const syncNow = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getSyncIntervalMs: () => 0,
+      isSyncEnabled: () => false,
+      getSyncState: () => "paused",
+      syncNow,
+    });
+
+    const syncNowButton = findButton(t("sync.now"));
+    expect(syncNowButton?.disabled).toBe(true);
+    await syncNowButton?.click();
+    expect(syncNow).not.toHaveBeenCalled();
   });
 
   it("shows a warning tooltip for incompatible paths", async () => {

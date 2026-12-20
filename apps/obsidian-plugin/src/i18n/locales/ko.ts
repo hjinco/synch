@@ -173,6 +173,8 @@ export const ko = {
     "server.versionUnknown": "확인할 수 없음",
     "server.url": "자체 호스팅 서버 URL",
     "server.urlDesc": "직접 호스팅한 Synch 서버의 URL을 입력하세요.",
+    "status.openConflicts": "충돌 열기",
+    "status.openSettings": "Synch 설정 열기",
     "status.storageAlmostFull": "Synch 저장 공간이 거의 가득 찼습니다.",
     "storage.checking": "저장 공간 사용량 확인 중...",
     "storage.label": "저장 공간",
