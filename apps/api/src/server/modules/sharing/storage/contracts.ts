@@ -13,6 +13,12 @@ export type SharingMembership = {
 	status: string;
 	accessVersion: number;
 };
+export type OrganizationVaultGrant = {
+	vaultId: string;
+	userId: string;
+	isCreator: boolean;
+	status: string;
+};
 export type OrganizationMembership = {
 	organizationId: string;
 	userId: string;
@@ -58,6 +64,7 @@ export interface SharingStore {
 	vault(vaultId: string): Promise<SharingVault | null>;
 	vaults(organizationId: string): Promise<SharingVault[]>;
 	grant(vaultId: string, userId: string): Promise<SharingMembership | null>;
+	organizationGrants(organizationId: string, userId?: string): Promise<OrganizationVaultGrant[]>;
 	grants(vaultId: string): Promise<
 		{
 			userId: string;
