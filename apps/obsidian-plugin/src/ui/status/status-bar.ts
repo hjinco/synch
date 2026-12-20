@@ -14,6 +14,8 @@ export interface SynchStatusBarState {
   getSyncPercent(): number;
   getSyncProgress?(): UserVisibleSyncProgress;
   getStorageDisplayState(): SynchStorageDisplayState;
+  getConflictCount?(): number;
+  openConflictPane?(): void | Promise<void>;
 }
 
 const STATUS_BAR_STATE_CLASSES = [
@@ -87,6 +89,7 @@ export function updateStatusAttributes(element: HTMLElement, source: SynchStatus
   const state = source.getSyncState();
   const percent = source.getSyncPercent();
   const storage = source.getStorageDisplayState();
+  const conflictCount = Math.max(0, source.getConflictCount?.() ?? 0);
   const hasStorageWarning = storage !== "normal";
   const label = storage === "needs_more_storage"
     ? t("storage.needsMore")
@@ -96,17 +99,20 @@ export function updateStatusAttributes(element: HTMLElement, source: SynchStatus
 
   element.toggleClass("synch-status-storage-warning", storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", storage === "needs_more_storage");
+  element.toggleClass("synch-status-has-conflicts", conflictCount > 0);
   element.setAttribute("aria-label", label);
   element.setAttribute("data-synch-sync-state", state);
   element.setAttribute("data-synch-sync-percent", String(percent));
   element.setAttribute("data-synch-storage-warning", String(hasStorageWarning));
   element.setAttribute("data-synch-storage-state", storage);
-  return { state, hasStorageWarning };
+  element.setAttribute("data-synch-conflict-count", String(conflictCount));
+  return { state, hasStorageWarning, conflictCount };
 }
 
 export class SynchStatusBar {
   private statusBar: HTMLElement | null = null;
   private icon: HTMLElement | null = null;
+  private conflictBadge: HTMLElement | null = null;
 
   constructor(
     private readonly plugin: Plugin,
@@ -133,7 +139,10 @@ export class SynchStatusBar {
       return;
     }
 
-    const { state, hasStorageWarning } = updateStatusAttributes(this.statusBar, this.state);
+    const { state, hasStorageWarning, conflictCount } = updateStatusAttributes(
+      this.statusBar,
+      this.state,
+    );
     for (const className of STATUS_BAR_STATE_CLASSES) {
       this.statusBar.removeClass(className);
     }
@@ -141,6 +150,34 @@ export class SynchStatusBar {
     this.statusBar.removeAttribute("title");
     if (this.icon) {
       setIcon(this.icon, hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state));
+    }
+
+    if (conflictCount > 0) {
+      const badgeLabel = t("conflict.badge", { count: conflictCount });
+      if (!this.conflictBadge) {
+        const badge = this.statusBar.createSpan({
+          cls: "synch-status-bar-conflicts",
+        });
+        badge.setAttribute("role", "button");
+        badge.setAttribute("tabindex", "0");
+        const openConflicts = (event: Event) => {
+          event.stopPropagation();
+          void this.state.openConflictPane?.();
+        };
+        this.plugin.registerDomEvent(badge, "click", openConflicts);
+        this.plugin.registerDomEvent(badge, "keydown", (event: KeyboardEvent) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openConflicts(event);
+          }
+        });
+        this.conflictBadge = badge;
+      }
+      this.conflictBadge.setText(badgeLabel);
+      this.conflictBadge.setAttribute("aria-label", badgeLabel);
+    } else if (this.conflictBadge) {
+      this.conflictBadge.remove();
+      this.conflictBadge = null;
     }
   }
 }

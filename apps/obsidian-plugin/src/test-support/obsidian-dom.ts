@@ -29,13 +29,16 @@ export function installObsidianDom(): void {
     createEl(this: Node, tag, info, callback) {
       return createTestElement(tag, { ...options(info), parent: this }, callback);
     },
+    createDiv(this: Node, info, callback) {
+      return createTestElement("div", { ...options(info), parent: this }, callback);
+    },
     createSpan(this: Node, info, callback) {
       return createTestElement("span", { ...options(info), parent: this }, callback);
     },
     empty(this: Node) {
       while (this.firstChild) this.removeChild(this.firstChild);
     },
-  } satisfies Pick<Node, "createEl" | "createSpan" | "empty">);
+  } satisfies Pick<Node, "createEl" | "createDiv" | "createSpan" | "empty">);
   Object.assign(Element.prototype, {
     addClass(this: Element, ...classes) {
       this.classList.add(...classes);
@@ -48,5 +51,8 @@ export function installObsidianDom(): void {
         this.classList.toggle(cls, enabled);
       }
     },
-  } satisfies Pick<Element, "addClass" | "removeClass" | "toggleClass">);
+    setText(this: Element, text: string | DocumentFragment) {
+      this.textContent = typeof text === "string" ? text : text.textContent;
+    },
+  } satisfies Pick<Element, "addClass" | "removeClass" | "toggleClass" | "setText">);
 }

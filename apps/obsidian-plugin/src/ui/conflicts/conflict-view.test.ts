@@ -98,6 +98,25 @@ describe("SynchConflictView merge confirmation", () => {
     expect(controller.previewConflict).not.toHaveBeenCalled();
     expect(controller.resolveConflict).not.toHaveBeenCalled();
   });
+
+  it("applies custom hunk merge in one step without opening a second confirmation modal", async () => {
+    const { displayed, controller, handlers } = fixture();
+    const resolved = Promise.withResolvers<void>();
+    vi.mocked(controller.resolveConflict).mockImplementationOnce(async () => resolved.resolve());
+
+    await handlers.openPreview(conflict);
+    const options = showComparison.mock.calls[0][0] as ConflictPreviewModalOptions;
+    options.onChoose({ type: "merge-custom", mergedText: "combined\n" });
+
+    await resolved.promise;
+    expect(openConfirmModal).not.toHaveBeenCalled();
+    expect(controller.resolveConflict).toHaveBeenCalledOnce();
+    expect(controller.resolveConflict).toHaveBeenCalledWith(
+      conflict.copyPath,
+      { type: "merge-custom", mergedText: "combined\n" },
+      displayed,
+    );
+  });
 });
 
 

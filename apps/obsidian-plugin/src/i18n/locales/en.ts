@@ -319,9 +319,33 @@ export const en = {
     "conflict.sizeDifference": ({ copySize, originalSize }: { copySize: string; originalSize: string }) => `Copy ${copySize} · original ${originalSize}`,
     "conflict.keepOriginal": "Keep original",
     "conflict.keepCopy": "Keep copy",
+    "conflict.keepBoth": "Keep both",
     "conflict.merge": "Merge automatically",
+    "conflict.applyMerged": "Apply merged result",
+    "conflict.previewMerged": "Preview merged",
+    "conflict.hunkLabel": ({ index, startLine, endLine }: { index: number; startLine: number; endLine: number }) =>
+      startLine === endLine
+        ? `Hunk ${index} · Line ${startLine}`
+        : `Hunk ${index} · Lines ${startLine}–${endLine}`,
+    "conflict.hunksChosen": ({ chosen, total }: { chosen: number; total: number }) =>
+      `${chosen} of ${total} ${total === 1 ? "hunk" : "hunks"} chosen`,
     "conflict.mergeUnavailable": "The two versions rewrite the same lines, so they cannot be combined automatically. Choose one to keep.",
     "conflict.mergeAvailable": "This copy only adds to the original, so it can be combined safely.",
+    "conflict.selectAll": "Select all",
+    "conflict.selectFile": ({ name }: { name: string }) => `Select ${name}`,
+    "conflict.selectedCount": ({ count }: { count: number }) => `${count} selected`,
+    "conflict.keepOriginalCount": ({ count }: { count: number }) => `Keep original (${count})`,
+    "conflict.keepCopyCount": ({ count }: { count: number }) => `Keep copy (${count})`,
+    "conflict.bulkConfirmKeepOriginal": ({ count }: { count: number }) =>
+      `Keep the original for ${count} selected ${count === 1 ? "conflict" : "conflicts"} and discard ${count === 1 ? "its conflict copy" : "their conflict copies"}?`,
+    "conflict.bulkConfirmKeepCopy": ({ count }: { count: number }) =>
+      `Replace ${count} selected ${count === 1 ? "original" : "originals"} with ${count === 1 ? "its conflict copy" : "their conflict copies"}?`,
+    "conflict.bulkResolved": ({ count }: { count: number }) =>
+      `Resolved ${count} ${count === 1 ? "conflict" : "conflicts"}.`,
+    "conflict.bulkSummary": ({ resolved, skipped, details }: { resolved: number; skipped: number; details: string }) =>
+      `Resolved ${resolved} ${resolved === 1 ? "conflict" : "conflicts"}. ${skipped} skipped: ${details}`,
+    "conflict.badge": ({ count }: { count: number }) =>
+      `${count} ${count === 1 ? "conflict" : "conflicts"}`,
     "conflict.resolve": "Resolve",
     "conflict.resolveKeepOriginal": ({ path }: { path: string }) => `Keep the original “${path}” and discard this conflict copy?`,
     "conflict.resolveKeepCopy": ({ path }: { path: string }) => `Replace “${path}” with this conflict copy?`,
