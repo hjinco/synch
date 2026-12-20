@@ -18,7 +18,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 ## Changed
 
 - When you reopen a connected vault with sync enabled, Synch verifies your session and requests a sync token in one step while Obsidian loads the workspace. It loads vault management details when you open Synch settings.
-- Synch checks for changes faster when you reopen a large vault and uses less memory for files that are already in sync.
+- Synch checks for changes faster when you reopen a large vault. It reuses local sync records for unchanged files and uses less memory during the scan.
 - Removed the descriptions under Sync diagnostics and Plugin diagnostics in settings.
 - After a restart, Synch uses the last confirmed server version to scan files and queue offline edits before reconnecting.
 - If Synch settings show a server update notice, sync still works. Follow the guide in settings to update your self-hosted server by **January 15, 2027**. Plugin releases after that date pause sync until you update the server. Local edits are preserved.

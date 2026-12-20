@@ -440,7 +440,10 @@ describe("DexieSyncStore", () => {
       metadata: "&id", entries: "&entryId,&remotePathKey,&localPathKey,dirty,pendingStatus,pendingMutationId,[dirty+pendingCreatedAt+entryId],[pendingStatus+pendingCreatedAt+entryId]",
       blobs: "&blobId,hash,role,refEntryId,cachedAt",
     });
-    await old.table("metadata").put({ id: METADATA_ID, remoteVaultId: "remote", lastPulledCursor: 12 });
+    await old.table("metadata").put({
+      id: METADATA_ID, remoteVaultId: "remote", lastPulledCursor: 12,
+      progressCompletedEntries: 0, progressTotalEntries: 0,
+    });
     const blob = { blobId: "base", hash: "hash", encryptedBytes: new Uint8Array([3, 2, 1]), cachedAt: 1 };
     await old.table("blobs").put({ ...blob, role: "base", refEntryId: "note" });
     await old.table("entries").put({
@@ -452,6 +455,7 @@ describe("DexieSyncStore", () => {
 
     const store = await createDexieSyncStore(plugin);
     expect(await store.getCursor()).toBe(12);
+    expect(await store.countSyncProgress()).toEqual({ completedEntries: 0, totalEntries: 1 });
     expect(await store.getBlob(blob.blobId)).toEqual(blob);
     expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toMatchObject([
       { mutationId: "edit" },
@@ -757,9 +761,11 @@ describe("DexieSyncStore", () => {
     await store.close();
     const db = new SyncDexieDatabase(syncStoreDbName(localVaultId));
     await db.open();
-    await db.metadata.update(METADATA_ID, {
-      ...(legacy ? { progressSnapshotVersion: undefined } : {}),
+    await db.metadata.update(METADATA_ID, legacy ? {
+      progressSnapshotVersion: undefined, progress: undefined,
       progressCompletedEntries: completed, progressTotalEntries: total,
+    } : {
+      progress: { completedEntries: completed, totalEntries: total },
     });
     db.close();
     const reopened = await createDexieSyncStore(plugin);
@@ -776,11 +782,11 @@ describe("DexieSyncStore", () => {
     const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
     await db.open();
     onTestFinished(() => db.close());
-    await db.metadata.update(METADATA_ID, { progressCompletedEntries: 0, progressTotalEntries: 0 });
+    await db.metadata.update(METADATA_ID, { progress: { completedEntries: 0, totalEntries: 0 } });
 
     await deleteEntry(store, "a");
     expect(await db.metadata.get(METADATA_ID)).toMatchObject({
-      progressCompletedEntries: 1, progressTotalEntries: 1,
+      progress: { completedEntries: 1, totalEntries: 1 },
     });
   });
 

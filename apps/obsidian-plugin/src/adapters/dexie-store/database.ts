@@ -1,9 +1,10 @@
 // Import the Dexie ESM build directly. The package root uses a global singleton
 // wrapper that can throw when another Obsidian plugin has loaded a different
 // Dexie version in the same app window.
-import Dexie, { type Table } from "dexie/dist/dexie.mjs";
+import Dexie, { type Table, type Transaction } from "dexie/dist/dexie.mjs";
 
 import type { DeferredSyncFile, PullWriteIntent } from "@synch/sync-runtime/store";
+import type { PageKey, ScanPage } from "./scan-pages";
 import type { ScratchRow } from "./plan-index";
 import type { BlobRecord, EntryRecord, MetadataRecord } from "./records";
 
@@ -13,6 +14,8 @@ const V1_ENTRIES_SCHEMA =
 
 export const METADATA_ID = "sync";
 export const MIN_PENDING_CREATED_AT = 0;
+export const LEGACY_PROGRESS_SNAPSHOT_VERSION = 1;
+export const PROGRESS_SNAPSHOT_VERSION = 2;
 
 const entriesV4 = "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]";
 
@@ -29,11 +32,26 @@ export function indexEntry(row: IndexedEntry): IndexedEntry {
   return row;
 }
 
+// Enable pages only when creating or upgrading the schema. Removing the flat
+// counters forces even pre-versioned plugins to rewrite metadata on startup.
+async function enableScanPages(tx: Transaction): Promise<void> {
+  const metadata = tx.table<MetadataRecord, string>("metadata");
+  const { progressCompletedEntries, progressTotalEntries, ...saved } =
+    await metadata.get(METADATA_ID) ?? { id: METADATA_ID, remoteVaultId: null, lastPulledCursor: 0 };
+  // Snapshots predating atomic metadata updates need a recount on first use.
+  const progress = saved.progressSnapshotVersion === LEGACY_PROGRESS_SNAPSHOT_VERSION &&
+    progressCompletedEntries !== undefined && progressTotalEntries !== undefined
+    ? { completedEntries: progressCompletedEntries, totalEntries: progressTotalEntries }
+    : undefined;
+  await metadata.put({ ...saved, progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION, progress });
+}
+
 export class SyncDexieDatabase extends Dexie {
   uploadParts!: Table<{ entryId: string; mutation: string; part: string; value: string }, [string, string, string]>;
   planObjects!: Table<ScratchRow, [string, string]>;
   metadata!: Table<MetadataRecord, string>;
   entries!: Table<EntryRecord, string>;
+  scanPages!: Table<ScanPage, PageKey>;
   // Keep the original IndexedDB name for existing download and merge recovery records.
   textMerges!: Table<PullWriteIntent, string>;
   deferredFiles!: Table<DeferredSyncFile, string>;
@@ -72,6 +90,14 @@ export class SyncDexieDatabase extends Dexie {
     this.version(7).stores({ entries: entriesV4 + ",installingId" }).upgrade(async tx => {
       await tx.table<IndexedEntry>("entries").filter(installing).modify(row => { indexEntry(row); });
     });
+    // Pending status is already the leading column of the queue index.
+    // Older Dexie clients restore the standalone index on open, even if
+    // a running instance reopens after a version change without initializing.
+    this.version(8).stores({
+      entries: "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId],installingId",
+      scanPages: "[last+after]",
+    }).upgrade(enableScanPages);
+    this.on("populate", enableScanPages);
   }
 }
 

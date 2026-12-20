@@ -82,30 +82,32 @@ export abstract class EntryStore implements SyncEntryTables {
   }
 
   async scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void, paired = false): Promise<void> {
-    return this.forEachEntryPage((rows, total) => {
-      // Keep the full projection for mixed pages, including partial edits.
-      const compact = fields === "reconcile" && rows.every(row =>
-        !row.dirty && nullablePending.every(key => row[key] == null));
-      if (paired && compact && rows.length && rows.every(hasPairedContent)) {
-        return visit(JSON.stringify({ paired: rows.map(pair) }), total);
+    return this.forEachEntryPage((rows, total) => visit(this.encodePage(fields, rows, paired), total));
+  }
+
+  protected encodePage(fields: EntryScanFields, rows: EntryRecord[], paired: boolean): string {
+    // Keep the full projection for mixed pages, including partial edits.
+    const compact = fields === "reconcile" && rows.every(row =>
+      !row.dirty && nullablePending.every(key => row[key] == null));
+    if (paired && compact && rows.length && rows.every(hasPairedContent)) {
+      return JSON.stringify({ paired: rows.map(pair) });
+    }
+    const keys = compact ? withoutPending : scanFields[fields];
+    // A JSON property list also filters nested fields. Preserve complete
+    // revision objects for Rust to reject unexpected or conflicting data.
+    const nested = rows.some(r => r.remoteV3 !== undefined || r.localV3 !== undefined
+      || r.pendingV3 !== undefined || r.pendingBaseV3 !== undefined
+      || (fields === "reconcile" && r.baseV3 !== undefined));
+    if (!nested) return JSON.stringify(rows, keys);
+    const projected = rows.map(row => {
+      const result: Record<string, unknown> = {};
+      for (const key of keys) result[key] = row[key];
+      if (fields === "reconcile" && row.baseV3 !== undefined) {
+        for (const key of v3BaseFields) result[key] = row[key];
       }
-      const keys = compact ? withoutPending : scanFields[fields];
-      // A JSON property list also filters nested fields. Preserve complete
-      // revision objects for Rust to reject unexpected or conflicting data.
-      const nested = rows.some(r => r.remoteV3 !== undefined || r.localV3 !== undefined
-        || r.pendingV3 !== undefined || r.pendingBaseV3 !== undefined
-        || (fields === "reconcile" && r.baseV3 !== undefined));
-      if (!nested) return visit(JSON.stringify(rows, keys), total);
-      const projected = rows.map(row => {
-        const result: Record<string, unknown> = {};
-        for (const key of keys) result[key] = row[key];
-        if (fields === "reconcile" && row.baseV3 !== undefined) {
-          for (const key of v3BaseFields) result[key] = row[key];
-        }
-        return result;
-      });
-      visit(JSON.stringify(projected), total);
+      return result;
     });
+    return JSON.stringify(projected);
   }
 
   abstract readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]>;
