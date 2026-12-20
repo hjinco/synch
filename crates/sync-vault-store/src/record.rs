@@ -297,6 +297,11 @@ impl Record {
         }
     }
 
+    /// Membership in the unfinished v3 installation index, including deletions.
+    pub fn has_pending_install(&self) -> bool {
+        self.remote_known && self.remote_v3.is_some() && self.remote_revision > self.base_revision
+    }
+
     /// A complete pending mutation. Partial pending fields are ignored.
     pub fn has_pending(&self) -> bool {
         self.dirty

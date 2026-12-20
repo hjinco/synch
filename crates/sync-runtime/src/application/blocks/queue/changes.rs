@@ -817,28 +817,3 @@ fn resolved(state: &StateRow, row: &RemoteRow, installed_live: bool) -> StateInp
         dirty: None,
     }
 }
-
-pub(super) fn same_content(base: &BaseRow, row: &RemoteRow) -> bool {
-    // A replica upgraded in place may still identify this exact
-    // revision by its v2 blob ID.
-    let same_root = match (&base.v3, &row.v3) {
-        (None, Some(_)) if base.deleted && row.deleted => true,
-        (None, Some(info)) => matches!(info.content_ref, Some(ContentRef::WholeV2(root))
-            if base.blob_id.as_ref() == Some(&root.to_string())),
-        _ => row.v3 == base.v3,
-    };
-    same_root && row.hash == base.hash && row.deleted == base.deleted
-}
-
-pub(in crate::application::blocks) fn same_revision(
-    base: &BaseRow,
-    row: &RemoteRow,
-) -> Result<bool, &'static str> {
-    if row.revision <= base.revision {
-        if row.revision == base.revision && row.path == base.path && same_content(base, row) {
-            return Ok(true);
-        }
-        return Err("Stale or conflicting remote revision");
-    }
-    Ok(false)
-}

@@ -81,14 +81,7 @@ impl StateRow {
                 .is_some_and(|a| a["partition"] != sync_content::v3::PARTITION_VERSION)
                 || !p.queued_block
                 || p.blocked.is_some()
-                || (p.op == Operation::Delete) != local.deleted
-                || local.deleted != local.path.is_none()
-                || p.base_hash != self.base.hash
-                || p.v3.is_none()
-                || p.v3 != local.v3
-                || p.hash != local.hash
-                || p.base_revision != self.base.revision
-                || p.base_v3 != self.base.v3
+                || !p.matches_v3_edit(local, &self.base)
             {
                 return false;
             }
@@ -102,23 +95,14 @@ impl StateRow {
                     && p.base_blob_id.is_none();
             }
         }
-        let Some(remote) = &self.remote else {
-            return false;
-        };
-        self.base.v3.is_some()
-            && !self.base.deleted
-            && !remote.deleted
-            && self.base.revision == remote.revision
-            && self.base.v3 == remote.v3
-            && self.base.hash == remote.hash
-            && self.base.path == remote.path
+        self.remote_matches_live_v3_base()
             && (self.dirty.is_some()
                 // A canceled deletion can be edited again when the file is recreated.
                 || local.deleted && local.path.is_none() && local.v3.as_ref().is_some_and(|v| v.content_ref.is_none())
                 || !local.deleted
-                    && local.path == remote.path
-                    && local.v3 == remote.v3
-                    && local.hash == remote.hash)
+                    && local.path == self.base.path
+                    && local.v3 == self.base.v3
+                    && local.hash == self.base.hash)
     }
 
     pub fn has_v3(&self) -> bool {

@@ -2,6 +2,28 @@ use crate::{RevisionInfo, Row, Stat};
 use sync_content::ContentRef;
 
 #[test]
+fn a_legacy_edit_binds_both_blob_ids_even_when_hashes_match() {
+    let mut record = crate::Record::empty("entry".into());
+    record.set_pending(&serde_json::from_value(crate::fixture::mutation("entry")).unwrap());
+    let pending = record.pending().unwrap();
+    let mut base = record.base();
+    let mut local = Row {
+        entry_id: record.entry_id,
+        path: Some("renamed.md".into()),
+        blob_id: pending.blob_id.clone(),
+        hash: pending.hash.clone(),
+        ..Default::default()
+    };
+    assert!(pending.matches_source(&local, &base));
+    assert!(!pending.matches_v3_edit(&local, &base));
+    local.blob_id = Some("other".into());
+    assert!(!pending.matches_source(&local, &base));
+    local.blob_id = pending.blob_id.clone();
+    base.blob_id = None;
+    assert!(!pending.matches_source(&local, &base));
+}
+
+#[test]
 fn file_bytes_stored_objects_and_revision_snapshots_have_distinct_identities() {
     let id = "00000000-0000-4000-8000-000000000001".parse().unwrap();
     let other = "00000000-0000-4000-8000-000000000002".parse().unwrap();

@@ -85,12 +85,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 .unwrap();
             let count = rows.len();
             for row in rows {
-                if count > PAGE
-                    || row.entry_id <= after
-                    || !row.remote_known
-                    || row.remote_v3.is_none()
-                    || row.remote_revision <= row.base_revision
-                {
+                if count > PAGE || row.entry_id <= after || !row.has_pending_install() {
                     return Err(H::invalid("Invalid installation index"));
                 }
                 after.clone_from(&row.entry_id);

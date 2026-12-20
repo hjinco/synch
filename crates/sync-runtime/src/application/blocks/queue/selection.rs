@@ -147,9 +147,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if !self.store.deferred() {
             return Ok(false);
         }
-        let install = record.filter(|row| {
-            row.remote_known && row.remote_v3.is_some() && row.remote_revision > row.base_revision
-        });
+        let install = record.filter(|row| row.has_pending_install());
         let local = record.and_then(|row| row.local_path.as_deref());
         let excluded = if self.excluded(path).await? {
             path

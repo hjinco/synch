@@ -28,8 +28,7 @@ pub(super) fn plan_change(
     config_delete: bool,
 ) -> Result<Plan, &'static str> {
     let base = &state.base;
-    if row.revision <= base.revision {
-        same_revision(base, row)?;
+    if revision::same_revision(base, row)? {
         return Ok(Plan::Finish(Action::Done));
     }
     let base_path = base.path.as_deref().unwrap_or(path);
@@ -105,16 +104,7 @@ pub(super) fn plan_change(
     let same = local.path == row.path && local.hash == row.hash && !row.deleted;
     let conflict = state.dirty.is_some() && !local.deleted && !same;
     if let Some(p) = &state.dirty {
-        if p.blocked.is_some()
-            || p.v3.is_none()
-            || p.v3 != local.v3
-            || p.hash != local.hash
-            || p.base_revision != base.revision
-            || p.base_v3 != base.v3
-            || p.base_hash != base.hash
-            || (p.op == Operation::Delete) != local.deleted
-            || local.deleted != local.path.is_none()
-        {
+        if p.blocked.is_some() || !p.matches_v3_edit(local, base) {
             return Ok(Plan::Finish(Action::Defer));
         }
     } else if config_delete && local.deleted && state.editable_v3(crate::VAULT_KEY_VERSION) {

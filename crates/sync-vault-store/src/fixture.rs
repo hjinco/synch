@@ -94,10 +94,7 @@ impl<F> Memory<F> {
                     && record.pending_blocked_reason.as_ref() == Some(reason)
             }
             Lookup::Installing { after, .. } => {
-                record.entry_id > *after
-                    && record.remote_known
-                    && record.remote_v3.is_some()
-                    && record.remote_revision > record.base_revision
+                record.entry_id > *after && record.has_pending_install()
             }
             Lookup::All => true,
         };

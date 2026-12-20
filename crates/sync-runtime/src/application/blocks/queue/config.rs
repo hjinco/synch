@@ -127,7 +127,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             if old.dirty.is_some() && (mode != Mode::Pull || self.read_only) {
                 return Ok(Installation::Deferred);
             }
-            let same = changes::same_revision(&old.base, &target.row).map_err(H::invalid)?;
+            let same = revision::same_revision(&old.base, &target.row).map_err(H::invalid)?;
             if same
                 && (mode == Mode::Pull
                     || old

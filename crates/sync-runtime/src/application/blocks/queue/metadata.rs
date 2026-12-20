@@ -19,17 +19,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let source = base.path.as_deref().ok_or_else(invalid)?;
         let deleted = pending.op == Operation::Delete;
         let destination = state.local.as_ref().and_then(|l| l.path.as_deref());
-        if base.deleted
-            || base.v3.is_none()
+        if !state.remote_matches_live_v3_base()
             || deleted != destination.is_none()
             || info.metadata_key_version != blocks.version
-            || state.remote.as_ref().is_none_or(|r| {
-                r.deleted
-                    || r.revision != base.revision
-                    || r.path != base.path
-                    || r.hash != base.hash
-                    || r.v3 != base.v3
-            })
             || !deleted
                 && (destination == Some(source)
                     || base.hash != pending.hash

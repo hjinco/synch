@@ -176,7 +176,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 .single_live(&request)
                 .map_err(H::invalid)?;
             if current.revision != record.base_revision
-                || !queue::same_revision(&record.base(), &self.authenticate(&current).await?.row)
+                || !revision::same_revision(&record.base(), &self.authenticate(&current).await?.row)
                     .map_err(H::invalid)?
             {
                 return Err(H::invalid(

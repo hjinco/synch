@@ -501,6 +501,84 @@ fn local_create(mutation: &str) -> Update {
 }
 
 #[test]
+fn editing_a_draft_requires_its_local_content_and_original_base() {
+    let memory = Memory::default();
+    block_on(run(
+        &memory,
+        Op::reconcile([local_create(MUTATION)], POLICY),
+    ))
+    .unwrap();
+    let state = memory.get(ENTRY).unwrap().state();
+    assert!(state.editable_v3(POLICY.key_version));
+    let changes: &[fn(&mut StateRow)] = &[
+        |s| s.local.as_mut().unwrap().path = None,
+        |s| s.local.as_mut().unwrap().hash = None,
+        |s| s.local.as_mut().unwrap().v3 = None,
+        |s| s.dirty.as_mut().unwrap().op = sync_content::Operation::Delete,
+        |s| s.dirty.as_mut().unwrap().base_revision = 1,
+        |s| s.dirty.as_mut().unwrap().base_hash = Some("changed".into()),
+        |s| s.dirty.as_mut().unwrap().base_v3 = s.local.as_ref().unwrap().v3.clone(),
+        |s| s.dirty.as_mut().unwrap().base_blob_id = Some(ID.into()),
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        let mut changed = state.clone();
+        change(&mut changed);
+        assert!(!changed.editable_v3(POLICY.key_version), "case {index}");
+    }
+}
+
+#[test]
+fn installing_index_tracks_only_known_v3_heads_ahead_of_the_base() {
+    let memory = Memory::default();
+    let lookup = Lookup::Installing {
+        after: String::new(),
+        limit: 10,
+    };
+    let live = info("block", 6);
+    let deleted = pending_delete()["v3"].clone();
+    for (known, descriptor, base, expected) in [
+        (true, &live, 40, true),
+        (true, &deleted, 40, true),
+        (true, &live, 41, false),
+        (true, &live, 42, false),
+        (true, &Value::Null, 40, false),
+        (false, &live, 40, false),
+    ] {
+        let mut record = Record::empty(ENTRY.into());
+        record.remote_known = known;
+        record.remote_revision = 41;
+        record.remote_deleted = descriptor == &deleted;
+        record.remote_v3 = serde_json::from_value(descriptor.clone()).unwrap();
+        record.remote_hash = (!record.remote_deleted).then(|| "ab".repeat(32));
+        record.base_revision = base;
+        memory.entries.borrow_mut().insert(ENTRY.into(), record);
+        let page = block_on(memory.read(std::slice::from_ref(&lookup))).unwrap();
+        assert_eq!(!page[0].is_empty(), expected);
+    }
+}
+
+#[test]
+fn a_live_v3_base_requires_the_same_path_revision_and_descriptor() {
+    let memory = Memory::default();
+    apply(&memory, json!({"upsert": {"entry": block()}})).unwrap();
+    let mut state = memory.get(ENTRY).unwrap().state();
+    state.local.as_mut().unwrap().path = Some("renamed.md".into());
+    assert!(state.remote_matches_live_v3_base());
+    let changes: &[fn(&mut RemoteRow)] = &[
+        |r| r.path = None,
+        |r| r.revision += 1,
+        |r| r.hash = Some("bc".repeat(32)),
+        |r| r.v3.as_mut().unwrap().length = Some(7),
+        |r| r.deleted = true,
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        let mut changed = state.clone();
+        change(changed.remote.as_mut().unwrap());
+        assert!(!changed.remote_matches_live_v3_base(), "case {index}");
+    }
+}
+
+#[test]
 fn local_edits_require_the_session_key_for_new_and_replacement_revisions() {
     let memory = Memory::default();
     let create = local_create(MUTATION);

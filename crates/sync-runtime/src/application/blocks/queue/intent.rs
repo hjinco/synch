@@ -59,15 +59,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let blocks = &self.blocks;
         let local = state.local.as_ref().ok_or_else(invalid)?;
         let entry = pending.entry_id.parse().map_err(H::invalid)?;
-        if local.deleted != (pending.op == Operation::Delete)
-            || local.hash != pending.hash
-            || local.v3 != pending.v3
-            || local.blob_id != pending.blob_id
-            || state.base.revision != pending.base_revision
-            || state.base.hash != pending.base_hash
-            || state.base.blob_id != pending.base_blob_id
-            || state.base.v3 != pending.base_v3
-        {
+        if !pending.matches_source(local, &state.base) {
             return Err(invalid());
         }
         let info = pending.v3.as_ref().ok_or_else(invalid)?;

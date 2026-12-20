@@ -1,9 +1,9 @@
 //! Borrowed comparisons for stored and authenticated revisions. These do not
 //! authenticate metadata or authorize reuse of a server object.
-use super::Row;
+use super::{BaseRow, PendingRow, Row, StateRow};
 use serde::{Deserialize, Serialize};
 use sync_content::{
-    ContentIdentity, ContentRef,
+    ContentIdentity, ContentRef, Operation,
     v3::{Id, KeyVersion, validate_content},
 };
 
@@ -195,5 +195,51 @@ impl Row {
             return None;
         }
         ContentIdentity::whole_v2(self.blob_id.as_deref(), self.hash.as_deref()).ok()
+    }
+}
+
+impl PendingRow {
+    // All three rows belong to one entry. The path may change independently
+    // of the content and is verified against the sealed edit by the runtime.
+    fn matches_edit_fields(&self, local: &Row, base: &BaseRow) -> bool {
+        (self.op == Operation::Delete) == local.deleted
+            && self.v3 == local.v3
+            && self.hash == local.hash
+            && self.base_revision == base.revision
+            && self.base_v3 == base.v3
+            && self.base_hash == base.hash
+    }
+
+    /// Local content and the original base must still match before dispatch
+    /// or conversion, including legacy blob IDs on either side.
+    pub fn matches_source(&self, local: &Row, base: &BaseRow) -> bool {
+        self.matches_edit_fields(local, base)
+            && self.blob_id == local.blob_id
+            && self.base_blob_id == base.blob_id
+    }
+
+    /// Compare a v3 draft within a validated entry. Its descriptor carries
+    /// the root, and a deletion must have released the local path.
+    pub fn matches_v3_edit(&self, local: &Row, base: &BaseRow) -> bool {
+        self.v3.is_some()
+            && local.deleted == local.path.is_none()
+            && self.matches_edit_fields(local, base)
+    }
+}
+
+impl StateRow {
+    /// The installed v3 base still names the live remote head, including its
+    /// exact path. Local edits may already have changed the working copy.
+    pub fn remote_matches_live_v3_base(&self) -> bool {
+        let base = &self.base;
+        base.v3.is_some()
+            && !base.deleted
+            && self.remote.as_ref().is_some_and(|remote| {
+                !remote.deleted
+                    && remote.revision == base.revision
+                    && remote.path == base.path
+                    && remote.hash == base.hash
+                    && remote.v3 == base.v3
+            })
     }
 }

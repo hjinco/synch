@@ -171,7 +171,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             None if base.revision == 0 => Decision::Unsent(None),
             Some((row, _))
                 if row.revision == base.revision
-                    && history::matches_base(base, row).map_err(H::invalid)? =>
+                    && revision::matches_upgrade_base(base, row).map_err(H::invalid)? =>
             {
                 Decision::Unsent(Some(row))
             }
@@ -376,13 +376,8 @@ fn consistent(state: &StateRow, p: &store::PendingRow) -> bool {
     if state.has_v3()
         || !eligible(p)
         || p.queued_block()
-        || local.deleted != deleted
         || local.path.is_none() != deleted
-        || local.blob_id != p.blob_id
-        || local.hash != p.hash
-        || base.revision != p.base_revision
-        || base.blob_id != p.base_blob_id
-        || base.hash != p.base_hash
+        || !p.matches_source(local, base)
     {
         return false;
     }

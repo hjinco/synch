@@ -11,6 +11,7 @@ use rescan::{Installation, Rescan};
 mod receipt;
 mod restore;
 mod retained;
+mod revision;
 mod stages;
 pub use pricing::{snapshot_fits, upload_purpose};
 mod queue;

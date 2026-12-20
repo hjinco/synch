@@ -8,15 +8,6 @@ pub(super) enum Retained {
     Opened(RemoteRow, String),
 }
 
-pub(super) fn matches_base(base: &BaseRow, row: &RemoteRow) -> Result<bool, &'static str> {
-    // 0.7.0 sometimes installed a collision copy under a device-local name
-    // and stored that name as the base path. Neither name can authorize a write.
-    if base.revision == row.revision && base.path != row.path && changes::same_content(base, row) {
-        return Ok(false);
-    }
-    changes::same_revision(base, row)
-}
-
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
 {
@@ -87,7 +78,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 let Some(installed) = &state.remote else {
                     return Ok(None);
                 };
-                if base.hash.is_none() || !changes::same_content(base, successor) {
+                if base.hash.is_none() || !revision::same_content(base, successor) {
                     return Ok(None);
                 }
                 RemoteRow {
@@ -97,7 +88,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 }
             }
         };
-        Ok(matches_base(base, &original)
+        Ok(revision::matches_upgrade_base(base, &original)
             .map_err(H::invalid)?
             .then_some(original))
     }
