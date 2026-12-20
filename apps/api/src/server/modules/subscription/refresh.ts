@@ -26,9 +26,12 @@ export function createPolicyRefresh(
 	policies: SubscriptionPolicyReader,
 	vaults: OrganizationVaultReader,
 	writer: VaultPolicyWriter,
+	expiries: { markExpiriesRefreshed(organizationId: string, through: Date): Promise<void> },
 ): RefreshOrganizationPolicy {
 	return {
 		async refreshOrganizationPolicy(organizationId) {
+			// A period ending while vaults are being updated still needs its own refresh.
+			const startedAt = new Date();
 			const policy = await policies.readOrganizationPolicy(organizationId);
 			const ids = await vaults.listActiveVaultIdsForOrganization(organizationId);
 			const results = await Promise.allSettled(
@@ -36,6 +39,12 @@ export function createPolicyRefresh(
 			);
 			const failures = results.filter((result) => result.status === "rejected");
 			if (failures.length) throw new Error(`failed to refresh policy for ${failures.length} vault`);
+			// A newer refresh can finish first while these writes are in flight.
+			// Retry if we just overwrote its limits with a stale plan.
+			if (ids.length && (await policies.readOrganizationPolicy(organizationId)).id !== policy.id) {
+				throw new Error("subscription plan changed during vault policy refresh");
+			}
+			await expiries.markExpiriesRefreshed(organizationId, startedAt);
 		},
 	};
 }

@@ -450,12 +450,13 @@ describe("Plus organization sharing on Cloudflare", () => {
 				state.storage.sql
 					.exec<{
 						days: number;
+						quota: number;
 					}>(
-						"SELECT version_history_retention_days AS days FROM coordinator_state",
+						"SELECT version_history_retention_days AS days, storage_limit_bytes AS quota FROM coordinator_state",
 					)
 					.toArray()[0],
 		);
-		expect(row.days).toBe(365);
+		expect(row).toMatchObject({ days: 365, quota: 30_000_000 });
 		expect(
 			(
 				await env.DB.prepare(
@@ -471,6 +472,9 @@ describe("Plus organization sharing on Cloudflare", () => {
 			.bind(Date.now() + 86400000, owner.organizationId)
 			.run();
 		await deliverPolicyRefresh(owner.organizationId);
+		expect(await runInDurableObject(stub, async (_, state) =>
+			state.storage.sql.exec("SELECT storage_limit_bytes FROM coordinator_state").one().storage_limit_bytes,
+		)).toBe(5_000_000_000);
 		const renewed = await issueSyncToken(owner.sessionCookie, owner.vaultId, testId("renewed-owner-device"));
 		const resumed = await apiRequest(`/v1/vaults/${owner.vaultId}/socket`, {
 			headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": `${SYNC_WEBSOCKET_PROTOCOL}, ${SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX}${renewed.token}` },

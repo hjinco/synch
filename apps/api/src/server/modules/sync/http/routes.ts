@@ -36,7 +36,7 @@ export function createCoordinatorApp(deps: {
 	socketHandshake: CoordinatorSocketHandshake | null;
 	authorize?: (token: string | null, vaultId: string) => Promise<unknown>;
 	refreshSharing?: (vaultId: string) => Promise<void>;
-	canApplyPolicy?: (vaultId: string) => Promise<boolean>;
+	canApplyFullPolicy?: (vaultId: string) => Promise<boolean>;
 }) {
 	const app = new Hono();
 	if (deps.transfers) app.route("/v1/sync", createTransferRoutes(deps.transfers));
@@ -138,9 +138,8 @@ export function createCoordinatorApp(deps: {
 			const { vaultId } = c.req.valid("param");
 			const body = c.req.valid("json");
 			await deps.refreshSharing?.(vaultId);
-			if (deps.canApplyPolicy && !(await deps.canApplyPolicy(vaultId)))
-				return c.json({ applied: false });
-			const result = await deps.services.applyVaultPolicy(vaultId, body.limits);
+			const fullPolicy = !deps.canApplyFullPolicy || await deps.canApplyFullPolicy(vaultId);
+			const result = await deps.services.applyVaultPolicy(vaultId, body.limits, fullPolicy ? "full" : "storageOnly");
 			return c.json(result);
 		},
 	);

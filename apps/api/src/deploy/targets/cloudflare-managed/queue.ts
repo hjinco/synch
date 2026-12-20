@@ -2,6 +2,7 @@ import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/man
 import type { SubscriptionPolicyRefreshMessage } from "../../../server/modules/subscription";
 import {
 	CoordinatorVaultPolicyWriter,
+	DrizzleSubscriptionExpiryStore,
 	createPolicyRefresh,
 	SubscriptionPolicyRefreshConsumer,
 } from "../../../server/modules/subscription";
@@ -30,6 +31,7 @@ export function createQueueConsumer(env: ManagedEnv): QueueConsumer {
 		managedPolicy(db, readPolarProductIdsByPlanId(env)),
 		vaults,
 		new CoordinatorVaultPolicyWriter(coordinatorClient),
+		new DrizzleSubscriptionExpiryStore(db),
 	);
 	return new QueueConsumer(
 		new SubscriptionPolicyRefreshConsumer(subscriptions),

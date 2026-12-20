@@ -18,4 +18,4 @@ export {
 	type SubscriptionPolicyRefreshQueue,
 } from "./refresh";
 export { SubscriptionService, type SubscriptionPolicyReader } from "./service";
-export { DrizzleSubscriptionPolicyDataReader } from "./storage";
+export { DrizzleSubscriptionExpiryStore, DrizzleSubscriptionPolicyDataReader } from "./storage";

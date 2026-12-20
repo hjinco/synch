@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, gt, lte, sql } from "drizzle-orm";
 
 import type { AppDb } from "../../db/client";
 import * as schema from "../../db/d1";
@@ -37,6 +37,37 @@ export class DrizzleSubscriptionPolicyDataReader
 				? { syncedVaults: organizations[0].syncedVaultsOverride }
 				: null,
 		};
+	}
+}
+
+export class DrizzleSubscriptionExpiryStore {
+	constructor(private readonly db: AppDb) {}
+
+	async listDueOrganizations(now: Date, after: string | undefined, limit: number) {
+		const sub = schema.polarSubscription;
+		const rows = await this.db.selectDistinct({ organizationId: sub.organizationId })
+			.from(sub)
+			.where(and(
+				eq(sub.expiryRefreshed, false),
+				lte(sub.periodEnd, now),
+				after === undefined ? undefined : gt(sub.organizationId, after),
+			))
+			.orderBy(sub.organizationId)
+			.limit(limit);
+		return rows.map(row => row.organizationId);
+	}
+
+	async markExpiriesRefreshed(organizationId: string, through: Date) {
+		const sub = schema.polarSubscription;
+		// Preserve billing update order and leave concurrent subscription changes pending.
+		await this.db.update(sub)
+			.set({ expiryRefreshed: true, updatedAt: sql`${sub.updatedAt}` })
+			.where(and(
+				eq(sub.organizationId, organizationId),
+				eq(sub.expiryRefreshed, false),
+				lte(sub.periodEnd, through),
+				lte(sub.updatedAt, through),
+			));
 	}
 }
 

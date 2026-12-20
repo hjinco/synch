@@ -216,7 +216,15 @@ export function createOperations(deps: Dependencies) {
 		vault: {
 			...createPauseControls(runtime, state, deps.socketGateway),
 			repair,
-			applyPolicy(this: void, id: string, policy: VaultStateLimits) {
+			applyPolicy(this: void, id: string, policy: VaultStateLimits, mode: "full" | "storageOnly" = "full") {
+				if (mode === "storageOnly") {
+					// Suspended shared vaults keep their history until sharing resumes.
+					if (!state.vaultStateExistsFor(id)) return { applied: false };
+					return limits.applyVaultPolicy(id, {
+						...state.readVaultLimits(),
+						storageLimitBytes: policy.storageLimitBytes,
+					});
+				}
 				lifecycle.acceptInitialPolicy(id, policy);
 				return limits.applyVaultPolicy(id, policy);
 			},

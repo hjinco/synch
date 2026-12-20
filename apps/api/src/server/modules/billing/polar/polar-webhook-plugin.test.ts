@@ -22,10 +22,18 @@ function setup() {
 	return { store, refresh, auth };
 }
 
-function request(scheme: "legacy" | "standard", organizationId: string | null = "org-1", tampered = false, apiVersion = "2026-10") {
-	const body = JSON.stringify({ type: "subscription.updated", api_version: apiVersion, timestamp: new Date().toISOString(), data: {
+function request(scheme: "legacy" | "standard", options: {
+	organizationId?: string | null;
+	tampered?: boolean;
+	apiVersion?: string;
+	type?: "subscription.updated" | "subscription.revoked";
+} = {}) {
+	const { organizationId = "org-1", tampered, apiVersion = "2026-10", type = "subscription.updated" } = options;
+	const body = JSON.stringify({ type, api_version: apiVersion, timestamp: new Date().toISOString(), data: {
 		id: "sub-1", product_id: "product-1", customer_id: "customer-1", checkout_id: null,
-		status: "active", current_period_start: "2026-09-01T00:00:00Z", current_period_end: "2026-10-01T00:00:00Z",
+		status: type === "subscription.revoked" ? "canceled" : "active",
+		ended_at: type === "subscription.revoked" ? "2026-09-10T00:00:00Z" : null,
+		current_period_start: "2026-09-01T00:00:00Z", current_period_end: "2026-10-01T00:00:00Z",
 		cancel_at_period_end: false, metadata: organizationId ? { organizationId } : {},
 	} });
 	const timestamp = Math.floor(Date.now() / 1000).toString();
@@ -51,15 +59,25 @@ describe("Polar subscription webhooks", () => {
 		expect(store.upsertPolarSubscription.mock.invocationCallOrder[0]).toBeLessThan(refresh.mock.invocationCallOrder[0]);
 	});
 
+	it("refreshes access at revocation even when the billing period ends later", async () => {
+		const { auth, store, refresh } = setup();
+		const response = await auth.handler(request("standard", { type: "subscription.revoked" }));
+		expect(response.status).toBe(200);
+		expect(store.upsertPolarSubscription).toHaveBeenCalledWith(expect.objectContaining({
+			status: "canceled", periodEnd: new Date("2026-09-10T00:00:00Z"),
+		}));
+		expect(refresh).toHaveBeenCalledWith("org-1");
+	});
+
 	it("rejects tampered events without updating subscriptions", async () => {
 		const { auth, store } = setup();
-		expect((await auth.handler(request("standard", "org-1", true))).status).toBe(403);
+		expect((await auth.handler(request("standard", { tampered: true }))).status).toBe(403);
 		expect(store.upsertPolarSubscription).not.toHaveBeenCalled();
 	});
 
 	it("ignores events without an organization binding", async () => {
 		const { auth, store, refresh } = setup();
-		expect((await auth.handler(request("standard", null))).status).toBe(200);
+		expect((await auth.handler(request("standard", { organizationId: null }))).status).toBe(200);
 		expect(store.upsertPolarSubscription).not.toHaveBeenCalled();
 		expect(refresh).not.toHaveBeenCalled();
 	});
@@ -71,7 +89,7 @@ describe("Polar subscription webhooks", () => {
 	});
 	it("accepts a redelivered event created under the previous API version", async () => {
 		const { auth, store } = setup();
-		expect((await auth.handler(request("legacy", "org-1", false, "2026-04"))).status).toBe(200);
+		expect((await auth.handler(request("legacy", { apiVersion: "2026-04" }))).status).toBe(200);
 		expect(store.upsertPolarSubscription).toHaveBeenCalledOnce();
 	});
 

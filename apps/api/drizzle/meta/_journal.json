@@ -92,6 +92,13 @@
       "when": 1797753971385,
       "tag": "0012_account_deletion",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797777337667,
+      "tag": "0013_subscription_expiry_refresh",
+      "breakpoints": true
     }
   ]
 }

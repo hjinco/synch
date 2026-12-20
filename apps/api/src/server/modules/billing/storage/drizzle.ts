@@ -74,7 +74,7 @@ export class DrizzleBillingStore implements BillingAccountStore, BillingSubscrip
 			.select(sql`select ${input.id}, ${input.productId}, id, ${input.polarCustomerId},
 				${input.polarSubscriptionId}, ${input.polarCheckoutId}, ${input.status},
 				${input.periodStart?.getTime() ?? null}, ${input.periodEnd?.getTime() ?? null},
-				${Number(input.cancelAtPeriodEnd)}, ${now}, ${now}
+				${Number(input.cancelAtPeriodEnd)}, ${now}, ${now}, 0
 				from organization where id = ${input.organizationId}`)
 			.onConflictDoUpdate({
 				target: schema.polarSubscription.polarSubscriptionId,
@@ -88,6 +88,7 @@ export class DrizzleBillingStore implements BillingAccountStore, BillingSubscrip
 					periodEnd: input.periodEnd,
 					cancelAtPeriodEnd: input.cancelAtPeriodEnd,
 					updatedAt: new Date(),
+					expiryRefreshed: false,
 				},
 			});
 

@@ -33,8 +33,10 @@ export const polarSubscription = sqliteTable(
 			.default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
 			.$onUpdate(() => /* @__PURE__ */ new Date())
 			.notNull(),
+		expiryRefreshed: integer("expiry_refreshed", { mode: "boolean" }).default(false).notNull(),
 	},
 	(table) => [
+		index("polar_subscription_expiry_idx").on(table.expiryRefreshed, table.periodEnd),
 		index("polar_subscription_organizationId_idx").on(table.organizationId),
 		index("polar_subscription_customerId_idx").on(table.polarCustomerId),
 		index("polar_subscription_status_idx").on(table.status, table.periodEnd),

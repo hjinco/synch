@@ -38,6 +38,7 @@ export function createPolarWebhookPlugin(
 			webhooks({
 				secret: config.webhookSecret,
 				onSubscriptionUpdated: handleSubscription,
+				onSubscriptionRevoked: handleSubscription,
 			}),
 		],
 	});

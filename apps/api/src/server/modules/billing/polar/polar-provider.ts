@@ -179,7 +179,8 @@ export function toPolarSubscriptionUpsertInput(
 		polarCheckoutId: subscription.checkout_id,
 		status: subscription.status,
 		periodStart: new Date(subscription.current_period_start),
-		periodEnd: new Date(subscription.current_period_end),
+		// Immediate revocation can end access before the billed period ends.
+		periodEnd: new Date(subscription.ended_at ?? subscription.current_period_end),
 		cancelAtPeriodEnd: subscription.cancel_at_period_end,
 	};
 }

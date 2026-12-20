@@ -122,7 +122,7 @@ export function createCoordinatorApplication(
 			socketHandshake: deps.socketHandshake,
 			authorize: engine.access.authorize,
 			refreshSharing: engine.access.refreshSharing,
-			canApplyPolicy,
+			canApplyFullPolicy: canApplyPolicy,
 		}),
 		services,
 		socketMessageHandler,
