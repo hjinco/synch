@@ -15,10 +15,8 @@ import {
   populateDiagnosticChecksSetting,
   populateAuthenticationSetting,
   populateDeletedFilesSetting,
-  populateExcludedFolderRow,
-  populateExcludedFoldersSetting,
-  populateHiddenFolderRow,
-  populateHiddenFoldersSetting,
+  populateFolderRuleRow,
+  populateFolderRuleSetting,
   populatePluginUpdateSetting,
   populateServerModeSetting,
   populateServerUrlSetting,
@@ -402,12 +400,13 @@ function buildFileSyncItems(
     {
       name: t("excluded.header"),
       render: (setting) => {
-        populateExcludedFoldersSetting(
+        populateFolderRuleSetting(
           setting,
           host.app,
           controller,
           requestRefresh,
           fileRules,
+          "excluded",
         );
       },
     },
@@ -418,7 +417,14 @@ function buildFileSyncItems(
       name: folder,
       searchable: false,
       render: (setting) => {
-        populateExcludedFolderRow(setting, controller, requestRefresh, fileRules, folder);
+        populateFolderRuleRow(
+          setting,
+          controller,
+          requestRefresh,
+          fileRules,
+          folder,
+          "excluded",
+        );
       },
     });
   }
@@ -426,12 +432,13 @@ function buildFileSyncItems(
   items.push({
     name: t("hiddenFolders.header"),
     render: (setting) => {
-      populateHiddenFoldersSetting(
+      populateFolderRuleSetting(
         setting,
         host.app,
         controller,
         requestRefresh,
         fileRules,
+        "hidden",
       );
     },
   });
@@ -441,7 +448,14 @@ function buildFileSyncItems(
       name: folder,
       searchable: false,
       render: (setting) => {
-        populateHiddenFolderRow(setting, controller, requestRefresh, fileRules, folder);
+        populateFolderRuleRow(
+          setting,
+          controller,
+          requestRefresh,
+          fileRules,
+          folder,
+          "hidden",
+        );
       },
     });
   }
