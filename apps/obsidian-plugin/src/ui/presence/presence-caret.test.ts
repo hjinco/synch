@@ -44,4 +44,43 @@ describe("presence caret rendering", () => {
     expect(view.contentDOM.textContent).toBe("hello");
     expect(view.state.doc.toString()).toBe("hello");
   });
+
+  it("applies explicit inline label textColor and updates when textColor changes", () => {
+    view = new EditorView({
+      state: EditorState.create({
+        doc: "hello",
+        extensions: createSynchPresenceEditorExtension(() => {}),
+      }),
+      parent: document.body,
+    });
+
+    applyRemotePresence(view, [{
+      presenceId: "peer-yellow",
+      label: "Ada",
+      color: "hsl(60 70% 45%)",
+      textColor: "#000000",
+      line: 0,
+      ch: 2,
+    }], []);
+
+    const label = view.contentDOM.querySelector(".synch-presence-caret-label") as HTMLElement | null;
+    expect(label).not.toBeNull();
+    expect(label?.textContent).toBe("");
+    expect(label?.getAttribute("data-label")).toBe("Ada");
+    expect(label?.style.color).toBe("rgb(0, 0, 0)");
+
+    applyRemotePresence(view, [{
+      presenceId: "peer-yellow",
+      label: "Ada",
+      color: "hsl(60 70% 45%)",
+      textColor: "#ffffff",
+      line: 0,
+      ch: 2,
+    }], []);
+
+    const updatedLabel = view.contentDOM.querySelector(".synch-presence-caret-label") as HTMLElement | null;
+    expect(updatedLabel?.style.color).toBe("rgb(255, 255, 255)");
+    expect(updatedLabel?.textContent).toBe("");
+    expect(view.contentDOM.textContent).toBe("hello");
+  });
 });

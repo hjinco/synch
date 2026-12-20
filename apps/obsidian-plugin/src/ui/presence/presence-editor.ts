@@ -20,6 +20,7 @@ export type RemotePresenceCaret = {
   presenceId: string;
   label: string;
   color: string;
+  textColor?: string;
   line: number;
   ch: number;
 };
@@ -37,12 +38,17 @@ class PresenceCaretWidget extends WidgetType {
   constructor(
     private readonly label: string,
     private readonly color: string,
+    private readonly textColor?: string,
   ) {
     super();
   }
 
   eq(other: PresenceCaretWidget): boolean {
-    return this.label === other.label && this.color === other.color;
+    return (
+      this.label === other.label &&
+      this.color === other.color &&
+      this.textColor === other.textColor
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -55,6 +61,9 @@ class PresenceCaretWidget extends WidgetType {
     // name out of DOM text and render it as CSS-generated content instead.
     tag.setAttribute("data-label", this.label);
     tag.style.backgroundColor = this.color;
+    if (this.textColor) {
+      tag.style.color = this.textColor;
+    }
     caret.appendChild(tag);
     return caret;
   }
@@ -166,7 +175,7 @@ function buildCaretDecorations(doc: Text, carets: RemotePresenceCaret[]): Decora
     items.push({
       from: pos,
       deco: Decoration.widget({
-        widget: new PresenceCaretWidget(caret.label, caret.color),
+        widget: new PresenceCaretWidget(caret.label, caret.color, caret.textColor),
         side: 1,
       }),
     });
