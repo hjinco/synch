@@ -33,6 +33,7 @@ export function createCoordinatorRuntime(
 			storageHandle,
 			blobStorage: new R2BlobObjectStorage(env.SYNC_BLOBS),
 			socketGateway: socketService,
+			socketHandshake: socketService,
 			socketCounter: { count: () => ctx.getWebSockets().length },
 			maintenanceScheduler,
 		},

@@ -1,5 +1,5 @@
 import { CLIENT_KINDS, isStrictSemver, requiresSessionUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../../server/modules/plugin-version";
-import type { ServerControlMessage, SocketGateway } from "../../../server/modules/sync";
+import type { CoordinatorSocketHandshake, ServerControlMessage, SocketGateway } from "../../../server/modules/sync";
 import type { SocketSession } from "../../../server/engine";
 import { shouldReplaceSocketSession } from "../../../server/engine";
 import { SOCKET_FILES, SocketBroadcaster } from "../../../server/modules/sync";
@@ -9,7 +9,7 @@ import { selectSyncWebSocketProtocol } from "../../../server/modules/sync";
 type SocketAttachment = SocketSession & { connectionId: string };
 
 /** Durable Object socket adapter. Application code addresses sockets by opaque IDs. */
-export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> implements SocketGateway {
+export class CoordinatorSocketService extends SocketBroadcaster<WebSocket> implements SocketGateway, CoordinatorSocketHandshake {
 	private readonly connectionIds = new WeakMap<WebSocket, string>();
 
 	constructor(private readonly ctx: DurableObjectState) {

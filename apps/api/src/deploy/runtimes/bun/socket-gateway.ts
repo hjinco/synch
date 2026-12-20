@@ -1,97 +1,81 @@
 import type { ServerWebSocket } from "bun";
 
-import type { ServerControlMessage, SocketGateway } from "../../../server/modules/sync";
-import type { SocketSession } from "../../../server/engine";
-import { shouldReplaceSocketSession } from "../../../server/engine";
-import { SocketBroadcaster } from "../../../server/modules/sync";
+import { shouldReplaceSocketSession, type SocketSession } from "../../../server/engine";
+import { SocketBroadcaster, type ServerControlMessage, type SocketGateway } from "../../../server/modules/sync";
 
-type Socket = Pick<ServerWebSocket<unknown>, "readyState" | "send" | "close" | "terminate" | "getBufferedAmount">;
-type SocketRecord = {
-	id: string;
+export type BunSocketState = {
+	readonly connectionId: string;
 	session: SocketSession;
 	drain?: PromiseWithResolvers<boolean>;
 };
+type Socket = Pick<ServerWebSocket<BunSocketState>,
+	"data" | "readyState" | "send" | "close" | "terminate" | "getBufferedAmount"
+>;
+
+function settleDrain({ data }: Socket, sent: boolean) {
+	data.drain?.resolve(sent);
+	data.drain = undefined;
+}
 
 /** Bun socket adapter; application code sees only opaque connection IDs. */
 export class BunSocketGateway extends SocketBroadcaster<Socket> implements SocketGateway {
-	private readonly sockets = new Map<Socket, SocketRecord>();
+	private readonly sockets = new Map<string, Socket>();
 
-	async openSocket(): Promise<Response> {
-		throw new Error(
-			"BunSocketGateway.openSocket is unreachable: the Bun runtime upgrades sockets directly.",
-		);
-	}
-
-	registerSocket(socket: Socket, session: SocketSession): string {
-		const id = crypto.randomUUID();
-		this.sockets.set(socket, { id, session });
-		this.closeSupersededSockets(socket, session);
-		return id;
+	registerSocket(socket: Socket): void {
+		this.sockets.set(socket.data.connectionId, socket);
+		this.closeSupersededSockets(socket);
 	}
 
 	socketCount(): number {
 		return this.sockets.size;
 	}
 
-	connectionIdFor(socket: Socket): string | null {
-		return this.sockets.get(socket)?.id ?? null;
-	}
-
 	unregisterSocket(socket: Socket): void {
-		this.sockets.get(socket)?.drain?.resolve(false);
-		this.sockets.delete(socket);
+		this.sockets.delete(socket.data.connectionId);
+		settleDrain(socket, false);
 	}
 
 	handleDrain(socket: Socket): void {
-		const record = this.sockets.get(socket);
-		if (record?.drain && socket.getBufferedAmount() === 0) {
-			record.drain.resolve(true);
-			record.drain = undefined;
-		}
+		if (socket.data.drain && socket.getBufferedAmount() === 0) settleDrain(socket, true);
 	}
 
 	attachSocketSession(connectionId: string, session: SocketSession): void {
-		for (const record of this.sockets.values()) {
-			if (record.id === connectionId) {
-				record.session = session;
-				return;
-			}
-		}
+		const socket = this.sockets.get(connectionId);
+		if (socket) socket.data.session = session;
 	}
 
 	readSocketSession(connectionId: string): SocketSession | null {
-		for (const [socket, record] of this.sockets) {
-			if (record.id === connectionId && socket.readyState === WebSocket.OPEN) return record.session;
-		}
-		return null;
+		const socket = this.sockets.get(connectionId);
+		return socket?.readyState === WebSocket.OPEN ? socket.data.session : null;
 	}
 
 	listSocketSessions() {
-		return [...this.sockets].filter(([socket]) => socket.readyState === WebSocket.OPEN)
-			.map(([socket, record]) => ({
-				connectionId: record.id,
-				session: record.session,
+		return [...this.sockets.values()].filter(socket => socket.readyState === WebSocket.OPEN)
+			.map(socket => ({
+				connectionId: socket.data.connectionId,
+				session: socket.data.session,
 				close: (code: number, reason: string) => this.closeNativeSocket(socket, code, reason),
 			}));
 	}
 
 	sendSocketMessage(connectionId: string, message: ServerControlMessage): boolean {
-		const socket = this.socketFor(connectionId);
+		const socket = this.sockets.get(connectionId);
 		return socket ? this.trySend(socket, JSON.stringify(message)) : false;
 	}
 
 	async sendSocketBinary(connectionId: string, frame: ArrayBuffer, signal: AbortSignal) {
-		const socket = this.socketFor(connectionId);
+		const socket = this.sockets.get(connectionId);
 		if (!socket || signal.aborted || !this.canSend(socket)) return false;
-		const record = this.sockets.get(socket)!;
 		const sent = this.send(socket, frame);
 		if (sent !== -1) return sent > 0;
 
 		// Bun accepted the frame into the socket buffer. Keep the transfer
 		// slot until every queued frame drains, or discard all on abort.
-		const drain = record.drain ??= Promise.withResolvers<boolean>();
+		const drain = socket.data.drain ??= Promise.withResolvers<boolean>();
 		const abort = () => {
-			drain.resolve(false);
+			// A drain can finish before the listener is removed in the next microtask.
+			if (socket.data.drain !== drain) return;
+			settleDrain(socket, false);
 			socket.terminate();
 		};
 		signal.addEventListener("abort", abort, { once: true });
@@ -103,49 +87,41 @@ export class BunSocketGateway extends SocketBroadcaster<Socket> implements Socke
 	}
 
 	protected socketsForBroadcast() {
-		return this.sockets.keys();
+		return this.sockets.values();
 	}
 
-	protected sessionForBroadcast(socket: Socket): SocketSession | null {
-		return this.sockets.get(socket)?.session ?? null;
+	protected connectionIdFor(socket: Socket) {
+		return socket.data.connectionId;
+	}
+
+	protected sessionForBroadcast(socket: Socket) {
+		return socket.data.session;
 	}
 
 	closeSocket(connectionId: string, code: number, reason: string): void {
-		const socket = this.socketFor(connectionId);
+		const socket = this.sockets.get(connectionId);
 		if (socket) this.closeNativeSocket(socket, code, reason);
 	}
 
 	closeAllSockets(code: number, reason: string): void {
-		for (const socket of this.sockets.keys()) this.closeNativeSocket(socket, code, reason);
+		for (const socket of this.sockets.values()) this.closeNativeSocket(socket, code, reason);
 	}
 
-	private socketFor(connectionId: string): Socket | null {
-		for (const [socket, record] of this.sockets) {
-			if (record.id === connectionId) return socket;
-		}
-		return null;
-	}
-
-	private closeSupersededSockets(current: Socket, session: SocketSession): void {
-		for (const [socket, record] of this.sockets) {
-			if (
-				socket !== current &&
-				shouldReplaceSocketSession(record.session, session)
-			) {
-				this.sendSocketMessage(record.id, {
-					type: "session_error",
-					code: "local_vault_replaced",
-					message: "connection replaced by a newer sync session for this local vault",
-				});
-				this.closeSocket(record.id, 4409, "superseded by newer connection");
-			}
+	private closeSupersededSockets(current: Socket): void {
+		for (const [id, socket] of this.sockets) {
+			if (socket === current || !shouldReplaceSocketSession(socket.data.session, current.data.session)) continue;
+			this.sendSocketMessage(id, {
+				type: "session_error",
+				code: "local_vault_replaced",
+				message: "connection replaced by a newer sync session for this local vault",
+			});
+			this.closeNativeSocket(socket, 4409, "superseded by newer connection");
 		}
 	}
 
 	private canSend(socket: Socket): boolean {
 		if (socket.readyState !== WebSocket.OPEN) return false;
-		const session = this.sockets.get(socket)?.session;
-		if (!session || !(session.authExpiresAt > Date.now())) {
+		if (!(socket.data.session.authExpiresAt > Date.now())) {
 			this.closeNativeSocket(socket, 1012, "refresh sync credentials");
 			return false;
 		}

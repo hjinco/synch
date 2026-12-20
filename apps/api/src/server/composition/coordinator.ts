@@ -6,8 +6,7 @@ import type {
 	MaintenanceRunner,
 	MaintenanceScheduler,
 } from "../engine";
-import type { SocketGateway } from "../modules/sync";
-import type { SocketSession } from "../engine";
+import type { CoordinatorSocketHandshake, SocketGateway } from "../modules/sync";
 import {
 	createVaultEngine,
 	SyncCoordinatorApplicationError,
@@ -32,13 +31,8 @@ export type CoordinatorApplicationDependencies = {
 	storage: CoordinatorStorageLifecycle;
 	storageHandle: CoordinatorStorageHandle & { databaseBytes(): number };
 	blobStorage: BlobObjectRepository;
-	socketGateway: SocketGateway & {
-		openSocket(
-			request: Request,
-			session: SocketSession,
-			onOpen: () => Promise<void>,
-		): Promise<Response>;
-	};
+	socketGateway: SocketGateway;
+	socketHandshake: CoordinatorSocketHandshake | null;
 	socketCounter: CoordinatorSocketCounter;
 	maintenanceScheduler: MaintenanceScheduler & MaintenanceRunner;
 };
@@ -125,7 +119,7 @@ export function createCoordinatorApplication(
 		app: createCoordinatorApp({
 			transfers: engine,
 			services,
-			socketHandshake: deps.socketGateway,
+			socketHandshake: deps.socketHandshake,
 			authorize: engine.access.authorize,
 			refreshSharing: engine.access.refreshSharing,
 			canApplyPolicy,

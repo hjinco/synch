@@ -33,7 +33,8 @@ const policyLimitsSchema = z.object({
 export function createCoordinatorApp(deps: {
 	services: CoordinatorHttpServices;
 	transfers?: TransferOperations;
-	socketHandshake: CoordinatorSocketHandshake;
+	/** Native listeners accept upgrades before the request reaches the coordinator. */
+	socketHandshake: CoordinatorSocketHandshake | null;
 	authorize?: (token: string | null, vaultId: string) => Promise<unknown>;
 	refreshSharing?: (vaultId: string) => Promise<void>;
 	canApplyPolicy?: (vaultId: string) => Promise<boolean>;
@@ -160,7 +161,7 @@ export function createCoordinatorApp(deps: {
 		vaultParams,
 		async (c) => {
 			const request = c.req.raw;
-			if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+			if (!deps.socketHandshake || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
 				return c.json(
 					{
 						error: "bad_request",

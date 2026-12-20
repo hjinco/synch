@@ -73,6 +73,7 @@ export function createBunCoordinatorRuntime(
 			storageHandle,
 			blobStorage: deps.blobStorage,
 			socketGateway: socketService,
+			socketHandshake: null,
 			socketCounter: { count: () => socketService.socketCount() },
 			maintenanceScheduler,
 		},

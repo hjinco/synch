@@ -17,7 +17,7 @@ export type { CoordinatorStub } from "./coordinator-client";
 export { registerCoordinatorAdminRoutes } from "./http/admin-routes";
 export { registerCoordinatorProxyRoutes } from "./http/proxy-routes";
 export type { CoordinatorRequestTokenVerifier } from "./http/proxy-routes";
-export { createCoordinatorApp } from "./http/routes";
+export { createCoordinatorApp, type CoordinatorSocketHandshake } from "./http/routes";
 export { VaultSyncStatusRepository } from "./status-repository";
 export { limitBodySize } from "./transfer/body-size";
 export type { BlobObjectStorage, DownloadBlob, UploadBlob } from "./transfer/contracts";

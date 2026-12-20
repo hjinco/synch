@@ -1,6 +1,5 @@
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 
-import type { SocketSession } from "../../../server/engine";
 import { SharingError } from "../../../server/modules/sharing";
 import {
 	decodeSocketRequest,
@@ -12,10 +11,11 @@ import {
 import { trimmedUuid } from "../../../server/platform/uuid";
 import type { BunCoordinatorRuntime } from "./coordinator";
 import type { BunCoordinatorNamespace } from "./coordinator-namespace";
+import type { BunSocketState } from "./socket-gateway";
 
 const SOCKET_PATH_PATTERN = /^\/v1\/vaults\/([^/]+)\/socket$/;
 
-export type SocketData = { coordinator: BunCoordinatorRuntime; session: SocketSession };
+export type SocketData = BunSocketState & { coordinator: BunCoordinatorRuntime };
 export interface UpgradeRuntime {
 	coordinatorNamespace: Pick<BunCoordinatorNamespace, "getOrCreateRuntime">;
 	syncTokenVerifier: VerifySyncToken;
@@ -61,7 +61,7 @@ export function createBunWebSockets(track: <T>(task: Promise<T>) => Promise<T>) 
 			coordinator.socketConnectionService.assertSessionAccess(session);
 			if (!server.upgrade(request, {
 				headers: { "Sec-WebSocket-Protocol": protocol },
-				data: { coordinator, session },
+				data: { coordinator, session, connectionId: crypto.randomUUID() },
 			})) return reject(400, "invalid_request", "invalid websocket upgrade");
 		} catch (error) {
 			const mapped = syncAccessPublicError(error);
@@ -82,21 +82,20 @@ export function createBunWebSockets(track: <T>(task: Promise<T>) => Promise<T>) 
 			}
 			const { coordinator, session } = ws.data;
 			sockets.add(ws);
-			coordinator.socketGateway.registerSocket(ws, session);
+			coordinator.socketGateway.registerSocket(ws);
 			track(coordinator.socketConnectionService.completeSocketOpen(session)).catch((error: unknown) => {
 				ws.close(1012, "could not schedule session maintenance");
 				console.error("[bun-websocket] completeSocketOpen failed", error);
 			});
 		},
 		message(ws, data) {
-			const { socketGateway, socketMessageHandler } = ws.data.coordinator;
-			const id = socketGateway.connectionIdFor(ws);
-			if (!id || closing) return;
+			if (closing || !sockets.has(ws)) return;
+			const { coordinator, connectionId } = ws.data;
 			const frame = typeof data === "string" ? data :
 				data.byteLength === data.buffer.byteLength ? data.buffer :
 					data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
-			const parsed = decodeSocketRequest(socketGateway, id, frame);
-			if (parsed) track(socketMessageHandler.handle(id, parsed)).catch((error: unknown) => {
+			const parsed = decodeSocketRequest(coordinator.socketGateway, connectionId, frame);
+			if (parsed) track(coordinator.socketMessageHandler.handle(connectionId, parsed)).catch((error: unknown) => {
 				console.error("[bun-websocket] message handling failed", error);
 			});
 		},
@@ -106,9 +105,8 @@ export function createBunWebSockets(track: <T>(task: Promise<T>) => Promise<T>) 
 		close(ws) {
 			if (!sockets.delete(ws)) return;
 			const { socketGateway, socketMessageHandler, services } = ws.data.coordinator;
-			const id = socketGateway.connectionIdFor(ws);
 			socketGateway.unregisterSocket(ws);
-			if (id) track(socketMessageHandler.handleDisconnect(id)).catch((error: unknown) => {
+			track(socketMessageHandler.handleDisconnect(ws.data.connectionId)).catch((error: unknown) => {
 				console.error("[bun-websocket] presence disconnect failed", error);
 			});
 			track(services.handleSocketClose()).catch((error: unknown) => {
