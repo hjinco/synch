@@ -1,4 +1,3 @@
-import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
 import { objectFixture } from "../../../../../test/helpers/v3-objects";

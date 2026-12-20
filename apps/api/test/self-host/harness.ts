@@ -1,4 +1,3 @@
-import { testId } from "../helpers/uuid";
 import { envelope } from "../helpers/metadata-envelope";
 import { transferClient } from "../helpers/v3-client";
 import { type ChildProcess, spawn } from "node:child_process";

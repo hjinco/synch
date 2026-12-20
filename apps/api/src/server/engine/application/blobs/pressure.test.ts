@@ -17,7 +17,7 @@ const listPage = { sinceCursor: 0, targetCursor: null, after: null, limit: 10 };
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 
 it("retries a reservation once after reclaiming only overdue, unprotected bytes", async () => {
-	const { engine, sqlite, clock, limit, usage, upload, objects } = await createGcFixture();
+	const { sqlite, clock, limit, usage, upload, objects } = await createGcFixture();
 	await limit(10);
 	await upload(testId("old"), 6);
 	await upload(testId("pinned"), 2);

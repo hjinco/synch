@@ -1,5 +1,4 @@
 import { Buffer } from "node:buffer";
-import { envelope } from "../../../../../test/helpers/metadata-envelope";
 import { block, objectFixture } from "../../../../../test/helpers/v3-objects";
 import { testId } from "../../../../../test/helpers/uuid";
 import { drizzle } from "drizzle-orm/bun-sqlite";
