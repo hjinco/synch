@@ -12,10 +12,6 @@ import type {
 } from "./token";
 import { DEFAULT_SYNC_TOKEN_TTL_SECONDS, SOCKET_AUTH_SECONDS } from "./token-policy";
 
-// TODO: Remove this field when metadata.json no longer supports plugin
-// releases that still validate syncFormatVersion.
-const CURRENT_SYNC_FORMAT_VERSION = 2;
-
 type IssueDependencies = {
 	vault: Pick<VaultService, "getAccessibleVault">;
 	signer: Pick<SyncTokenCodec, "signSyncToken">;
@@ -72,7 +68,6 @@ export class IssueSyncTokenService implements IssueSyncToken {
 			expiresAt: claims.exp,
 			vaultId: claims.vaultId,
 			localVaultId: claims.localVaultId,
-			syncFormatVersion: CURRENT_SYNC_FORMAT_VERSION,
 		};
 	}
 }

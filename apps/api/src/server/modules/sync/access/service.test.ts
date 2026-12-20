@@ -41,11 +41,11 @@ describe("IssueSyncTokenService", () => {
 				localVaultId: "local-vault-1",
 				displayName: "Ada",
 			}),
-		).resolves.toMatchObject({
+		).resolves.toEqual({
 			token: "token",
+			expiresAt: expect.any(Number),
 			vaultId: "vault-1",
 			localVaultId: "local-vault-1",
-			syncFormatVersion: 2,
 		});
 		expect(signer.signSyncToken).toHaveBeenCalledWith(
 			expect.objectContaining({
