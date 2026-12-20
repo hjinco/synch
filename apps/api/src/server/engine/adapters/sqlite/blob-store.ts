@@ -60,8 +60,8 @@ export class CoordinatorBlobStore implements BlobStore {
 			.from(doSchema.blobs)
 			.where(
 				and(
-					eq(doSchema.blobs.kind, "whole"),
-					eq(doSchema.blobs.state, "staged"),
+					sql`${doSchema.blobs.state} = 'staged'`,
+					sql`${doSchema.blobs.kind} = 'whole'`,
 					lte(doSchema.blobs.lastUploadedAt, uploadedBefore),
 				),
 			)

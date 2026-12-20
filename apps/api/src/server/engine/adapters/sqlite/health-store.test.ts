@@ -152,9 +152,10 @@ describe("sqlite backend: health summary", () => {
 			.map((row) => row.detail)
 			.join("\n");
 
-		expect(healthPlan).not.toContain("SCAN entries");
-		expect(healthPlan).not.toContain("SCAN local_vault_connections");
-		expect(healthPlan).toContain("COVERING INDEX idx_entries_active");
+		expect(healthPlan).not.toMatch(/\bSCAN entries(?! USING COVERING INDEX)\b/);
+		expect(healthPlan).not.toMatch(/\bSCAN local_vault_connections(?! USING COVERING INDEX)\b/);
+		expect(healthPlan).toContain("SCAN entries USING COVERING INDEX idx_entries_blob_id");
+		expect(healthPlan).toContain("SCAN entries USING COVERING INDEX idx_entries_deleted_updated");
 		expect(healthPlan).toContain("COVERING INDEX idx_blobs_state_kind_uploaded");
 		expect(healthPlan).toContain("COVERING INDEX idx_local_vault_connections_last_connected_at");
 		expect(healthPlan).toContain("MATERIALIZE");

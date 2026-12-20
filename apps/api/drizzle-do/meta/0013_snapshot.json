@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e49bd8cd-8dc4-4df6-ac9b-96c9941cddc5",
+  "id": "c6d5f5a2-7caf-414f-86e1-9ab3055df54d",
   "prevId": "afc9ba8f-a9ba-4c75-ac10-f72dfa41f5b3",
   "tables": {
     "blobs": {
@@ -146,7 +146,8 @@
             "last_uploaded_at",
             "blob_id"
           ],
-          "isUnique": false
+          "isUnique": false,
+          "where": "\"blobs\".\"state\" = 'staged' AND \"blobs\".\"kind\" = 'whole'"
         }
       },
       "foreignKeys": {},
@@ -394,14 +395,6 @@
             "entry_id"
           ],
           "isUnique": false
-        },
-        "idx_entries_active": {
-          "name": "idx_entries_active",
-          "columns": [
-            "deleted"
-          ],
-          "isUnique": false,
-          "where": "\"entries\".\"deleted\" = 0"
         },
         "idx_entries_deleted_updated": {
           "name": "idx_entries_deleted_updated",

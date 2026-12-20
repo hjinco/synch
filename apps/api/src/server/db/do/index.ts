@@ -37,8 +37,6 @@ export const entries = sqliteTable(
 		uuidCheck(table.updatedByLocalVaultId),
 		uuidCheck(table.lastMutationId),
 		index("idx_entries_updated_seq_entry_id").on(table.updatedSeq, table.entryId),
-		index("idx_entries_active").on(table.deleted)
-			.where(sql`${table.deleted} = 0`),
 		index("idx_entries_deleted_updated").on(table.updatedAt, table.entryId)
 			.where(sql`${table.deleted} = 1`),
 		index("idx_entries_blob_id").on(table.blobId),
@@ -138,12 +136,9 @@ export const blobs = sqliteTable(
 		index("idx_blobs_state_delete_after_cov")
 			.on(table.state, table.deleteAfter, table.ioUntil, table.blobId)
 			.where(sql`${table.state} = 'pending_delete' AND ${table.ioUntil} IS NULL`),
-		index("idx_blobs_state_kind_uploaded").on(
-			table.state,
-			table.kind,
-			table.lastUploadedAt,
-			table.blobId,
-		),
+		index("idx_blobs_state_kind_uploaded")
+			.on(table.state, table.kind, table.lastUploadedAt, table.blobId)
+			.where(sql`${table.state} = 'staged' AND ${table.kind} = 'whole'`),
 	],
 );
 

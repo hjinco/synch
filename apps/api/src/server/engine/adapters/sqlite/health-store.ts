@@ -43,10 +43,7 @@ export class CoordinatorHealthStore {
 				storageLimitBytes: doSchema.coordinatorState.storageLimitBytes,
 				lastCommitAt: doSchema.coordinatorState.lastCommitAt,
 				lastGcAt: doSchema.coordinatorState.lastGcAt,
-				entryCount: scalarCount(
-					doSchema.entries,
-					sql`${doSchema.entries.deleted} = 0`,
-				),
+				entryCount: sql<number>`((SELECT count(*) FROM ${doSchema.entries}) - (SELECT count(*) FROM ${doSchema.entries} WHERE ${doSchema.entries.deleted} = 1))`,
 				liveBlobCount: scalarCount(
 					doSchema.blobs,
 					eq(doSchema.blobs.state, "live"),
@@ -63,8 +60,8 @@ export class CoordinatorHealthStore {
 				// V3 reservations expire with their transfer. Only legacy uploads use the stale-stage warning.
 				oldestStagedBlobAt: sql<number | null>`(SELECT min(${doSchema.blobs.lastUploadedAt})
 					FROM ${doSchema.blobs} WHERE ${and(
-						eq(doSchema.blobs.state, "staged"),
-						eq(doSchema.blobs.kind, "whole"),
+						sql`${doSchema.blobs.state} = 'staged'`,
+						sql`${doSchema.blobs.kind} = 'whole'`,
 					)})`,
 				oldestPendingDeleteAt: collectible.oldestDeleteAfter,
 				activeLocalVaultCount: scalarCount(
