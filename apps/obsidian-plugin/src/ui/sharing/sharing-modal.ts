@@ -6,6 +6,7 @@ import {
   type RemoteVaultSession,
 } from "@synch/sync-client/remote";
 import { t } from "../../i18n";
+import { labelSettingControl } from "../accessible-form";
 
 export class SharingModal extends Modal {
   private closed = false;
@@ -170,11 +171,12 @@ export class SharingModal extends Modal {
       .setDesc(t(key ? "sharing.approveHelp" : "sharing.connectFirst"));
     if (!key) return;
     let code = "";
-    setting.addText((text) =>
+    setting.addText((text) => {
+      labelSettingControl(setting, text.inputEl, { label: t("sharing.code") });
       text.setPlaceholder(t("sharing.code")).onChange((value) => {
         code = value;
-      }),
-    );
+      });
+    });
     setting.addButton((button) => {
       button.setButtonText(t("sharing.approve")).setDisabled(this.busy).onClick(() =>
         this.run(button, async () => {

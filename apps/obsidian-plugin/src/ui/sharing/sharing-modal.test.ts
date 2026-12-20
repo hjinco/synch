@@ -7,6 +7,7 @@ import {
   getCreatedElementTexts,
   getCreatedElements,
   getNotices,
+  getSettings,
   getTextComponents,
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
@@ -124,7 +125,12 @@ it("keeps member approval available to connected administrators", async () => {
   manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending" }]);
   modal.open();
   await tick();
+  const codeInput = getTextComponents()[0]!;
+  const approvalSetting = getSettings().find((s) => s.descEl.text === t("sharing.approveHelp"))!;
   expect(getTextComponents().map(input => input.placeholder)).toEqual([t("sharing.code")]);
+  expect(codeInput.inputEl.getAttribute("aria-label")).toBe(t("sharing.code"));
+  expect(codeInput.inputEl.getAttribute("aria-labelledby")).toBeNull();
+  expect(codeInput.inputEl.getAttribute("aria-describedby")).toBe(approvalSetting.descEl.id);
   expect(buttonTexts()).toContain(t("sharing.approve"));
   expect(getCreatedElementTexts()).not.toContain(t("sharing.noRequests"));
 });
