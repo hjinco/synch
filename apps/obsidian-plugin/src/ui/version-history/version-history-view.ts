@@ -8,6 +8,7 @@ import type {
   SynchVersionPreview,
 } from "../contracts";
 import { openConfirmModal } from "../modals/confirm-modal";
+import { formatBytes } from "../settings/format";
 import { VersionPreviewModal } from "./version-preview-modal";
 
 export const SYNCH_VERSION_HISTORY_VIEW_TYPE = "synch-version-history";
@@ -202,7 +203,7 @@ export class SynchVersionHistoryView extends ItemView {
       cls: "synch-history-row-title",
     });
     main.createDiv({
-      text: version.op === "delete" ? t("version.deletedState") : formatReason(version.reason),
+      text: formatRowMeta(version),
       cls: "synch-history-row-meta",
     });
 
@@ -237,7 +238,7 @@ export class SynchVersionHistoryView extends ItemView {
     });
   }
 
-  private async restoreVersion(version: SynchEntryVersion): Promise<void> {
+  private async restoreVersion(version: SynchEntryVersion): Promise<boolean> {
     const deleted = version.op === "delete";
     const capturedAt = formatCapturedAt(version.capturedAt);
     const confirmed = await openConfirmModal(
@@ -246,7 +247,7 @@ export class SynchVersionHistoryView extends ItemView {
       restoreAction(version),
     );
     if (!confirmed) {
-      return;
+      return false;
     }
 
     this.loading = true;
@@ -255,6 +256,7 @@ export class SynchVersionHistoryView extends ItemView {
       await this.controller.restoreActiveFileVersion(version.versionId);
       new Notice(t(deleted ? "version.fileDeleted" : "version.restored"));
       await this.refresh("manual");
+      return true;
     } catch (error) {
       new Notice(
         t("version.restoreFailed", {
@@ -263,13 +265,20 @@ export class SynchVersionHistoryView extends ItemView {
       );
       this.loading = false;
       this.render();
+      return false;
     }
   }
 
   private async previewVersion(version: SynchEntryVersion): Promise<void> {
     try {
       const preview = await this.controller.previewActiveFileVersion(version.versionId);
-      new VersionPreviewModal(this.app, preview).open();
+      const restoreDisabled = this.state?.status === "ready" ? this.state.dirty : false;
+      new VersionPreviewModal(this.app, preview, {
+        onRestore: () => this.restoreVersion(version),
+        restoreLabel: restoreDisabled ? t("version.syncFirst") : restoreAction(version),
+        restoreDisabled,
+        sizeBytes: version.sizeBytes,
+      }).open();
     } catch (error) {
       new Notice(
         t("version.previewFailed", {
@@ -278,6 +287,17 @@ export class SynchVersionHistoryView extends ItemView {
       );
     }
   }
+}
+
+function formatRowMeta(version: SynchEntryVersion): string {
+  if (version.op === "delete") {
+    return t("version.deletedState");
+  }
+  const parts = [formatReason(version.reason)];
+  if (version.sizeBytes !== undefined) {
+    parts.push(formatBytes(version.sizeBytes));
+  }
+  return parts.join(" · ");
 }
 
 function restoreAction(version: SynchEntryVersion): string {
