@@ -93,6 +93,7 @@ describe("SynchSettingTab sync status", () => {
 
     expect(getSettingNames()).toEqual([
       t("sync.label"),
+      t("subscription.label"),
       t("authentication"),
       t("diagnostics.groupHeading"),
       t("diagnostics.header"),
