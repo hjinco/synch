@@ -68,14 +68,10 @@ pub(super) fn plan_change(
     }
     if !row.deleted
         && base_path == path
-        && (state.dirty.is_none()
-            || state.dirty.as_ref().is_some_and(|p| {
-                !p.queued_block()
-                    && p.op == Operation::Upsert
-                    && p.v3 == row.v3
-                    && p.hash == row.hash
-                    && p.base_revision.checked_add(1) == Some(row.revision)
-            }))
+        && state
+            .dirty
+            .as_ref()
+            .is_none_or(|p| dispatch::possible_echo(p, row))
     {
         return Ok(Plan::Finish(Action::Install));
     }

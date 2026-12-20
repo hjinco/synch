@@ -526,14 +526,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             return Err(H::invalid("Remote edit snapshot changed"));
         }
         if matches!(plan, Plan::Acknowledge { .. })
-            && state.dirty.as_ref().is_some_and(|p| {
-                !p.queued_block()
-                    && p.encrypted_metadata == envelope
-                    && p.base_revision.checked_add(1) == Some(row.revision)
-                    && p.v3 == row.v3
-                    && p.hash == row.hash
-                    && (p.op == Operation::Delete) == row.deleted
-            })
+            && state
+                .dirty
+                .as_ref()
+                .is_some_and(|p| dispatch::matches_echo(p, &row, envelope))
         {
             blocks
                 .acknowledge(state, row, revision.entry_id, false)

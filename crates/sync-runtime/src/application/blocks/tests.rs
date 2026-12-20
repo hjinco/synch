@@ -1,5 +1,6 @@
 use super::*;
 mod capabilities;
+mod dispatch;
 mod manifests;
 mod pricing;
 use crate::{

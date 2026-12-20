@@ -1,3 +1,4 @@
+use super::dispatch::{BeforeRefresh, Decision};
 use super::receipt::Receipt;
 use super::*;
 use crate::{application::pull::PullStore, pull::Marker};
@@ -36,51 +37,33 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         replay: &mut selection::Replay,
     ) -> Result<bool, H::Error> {
         let mut state = record.state();
-        let Some(p) = &state.dirty else {
-            return Ok(true);
+        let decision = dispatch::decide(&state, self.blocks.vault, row, envelope, |id| {
+            replay.marked(id)
+        })
+        .map_err(H::invalid)?;
+        let (entry, path, before) = match decision {
+            Decision::Continue => return Ok(true),
+            Decision::Defer => return Ok(false),
+            Decision::Upgrade { entry } => {
+                // Either a retained reply or the converted draft can be persisted
+                // before installation. Protect the head even behind the cursor.
+                let path = row
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| H::invalid("Missing pending path"))?;
+                self.protect_dispatch(replay, entry, path, row.revision)
+                    .await?;
+                return Ok(matches!(
+                    self.legacy_outcome(&state, Some((row, envelope))).await?,
+                    upgrade::Outcome::Accepted | upgrade::Outcome::Converted(_)
+                ));
+            }
+            Decision::Refresh {
+                entry,
+                path,
+                before,
+            } => (entry, path, before),
         };
-        if !state.matches_upload(self.blocks.vault) {
-            return Ok(false);
-        }
-        if row.revision <= state.base.revision {
-            return Ok(true);
-        }
-        let entry = row.entry_id.parse().map_err(H::invalid)?;
-        if p.v3.is_none() {
-            // A targeted pull can run behind the cursor. Persist the head
-            // before acknowledging a retained reply or converting the draft:
-            // either write can survive a crash before the head is installed.
-            let path = row
-                .path
-                .as_deref()
-                .ok_or_else(|| H::invalid("Missing pending path"))?;
-            self.protect_dispatch(replay, entry, path, row.revision)
-                .await?;
-            return Ok(matches!(
-                self.legacy_outcome(&state, Some((row, envelope))).await?,
-                upgrade::Outcome::Accepted | upgrade::Outcome::Converted(_)
-            ));
-        }
-        if p.blocked.is_some()
-            || p.queued_block() && !replay.marked(entry)
-            || state
-                .remote
-                .as_ref()
-                .is_some_and(|r| !state.base.matches_live_source(r))
-        {
-            return Ok(true);
-        }
-        let mut draft = state.clone();
-        draft.dirty.as_mut().unwrap().reopen();
-        if !draft.editable_v3(crate::VAULT_KEY_VERSION) {
-            return Ok(true);
-        }
-        let path = state
-            .local
-            .as_ref()
-            .and_then(|l| l.path.clone())
-            .or_else(|| state.base.path.clone())
-            .ok_or_else(|| H::invalid("Missing pending path"))?;
         let mut resources = Resources {
             entries: vec![state.entry_id.clone()],
             paths: vec![path.clone()],
@@ -88,20 +71,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if let Some(base) = state.base.path.as_ref().filter(|base| **base != path) {
             resources.paths.push(base.clone());
         }
-        if !p.queued_block() {
-            let direct = row.revision == p.base_revision + 1;
-            if direct && envelope == p.encrypted_metadata {
-                // The existing echo path compares the complete authenticated
-                // revision and queues any save made after dispatch.
-                return Ok(true);
-            }
+        if before != BeforeRefresh::Queued {
             // Remember the authenticated head before retrying the receipt or
             // releasing the old journal. Successful application clears it.
             self.protect_dispatch(replay, entry, &path, row.revision)
                 .await?;
-            if !direct && !state.sending() {
-                // A newer head can hide our accepted revision. A replay is
-                // safe only with the original request inside the receipt window.
+            if before == BeforeRefresh::RecoverReceipt {
                 match self
                     .blocks
                     .recover_receipt(&state, &path, &resources)
@@ -112,11 +87,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     Receipt::Rejected => {}
                 }
             }
-            // Either a different immediate successor or a checked stale
-            // response proves that this dispatch lost the race.
             self.check()?;
             self.blocks.reopen_dispatch(&state).await?;
-            state = draft;
+            state.dirty.as_mut().unwrap().reopen();
         }
         self.blocks.admit(&path, false).await?;
         self.blocks.refresh_edit(state, &path, resources).await?;

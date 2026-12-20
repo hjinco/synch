@@ -27,13 +27,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             &target.path
         };
         let replay = state.remote.as_ref() == Some(&target.row);
-        // A different root at the very next revision proves that a
-        // dispatched write lost the race. A later revision cannot.
-        let eligible = state.dirty.as_ref().is_some_and(|p| {
-            p.queued_block()
-                || p.base_revision.checked_add(1) == Some(remote.revision)
-                    && p.v3.as_ref().and_then(|v| v.content_ref) != Some(remote.content_ref)
-        });
+        let eligible = state
+            .dirty
+            .as_ref()
+            .is_some_and(|p| dispatch::can_merge(p, remote.revision, remote.content_ref));
         if !eligible || replay && source == path {
             return Ok(None);
         }

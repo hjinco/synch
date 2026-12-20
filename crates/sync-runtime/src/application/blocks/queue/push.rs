@@ -308,7 +308,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     && pending
                         .v3
                         .as_deref()
-                        .is_none_or(|info| receipt::metadata_only(&state, info));
+                        .is_none_or(|info| dispatch::metadata_only(&state, info));
                 let cost = if rename {
                     self.blocks.verification_cost(path, length)
                 } else {

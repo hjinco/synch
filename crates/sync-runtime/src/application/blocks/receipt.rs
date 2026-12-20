@@ -10,20 +10,6 @@ pub(super) enum Receipt {
     Deferred,
 }
 
-// A bodyless reuseRoot transfer can reference the base block too. Only
-// an actual rename or deletion uses a metadata-only proof.
-pub(super) fn metadata_only(state: &StateRow, info: &RevisionInfo) -> bool {
-    state.local.as_ref().is_some_and(|local| {
-        local.deleted
-            || local.path != state.base.path
-                && state
-                    .base
-                    .v3
-                    .as_ref()
-                    .is_some_and(|base| base.content_ref == info.content_ref)
-    })
-}
-
 pub(super) trait Rejections<E> {
     fn hold(&self, marker: Marker) -> LocalBoxFuture<'_, Result<(), E>>;
 }
@@ -36,7 +22,7 @@ impl<S: PullStore> Rejections<S::Error> for S {
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) fn receipt_valid(&self, created_at: f64) -> bool {
-        (0.0..86_400_000.).contains(&(self.host.now() - created_at))
+        dispatch::receipt_valid(created_at, self.host.now())
     }
 
     pub(super) async fn reject_dispatch(&self, journal: &StateRow) -> Result<(), H::Error> {
@@ -104,7 +90,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             return Err(invalid());
         }
         let deleted = p.op == Operation::Delete;
-        let proof = if metadata_only(state, info) {
+        let proof = if dispatch::metadata_only(state, info) {
             V3Proof::MetadataOnly
         } else {
             V3Proof::Transfer(mutation)

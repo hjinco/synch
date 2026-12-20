@@ -327,12 +327,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 // revision, even after the server has removed the transfer.
                 if !matches_local
                     || pending.blocked.is_some()
-                    || pending.base_revision != remote.revision - 1
-                    || pending.op != Operation::Upsert
-                    || pending.v3 != row.v3
-                    || pending.hash != row.hash
-                    || pending.encrypted_metadata != remote.encrypted_metadata
-                    || pending.queued_block()
+                    || !dispatch::matches_echo(pending, &row, &remote.encrypted_metadata)
                 {
                     return Err(H::invalid("Conflicting pending edit"));
                 }

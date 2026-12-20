@@ -54,6 +54,38 @@ fn lost_acknowledgement_recovers_the_accepted_base_once_after_restart() {
 }
 
 #[test]
+fn an_authenticated_successor_can_settle_an_expired_dispatch_without_resending() {
+    for deleted in [false, true] {
+        let (_, client) = pair();
+        let server = &client.0.server;
+        if deleted {
+            client.change(None);
+        } else {
+            client.edit(b"submitted");
+        }
+        server.lose_ack.set(true);
+        assert_eq!(push(&client).err().as_deref(), Some("lost acknowledgement"));
+        let pending = client.state().dirty.unwrap();
+        assert!(!pending.queued_block());
+        let commits = server.commits.borrow().len();
+        let puts = server.puts.get();
+        let next = restart(&client);
+        next.0.now.set(pending.created_at as u64 + 86_400_000);
+        server.page(34, true);
+        block_on(next.queue().pull(None)).unwrap();
+        assert_eq!(next.state().base.revision, 2);
+        assert_eq!(next.state().base.deleted, deleted);
+        assert!(next.state().dirty.is_none());
+        assert!(next.0.markers.borrow().is_empty());
+        assert_eq!(next.0.cursor.get(), 34);
+        assert_eq!(next.writer().files.borrow().contains_key(PATH), !deleted);
+        assert_eq!(push(&next).unwrap().mutations_pushed, 0);
+        assert_eq!(server.commits.borrow().len(), commits);
+        assert_eq!(server.puts.get(), puts);
+    }
+}
+
+#[test]
 fn rejection_never_retries_an_old_base_during_missing_or_stale_listings() {
     let (a, b) = pair();
     let server = &b.0.server;
@@ -114,6 +146,51 @@ fn rejected_rename_applies_the_new_remote_bytes_before_retrying_metadata() {
     assert_eq!(push(&b).unwrap().mutations_pushed, 1);
     assert_eq!(server.commit.borrow()["baseRevision"], 2);
     assert_eq!(server.puts.get(), 2);
+}
+
+#[test]
+fn pulling_past_a_precommit_transfer_protects_the_head_across_reopen() {
+    use crate::test_support::faults::Point;
+    for interruption in [Point::BeforeEntryCommit, Point::EntryStored] {
+        let (a, b) = pair();
+        let server = &a.0.server;
+        b.edit(b"upload");
+        // Lose the local transition to committing after the final PUT.
+        b.0.tables.faults.fail(Point::BeforeEntryCommit, 3);
+        assert!(push(&b).is_err());
+        let mut expected = b.state();
+        assert!(expected.sending());
+        a.push(1, b"intermediate").unwrap();
+        a.push(2, b"latest").unwrap();
+        b.write(b"later save");
+
+        // The sender has no receipt to replay. Both sides of the reopen
+        // write must leave a durable marker for the newer head.
+        b.0.tables.faults.fail(interruption, 1);
+        server.page(35, true);
+        assert!(block_on(b.queue().pull(None)).is_err());
+        if interruption == Point::EntryStored {
+            expected.dirty.as_mut().unwrap().reopen();
+        }
+        assert_eq!(b.state(), expected);
+        assert_eq!(b.0.markers.borrow()[0].revision, 3);
+        assert_eq!(b.0.cursor.get(), 33);
+        let next = restart(&b);
+        assert_eq!(push(&next).unwrap().mutations_pushed, 0);
+        server.page(35, true);
+        block_on(next.queue().pull(None)).unwrap();
+        assert_eq!(next.0.cursor.get(), 35);
+        assert!(next.0.markers.borrow().is_empty());
+        assert_eq!(server.commits.borrow().len(), 3);
+        assert_eq!(next.received(), b"latest");
+        assert!(
+            next.writer()
+                .files
+                .borrow()
+                .values()
+                .any(|bytes| bytes == b"later save")
+        );
+    }
 }
 
 #[test]

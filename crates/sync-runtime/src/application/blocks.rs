@@ -2,6 +2,7 @@
 //! vault key. Neither an upload receipt nor an installation advances a cursor.
 mod acknowledge;
 mod attempt;
+mod dispatch;
 mod download;
 mod legacy;
 pub use legacy::{RetainedVersion, WholeStage, WholeUse, WholeWork};
