@@ -29,22 +29,24 @@ const DOMAIN_STATUS: Record<string, 400 | 403 | 404 | 409 | 413 | 503 | 504 | 50
 export function mapSyncCoordinatorApplicationError(error: unknown): Response | undefined {
 	const syncAccess = syncAccessPublicError(error);
 	if (syncAccess) {
-		return response({ error: syncAccess.code, message: syncAccess.message }, syncAccess.status);
+		const code = syncAccessErrorCode(error, syncAccess.code);
+		return response({ code, error: syncAccess.code, message: syncAccess.message }, syncAccess.status);
 	}
 	if (!(error instanceof SyncCoordinatorApplicationError)) return undefined;
 	if (error.code === "sync_paused") {
 		return response(
-			{ error: "sync_paused", message: "vault sync is temporarily paused for repair" },
+			{ code: "sync_paused", error: "sync_paused", message: "vault sync is temporarily paused for repair" },
 			503,
 		);
 	}
 	if (error.code === "not_found") {
-		return response({ error: "not_found", message: messageOf(error, "not found") }, 404);
+		return response({ code: "not_found", error: "not_found", message: messageOf(error, "not found") }, 404);
 	}
 	const status = DOMAIN_STATUS[error.code];
 	if (status) {
 		return response(
 			{
+				code: error.code,
 				error: domainPublicCode(error.code),
 				reason: error.code,
 				message: messageOf(error, "request failed"),
@@ -54,11 +56,18 @@ export function mapSyncCoordinatorApplicationError(error: unknown): Response | u
 	}
 	if (error.code === "stale_revision" || error.code === "version_mismatch") {
 		return response(
-			{ error: error.code, message: conflictErrorMessage(error) },
+			{ code: error.code, error: error.code, message: conflictErrorMessage(error) },
 			409,
 		);
 	}
-	return response({ error: error.code, message: messageOf(error, "request failed") }, 409);
+	return response({ code: error.code, error: error.code, message: messageOf(error, "request failed") }, 409);
+}
+
+function syncAccessErrorCode(error: unknown, fallback: string): string {
+	if (error && typeof error === "object" && "code" in error && typeof error.code === "string" && error.code) {
+		return error.code;
+	}
+	return fallback;
 }
 
 function domainPublicCode(code: string): string {

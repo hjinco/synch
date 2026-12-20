@@ -19,6 +19,7 @@ export interface SynchStatusBarState {
 const STATUS_BAR_STATE_CLASSES = [
   "synch-status-not-ready",
   "synch-status-paused",
+  "synch-status-server-paused",
   "synch-status-pending",
   "synch-status-reconciling",
   "synch-status-syncing",
@@ -35,6 +36,8 @@ export function getStatusBarStateClass(state: SynchSyncState): string {
       return "synch-status-not-ready";
     case "paused":
       return "synch-status-paused";
+    case "server_paused":
+      return "synch-status-server-paused";
     case "pending":
       return "synch-status-pending";
     case "reconciling":
@@ -60,6 +63,8 @@ export function getStatusBarIcon(state: SynchSyncState): string {
       return "circle";
     case "paused":
       return "pause";
+    case "server_paused":
+      return "triangle-alert";
     case "pending":
       return "clock";
     case "reconciling":

@@ -192,14 +192,17 @@ describe("SyncController", () => {
     const paused = Promise.withResolvers<void>();
     const onSyncPaused = vi.fn(() => paused.resolve());
     const onRemoteVaultUnavailable = vi.fn();
-    const controller = createController({ getSyncIntervalMs: () => 1_000, onSyncPaused, onRemoteVaultUnavailable });
+    const notifyError = vi.fn();
+    const controller = createController({ getSyncIntervalMs: () => 1_000, onSyncPaused, onRemoteVaultUnavailable, notifyError });
     mockPeer();
     await controller.initializeStore("vault-1", new AbortController().signal);
     vi.useFakeTimers();
     const startup = controller.ensureAutoSyncState();
     await paused.promise;
     await startup;
+    expect(controller.getSyncState()).toBe("server_paused");
     expect(onSyncPaused).toHaveBeenCalledTimes(1);
+    expect(notifyError).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(scan).toHaveBeenCalledTimes(1);

@@ -34,12 +34,36 @@
   padding-inline: 0;
 }
 
+.synch-sync-server-paused .setting-item-description {
+  color: var(--text-warning);
+}
+
 .synch-storage-warning .setting-item-description {
   color: var(--text-warning);
 }
 
 .synch-storage-needs-more .setting-item-description {
   color: var(--text-error);
+}
+
+.synch-storage-warning .setting-item-control progress::-webkit-progress-value {
+  background-color: var(--text-warning);
+}
+
+.synch-storage-warning .setting-item-control progress {
+  accent-color: var(--text-warning);
+}
+
+.synch-storage-needs-more .setting-item-control progress::-webkit-progress-value {
+  background-color: var(--text-error);
+}
+
+.synch-storage-needs-more .setting-item-control progress {
+  accent-color: var(--text-error);
+}
+
+.synch-status-bar.synch-status-server-paused {
+  color: var(--text-warning);
 }
 
 .synch-status-bar {

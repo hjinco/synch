@@ -207,7 +207,14 @@ export function buildSynchSettingDefinitions(
   } else {
     definitions.push({
       name: t("sync.label"),
-      aliases: [t("sync.start"), t("sync.stop"), t("sync.now"), t("sync.disconnect"), t("vault.disconnect")],
+      aliases: [
+        t("sync.start"),
+        t("sync.stop"),
+        t("sync.now"),
+        t("plugin.retryServer"),
+        t("sync.disconnect"),
+        t("vault.disconnect"),
+      ],
       render: (setting) => {
         void controller.ensureVaultSettings();
         addVaultDisconnectButton(setting, controller, requestRefresh);
@@ -218,7 +225,7 @@ export function buildSynchSettingDefinitions(
       name: t("storage.label"),
       render: (setting) => {
         host.setStorageRowControls(
-          populateStorageStatusSetting(setting, controller),
+          populateStorageStatusSetting(setting, controller, host.app, requestRefresh),
         );
       },
     });

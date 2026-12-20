@@ -48,6 +48,29 @@ export function addVaultDisconnectButton(
     );
 }
 
+export function openDeletedFilesModal(
+  app: App,
+  controller: SynchSettingsController,
+  refresh: RefreshSettings,
+): void {
+  new DeletedFilesModal(app, {
+    listDeletedFiles: async (before, limit) =>
+      await controller.listDeletedFiles(before, limit),
+    previewDeletedFile: async (entryId, fallbackPath) =>
+      await controller.previewDeletedFile(entryId, fallbackPath),
+    restoreDeletedFiles: async (files) => {
+      const result = await controller.restoreDeletedFiles(files);
+      refresh();
+      return result;
+    },
+    purgeDeletedFiles: async (files) => {
+      const result = await controller.purgeDeletedFiles(files);
+      refresh();
+      return result;
+    },
+  }).open();
+}
+
 export function populateDeletedFilesSetting(
   setting: Setting,
   app: App,
@@ -59,22 +82,7 @@ export function populateDeletedFilesSetting(
     .setDesc(t("vault.deletedFilesDesc"))
     .addButton((button) =>
       button.setButtonText(t("vault.viewDeletedFiles")).onClick(() => {
-        new DeletedFilesModal(app, {
-          listDeletedFiles: async (before, limit) =>
-            await controller.listDeletedFiles(before, limit),
-          previewDeletedFile: async (entryId, fallbackPath) =>
-            await controller.previewDeletedFile(entryId, fallbackPath),
-          restoreDeletedFiles: async (files) => {
-            const result = await controller.restoreDeletedFiles(files);
-            refresh();
-            return result;
-          },
-          purgeDeletedFiles: async (files) => {
-            const result = await controller.purgeDeletedFiles(files);
-            refresh();
-            return result;
-          },
-        }).open();
+        openDeletedFilesModal(app, controller, refresh);
       }),
     );
 }

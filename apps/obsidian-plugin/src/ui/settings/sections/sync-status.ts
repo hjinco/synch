@@ -1,8 +1,10 @@
-import { Notice, setIcon, setTooltip, Setting } from "obsidian";
+import { App, ButtonComponent, Notice, setIcon, setTooltip, Setting } from "obsidian";
+import { getServerDeployment } from "../../../config";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
 import type { SynchBlockedSyncFile, SynchStorageDisplayState } from "../../contracts";
 import { formatStorageDescription, formatSyncDescription, getStoragePercent, shouldShowSyncSpinner } from "../format";
+import { openDeletedFilesModal } from "./remote-vault";
 import {
   BlockedFileWarningControls,
   ProgressBarControl,
@@ -75,6 +77,13 @@ export function populateSyncStatusSetting(
       spinnerEl = null;
     }
   };
+  const refreshSyncDisplayState = (): void => {
+    syncSetting.settingEl.toggleClass(
+      "synch-sync-server-paused",
+      controller.getSyncState() === "server_paused",
+    );
+  };
+  refreshSyncDisplayState();
   refreshSyncSpinner();
   const setSyncEnabled = async (enabled: boolean): Promise<void> => {
     try {
@@ -83,6 +92,17 @@ export function populateSyncStatusSetting(
       new Notice(t(enabled ? "error.autoSyncResume" : "sync.pauseSaveFailed"));
     }
   };
+  if (controller.getSyncState() === "server_paused") {
+    syncSetting.addButton((button) =>
+      button.setButtonText(t("plugin.retryServer")).onClick(async () => {
+        if (controller.isSyncEnabled()) {
+          await controller.syncNow();
+        } else {
+          await setSyncEnabled(true);
+        }
+      }),
+    );
+  }
   if (controller.hasUnsavedPause()) {
     syncSetting.addButton((button) =>
       button.setButtonText(t("sync.retryPauseSave")).onClick(() => setSyncEnabled(false)),
@@ -108,6 +128,7 @@ export function populateSyncStatusSetting(
   return {
     refreshSyncStatus(): void {
       refreshSyncDescription();
+      refreshSyncDisplayState();
       refreshSyncSpinner();
     },
     refreshBlockedFileWarning: () => {
@@ -119,10 +140,81 @@ export function populateSyncStatusSetting(
 export function populateStorageStatusSetting(
   storageSetting: Setting,
   controller: SynchSettingsController,
+  app?: App,
+  refresh: RefreshSettings = () => {},
 ): StorageRowSettingControls {
   const storageStatus = controller.getStorageStatus();
   const storageDisplayState = controller.getStorageDisplayState();
   let storageProgressBar: ProgressBarControl | null = null;
+  let recoveryButtons: ButtonComponent[] = [];
+  let renderedButtonsKey = "";
+
+  const syncRecoveryButtons = (displayState: SynchStorageDisplayState): void => {
+    const isWarningOrOver =
+      displayState === "near_limit" || displayState === "needs_more_storage";
+    const canManageBilling =
+      isWarningOrOver &&
+      getServerDeployment(controller.getApiBaseUrl()) === "official_cloud" &&
+      controller.getOrganizationRole() === "owner";
+    const subscription = controller.getSubscriptionStatus();
+    const billingAction = !canManageBilling
+      ? "none"
+      : subscription.state === "loaded" && subscription.active
+        ? "manage"
+        : "upgrade";
+    const nextKey = isWarningOrOver ? `${displayState}:${billingAction}` : "normal";
+    if (nextKey === renderedButtonsKey) {
+      return;
+    }
+
+    for (const button of recoveryButtons) {
+      button.buttonEl.remove();
+    }
+    recoveryButtons = [];
+    renderedButtonsKey = nextKey;
+
+    if (!isWarningOrOver) {
+      return;
+    }
+
+    if (app) {
+      storageSetting.addButton((button) => {
+        button.setButtonText(t("vault.viewDeletedFiles")).onClick(() => {
+          openDeletedFilesModal(app, controller, refresh);
+        });
+        recoveryButtons.push(button);
+      });
+    }
+
+    if (!canManageBilling) {
+      return;
+    }
+
+    if (subscription.state === "idle") {
+      void controller.ensureSubscriptionStatusCheck();
+    }
+
+    if (billingAction === "manage") {
+      storageSetting.addButton((button) => {
+        button.setButtonText(t("subscription.manage")).onClick(() => {
+          controller.openBillingManagementPage();
+        });
+        recoveryButtons.push(button);
+      });
+      return;
+    }
+
+    storageSetting.addButton((button) => {
+      button
+        .setButtonText(t("subscription.upgrade"))
+        .setCta()
+        .onClick(() => {
+          controller.openUpgradePage();
+        });
+      recoveryButtons.push(button);
+    });
+  };
+
   storageSetting
     .setName(t("storage.label"))
     .setDesc(formatStorageDescription(storageStatus, storageDisplayState))
@@ -131,6 +223,7 @@ export function populateStorageStatusSetting(
       progressBar.setValue(storageStatus ? getStoragePercent(storageStatus) : 0);
     });
   applyStorageDisplayState(storageSetting, storageDisplayState);
+  syncRecoveryButtons(storageDisplayState);
 
   return {
     refreshStorageStatus(): void {
@@ -143,6 +236,7 @@ export function populateStorageStatusSetting(
         nextStorageStatus ? getStoragePercent(nextStorageStatus) : 0,
       );
       applyStorageDisplayState(storageSetting, nextStorageDisplayState);
+      syncRecoveryButtons(nextStorageDisplayState);
     },
   };
 }
