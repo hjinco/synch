@@ -17,6 +17,7 @@ import type { BlobObjectStorage } from "../../../server/modules/sync";
 import { createLibsqlDb } from "../../runtimes/bun/app-db";
 import { resolveBunAsset } from "../../runtimes/bun/assets";
 import { BunCoordinatorNamespace } from "../../runtimes/bun/coordinator-namespace";
+import { BunTasks } from "../../runtimes/bun/tasks";
 
 const DEFAULT_MIGRATIONS_FOLDER = resolveBunAsset("drizzle");
 
@@ -49,7 +50,7 @@ export interface BunRuntimeConfig {
 	migrationsFolder?: string;
 }
 
-/** Opens the Bun Community app database and starts its sharing refresh timer. */
+/** Opens the Bun Community app database and starts its periodic workers. */
 export async function createBunRuntime(config: BunRuntimeConfig) {
 	mkdirSync(config.dataDir, { recursive: true });
 	const appDbPath = path.join(config.dataDir, "app.db");
@@ -116,24 +117,17 @@ export async function createBunRuntime(config: BunRuntimeConfig) {
 	});
 
 	const purgeWorker = createVaultPurgeWorker(db, coordinator);
-	const purgeTimer = setInterval(() => {
-		void purgeWorker.run().catch((error) => console.error("vault purge worker failed", error));
-	}, 5 * 60_000);
-	purgeTimer.unref();
+	const workers = new BunTasks();
+	workers.every(5 * 60_000, "vault purge worker", () => purgeWorker.run());
+	workers.every(5 * 60_000, "sharing refresh retry", application.flushSharingRefreshes);
 
-	const sharingRefreshTimer = setInterval(() => {
-		void application
-			.flushSharingRefreshes()
-			.catch((error) => console.error("sharing refresh retry failed", error));
-	}, 5 * 60 * 1000);
-	sharingRefreshTimer.unref();
 	return {
 		fetch: (request: Request) => application.app.fetch(request),
 		coordinatorNamespace,
 		syncTokenVerifier: application.syncTokenVerifier,
+		stopWorkers: () => workers.drain(),
 		dispose: async () => {
-			clearInterval(purgeTimer);
-			clearInterval(sharingRefreshTimer);
+			await workers.drain();
 			await coordinatorNamespace.closeAll();
 			client.close();
 		},

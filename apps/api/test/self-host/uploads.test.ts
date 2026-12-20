@@ -1,4 +1,5 @@
 import { testId } from "../helpers/uuid";
+import { once } from "node:events";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -7,6 +8,47 @@ import { onTestFinished, describe, expect, it } from "vitest";
 import { signUpAndCreateVault, listPublicFiles, waitForHealth, bootSubprocessServer, killAndWaitForExit, connectSocket, sendHello } from "./harness";
 
 describe("self-hosted Bun runtime: end-to-end sync", () => {
+	it.skipIf(process.platform === "win32")("finishes an active upload across repeated SIGTERM signals", async () => {
+		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-sigterm-"));
+		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+		const first = await bootSubprocessServer(dataDir);
+		onTestFinished(() => killAndWaitForExit(first.child));
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
+		const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
+		const device = await connectSocket(first.baseUrl, vaultId, token);
+		onTestFinished(() => device.terminate());
+		await sendHello(device, "hello");
+
+		const payload = Buffer.alloc(64 * 1024, 7);
+		const endpoint = `/v1/vaults/${vaultId}/blobs/${testId("sigterm")}`;
+		const req = httpRequest(first.baseUrl + endpoint, {
+			method: "PUT",
+			headers: { authorization: `Bearer ${token}`, "content-length": payload.length, "x-blob-size": payload.length },
+		});
+		onTestFinished(() => { req.destroy(); });
+		const response = once(req, "response");
+		req.write(payload.subarray(0, -1));
+		await expect.poll(() => readdirSync(path.join(dataDir, "blobs", ".uploads"))).toHaveLength(1);
+
+		const closed = once(device, "close");
+		const exited = once(first.child, "exit");
+		first.child.kill("SIGTERM");
+		expect((await closed)[0]).toBe(1012);
+		first.child.kill("SIGTERM");
+		req.end(payload.subarray(-1));
+		const [res] = await response;
+		res.resume();
+		expect(res.statusCode).toBe(201);
+		expect(await exited).toEqual([0, null]);
+
+		const second = await bootSubprocessServer(dataDir);
+		onTestFinished(() => killAndWaitForExit(second.child));
+		const { token: renewed } = await second.api.issueSyncToken(sessionCookie, vaultId, testId("device-b"));
+		const downloaded = await fetch(second.baseUrl + endpoint, { headers: { authorization: `Bearer ${renewed}` } });
+		expect(downloaded.status).toBe(200);
+		expect(Buffer.from(await downloaded.arrayBuffer()).equals(payload)).toBe(true);
+	});
+
 	it.each(["timeout", "disconnect"] as const)("survives five concurrent upload failures (%s), then retries after restart", async (mode) => {
 		const dataDir = mkdtempSync(path.join(tmpdir(), "synch-interrupted-upload-"));
 		onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));

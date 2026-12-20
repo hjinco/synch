@@ -64,21 +64,20 @@ async function main(): Promise<void> {
 			dispose: runtime.dispose,
 		})
 			.then((result) => {
+				if ("error" in result) throw result.error;
 				if (result.forced) {
-					console.error(
-						"[self-host] graceful shutdown timed out; remaining connections were terminated",
-						result.error,
-					);
+					console.error("[self-host] graceful shutdown timed out, terminated remaining connections");
 				}
-				process.exitCode = result.error ? 1 : 0;
 			})
 			.catch((error: unknown) => {
 				console.error("[self-host] shutdown failed", error);
-				process.exitCode = 1;
+				// A stalled operation may still own SQLite and keep the event loop alive.
+				process.exit(1);
 			});
 	};
-	process.once("SIGINT", () => shutdown("SIGINT"));
-	process.once("SIGTERM", () => shutdown("SIGTERM"));
+	// Repeated signals must join the same bounded shutdown while uploads drain.
+	process.on("SIGINT", () => shutdown("SIGINT"));
+	process.on("SIGTERM", () => shutdown("SIGTERM"));
 }
 
 main().catch((error: unknown) => {

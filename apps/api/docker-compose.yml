@@ -6,6 +6,7 @@ services:
       context: ../..
       dockerfile: apps/api/Dockerfile
     restart: unless-stopped
+    stop_grace_period: 40s
     ports:
       - "${PORT:-8787}:8787"
     env_file:

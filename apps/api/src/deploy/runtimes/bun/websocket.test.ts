@@ -30,6 +30,7 @@ describe("Bun WebSocket upgrades", () => {
 			runtime: () => ({
 				coordinatorNamespace: { getOrCreateRuntime },
 				syncTokenVerifier: { verifySyncToken },
+				stopWorkers: async () => {},
 				fetch: () => new Response(null, { status: 404 }),
 			}),
 		});

@@ -1,8 +1,10 @@
 import { serve } from "bun";
+import { BunTasks } from "./tasks";
 import { createBunWebSockets, type SocketData, type UpgradeRuntime } from "./websocket";
 
 interface HttpRuntime extends UpgradeRuntime {
 	fetch(request: Request): Response | Promise<Response>;
+	stopWorkers(): Promise<void>;
 }
 
 export function serveBun(options: {
@@ -11,18 +13,9 @@ export function serveBun(options: {
 	requestTimeoutMs: number;
 	runtime: () => HttpRuntime | undefined;
 }) {
-	// A disconnected client's handler can outlive the native connection.
-	// Track HTTP work, upgrades and disconnect jobs until storage is safe to close.
-	const pending = new Set<Promise<unknown>>();
+	const tasks = new BunTasks();
 	let closing = false;
-	function track<T>(task: Promise<T>): Promise<T> {
-		pending.add(task);
-		const done = () => pending.delete(task);
-		void task.then(done, done);
-		return task;
-	}
-
-	const sockets = createBunWebSockets(track);
+	const sockets = createBunWebSockets(tasks.track);
 	const server = serve<SocketData>({
 		hostname: options.hostname,
 		port: options.port,
@@ -36,26 +29,37 @@ export function serveBun(options: {
 			const runtime = options.runtime();
 			if (closing || !runtime) return new Response(null, { status: 503 });
 			if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-				return track(sockets.upgrade(request, server, runtime));
+				return tasks.track(sockets.upgrade(request, server, runtime));
 			}
 			// Header reception is over. Only reading a body has a deadline.
 			// A slow storage read can legitimately take longer than that.
 			server.timeout(request, 0);
 			if (!request.body) {
 				const response = runtime.fetch(request);
-				return response instanceof Response ? response : track(response);
+				return response instanceof Response ? response : tasks.track(response);
 			}
-			return track(receiveBody(request, runtime, options.requestTimeoutMs));
+			return tasks.track(receiveBody(request, runtime, options.requestTimeoutMs));
 		},
 	});
+
+	async function drain() {
+		closing = true;
+		await Promise.all([
+			options.runtime()?.stopWorkers(),
+			server.stop(false),
+			sockets.close(1012, "server restarting"),
+		]);
+		// Closing a WebSocket can enqueue presence and session cleanup.
+		await tasks.drain();
+	}
+
+	let draining: Promise<void> | undefined;
 	return {
 		url: server.url,
 		hostname: server.hostname,
 		port: server.port,
-		async close() {
-			closing = true;
-			await Promise.all([server.stop(false), sockets.close(1012, "server restarting")]);
-			while (pending.size) await Promise.allSettled(pending);
+		close() {
+			return draining ??= drain();
 		},
 		terminate() {
 			closing = true;

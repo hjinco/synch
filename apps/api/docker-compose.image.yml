@@ -6,6 +6,7 @@ services:
   synch-api:
     image: ${SYNCH_IMAGE:-ghcr.io/hjinco/synch-api:latest}
     restart: unless-stopped
+    stop_grace_period: 40s
     ports:
       - "${PORT:-8787}:8787"
     env_file:

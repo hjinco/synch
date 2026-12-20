@@ -9,9 +9,8 @@ export interface ShutdownResult {
 }
 
 /**
- * Stops accepting work, waits for active HTTP/WebSocket work to drain, and
- * only then releases runtime storage. A bounded force-close keeps shutdown
- * from hanging forever on an unresponsive client.
+ * A timeout can force the transport closed, but it cannot cancel JavaScript
+ * work. Keep disposal chained to the drain even after the final deadline.
  */
 export async function shutdownBunServer(input: {
 	server: Pick<ReturnType<typeof serveBun>, "close" | "terminate">;
@@ -19,7 +18,11 @@ export async function shutdownBunServer(input: {
 	timeoutMs?: number;
 	forceSettleMs?: number;
 }): Promise<ShutdownResult> {
-	const closing = input.server.close().then(
+	async function closeAndDispose() {
+		await input.server.close();
+		await input.dispose();
+	}
+	const closing = closeAndDispose().then(
 		() => ({ status: "closed" as const }),
 		(error: unknown) => ({ status: "failed" as const, error }),
 	);
@@ -30,22 +33,18 @@ export async function shutdownBunServer(input: {
 		{ status: "timed_out" as const },
 	);
 
-	if (result.status === "closed") {
-		await input.dispose();
-		return { forced: false };
-	}
+	if (result.status === "closed") return { forced: false };
 
 	const forced = Promise.all([closing, input.server.terminate()]).then(
 		([result]) => result,
 		(error: unknown) => ({ status: "failed" as const, error }),
 	);
 	const settled = await withTimeout(forced, input.forceSettleMs ?? DEFAULT_FORCE_SETTLE_MS, result);
-	await input.dispose();
-
-	return {
-		forced: true,
-		...(settled.status === "failed" ? { error: settled.error } : {}),
-	};
+	if (settled.status === "failed") return { forced: true, error: settled.error };
+	if (settled.status === "timed_out") {
+		return { forced: true, error: new Error("Shutdown deadline exceeded with work still pending") };
+	}
+	return { forced: true };
 }
 
 async function withTimeout<T, U>(task: Promise<T>, timeoutMs: number, timeoutValue: U): Promise<T | U> {

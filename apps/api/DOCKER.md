@@ -38,6 +38,13 @@ If your deployment overrides the container command with `node`, remove the
 override to use the image default. Custom proxies should support chunked
 HTTP/1.1 downloads and WebSocket upgrades.
 
+Existing Compose files still work. To give active uploads time to finish
+during a restart, add `stop_grace_period: 40s` under the `synch-api` service.
+Both templates include this setting. The API allows 30 seconds for work to
+finish and one more second after closing connections. [Compose defaults to
+10 seconds](https://docs.docker.com/reference/compose-file/container-spec/#stop_grace_period)
+before killing the process.
+
 ## Pin a release
 
 Copy the `SYNCH_IMAGE` line from the **Deploy API** job summary into the
