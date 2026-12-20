@@ -40,7 +40,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 - If a server issue pauses sync, disconnecting the vault now lets you create or connect a vault again in settings.
 - Stopping sync now takes effect immediately, even if Obsidian cannot save the setting. You can retry saving the pause without restarting sync. Other settings can also be saved again after a failed write.
 - Synch discards delayed updates to your cursor when the active note’s sync ID changes.
-- On older self-hosted servers, Synch now rechecks file size and modification time before and after reading a file for upload. If either changes, Synch skips that upload and continues syncing other files.
+- On older self-hosted servers, Synch now rechecks file size and modification time before and after reading a file for upload. If either changes or you save the file again during upload, Synch skips the outdated copy and continues syncing other files.
 - Synch retries a scan if a listed settings file or hidden file disappears during the scan, preventing accidental deletions.
 - Fixed duplicate error notifications when Synch failed to connect to the server.
 - Queued uploads no longer try to refresh sign-in credentials after the sync connection closes.

@@ -100,6 +100,68 @@ it.each([
   else expect(await receiver.adapter.exists("note.md")).toBe(false);
 });
 
+it("commits unaffected files when a note is saved again during upload", async () => {
+  const server = await startUpgradeServer();
+  onTestFinished(() => server.close());
+  const cookie = await signUp(server.baseUrl);
+  const remote = await createVault(server.baseUrl, cookie);
+  const peer = await offlinePeer(server.baseUrl, cookie, false, remote, true);
+  await peer.runtime.pullOnlyOnce();
+  const paths = ["a.md", "b.md", "c.md"];
+  for (const path of paths) await peer.write("create", path, path);
+  const [initial] = await peer.store.readEntries(["all"]);
+  const original = initial.find(row => row.localPath === "b.md")!;
+  const request = peer.network.httpClient.request.bind(peer.network.httpClient);
+  // Hold the three uploads until the edit is durable, regardless of PUT order.
+  const edited = Promise.withResolvers<unknown>();
+  let puts = 0;
+  peer.network.httpClient.request = async input => {
+    if (input.method === "PUT") {
+      if (++puts === paths.length) edited.resolve(peer.write("modify", "b.md", "latest"));
+      await edited.promise;
+    }
+    return request(input);
+  };
+
+  await peer.runtime.syncOnce(undefined);
+  expect(peer.device.errors).toEqual([]);
+  const committedIds = (): string[] => peer.network.sent.map(frame => JSON.parse(frame))
+    .filter(frame => frame.type === "commit_mutations").flatMap(frame => frame.mutations)
+    .map(mutation => mutation.mutationId);
+  const siblings = initial.filter(row => row !== original).map(row => row.pendingMutationId);
+  expect(committedIds()).toEqual(expect.arrayContaining(siblings));
+  await peer.sync();
+  expect(committedIds()).not.toContain(original.pendingMutationId);
+  expect(committedIds()).toHaveLength(paths.length);
+  const receiver = await offlinePeer(server.baseUrl, cookie, false, remote, true);
+  await receiver.runtime.pullOnlyOnce();
+  expect(await receiver.adapter.readBytes("b.md")).toEqual(encode("latest"));
+});
+
+it("sends no commit when the only new file is deleted during upload", async () => {
+  const server = await startUpgradeServer();
+  onTestFinished(() => server.close());
+  const cookie = await signUp(server.baseUrl);
+  const remote = await createVault(server.baseUrl, cookie);
+  const peer = await offlinePeer(server.baseUrl, cookie, false, remote, true);
+  await peer.runtime.pullOnlyOnce();
+  await peer.write("create", "draft.md", "temporary");
+  const request = peer.network.httpClient.request.bind(peer.network.httpClient);
+  peer.network.httpClient.request = async input => {
+    if (input.method === "PUT") {
+      await peer.vault.remove("draft.md");
+      await peer.device.change({ operation: "delete", path: "draft.md" });
+    }
+    return request(input);
+  };
+  await peer.runtime.syncOnce(undefined);
+  expect(peer.device.errors).toEqual([]);
+  expect(await peer.store.readEntries(["all"])).toEqual([[]]);
+  await peer.sync();
+  expect(peer.network.sent.some(frame => JSON.parse(frame).type === "commit_mutations")).toBe(false);
+  expect(await peer.store.getCursor()).toBe(0);
+});
+
 it.each(["v2", "v3"])("uses the last confirmed %s on CLI scans across process restarts", async version => {
   const server = await startUpgradeServer();
   onTestFinished(() => server.close());

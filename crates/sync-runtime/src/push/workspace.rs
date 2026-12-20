@@ -10,6 +10,7 @@ use crate::{
     coordinator::{self, Coordinator, Resources, Watch},
     local::Spellings,
     mutation::{Row, Update, Writer},
+    store::Op,
 };
 use serde::Serialize;
 
@@ -150,17 +151,48 @@ impl Dispatch {
         &mut self,
         state: &Coordinator,
         owners: &S,
-        entries: Vec<String>,
-        persist: impl AsyncFnOnce() -> Result<bool, S::Error>,
+        store: &impl super::storage::Backend<Error = S::Error>,
+        ready: Vec<(Key<'_>, &mut Option<Deferral>)>,
     ) -> Result<(), S::Error> {
-        self.resources.entries = entries;
+        if ready.is_empty() {
+            return Ok(());
+        }
+        let mutation = |key: Key<'_>| (key.entry_id.to_owned(), key.mutation_id.to_owned());
+        self.resources.entries = ready
+            .iter()
+            .map(|(key, _)| key.entry_id.to_owned())
+            .collect();
         let guard = self
             .watch
             .acquire(&self.resources)
             .await
             .ok_or_else(|| owners.stale())?;
-        if !persist().await? {
-            return Err(owners.stale());
+        let op = Op::DispatchV2(ready.iter().map(|(key, _)| mutation(*key)).collect());
+        if !store.run(op).await? {
+            // The failed transaction wrote nothing. Only on contention, read the
+            // batch under the same guard and retry the surviving mutations once.
+            let ids: Vec<_> = ready.iter().map(|(key, _)| key.entry_id).collect();
+            let states = store.states(&ids).await?;
+            if states.len() != ready.len() {
+                return Err(owners.stale());
+            }
+            let mut retry = Vec::new();
+            self.resources.entries.clear();
+            for ((key, check), state) in ready.into_iter().zip(states) {
+                if state.as_ref().is_some_and(|row| row.has_v3()) {
+                    return Err(owners.stale());
+                }
+                let pending = state.and_then(|row| row.dirty);
+                if pending.is_some_and(|row| row.mutation_id == key.mutation_id) {
+                    self.resources.entries.push(key.entry_id.to_owned());
+                    retry.push(mutation(key));
+                } else {
+                    *check = Some(Deferral::Superseded);
+                }
+            }
+            if !retry.is_empty() && !store.run(Op::DispatchV2(retry)).await? {
+                return Err(owners.stale());
+            }
         }
         drop(guard);
         self.watch = state.watch();

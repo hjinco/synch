@@ -92,7 +92,10 @@ pub(super) async fn commit<I: Commit>(
                         restored.push(file.clone());
                         "delete_restored"
                     }
-                    Deferral::Superseded => "delete_superseded",
+                    Deferral::Superseded if publication.key().op == crate::Operation::Delete => {
+                        "delete_superseded"
+                    }
+                    Deferral::Superseded => "requeued",
                     Deferral::Excluded => "excluded",
                 };
                 io.end_transfer(file, false)?;

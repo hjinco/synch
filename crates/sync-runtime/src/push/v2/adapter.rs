@@ -405,39 +405,43 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
             .iter()
             .map(|submission| submission.file.input())
             .collect::<Result<Vec<_>, _>>()?;
-        self.workspace().verify(&inputs).await
-    }
-    async fn send(
-        &self,
-        files: &[Submission<'_, Self>],
-        mut dispatch: Dispatch,
-    ) -> Result<Vec<commit::Reply>, H::Error> {
-        let mut mutations = Vec::with_capacity(files.len());
-        for submission in files {
-            self.policy.admit_upload(submission.file.input()?.path())?;
-            mutations.push(
-                submission
-                    .publication
-                    .wire(&submission.file.encrypted_metadata),
-            );
+        let (mut checks, mut dispatch) = self.workspace().verify(&inputs).await?;
+        let grace = crate::realtime::SyncProtocol::in_grace();
+        let mut ready = Vec::new();
+        for (input, check) in inputs.iter().zip(&mut checks) {
+            if check.is_some() {
+                continue;
+            }
+            self.policy.admit_upload(input.path())?;
+            if grace {
+                ready.push((input.key(), check));
+            }
         }
-        if crate::realtime::SyncProtocol::in_grace() {
-            let batch: Vec<_> = files
-                .iter()
-                .map(|submission| {
-                    let request = &submission.file.request;
-                    (request.entry_id.clone(), request.mutation_id.clone())
-                })
-                .collect();
+        if grace {
             dispatch
                 .prepare_v2(
                     &self.session.state,
                     self.host.owners(),
-                    batch.iter().map(|(id, _)| id.clone()).collect(),
-                    async || self.host.store().run(store::Op::DispatchV2(batch)).await,
+                    self.host.store(),
+                    ready,
                 )
                 .await?;
         }
+        Ok((checks, dispatch))
+    }
+    async fn send(
+        &self,
+        files: &[Submission<'_, Self>],
+        dispatch: Dispatch,
+    ) -> Result<Vec<commit::Reply>, H::Error> {
+        let mutations: Vec<_> = files
+            .iter()
+            .map(|submission| {
+                submission
+                    .publication
+                    .wire(&submission.file.encrypted_metadata)
+            })
+            .collect();
         let payload = self.host.encode_v2(&mutations)?;
         // Encoding can call back into the host. Validate both the operation and
         // the watched paths immediately before handing the request to transport.
