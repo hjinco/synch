@@ -9,7 +9,8 @@ mod protocol;
 mod version;
 pub use capabilities::{Capabilities, Deployment};
 pub use compatibility::{
-    DeploymentState, NegotiatedSession, RELEASE_ROLLOUT, ReadSource, Rollout, SyncProtocol,
+    DeploymentState, LocalEdits, NegotiatedSession, RELEASE_ROLLOUT, ReadSource, Rollout,
+    SyncProtocol,
 };
 pub use protocol::*;
 use serde::Serialize;

@@ -1,7 +1,7 @@
 import { createSyncAccess } from "@synch/sync-client/access";
 import type { Plugin } from "obsidian";
 
-import { confirmDeployment } from "./deployment-store";
+import { confirmDeployment, readDeployment } from "./deployment-store";
 import { getSyncMemoryBudget } from "./device-memory";
 import { defaultHttpClient } from "./http";
 import {
@@ -17,6 +17,7 @@ export type ObsidianSyncRuntimeDeps = Omit<
   SyncRuntimeDeps,
   | "clientInfo"
   | "confirmDeployment"
+  | "readDeployment"
   | "vaultAdapter"
   | "vaultConfigSource"
   | "authorizedRequests"
@@ -47,6 +48,7 @@ export function createObsidianSyncRuntime(
   return new SyncRuntime({
     ...runtime,
     confirmDeployment,
+    readDeployment,
     clientInfo: {
       type: "obsidian-plugin", version: plugin.manifest.version,
     },

@@ -38,6 +38,17 @@ describe("SyncRealtimeClient connection health", () => {
     expect((await io.open(token, 14)).hostname).toBeUndefined();
   });
 
+  it("rejects an offline deployment lookup if the server changes during the read", async () => {
+    let base = "https://example.org";
+    const readDeployment = vi.fn(async () => "v2" as const);
+    const io = socketIO(testPlatform({ getApiBaseUrl: () => base, readDeployment }), { openSession: vi.fn() });
+    expect(await io.localDeployment()).toEqual(["example.org", "v2"]);
+    const pending = io.localDeployment();
+    base = "https://api.synch.run";
+    await expect(pending).rejects.toThrow("Sync server changed");
+    expect(readDeployment).toHaveBeenLastCalledWith("https://example.org");
+  });
+
   it("stops auto sync on 4406 without retrying or relying on the close reason", async () => {
     vi.useFakeTimers();
     const store = createTestSyncStore();

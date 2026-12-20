@@ -171,7 +171,7 @@ async fn hashes<S: Scan>(
 
 // Keep transfer journals out of legacy missing-file, exclusion and rename
 // handling. A completed installation can be scanned like any other file.
-// Read the complete snapshot only for pending v3 rows: the compact native
+// Read the complete snapshot only for protected pending rows: the compact native
 // listing intentionally omits the internal never-dispatched marker.
 async fn protect_transfers<S: Scan>(
     io: &S,
@@ -186,7 +186,12 @@ async fn protect_transfers<S: Scan>(
         let e = &mut entries[i];
         if io.local().protect_legacy()
             && (watch.recovery_pending(&e.entry_id)
-                || e.dirty.as_ref().is_some_and(|p| p.v3.is_none()))
+                || e.dirty.as_ref().is_some_and(|p| p.v3.is_none())
+                    && !io
+                        .local()
+                        .query(read::dirty(e.entry_id.clone()))
+                        .await?
+                        .is_some_and(|p| p.queued_v2 && p.v3.is_none()))
         {
             // A save or disappearance cannot tell us if a previous commit
             // succeeded. The upgrade path checks the live bytes under lock.
@@ -359,6 +364,7 @@ pub(crate) async fn attempt<S: Scan>(
     io.phase("selectionMs")?;
     let mut changes = Changes::default();
     let initial = entries.is_empty();
+    let protected = io.local().protect_legacy();
     let entries = protect_transfers(io, &watch, entries, &mut files, rules, &mut changes).await?;
     check()?;
     let entries = selection::select(
@@ -558,6 +564,9 @@ pub(crate) async fn attempt<S: Scan>(
     summary.canceled_deletes = plan
         .commit(io, &watch, || {
             check()?;
+            if !protected && io.local().protect_legacy() {
+                return Err(io.stale());
+            }
             writing();
             Ok(())
         })

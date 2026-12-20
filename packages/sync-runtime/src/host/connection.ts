@@ -16,6 +16,13 @@ export function socketIO(
   client: SessionClient,
 ) {
   return {
+    async localDeployment() {
+      const base = deps.getApiBaseUrl();
+      if (!deps.readDeployment) throw new Error("Missing sync deployment store");
+      const stored = await deps.readDeployment(base);
+      if (base !== deps.getApiBaseUrl()) throw new Error("Sync server changed during local work");
+      return [apiHostname(base), stored] as const;
+    },
     hello(lastKnownCursor: number) {
       return { lastKnownCursor, clientType: deps.clientInfo?.type, clientVersion: deps.clientInfo?.version };
     },

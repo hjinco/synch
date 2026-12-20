@@ -1,2 +1,2 @@
 import "fake-indexeddb/auto";
-export { confirmDeployment } from "../adapters/deployment-store";
+export { confirmDeployment, readDeployment } from "../adapters/deployment-store";

@@ -410,7 +410,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
     async fn send(
         &self,
         files: &[Submission<'_, Self>],
-        dispatch: Dispatch,
+        mut dispatch: Dispatch,
     ) -> Result<Vec<commit::Reply>, H::Error> {
         let mut mutations = Vec::with_capacity(files.len());
         for submission in files {
@@ -420,6 +420,23 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
                     .publication
                     .wire(&submission.file.encrypted_metadata),
             );
+        }
+        if crate::realtime::SyncProtocol::in_grace() {
+            let batch: Vec<_> = files
+                .iter()
+                .map(|submission| {
+                    let request = &submission.file.request;
+                    (request.entry_id.clone(), request.mutation_id.clone())
+                })
+                .collect();
+            dispatch
+                .prepare_v2(
+                    &self.session.state,
+                    self.host.owners(),
+                    batch.iter().map(|(id, _)| id.clone()).collect(),
+                    async || self.host.store().run(store::Op::DispatchV2(batch)).await,
+                )
+                .await?;
         }
         let payload = self.host.encode_v2(&mutations)?;
         // Encoding can call back into the host. Validate both the operation and

@@ -89,6 +89,12 @@ pub struct PendingRow {
     /// A local edit queued behind an acknowledgement, never dispatched.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queued_block: bool,
+    /// Only a matching local marker proves this v2 edit is still unsent.
+    #[serde(skip)]
+    pub(crate) queued_v2: bool,
+    /// An explicit local deletion observed while awaiting a v2 acknowledgement.
+    #[serde(skip)]
+    pub(crate) deleted_after_v2: bool,
     /// Internal snapshot guard stored in the entry's extra fields.
     #[serde(skip)]
     pub(crate) upload_attempt: Option<Value>,
@@ -359,6 +365,13 @@ impl Record {
         let status = self.pending_status?;
         Some(PendingRow {
             upload_attempt: self.extra.get(Record::UPLOAD_ATTEMPT).cloned(),
+            deleted_after_v2: self
+                .extra
+                .get(Record::DELETED_AFTER_V2)
+                .and_then(Value::as_str)
+                == self.pending_mutation_id.as_deref(),
+            queued_v2: self.extra.get(Record::QUEUED_V2).and_then(Value::as_str)
+                == self.pending_mutation_id.as_deref(),
             queued_block: self.extra.get(Record::QUEUED_BLOCK).and_then(Value::as_str)
                 == self.pending_mutation_id.as_deref(),
             mutation_id: self.pending_mutation_id.clone()?,

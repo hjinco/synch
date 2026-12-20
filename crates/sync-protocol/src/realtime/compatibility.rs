@@ -8,7 +8,51 @@ pub enum SyncProtocol {
     V3,
 }
 
+/// Selecting v2 for offline admission does not resolve outstanding requests.
+/// Only a live v2 session can resume normal legacy reconciliation.
+#[derive(Clone, Copy, Debug)]
+pub struct LocalEdits {
+    pub protocol: Option<SyncProtocol>,
+    protect_legacy: bool,
+}
+
+impl LocalEdits {
+    pub fn new(active: Option<SyncProtocol>) -> Self {
+        let protocol = SyncProtocol::for_local_edits(active);
+        Self {
+            protocol,
+            protect_legacy: protocol != Some(SyncProtocol::V2),
+        }
+    }
+
+    /// Registry and file reads may outlive the socket that started the operation.
+    pub fn protect_legacy(self, live: Option<SyncProtocol>) -> bool {
+        self.protect_legacy || SyncProtocol::in_grace() && live != Some(SyncProtocol::V2)
+    }
+}
+
 impl SyncProtocol {
+    pub fn in_grace() -> bool {
+        rollout().is_some_and(|policy| policy.self_hosted_v2_minimum.is_some())
+    }
+
+    /// Only a grace-period build needs the deployment registry to choose
+    /// between protocols. Capture one decision per scan or watcher event.
+    pub async fn resolve_local<E>(
+        active: Option<Self>,
+        load: impl AsyncFnOnce() -> Result<(Deployment, DeploymentState), E>,
+    ) -> Result<LocalEdits, E> {
+        if active == Some(Self::V3) || !Self::in_grace() {
+            return Ok(LocalEdits::new(active));
+        }
+        let (deployment, stored) = load().await?;
+        let protocol = stored.for_local_edits(deployment, active);
+        Ok(LocalEdits {
+            protocol,
+            protect_legacy: active != Some(Self::V2) || protocol != Some(Self::V2),
+        })
+    }
+
     pub fn for_local_edits(active: Option<Self>) -> Option<Self> {
         DeploymentState::Unknown.for_local_edits(Deployment::Unknown, active)
     }

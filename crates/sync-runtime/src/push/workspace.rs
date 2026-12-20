@@ -143,6 +143,30 @@ pub(super) struct Dispatch {
     resources: Resources,
 }
 impl Dispatch {
+    /// Serialize the durable dispatch boundary with scans and watcher edits.
+    /// Carry the verified delete paths through the write, then watch again
+    /// before yielding to the host. Never hold the guard during transport.
+    pub async fn prepare_v2<S: coordinator::Store>(
+        &mut self,
+        state: &Coordinator,
+        owners: &S,
+        entries: Vec<String>,
+        persist: impl AsyncFnOnce() -> Result<bool, S::Error>,
+    ) -> Result<(), S::Error> {
+        self.resources.entries = entries;
+        let guard = self
+            .watch
+            .acquire(&self.resources)
+            .await
+            .ok_or_else(|| owners.stale())?;
+        if !persist().await? {
+            return Err(owners.stale());
+        }
+        drop(guard);
+        self.watch = state.watch();
+        Ok(())
+    }
+
     // Check at the point of sending, after any asynchronous preparation. Release
     // the watch before starting the request so it never spans network I/O.
     pub async fn send<S: coordinator::Store, T>(

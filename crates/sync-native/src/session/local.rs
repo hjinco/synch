@@ -6,7 +6,7 @@ use sync_runtime::{
     local::{Paths, events::Events},
     mutation::{self, Context, Pending, Row, Writer},
     operations::{FileSelection, LocalHost},
-    realtime::SyncProtocol,
+    realtime::{LocalEdits, SyncProtocol},
     reconcile::{FileSource, Listed, Scan},
     store::{self, Op, read},
 };
@@ -19,6 +19,7 @@ pub(super) fn now() -> f64 {
 pub struct LocalIo<S = ()> {
     pub run: Run,
     pub source: S,
+    pub(super) edits: LocalEdits,
     pub(super) stages: LocalStages<Vec<u8>, Error>,
     pub(super) store: Store,
 }
@@ -30,10 +31,20 @@ impl<S> Deref for LocalIo<S> {
     }
 }
 impl Run {
+    pub(super) async fn edit_protocol(&self) -> Result<LocalEdits> {
+        SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
+            let data = self.store.app_data().clone();
+            let base = self.access.base_url().to_owned();
+            blocking(move || data.local_deployment(&base)).await
+        })
+        .await
+    }
+
     pub(super) fn local_io(&self) -> LocalIo {
         LocalIo {
             run: self.clone(),
             source: (),
+            edits: LocalEdits::new(self.engine.active_protocol()),
             store: self.store.clone(),
             stages: LocalStages::new(None, now),
         }
@@ -63,7 +74,7 @@ impl Writer for Run {
 }
 impl<S> Writer for LocalIo<S> {
     fn local_protocol(&self) -> Option<SyncProtocol> {
-        SyncProtocol::for_local_edits(self.engine.active_protocol())
+        self.edits.protocol
     }
     type Error = Error;
     fn invalid(s: &str) -> Error {
@@ -124,6 +135,9 @@ impl<S> Paths for LocalIo<S> {
     }
 }
 impl<S> Events for LocalIo<S> {
+    fn protect_legacy(&self) -> bool {
+        self.edits.protect_legacy(self.engine.active_protocol())
+    }
     async fn local_at(&self, path: &str) -> Result<Option<Row>> {
         store::local_at(&self.store, path).await
     }
@@ -306,6 +320,7 @@ impl operations::ScanHost for Run {
                 io: LocalIo {
                     run: self.clone(),
                     source: (),
+                    edits: self.edit_protocol().await?,
                     store: store.clone(),
                     stages: stages.clone(),
                 },

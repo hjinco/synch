@@ -1,0 +1,127 @@
+import { createVault, signUp, signUpSession } from "@synch/sync-testkit/account";
+import { startUpgradeServer } from "@synch/sync-testkit/server";
+import { expect, it, onTestFinished } from "bun:test";
+import { cli } from "./cli";
+import { offlinePeer } from "./offline-peer";
+import { digest } from "./wasm";
+
+const encode = (text: string) => new TextEncoder().encode(text);
+
+it.each([
+  ["unknown", "v2"], ["unknown", "v3"], ["v2", "v2"], ["v2", "v3"], ["v3", "v3"],
+])("reconciles offline creates, saves and deletes from %s to %s during grace", async (before, after) => {
+  const server = await startUpgradeServer();
+  onTestFinished(() => server.close());
+  const cookie = await signUp(server.baseUrl);
+  const remote = await createVault(server.baseUrl, cookie);
+  const peer = await offlinePeer(server.baseUrl, cookie, true, remote, true);
+  if (before === "v3") await server.upgrade();
+  if (before !== "unknown") await peer.runtime.pullOnlyOnce();
+  const local = await peer.restart();
+  await local.disconnect();
+  await local.write("create", "note.md", "draft");
+  await local.write("create", "temporary.md", "discard");
+  await peer.vault.save("scan.md", encode("scan"));
+  await local.runtime.reconcileOnce();
+  const [initial] = await local.store.readEntries(["all"]);
+  expect(initial).toHaveLength(3);
+  expect(initial.every(row => !!row.pendingV3 === (before === "v3"))).toBe(true);
+  await local.write("modify", "note.md", "latest");
+  await peer.vault.remove("temporary.md");
+  await local.device.change({ operation: "delete", path: "temporary.md" });
+  await peer.vault.save("scan.md", encode("changed on disk"));
+  await local.runtime.reconcileOnce();
+  const [rows] = await local.store.readEntries(["all"]);
+  expect(rows).toHaveLength(2);
+  expect(rows.find(row => row.localPath === "note.md")?.pendingHash).toBe(digest(encode("latest")));
+  expect(rows.find(row => row.localPath === "scan.md")?.pendingHash).toBe(digest(encode("changed on disk")));
+  await local.expectOffline();
+  if (before !== after && after === "v3") await server.upgrade();
+  const next = await peer.restart();
+  await next.sync();
+  await next.sync();
+  expect(await next.store.getCursor()).toBe(2);
+  const receiver = await offlinePeer(server.baseUrl, cookie, false, remote, true);
+  await receiver.runtime.pullOnlyOnce();
+  expect(await receiver.adapter.readBytes("note.md")).toEqual(encode("latest"));
+  expect(await receiver.adapter.readBytes("scan.md")).toEqual(encode("changed on disk"));
+  expect(await receiver.adapter.exists("temporary.md")).toBe(false);
+});
+
+it.each([
+  ["modify", "after"], ["delete", "after"], ["delete", "before"],
+] as const)("recovers offline %s after interruption %s a v2 commit and upgrade", async (operation, timing) => {
+  const server = await startUpgradeServer();
+  onTestFinished(() => server.close());
+  const cookie = await signUp(server.baseUrl);
+  const remote = await createVault(server.baseUrl, cookie);
+  const peer = await offlinePeer(server.baseUrl, cookie, false, remote, true);
+  await peer.runtime.pullOnlyOnce();
+  await peer.write("create", "note.md", "original");
+  const [draft] = await peer.store.readEntries(["all"]);
+  expect(draft[0]).toMatchObject({ queuedV2MutationId: draft[0]!.pendingMutationId });
+  // Stop after the durable dispatch boundary, on either side of the server commit.
+  const transact = peer.store.transactEntries.bind(peer.store);
+  const crash = new Error("Lost commit acknowledgement");
+  peer.store.transactEntries = async (...args) => {
+    if (peer.network.sent.some(frame => JSON.parse(frame).type === "commit_mutations")) throw crash;
+    const result = await transact(...args);
+    if (timing === "before" && args[0].op === "dispatchV2") throw crash;
+    return result;
+  };
+  expect((await peer.runtime.syncOnce(undefined)).complete).toBe(false);
+  expect(peer.device.errors).toContain(crash);
+  expect(peer.network.sent.some(frame => JSON.parse(frame).type === "commit_mutations")).toBe(timing === "after");
+  const [sent] = await peer.store.readEntries(["all"]);
+  expect(sent[0]).not.toHaveProperty("queuedV2MutationId");
+  expect(sent[0]!.pendingMutationId).toBe(draft[0]!.pendingMutationId);
+  const local = await peer.restart();
+  await local.disconnect();
+  if (operation === "modify") await local.write("modify", "note.md", "latest");
+  else {
+    await peer.vault.remove("note.md");
+    await local.device.change({ operation, path: "note.md" });
+  }
+  await local.runtime.reconcileOnce();
+  const expected = operation === "delete"
+    ? [{ ...sent[0], deletedAfterV2MutationId: sent[0]!.pendingMutationId }]
+    : sent;
+  expect(await local.store.readEntries(["all"])).toEqual([expected]);
+  await local.expectOffline();
+  await server.upgrade();
+  const next = await peer.restart();
+  await next.sync();
+  await next.sync();
+  expect(await next.store.getCursor()).toBe(timing === "after" ? 2 : 0);
+  if (timing === "before") expect(await next.store.readEntries(["all"])).toEqual([[]]);
+  const receiver = await offlinePeer(server.baseUrl, cookie, false, remote, true);
+  await receiver.runtime.pullOnlyOnce();
+  if (operation === "modify") expect(await receiver.adapter.readBytes("note.md")).toEqual(encode("latest"));
+  else expect(await receiver.adapter.exists("note.md")).toBe(false);
+});
+
+it.each(["v2", "v3"])("uses the last confirmed %s on CLI scans across process restarts", async version => {
+  const server = await startUpgradeServer();
+  onTestFinished(() => server.close());
+  const session = await signUpSession(server.baseUrl);
+  if (!session.bearer) throw new Error("Missing local test session");
+  const remote = await createVault(server.baseUrl, session.cookie);
+  if (version === "v3") await server.upgrade();
+  const native = await cli(server.baseUrl, session.bearer, remote.id, true);
+  expect(await native.pull()).toBe(0);
+  await native.write("note.md", "draft");
+  await native.write("temporary.md", "discard");
+  const first = await native.offlineScan();
+  expect(first.upgrade.entries).toHaveLength(2);
+  for (const entry of first.upgrade.entries) expect(entry).toMatchObject({ dirty: true, v3: version === "v3" });
+  await native.write("note.md", "latest contents");
+  await native.remove("temporary.md");
+  const second = await native.offlineScan();
+  expect(second.upgrade.entries).toHaveLength(1);
+  expect(second).toMatchObject({ cursor: 0, commits: 0, uploads: 0, pending: true });
+  expect(await native.sync()).toMatchObject({ cursor: 1, pending: false });
+  const receiver = await offlinePeer(server.baseUrl, session.cookie, false, remote, true);
+  await receiver.runtime.pullOnlyOnce();
+  expect(await receiver.adapter.readBytes("note.md")).toEqual(encode("latest contents"));
+  expect(await receiver.adapter.exists("temporary.md")).toBe(false);
+});

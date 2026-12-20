@@ -240,6 +240,8 @@ pub fn count<'a>(records: impl IntoIterator<Item = &'a Record>) -> Progress {
 impl Record {
     pub(crate) const RESTORE_INTENT: &'static str = "v3RestoreIntent";
     pub(super) const UPLOAD_ATTEMPT: &'static str = "v3UploadAttempt";
+    pub(super) const DELETED_AFTER_V2: &'static str = "deletedAfterV2MutationId";
+    pub(super) const QUEUED_V2: &'static str = "queuedV2MutationId";
     pub(super) const QUEUED_BLOCK: &'static str = "queuedBlockMutationId";
 
     pub fn empty(entry_id: String) -> Self {

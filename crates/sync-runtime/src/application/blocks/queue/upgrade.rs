@@ -213,6 +213,36 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
                 return attempt.convert(state, head, path, None).await;
             }
         }
+        if !exists
+            && state
+                .dirty
+                .as_ref()
+                .is_some_and(|p| p.deleted_after_v2 && p.op == Operation::Upsert)
+        {
+            // The receipt or unchanged base settles the original upsert. Only
+            // an explicit delete event may now remove its authenticated head.
+            match decision {
+                Decision::Accepted(row) => {
+                    attempt.convert(state, Some(row), path, None).await?;
+                    return Ok(Outcome::Accepted);
+                }
+                Decision::Unsent(Some(row)) => {
+                    return attempt.convert(state, Some(row), path, None).await;
+                }
+                Decision::Unsent(None) => {
+                    // No server revision ever owned this ID. The coordinator
+                    // still holds the entry and all its paths.
+                    attempt.check_generation()?;
+                    if !store::run(attempt.tables, Op::CancelV2Create(Box::new(state.clone())))
+                        .await
+                        .map_err(Into::into)?
+                    {
+                        return Ok(Outcome::Deferred);
+                    }
+                    return Ok(Outcome::Accepted);
+                }
+            }
+        }
         if !exists {
             let Decision::Accepted(row) = decision else {
                 return Ok(Outcome::Deferred);

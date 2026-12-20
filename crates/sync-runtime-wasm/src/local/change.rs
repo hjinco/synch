@@ -103,11 +103,13 @@ impl EventHost for Run {
                     self.io.owners(&store),
                     Io::new(source.clone().into(), store, &self.live.budget).with_source(
                         super::EventSource {
+                            run: self.clone(),
                             file: source.open_event(file.unwrap_or(JsValue::NULL))?,
                             purpose,
                         },
                         super::Stages::new(self.live.stages.as_ref(), js_sys::Date::now),
-                        self.engine.active_protocol(),
+                        self.engine.clone(),
+                        super::LocalEdits::new(None),
                     ),
                     source.check_hidden(),
                 ))

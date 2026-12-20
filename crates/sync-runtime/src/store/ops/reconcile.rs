@@ -20,6 +20,8 @@ pub struct Reconcile {
     // Only an internal local edit can be known never to have been dispatched.
     #[serde(skip)]
     pub(in crate::store) queue_block: bool,
+    #[serde(skip)]
+    queue_v2: bool,
     pub entry_id: String,
     #[serde(default)]
     pub local: Option<Row>,
@@ -41,6 +43,11 @@ pub struct Reconcile {
 impl From<Update> for Reconcile {
     fn from(update: Update) -> Self {
         Self {
+            queue_v2: crate::realtime::SyncProtocol::in_grace()
+                && update
+                    .dirty
+                    .as_ref()
+                    .is_some_and(|d| d.pending.v3.is_none()),
             queue_block: update.delete_entry
                 && update.local.as_ref().is_some_and(|l| l.v3.is_some())
                 || update
@@ -133,7 +140,15 @@ impl Reconcile {
                     PendingChange::Keep => {}
                     PendingChange::Clear => record.clear_pending(),
                     PendingChange::Set { mutation, .. } => {
+                        let fresh =
+                            record.pending_mutation_id.as_ref() != Some(&mutation.mutation_id);
                         record.set_pending(mutation);
+                        if fresh && self.queue_v2 {
+                            record.extra.insert(
+                                super::Record::QUEUED_V2.into(),
+                                mutation.mutation_id.clone().into(),
+                            );
+                        }
                         if self.queue_block {
                             record.extra.insert(
                                 super::Record::QUEUED_BLOCK.into(),

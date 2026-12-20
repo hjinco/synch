@@ -32,6 +32,18 @@ pub enum Op {
     Reconcile(Vec<Reconcile>),
     /// Writes nothing unless every snapshot is unchanged.
     CommitPush(Vec<PushWrite>),
+    /// Retire unsent markers atomically before handing a v2 batch to transport.
+    #[serde(skip)]
+    DispatchV2(Vec<(String, String)>),
+    /// The upgrade lookup confirmed this explicitly deleted create never committed.
+    #[serde(skip)]
+    CancelV2Create(Box<super::StateRow>),
+    #[serde(skip)]
+    FollowV2 {
+        entry: String,
+        mutation: String,
+        deleted: bool,
+    },
     /// A restore has no local upload. Keep its request outside the push queue.
     #[serde(skip)]
     RestoreIntent {
@@ -115,6 +127,15 @@ impl Draft {
             self.before.insert(id.to_owned(), None);
         }
         let mut record = record.map(Record::normalized);
+        if let Some(next) = &mut record {
+            for key in [Record::QUEUED_V2, Record::DELETED_AFTER_V2] {
+                if next.extra.get(key).is_some_and(|id| {
+                    id.as_str() != next.pending_mutation_id.as_deref() || next.has_v3()
+                }) {
+                    next.extra.remove(key);
+                }
+            }
+        }
         if let Some(next) = &mut record
             && !next.has_pending()
         {
@@ -306,6 +327,11 @@ impl Plan {
                 }
                 Reads::for_entries("restore", keys)
             }
+            Op::CancelV2Create(state) => single("cancelV2Create", &state.entry_id),
+            Op::FollowV2 { entry, .. } => single("followV2", entry),
+            Op::DispatchV2(batch) => {
+                Reads::for_entries("dispatchV2", batch.iter().map(|(entry, _)| id(entry)))
+            }
             Op::CommitPush(writes) => commit_push::reads(writes),
             Op::Defer(files) => Reads::for_entries("defer", files.iter().map(|f| id(&f.entry_id))),
             Op::Ensure(key) => single("ensure", key),
@@ -390,6 +416,56 @@ impl Plan {
                 for update in updates {
                     update.validate_v3_entry(draft.get(&update.entry_id))?;
                     update.apply(&mut draft);
+                }
+            }
+            Op::CancelV2Create(state) => {
+                let id = &state.entry_id;
+                if state.has_v3()
+                    || state.remote.is_some()
+                    || state.base.revision != 0
+                    || !state
+                        .dirty
+                        .as_ref()
+                        .is_some_and(|p| p.deleted_after_v2 && p.op == crate::Operation::Upsert)
+                    || draft.get(id).map(Record::state).as_ref() != Some(state.as_ref())
+                {
+                    return Ok(None);
+                }
+                draft.set(id, None);
+            }
+            Op::FollowV2 {
+                entry,
+                mutation,
+                deleted,
+            } => {
+                let Some(record) = draft.get(entry) else {
+                    return Ok(None);
+                };
+                if record.has_v3() || record.pending_mutation_id.as_ref() != Some(mutation) {
+                    return Ok(None);
+                }
+                draft.update(entry, |row| {
+                    if *deleted {
+                        row.extra
+                            .insert(Record::DELETED_AFTER_V2.into(), mutation.clone().into());
+                    } else {
+                        row.extra.remove(Record::DELETED_AFTER_V2);
+                    }
+                });
+            }
+            Op::DispatchV2(batch) => {
+                for (entry, mutation) in batch {
+                    let Some(record) = draft.get(entry) else {
+                        return Ok(None);
+                    };
+                    if record.has_v3() || record.pending_mutation_id.as_ref() != Some(mutation) {
+                        return Ok(None);
+                    }
+                    if record.extra.contains_key(Record::QUEUED_V2) {
+                        draft.update(entry, |row| {
+                            row.extra.remove(Record::QUEUED_V2);
+                        });
+                    }
                 }
             }
             Op::CommitPush(writes) => {

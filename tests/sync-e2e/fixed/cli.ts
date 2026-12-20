@@ -19,11 +19,12 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   await mkdir(vault);
   await writeFile(join(data, "credentials.json"), JSON.stringify({ apiBaseUrl: baseUrl, sessionToken }), { mode: 0o600 });
 
-  type Faults = { cancel?: boolean; diskFull?: "open" | "append" | "install"; expectedError?: string };
-  async function command(args: string[], { cancel, diskFull, expectedError }: Faults = {}) {
+  type Faults = { offlineScan?: boolean; cancel?: boolean; diskFull?: "open" | "append" | "install"; expectedError?: string };
+  async function command(args: string[], { offlineScan, cancel, diskFull, expectedError }: Faults = {}) {
     const child = spawn(bin, ["--vault", vault, ...args], {
       env: {
         ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl,
+        SYNCH_TEST_OFFLINE_SCAN: offlineScan ? "1" : undefined,
         SYNCH_TEST_GRACE: upgrade ? "1" : undefined,
         SYNCH_TEST_CANCEL: cancel ? "1" : undefined, SYNCH_TEST_DISK_FULL: diskFull,
       },
@@ -83,6 +84,9 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
     text: (name: string) => readFile(join(vault, name), "utf8"),
     write: (name: string, value: string) => writeFile(join(vault, name), value),
     remove: (name: string) => rm(join(vault, name)),
+    async offlineScan() {
+      return report(await command(["sync"], { offlineScan: true, expectedError: "Stopped before connecting" }));
+    },
     async pull(expectedError?: string) {
       const output = await command(["pull"], { expectedError });
       const stats = report(output);

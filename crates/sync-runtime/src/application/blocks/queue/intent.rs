@@ -6,7 +6,7 @@ use crate::store::PendingRow;
 pub(super) enum Publication {
     Recovered,
     Deferred,
-    Sent(u64),
+    Sent(u64, Operation),
 }
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
@@ -31,7 +31,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             (&*converted, converted.dirty.as_ref().unwrap())
         };
         let result = self.publish_v3(state, pending, interactive).await?;
-        Ok(result.map_or(Publication::Deferred, Publication::Sent))
+        Ok(result.map_or(Publication::Deferred, |seq| {
+            Publication::Sent(seq, pending.op)
+        }))
     }
 
     async fn publish_v3(

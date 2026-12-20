@@ -295,6 +295,10 @@ impl Run {
                 "Scanned {} files ({} to upload, {} to delete).",
                 s.files_scanned, s.files_queued_for_upsert, s.files_queued_for_delete
             );
+            #[cfg(synch_fixed_e2e)]
+            if std::env::var_os("SYNCH_TEST_OFFLINE_SCAN").is_some() {
+                return Err(invalid("Stopped before connecting"));
+            }
             Ok(())
         })
         .await;

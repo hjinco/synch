@@ -20,7 +20,7 @@ use sync_runtime::{
     memory::Purpose,
     mutation::Metadata,
     mutation::*,
-    realtime::{RELEASE_ROLLOUT, SyncProtocol},
+    realtime::{Deployment, DeploymentState, LocalEdits, SyncProtocol},
     reconcile::{FileSource, Listed, Scan},
     store::{Op, read::Read},
 };
@@ -52,6 +52,8 @@ extern "C" {
     #[wasm_bindgen(extends = crate::platform::Primitives, extends = crate::crypto::KeySource, extends = crate::blob::BlobFetch)]
     #[derive(Clone)]
     pub type Host;
+    #[wasm_bindgen(method, catch, js_name=localDeployment)]
+    async fn local_deployment(this: &crate::connection::Io) -> Result<JsValue, JsValue>;
     pub type Listing;
     #[wasm_bindgen(method, catch, js_name = fileCount)]
     fn file_count(this: &Listing, config: bool) -> Result<f64, JsValue>;
@@ -73,10 +75,22 @@ extern "C" {
     fn stale(this: &Host) -> JsValue;
 }
 
+impl crate::scheduler::Run {
+    pub(crate) async fn edit_protocol(&self) -> Result<LocalEdits, JsValue> {
+        SyncProtocol::resolve_local(self.engine.active_protocol(), async || {
+            let (hostname, stored): (Option<String>, DeploymentState) =
+                decode(self.io.local_deployment().await?)?;
+            Ok((Deployment::from_hostname(hostname.as_deref()), stored))
+        })
+        .await
+    }
+}
+
 pub(crate) struct Io<P = ()> {
     budget: ByteBudget,
     snapshot: Option<SyncProtocol>,
-    edits: Option<SyncProtocol>,
+    edits: LocalEdits,
+    engine: Option<std::rc::Rc<crate::operations::Engine>>,
     stages: Stages,
     source: P,
     host: Host,
@@ -89,7 +103,8 @@ impl Io {
         Self {
             budget: budget.clone(),
             snapshot: None,
-            edits: Some(SyncProtocol::V2),
+            edits: LocalEdits::new(Some(SyncProtocol::V2)),
+            engine: None,
             stages: Stages::new(None, js_sys::Date::now),
             source: (),
             host,
@@ -104,51 +119,50 @@ impl Io {
         budget: &ByteBudget,
     ) -> Self {
         Self {
-            budget: budget.clone(),
-            snapshot: None,
-            edits: Some(SyncProtocol::V2),
-            stages: Stages::new(None, js_sys::Date::now),
-            source: (),
-            host,
-            tables,
             cipher: crate::crypto::OperationCipher::ready(cipher),
+            ..Self::new(host, tables, budget)
         }
     }
     pub(crate) fn with_source<T>(
         self,
         source: T,
         stages: Stages,
-        protocol: Option<SyncProtocol>,
+        engine: std::rc::Rc<crate::operations::Engine>,
+        protocol: LocalEdits,
     ) -> Io<T> {
-        // An offline scan can precede negotiation on either test build.
-        let snapshot = if self.budget.fixed_limits().is_some()
-            || self
-                .host
-                .unchecked_ref::<crate::platform::VaultFiles>()
-                .uses_snapshot()
-        {
-            let default = if RELEASE_ROLLOUT.is_some() {
-                SyncProtocol::V3
-            } else {
-                SyncProtocol::V2
-            };
-            Some(protocol.unwrap_or(default))
-        } else {
-            protocol.filter(|p| *p == SyncProtocol::V3)
-        };
-        Io {
-            snapshot,
-            edits: SyncProtocol::for_local_edits(protocol),
+        let mut io = Io {
+            snapshot: None,
+            edits: protocol,
+            engine: Some(engine),
             stages,
             budget: self.budget,
             host: self.host,
             tables: self.tables,
             cipher: self.cipher,
             source,
-        }
+        };
+        io.set_protocol(protocol);
+        io
     }
 }
 impl<P> Io<P> {
+    fn set_protocol(&mut self, edits: LocalEdits) {
+        self.edits = edits;
+        let protocol = edits.protocol;
+        // Before first contact, the host must still account for both copies
+        // of an Obsidian snapshot. The draft remains v2 compatible.
+        self.snapshot = if self.budget.fixed_limits().is_some()
+            || self
+                .host
+                .unchecked_ref::<crate::platform::VaultFiles>()
+                .uses_snapshot()
+        {
+            Some(protocol.unwrap_or(SyncProtocol::V3))
+        } else {
+            protocol.filter(|p| *p == SyncProtocol::V3)
+        };
+    }
+
     fn can_snapshot(&self, purpose: Purpose, size: f64) -> bool {
         let Some(protocol) = self.snapshot else {
             return true;
@@ -186,7 +200,7 @@ impl<P> Io<P> {
 
 impl<P> Writer for Io<P> {
     fn local_protocol(&self) -> Option<SyncProtocol> {
-        self.edits
+        self.edits.protocol
     }
     type Error = JsValue;
     fn invalid(message: &str) -> JsValue {
@@ -258,6 +272,12 @@ impl<P> Paths for Io<P> {
 }
 
 impl<P> Events for Io<P> {
+    fn protect_legacy(&self) -> bool {
+        match &self.engine {
+            Some(engine) => self.edits.protect_legacy(engine.active_protocol()),
+            None => self.edits.protocol != Some(SyncProtocol::V2),
+        }
+    }
     async fn local_at(&self, path: &str) -> Result<Option<sync_runtime::mutation::Row>, JsValue> {
         self.tables.local_at(path).await
     }
@@ -412,12 +432,17 @@ pub async fn hash_local_file(
 }
 
 pub(super) struct EventSource {
+    run: crate::scheduler::Run,
     file: EventFile,
     purpose: Purpose,
 }
 
 impl Observer for Io<EventSource> {
     type Reservation = (f64, ContentReservation);
+    async fn prepare_local(&mut self) -> Result<(), JsValue> {
+        self.set_protocol(self.source.run.edit_protocol().await?);
+        Ok(())
+    }
     fn can_read(&self, minimum: f64) -> bool {
         self.can_snapshot(self.source.purpose, self.source.file.initial_size())
             && self.can_snapshot(self.source.purpose, minimum)

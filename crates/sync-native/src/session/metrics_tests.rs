@@ -173,6 +173,7 @@ async fn scan_and_watcher_share_a_digest_window_and_cancel_queued_work() -> Resu
         run: run.clone(),
         store: run.store.clone(),
         source: file.path.clone(),
+        edits: run.edit_protocol().await?,
         stages: LocalStages::new(run.live.stages.as_ref(), local::now),
     };
     let reservation = watcher.reserve(0.).await?;

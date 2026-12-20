@@ -49,6 +49,32 @@ fn block(a: &Client, entry: Id, reason: &str) {
 }
 
 #[test]
+fn an_explicit_delete_after_an_interrupted_v2_update_counts_as_a_deletion() {
+    let a = v2_replica();
+    a.edit(b"not committed");
+    let pending = a.state().dirty.unwrap();
+    a.writer().files.borrow_mut().remove(PATH);
+    assert!(
+        block_on(store::run(
+            &a.0.tables,
+            Op::FollowV2 {
+                entry: pending.entry_id,
+                mutation: pending.mutation_id,
+                deleted: true,
+            }
+        ))
+        .unwrap()
+    );
+    let a = restart(&a);
+    list(&a);
+    let result = block_on(a.queue().push(vec![], || false)).unwrap();
+    assert_eq!(result.files_deleted, 1);
+    assert_eq!(result.files_created_or_updated, 0);
+    assert!(a.state().base.deleted);
+    assert!(a.state().dirty.is_none());
+}
+
+#[test]
 fn restart_on_either_side_of_conversion_keeps_one_edit_and_the_original_base() {
     for stop in [Point::BeforeEntryCommit, Point::EntryStored] {
         for (path, bytes) in [

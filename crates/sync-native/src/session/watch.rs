@@ -103,6 +103,10 @@ impl Source for Modified {
 }
 impl Observer for LocalIo<String> {
     type Reservation = Option<ContentReservation<Vec<u8>, Error>>;
+    async fn prepare_local(&mut self) -> Result<()> {
+        self.edits = self.run.edit_protocol().await?;
+        Ok(())
+    }
     fn can_read(&self, _: f64) -> bool {
         self.can_digest(&self.source)
     }
@@ -159,6 +163,7 @@ impl EventHost for Run {
                 let io = LocalIo {
                     run: self.clone(),
                     source,
+                    edits: sync_runtime::realtime::LocalEdits::new(None),
                     stages: LocalStages::new(self.live.stages.as_ref(), local::now),
                     store: store.clone(),
                 };

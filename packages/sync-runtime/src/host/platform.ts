@@ -43,6 +43,7 @@ export interface SyncEngineDeps extends SyncAccess {
   vaultConfigSource: SyncVaultConfigSource;
   changeSource: SyncChangeSource;
   getConfigDir: () => string;
+  readDeployment?: (base: string) => Promise<"v2" | "v3" | "unknown">;
   confirmDeployment?: (base: string, observed: "v2" | "v3") => Promise<"v2" | "v3">;
   clientInfo?: { type: "obsidian-plugin" | "cli"; version: string };
   createWebSocket?: WebSocketFactory["create"];

@@ -24,6 +24,7 @@ struct Store {
     locked: Cell<bool>,
     reads: Cell<usize>,
     delay_delete: bool,
+    offline: Cell<bool>,
 }
 impl Default for Store {
     fn default() -> Self {
@@ -34,6 +35,7 @@ impl Default for Store {
             locked: Cell::default(),
             reads: Cell::default(),
             delay_delete: false,
+            offline: Cell::default(),
         }
     }
 }
@@ -84,6 +86,9 @@ impl Paths for Store {
     }
 }
 impl Events for Store {
+    fn protect_legacy(&self) -> bool {
+        self.offline.get()
+    }
     async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
         Ok(store::local_at(&self.tables, path).await.unwrap())
     }
@@ -167,6 +172,26 @@ fn write(hash: &str, mtime: f64, old: Option<&str>, during_pull: bool) -> Event 
 }
 fn run(s: &Store, path: &str, event: Event) -> Result<bool> {
     record(s, path, event, &|| Ok(())).now_or_never().unwrap()
+}
+
+#[test]
+fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
+    let s = synced();
+    run(&s, "a.md", write("submitted", 20., None, false)).unwrap();
+    let before = s.tables.get("a").unwrap().pending().unwrap();
+    let result = record(&s, "a.md", delete(), &|| {
+        s.offline.set(true);
+        Ok(())
+    })
+    .now_or_never()
+    .unwrap();
+    assert_eq!(result, Ok(true));
+    let pending = s.tables.get("a").unwrap().pending().unwrap();
+    assert!(pending.deleted_after_v2);
+    assert_eq!(pending.mutation_id, before.mutation_id);
+    assert_eq!(pending.encrypted_metadata, before.encrypted_metadata);
+    run(&s, "a.md", write("recreated", 21., None, false)).unwrap();
+    assert_eq!(s.tables.get("a").unwrap().pending().unwrap(), before);
 }
 
 #[test]

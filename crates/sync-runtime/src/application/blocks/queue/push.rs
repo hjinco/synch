@@ -120,8 +120,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         progress.total_entries -= 1;
                         continue;
                     };
-                    let seq = match completed {
-                        Ok(Publication::Sent(seq)) => seq,
+                    let (seq, op) = match completed {
+                        Ok(Publication::Sent(seq, op)) => (seq, op),
                         Ok(Publication::Recovered) => {
                             // An old acknowledgement isn't a new write.
                             progress.total_entries -= 1;
@@ -162,7 +162,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         },
                     };
                     checkpoint.acknowledge(seq);
-                    result.files_deleted += usize::from(p.op == Operation::Delete);
+                    result.files_deleted += usize::from(op == Operation::Delete);
                     progress.completed_entries += 1;
                     (self.report)(progress)?;
                     // An edit during acknowledgement may have queued another revision.
@@ -272,10 +272,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         .ok_or_else(|| H::invalid("Missing upload length"))?
                 } else {
                     self.blocks.admit(path, true).await?;
-                    let Some(size) = self.blocks.host.verification_size(path).await? else {
-                        continue;
-                    };
-                    size
+                    match self.blocks.host.verification_size(path).await? {
+                        Some(size) => size,
+                        // The upgrade lookup can settle a deleted create without
+                        // any file bytes. Recheck absence and ownership under lock.
+                        None if pending.deleted_after_v2 => 0,
+                        None => continue,
+                    }
                 };
                 // Only new names can collide with another deferred ID.
                 // Load the claims at most once for this drain, and never

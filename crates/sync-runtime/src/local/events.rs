@@ -106,23 +106,36 @@ pub(super) async fn record<E: Events>(
     event: Event,
     check: &dyn Fn() -> Result<(), E::Error>,
 ) -> Result<bool, E::Error> {
-    let (op, queued) = match plan(io, path, event).await? {
+    let protected = io.protect_legacy();
+    let mut recording = plan(io, path, &event, protected).await?;
+    // Losing the socket cannot discard a delete event. Re-plan once under
+    // the same path locks, conservatively retaining any prior dispatch.
+    check()?;
+    if !protected && io.protect_legacy() {
+        recording = plan(io, path, &event, true).await?;
+        check()?;
+    }
+    let (op, queued) = match recording {
         Recording::Ignore => return Ok(false),
         Recording::Pending => return Ok(true),
         Recording::Local(op) => (op, false),
         Recording::Queue(op) => (op, true),
     };
-    check()?;
     io.commit(op).await?;
     Ok(queued)
 }
 
 enum Base {
-    Pending,
+    Pending(Recording),
     Editable(Option<Row>),
 }
 
-async fn edit_base<E: Events>(io: &E, id: &str) -> Result<Base, E::Error> {
+async fn edit_base<E: Events>(
+    io: &E,
+    id: &str,
+    delete_path: Option<&str>,
+    protected: bool,
+) -> Result<Base, E::Error> {
     let state = io.query(read::state(id.into())).await?;
     if state
         .as_ref()
@@ -130,20 +143,38 @@ async fn edit_base<E: Events>(io: &E, id: &str) -> Result<Base, E::Error> {
     {
         return Err(E::invalid("Unresolved v3 revision"));
     }
-    if io.protect_legacy()
-        && state
-            .as_ref()
-            .is_some_and(|s| s.dirty.as_ref().is_some_and(|p| p.v3.is_none()))
+    if protected
+        && let Some(s) = &state
+        && let Some(p) = s.dirty.as_ref().filter(|p| p.v3.is_none() && !p.queued_v2)
     {
-        return Ok(Base::Pending);
+        // Keep the exact request for echo verification. A missing file alone
+        // cannot authorize a follow-up deletion after an accepted upsert.
+        let deleted = delete_path.is_some();
+        if p.op == Operation::Upsert
+            && p.deleted_after_v2 != deleted
+            && delete_path
+                .is_none_or(|path| s.local.as_ref().and_then(|l| l.path.as_deref()) == Some(path))
+        {
+            return Ok(Base::Pending(Recording::Queue(Op::FollowV2 {
+                entry: id.into(),
+                mutation: p.mutation_id.clone(),
+                deleted,
+            })));
+        }
+        return Ok(Base::Pending(Recording::Pending));
     }
     Ok(Base::Editable(state.and_then(|s| s.remote).map(Into::into)))
 }
 
-async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, E::Error> {
+async fn plan<E: Events>(
+    io: &E,
+    path: &str,
+    event: &Event,
+    protected: bool,
+) -> Result<Recording, E::Error> {
     let (hash, stat, old, pull) = match event {
         Event::Delete { local_only } => {
-            let id = if local_only {
+            let id = if *local_only {
                 io.local_at(path).await?.map(|r| r.entry_id)
             } else {
                 visible(io, path).await?
@@ -151,8 +182,9 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
             let Some(id) = id else {
                 return Ok(Recording::Ignore);
             };
-            let Base::Editable(base) = edit_base(io, &id).await? else {
-                return Ok(Recording::Pending);
+            let base = match edit_base(io, &id, Some(path), protected).await? {
+                Base::Pending(result) => return Ok(result),
+                Base::Editable(base) => base,
             };
             if !server_backed(base.as_ref()) {
                 return Ok(Recording::Local(Op::Delete(id)));
@@ -173,7 +205,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
             stat,
             old_path,
             during_pull,
-        } => (hash, stat, old_path, during_pull),
+        } => (hash, *stat, old_path, *during_pull),
     };
     let (existing, source) = owner(io, path, old.as_deref(), pull).await?;
     let owner_id = match &existing {
@@ -182,8 +214,9 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     };
     let (id, base) = match owner_id {
         Some(id) => {
-            let Base::Editable(base) = edit_base(io, &id).await? else {
-                return Ok(Recording::Pending);
+            let base = match edit_base(io, &id, None, protected).await? {
+                Base::Pending(result) => return Ok(result),
+                Base::Editable(base) => base,
             };
             (id, base)
         }
@@ -191,12 +224,12 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     };
     let rename = matches!(source, Source::Rename);
     if let Some(row) = existing.as_ref()
-        && row.matches_hash(&hash)
+        && row.matches_hash(hash)
         && (!rename || row.path.as_deref() == Some(path))
         && io
             .query(read::dirty(id.clone()))
             .await?
-            .is_none_or(|p| p.op == Operation::Upsert && p.hash.as_ref() == Some(&hash))
+            .is_none_or(|p| p.op == Operation::Upsert && p.hash.as_ref() == Some(hash))
     {
         if let Some(stat) = stat
             && !row.matches_stat(stat)
@@ -220,7 +253,7 @@ async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, 
     let require_base_blob = !matches!(source, Source::Pull) && requires_base(path, base.as_ref());
     let edit = Edit::Upsert {
         local_path: path,
-        hash: &hash,
+        hash,
         previous: existing.as_ref(),
         stat,
     };

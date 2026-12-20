@@ -60,6 +60,7 @@ impl sync_runtime::operations::ScanHost for Run {
             sync_resources::memory::LocalStages::new(self.live.stages.as_ref(), js_sys::Date::now);
         options.concurrency = stages.scan_width(options.concurrency);
         Ok((options, async move || {
+            let protocol = self.edit_protocol().await?;
             let listing = stages
                 .disk(async |hold| {
                     Ok(crate::platform::wait_held(scan.list(), hold)
@@ -73,7 +74,7 @@ impl sync_runtime::operations::ScanHost for Run {
                 cipher.clone(),
                 &self.live.budget,
             )
-            .with_source(listing, stages.clone(), self.engine.active_protocol()))
+            .with_source(listing, stages.clone(), self.engine.clone(), protocol))
         }))
     }
     fn stale_listing(&self, error: &JsValue) -> bool {

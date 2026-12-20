@@ -14,6 +14,7 @@
 
 ## Changed
 
+- After a restart, Synch uses the last confirmed server version to scan files and queue offline edits before reconnecting.
 - After your server upgrades to v3, Synch remembers the upgrade across restarts and pauses sync if the server reports an older version.
 - Synch prepares new files in parallel during the initial scan and gives Obsidian more time to respond when scanning large vaults.
 - The conflicts pane checks large vaults for conflict copies faster.

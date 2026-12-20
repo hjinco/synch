@@ -38,6 +38,10 @@ pub enum FileRead {
 pub trait Observer: Events {
     /// Held across path admission, retries and the final entry update.
     type Reservation;
+    /// Load local admission policy after registering deletes, before reserving bytes.
+    async fn prepare_local(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
     fn can_read(&self, _minimum: f64) -> bool {
         true
     }
@@ -137,7 +141,7 @@ pub struct Observation<'a, E> {
 pub fn observe<I: Observer, S: Store<Error = I::Error>>(
     state: Coordinator,
     store: S,
-    io: I,
+    mut io: I,
     path: String,
     change: Change,
     observation: Observation<'_, I::Error>,
@@ -174,6 +178,10 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         }
     };
     async move {
+        if !matches!(admission, Admission::Skip(_)) {
+            io.prepare_local().await?;
+            check()?;
+        }
         let (p, _guard, _reservation, event) = match admission {
             Admission::Skip(outcome) => return Ok(outcome),
             Admission::Ready(p, request) => {
