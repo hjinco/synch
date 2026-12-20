@@ -1,3 +1,4 @@
+import type { StorageStatusSnapshot } from "../../domain/vault-health/state";
 import type { ReservationCheck } from "./publications";
 import type { MetadataBudget } from "../vault/metadata-budget";
 import { V3_UPLOAD_IDLE_MS, type StoredObject } from "../../domain/blobs/v3-objects";
@@ -15,6 +16,7 @@ export type TransferStores = Pick<CoordinatorStores,
 
 export type Context = {
 	stores: TransferStores;
+	quota: StorageStatusSnapshot;
 	budget?: MetadataBudget;
 	author: EntrySession;
 	now: number;
@@ -103,8 +105,7 @@ export function beginUpload(ctx: Context, plan: UploadPlan, requestHash: Uint8Ar
 		check(writer.expiresAt <= now, "upload_conflict");
 		releaseRootPin(stores, writer.transferId, now, "upload");
 	}
-	check(uploads.insert(input), "upload_conflict");
-	reserveObjectRoot(stores, transferId, root, plan.reuseRoot ? "reuse" : "new", now, ctx.newId, plan.checksum);
+	reserveObjectRoot(ctx, input, root, plan.reuseRoot ? "reuse" : "new", now, ctx.newId, plan.checksum);
 	ctx.budget?.verify(author.vaultId);
 	return reservation(requireActive(ctx, transferId), true);
 }
@@ -117,7 +118,7 @@ export function renewUpload(ctx: Context, transferId: string) {
 	const current = requireActive(ctx, transferId);
 	const expiresAt = Math.max(current.upload.expiresAt, ctx.now + V3_UPLOAD_IDLE_MS);
 	// The earlier alarm rechecks the database before scheduling its next pass.
-	ctx.stores.uploads.renew(transferId, expiresAt);
+	if (expiresAt > current.upload.expiresAt) ctx.stores.uploads.renew(transferId, expiresAt);
 	return { ...summary(current), expiresAt };
 }
 

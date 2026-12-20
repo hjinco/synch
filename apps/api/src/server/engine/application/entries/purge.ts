@@ -13,8 +13,9 @@ export async function purgeEntries(
 	now: number,
 ) {
 	const results = unitOfWork.run(stores => {
-		if (stores.state.readVaultId() !== vaultId) throw new SyncCoordinatorApplicationError("vault_mismatch");
-		if (stores.state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
+		const session = stores.state.readSessionState();
+		if (session?.vaultId !== vaultId) throw new SyncCoordinatorApplicationError("vault_mismatch");
+		if (session.syncPausedAt !== null) throw new SyncCoordinatorApplicationError("sync_paused");
 
 		const outcomes = input.entries.map(({ entryId, revision }): PurgeDeletedEntryBatchResult => {
 			const decision = decideDeletedEntryPurge({

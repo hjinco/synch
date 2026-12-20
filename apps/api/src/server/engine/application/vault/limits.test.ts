@@ -18,7 +18,7 @@ describe("refreshStoredVaultPolicy", () => {
 
 		await expect(service.refreshStoredVaultPolicy(limits)).resolves.toEqual({ applied: true });
 
-		expect(sqlite.cursorStore.readVersionHistoryRetentionDays()).toBe(90);
+		expect(sqlite.cursorStore.readSessionState()?.versionHistoryRetentionDays).toBe(90);
 		expect(socketGateway.broadcastPolicyUpdated).toHaveBeenCalledOnce();
 		expect(healthService.scheduleSummaryFlush).toHaveBeenCalledOnce();
 	});

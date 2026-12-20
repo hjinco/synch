@@ -8,7 +8,9 @@ import type { V3Mutation, V3Rejected } from "../../domain/replication/v3-mutatio
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import type { Upload } from "../ports/upload-store";
 
-type Stores = Pick<CoordinatorStores, "uploads" | "versions" | "blobs">;
+type Stores = Pick<CoordinatorStores, "uploads" | "versions"> & {
+	blobs: Pick<CoordinatorStores["blobs"], "readBlob">;
+};
 
 type Publication = {
 	status: "ready";

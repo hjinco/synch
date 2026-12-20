@@ -48,6 +48,7 @@ function owned({ stores, author }: Context, { readId, rootId }: ManifestRead) {
 
 function renew({ stores, now }: Context, lease: ReadLease) {
 	const expiresAt = Math.max(lease.expiresAt, now + READ_LEASE_MS);
+	if (expiresAt === lease.expiresAt) return expiresAt;
 	check(stores.leases.renewRead(lease.readId, expiresAt, now), "read_expired");
 	// The earlier durable alarm will recompute the next expiry.
 	return expiresAt;

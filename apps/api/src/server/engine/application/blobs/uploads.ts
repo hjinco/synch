@@ -38,8 +38,8 @@ export function createBlobOperations(deps: Dependencies) {
 			const deadline = now + deps.blobGracePeriodMs;
 			return deps.unitOfWork.run(stores => {
 				if (deps.activity.isClosed) throw new SyncCoordinatorApplicationError("not_found");
-				assertVault(vaultId, stores.state);
-				const decision = stageBlobRecord(stores, blobId, sizeBytes, now, deadline);
+				const session = assertVault(vaultId, stores.state);
+				const decision = stageBlobRecord(stores, blobId, sizeBytes, now, deadline, session);
 				if (decision.kind !== "staged") return decision;
 				const wake = stores.maintenance.enqueueEarlier("blob_gc", deadline, now);
 				return { kind: "staged" as const, wake };
@@ -70,21 +70,22 @@ export function createBlobOperations(deps: Dependencies) {
 	}
 
 	function assertVault(vaultId: string, state = deps.unitOfWork.stores.state) {
-		const stored = state.readVaultId();
+		const stored = state.readSessionState();
 		if (stored === null) {
 			throw new SyncCoordinatorApplicationError("sync_state_uninitialized", {
 				message: "vault sync state is not initialized",
 			});
 		}
-		if (stored !== vaultId) {
-			throw new SyncCoordinatorApplicationError("vault_mismatch");
-		}
+		if (stored.vaultId !== vaultId) throw new SyncCoordinatorApplicationError("vault_mismatch");
+		return stored;
 	}
 
 	function canRead(vaultId: string, blobId: string) {
 		const stores = deps.unitOfWork.stores;
-		if (deps.activity.isClosed || stores.state.readVaultId() !== vaultId) return false;
-		if (stores.state.readSyncPause()) throw syncPausedError();
+		if (deps.activity.isClosed) return false;
+		const session = stores.state.readSessionState();
+		if (session?.vaultId !== vaultId) return false;
+		if (session.syncPausedAt !== null) throw syncPausedError();
 		return canReadBlob(stores, blobId, deps.now());
 	}
 
@@ -100,8 +101,8 @@ export function createBlobOperations(deps: Dependencies) {
 	async function deleteBlob(token: string | null | undefined, vaultId: string, blobId: string) {
 		await deps.syncTokenService.verifySyncToken(token, vaultId);
 		deps.unitOfWork.run(stores => {
-			assertVault(vaultId, stores.state);
-			if (stores.state.readSyncPause()) throw syncPausedError();
+			const session = assertVault(vaultId, stores.state);
+			if (session.syncPausedAt !== null) throw syncPausedError();
 			enqueueBlobDeletion(stores, blobId, deps.now());
 		});
 		await deps.gc.wake(vaultId);
@@ -127,14 +128,16 @@ export function stageBlobRecord(
 	sizeBytes: number,
 	now: number,
 	deleteAfter: number,
+	session = stores.state.readSessionState(),
 ) {
-	const pause = stores.state.readSyncPause();
-	if (pause) return { kind: "sync_paused", reason: pause.reason } as const;
+	if (!session) throw new SyncCoordinatorApplicationError("sync_state_uninitialized");
+	if (session.syncPausedAt !== null) {
+		return { kind: "sync_paused", reason: session.syncPauseReason ?? "vault sync paused" } as const;
+	}
 	const blob = stores.blobs.readBlob(blobId);
 	if (blob && (blob.kind !== "whole" || blob.ioUntil !== null)) {
 		return { kind: "rejected", code: "blob_already_live", sizeBytes } as const;
 	}
-	const limits = stores.state.readVaultLimits();
 	const decision = decideV2BlobStage({
 		blobId,
 		sizeBytes,
@@ -142,11 +145,8 @@ export function stageBlobRecord(
 		staleAfterMs: STAGED_BLOB_STALE_MS,
 		existing: blob,
 		isPinned: blob ? isBlobPinned(stores.blobReferences.read(blobId, now)) : false,
-		storage: {
-			storageUsedBytes: stores.state.readStorageUsedBytes(),
-			storageLimitBytes: limits.storageLimitBytes,
-		},
-		maxFileSizeBytes: limits.maxFileSizeBytes,
+		storage: session,
+		maxFileSizeBytes: session.maxFileSizeBytes,
 	});
 	if (decision.kind === "sync_paused") stores.state.pauseSync(now, decision.reason);
 	if (decision.kind === "staged") {

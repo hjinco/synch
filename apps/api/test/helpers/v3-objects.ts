@@ -1,5 +1,4 @@
 import { Buffer } from "node:buffer";
-import { transfers } from "../../src/server/db/do";
 import type { CoordinatorStorageHandle } from "../../src/server/engine";
 import { SqliteCoordinatorUnitOfWork } from "../../src/server/engine/adapters/sqlite/unit-of-work";
 import { attachObjectBatch, confirmObject, ownedPage, releaseRootPin, reserveObjectRoot } from "../../src/server/engine/application/blobs/v3-objects";
@@ -16,12 +15,11 @@ export function objectFixture(handle: CoordinatorStorageHandle, clock: { now(): 
 	) {
 		const transferId = newId();
 		const rootGeneration = work.run(stores => {
-			handle.db.insert(transfers).values({
+			return reserveObjectRoot({ stores, quota: stores.state.readSessionState()! }, {
 				transferId, entryId, rootId, memberKind, expectedMembers, expiresAt,
-				direction: "upload", phase: "open", userId: "user", localVaultId: testId("device"),
+				userId: "user", localVaultId: testId("device"),
 				mutationId: newId(), requestHash: Buffer.alloc(32), baseRevision: 1,
-			}).run();
-			return reserveObjectRoot(stores, transferId, {
+			}, {
 				blobId: rootId, kind: memberKind ? "manifest" : "block", sizeBytes: 64,
 			}, reuse ? "reuse" : "new", clock.now(), newId);
 		});
@@ -30,7 +28,7 @@ export function objectFixture(handle: CoordinatorStorageHandle, clock: { now(): 
 				const upload = stores.uploads.read(transferId)!;
 				const root = stores.objects.read(rootId)!;
 				const page = parentId === rootId ? null : ownedPage(stores.objects, upload, parentId);
-				attachObjectBatch(stores, { transferId, parentId, children, batch }, clock.now(), newId, { upload, root, page });
+				attachObjectBatch({ stores, quota: stores.state.readSessionState()! }, { transferId, parentId, children, batch }, clock.now(), newId, { upload, root, page });
 			});
 		}
 		function confirm(blobId: string, generation = read(blobId)!.storageGeneration) {

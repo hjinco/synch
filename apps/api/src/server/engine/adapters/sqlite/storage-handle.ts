@@ -18,3 +18,14 @@ export interface CoordinatorStorageHandle {
 		...bindings: unknown[]
 	): CoordinatorSqlCursor<T>;
 }
+
+/** Count direct changes without materializing RETURNING rows on Durable SQLite.
+ * Both calls must run synchronously on the same connection. */
+export function runChanges(handle: CoordinatorStorageHandle, statement: { run(): unknown }): number {
+	const result = statement.run();
+	// better-sqlite3 already returns the count. Drizzle's Durable driver returns void.
+	if (result && typeof result === "object" && "changes" in result && typeof result.changes === "number") {
+		return result.changes;
+	}
+	return handle.exec<{ n: number }>("SELECT changes() AS n").one().n;
+}

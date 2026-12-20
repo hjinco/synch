@@ -7,7 +7,9 @@ import {
 } from "../../domain/blobs/access-policy";
 import type { Mutation } from "../../domain/replication/types";
 
-type Stores = Pick<CoordinatorStores, "blobs" | "blobReferences">;
+type Stores = Pick<CoordinatorStores, "blobReferences"> & {
+	blobs: Pick<CoordinatorStores["blobs"], "readBlob">;
+};
 
 export type BlobExists = (vaultId: string, blobId: string) => Promise<boolean>;
 

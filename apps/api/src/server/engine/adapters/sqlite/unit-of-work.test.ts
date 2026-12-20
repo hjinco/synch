@@ -200,7 +200,8 @@ describe("coordinator unit of work", () => {
 		expect(Math.max(...statements.map(s => s.params.length))).toBeLessThanOrEqual(100);
 		const details = queryPlan();
 		expect(details).toContain("idx_transfer_ttl");
-		expect(details).toContain("idx_transfer_root");
+		expect(details).toContain("idx_one_writer");
+		expect(details).toContain("idx_read_transfer_root");
 		expect(details).toContain("idx_members_child");
 		expect(details).toContain("idx_receipt_expiry");
 		expect(details).toMatch(/SEARCH object_members USING PRIMARY KEY .parent_id=/);
@@ -298,7 +299,7 @@ describe("coordinator unit of work", () => {
 		const details = queryPlan();
 		expect(details).toContain("idx_active_upload_mutation");
 		expect(details).toContain("idx_entry_versions_revision");
-		expect(details).toMatch(/idx_(one_writer|transfer_root)/);
+		expect(details).toContain("idx_one_writer");
 		expect(details).toContain("idx_members_child");
 		expect(details).toMatch(/SEARCH object_members USING PRIMARY KEY \(parent_id=\? AND declaration_batch=\?/);
 		expect(details).not.toMatch(/SCAN (blobs|object_members|transfers|mutation_receipts)\b|USE TEMP B-TREE/);
@@ -357,7 +358,7 @@ describe("coordinator unit of work", () => {
 		expect(unitOfWork.stores.state.readStorageUsedBytes()).toBe(25);
 	});
 
-	it("reports version conflicts without overwriting the first snapshot in a bucket", async () => {
+	it("ignores an occupied history bucket but rejects a version ID collision in another bucket", async () => {
 		const { unitOfWork } = await createSqliteCoordinator();
 		unitOfWork.run((stores) => {
 			expect(stores.versions.insertEntryVersion(version)).toBe(true);
@@ -368,9 +369,8 @@ describe("coordinator unit of work", () => {
 					encryptedMetadata: "later",
 				}),
 			).toBe(false);
-			expect(
-				stores.versions.insertEntryVersion({ ...version, bucketStartMs: 1000 }),
-			).toBe(false);
+			expect(() => stores.versions.insertEntryVersion({ ...version, bucketStartMs: 1000 }))
+				.toThrow(/UNIQUE constraint failed/);
 		});
 		expect(
 			unitOfWork.stores.versions.listEntryVersions(testId("entry"), null, 0, 10),

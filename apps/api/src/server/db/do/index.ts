@@ -238,7 +238,10 @@ export const transfers = sqliteTable("transfers", {
 		${table.phase} NOT IN ('sealed', 'committed') OR
 		(${table.declaredMembers} = ${table.expectedMembers} AND ${table.missingCount} = 0)`),
 	index("idx_transfer_ttl").on(table.phase, table.expiresAt, table.transferId),
-	index("idx_transfer_root").on(table.rootId, table.phase, table.expiresAt),
+	// The unique writer index already covers upload pins. Only downloads
+	// need a separate root lookup, even when many readers share a revision.
+	index("idx_read_transfer_root").on(table.rootId, table.expiresAt)
+		.where(sql`${table.direction} = 'read' AND ${table.phase} IN ('open', 'sealed')`),
 	uniqueIndex("idx_one_writer").on(table.rootId)
 		.where(sql`${table.direction} = 'upload' AND ${table.phase} IN ('open', 'sealed')`),
 	uniqueIndex("idx_active_upload_mutation").on(table.localVaultId, table.mutationId)

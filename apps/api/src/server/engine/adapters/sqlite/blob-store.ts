@@ -6,7 +6,7 @@ import { V3_DELETE_GRACE_MS } from "../../domain/blobs/gc-policy";
 import { retireUnpinnedObjects } from "./retire-objects";
 import { pageState } from "./blob-collectability";
 import { currentBlobReference, lastHistoryExpiry, noObjectPins, retainedBlobReference } from "./blob-reference-facts";
-import type { CoordinatorStorageHandle } from "./storage-handle";
+import { runChanges, type CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorBlobStore implements BlobStore {
 	constructor(private readonly handle: CoordinatorStorageHandle) {}
@@ -48,12 +48,11 @@ export class CoordinatorBlobStore implements BlobStore {
 		state: BlobState,
 		deleteAfter: number | null,
 	): void {
-		const saved = this.handle.db
+		const update = this.handle.db
 			.update(doSchema.blobs)
 			.set({ state, deleteAfter })
-			.where(and(eq(doSchema.blobs.blobId, blobId), eq(doSchema.blobs.kind, "whole")))
-			.returning({ state: doSchema.blobs.state }).get();
-		if (saved?.state !== state) throw new Error("Could not persist whole blob state");
+			.where(and(eq(doSchema.blobs.blobId, blobId), eq(doSchema.blobs.kind, "whole")));
+		if (runChanges(this.handle, update) !== 1) throw new Error("Could not persist whole blob state");
 	}
 	listStaleStagedBlobs(uploadedBefore: number, limit: number): BlobRow[] {
 		return this.handle.db

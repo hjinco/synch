@@ -102,6 +102,24 @@ it("keeps a shared page intact through parent expiry and revives its whole subtr
 	expect(db.select().from(blobs).all()).toEqual([]);
 });
 
+it("skips unchanged transfer counters on block reuse but still extends an older deadline", async () => {
+	const { start, clock, handle, work } = await fixture();
+	const upload = start(m, "page", 2);
+	upload.attach(m, [page(p, 2), page(q, 2)]);
+	const ids = [b, testId("shared-second")].sort();
+	upload.attach(p, ids.map(id => block(id)));
+	handle.exec(`CREATE TRIGGER reject_noop BEFORE UPDATE ON transfers
+		WHEN OLD.declared_members = NEW.declared_members AND OLD.missing_count = NEW.missing_count
+			AND OLD.phase = NEW.phase AND OLD.expires_at = NEW.expires_at
+		BEGIN SELECT RAISE(ABORT, 'redundant transfer update'); END`);
+	upload.attach(q, [block(ids[0], "reuse")]);
+	clock.advanceTo(clock.now() + 1);
+	upload.attach(q, [block(ids[1], "reuse")], 1);
+	expect(work.stores.uploads.read(upload.transferId)).toMatchObject({
+		declaredMembers: 2, missingCount: 5, expiresAt: clock.now() + V3_UPLOAD_IDLE_MS,
+	});
+});
+
 it("charges a staged block once across two pages, freezes confirmed pages and fences other uploads", async () => {
 	const { start, usage, db, read } = await fixture();
 	const first = start(m, "page", 2);

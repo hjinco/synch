@@ -5,7 +5,7 @@ import type {
 	MutationHead,
 } from "../../domain/replication/revision";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, lte, sql } from "drizzle-orm";
-import { compareIds, idBatches } from "./id-batches";
+import { compareIds, idBatches, lookupBatches } from "./id-batches";
 
 import * as doSchema from "../../../db/do";
 import type { DeletedEntryPageCursor, EntryStatePageCursor } from "../../domain/replication/types";
@@ -13,7 +13,7 @@ import type {
 	DeletedEntry,
 	EntryState,
 } from "../../domain/replication/projections";
-import type { CoordinatorStorageHandle } from "./storage-handle";
+import { runChanges, type CoordinatorStorageHandle } from "./storage-handle";
 
 function stateFilter(since: number, target: number, after: EntryStatePageCursor | null, ids?: string[]) {
 	const { entries } = doSchema;
@@ -105,53 +105,53 @@ export class CoordinatorEntryStore {
 
 	readMutationHeads(entryIds: readonly string[]): MutationHead[] {
 		const { entries } = doSchema;
-		return idBatches(entryIds).flatMap(ids => this.handle.db.select({
+		const lookup = (id: string) => this.handle.db.select({
 			entryId: entries.entryId,
 			revision: entries.revision,
 			updatedSeq: entries.updatedSeq,
 			lastMutationId: entries.lastMutationId,
-		})
-			.from(entries)
-			.where(inArray(entries.entryId, ids))
-			.all());
+		}).from(entries).where(eq(entries.entryId, id));
+		return lookupBatches(entryIds, lookup).flatMap(query => query.all());
+	}
+
+	readEntries(entryIds: readonly string[]): CurrentEntry[] {
+		const { entries } = doSchema;
+		const lookup = (id: string) => this.handle.db.select({
+			entryId: entries.entryId,
+			revision: entries.revision,
+			blobId: entries.blobId,
+			encryptedMetadata: entries.encryptedMetadata,
+			deleted: entries.deleted,
+			updatedSeq: entries.updatedSeq,
+			lastMutationId: entries.lastMutationId,
+		}).from(entries).where(eq(entries.entryId, id));
+		return lookupBatches(entryIds, lookup).flatMap(query => query.all())
+			.map(row => ({ ...row, deleted: Boolean(row.deleted) }));
 	}
 
 	readEntry(entryId: string): CurrentEntry | null {
-		const row = this.handle.db
-			.select({
-				entryId: doSchema.entries.entryId,
-				revision: doSchema.entries.revision,
-				blobId: doSchema.entries.blobId,
-				encryptedMetadata: doSchema.entries.encryptedMetadata,
-				deleted: doSchema.entries.deleted,
-				updatedSeq: doSchema.entries.updatedSeq,
-				lastMutationId: doSchema.entries.lastMutationId,
-			})
-			.from(doSchema.entries)
-			.where(eq(doSchema.entries.entryId, entryId))
-			.limit(1)
-			.get();
-
-		return row
-			? {
-					entryId: row.entryId,
-					revision: Number(row.revision),
-					blobId: row.blobId,
-					encryptedMetadata: row.encryptedMetadata,
-					deleted: Number(row.deleted) !== 0,
-					updatedSeq: Number(row.updatedSeq),
-					lastMutationId: row.lastMutationId,
-				}
-			: null;
+		return this.readEntries([entryId])[0] ?? null;
 	}
+
 	upsertEntry(input: CommittedEntry): void {
 		const { entryId, deleted, ...revision } = input;
 		const values = { ...revision, deleted: deleted ? 1 : 0 };
-		const saved = this.handle.db
+		const insert = this.handle.db
 			.insert(doSchema.entries)
 			.values({ entryId, ...values })
-			.onConflictDoUpdate({ target: doSchema.entries.entryId, set: values })
-			.returning({ revision: doSchema.entries.revision }).get();
-		if (saved?.revision !== input.revision) throw new Error("Could not persist entry revision");
+			.onConflictDoUpdate({ target: doSchema.entries.entryId, set: values });
+		if (runChanges(this.handle, insert) !== 1) throw new Error("Could not persist entry revision");
+	}
+
+	updateMetadata(input: CommittedEntry): void {
+		const { entries } = doSchema;
+		// Keep the blob index untouched for renames and other metadata-only edits.
+		const update = this.handle.db.update(entries).set({
+			revision: input.revision, encryptedMetadata: input.encryptedMetadata,
+			updatedSeq: input.updatedSeq, updatedAt: input.updatedAt,
+			updatedByUserId: input.updatedByUserId, updatedByLocalVaultId: input.updatedByLocalVaultId,
+			lastMutationId: input.lastMutationId,
+		}).where(eq(entries.entryId, input.entryId));
+		if (runChanges(this.handle, update) !== 1) throw new Error("Could not persist entry revision");
 	}
 }

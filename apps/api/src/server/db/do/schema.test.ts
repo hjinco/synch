@@ -104,7 +104,10 @@ it("seeks shared parents, resume cursors, exact revisions and cleanup deadlines 
 		[`SELECT 1 FROM entry_versions WHERE entry_id = ? AND source_revision = ? AND blob_id = ?
 			AND expires_at > ? LIMIT 1`, "idx_entry_versions_revision"],
 		["SELECT blob_id FROM blobs WHERE io_until <= ? ORDER BY io_until, blob_id LIMIT 100", "idx_blobs_pending_io"],
-		["SELECT 1 FROM transfers WHERE root_id = ? AND phase = ? AND expires_at > ? LIMIT 1", "idx_transfer_root"],
+		[`SELECT 1 FROM transfers WHERE root_id = ? AND direction = 'read'
+			AND phase IN ('open','sealed') AND expires_at > ? LIMIT 1`, "idx_read_transfer_root"],
+		[`SELECT 1 FROM transfers WHERE root_id = ? AND direction = 'upload'
+			AND phase IN ('open','sealed') AND expires_at > ? LIMIT 1`, "idx_one_writer"],
 		[`SELECT transfer_id FROM transfers WHERE phase = ? AND expires_at <= ?
 			ORDER BY expires_at, transfer_id LIMIT 100`, "idx_transfer_ttl"],
 	];

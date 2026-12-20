@@ -155,7 +155,7 @@ describe("sqlite backend: mutation commits", () => {
 			{ status: "accepted", cursor: 3 },
 			{ status: "rejected", code: "duplicate_mutation_id" },
 		]);
-		expect(blobReads).toHaveBeenCalledTimes(2);
+		expect(blobReads).toHaveBeenCalledExactlyOnceWith(blobId);
 		expect(mixed.cursor).toBe(3);
 		expect(mixed.broadcastCursor).toBe(3);
 

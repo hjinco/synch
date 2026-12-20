@@ -68,7 +68,7 @@ export function declareMembers(ctx: Context, input: Declaration) {
 			const remaining = direct ? total - upload.declaredMembers - children.length : 0;
 			ctx.budget.declare(ctx.author.vaultId, input, pending + remaining);
 		}
-		attachObjectBatch(stores, input, now, newId, { upload, root, page });
+		attachObjectBatch(ctx, input, now, newId, { upload, root, page });
 		ctx.budget?.verify(ctx.author.vaultId);
 	}
 	const members = stores.objects.batch(parentId, batch).map(uploadMember);

@@ -31,8 +31,8 @@ export function createUploadSessions(deps: Dependencies) {
 
 	function execute<T>(author: EntrySession, action: SessionAction<T>) {
 		return unitOfWork.run(stores => {
-			requireVaultSession(author, stores.state, deps.requireSessionAccess);
-			return action({ stores, author, budget: deps.budget, now: runtime.now(), newId: runtime.newId });
+			const quota = requireVaultSession(author, stores.state, deps.requireSessionAccess);
+			return action({ stores, quota, author, budget: deps.budget, now: runtime.now(), newId: runtime.newId });
 		});
 	}
 

@@ -12,7 +12,7 @@ import type {
 	EntryVersionSummary,
 	RestoreSource,
 } from "../../domain/replication/projections";
-import type { CoordinatorStorageHandle } from "./storage-handle";
+import { runChanges, type CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorEntryVersionStore {
 	constructor(private readonly handle: CoordinatorStorageHandle) {}
@@ -75,8 +75,9 @@ export class CoordinatorEntryVersionStore {
 	}
 
 	insertEntryVersion(input: EntryVersionRecord): boolean {
-		const inserted = this.handle.db
-			.insert(doSchema.entryVersions)
+		const { entryVersions } = doSchema;
+		const insert = this.handle.db
+			.insert(entryVersions)
 			.values({
 				versionId: input.versionId,
 				entryId: input.entryId,
@@ -91,12 +92,13 @@ export class CoordinatorEntryVersionStore {
 				createdByUserId: input.createdByUserId,
 				createdByLocalVaultId: input.createdByLocalVaultId,
 			})
-			.onConflictDoNothing()
-			.returning({ versionId: doSchema.entryVersions.versionId })
-			.get();
-
-		return inserted !== undefined;
+			// A version ID collision does not prove that this bucket has a snapshot.
+			.onConflictDoNothing({
+				target: [entryVersions.entryId, entryVersions.reason, entryVersions.bucketStartMs],
+			});
+		return runChanges(this.handle, insert) === 1;
 	}
+
 	hasRestorableHistory(entryId: string, now: number): boolean {
 		return (
 			this.handle.db

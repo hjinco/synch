@@ -2,7 +2,7 @@ import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { entries, entryVersions, transfers } from "../../../db/do";
 import type { LeaseStore, ReadLease } from "../../application/ports/lease-store";
 import type { RevisionRef } from "../../domain/transfers/download";
-import type { CoordinatorStorageHandle } from "./storage-handle";
+import { runChanges, type CoordinatorStorageHandle } from "./storage-handle";
 
 export class SqliteLeaseStore implements LeaseStore {
 	constructor(private readonly handle: CoordinatorStorageHandle) {}
@@ -35,16 +35,18 @@ export class SqliteLeaseStore implements LeaseStore {
 	}
 
 	insertRead({ readId, revision, ...lease }: ReadLease) {
-		return !!this.handle.db.insert(transfers).values({
+		const insert = this.handle.db.insert(transfers).values({
 			...lease, transferId: readId, baseRevision: revision, direction: "read", phase: "open",
-		}).onConflictDoNothing().returning({ id: transfers.transferId }).get();
+		}).onConflictDoNothing();
+		return runChanges(this.handle, insert) === 1;
 	}
 
 	renewRead(readId: string, expiresAt: number, now: number) {
-		return !!this.handle.db.update(transfers).set({ expiresAt }).where(and(
+		const update = this.handle.db.update(transfers).set({ expiresAt }).where(and(
 			eq(transfers.transferId, readId), eq(transfers.direction, "read"),
 			eq(transfers.phase, "open"), gt(transfers.expiresAt, now),
-		)).returning({ id: transfers.transferId }).get();
+		));
+		return runChanges(this.handle, update) === 1;
 	}
 
 	closePin(transferId: string, now: number, direction: "upload" | "read") {

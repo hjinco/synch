@@ -26,8 +26,10 @@ export interface EntryStore {
 		limit: number,
 	): DeletedEntry[];
 	readMutationHeads(entryIds: readonly string[]): MutationHead[];
+	readEntries(entryIds: readonly string[]): CurrentEntry[];
 	readEntry(entryId: string): CurrentEntry | null;
 	upsertEntry(input: CommittedEntry): void;
+	updateMetadata(input: CommittedEntry): void;
 }
 
 /** Listing filters before pagination. The restore decision checks the stored expiry at request time. */
@@ -42,6 +44,7 @@ export interface EntryVersionStore {
 		entryId: string,
 		versionId: string,
 	): RestoreSource | null;
+	/** Ignore an occupied capture bucket. A conflicting version ID is an error. */
 	insertEntryVersion(input: EntryVersionRecord): boolean;
 	hasRestorableHistory(entryId: string, now: number): boolean;
 	/** Manual purge must release blob references in the same transaction first. */

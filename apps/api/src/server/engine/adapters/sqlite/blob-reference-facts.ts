@@ -1,4 +1,4 @@
-import { and, eq, exists, gt, isNull, max, ne, not, sql } from "drizzle-orm";
+import { type SQL, and, eq, exists, gt, isNull, max, ne, not, or, sql } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/sqlite-core";
 
 import { blobs, entries, entryVersions, objectMembers, transfers } from "../../../db/do";
@@ -53,9 +53,11 @@ export function outgoingEdge() {
 }
 
 export function activeTransfer(now: number) {
-	return exists(query.select({ one: sql`1` }).from(transfers)
-		.where(and(eq(transfers.rootId, blobs.blobId),
+	// Match each partial index exactly. The writer slot is unique per root.
+	const pinned = (direction: SQL) => exists(query.select({ one: sql`1` }).from(transfers)
+		.where(and(eq(transfers.rootId, blobs.blobId), direction,
 			sql`${transfers.phase} IN ('open', 'sealed')`, gt(transfers.expiresAt, now))));
+	return or(pinned(sql`${transfers.direction} = 'upload'`), pinned(sql`${transfers.direction} = 'read'`))!;
 }
 
 export function noObjectPins(now: number) {

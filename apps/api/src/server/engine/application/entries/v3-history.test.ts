@@ -290,3 +290,40 @@ it("keeps the original revision and no restore receipt if promoting the whole wa
 	expect((await f.commit(restore)).results).toMatchObject([{ revision: 3, cursor: 3 }]);
 	expect(f.stores.blobs.readBlob(whole.rootId)).toMatchObject({ state: "live", deleteAfter: null });
 });
+
+it("captures the last pending edit before deletion and never flushes it over the tombstone", async () => {
+	const f = await fixture();
+	await f.createLegacy();
+	const first = metadata("first", 1, whole);
+	const last = metadata("last", 2, whole);
+	const remove = metadata("remove", 3, null);
+	const result = await f.commit(first, last, remove);
+	expect(result.results).toMatchObject([{ revision: 2 }, { revision: 3 }, { revision: 4 }]);
+	expect(f.head()).toMatchObject({ deleted: true, blobId: null, revision: 4 });
+	expect(f.history()).toMatchObject([
+		{ reason: "auto", sourceRevision: 2, encryptedMetadata: first.encryptedMetadata },
+		{ reason: "before_delete", sourceRevision: 3, encryptedMetadata: last.encryptedMetadata },
+	]);
+	expect(await f.commit(remove, last, first)).toEqual({
+		cursor: 4, broadcastCursor: null, results: result.results.toReversed(),
+	});
+});
+
+it.each([
+	["UPDATE OF revision ON entries", "NEW.revision = 12", "entry revision"],
+	["INSERT ON mutation_receipts", "NEW.revision = 12", "mutation receipt"],
+])("rolls back history, pending edits and earlier receipt batches on ignored %s", async (event, condition, message) => {
+	const f = await fixture();
+	await f.createLegacy();
+	const before = f.head();
+	const edits = Array.from({ length: 11 }, (_, i) => metadata("edit-" + i, i + 1, whole));
+	f.sqlite.handle.exec(`CREATE TRIGGER ignore_write BEFORE ${event} WHEN ${condition} BEGIN SELECT RAISE(IGNORE); END`);
+	await expect(f.commit(...edits)).rejects.toThrow(message);
+	expect(f.head()).toEqual(before);
+	expect(f.history()).toEqual([]);
+	expect(f.receipts()).toEqual([]);
+	expect(f.stores.state.currentCursor()).toBe(1);
+	f.sqlite.handle.exec("DROP TRIGGER ignore_write");
+	expect((await f.commit(...edits)).broadcastCursor).toBe(12);
+	expect(f.receipts()).toHaveLength(11);
+});

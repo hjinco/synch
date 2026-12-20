@@ -13,5 +13,6 @@ export type MutationReceipt = {
 
 export interface ReceiptStore {
 	read(localVaultId: string, mutationId: string, now: number): MutationReceipt | null;
-	save(receipt: MutationReceipt, now: number): void;
+	readMany(localVaultId: string, mutationIds: readonly string[], now: number): Map<string, MutationReceipt>;
+	saveMany(receipts: readonly MutationReceipt[], now: number): void;
 }

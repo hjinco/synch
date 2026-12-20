@@ -4,7 +4,9 @@ import {
 	type BlobReferenceChange,
 } from "../../domain/blobs/lifecycle";
 
-type Stores = Pick<CoordinatorStores, "blobs" | "blobReferences">;
+type Stores = Pick<CoordinatorStores, "blobReferences"> & {
+	blobs: Pick<CoordinatorStores["blobs"], "readBlob" | "updateState">;
+};
 
 function applyReferenceChange(
 	stores: Stores,

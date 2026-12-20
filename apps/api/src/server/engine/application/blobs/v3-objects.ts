@@ -6,7 +6,8 @@ import {
 } from "../../domain/blobs/v3-objects";
 import { SyncCoordinatorApplicationError } from "../errors";
 import type { CoordinatorStores } from "../ports/unit-of-work";
-import type { Upload } from "../ports/upload-store";
+import type { StorageStatusSnapshot } from "../../domain/vault-health/state";
+import type { NewUpload, Upload } from "../ports/upload-store";
 import type { ObjectEdge, V3ObjectStore } from "../ports/v3-object-store";
 
 type Stores = Pick<CoordinatorStores, "objects" | "uploads" | "state" | "maintenance">;
@@ -15,14 +16,15 @@ function requireObject(condition: unknown, code = "invalid_object"): asserts con
 	if (!condition) throw new SyncCoordinatorApplicationError(code);
 }
 
-function charge({ state }: Stores, sizeBytes: number) {
+type Reservation = { stores: Stores; quota: StorageStatusSnapshot };
+
+// The session check read usage in this transaction. Charge once per reservation.
+function charge({ stores, quota }: Reservation, sizeBytes: number) {
 	if (!sizeBytes) return;
-	const used = state.readStorageUsedBytes();
-	const { storageLimitBytes } = state.readVaultLimits();
-	const rejected = checkStorageQuota({ storageUsedBytes: used, storageLimitBytes }, sizeBytes);
+	const rejected = checkStorageQuota(quota, sizeBytes);
 	if (rejected) throw new SyncCoordinatorApplicationError(rejected.code, rejected);
-	requireObject(Number.isSafeInteger(used + sizeBytes));
-	state.adjustStorageUsedBytes(sizeBytes);
+	requireObject(Number.isSafeInteger(quota.storageUsedBytes + sizeBytes));
+	stores.state.adjustStorageUsedBytes(sizeBytes);
 }
 
 function requireReuse(
@@ -42,16 +44,19 @@ function allocation(spec: ObjectSpec & { pageMembers?: number }, entryId: string
 
 /** These operations run inside the caller's synchronous unit of work. The
  * transfer layer authenticates and handles replay before making any changes.
- * A newly inserted open upload starts with both counters at zero. */
+ * Insert the initial pin and counters together with the root reservation. */
 export function reserveObjectRoot(
-	stores: Stores, transferId: string, spec: ObjectSpec, intent: "new" | "reuse", now: number, newId: () => string,
+	ctx: Reservation, upload: NewUpload, spec: ObjectSpec, intent: "new" | "reuse", now: number, newId: () => string,
 	checksum?: Uint8Array,
 ) {
+	const { stores } = ctx;
 	const { objects } = stores;
-	const upload = stores.uploads.read(transferId);
-	requireObject(upload?.phase === "open" && upload.expiresAt > now && upload.rootId === spec.blobId, "upload_not_open");
+	requireObject(upload.expiresAt > now && upload.rootId === spec.blobId, "upload_not_open");
 	requireObject(validRoot(spec, upload.memberKind, upload.expectedMembers));
-	requireObject(upload.missingCount === 0 && upload.declaredMembers === 0);
+	const pin = intent === "reuse"
+		? { phase: "sealed", missingCount: 0 } as const
+		: { phase: "open", missingCount: 1 } as const;
+	requireObject(stores.uploads.insert({ ...upload, ...pin }), "upload_conflict");
 	let generation: string;
 	if (intent === "reuse") {
 		const row = objects.read(spec.blobId);
@@ -60,12 +65,10 @@ export function reserveObjectRoot(
 		if (decision.kind === "revive") objects.revive([spec.blobId]);
 		generation = decision.generation;
 		requireObject(objects.countChildren(spec.blobId) === 0);
-		stores.uploads.progress(transferId, { sealBlock: true });
 	} else {
 		generation = newId();
-		charge(stores, spec.sizeBytes);
+		charge(ctx, spec.sizeBytes);
 		requireObject(objects.insert(allocation(spec, upload.entryId, generation), generation, now, checksum), "object_conflict");
-		stores.uploads.progress(transferId, { missing: 1 });
 	}
 	stores.maintenance.enqueueEarlier("blob_gc", upload.expiresAt, now);
 	return generation;
@@ -73,7 +76,8 @@ export function reserveObjectRoot(
 
 // The existing GC wake will recheck the extended deadline. Never shorten a renewal.
 function progressDeadline(upload: Upload, now: number) {
-	return Math.max(upload.expiresAt, now + V3_UPLOAD_IDLE_MS);
+	const deadline = now + V3_UPLOAD_IDLE_MS;
+	return deadline > upload.expiresAt ? deadline : undefined;
 }
 
 function requireStaged(row: StoredObject | null, upload: Upload, rootGeneration: string): asserts row is StoredObject {
@@ -90,12 +94,13 @@ export function ownedPage(objects: V3ObjectStore, upload: Upload, pageId: string
 
 // The caller resolves ownership in this transaction, before deciding whether this is a replay.
 export function attachObjectBatch(
-	stores: Stores,
+	ctx: Reservation,
 	input: { transferId: string; parentId: string; batch: number; children: readonly ChildSpec[] },
 	now: number,
 	newId: () => string,
 	target: { upload: Upload; root: StoredObject; page: StoredObject | null },
 ) {
+	const { stores } = ctx;
 	const { objects } = stores;
 	const { transferId, parentId, children, batch } = input;
 	const { upload, root, page } = target;
@@ -125,7 +130,7 @@ export function attachObjectBatch(
 			reuseIds.push(child.blobId);
 		}
 	}
-	charge(stores, size);
+	charge(ctx, size);
 
 	const existing = objects.readMany(reuseIds);
 	const allocations: Allocation[] = [];

@@ -12,6 +12,11 @@ export type NewUpload = {
 	expiresAt: number;
 };
 
+export type InitialUpload = NewUpload & (
+	| { phase: "open"; missingCount: 1 }
+	| { phase: "sealed"; missingCount: 0 }
+);
+
 export type Upload = NewUpload & {
 	phase: "open" | "sealed" | "committed" | "closed";
 	declaredMembers: number;
@@ -28,10 +33,10 @@ export type UploadProgress = {
 export interface UploadStore {
 	commit(transferId: string, now: number): void;
 	writerForMutation(localVaultId: string, mutationId: string): { transferId: string; expiresAt: number } | null;
-	writerForGeneration(rootGeneration: string): string | null;
+	writerForObject(blobId: string, generation: string, rootGeneration: string): Upload | null;
 	read(transferId: string): Upload | null;
 	writers(input: NewUpload): { transferId: string; expiresAt: number }[];
-	insert(input: NewUpload): boolean;
+	insert(input: InitialUpload): boolean;
 	progress(transferId: string, delta: UploadProgress): void;
 	renew(transferId: string, expiresAt: number): void;
 	seal(transferId: string, expiresAt: number): void;

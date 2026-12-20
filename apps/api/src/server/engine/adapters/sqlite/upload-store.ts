@@ -1,31 +1,38 @@
 import { Buffer } from "node:buffer";
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gt, inArray, sql } from "drizzle-orm";
 import { blobs, objectMembers, transfers } from "../../../db/do";
 import { encodeId } from "../../../db/do/uuid";
-import type { NewUpload, UploadProgress, UploadStore } from "../../application/ports/upload-store";
-import type { CoordinatorStorageHandle } from "./storage-handle";
+import type { InitialUpload, NewUpload, UploadProgress, UploadStore } from "../../application/ports/upload-store";
+import { runChanges, type CoordinatorStorageHandle } from "./storage-handle";
 
 export class SqliteUploadStore implements UploadStore {
 	constructor(private readonly handle: CoordinatorStorageHandle) {}
 
 	commit(transferId: string, now: number) {
-		const updated = this.handle.db.update(transfers).set({ phase: "committed", expiresAt: now })
+		const update = this.handle.db.update(transfers).set({ phase: "committed", expiresAt: now })
 			.where(and(eq(transfers.transferId, transferId), eq(transfers.direction, "upload"),
-				eq(transfers.phase, "sealed"), gt(transfers.expiresAt, now)))
-			.returning({ id: transfers.transferId }).get();
-		if (!updated) throw new Error("Could not complete sealed transfer");
+				eq(transfers.phase, "sealed"), gt(transfers.expiresAt, now)));
+		if (runChanges(this.handle, update) !== 1) throw new Error("Could not complete sealed transfer");
 	}
 
-	writerForGeneration(rootGeneration: string) {
-		return this.handle.db.select({ id: transfers.transferId }).from(blobs)
-			.innerJoin(transfers, eq(transfers.rootId, blobs.blobId))
-			.where(and(eq(blobs.storageGeneration, rootGeneration),
-				sql`${transfers.direction} = 'upload' AND ${transfers.phase} IN ('open', 'sealed')`))
-			.get()?.id ?? null;
+	// Settlement has already checked the generation of the object being written.
+	// Only descendants need a join to resolve the root of their upload.
+	writerForObject(blobId: string, generation: string, rootGeneration: string) {
+		const active = sql`${transfers.direction} = 'upload' AND ${transfers.phase} IN ('open', 'sealed')`;
+		const { db } = this.handle;
+		const row = generation === rootGeneration
+			? db.select().from(transfers).where(and(active, eq(transfers.rootId, blobId))).get()
+			: db.select(getTableColumns(transfers)).from(blobs)
+				.innerJoin(transfers, eq(transfers.rootId, blobs.blobId))
+				.where(and(active, eq(blobs.storageGeneration, rootGeneration))).get();
+		return this.upload(row);
 	}
 
 	read(transferId: string) {
-		const row = this.handle.db.select().from(transfers).where(eq(transfers.transferId, transferId)).get();
+		return this.upload(this.handle.db.select().from(transfers).where(eq(transfers.transferId, transferId)).get());
+	}
+
+	private upload(row: typeof transfers.$inferSelect | undefined) {
 		if (!row || row.direction !== "upload") return null;
 		const { mutationId, baseRevision, requestHash, expectedMembers } = row;
 		if (!mutationId || baseRevision === null || !requestHash || expectedMembers === null) {
@@ -55,13 +62,15 @@ export class SqliteUploadStore implements UploadStore {
 		return matches;
 	}
 
-	insert(input: NewUpload) {
-		return !!this.handle.db.insert(transfers).values({
-			...input, requestHash: Buffer.from(input.requestHash), direction: "upload", phase: "open",
-		}).onConflictDoNothing().returning({ id: transfers.transferId }).get();
+	insert(input: InitialUpload) {
+		const insert = this.handle.db.insert(transfers).values({
+			...input, requestHash: Buffer.from(input.requestHash), direction: "upload",
+		}).onConflictDoNothing();
+		return runChanges(this.handle, insert) === 1;
 	}
 
 	progress(transferId: string, { declared = 0, missing = 0, sealBlock = false, expiresAt }: UploadProgress) {
+		if (declared === 0 && missing === 0 && !sealBlock && expiresAt === undefined) return;
 		this.handle.db.update(transfers).set({
 			declaredMembers: sql`${transfers.declaredMembers} + ${declared}`,
 			missingCount: sql`${transfers.missingCount} + ${missing}`,

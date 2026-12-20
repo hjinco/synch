@@ -5,7 +5,7 @@ import type { ObjectEdge, PendingWrite, StoredMember, V3ObjectStore } from "../.
 import { MAX_BATCH_CHILDREN, type Allocation, type StoredObject } from "../../domain/blobs/v3-objects";
 import { pageState } from "./blob-collectability";
 import { idBatches } from "./id-batches";
-import type { CoordinatorStorageHandle } from "./storage-handle";
+import { runChanges, type CoordinatorStorageHandle } from "./storage-handle";
 
 // Durable SQLite permits 100 bindings per statement. Child rows bind ten
 // fields (no checksum yet), and membership rows bind four.
@@ -51,17 +51,18 @@ export class SqliteV3ObjectStore implements V3ObjectStore {
 	}
 
 	insert(object: Allocation, rootGeneration: string, now: number, checksum?: Uint8Array) {
-		return !!this.handle.db.insert(blobs).values({
+		const insert = this.handle.db.insert(blobs).values({
 			...staged(object, rootGeneration, now), cipherSha256: checksum && Buffer.from(checksum),
-		}).onConflictDoNothing({ target: blobs.blobId }).returning({ id: blobs.blobId }).get();
+		}).onConflictDoNothing({ target: blobs.blobId });
+		return runChanges(this.handle, insert) === 1;
 	}
 
 	insertChildren(objects: readonly Allocation[], rootGeneration: string, now: number) {
 		for (let i = 0; i < objects.length; i += CHILDREN_PER_INSERT) {
 			const rows = objects.slice(i, i + CHILDREN_PER_INSERT).map(object => staged(object, rootGeneration, now));
-			const inserted = this.handle.db.insert(blobs).values(rows)
-				.onConflictDoNothing({ target: blobs.blobId }).returning({ id: blobs.blobId }).all();
-			if (inserted.length !== rows.length) return false;
+			const insert = this.handle.db.insert(blobs).values(rows)
+				.onConflictDoNothing({ target: blobs.blobId });
+			if (runChanges(this.handle, insert) !== rows.length) return false;
 		}
 		return true;
 	}
@@ -140,11 +141,11 @@ export class SqliteV3ObjectStore implements V3ObjectStore {
 	}
 
 	pinWrite(write: PendingWrite) {
-		return !!this.handle.db.update(blobs).set({
+		const update = this.handle.db.update(blobs).set({
 			cipherSha256: Buffer.from(write.checksum), ioUntil: write.ioUntil, lastUploadedAt: write.startedAt,
 		}).where(and(eq(blobs.blobId, write.blobId), eq(blobs.storageGeneration, write.generation),
-			eq(blobs.state, "staged"), isNull(blobs.ioUntil)))
-			.returning({ id: blobs.blobId }).get();
+			eq(blobs.state, "staged"), isNull(blobs.ioUntil)));
+		return runChanges(this.handle, update) === 1;
 	}
 
 	dueWrites(now: number, limit: number): PendingWrite[] {
@@ -168,25 +169,25 @@ export class SqliteV3ObjectStore implements V3ObjectStore {
 	}
 
 	deferWrite(write: PendingWrite, until: number) {
-		return this.handle.db.update(blobs).set({ ioUntil: until })
-			.where(writeIdentity(write.blobId, write.generation, write.ioUntil))
-			.returning({ id: blobs.blobId }).get() !== undefined;
+		const update = this.handle.db.update(blobs).set({ ioUntil: until })
+			.where(writeIdentity(write.blobId, write.generation, write.ioUntil));
+		return runChanges(this.handle, update) === 1;
 	}
 
 	discardRejectedBlock(transferId: string, write: PendingWrite) {
 		const { db } = this.handle;
 		const upload = db.delete(transfers).where(and(eq(transfers.transferId, transferId),
 			eq(transfers.direction, "upload"), eq(transfers.phase, "open"), isNull(transfers.memberKind),
-			eq(transfers.rootId, write.blobId))).returning({ id: transfers.transferId }).get();
+			eq(transfers.rootId, write.blobId)));
+		if (runChanges(this.handle, upload) !== 1) throw new Error("Rejected block reservation changed");
 		const block = db.delete(blobs).where(and(writeIdentity(write.blobId, write.generation, write.ioUntil),
-			eq(blobs.kind, "block"), eq(blobs.stagedRootGeneration, write.generation)))
-			.returning({ id: blobs.blobId }).get();
-		if (!upload || !block) throw new Error("Rejected block reservation changed");
+			eq(blobs.kind, "block"), eq(blobs.stagedRootGeneration, write.generation)));
+		if (runChanges(this.handle, block) !== 1) throw new Error("Rejected block reservation changed");
 	}
 
 	clearWrite(blobId: string, generation: string, observedUntil: number, resetChecksum = false) {
-		return !!this.handle.db.update(blobs).set({ ioUntil: null, cipherSha256: resetChecksum ? null : undefined })
-			.where(writeIdentity(blobId, generation, observedUntil))
-			.returning({ id: blobs.blobId }).get();
+		const update = this.handle.db.update(blobs).set({ ioUntil: null, cipherSha256: resetChecksum ? null : undefined })
+			.where(writeIdentity(blobId, generation, observedUntil));
+		return runChanges(this.handle, update) === 1;
 	}
 }

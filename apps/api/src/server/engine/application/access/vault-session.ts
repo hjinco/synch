@@ -4,10 +4,12 @@ import type { EntrySession } from "../ports/session";
 
 export function requireVaultSession(
 	author: EntrySession,
-	state: Pick<CoordinatorStateStore, "readVaultId" | "readSyncPause">,
+	state: Pick<CoordinatorStateStore, "readSessionState">,
 	requireSessionAccess: (author: EntrySession) => void,
 ) {
 	requireSessionAccess(author);
-	if (state.readVaultId() !== author.vaultId) throw new SyncCoordinatorApplicationError("vault_mismatch");
-	if (state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
+	const session = state.readSessionState();
+	if (!session || session.vaultId !== author.vaultId) throw new SyncCoordinatorApplicationError("vault_mismatch");
+	if (session.syncPausedAt !== null) throw new SyncCoordinatorApplicationError("sync_paused");
+	return session;
 }

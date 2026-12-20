@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import * as doSchema from "../../../db/do";
 import type { SyncPauseState } from "../../domain/vault-health/state";
 import type { VaultStateLimits } from "../../domain/vault-health/state";
-import type { CoordinatorStorageHandle } from "./storage-handle";
+import { runChanges, type CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorStateStore {
 	constructor(private readonly handle: CoordinatorStorageHandle) {}
@@ -170,8 +170,18 @@ export class CoordinatorStateStore {
 		return true;
 	}
 
-	readVersionHistoryRetentionDays(): number {
-		return this.readVaultLimits().versionHistoryRetentionDays;
+	readSessionState() {
+		const { coordinatorState: state } = doSchema;
+		return this.handle.db.select({
+			vaultId: state.vaultId,
+			syncPausedAt: state.syncPausedAt,
+			syncPauseReason: state.syncPauseReason,
+			maxFileSizeBytes: state.maxFileSizeBytes,
+			storageUsedBytes: state.storageUsedBytes,
+			storageLimitBytes: state.storageLimitBytes,
+			currentCursor: state.currentCursor,
+			versionHistoryRetentionDays: state.versionHistoryRetentionDays,
+		}).from(state).where(eq(state.id, 1)).get() ?? null;
 	}
 
 	readStorageUsedBytes(): number {
@@ -204,11 +214,10 @@ export class CoordinatorStateStore {
 			.run();
 	}
 	saveCommit(cursor: number, now: number): void {
-		const saved = this.handle.db
+		const update = this.handle.db
 			.update(doSchema.coordinatorState)
 			.set({ currentCursor: cursor, lastCommitAt: now })
-			.where(eq(doSchema.coordinatorState.id, 1))
-			.returning({ cursor: doSchema.coordinatorState.currentCursor }).get();
-		if (saved?.cursor !== cursor) throw new Error("Could not persist commit cursor");
+			.where(eq(doSchema.coordinatorState.id, 1));
+		if (runChanges(this.handle, update) !== 1) throw new Error("Could not persist commit cursor");
 	}
 }

@@ -40,8 +40,7 @@ export function settleWrite(
 		postpone(stores, write, now);
 		return "pending";
 	}
-	const transferId = uploads.writerForGeneration(rootGeneration);
-	const upload = transferId && uploads.read(transferId);
+	const upload = uploads.writerForObject(blobId, generation, rootGeneration);
 	if (!upload || upload.phase !== "open" || upload.expiresAt <= now || upload.entryId !== row.ownerEntryId) {
 		releaseUnconfirmedWrite(stores, blobId, generation, ioUntil, now);
 		return "abandoned";

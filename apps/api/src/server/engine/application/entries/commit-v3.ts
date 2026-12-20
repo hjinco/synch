@@ -17,7 +17,7 @@ import type { EngineRuntime } from "../ports/runtime";
 import type { EntrySession } from "../ports/session";
 import type { CoordinatorStores, CoordinatorUnitOfWork } from "../ports/unit-of-work";
 import type { VaultActivity } from "../vault/activity";
-import { persistMutation } from "./persist-mutation";
+import { createMutationBatch } from "./persist-mutation";
 import type { PendingPublications, PublicationCheck } from "../transfers/publications";
 import { authorizePublication, reject } from "./publication";
 
@@ -34,10 +34,16 @@ type Dependencies = {
 	wake: (vaultId: string) => Promise<void>;
 };
 
-type Prepared = { mutation: V3Mutation; requestHash: Uint8Array; transfer?: PublicationCheck };
+type Prepared = {
+	mutation: V3Mutation;
+	requestHash: Uint8Array;
+	rejection: ReturnType<typeof rejectOversizedMetadata>;
+	transfer?: PublicationCheck;
+};
 
 async function prepare(mutation: V3Mutation, transfer?: PublicationCheck): Promise<Prepared> {
-	return { mutation, requestHash: await hashRequest(canonicalMutation(mutation)), transfer };
+	const requestHash = await hashRequest(canonicalMutation(mutation));
+	return { mutation, requestHash, rejection: rejectOversizedMetadata(mutation), transfer };
 }
 
 function accepted(mutation: V3Mutation, revision: number, cursor: number, source: number | null): V3Accepted {
@@ -58,30 +64,38 @@ function replay(author: EntrySession, { mutation, requestHash, transfer }: Prepa
 }
 
 function applyBatch(
-	stores: Stores, author: EntrySession, batch: Prepared[], now: number, newId: () => string, budget?: MetadataBudget,
+	stores: Stores, author: EntrySession, batch: Prepared[], deps: Dependencies,
 ): V3CommitResult {
+	const { runtime, requireSessionAccess, budget } = deps;
+	const session = requireVaultSession(author, stores.state, requireSessionAccess);
+	const { currentCursor: initialCursor, versionHistoryRetentionDays } = session;
+	const now = runtime.now();
 	const admit = budget?.publication(author.vaultId);
-	const initialCursor = stores.state.currentCursor();
-	const versionExpiresAt = historyExpiry(now, stores.state.readVersionHistoryRetentionDays());
+	const versionExpiresAt = historyExpiry(now, versionHistoryRetentionDays);
 	const expiresAt = now + RECEIPT_TTL_MS;
+	const { localVaultId, userId } = author;
+	const receipts = stores.receipts.readMany(localVaultId, batch.map(item => item.mutation.mutationId), now);
+	const ids = batch.filter(item => !item.rejection && !receipts.has(item.mutation.mutationId))
+		.map(item => item.mutation.entryId);
+	const writes = createMutationBatch(stores, runtime.newId, ids);
+	const publication = { uploads: stores.uploads, versions: stores.versions, blobs: writes.references.blobs };
+	const pendingReceipts: MutationReceipt[] = [];
 	let cursor = initialCursor;
 	let gcAt = expiresAt;
 
 	function apply(item: Prepared): V3Accepted | V3Rejected {
 		const { mutation, requestHash } = item;
 		const { entryId, mutationId, contentRef } = mutation;
-		const { localVaultId, userId } = author;
 		// A successful retry must survive subsequent edits, transfer cleanup
 		// and history expiry. Never use the v2 last-mutation shortcut here.
-		const receipt = stores.receipts.read(localVaultId, mutationId, now);
+		const receipt = receipts.get(mutationId);
 		if (receipt) return replay(author, item, receipt);
-		const rejection = rejectOversizedMetadata(mutation);
-		if (rejection) return rejection;
+		if (item.rejection) return item.rejection;
 
-		const current = stores.entries.readEntry(entryId);
+		const current = writes.readEntry(entryId);
 		const conflict = revisionConflict(current, mutation.baseRevision);
 		if (conflict) return { ...conflict, mutationId, entryId };
-		const proof = authorizePublication(stores, author, mutation, current, now, item.transfer);
+		const proof = authorizePublication(publication, author, mutation, current, now, item.transfer);
 		if (proof.status === "rejected") return proof;
 
 		if (!Number.isSafeInteger(cursor + 1)) throw new Error("Commit cursor out of range");
@@ -90,7 +104,7 @@ function applyBatch(
 			current, author, cursor, now, versionExpiresAt, origin: proof.origin,
 		}, { replay: "receipt", promoteWhole: proof.promoteWhole });
 		admit?.(change.entry.encryptedMetadata, change.history?.encryptedMetadata);
-		const deadline = persistMutation(stores, change, newId);
+		const deadline = writes.persist(change);
 		if (deadline !== null) gcAt = Math.min(gcAt, deadline);
 		// Move protection from the session to the entry before dropping the pin.
 		if (proof.upload) {
@@ -99,16 +113,20 @@ function applyBatch(
 		}
 		const { revision } = change.result;
 		cursor = change.result.cursor;
-		stores.receipts.save({
+		const saved: MutationReceipt = {
 			localVaultId, mutationId, userId, entryId, requestHash, expiresAt, revision, cursor,
 			uploadRequestHash: proof.upload?.requestHash ?? null, restoreSourceRevision: proof.restoreSourceRevision,
-		}, now);
+		};
+		receipts.set(mutationId, saved);
+		pendingReceipts.push(saved);
 		return accepted(mutation, revision, cursor, proof.restoreSourceRevision);
 	}
 
 	const results = batch.map(apply);
 	const broadcastCursor = cursor === initialCursor ? null : cursor;
 	if (broadcastCursor !== null) {
+		writes.flush();
+		stores.receipts.saveMany(pendingReceipts, now);
 		stores.state.saveCommit(cursor, now);
 		enqueueCommitMaintenance(stores, now, gcAt);
 		budget?.verify(author.vaultId, "publication");
@@ -132,17 +150,14 @@ function snapshotBatch(mutations: readonly V3Mutation[]) {
 }
 
 export function createV3Commit(deps: Dependencies) {
-	const { budget, activity, runtime, requireSessionAccess, unitOfWork, wake, publications } = deps;
+	const { activity, requireSessionAccess, unitOfWork, wake, publications } = deps;
 
 	function commit(session: EntrySession, snapshot: V3Mutation[], checks: (PublicationCheck | undefined)[]) {
 		const author = { ...session };
 		return activity.run(async () => {
 			requireVaultSession(author, unitOfWork.stores.state, requireSessionAccess);
 			const batch = await Promise.all(snapshot.map((m, i) => prepare(m, checks[i])));
-			const result = unitOfWork.run(stores => {
-				requireVaultSession(author, stores.state, requireSessionAccess);
-				return applyBatch(stores, author, batch, runtime.now(), runtime.newId, budget);
-			});
+			const result = unitOfWork.run(stores => applyBatch(stores, author, batch, deps));
 			if (result.results.some(item => item.status === "accepted")) await wake(author.vaultId);
 			return result;
 		});
