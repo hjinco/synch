@@ -1,6 +1,7 @@
 //! Verify each parent's edges and each occurrence before publishing a file.
 //! Hold only one page of records and one plaintext block at a time.
 use super::*;
+use futures_util::stream::{FuturesOrdered, StreamExt};
 use lease::Lease;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -14,7 +15,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         file: FileDigest,
         stage: S,
     ) -> Result<S, H::Error> {
-        let mut lease = Lease::new(
+        let lease = Lease::new(
             self,
             path,
             false,
@@ -218,7 +219,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
     /// Each cursor belongs to a single parent. Never combine the edges of
     /// different pages, even when they share the same block.
     async fn members(
-        &mut self,
+        &self,
         parent: Option<Id>,
         kind: &str,
     ) -> Result<BTreeMap<Id, usize>, H::Error> {
@@ -263,7 +264,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
     }
 
     async fn download<S: Stage<H>>(
-        &mut self,
+        &self,
         file: FileDigest,
         size: usize,
         stage: S,
@@ -331,7 +332,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
     }
 
     async fn records<S: Stage<H>>(
-        &mut self,
+        &self,
         mut output: Assembly<S>,
         records: &[Block],
         sizes: &BTreeMap<Id, usize>,
@@ -339,16 +340,42 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
     ) -> Result<Assembly<S>, H::Error> {
         let engine = self.engine;
         let cipher = engine.host.cipher().v3(engine.vault, engine.version);
+        let window = engine.http_window();
         let mut scratch = [0u8; 16 * 1024];
-        for &block in records {
+        let mut in_flight = FuturesOrdered::new();
+        let mut next_idx = 0usize;
+        let mut slot1_in_use = false;
+
+        while next_idx < records.len() || !in_flight.is_empty() {
             if output.remaining != output.length {
                 engine.boundary(self.path, false).await?;
             }
-            let limit = block.length as usize + OVERHEAD;
-            if sizes.get(&block.id) != Some(&limit) {
-                return Err(H::invalid("Incorrect block membership size"));
+            while next_idx < records.len() && in_flight.len() < window {
+                let block = records[next_idx];
+                let limit = block.length as usize + OVERHEAD;
+                if sizes.get(&block.id) != Some(&limit) {
+                    return Err(H::invalid("Incorrect block membership size"));
+                }
+                let (uses_slot1, slot_grant) = if !slot1_in_use {
+                    slot1_in_use = true;
+                    (true, None)
+                } else if let Some(grant) = engine.host.budget().try_request_bulk(limit as u64)? {
+                    (false, Some(grant))
+                } else {
+                    break;
+                };
+                in_flight.push_back(async move {
+                    let bytes = self
+                        .object_pipelined(block.id, page, limit, window, slot_grant)
+                        .await?;
+                    Ok::<_, H::Error>((block, uses_slot1, bytes))
+                });
+                next_idx += 1;
             }
-            let bytes = self.object(block.id, page, limit).await?;
+            let Some(result) = in_flight.next().await else {
+                break;
+            };
+            let (block, uses_slot1, bytes) = result?;
             let plain = engine.crypto(cipher.open_block(block, &bytes)).await?;
             let _plain = engine.grant()?.hold(plain.capacity_bytes())?;
             drop(bytes);
@@ -370,6 +397,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Lease<'_, '_, H, T> {
             output.stage = engine
                 .stage(ResourceStage::Disk, output.stage.append(plain))
                 .await?;
+            drop(_plain);
+            if uses_slot1 {
+                slot1_in_use = false;
+            }
         }
         Ok(output)
     }

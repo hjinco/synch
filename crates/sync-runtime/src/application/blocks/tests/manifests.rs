@@ -1,5 +1,6 @@
 use super::*;
 mod journal;
+mod pipelining;
 mod planning;
 use manifest::Source;
 use std::collections::BTreeMap;

@@ -491,9 +491,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         request: &http::Request,
         body: Option<&H::Bytes>,
     ) -> Result<Reply<H::Bytes>, H::Error> {
-        let host = self.host.clone();
-        let path = path.to_owned();
-        let generation = self.generation;
         // A scheduled PUT already owns the transport copy. Give the
         // transport the permit too, including across detached retries.
         let hold = match (self.pipeline.is_some(), body, request.download_limit()) {
@@ -502,6 +499,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             (_, _, Some(limit)) => self.grant()?.hold(limit as u64)?,
             _ => Hold::current(),
         };
+        self.execute_held(path, upload, request, body, hold).await
+    }
+
+    async fn execute_held(
+        &self,
+        path: &str,
+        upload: bool,
+        request: &http::Request,
+        body: Option<&H::Bytes>,
+        hold: Hold,
+    ) -> Result<Reply<H::Bytes>, H::Error> {
+        let host = self.host.clone();
+        let path = path.to_owned();
+        let generation = self.generation;
         request
             .send_held(self.host.http(), body, hold, move || {
                 host.budget().check()?;

@@ -101,6 +101,7 @@ pub struct Pipeline<'a, B, E> {
     work: Work,
     first: Cell<Option<Hold>>,
     running: Cell<bool>,
+    http_active: Cell<usize>,
     reservation: ContentReservation<B, E>,
     send: Hold,
 }
@@ -215,6 +216,7 @@ impl<B: Bytes + Clone + 'static, E: Clone> StageQueue<B, E> {
             work,
             first: Cell::new(Some(reservation.stage_permit(send.clone())?)),
             running: Cell::new(false),
+            http_active: Cell::new(0),
             reservation,
             send,
         })
@@ -293,9 +295,29 @@ impl Drop for Running<'_> {
     }
 }
 
+struct HttpActive<'a>(&'a Cell<usize>);
+impl Drop for HttpActive<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
 impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
     pub fn reservation(&self) -> &ContentReservation<B, E> {
         &self.reservation
+    }
+
+    /// Maximum concurrent bulk HTTP requests this pipeline may issue based on
+    /// current scheduling targets, always leaving at least 1 HTTP slot for
+    /// protected control and note traffic.
+    pub fn http_window(&self) -> usize {
+        self.queue.budget.scheduling_targets().map_or(1, |targets| {
+            targets
+                .http_requests
+                .saturating_sub(1)
+                .max(1)
+                .min(targets.blocks) as usize
+        })
     }
 
     async fn continuation(&self, work: Work) -> Result<Hold, E> {
@@ -314,6 +336,43 @@ impl<B: Bytes + Clone + 'static, E: Clone> Pipeline<'_, B, E> {
             purpose: Purpose::Control,
         })
         .await
+    }
+
+    /// Run a bounded concurrent `Stage::Http` continuation without triggering
+    /// the single-stage `running` guard. Up to `max_concurrent` HTTP requests
+    /// may execute concurrently on this pipeline, each holding its own
+    /// `Stage::Http` permit from the shared `StageQueue`.
+    pub async fn http_stage<T>(
+        &self,
+        max_concurrent: usize,
+        run: impl AsyncFnOnce(&ContentReservation<B, E>, Hold) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.queue.check(self.generation)?;
+        let active = self.http_active.get();
+        if max_concurrent == 0 || active >= max_concurrent {
+            return Err((self.queue.budget.invalid)(
+                "Concurrent HTTP stage limit exceeded.",
+            ));
+        }
+        self.http_active.set(active + 1);
+        let _active = HttpActive(&self.http_active);
+        let purpose = if self.reservation.lease.policy.bulk() {
+            Purpose::Other
+        } else {
+            self.work.purpose
+        };
+        let permit = self
+            .continuation(Work {
+                stage: Stage::Http,
+                bytes: 0,
+                purpose,
+                ..self.work
+            })
+            .await?;
+        let result = permit.scope(run(&self.reservation, permit.clone())).await;
+        drop(permit);
+        self.queue.check(self.generation)?;
+        result
     }
 
     /// Run one stage at a time. A detached host must keep the supplied
