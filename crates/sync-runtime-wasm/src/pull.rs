@@ -246,4 +246,11 @@ impl PullPlatform for Session {
             sync_runtime::diagnostics::files::FileStatus::FileSyncFailed { reason },
         )
     }
+    fn skipped(&self, path: &str, reason: &str) -> Result<(), JsValue> {
+        crate::platform::Primitives::download_log(self.host.as_ref()).event(
+            sync_runtime::Operation::Upsert,
+            path,
+            sync_runtime::diagnostics::files::FileStatus::FileSyncSkipped { reason },
+        )
+    }
 }

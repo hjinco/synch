@@ -16,6 +16,7 @@ pub enum FileStatus<'a> {
     FileSyncStarted,
     FileSyncCompleted { revision: u64 },
     FileSyncFailed { reason: &'a str },
+    FileSyncSkipped { reason: &'a str },
 }
 
 #[derive(Serialize)]
@@ -145,6 +146,12 @@ mod tests {
                 reason: "apply_failed"
             }),
             json!({"direction":"download", "operation":"upsert", "path":"노트.md", "type":"file_sync_failed", "reason":"apply_failed"})
+        );
+        assert_eq!(
+            event(FileStatus::FileSyncSkipped {
+                reason: "max_file_size_exceeded"
+            }),
+            json!({"direction":"download", "operation":"upsert", "path":"노트.md", "type":"file_sync_skipped", "reason":"max_file_size_exceeded"})
         );
     }
 

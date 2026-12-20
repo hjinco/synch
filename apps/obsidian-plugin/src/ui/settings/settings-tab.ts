@@ -21,6 +21,7 @@ export class SynchSettingTab extends PluginSettingTab {
   private storageRowControls: StorageRowSettingControls | null = null;
   private serverVersion = new ServerVersionRow();
   private showSelfHostedServerUrl: boolean | null = null;
+  private showCustomMaxFileSize = false;
 
   constructor(
     app: App,
@@ -99,6 +100,10 @@ export class SynchSettingTab extends PluginSettingTab {
       showSelfHostedServerUrl: this.showSelfHostedServerUrl,
       setShowSelfHostedServerUrl: (value) => {
         this.showSelfHostedServerUrl = value;
+      },
+      showCustomMaxFileSize: this.showCustomMaxFileSize,
+      setShowCustomMaxFileSize: (value) => {
+        this.showCustomMaxFileSize = value;
       },
       requestRefresh: () => this.refresh(),
       setSyncRowControls: (controls) => {

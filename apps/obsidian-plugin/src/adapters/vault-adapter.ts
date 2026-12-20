@@ -19,12 +19,20 @@ import { supportsProtectedCopy } from "./replacements/host-files";
 import { copyIfAbsent } from "./replacements/files";
 
 export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
+  private lastRules: SyncFileRules | null = null;
+
   constructor(
     private readonly plugin: Plugin,
     private readonly getSyncFileRules: () => SyncFileRules,
     private readonly connection?: () => AbortSignal | null,
     private readonly syncConfig?: (path: string) => boolean,
   ) {}
+
+  private readRules(): SyncFileRules {
+    const rules = this.getSyncFileRules();
+    this.lastRules = rules;
+    return rules;
+  }
 
   // A rule change may arrive while Obsidian is verifying a private copy.
   private allowed(path: string): boolean {
@@ -58,11 +66,20 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
   }
 
   filterSyncPaths(paths: readonly string[]): Uint8Array {
-    return filterSyncPaths(paths, this.getSyncFileRules(), this.configDir());
+    return filterSyncPaths(paths, this.readRules(), this.configDir());
   }
 
   isSyncablePath(path: string): boolean {
-    return isSyncableVaultPath(path, this.getSyncFileRules(), this.configDir());
+    return isSyncableVaultPath(path, this.readRules(), this.configDir());
+  }
+
+  exceedsMaxFileSize(sizeBytes: number, reuseLastRules = false): boolean {
+    const rules = reuseLastRules && this.lastRules ? this.lastRules : this.readRules();
+    const limitMb = rules.maxFileSizeMb;
+    if (limitMb === null || !Number.isFinite(limitMb) || limitMb <= 0) {
+      return false;
+    }
+    return sizeBytes > Math.floor(limitMb * 1024 * 1024);
   }
 
   isProtectedVaultPath(path: string): boolean {

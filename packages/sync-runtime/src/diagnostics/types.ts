@@ -122,6 +122,13 @@ export type SyncDiagnosticEvent =
       path: string;
       oldPath?: string;
       reason: string;
+    }
+  | {
+      type: "file_sync_skipped";
+      direction: SyncDiagnosticFileDirection | "local";
+      operation: SyncDiagnosticFileOperation;
+      path: string;
+      reason: string;
     };
 
 export interface SyncDiagnosticError {

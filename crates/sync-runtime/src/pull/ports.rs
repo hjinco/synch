@@ -9,6 +9,9 @@ pub use crate::coordinator::Check;
 pub trait PathFilter {
     type Error;
     async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
+    fn exceeds_max_file_size(&self, _size_bytes: u64) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
 }
 pub trait SelectionStore: PathFilter {
     async fn markers(&self) -> Result<Vec<Marker>, Self::Error>;
@@ -101,6 +104,9 @@ pub trait Listing: Store {
 
 pub trait Planning: ReadStore {
     fn rollback(&self, event: Rollback<'_>) -> Result<(), Self::Error>;
+    fn skipped(&self, _path: &str, _reason: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
     fn allowed(&self, path: &str, deleted: bool) -> Result<bool, Self::Error>;
     fn managed(&self, path: &str) -> Result<bool, Self::Error>;

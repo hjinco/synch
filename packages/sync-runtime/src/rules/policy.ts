@@ -2,6 +2,7 @@ export { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "./defa
 export {
   filterSyncPaths,
   findConflictPaths,
+  matchExcludedPatterns,
   normalizeSyncFileRules,
   normalizeVaultConfigSyncRules,
   getConflictOriginalPath,
@@ -14,5 +15,6 @@ export {
   isSyncableVaultPath,
   shouldSyncPath,
   shouldSyncVaultConfigPath,
+  validateGlobPattern,
   vaultPathAliasKey,
 } from "../wasm/bindings.js";

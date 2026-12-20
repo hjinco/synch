@@ -176,6 +176,15 @@ impl<H: FileHost> FileOperation<H> {
         Ok(self.deferred && self.host.current_rules()?.rules.excluded_by_device(path))
     }
 
+    pub fn exceeds_max_file_size(&self, size_bytes: u64) -> Result<bool, H::Error> {
+        Ok(self
+            .host
+            .current_rules()?
+            .rules
+            .file_rules
+            .exceeds_max_file_size(size_bytes))
+    }
+
     pub fn excludes_upload(&self, path: &str) -> Result<bool, H::Error> {
         Ok(self
             .host
@@ -254,6 +263,9 @@ impl<H: FileHost> crate::reconcile::ScanRules<H::Error> for FileOperation<H> {
     }
     fn device(&self, path: &str) -> Result<bool, H::Error> {
         self.device(path)
+    }
+    fn exceeds_max_file_size(&self, size_bytes: u64) -> Result<bool, H::Error> {
+        self.exceeds_max_file_size(size_bytes)
     }
     async fn excluded_alias(&self, path: &str) -> Result<Exclusion, H::Error> {
         self.alias(path).await

@@ -93,6 +93,8 @@ export function isServerPause(code?: string | null, api_message?: string | null)
 
 export function isSyncableVaultPath(name: string, rules: import('../rules/types').SyncFileRules, dir: string): boolean;
 
+export function matchExcludedPatterns(paths: readonly string[], patterns: readonly string[]): Uint8Array;
+
 export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
 
 export function minimumApiVersion(): string | undefined;
@@ -121,6 +123,8 @@ export function socketUrl(base: string, vault: string): string;
 
 export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
 
+export function validateGlobPattern(pattern: string): string | null;
+
 export function vaultPathAliasKey(path: string): string;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -146,6 +150,7 @@ export interface InitOutput {
     readonly isReservedSyncPath: (a: unknown, b: number) => [number, number, number];
     readonly isServerPause: (a: number, b: number, c: number, d: number) => number;
     readonly isSyncableVaultPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
+    readonly matchExcludedPatterns: (a: unknown, b: unknown) => [number, number, number, number];
     readonly memoryBudget: (a: number, b: number, c: number) => number;
     readonly minimumApiVersion: () => [number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
@@ -193,6 +198,7 @@ export interface InitOutput {
     readonly syncruntime_syncFiles: (a: number) => unknown;
     readonly syncruntime_updateDeviceFileRules: (a: number, b: unknown) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
+    readonly validateGlobPattern: (a: unknown) => [number, number, number];
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

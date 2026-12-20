@@ -198,6 +198,13 @@ pub fn event(event: &Value, timestamp: &str) -> Option<Record> {
                 .nonempty("oldPath")
                 .field("reason"),
         ),
+        "file_sync_skipped" => (
+            Level::Info,
+            b.field("direction")
+                .field("operation")
+                .field("path")
+                .field("reason"),
+        ),
         _ => return None,
     };
     Some(Record {

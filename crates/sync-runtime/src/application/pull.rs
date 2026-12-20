@@ -51,6 +51,9 @@ impl<R: SessionFiles> PathFilter for PullFiles<R> {
         };
         Ok(self.selection.excluded(exclusion))
     }
+    fn exceeds_max_file_size(&self, size_bytes: u64) -> Result<bool, Self::Error> {
+        self.policy.exceeds_max_file_size(size_bytes)
+    }
 }
 impl<R: SessionFiles<Store: PullStore>> SelectionStore for PullFiles<R> {
     async fn markers(&self) -> Result<Vec<Marker>, Self::Error> {
@@ -130,6 +133,9 @@ pub trait PullPlatform: Sized {
     fn conflict_policy(&self) -> Result<Option<String>, Self::Error>;
     fn rollback(&self, event: Rollback<'_>) -> Result<(), Self::Error>;
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), Self::Error>;
+    fn skipped(&self, _path: &str, _reason: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
     fn behind(&self) -> Self::Error;
     fn waiting(&self, ids: &[String]) -> Self::Error;
     fn stale(&self) -> Self::Error;
@@ -171,6 +177,9 @@ impl<P: PullPlatform> PathFilter for PullWorkspace<P> {
     type Error = P::Error;
     async fn excluded(&self, path: &str) -> Result<bool, P::Error> {
         self.files.excluded(path).await
+    }
+    fn exceeds_max_file_size(&self, size_bytes: u64) -> Result<bool, P::Error> {
+        self.files.exceeds_max_file_size(size_bytes)
     }
 }
 impl<P: PullPlatform> SelectionStore for PullWorkspace<P> {
@@ -274,6 +283,9 @@ impl<P: PullPlatform> Planning for PullWorkspace<P> {
     }
     fn rollback(&self, event: Rollback<'_>) -> Result<(), P::Error> {
         self.io.rollback(event)
+    }
+    fn skipped(&self, path: &str, reason: &str) -> Result<(), P::Error> {
+        self.io.skipped(path, reason)
     }
     fn allowed(&self, path: &str, deleted: bool) -> Result<bool, P::Error> {
         Ok(self.files.policy.select(path, deleted)?.accept_remote)

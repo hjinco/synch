@@ -81,6 +81,9 @@ pub trait ScanRules<E> {
     }
     fn included(&self, path: &str) -> Result<bool, E>;
     fn device(&self, path: &str) -> Result<bool, E>;
+    fn exceeds_max_file_size(&self, _size_bytes: u64) -> Result<bool, E> {
+        Ok(false)
+    }
     async fn excluded_alias(&self, path: &str) -> Result<Exclusion, E>;
 }
 #[allow(async_fn_in_trait)]
@@ -116,6 +119,9 @@ pub trait Scan {
             .collect())
     }
     fn stale(&self) -> Self::Error;
+    fn skipped(&self, _path: &str, _reason: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
     /// Number of handles in the completed listing, before paging.
     fn file_count(&self, source: FileSource) -> Result<usize, Self::Error>;
     async fn files(

@@ -225,6 +225,47 @@ describe("SyncVaultEventHandler", () => {
 
     expect(handleLocalChange).not.toHaveBeenCalled();
   });
+
+  it("skips oversized local files and records file_sync_skipped diagnostics", async () => {
+    const callbacks: Partial<Record<VaultEventName, VaultEventCallback>> = {};
+    const plugin = createPlugin(callbacks);
+    const readiness = new VaultEventReadiness(plugin);
+    const vaultAdapter = new ObsidianSyncVaultAdapter(plugin, () => ({
+      ...DEFAULT_SYNC_FILE_RULES,
+      maxFileSizeMb: 5,
+    }));
+    const handleLocalChange = vi.fn().mockResolvedValue("queued");
+    const record = vi.fn();
+    new SyncVaultEventHandler({
+      plugin,
+      readiness,
+      vaultAdapter,
+      handleLocalChange,
+      hasActiveRemoteVaultSession: () => true,
+      onError: vi.fn(),
+      diagnostics: {
+        record,
+        recordError: vi.fn(),
+        clear: vi.fn(),
+        subscribe: () => () => {},
+        getSnapshot: () => ({ count: 0, text: "" }),
+      },
+    }).register();
+
+    await readiness.activate(new AbortController().signal);
+    const oversized = createFile("big.md");
+    oversized.stat.size = 6 * 1024 * 1024;
+    callbacks.modify?.(oversized);
+
+    expect(handleLocalChange).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledWith({
+      type: "file_sync_skipped",
+      direction: "upload",
+      operation: "modify",
+      path: "big.md",
+      reason: "max_file_size_exceeded",
+    });
+  });
 });
 
 function createPlugin(

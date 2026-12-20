@@ -29,11 +29,18 @@ impl Files {
             if i % BATCH == 0 {
                 io.yield_if_needed().await?;
             }
-            if let Some(file) = slot
-                && exclusions.excluded(rules, &file.path).await?
-            {
-                self.indices.remove(&file.path);
-                *slot = None;
+            if let Some(file) = slot {
+                let size_exceeded = file.stat.size.is_finite()
+                    && file.stat.size >= 0.0
+                    && rules.exceeds_max_file_size(file.stat.size as u64)?;
+                if size_exceeded {
+                    io.skipped(&file.path, "max_file_size_exceeded")?;
+                    self.indices.remove(&file.path);
+                    *slot = None;
+                } else if exclusions.excluded(rules, &file.path).await? {
+                    self.indices.remove(&file.path);
+                    *slot = None;
+                }
             }
         }
         Ok(())
@@ -145,6 +152,13 @@ impl<S: Scan, R: ScanRules<S::Error>> Lookup<'_, S, R> {
             });
         };
         if self.rules.device(&file.path)? {
+            return Ok(Excluded);
+        }
+        if file.stat.size.is_finite()
+            && file.stat.size >= 0.0
+            && self.rules.exceeds_max_file_size(file.stat.size as u64)?
+        {
+            io.skipped(&file.path, "max_file_size_exceeded")?;
             return Ok(Excluded);
         }
         if e.local.is_none() && file.path == path {

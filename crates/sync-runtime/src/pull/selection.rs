@@ -143,7 +143,10 @@ impl Selection {
         let mut allowed = vec![];
         let mut skipped = vec![];
         for item in items {
-            let excluded = io.excluded(&item.metadata.path).await?;
+            let size_exceeded = !item.state.deleted
+                && item.state.blob_size.is_some_and(|size| size.is_finite() && size >= 0.0)
+                && io.exceeds_max_file_size(item.state.blob_size.unwrap() as u64)?;
+            let excluded = size_exceeded || io.excluded(&item.metadata.path).await?;
             let known = self.known.get(item.id()).and_then(Option::as_ref);
             let applied = if excluded || known.is_some() {
                 io.remote(item.id()).await?.and_then(|r| r.revision)
@@ -158,6 +161,9 @@ impl Selection {
                 completed.insert(item.id().into());
                 progress.insert(item.key());
             } else if excluded {
+                if size_exceeded {
+                    io.skipped(&item.metadata.path, "max_file_size_exceeded")?;
+                }
                 progress.insert(item.key());
                 item.revision_content().map_err(|e| I::invalid(&e))?;
                 if applied != Some(item.state.revision) {

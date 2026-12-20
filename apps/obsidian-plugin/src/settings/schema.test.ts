@@ -68,4 +68,49 @@ describe("normalizeSynchPluginSettings", () => {
       expect(normalizeSynchPluginSettings({ syncIntervalMs }, defaultApiBaseUrl).syncIntervalMs).toBe(expected);
     }
   });
+
+  it("defaults missing excludedPatterns and maxFileSizeMb for legacy settings", () => {
+    const legacy = normalizeSynchPluginSettings(
+      {
+        fileRules: {
+          includeImages: true,
+          includeAudio: false,
+          includeVideos: false,
+          includePdf: true,
+          includeOtherFiles: false,
+          excludedFolders: ["Archive"],
+          includedHiddenFolders: [],
+        },
+      },
+      defaultApiBaseUrl,
+    );
+
+    expect(legacy.fileRules.excludedPatterns).toEqual([]);
+    expect(legacy.fileRules.maxFileSizeMb).toBeNull();
+    expect(legacy.fileRules.excludedFolders).toEqual(["Archive"]);
+  });
+
+  it("preserves valid excludedPatterns and maxFileSizeMb and rejects invalid sizes", () => {
+    const valid = normalizeSynchPluginSettings(
+      {
+        fileRules: {
+          ...DEFAULT_SYNC_FILE_RULES,
+          excludedPatterns: [" *.tmp ", "exports/**/", "*.tmp", ""],
+          maxFileSizeMb: 25,
+        },
+      },
+      defaultApiBaseUrl,
+    );
+
+    expect(valid.fileRules.excludedPatterns).toEqual(["*.tmp", "exports/**"]);
+    expect(valid.fileRules.maxFileSizeMb).toBe(25);
+
+    for (const badSize of [0, -5, Number.NaN, "25", null]) {
+      const normalized = normalizeSynchPluginSettings(
+        { fileRules: { ...DEFAULT_SYNC_FILE_RULES, maxFileSizeMb: badSize } },
+        defaultApiBaseUrl,
+      );
+      expect(normalized.fileRules.maxFileSizeMb).toBeNull();
+    }
+  });
 });

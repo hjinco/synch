@@ -15,7 +15,7 @@ import { t } from "./i18n";
 import SynchPlugin from "./main";
 import { SYNCH_SETTINGS_KEY } from "./settings/schema";
 import {
-  Notice, createMockPlugin, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
+  Notice, TFile, TFolder, createMockPlugin, getCreatedElements, getNotices, resetObsidianMocks, setRequestUrlMock,
 } from "./test-stubs/obsidian";
 import type { SynchSettingTab } from "./ui/settings/settings-tab";
 
@@ -427,4 +427,128 @@ it("ignores a sync token denial received after unload", async () => {
   await manual;
   expect(app.peer.sockets).toEqual([]);
   expect(getNotices()).toEqual([]);
+});
+
+it("registers workspace file-menu actions to toggle folder and file exclusions with notices", async () => {
+  const plugin = createPlugin();
+  let fileMenuHandler: ((menu: { addItem: (cb: (item: unknown) => void) => void }, file: unknown) => void) | null = null;
+  Object.assign(plugin.app, {
+    workspace: {
+      on: (name: string, cb: (...args: unknown[]) => void) => {
+        if (name === "file-menu") {
+          fileMenuHandler = cb as typeof fileMenuHandler;
+        }
+        return {};
+      },
+    },
+    vault: { configDir: ".obsidian" },
+  });
+
+  const fileRules = {
+    includeImages: true,
+    includeAudio: false,
+    includeVideos: false,
+    includePdf: true,
+    includeOtherFiles: false,
+    excludedFolders: [] as string[],
+    excludedPatterns: [] as string[],
+    includedHiddenFolders: [] as string[],
+    maxFileSizeMb: null as number | null,
+  };
+  const updateExcludedFolders = vi.fn(async (paths: string[]) => {
+    fileRules.excludedFolders = paths;
+  });
+  const updateExcludedPatterns = vi.fn(async (patterns: string[]) => {
+    fileRules.excludedPatterns = patterns;
+  });
+
+  plugin["registerFileMenu"]({
+    getSyncFileRules: () => fileRules,
+    updateExcludedFolders,
+    updateExcludedPatterns,
+  } as never);
+
+  expect(fileMenuHandler).not.toBeNull();
+
+  const triggerMenu = async (target: unknown) => {
+    const items: Array<{ title: string; onClick?: () => Promise<void> | void }> = [];
+    fileMenuHandler!(
+      {
+        addItem: (cb) => {
+          const item = {
+            title: "",
+            onClick: undefined as (() => Promise<void> | void) | undefined,
+            setTitle(title: string) {
+              this.title = title;
+              return this;
+            },
+            setIcon() {
+              return this;
+            },
+            onClickFn(fn: () => Promise<void> | void) {
+              this.onClick = fn;
+              return this;
+            },
+          };
+          cb({
+            setTitle: (title: string) => {
+              item.title = title;
+              return {
+                setIcon: () => ({
+                  onClick: (fn: () => Promise<void> | void) => {
+                    item.onClick = fn;
+                  },
+                }),
+              };
+            },
+          });
+          items.push(item);
+        },
+      },
+      target,
+    );
+    return items;
+  };
+
+  // Folder toggle: exclude -> include
+  const folder = new TFolder("Archive");
+  const folderItems = await triggerMenu(folder);
+  expect(folderItems.map((i) => i.title)).toEqual([t("fileMenu.exclude")]);
+  await folderItems[0]!.onClick?.();
+  expect(updateExcludedFolders).toHaveBeenCalledWith(["Archive"]);
+  expect(getNotices().at(-1)?.message).toBe(
+    t("fileMenu.excludedNotice", { path: "Archive" }),
+  );
+
+  // Nested folder covered by excluded parent gets no misleading menu item
+  const nestedFolder = new TFolder("Archive/2025");
+  expect(await triggerMenu(nestedFolder)).toEqual([]);
+
+  // Reserved folder gets no menu item
+  const reservedFolder = new TFolder(".git");
+  expect(await triggerMenu(reservedFolder)).toEqual([]);
+
+  // Re-trigger on excluded folder offers Include
+  const includeFolderItems = await triggerMenu(folder);
+  expect(includeFolderItems.map((i) => i.title)).toEqual([t("fileMenu.include")]);
+  await includeFolderItems[0]!.onClick?.();
+  expect(updateExcludedFolders).toHaveBeenLastCalledWith([]);
+  expect(getNotices().at(-1)?.message).toBe(
+    t("fileMenu.includedNotice", { path: "Archive" }),
+  );
+
+  // File toggle: exclude exact path -> include
+  const file = new TFile("notes/scratch.md");
+  const fileItems = await triggerMenu(file);
+  expect(fileItems.map((i) => i.title)).toEqual([t("fileMenu.exclude")]);
+  await fileItems[0]!.onClick?.();
+  expect(updateExcludedPatterns).toHaveBeenCalledWith(["notes/scratch.md"]);
+  expect(getNotices().at(-1)?.message).toBe(
+    t("fileMenu.excludedNotice", { path: "notes/scratch.md" }),
+  );
+
+  const includeFileItems = await triggerMenu(file);
+  expect(includeFileItems.map((i) => i.title)).toEqual([t("fileMenu.include")]);
+  await includeFileItems[0]!.onClick?.();
+  expect(updateExcludedPatterns).toHaveBeenLastCalledWith([]);
 });

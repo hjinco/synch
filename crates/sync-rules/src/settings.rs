@@ -1,13 +1,19 @@
 //! Stored preferences may be incomplete. Only actual booleans override defaults.
 //! Keep this tolerant input path separate from the strict runtime snapshot.
-use super::{ConfigRules, FileRules, normalize_folders, prune};
+use super::{ConfigRules, FileRules, normalize_folders, normalize_patterns, prune};
 use std::{cmp::Ordering, convert::Infallible};
+
+pub fn normalize_max_file_size_mb(value: Option<f64>) -> Option<f64> {
+    value.filter(|mb| mb.is_finite() && *mb > 0.0)
+}
 
 impl FileRules {
     pub fn from_settings<E>(
         mut flag: impl FnMut(&str) -> Result<Option<bool>, E>,
         excluded: &[String],
         hidden: &[String],
+        excluded_patterns: &[String],
+        max_file_size_mb: Option<f64>,
         config_dir: &str,
         mut compare: impl FnMut(&str, &str) -> Ordering,
     ) -> Result<Self, E> {
@@ -24,6 +30,8 @@ impl FileRules {
             include_other_files: flag("includeOtherFiles")?.unwrap_or(false),
             excluded_folders: folders(excluded, false, ""),
             included_hidden_folders: folders(hidden, true, config_dir),
+            excluded_patterns: normalize_patterns(excluded_patterns),
+            max_file_size_mb: normalize_max_file_size_mb(max_file_size_mb),
         })
     }
 }
@@ -51,7 +59,7 @@ fn missing(_: &str) -> Result<Option<bool>, Infallible> {
 }
 impl Default for FileRules {
     fn default() -> Self {
-        Self::from_settings(missing, &[], &[], "", str::cmp).unwrap()
+        Self::from_settings(missing, &[], &[], &[], None, "", str::cmp).unwrap()
     }
 }
 impl Default for ConfigRules {
@@ -69,7 +77,7 @@ mod tests {
         let settings = json!({"includeImages":false,"includeAudio":"false","includeOtherFiles":true,"enabled":true,"communityPluginData":1});
         let flag = |key: &str| Ok::<_, Infallible>(settings[key].as_bool());
         assert_eq!(
-            FileRules::from_settings(flag, &[], &[], "", str::cmp).unwrap(),
+            FileRules::from_settings(flag, &[], &[], &[], None, "", str::cmp).unwrap(),
             FileRules {
                 include_images: false,
                 include_other_files: true,
@@ -88,11 +96,65 @@ mod tests {
     fn folders_follow_host_order_and_exclude_managed_configuration() {
         let excluded = ["Z/child".into(), " A ".into(), "Z".into(), "Z".into()];
         let hidden = [".settings".into(), ".assets".into(), "visible".into()];
-        let rules = FileRules::from_settings(missing, &excluded, &hidden, ".settings", |a, b| {
-            a.len().cmp(&b.len()).then_with(|| b.cmp(a))
-        })
+        let rules = FileRules::from_settings(
+            missing,
+            &excluded,
+            &hidden,
+            &[],
+            None,
+            ".settings",
+            |a, b| a.len().cmp(&b.len()).then_with(|| b.cmp(a)),
+        )
         .unwrap();
         assert_eq!(rules.excluded_folders, ["Z", "A"]);
         assert_eq!(rules.included_hidden_folders, [".assets"]);
+    }
+
+    #[test]
+    fn patterns_and_size_cap_normalize_and_default_safely() {
+        let patterns = [
+            " *.tmp ".into(),
+            "exports/**".into(),
+            "*.tmp".into(),
+            "invalid\\path".into(),
+            "".into(),
+            "/drafts/".into(),
+        ];
+        let rules = FileRules::from_settings(
+            missing,
+            &[],
+            &[],
+            &patterns,
+            Some(25.0),
+            "",
+            str::cmp,
+        )
+        .unwrap();
+        assert_eq!(rules.excluded_patterns, ["*.tmp", "exports/**", "drafts/**"]);
+        assert_eq!(rules.max_file_size_mb, Some(25.0));
+
+        for invalid in [None, Some(0.0), Some(-5.0), Some(f64::NAN), Some(f64::INFINITY)] {
+            let migrated =
+                FileRules::from_settings(missing, &[], &[], &[], invalid, "", str::cmp).unwrap();
+            assert_eq!(migrated.max_file_size_mb, None);
+            assert!(migrated.excluded_patterns.is_empty());
+        }
+    }
+
+    #[test]
+    fn legacy_json_deserializes_with_empty_patterns_and_unlimited_size() {
+        let legacy: FileRules = serde_json::from_value(json!({
+            "includeImages": true,
+            "includeAudio": false,
+            "includeVideos": true,
+            "includePdf": true,
+            "includeOtherFiles": false,
+            "excludedFolders": ["Archive"],
+            "includedHiddenFolders": []
+        }))
+        .unwrap();
+        assert_eq!(legacy.excluded_folders, ["Archive"]);
+        assert!(legacy.excluded_patterns.is_empty());
+        assert_eq!(legacy.max_file_size_mb, None);
     }
 }

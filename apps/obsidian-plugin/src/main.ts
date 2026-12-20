@@ -1,5 +1,5 @@
 import { initializeSyncRuntime } from "@synch/sync-runtime";
-import { Notice, Platform, Plugin, PluginSettingTab, type SettingDefinitionItem, setIcon, TFile, type TAbstractFile } from "obsidian";
+import { Notice, Platform, Plugin, PluginSettingTab, type SettingDefinitionItem, setIcon, TFile, TFolder, type TAbstractFile } from "obsidian";
 
 import { t } from "./i18n";
 import { registerSynchAccountCommands, registerSynchCommands } from "./ui/commands";
@@ -18,8 +18,34 @@ import {
   SynchConflictView,
 } from "./ui/conflicts/conflict-view";
 import { SynchSettingTab } from "./ui/settings/settings-tab";
+import { findCoveringParent } from "./ui/settings/modals";
 
 const QUIT_IN_FLIGHT_SYNC_GRACE_MS = 3_000;
+const RESERVED_NEVER_SYNC_ROOTS = new Set([".synch", ".git", ".trash", "node_modules"]);
+
+function isReservedOrConfigPath(path: string, configDir: string): boolean {
+  const normalized = path.replace(/^\/+|\/+$/g, "");
+  if (normalized.length === 0) {
+    return true;
+  }
+  const normalizedConfigDir = configDir.replace(/^\/+|\/+$/g, "");
+  const segments = normalized.split("/");
+  if (segments.some((segment) => RESERVED_NEVER_SYNC_ROOTS.has(segment))) {
+    return true;
+  }
+  if (
+    normalizedConfigDir.length > 0 &&
+    (normalized === normalizedConfigDir ||
+      normalized.startsWith(`${normalizedConfigDir}/`))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function hasHiddenPathSegment(path: string): boolean {
+  return path.split("/").some((segment) => segment.startsWith("."));
+}
 
 // The normal settings and diagnostic formatters both depend on WebAssembly.
 class StartupFailureTab extends PluginSettingTab {
@@ -113,6 +139,7 @@ export default class SynchPlugin extends Plugin {
     this.settingsTab = new SynchSettingTab(this.app, this, controller);
     this.addSettingTab(this.settingsTab);
     registerSynchCommands(this, controller);
+    this.registerFileMenu(controller);
     this.registerQuitGrace(controller);
 
     this.refreshUi();
@@ -161,6 +188,71 @@ export default class SynchPlugin extends Plugin {
     this.startupSyncNotice?.hide();
     this.startupSyncNotice = null;
     this.waitingForStartupTransfer = false;
+  }
+
+  private registerFileMenu(controller: SynchPluginController): void {
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        const configDir = this.app.vault.configDir;
+        const normalizedPath = file.path.replace(/^\/+|\/+$/g, "");
+        if (isReservedOrConfigPath(normalizedPath, configDir)) {
+          return;
+        }
+
+        const fileRules = controller.getSyncFileRules();
+
+        if (file instanceof TFolder) {
+          if (hasHiddenPathSegment(normalizedPath)) {
+            return;
+          }
+          const isDirectlyExcluded = fileRules.excludedFolders.includes(normalizedPath);
+          if (!isDirectlyExcluded && findCoveringParent(normalizedPath, fileRules.excludedFolders) !== null) {
+            return;
+          }
+          menu.addItem((item) => {
+            item
+              .setTitle(isDirectlyExcluded ? t("fileMenu.include") : t("fileMenu.exclude"))
+              .setIcon(isDirectlyExcluded ? "check-circle" : "eye-off")
+              .onClick(async () => {
+                const current = controller.getSyncFileRules().excludedFolders;
+                const next = isDirectlyExcluded
+                  ? current.filter((folder) => folder !== normalizedPath)
+                  : [...current, normalizedPath];
+                await controller.updateExcludedFolders(next);
+                new Notice(
+                  isDirectlyExcluded
+                    ? t("fileMenu.includedNotice", { path: normalizedPath })
+                    : t("fileMenu.excludedNotice", { path: normalizedPath }),
+                );
+                this.refreshUi();
+              });
+          });
+          return;
+        }
+
+        if (file instanceof TFile) {
+          const isExcluded = fileRules.excludedPatterns.includes(normalizedPath);
+          menu.addItem((item) => {
+            item
+              .setTitle(isExcluded ? t("fileMenu.include") : t("fileMenu.exclude"))
+              .setIcon(isExcluded ? "check-circle" : "eye-off")
+              .onClick(async () => {
+                const current = controller.getSyncFileRules().excludedPatterns;
+                const next = isExcluded
+                  ? current.filter((pattern) => pattern !== normalizedPath)
+                  : [...current, normalizedPath];
+                await controller.updateExcludedPatterns(next);
+                new Notice(
+                  isExcluded
+                    ? t("fileMenu.includedNotice", { path: normalizedPath })
+                    : t("fileMenu.excludedNotice", { path: normalizedPath }),
+                );
+                this.refreshUi();
+              });
+          });
+        }
+      }),
+    );
   }
 
   private registerQuitGrace(controller: SynchPluginController): void {

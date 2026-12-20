@@ -12,6 +12,8 @@ import type { ServerVersionRow } from "./server-version";
 import type { SynchSettingsController } from "./controller";
 import {
   getPluginUpdateRowContent,
+  isPresetMaxFileSize,
+  populateCustomMaxFileSizeSetting,
   populateDiagnosticChecksSetting,
   populateAuthenticationSetting,
   populateDeletedFilesSetting,
@@ -19,6 +21,8 @@ import {
   populateExcludedFoldersSetting,
   populateHiddenFolderRow,
   populateHiddenFoldersSetting,
+  populateIgnorePatternsSetting,
+  populateMaxFileSizeSetting,
   populatePluginUpdateSetting,
   populateServerModeSetting,
   populateServerUrlSetting,
@@ -57,6 +61,8 @@ export interface SynchSettingDefinitionsHost {
   controller: SynchSettingsController;
   showSelfHostedServerUrl: boolean | null;
   setShowSelfHostedServerUrl(value: boolean): void;
+  showCustomMaxFileSize: boolean;
+  setShowCustomMaxFileSize(value: boolean): void;
   requestRefresh(): void;
   setSyncRowControls(controls: SyncRowSettingControls | null): void;
   setStorageRowControls(controls: StorageRowSettingControls | null): void;
@@ -399,6 +405,57 @@ function buildFileSyncItems(
       t("fileSync.otherDesc"),
       "includeOtherFiles",
     ),
+  ];
+
+  const isCustomMaxSize =
+    host.showCustomMaxFileSize ||
+    (fileRules.maxFileSizeMb !== null &&
+      !isPresetMaxFileSize(fileRules.maxFileSizeMb));
+
+  items.push({
+    name: t("fileSync.maxSize"),
+    desc: t("fileSync.maxSizeDesc"),
+    render: (setting) => {
+      populateMaxFileSizeSetting(
+        setting,
+        controller,
+        requestRefresh,
+        fileRules,
+        isCustomMaxSize,
+        (value) => host.setShowCustomMaxFileSize(value),
+      );
+    },
+  });
+
+  if (isCustomMaxSize) {
+    items.push({
+      name: t("fileSync.maxSizeCustomLabel"),
+      desc: t("fileSync.maxSizeCustomDesc"),
+      searchable: false,
+      render: (setting) => {
+        populateCustomMaxFileSizeSetting(
+          setting,
+          controller,
+          requestRefresh,
+          fileRules,
+        );
+      },
+    });
+  }
+
+  items.push(
+    {
+      name: t("ignorePatterns.header"),
+      render: (setting) => {
+        populateIgnorePatternsSetting(
+          setting,
+          host.app,
+          controller,
+          requestRefresh,
+          fileRules,
+        );
+      },
+    },
     {
       name: t("excluded.header"),
       render: (setting) => {
@@ -411,7 +468,7 @@ function buildFileSyncItems(
         );
       },
     },
-  ];
+  );
 
   for (const folder of fileRules.excludedFolders) {
     items.push({

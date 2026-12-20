@@ -72,6 +72,7 @@ export function createObsidianSyncRuntime(
       plugin,
       vaultAdapter,
       readiness: vaultEvents,
+      diagnostics: deps.diagnostics,
     }),
   });
 }

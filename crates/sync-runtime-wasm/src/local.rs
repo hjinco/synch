@@ -394,6 +394,13 @@ impl Scan for Scanner {
     fn stale(&self) -> JsValue {
         self.host.stale()
     }
+    fn skipped(&self, path: &str, reason: &str) -> Result<(), JsValue> {
+        crate::platform::Primitives::upload_log(self.host.as_ref()).event(
+            sync_runtime::Operation::Upsert,
+            path,
+            sync_runtime::diagnostics::files::FileStatus::FileSyncSkipped { reason },
+        )
+    }
 }
 
 #[wasm_bindgen]

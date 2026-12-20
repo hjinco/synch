@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use sync_merge::MergeStrategy;
 
-#[derive(Clone, Deserialize, Serialize, Debug, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileRules {
     pub include_images: bool,
@@ -13,6 +13,10 @@ pub struct FileRules {
     pub include_other_files: bool,
     pub excluded_folders: Vec<String>,
     pub included_hidden_folders: Vec<String>,
+    #[serde(default)]
+    pub excluded_patterns: Vec<String>,
+    #[serde(default)]
+    pub max_file_size_mb: Option<f64>,
 }
 
 pub fn hidden(path: &str) -> bool {
@@ -258,6 +262,23 @@ impl FileRules {
         classify(path, dir) == PathClass::Normal && self.includes_normal(path)
     }
 
+    pub fn matches_excluded_pattern(&self, path: &str) -> bool {
+        self.excluded_patterns
+            .iter()
+            .any(|pattern| super::matches_pattern(path, pattern))
+    }
+
+    pub fn max_file_size_bytes(&self) -> Option<u64> {
+        self.max_file_size_mb
+            .filter(|mb| mb.is_finite() && *mb > 0.0)
+            .map(|mb| (mb * 1024.0 * 1024.0).floor() as u64)
+    }
+
+    pub fn exceeds_max_file_size(&self, size_bytes: u64) -> bool {
+        self.max_file_size_bytes()
+            .is_some_and(|limit| size_bytes > limit)
+    }
+
     pub(super) fn allows_hidden(&self, path: &str) -> bool {
         !hidden(path) || under(path, &self.included_hidden_folders)
     }
@@ -266,6 +287,7 @@ impl FileRules {
         if path.is_empty()
             || conflict_parts(basename(path)).is_some()
             || under(path, &self.excluded_folders)
+            || self.matches_excluded_pattern(path)
             || !self.allows_hidden(path)
         {
             return false;

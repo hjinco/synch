@@ -1,6 +1,7 @@
 import { TFile, type Plugin, type TAbstractFile } from "obsidian";
 
 import type { ChangedFile, LocalFileEvent, SyncChangeSourceContext } from "@synch/sync-runtime";
+import type { SyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import type { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
 import type { StartupVaultChange, VaultEventReadiness } from "./startup-vault-changes";
@@ -11,6 +12,7 @@ export interface SyncVaultEventHandlerDeps extends SyncChangeSourceContext {
   plugin: Plugin;
   readiness: VaultEventReadiness;
   vaultAdapter: ObsidianSyncVaultAdapter;
+  diagnostics?: SyncDiagnostics;
 }
 
 export class SyncVaultEventHandler {
@@ -71,7 +73,17 @@ export class SyncVaultEventHandler {
     // and the live file must be included before we can read its contents.
     const [from, to] = vaultAdapter.filterSyncPaths(file ? [change.oldPath, change.path] : [change.oldPath]);
     const fromIncluded = Boolean(from);
-    const destination = file && to && (file.path === change.path || vaultAdapter.isSyncablePath(file.path))
+    const oversizedDestination = Boolean(file && to && vaultAdapter.exceedsMaxFileSize?.(file.stat.size, true));
+    if (oversizedDestination && file) {
+      this.deps.diagnostics?.record({
+        type: "file_sync_skipped",
+        direction: "upload",
+        operation: "rename",
+        path: file.path,
+        reason: "max_file_size_exceeded",
+      });
+    }
+    const destination = !oversizedDestination && file && to && (file.path === change.path || vaultAdapter.isSyncablePath(file.path))
       ? this.changedFile(file) : null;
     if (!fromIncluded && !destination) return;
     await this.deps.handleLocalChange({ ...change, fromIncluded, file: destination }, current);
@@ -92,6 +104,16 @@ export class SyncVaultEventHandler {
     // Obsidian can rename the same TFile while the mutation is queued.
     const path = file.path;
     if (!path || !this.deps.vaultAdapter.isSyncablePath(path)) return;
+    if (this.deps.vaultAdapter.exceedsMaxFileSize?.(file.stat.size, true)) {
+      this.deps.diagnostics?.record({
+        type: "file_sync_skipped",
+        direction: "upload",
+        operation,
+        path,
+        reason: "max_file_size_exceeded",
+      });
+      return;
+    }
     await this.deps.handleLocalChange(
       { operation, path, file: this.changedFile(file) },
       () => this.deps.readiness.activeConnection === connection,
