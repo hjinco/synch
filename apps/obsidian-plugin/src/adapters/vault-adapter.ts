@@ -15,7 +15,7 @@ import {
 import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
 import { finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
 import { moveVerified } from "./verified-move";
-import { supportsProtectedCopy } from "./replacements/host-files";
+import { protectedCopySupport, supportsProtectedCopy } from "./replacements/host-files";
 import { copyIfAbsent } from "./replacements/files";
 
 export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
@@ -44,7 +44,8 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   get blockWrites() {
     const storage = this.plugin.app.vault.adapter;
-    const create = this.blockReader !== undefined && typeof storage.copy === "function"
+    const create = protectedCopySupport(storage) !== false
+      && this.blockReader !== undefined && typeof storage.copy === "function"
       && typeof storage.writeBinary === "function" && typeof storage.remove === "function"
       && typeof storage.exists === "function" && typeof storage.mkdir === "function";
     const capture = create && typeof storage.rename === "function" && typeof storage.list === "function";

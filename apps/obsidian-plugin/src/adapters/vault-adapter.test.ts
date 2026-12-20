@@ -4,6 +4,7 @@ import { TFile } from "obsidian";
 import { describe, expect, it, vi } from "bun:test";
 
 import { createTestPlugin } from "../test-support/test-plugin";
+import { checkReplacements } from "./replacements/diagnostics";
 import { supportsProtectedCopy } from "./replacements/host-files";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
@@ -154,6 +155,48 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect(await adapter.isOnlyChild("Notes/a.md")).toBe(true);
     await adapter.writeText("Notes/.hidden", "local only");
     expect(await adapter.isOnlyChild("Notes/a.md")).toBe(false);
+  });
+
+  it("defers protected writes on a storage adapter that overwrites occupied destinations", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    const overwrite = vi.spyOn(storage, "copy").mockImplementation(async (source, destination) => {
+      await storage.writeBinary(destination, await storage.readBinary(source));
+    });
+    await adapter.writeText("note.md", "local edit");
+    expect(adapter.blockWrites).toEqual({ create: true, replaceText: true, replaceBinary: true, rename: true, remove: true });
+
+    const results = await checkReplacements(storage);
+    expect(results[0]).toMatchObject({ check: "collision", expected: "protected", actual: "overwritten" });
+    expect(adapter.blockWrites).toEqual({ create: false, replaceText: true, replaceBinary: false, rename: false, remove: false });
+
+    const attempts = overwrite.mock.calls.length;
+    expect(await adapter.writeBytesIfAbsent("note.md", Uint8Array.of(42), "operation")).toBe(false);
+    expect(overwrite.mock.calls).toHaveLength(attempts);
+    expect(await storage.read("note.md")).toBe("local edit");
+    expect(await adapter.writeTextIfUnchanged("note.md", "local edit", "updated")).toBe(true);
+    expect(await storage.read("note.md")).toBe("updated");
+
+    overwrite.mockRestore();
+    expect((await checkReplacements(storage))[0]?.actual).toBe("protected");
+    expect(adapter.blockWrites).toEqual({ create: true, replaceText: true, replaceBinary: true, rename: true, remove: true });
+    expect(await adapter.writeBytesIfAbsent("new.bin", Uint8Array.of(42), "operation")).toBe(true);
+  });
+
+  it("learns an unsupported copy capability during sync and retries transient probe errors", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    const overwrite = vi.spyOn(storage, "copy").mockImplementation(async (source, destination) => {
+      await storage.writeBinary(destination, await storage.readBinary(source));
+    });
+    const error = Object.assign(new Error("storage temporarily unavailable"), { code: "EIO" });
+    overwrite.mockRejectedValueOnce(error);
+
+    await expect(adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(42), "operation")).rejects.toBe(error);
+    expect(adapter.blockWrites.create).toBe(true);
+    expect(await adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(42), "operation")).toBe(false);
+    expect(adapter.blockWrites.create).toBe(false);
+    expect(await storage.exists("download.bin")).toBe(false);
   });
 
   it("preserves a file created while an interrupted download is being installed", async () => {

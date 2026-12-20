@@ -1,5 +1,5 @@
 import type { DataAdapter } from "obsidian";
-import { checkCopy, PROBES } from "./files";
+import { checkCopy, PROBES, type CopyObservation } from "./files";
 
 export const ROOT = ".synch/replacements-v1/obsidian";
 export const operationId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -15,18 +15,36 @@ export function isReplacementPath(path: string): boolean {
   return suffix === ".source" || suffix === ".incoming" || (parent === ROOT && suffix === ".partial");
 }
 
-// Concurrent downloads on one vault share a single probe. Retry I/O failures.
-const checked = new WeakMap<DataAdapter, Promise<boolean>>();
+// A definitive probe result is useful to the sync engine before it starts a
+// transfer. Share in-flight checks with diagnostics and retry I/O failures.
+const observations = new WeakMap<DataAdapter, CopyObservation>();
+const checking = new WeakMap<DataAdapter, Promise<CopyObservation>>();
 
-export function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
-  const existing = checked.get(adapter);
-  if (existing) return existing;
-  const result = checkCopy(adapter).then(observation => observation === "protected").catch(error => {
-    checked.delete(adapter);
+export function protectedCopySupport(adapter: DataAdapter): boolean | undefined {
+  const observation = observations.get(adapter);
+  return observation === undefined ? undefined : observation === "protected";
+}
+
+export function observeProtectedCopy(adapter: DataAdapter, refresh = false): Promise<CopyObservation> {
+  const active = checking.get(adapter);
+  if (active) return active;
+  const previous = observations.get(adapter);
+  if (!refresh && previous !== undefined) return Promise.resolve(previous);
+  const check = checkCopy(adapter).then(observation => {
+    observations.set(adapter, observation);
+    return observation;
+  }).catch(error => {
+    observations.delete(adapter);
     throw error;
+  }).finally(() => {
+    checking.delete(adapter);
   });
-  checked.set(adapter, result);
-  return result;
+  checking.set(adapter, check);
+  return check;
+}
+
+export async function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
+  return await observeProtectedCopy(adapter) === "protected";
 }
 
 export async function requireCopy(adapter: DataAdapter): Promise<void> {

@@ -1,8 +1,9 @@
 import type { DataAdapter } from "obsidian";
 import type { DiagnosticSuite } from "../../app/diagnostics";
 import {
-  checkCopy, copyIfAbsent, withProbes, ProbeCleanupError, StorageCheckError, type CopyObservation,
+  copyIfAbsent, withProbes, ProbeCleanupError, StorageCheckError, type CopyObservation,
 } from "./files";
+import { observeProtectedCopy } from "./host-files";
 
 const expectedResults = {
   collision: "protected",
@@ -37,7 +38,7 @@ function errorCode(error: unknown): string | undefined {
 async function exercise(adapter: DataAdapter, result: ReplacementCheck): Promise<Observation> {
   if (result.check === "collision") {
     result.step = "copy";
-    return checkCopy(adapter);
+    return observeProtectedCopy(adapter, true);
   }
   return withProbes(adapter, async files => {
     const { live, stage, source } = files;
@@ -132,7 +133,12 @@ export const replacementDiagnostics: DiagnosticSuite = {
       name: names[check],
       expected: observations[expected],
       actual: observations[actual],
-      detail: expected === actual ? undefined : [step, code].filter(Boolean).join(" · "),
+      detail: expected === actual ? undefined : [
+        step, code,
+        check === "collision" && actual !== "error"
+          ? "Operations that require a protected copy remain pending to preserve local files."
+          : undefined,
+      ].filter(Boolean).join(" · "),
     }));
   },
 };
