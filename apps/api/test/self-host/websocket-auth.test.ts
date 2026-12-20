@@ -4,8 +4,9 @@ import path from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL } from "../../src/server/modules/sync";
+import { requiresClientUpdate } from "../../src/server/modules/plugin-version";
 import { testId } from "../helpers/uuid";
-import { bootServer, connectSocket, decodeMessage, sendHello, signUpAndCreateVault } from "./harness";
+import { bootServer, connectSocket, decodeMessage, nextMessage, sendHello, signUpAndCreateVault } from "./harness";
 
 describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 	it("never echoes credentials even when the first offered protocol contains the token", async () => {
@@ -104,7 +105,15 @@ describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 
 		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
 		const { token } = await api.issueSyncToken(sessionCookie, vaultId, testId("release-device"));
-		for (const client of [{}, { clientType: "obsidian-plugin", clientVersion: "0.7.0" }]) {
+		if (!requiresClientUpdate({ type: "obsidian-plugin", version: "0.7.0" })) {
+			const legacy = await connectSocket(baseUrl, vaultId, token);
+			onTestFinished(() => legacy.terminate());
+			const reply = nextMessage(legacy);
+			legacy.send(JSON.stringify({ type: "hello", requestId: "legacy", lastKnownCursor: 0 }));
+			expect(await reply).toMatchObject({ type: "hello_ack", requestId: "legacy" });
+			legacy.close();
+		}
+		for (const client of [{ clientType: "obsidian-plugin" }, { clientType: "obsidian-plugin", clientVersion: "0.5.4" }]) {
 			const socket = await connectSocket(baseUrl, vaultId, token);
 			onTestFinished(() => socket.terminate());
 			const messages: unknown[] = [];
@@ -113,9 +122,7 @@ describe("self-hosted Bun runtime: WebSocket upgrade authentication", () => {
 				socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
 			socket.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0, ...client }));
 			expect(await closed).toEqual({ code: 4406, reason: "update_required" });
-			expect(messages).toEqual("clientType" in client ? [] : [
-				expect.objectContaining({ type: "session_error", code: "sync_paused" }),
-			]);
+			expect(messages).toEqual([]);
 		}
 	});
 

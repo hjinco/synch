@@ -1,9 +1,13 @@
 import type { ZodError } from "zod";
-import { UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
+import { requiresClientUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
 import type { SocketGateway } from "./socket-gateway";
 import type { SessionErrorMessage } from "./responses";
 import { clientControlMessageSchema, legacyHelloMessageSchema } from "./requests";
 import { decodeBlockCommit, invalidFileRequest } from "../v3/socket-files";
+
+// Legacy plugins check their version over HTTP. Use the last release with
+// this hello format as the compatibility ceiling for session revalidation.
+const lastLegacyPlugin = { type: "obsidian-plugin", version: "0.7.0" } as const;
 
 export function parseClientControlMessage(value: unknown) {
 	return clientControlMessageSchema.safeParse(value);
@@ -30,7 +34,7 @@ export function decodeSocketMessage(frame: string | null | ArrayBuffer) {
 	const parsed = parseClientControlMessage(value);
 	if (parsed.success) return parsed.data;
 	if (parsed.error.issues.some(({ path }) => path[0] === "clientType" || path[0] === "clientVersion")) {
-		return { type: "update_required", legacyHello: legacyHelloMessageSchema.safeParse(value).success } as const;
+		return { type: "update_required", legacyHello: legacyHelloMessageSchema.safeParse(value).data } as const;
 	}
 	if (value && typeof value === "object" && "type" in value &&
 		(value.type === "get_object" || value.type === "put_block_commit")) return invalidFileRequest(value, value.type);
@@ -45,9 +49,15 @@ export function decodeSocketRequest(
 	const parsed = decodeSocketMessage(frame);
 	switch (parsed.type) {
 		case "update_required":
-			// Legacy plugins retry 4406 indefinitely. Only pause an unidentified
-			// client on its initial hello, since it persists the pause locally.
 			if (parsed.legacyHello && gateway.readSocketSession(connectionId)?.helloPending) {
+				if (!requiresClientUpdate(lastLegacyPlugin)) {
+					return {
+						...parsed.legacyHello,
+						clientType: lastLegacyPlugin.type,
+						clientVersion: lastLegacyPlugin.version,
+					};
+				}
+				// Legacy plugins retry 4406 indefinitely unless paused first.
 				gateway.sendSocketMessage(connectionId, {
 					type: "session_error",
 					code: "sync_paused",

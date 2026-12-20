@@ -1,6 +1,8 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
+import metadata from "../../../metadata.json";
+import { requiresClientUpdate } from "../../../src/server/modules/plugin-version";
 import { CoordinatorSocketService } from "../../../src/deploy/runtimes/cloudflare/durable-object-service";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
 
@@ -28,7 +30,20 @@ async function request(socket: WebSocket, message: object) {
 	return JSON.parse(String((await reply).data));
 }
 
-it("pauses only the legacy connection before closing it, leaving the vault available", async () => {
+const allowLegacy = !requiresClientUpdate({ type: "obsidian-plugin", version: "0.7.0" });
+
+it.runIf(allowLegacy)("allows the 0.5.5–0.7.0 hello and subsequent sync requests across revalidation", async () => {
+	const { socket, vaultId } = await openSocket();
+	expect(await request(socket, hello)).toMatchObject({ type: "hello_ack", requestId: "hello" });
+	await runInDurableObject(env.SYNC_COORDINATOR.getByName(vaultId), async (_, state) => {
+		new CoordinatorSocketService(state).revalidateSockets();
+	});
+	expect(await request(socket, { type: "list_deleted_entries", requestId: "list", before: null, limit: 1 }))
+		.toMatchObject({ type: "deleted_entries_listed", requestId: "list" });
+	socket.close();
+});
+
+it.skipIf(allowLegacy)("pauses only the legacy connection before closing it, leaving the vault available", async () => {
 	const vault = await signUpAndCreateVault();
 	const current = await openSocket(vault);
 	expect(await request(current.socket, { ...hello, clientType: "obsidian-plugin", clientVersion: "0.8.0" }))
@@ -51,6 +66,7 @@ it("pauses only the legacy connection before closing it, leaving the vault avail
 });
 
 it.each([
+	{ unexpected: true },
 	{ requestId: "" },
 	{ lastKnownCursor: -1 },
 	{ clientType: null, clientVersion: null },
@@ -58,7 +74,7 @@ it.each([
 	{ clientVersion: "0.8.0" },
 	{ clientType: "unknown", clientVersion: "0.8.0" },
 	{ clientType: "cli", clientVersion: "0.1" },
-	{ clientType: "obsidian-plugin", clientVersion: "0.7.99" },
+	{ clientType: "obsidian-plugin", clientVersion: "0.5.4" },
 	{ clientType: "cli", clientVersion: "0.0.99" },
 ])("rejects an unsupported or unidentified client before hello_ack: %j", async fields => {
 	const { socket, closed } = await openSocket();
@@ -71,7 +87,7 @@ it.each([
 
 it.each([
 	["cli", "0.1.0"],
-	["obsidian-plugin", "0.8.0"],
+	["obsidian-plugin", metadata.minClientVersion["obsidian-plugin"]],
 ])("accepts the minimum %s version and requires identity on every hello", async (clientType, clientVersion) => {
 	const { socket, closed } = await openSocket();
 	expect(await request(socket, { ...hello, clientType, clientVersion })).toMatchObject({ type: "hello_ack" });
