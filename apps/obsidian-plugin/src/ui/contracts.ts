@@ -38,6 +38,7 @@ export interface SynchStorageStatus {
 
 export type SynchStorageDisplayState =
   | "normal"
+  | "approaching_limit"
   | "near_limit"
   | "needs_more_storage";
 

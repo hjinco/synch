@@ -50,6 +50,19 @@ describe("SynchMobileStatusIndicator", () => {
     },
   );
 
+  it("shows approaching storage warnings at 80 percent usage", () => {
+    const { item } = renderIndicator(
+      createState("up_to_date", 100, { storageUsedBytes: 80, storageLimitBytes: 100 }),
+    );
+
+    expect(item.classList).toContain("synch-status-storage-approaching");
+    expect(item.classList).not.toContain("synch-status-storage-warning");
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
+    expect(item.getAttribute("aria-label")).toBe(t("status.storageApproachingLimit"));
+    expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
+    expect(item.getAttribute("data-synch-storage-state")).toBe("approaching_limit");
+  });
+
   it("shows storage warnings even when sync is up to date", () => {
     const { item } = renderIndicator(
       createState("up_to_date", 100, { storageUsedBytes: 95, storageLimitBytes: 100 }),

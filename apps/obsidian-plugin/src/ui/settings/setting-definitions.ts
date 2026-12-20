@@ -9,6 +9,7 @@ import type {
 import { getServerDeployment } from "../../config";
 import { t } from "../../i18n";
 import { confirmSignOut } from "../modals/confirm-modal";
+import { isBillingManagerRole } from "./format";
 import type { ServerVersionRow } from "./server-version";
 import type { SynchSettingsController } from "./controller";
 import {
@@ -201,7 +202,7 @@ export function buildSynchSettingDefinitions(
       name: t("storage.label"),
       render: (setting) => {
         host.setStorageRowControls(
-          populateStorageStatusSetting(setting, controller),
+          populateStorageStatusSetting(setting, host.app, controller, requestRefresh),
         );
       },
     });
@@ -263,8 +264,9 @@ export function buildSynchSettingDefinitions(
   });
 
   const organizationRole = controller.getOrganizationRole();
+  const isBillingManager = isBillingManagerRole(organizationRole);
 
-  if (isOfficialCloud && organizationRole === "owner") {
+  if (isOfficialCloud && isBillingManager) {
     definitions.push({
       name: t("subscription.label"),
       render: (setting) => {
@@ -278,15 +280,11 @@ export function buildSynchSettingDefinitions(
   // vault management. Keep that capability separate from a verified role.
   const legacyVaultManagement =
     !isOfficialCloud && controller.isOrganizationRoleApiUnavailable();
-  if (organizationRole === "owner" || organizationRole === "admin" || legacyVaultManagement) {
+  if (isBillingManager || legacyVaultManagement) {
     definitions.push({
       name: t("vault.manage"),
       desc: t("vault.manageDesc"),
       render: (setting) => {
-        // Admins still need the plan status to show the sharing action.
-        if (isOfficialCloud && organizationRole === "admin") {
-          void controller.ensureSubscriptionStatusCheck();
-        }
         populateVaultManageSetting(setting, controller);
       },
     });

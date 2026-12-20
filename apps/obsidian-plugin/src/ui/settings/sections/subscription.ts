@@ -29,6 +29,16 @@ export function populateSubscriptionSetting(
   }
 
   if (status.active) {
+    if (status.planId === "starter") {
+      setting.addButton((button) =>
+        button
+          .setButtonText(t("subscription.upgradeToPlus"))
+          .setCta()
+          .onClick(() => {
+            controller.openUpgradePage();
+          }),
+      );
+    }
     setting.addButton((button) =>
       button.setButtonText(t("subscription.manage")).onClick(() => {
         controller.openBillingManagementPage();
@@ -38,9 +48,12 @@ export function populateSubscriptionSetting(
   }
 
   setting.addButton((button) =>
-    button.setButtonText(t("subscription.upgrade")).onClick(() => {
-      controller.openUpgradePage();
-    }),
+    button
+      .setButtonText(t("subscription.upgrade"))
+      .setCta()
+      .onClick(() => {
+        controller.openUpgradePage();
+      }),
   );
 }
 
@@ -73,11 +86,20 @@ function formatSubscriptionDescription(
 function formatSubscriptionPlanName(planId: string): string {
   switch (planId) {
     case "plus":
-      return "Sync Plus";
+      return t("subscription.planWithLimit", {
+        plan: t("subscription.plusPlan"),
+        limit: "5 GB",
+      });
     case "starter":
-      return t("subscription.starterPlan");
+      return t("subscription.planWithLimit", {
+        plan: t("subscription.starterPlan"),
+        limit: "1 GB",
+      });
     default:
-      return t("subscription.freePlan");
+      return t("subscription.planWithLimit", {
+        plan: t("subscription.freePlan"),
+        limit: "30 MB",
+      });
   }
 }
 

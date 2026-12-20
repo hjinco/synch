@@ -531,7 +531,7 @@ describe("SynchSettingTab", () => {
 
   it.each([
     ["owner", true, true],
-    ["admin", false, true],
+    ["admin", true, true],
     ["member", false, false],
     [null, false, false],
   ] as const)("limits management settings for organization role %s", (role, subscription, management) => {
@@ -595,16 +595,20 @@ describe("SynchSettingTab", () => {
       openUpgradePage,
     });
 
-    expect(getSettingDescriptions()).toContain(t("subscription.freePlan"));
+    expect(getSettingDescriptions()).toContain(
+      t("subscription.planWithLimit", { plan: t("subscription.freePlan"), limit: "30 MB" }),
+    );
     const upgradeButton = findButton(t("subscription.upgrade"));
     await upgradeButton?.click();
 
     expect(openUpgradePage).toHaveBeenCalledTimes(1);
   });
 
-  it("opens billing management from paid subscription settings", async () => {
+  it("shows Starter limit with Upgrade to Plus and Manage subscription buttons", async () => {
+    const openUpgradePage = vi.fn();
     const openBillingManagementPage = vi.fn();
     openConnectedSettingsTab({
+      getOrganizationRole: () => "admin",
       getSubscriptionStatus: () => ({
         state: "loaded",
         planId: "starter",
@@ -614,13 +618,44 @@ describe("SynchSettingTab", () => {
         cancelAtPeriodEnd: false,
         periodEnd: "2026-05-09T00:00:00.000Z",
       }),
+      openUpgradePage,
       openBillingManagementPage,
     });
 
-    expect(getSettingDescriptions()).toContain(t("subscription.starterPlan"));
+    expect(getSettingDescriptions()).toContain(
+      t("subscription.planWithLimit", { plan: t("subscription.starterPlan"), limit: "1 GB" }),
+    );
+    const upgradeToPlusButton = findButton(t("subscription.upgradeToPlus"));
+    expect(upgradeToPlusButton?.cta).toBe(true);
+    await upgradeToPlusButton?.click();
+    expect(openUpgradePage).toHaveBeenCalledTimes(1);
+
     const manageButton = findButton(t("subscription.manage"));
     await manageButton?.click();
+    expect(openBillingManagementPage).toHaveBeenCalledTimes(1);
+  });
 
+  it("shows Plus limit with Manage subscription only", async () => {
+    const openBillingManagementPage = vi.fn();
+    openConnectedSettingsTab({
+      getSubscriptionStatus: () => ({
+        state: "loaded",
+        planId: "plus",
+        billingInterval: "monthly",
+        active: true,
+        status: "active",
+        cancelAtPeriodEnd: false,
+        periodEnd: "2026-05-09T00:00:00.000Z",
+      }),
+      openBillingManagementPage,
+    });
+
+    expect(getSettingDescriptions()).toContain(
+      t("subscription.planWithLimit", { plan: t("subscription.plusPlan"), limit: "5 GB" }),
+    );
+    expect(findButton(t("subscription.upgradeToPlus"))).toBeUndefined();
+    const manageButton = findButton(t("subscription.manage"));
+    await manageButton?.click();
     expect(openBillingManagementPage).toHaveBeenCalledTimes(1);
   });
 
@@ -639,7 +674,7 @@ describe("SynchSettingTab", () => {
 
     expect(getSettingDescriptions()).toContain(
       t("subscription.canceling", {
-        plan: t("subscription.starterPlan"),
+        plan: t("subscription.planWithLimit", { plan: t("subscription.starterPlan"), limit: "1 GB" }),
         periodEnd: "May 9, 2026",
       }),
     );

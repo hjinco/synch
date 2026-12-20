@@ -23,12 +23,22 @@ export function formatSyncDescription(
   return `${label} - ${syncProgress.completedEntries} / ${syncProgress.totalEntries}`;
 }
 
+export function isBillingManagerRole(role: string | null): boolean {
+  return role === "owner" || role === "admin";
+}
+
 export function formatStorageDescription(
   storageStatus: SynchStorageStatus | null,
   storageDisplayState: SynchStorageDisplayState = resolveStorageDisplayState(storageStatus),
 ): string {
   if (storageDisplayState === "needs_more_storage") {
-    return t("storage.needsMore");
+    if (!storageStatus) {
+      return t("storage.needsMore");
+    }
+
+    return t("storage.needsMoreWithUsage", {
+      usage: formatStorageUsage(storageStatus),
+    });
   }
 
   if (!storageStatus) {
@@ -38,6 +48,10 @@ export function formatStorageDescription(
   const usage = formatStorageUsage(storageStatus);
   if (storageDisplayState === "near_limit") {
     return t("storage.warning", { usage });
+  }
+
+  if (storageDisplayState === "approaching_limit") {
+    return t("storage.approaching", { usage });
   }
 
   return usage;

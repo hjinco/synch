@@ -105,9 +105,11 @@ export function getStatusSummary(source: SynchStatusBarState) {
   const hasStorageWarning = storage !== "normal";
   const label = storage === "needs_more_storage"
     ? t("storage.needsMore")
-    : hasStorageWarning
+    : storage === "near_limit"
       ? t("status.storageAlmostFull")
-      : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
+      : storage === "approaching_limit"
+        ? t("status.storageApproachingLimit")
+        : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
   const icon = hasStorageWarning ? "triangle-alert" : getStatusBarIcon(state);
   return { state, percent, storage, hasStorageWarning, label, icon };
 }
@@ -119,6 +121,7 @@ export function updateStatusAttributes(
 ) {
   const summary = getStatusSummary(source);
 
+  element.toggleClass("synch-status-storage-approaching", summary.storage === "approaching_limit");
   element.toggleClass("synch-status-storage-warning", summary.storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", summary.storage === "needs_more_storage");
   labelTarget.setAttribute("aria-label", summary.label);

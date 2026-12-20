@@ -7,7 +7,7 @@ import {
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { checkServerHealth } from "../adapters/server-health";
-import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
+import { getDefaultApiBaseUrl, getServerDeployment, parseApiBaseUrlInput } from "../config";
 import { SharingModal } from "../ui/sharing/sharing-modal";
 import { DeletedFilesModal } from "../ui/settings/modals";
 import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
@@ -72,6 +72,8 @@ import type { SyncFailurePhase } from "@synch/sync-runtime/diagnostics";
 import type { PresenceRelay } from "../ui/presence/presence-relay";
 
 import { getStorageDisplayState as resolveStorageDisplayState } from "../adapters/storage-warning";
+import { isBillingManagerRole } from "../ui/settings/format";
+import { openSynchSettings } from "../ui/status/status-bar";
 
 export interface SynchPluginControllerDeps {
   plugin: Plugin;
@@ -151,7 +153,7 @@ export class SynchPluginController implements SynchSettingsController {
         this.needsMoreStorage = true;
         await this.pauseAfterSyncError();
         this.emitUiEvent({ type: "storage-status-changed" });
-        new Notice(t("storage.quotaExceeded"));
+        this.showStorageQuotaExceededNotice();
       },
     },
     onStoreReady: () => this.versionHistoryController.updateStoreAvailability("ready"),
@@ -873,7 +875,11 @@ export class SynchPluginController implements SynchSettingsController {
   async purgeDeletedFiles(
     files: SynchDeletedFile[],
   ): Promise<SynchDeletedFilesPurgeResult> {
-    return await this.versionHistoryController.purgeDeletedFiles(files);
+    const result = await this.versionHistoryController.purgeDeletedFiles(files);
+    if (result.purged > 0) {
+      this.syncController.watchStorageStatus();
+    }
+    return result;
   }
 
   finishVersionHistoryStartup(): void {
@@ -906,6 +912,33 @@ export class SynchPluginController implements SynchSettingsController {
     new Notice(formatSynchErrorNotice(error, contextKey));
   }
 
+  private showStorageQuotaExceededNotice(): void {
+    const notice = new Notice(t("storage.quotaExceeded"), 0);
+    const actionsEl = notice.messageEl.createDiv({ cls: "synch-notice-actions" });
+    const openSettingsButton = actionsEl.createEl("button", {
+      cls: "synch-notice-action",
+      text: t("storage.openSettings"),
+    });
+    openSettingsButton.setAttribute("type", "button");
+    openSettingsButton.addEventListener("click", () => {
+      openSynchSettings(this.plugin);
+      notice.hide();
+    });
+
+    const isOfficialCloud =
+      getServerDeployment(this.getApiBaseUrl()) === "official_cloud";
+    if (isOfficialCloud && isBillingManagerRole(this.getOrganizationRole())) {
+      const upgradeButton = actionsEl.createEl("button", {
+        cls: "synch-notice-action mod-cta",
+        text: t("subscription.upgrade"),
+      });
+      upgradeButton.setAttribute("type", "button");
+      upgradeButton.addEventListener("click", () => {
+        this.openUpgradePage();
+        notice.hide();
+      });
+    }
+  }
   private clearStorageIssue(): void {
     if (!this.needsMoreStorage) {
       return;

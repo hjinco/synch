@@ -210,6 +210,7 @@ export class MockButtonComponent {
   text = "";
   disabled = false;
   destructive = false;
+  cta = false;
   private clickCallback: (() => unknown) | null = null;
 
   constructor(private readonly dismiss?: () => void) {}
@@ -224,6 +225,7 @@ export class MockButtonComponent {
   }
 
   setCta(): this {
+    this.cta = true;
     return this;
   }
 
@@ -936,7 +938,7 @@ export function getCreatedElementTexts(): string[] {
   return [...createdElementTexts];
 }
 
-export function getCreatedElements(): CreatedElementRecord[] {
+export function getCreatedElements(): Array<CreatedElementRecord & { click: () => void }> {
   return createdElements
     .filter((element) => !element.removed)
     .map((element) => ({
@@ -944,6 +946,7 @@ export function getCreatedElements(): CreatedElementRecord[] {
       text: element.text,
       classes: [...element.classes],
       attributes: { ...element.attributes },
+      click: () => element.element.click(),
     }));
 }
 
