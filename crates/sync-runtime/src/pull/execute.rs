@@ -7,8 +7,8 @@ use super::{
     application::Observation, payload,
 };
 use crate::recovery::host::{FileIo, WriteGuard};
-use crate::store::{Invalid, Lookup, Op, Record, Tables, run};
 use std::rc::Rc;
+use sync_vault_store::{Invalid, Lookup, Op, Record, Tables, run};
 
 #[derive(serde::Deserialize)]
 pub struct ExpectedFile {
@@ -83,7 +83,7 @@ pub trait Apply {
 // exact locked records together so path swaps and progress counts are atomic.
 async fn snapshot<S: Tables>(store: &S, locks: &Locks) -> Result<Vec<Option<Record>>, S::Error> {
     let lookups: Vec<_> = locks.entry_ids.iter().cloned().map(Lookup::Id).collect();
-    let rows = crate::store::read_checked(store, &lookups).await?;
+    let rows = sync_vault_store::read_checked(store, &lookups).await?;
     locks
         .entry_ids
         .iter()

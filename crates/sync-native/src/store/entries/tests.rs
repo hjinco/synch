@@ -274,7 +274,7 @@ fn reopening_and_inspecting_preserve_pending_work_and_recovery_data() {
 #[tokio::test]
 async fn upload_parts_survive_reopen_and_compare_the_pending_owner_and_cursor() {
     use crate::app_data::AppData;
-    use sync_runtime::store::Tables;
+    use sync_vault_store::Tables;
 
     let data = tempfile::tempdir().unwrap();
     let vault = tempfile::tempdir().unwrap();

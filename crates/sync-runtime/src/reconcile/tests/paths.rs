@@ -3,7 +3,7 @@ use crate::{coordinator::Coordinator, operations::Operations};
 
 fn deleted(path: &str) -> Entry {
     let mut e = entry("a", path, 2);
-    e.local = Some(crate::mutation::Row {
+    e.local = Some(sync_vault_store::Row {
         entry_id: "a".into(),
         deleted: true,
         ..Default::default()

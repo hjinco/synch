@@ -1,9 +1,10 @@
 //! Only the first active remote operation publishes progress. Local work
 //! postpones the whole-vault baseline until all operations have finished.
-use crate::{Progress, SyncRuntime, scheduler::connection::Socket, store};
+use crate::{Progress, SyncRuntime, scheduler::connection::Socket};
 use serde::Serialize;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use sync_vault_store as store;
 
 pub fn percent(completed: f64, total: f64, known: bool) -> Option<f64> {
     (known && total > 0.0).then(|| (completed / total * 100.0).floor())

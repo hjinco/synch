@@ -4,12 +4,11 @@ use super::ports::{AcceptanceStore, MetadataContext, MetadataCrypto};
 use crate::{
     Operation,
     coordinator::{self, Coordinator, Resources},
-    mutation::Row,
-    store::{BaseRow, RemoteRow, StateRow},
 };
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use sync_vault_store::{BaseRow, RemoteRow, Row, StateRow};
 
 const MAX_ATTEMPTS: usize = 3;
 

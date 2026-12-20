@@ -62,7 +62,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             ));
         }
         if p.blocked.is_some()
-            || p.queued_block && !replay.marked(entry)
+            || p.queued_block() && !replay.marked(entry)
             || state
                 .remote
                 .as_ref()
@@ -72,7 +72,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         let mut draft = state.clone();
         draft.dirty.as_mut().unwrap().reopen();
-        if !draft.editable_v3() {
+        if !draft.editable_v3(crate::VAULT_KEY_VERSION) {
             return Ok(true);
         }
         let path = state
@@ -88,7 +88,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         if let Some(base) = state.base.path.as_ref().filter(|base| **base != path) {
             resources.paths.push(base.clone());
         }
-        if !p.queued_block {
+        if !p.queued_block() {
             let direct = row.revision == p.base_revision + 1;
             if direct && envelope == p.encrypted_metadata {
                 // The existing echo path compares the complete authenticated

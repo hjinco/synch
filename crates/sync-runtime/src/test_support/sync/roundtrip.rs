@@ -21,14 +21,13 @@ use super::*;
 use crate::{
     SyncRuntime, coordinator,
     crypto::Cipher,
-    local::Stat,
     operations::{self, PullMode, Runtime},
     push::{self, adapter, workspace},
     reconcile,
-    store::Op,
     test_support::TestCrypto,
 };
 use std::rc::Rc;
+use sync_vault_store::{Op, Stat};
 use zeroize::Zeroizing;
 
 pub(super) struct Identity {
@@ -214,7 +213,7 @@ impl crate::SessionStore for Rc<Vault> {
     fn changed() -> String {
         crate::scheduler::SESSION_STORE_CHANGED.into()
     }
-    fn tables(&self) -> &impl crate::store::Tables<Error: Into<String>> {
+    fn tables(&self) -> &impl sync_vault_store::Tables<Error: Into<String>> {
         self.disk.tables()
     }
     fn missing() -> String {

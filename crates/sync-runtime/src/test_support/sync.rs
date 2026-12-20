@@ -12,8 +12,8 @@ mod recovery;
 mod replica;
 mod roundtrip;
 mod workspace;
-use crate::store::{self, read};
 use disk::Disk;
+use sync_vault_store::{self as store, read};
 
 use crate::pull::*;
 use crate::test_support::{Gate, faults::Point};

@@ -6,8 +6,8 @@ use crate::local::{decode, encode};
 use js_sys::{Array, Promise};
 use serde::de::DeserializeOwned;
 use std::{cell::RefCell, rc::Rc};
-use sync_runtime::store::connection::{self, Connection};
-use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record, read};
+use sync_vault_store::connection::{self, Connection};
+use sync_vault_store::{self as store, Invalid, Lookup, Op, Plan, Query, Record, read};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -269,7 +269,7 @@ impl Tables {
     pub(crate) async fn local_at(
         &self,
         path: &str,
-    ) -> Result<Option<sync_runtime::mutation::Row>, JsValue> {
+    ) -> Result<Option<sync_vault_store::Row>, JsValue> {
         store::local_at(self, path)
             .await
             .map_err(|Failure(error)| error)
@@ -284,7 +284,7 @@ impl Tables {
     }
 }
 
-fn invalid(error: sync_runtime::store::Invalid) -> JsValue {
+fn invalid(error: sync_vault_store::Invalid) -> JsValue {
     js_sys::Error::new(&error.0).into()
 }
 

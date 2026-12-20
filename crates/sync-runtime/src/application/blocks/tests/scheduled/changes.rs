@@ -19,7 +19,7 @@ impl Client {
                 local_path: to,
                 hash: &hash,
                 previous: Some(&previous),
-                stat: Some(mutation::Stat {
+                stat: Some(sync_vault_store::Stat {
                     mtime: 45.,
                     size: bytes.len() as f64,
                 }),
@@ -38,7 +38,13 @@ impl Client {
         )
         .unwrap()
         .into();
-        assert!(block_on(store::run(&self.0.tables, Op::reconcile([update]))).unwrap());
+        assert!(
+            block_on(store::run(
+                &self.0.tables,
+                crate::mutation::reconcile([update])
+            ))
+            .unwrap()
+        );
     }
 }
 
@@ -84,7 +90,7 @@ fn changed_rename_uploads_and_late_recreation_blocks_delete() {
         .insert(MOVED.into(), b"new".to_vec());
     let result = block_on(a.queue().push(vec![], || false)).unwrap();
     assert_eq!(result.mutations_pushed, 0);
-    assert!(a.state().dirty.unwrap().queued_block);
+    assert!(a.state().dirty.unwrap().queued_block());
     assert_eq!(a.state().base.revision, 2);
 }
 
@@ -97,7 +103,7 @@ fn metadata_retries_reuse_the_dispatched_mutation() {
     s.wrong_ack.set(true);
     assert!(block_on(a.queue().push(vec![], || false)).is_err());
     let first = s.commit.take();
-    assert!(!a.state().dirty.unwrap().queued_block);
+    assert!(!a.state().dirty.unwrap().queued_block());
     s.wrong_ack.set(false);
     block_on(a.queue().push(vec![], || false)).unwrap();
     assert_eq!(*s.commit.borrow(), first);
@@ -371,9 +377,9 @@ fn unseen_rename_before_delete_only_removes_the_installed_file() {
 
 fn assert_rescanned(client: &Client, bytes: &[u8]) {
     let state = client.state();
-    assert!(state.editable_v3());
+    assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
     let pending = state.dirty.unwrap();
-    assert!(pending.queued_block);
+    assert!(pending.queued_block());
     assert_eq!(pending.op, Operation::Upsert);
     assert_eq!(pending.base_revision, 1);
     assert_eq!(
@@ -433,7 +439,7 @@ fn an_outgrown_rescan_leaves_the_installed_base_editable() {
     reader.0.tables.faults.resume();
     block_on(pull).unwrap();
     let state = reader.state();
-    assert!(state.editable_v3());
+    assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
     assert!(state.dirty.is_none());
     assert_eq!(state.local.unwrap().local_mtime, None);
     assert_eq!(state.remote.unwrap().revision, 1);
@@ -923,14 +929,14 @@ fn interrupted_merge_of_a_dispatched_edit_can_be_rescanned_and_rebased() {
     let mut dispatched = edit.clone();
     dispatched.dirty.as_mut().unwrap().mutation_id = id(800).to_string();
     block_on(first.blocks().persist(Some(edit), dispatched.into())).unwrap();
-    assert!(!first.state().dirty.unwrap().queued_block);
+    assert!(!first.state().dirty.unwrap().queued_block());
     sender.push(1, b"a\nb\ntheirs\n").unwrap();
     server.retained.replace(Some(body.clone()));
     server.page(34, true);
     first.0.tables.faults.fail(Point::BeforeEntryCommit, 2);
     assert!(block_on(first.queue().pull(None)).is_err());
     assert_eq!(first.received(), b"mine\nb\ntheirs\n");
-    assert!(first.state().editable_v3());
+    assert!(first.state().editable_v3(crate::VAULT_KEY_VERSION));
     assert_eq!(first.state().base.revision, 1);
     assert_eq!(first.0.cursor.get(), 33);
     let next = Client::new(server);
@@ -943,7 +949,7 @@ fn interrupted_merge_of_a_dispatched_edit_can_be_rescanned_and_rebased() {
     block_on(next.queue().pull(None)).unwrap();
     assert_eq!(next.received(), b"mine\nb\ntheirs\n");
     assert_eq!(next.state().base.revision, 2);
-    assert!(next.state().dirty.unwrap().queued_block);
+    assert!(next.state().dirty.unwrap().queued_block());
     assert_eq!(next.0.cursor.get(), 34);
 }
 

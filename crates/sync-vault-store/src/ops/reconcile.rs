@@ -1,7 +1,8 @@
 //! Interpret reconciliation inputs identically when planning reads and applying writes.
 use super::{Draft, Mutation, Op, Row};
-use crate::mutation::Update;
+use crate::Update;
 use serde::{Deserialize, Deserializer};
+use sync_content::v3::KeyVersion;
 
 /// Distinguishes an absent field from an explicit `null`.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -10,16 +11,26 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
+/// Supplied by the runtime for trusted local edits. Host updates cannot
+/// grant themselves an unsent marker or permission to replace a v3 draft.
+#[derive(Clone, Copy, Debug)]
+pub struct EditPolicy {
+    /// Track fresh v2 edits that have never reached the transport.
+    pub track_v2: bool,
+    /// The metadata and content key available to the editing session.
+    pub key_version: KeyVersion,
+}
+
 /// Host update format. `deleteEntry` removes the entire entry. Otherwise a
 /// supplied `dirty` mutation replaces the old one, `null` clears it, and an
 /// omitted field keeps it unless `clearDirty` is set.
 #[derive(Default, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[cfg_attr(any(test, feature = "test-support"), derive(serde::Serialize))]
 pub struct Reconcile {
     // Only an internal local edit can be known never to have been dispatched.
     #[serde(skip)]
-    pub(in crate::store) queue_block: bool,
+    pub(crate) local_v3_key: Option<KeyVersion>,
     #[serde(skip)]
     queue_v2: bool,
     pub entry_id: String,
@@ -39,21 +50,15 @@ pub struct Reconcile {
     pub require_base_blob: bool,
 }
 
-/// Scans, watcher events, uploads and recovery share this mapping.
-impl From<Update> for Reconcile {
-    fn from(update: Update) -> Self {
+impl Reconcile {
+    fn local(update: Update, policy: EditPolicy) -> Self {
+        let pending = update.dirty.as_ref().map(|d| &d.pending);
+        let cancel_v3 =
+            update.delete_entry && update.local.as_ref().is_some_and(|l| l.v3.is_some());
+        let queue_v3 = cancel_v3 || pending.is_some_and(|p| p.v3.is_some());
         Self {
-            queue_v2: crate::realtime::SyncProtocol::in_grace()
-                && update
-                    .dirty
-                    .as_ref()
-                    .is_some_and(|d| d.pending.v3.is_none()),
-            queue_block: update.delete_entry
-                && update.local.as_ref().is_some_and(|l| l.v3.is_some())
-                || update
-                    .dirty
-                    .as_ref()
-                    .is_some_and(|d| d.pending.v3.is_some()),
+            queue_v2: policy.track_v2 && pending.is_some_and(|p| p.v3.is_none()),
+            local_v3_key: queue_v3.then_some(policy.key_version),
             entry_id: update.entry_id,
             local: update.local,
             dirty: update.dirty.map(|d| Some(Mutation::from(d))),
@@ -65,11 +70,17 @@ impl From<Update> for Reconcile {
 }
 
 impl Op {
-    pub(crate) fn reconcile(updates: impl IntoIterator<Item = Update>) -> Self {
-        Self::Reconcile(updates.into_iter().map(Reconcile::from).collect())
+    /// Scans, watcher events, uploads and recovery share this mapping.
+    pub fn reconcile(updates: impl IntoIterator<Item = Update>, policy: EditPolicy) -> Self {
+        Self::Reconcile(
+            updates
+                .into_iter()
+                .map(|u| Reconcile::local(u, policy))
+                .collect(),
+        )
     }
 
-    pub(crate) fn replace_pending(id: &str, local: Option<Row>, mutation: Mutation) -> Self {
+    pub fn replace_pending(id: &str, local: Option<Row>, mutation: Mutation) -> Self {
         Self::Reconcile(vec![Reconcile {
             entry_id: id.into(),
             local,
@@ -149,7 +160,7 @@ impl Reconcile {
                                 mutation.mutation_id.clone().into(),
                             );
                         }
-                        if self.queue_block {
+                        if self.local_v3_key.is_some() {
                             record.extra.insert(
                                 super::Record::QUEUED_BLOCK.into(),
                                 mutation.mutation_id.clone().into(),

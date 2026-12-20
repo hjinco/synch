@@ -1,8 +1,6 @@
 use super::*;
-use crate::{
-    local::{Paths, Spellings},
-    mutation::Row,
-};
+use crate::local::{Paths, Spellings};
+use sync_vault_store::Row;
 
 // Preserve listing order when stale spellings are removed and reinserted.
 #[derive(Default)]

@@ -669,7 +669,7 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
 // Recreate a pending restore against the tombstone, retaining its entry ID.
 async fn queue_restore(device: &Device, owner: &str, path: &str) {
     use crate::{local::events::Events, mutation};
-    let base: mutation::Row =
+    let base: sync_vault_store::Row =
         serde_json::from_value(device.disk().state(owner)["remote"].clone()).unwrap();
     assert!(base.deleted);
     device.disk().put(path, "owner");
@@ -687,8 +687,12 @@ async fn queue_restore(device: &Device, owner: &str, path: &str) {
     .prepare(&device.disk(), None)
     .await
     .unwrap();
-    let update = mutation::Update::from(edit);
-    device.disk().commit(Op::reconcile([update])).await.unwrap();
+    let update = sync_vault_store::Update::from(edit);
+    device
+        .disk()
+        .commit(crate::mutation::reconcile([update]))
+        .await
+        .unwrap();
 }
 
 #[test]

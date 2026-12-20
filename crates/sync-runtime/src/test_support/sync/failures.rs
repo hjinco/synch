@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::fixture::apply;
+use sync_vault_store::fixture::apply;
 
 #[test]
 fn failed_install_preserves_pending_and_blocked_edits_until_retry() {

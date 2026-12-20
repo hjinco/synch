@@ -1,12 +1,10 @@
 mod decisions;
 use super::*;
+use crate::local_fixture::*;
 use crate::test_support::run_immediate;
-use crate::{
-    local_fixture::*,
-    mutation::{Row, Update},
-};
 use serde_json::json;
 use std::cell::Cell;
+use sync_vault_store::{Row, Update};
 
 /// Decode the metadata fixtures into the same decisions used by journal replay.
 #[derive(Deserialize)]

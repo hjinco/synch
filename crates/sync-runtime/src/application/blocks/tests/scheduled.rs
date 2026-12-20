@@ -120,7 +120,7 @@ impl Client {
                     local_path: path,
                     hash: &hash,
                     previous: previous.as_ref(),
-                    stat: Some(mutation::Stat {
+                    stat: Some(sync_vault_store::Stat {
                         size: bytes.len() as f64,
                         mtime: 34.,
                     }),
@@ -130,7 +130,13 @@ impl Client {
         )
         .unwrap()
         .into();
-        assert!(block_on(store::run(&self.0.tables, Op::reconcile([update]))).unwrap());
+        assert!(
+            block_on(store::run(
+                &self.0.tables,
+                crate::mutation::reconcile([update])
+            ))
+            .unwrap()
+        );
     }
     pub(crate) fn scheduled_reader() -> Self {
         let server = Rc::default();
@@ -182,7 +188,7 @@ fn offline_create_then_edit_across_root_kinds_and_restart() {
     assert!(!result.should_pull_after_push);
     assert_eq!(server.requests.borrow()[0]["entryIds"], json!([id(2)]));
     assert_ne!(server.commit.borrow()["mutationId"], legacy.mutation_id);
-    assert!(a.state().editable_v3());
+    assert!(a.state().editable_v3(crate::VAULT_KEY_VERSION));
     let reader = Client::new(&server);
     reader.writer().compare_bytes.set(true);
     server.page(33, true);
@@ -198,7 +204,7 @@ fn offline_create_then_edit_across_root_kinds_and_restart() {
         .collect();
     a.edit(&large);
     let pending = a.state().dirty.unwrap();
-    assert!(pending.queued_block);
+    assert!(pending.queued_block());
     let resumed = Client::new(&server);
     a.0.tables.reopen_into(&resumed.0.tables);
     resumed.0.next.set(400);
@@ -257,7 +263,7 @@ fn queued_rejection_preserves_journal_and_reports_quota_or_stale() {
         assert!(
             a.state()
                 .dirty
-                .is_some_and(|p| p.v3.is_some() && p.queued_block == (code == "stale_revision"))
+                .is_some_and(|p| p.v3.is_some() && p.queued_block() == (code == "stale_revision"))
         );
         assert_eq!(a.0.cursor.get(), 0);
         assert_eq!(result.mutations_pushed, 0);
@@ -278,7 +284,7 @@ fn interrupted_upload_restarts_from_the_v3_journal() {
     server.page(0, false);
     server.lose_put.set(true);
     assert!(block_on(a.queue().push(vec![], || false)).is_err());
-    assert!(!a.state().editable_v3());
+    assert!(!a.state().editable_v3(crate::VAULT_KEY_VERSION));
     let b = Client::new(&server);
     a.0.tables.reopen_into(&b.0.tables);
     b.write(b"retry");
@@ -403,7 +409,7 @@ fn legacy_base_requires_exact_authenticated_server_content() {
             assert!(result.is_err());
             assert!(server.cancelled.get());
             let draft = a.state();
-            assert!(draft.editable_v3());
+            assert!(draft.editable_v3(crate::VAULT_KEY_VERSION));
             assert_eq!(draft.base.revision, before.base.revision);
             assert_eq!(draft.base.hash, before.base.hash);
             assert_eq!(
@@ -600,7 +606,7 @@ fn growth_after_queueing_preserves_the_edit_without_a_retry_loop() {
     assert!(!result.has_more);
     assert_eq!(result.mutations_pushed, 0);
     let attempt = a.state();
-    assert!(attempt.editable_v3());
+    assert!(attempt.editable_v3(crate::VAULT_KEY_VERSION));
     let mut original = before.local.unwrap();
     original.local_mtime = None;
     assert_eq!(attempt.local, Some(original));
@@ -624,7 +630,7 @@ fn cancelled_fresh_upload_can_be_rescanned_and_pushed() {
         s.edit_on_put.set(true);
         assert!(a.push(base, b"edit").is_err());
         assert!(s.cancelled.get());
-        assert!(a.state().editable_v3());
+        assert!(a.state().editable_v3(crate::VAULT_KEY_VERSION));
         s.edit_on_put.set(false);
         scan::scan(&a);
         let report = block_on(a.queue().push(vec![], || false)).unwrap();
@@ -645,11 +651,11 @@ fn a_snapshot_that_outgrows_the_note_grant_is_rediscovered() {
     s.grow_on_commit.set(Some(4097));
     assert_eq!(a.push(0, b"small"), Ok(33));
     assert_eq!(a.0.digest_limit.get(), 4096);
-    assert!(a.state().editable_v3());
+    assert!(a.state().editable_v3(crate::VAULT_KEY_VERSION));
     assert!(a.state().dirty.is_none());
     assert_eq!(a.received(), vec![7; 4097]);
     scan::scan(&a);
-    assert!(a.state().dirty.unwrap().queued_block);
+    assert!(a.state().dirty.unwrap().queued_block());
     assert_eq!(
         block_on(a.queue().push(vec![], || false))
             .unwrap()
@@ -674,12 +680,12 @@ fn late_growth_past_the_block_limit_is_editable_after_receipt_or_echo() {
             block_on(a.queue().pull(None)).unwrap();
         }
         assert_eq!(a.state().base.revision, 1);
-        assert!(a.state().editable_v3());
+        assert!(a.state().editable_v3(crate::VAULT_KEY_VERSION));
         assert_eq!(a.received().len(), sync_content::v3::MAX_BLOCK + 1);
         scan::scan(&a);
         let pending = a.state().dirty.unwrap();
         assert_eq!(pending.base_revision, 1);
-        assert!(pending.queued_block);
+        assert!(pending.queued_block());
         assert!(matches!(
             pending.v3.unwrap().content_ref,
             Some(ContentRef::Manifest(_))

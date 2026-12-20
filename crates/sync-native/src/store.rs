@@ -2,11 +2,10 @@
 //! mutations inside the same transaction that supplied their input records.
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::{fs, rc::Rc};
+use sync_runtime::SessionStore;
 use sync_runtime::application::pull::PullStore;
 use sync_runtime::pull::Marker;
-use sync_runtime::store::{
-    self, Lookup, Plan, Record, RemoteBlob, RemoteBlobs, SessionStore, Tables,
-};
+use sync_vault_store::{self as store, Lookup, Plan, Record, RemoteBlob, RemoteBlobs, Tables};
 
 use crate::{
     Error, Result,

@@ -1,40 +1,31 @@
-//! The persisted entry record and every operation on it. Hosts supply
-//! indexed reads, snapshot scans and transactions over IndexedDB or SQLite.
+//! Per-vault sync state shared by native and Wasm hosts.
+//!
+//! [`Tables`] supplies indexed reads and atomic transactions. A [`Plan`]
+//! selects its reads and decides all writes synchronously, including the
+//! progress delta and ciphertext slots. SQLite and IndexedDB own persistence.
+//! The runtime prepares local edits and supplies the active [`EditPolicy`].
 
+pub mod connection;
+mod identity;
+mod model;
 mod ops;
 mod query;
 pub mod read;
 mod record;
 mod rows;
 mod validation;
-pub(crate) use rows::sort_by_update;
 
-use crate::mutation::BlockedReason;
-pub use crate::mutation::RevisionInfo;
 use serde::{Deserialize, Serialize};
 
-pub use ops::{Deferred, Op, Plan, PushWrite, Reconcile};
+pub use identity::{ContentFields, RevisionInfo, RevisionSnapshot};
+pub use model::{Blocked, BlockedReason, Dirty, Pending, Row, Stat, Status, Update};
+pub use ops::{Deferred, EditPolicy, Op, Plan, PushWrite, Reconcile};
 pub use query::Query;
-pub use record::{Mutation, Progress, Record, Status, count};
-pub(crate) use rows::UploadPhase;
-pub mod connection;
-pub use rows::{BaseRow, EntryRow, PendingRow, ReconcileState, RemoteRow, StateInput, StateRow};
-
-/// Capture the store and its coordinator together before any host call can
-/// replace the attachment. The operation epoch guards subsequent awaits.
-#[allow(async_fn_in_trait)]
-pub trait SessionStore: Clone {
-    type Error;
-    fn missing() -> Self::Error;
-    fn changed() -> Self::Error;
-    fn tables(&self) -> &impl Tables<Error: Into<Self::Error>>;
-    fn deferred(&self) -> bool;
-    /// Isolated v3 readers cannot run the normal pre-scan recovery pass.
-    async fn has_write_journals(&self) -> Result<bool, Self::Error>;
-    async fn cursor(&self) -> Result<u64, Self::Error>;
-    async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
-    async fn marked(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
-}
+pub use record::{Mutation, Progress, Record, count};
+pub use rows::{
+    BaseRow, BlockedRow, EntryRow, PendingRow, ReconcileState, RemoteRow, StateInput, StateRow,
+    UploadPhase, sort_by_update,
+};
 
 /// Ciphertext kept as the merge base for an accepted remote revision.
 pub struct RemoteBlob<B> {
@@ -196,15 +187,12 @@ pub async fn run<S: Tables>(store: &S, op: Op) -> Result<bool, S::Error> {
 }
 
 /// Read the local file occupying this path, including its original spelling.
-pub async fn local_at<S: Tables>(
-    store: &S,
-    path: &str,
-) -> Result<Option<crate::mutation::Row>, S::Error> {
+pub async fn local_at<S: Tables>(store: &S, path: &str) -> Result<Option<Row>, S::Error> {
     let rows = read_checked(store, &Query::LocalAt(path.into()).lookups()).await?;
     Ok(query::local_row(&mut rows.into_iter()))
 }
 
-pub(crate) async fn by_id<S: Tables>(
+pub async fn by_id<S: Tables>(
     store: &S,
     id: impl Into<String>,
 ) -> Result<Option<Record>, S::Error> {
@@ -212,10 +200,7 @@ pub(crate) async fn by_id<S: Tables>(
     Ok(rows.into_iter().flatten().next())
 }
 
-pub(crate) async fn states<S: Tables>(
-    store: &S,
-    ids: &[&str],
-) -> Result<Vec<Option<StateRow>>, S::Error> {
+pub async fn states<S: Tables>(store: &S, ids: &[&str]) -> Result<Vec<Option<StateRow>>, S::Error> {
     let lookups: Vec<_> = ids.iter().map(|id| Lookup::Id((*id).into())).collect();
     Ok(read_checked(store, &lookups)
         .await?
@@ -224,19 +209,15 @@ pub(crate) async fn states<S: Tables>(
         .collect())
 }
 
-pub(crate) async fn local_rows<S: Tables>(
-    store: &S,
-) -> Result<Vec<crate::mutation::Row>, S::Error> {
+pub async fn local_rows<S: Tables>(store: &S) -> Result<Vec<Row>, S::Error> {
     let mut locals = store.scan(ScanFields::Local, Record::local).await?;
     rows::sort_by_update(&mut locals, |r| (r.updated_at, &r.entry_id));
     Ok(locals)
 }
 
-pub async fn remote_rows<S: Tables>(store: &S) -> Result<Vec<crate::mutation::Row>, S::Error> {
+pub async fn remote_rows<S: Tables>(store: &S) -> Result<Vec<Row>, S::Error> {
     let mut rows = store
-        .scan(ScanFields::Remote, |r| {
-            r.remote().map(crate::mutation::Row::from)
-        })
+        .scan(ScanFields::Remote, |r| r.remote().map(Row::from))
         .await?;
     rows::sort_by_update(&mut rows, |r| (r.updated_at, &r.entry_id));
     Ok(rows)
@@ -250,7 +231,7 @@ pub async fn entry_id_for_path<S: Tables>(
 }
 
 /// Keep one result per input, including missing and locally renamed paths.
-pub(crate) async fn entry_ids_for_paths<S: Tables>(
+pub async fn entry_ids_for_paths<S: Tables>(
     store: &S,
     paths: &[String],
 ) -> Result<Vec<Option<String>>, S::Error> {
@@ -294,7 +275,7 @@ fn blocked_lookups() -> impl Iterator<Item = Lookup> {
 
 /// Check all mutation queues in one host read before opening a read-only replica.
 /// Only existence matters. Avoid serializing pending metadata into query results.
-pub(crate) async fn has_local_changes<S: Tables>(store: &S) -> Result<bool, S::Error> {
+pub async fn has_local_changes<S: Tables>(store: &S) -> Result<bool, S::Error> {
     let lookups: Vec<_> = std::iter::once(first_pending())
         .chain(blocked_lookups())
         .collect();
@@ -302,7 +283,7 @@ pub(crate) async fn has_local_changes<S: Tables>(store: &S) -> Result<bool, S::E
     Ok(rows.iter().any(|matches| !matches.is_empty()))
 }
 
-pub(crate) async fn read_checked<S: Tables + ?Sized>(
+pub async fn read_checked<S: Tables + ?Sized>(
     store: &S,
     lookups: &[Lookup],
 ) -> Result<Vec<Vec<Record>>, S::Error> {
@@ -319,7 +300,7 @@ pub(crate) async fn read_checked<S: Tables + ?Sized>(
 /// Each request fixes its output type. Convert rows to domain types after the read.
 ///
 /// ```compile_fail,E0308
-/// use sync_runtime::store::{query, read, EntryRow, Tables};
+/// use sync_vault_store::{query, read, EntryRow, Tables};
 /// async fn wrong_row<S: Tables>(store: &S) -> Result<Option<EntryRow>, S::Error> {
 ///     query(store, read::remote("note".into())).await
 /// }
@@ -328,7 +309,7 @@ pub async fn query<S: Tables, Q: read::Read>(store: &S, query: Q) -> Result<Q::O
     query.execute(store).await
 }
 
-#[cfg(test)]
-pub(crate) mod fixture;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture;
 #[cfg(test)]
 mod tests;

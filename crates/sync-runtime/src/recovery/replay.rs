@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
-    mutation::{self, Edit, Row, Update, Writer},
+    mutation::{self, Edit, Writer},
     rules,
 };
+use sync_vault_store::{Row, Update};
 
 #[allow(async_fn_in_trait)]
 pub trait JournalWrite: Writer {

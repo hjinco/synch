@@ -89,7 +89,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 
     pub async fn entry_id_for_path(&self, path: String) -> Result<Option<String>, S::Error> {
         self.read_attached(async move |store| {
-            crate::store::entry_id_for_path(store.tables(), path)
+            sync_vault_store::entry_id_for_path(store.tables(), path)
                 .await
                 .map_err(Into::into)
         })
@@ -132,14 +132,14 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         // applies to distinct IDs, so missing paths must not consume it.
         for batch in paths.chunks(100) {
             attachment.watch.check(T::changed)?;
-            match crate::store::entry_ids_for_paths(tables, batch).await {
+            match sync_vault_store::entry_ids_for_paths(tables, batch).await {
                 Ok(found) => ids.extend(found),
                 Err(_) if batch.len() == 1 => ids.push(None),
                 Err(_) => {
                     // A single malformed record can invalidate the entire batch.
                     for path in batch {
                         attachment.watch.check(T::changed)?;
-                        let id = crate::store::entry_id_for_path(tables, path.clone()).await;
+                        let id = sync_vault_store::entry_id_for_path(tables, path.clone()).await;
                         ids.push(id.ok().flatten());
                     }
                 }
@@ -168,7 +168,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         include: impl FnOnce(&str) -> Result<bool, S::Error>,
     ) -> Result<Option<String>, S::Error> {
         self.read_attached(async move |store| {
-            let path = crate::store::path_for_entry(store.tables(), id)
+            let path = sync_vault_store::path_for_entry(store.tables(), id)
                 .await
                 .map_err(Into::into)?;
             match path {
@@ -182,7 +182,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 
     pub async fn has_pending_mutations(&self) -> Result<bool, S::Error> {
         self.read_attached(async |store| {
-            crate::store::has_pending(store.tables())
+            sync_vault_store::has_pending(store.tables())
                 .await
                 .map_err(Into::into)
         })
@@ -335,7 +335,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             check_session::<I>(&watch)?;
             let attachment =
                 attachment.ok_or_else(|| I::invalid("Sync store is not initialized."))?;
-            let pending = crate::store::has_local_changes(attachment.store.tables())
+            let pending = sync_vault_store::has_local_changes(attachment.store.tables())
                 .await
                 .map_err(Into::into)?;
             check_session::<I>(&attachment.watch)?;

@@ -84,7 +84,7 @@ fn incompatible_upload_waits_across_restart_while_another_note_syncs() {
             Some("lost")
         );
         server.lose_put.set(false);
-        assert!(!b.state().dirty.unwrap().queued_block);
+        assert!(!b.state().dirty.unwrap().queued_block());
         save_pending(&b, metadata, content);
         let resumed = stale::restart(&b);
         let saved = resumed.state();
@@ -159,7 +159,7 @@ fn saved_deleted_restore_rechecks_content_key_before_replay() {
     server.lose_ack.set(true);
     assert_eq!(restore::restore_deleted(&a).0.failures.len(), 1);
     let mut row = a.0.tables.get(&id(2).to_string()).unwrap();
-    let saved = row.extra.get_mut(store::Record::RESTORE_INTENT).unwrap();
+    let saved = row.restore_intent().unwrap();
     let mut intent: Value = serde_json::from_str(saved.as_str().unwrap()).unwrap();
     let revision = Revision {
         entry_id: id(2),
@@ -174,7 +174,7 @@ fn saved_deleted_restore_rechecks_content_key_before_replay() {
         KeyVersion::MIN,
         other()
     ));
-    *saved = intent.to_string().into();
+    row.set_restore_intent(intent.to_string());
     let op = Op::Restore(vec![(row.entry_id.clone(), Some(row.clone()))]);
     assert!(block_on(store::run(&a.0.tables, op)).unwrap());
     let (report, accepted) = restore::restore_deleted(&a);

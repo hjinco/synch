@@ -1,7 +1,7 @@
 //! Resolve a stored local intent before admitting a transfer. The current
 //! file, edit base and operation must still match when the journal changes.
 use super::*;
-use crate::store::PendingRow;
+use sync_vault_store::PendingRow;
 
 pub(super) enum Publication {
     Recovered,
@@ -80,7 +80,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             .filter(|_| !local.deleted)
             .ok_or_else(invalid)?;
         blocks.admit(path, true).await?;
-        if pending.queued_block {
+        if pending.queued_block() {
             let revision = Revision {
                 entry_id: entry,
                 op: pending.op,

@@ -321,7 +321,7 @@ pub(crate) fn check_version(db: &Connection, expected: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sync_runtime::store::SessionStore;
+    use sync_runtime::SessionStore;
 
     #[test]
     fn native_clients_share_the_cursor_and_lock_but_each_copy_has_its_own_replica() {

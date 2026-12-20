@@ -164,7 +164,7 @@ impl push::Host for Upload {
     ) -> Result<sync_content::upload::SourceData<Vec<u8>>> {
         use sync_content::upload::SourceData;
         let admitted = if self.run.live.budget.fixed_limits().is_some() {
-            Some(sync_runtime::mutation::Stat {
+            Some(sync_vault_store::Stat {
                 size: source.bytes.ok_or(Error::StaleLocal)?.0,
                 mtime: source.mtime.ok_or(Error::StaleLocal)?,
             })

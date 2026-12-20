@@ -1,11 +1,11 @@
 //! Execute the ordered effects while suppressing watcher events for this batch.
 //! Track the first possible mutation even when a later precondition fails.
 use super::{Apply, JournalPlan};
-use crate::pull::{Application, AppliedFiles, Check, Conflict, DiskExpectation, Row, Write, alias};
+use crate::pull::{Application, AppliedFiles, Check, Conflict, DiskExpectation, Write, alias};
 use crate::recovery::host::FileIo;
-use crate::store::{EntryRow, Invalid, Op, RemoteRow, Tables, query, read, run};
 use std::collections::HashMap;
 use sync_resources::memory::Reservation;
+use sync_vault_store::{EntryRow, Invalid, Op, RemoteRow, Row, Tables, query, read, run};
 
 /// Only a guaranteed no-op before the first mutation can be retried in this window.
 #[derive(Default)]

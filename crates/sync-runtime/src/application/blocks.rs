@@ -27,12 +27,10 @@ use crate::{
         ByteBudget, Charged, ContentReservation, Hold, Priority, Purpose, Stage as ResourceStage,
         StageQueue, Work,
     },
-    mutation::{RevisionInfo, Row},
     operations::Attachment,
     push::commit::{BatchReply, ServerRejection},
     realtime::{NegotiatedSession, SyncProtocol, V3Mutation},
     rules,
-    store::{self, BaseRow, Lookup, Op, PushWrite, RemoteRow, StateInput, StateRow, Tables},
     transport::v3::{self as http, Reply},
 };
 use download::{Payload, Target};
@@ -44,6 +42,10 @@ use sync_content::{
 };
 use sync_platform::{Bytes, Crypto};
 use sync_vault_io::{Expected, Writer};
+use sync_vault_store::{
+    self as store, BaseRow, Lookup, Op, PushWrite, RemoteRow, RevisionInfo, Row, StateInput,
+    StateRow, Tables,
+};
 
 const SLOT: u64 = 36 * 1024 * 1024;
 

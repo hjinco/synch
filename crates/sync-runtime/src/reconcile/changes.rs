@@ -4,10 +4,9 @@ use super::{BATCH, Entry, Scan, server_backed};
 use crate::{
     coordinator::{Resources, Watch},
     local::events::Events,
-    mutation::{Row, Update},
-    store::{Op, PushWrite, StateRow},
 };
 use std::collections::{HashMap, HashSet};
+use sync_vault_store::{Op, PushWrite, Row, StateRow, Update};
 
 #[derive(Default)]
 pub(super) struct Changes {
@@ -132,11 +131,11 @@ impl Changes {
         // Displaced owners must stay together even across a batch boundary.
         let mut batches = Vec::with_capacity(self.updates.len().div_ceil(BATCH) + 1);
         if !self.baselines.is_empty() {
-            batches.push(Op::reconcile(self.baselines));
+            batches.push(crate::mutation::reconcile(self.baselines));
         }
         let mut updates = self.updates.into_iter();
         while updates.len() > 0 {
-            batches.push(Op::reconcile(updates.by_ref().take(BATCH)));
+            batches.push(crate::mutation::reconcile(updates.by_ref().take(BATCH)));
         }
         if !self.canceled_settings.is_empty() {
             batches.push(Op::CommitPush(self.canceled_settings));

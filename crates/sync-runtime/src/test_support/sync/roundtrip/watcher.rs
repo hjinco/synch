@@ -38,12 +38,12 @@ impl Paths for Watch<'_> {
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
         Paths::same(&self.disk, a, b).await
     }
-    async fn decrypt(&self, p: &mutation::Pending) -> Result<String> {
+    async fn decrypt(&self, p: &sync_vault_store::Pending) -> Result<String> {
         self.disk.decrypt(p).await
     }
 }
 impl Events for Watch<'_> {
-    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+    async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>> {
         self.disk.local_at(path).await
     }
     async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
@@ -200,7 +200,8 @@ fn delete_waits_for_rename_to_assign_the_destination_owner() {
         assert!(state["local"]["path"].is_null());
         assert_eq!(state["dirty"]["op"], "delete");
         assert_eq!(state["dirty"]["baseRevision"], 1);
-        let pending: mutation::Pending = serde_json::from_value(state["dirty"].clone()).unwrap();
+        let pending: sync_vault_store::Pending =
+            serde_json::from_value(state["dirty"].clone()).unwrap();
         assert_eq!(b.disk().decrypt(&pending).await.unwrap(), "renamed.md");
         assert_eq!(b.vault.mutations().await.unwrap().len(), 1);
     }

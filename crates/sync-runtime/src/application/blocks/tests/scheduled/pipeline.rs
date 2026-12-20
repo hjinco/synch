@@ -47,7 +47,7 @@ fn journal_quota_defers_only_the_manifest() {
     assert_eq!(result.mutations_pushed, 1);
     assert_eq!(*server.commits.borrow(), [json!(id(3))]);
     assert!(server.manifest.writes.borrow().is_empty());
-    assert!(client.state().editable_v3());
+    assert!(client.state().editable_v3(crate::VAULT_KEY_VERSION));
     idle(&client);
 }
 

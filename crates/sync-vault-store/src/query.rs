@@ -139,9 +139,7 @@ pub(super) fn entry_at(
     }
 }
 
-pub(super) fn local_row(
-    rows: &mut impl Iterator<Item = Vec<Record>>,
-) -> Option<crate::mutation::Row> {
+pub(super) fn local_row(rows: &mut impl Iterator<Item = Vec<Record>>) -> Option<crate::Row> {
     one(rows).and_then(|record| record.local())
 }
 
@@ -162,7 +160,9 @@ fn json(value: impl Serialize) -> Value {
 fn integral(value: Value) -> Value {
     match value {
         Value::Number(number) => match number.as_f64() {
-            Some(n) if !number.is_i64() && !number.is_u64() && crate::is_safe_integer(n) => {
+            Some(n)
+                if !number.is_i64() && !number.is_u64() && sync_platform::is_safe_integer(n) =>
+            {
                 (n as i64).into()
             }
             _ => Value::Number(number),

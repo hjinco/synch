@@ -3,6 +3,7 @@ mod decisions;
 pub(crate) mod faults;
 pub(crate) mod sync;
 pub(crate) use crypto::TestCrypto;
+pub(crate) type Memory = sync_vault_store::fixture::Memory<faults::Faults>;
 
 use std::{
     cell::RefCell,
@@ -66,13 +67,7 @@ pub(crate) fn rules(enabled: bool) -> PathRules {
     }
 }
 
-/// Require a synchronous fixture to finish on its first poll. Tests with
-/// gates or cooperating tasks should poll explicitly or use `run_ready`.
-#[track_caller]
-pub(crate) fn run_immediate<T>(work: impl Future<Output = T>) -> T {
-    use futures_util::FutureExt;
-    work.now_or_never().expect("fixture unexpectedly suspended")
-}
+pub(crate) use sync_vault_store::fixture::block_on as run_immediate;
 
 /// Drive cooperating in-memory tasks until completion. No external executor
 /// can wake them once a poll returns without scheduling another turn.

@@ -17,10 +17,10 @@ use super::{
 use crate::{
     Operation, blob, crypto,
     mutation::Metadata,
-    mutation::{Context, Row, Update, Writer},
+    mutation::{Context, Writer},
     rules::{self, LocalTime},
-    store::{Mutation, Op, RemoteRow, read},
 };
+use sync_vault_store::{Mutation, Op, RemoteRow, Row, Update, read};
 
 mod copy;
 mod install;

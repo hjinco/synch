@@ -31,7 +31,7 @@ pub(super) fn previous_length(row: &Row) -> Option<u64> {
         return Some(info.length.unwrap_or(u64::MAX));
     }
     row.local_size
-        .filter(|&n| crate::is_safe_size(n))
+        .filter(|&n| sync_platform::is_safe_size(n))
         .map(|n| n as u64)
 }
 

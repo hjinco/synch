@@ -1,9 +1,8 @@
 //! Push reads typed entry projections. The store retains the original state
 //! for a conditional write while acceptance only sees the fields it needs.
 use super::{acceptance::Write, ports::AcceptanceStore, workspace::*};
-use crate::{
-    mutation::{Row, Update},
-    store::{self, Lookup, Mutation, Op, PushWrite, StateInput, StateRow, Tables},
+use sync_vault_store::{
+    self as store, Lookup, Mutation, Op, PushWrite, Row, StateInput, StateRow, Tables, Update,
 };
 
 #[allow(async_fn_in_trait)]
@@ -100,7 +99,9 @@ impl<B: Backend> Entries for B {
         self.run(Op::ClearLocal(id.into())).await.map(drop)
     }
     async fn apply(&self, update: Update) -> Result<(), B::Error> {
-        self.run(Op::reconcile([update])).await.map(drop)
+        self.run(crate::mutation::reconcile([update]))
+            .await
+            .map(drop)
     }
     async fn replace(
         &self,
@@ -153,7 +154,7 @@ fn next_state(original: Option<&StateRow>, write: Write) -> Result<StateInput, &
 pub(super) struct BatchStore<'a, S: Backend> {
     pub check_store: &'a dyn Fn() -> Result<(), S::Error>,
     pub tables: &'a S,
-    pub blobs: crate::store::RemoteBlobs<S::Bytes>,
+    pub blobs: sync_vault_store::RemoteBlobs<S::Bytes>,
 }
 impl<S: Backend> AcceptanceStore for BatchStore<'_, S> {
     type Error = S::Error;
@@ -165,7 +166,7 @@ impl<S: Backend> AcceptanceStore for BatchStore<'_, S> {
             .flatten()
             .filter_map(|state| state.local.as_ref()?.local_size)
         {
-            if !crate::is_safe_size(size) {
+            if !sync_platform::is_safe_size(size) {
                 return Err(S::invalid("Invalid push entry data: invalid localSize"));
             }
         }

@@ -2,9 +2,10 @@
 //! still be incomplete and are read under the legacy rules.
 use super::UploadPhase;
 use super::{Invalid, Mutation, Reconcile, Record, RevisionInfo, StateInput, StateRow};
-use crate::Operation;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sync_content::Operation;
 use sync_content::v3::{EncryptedRevision, Id, KeyVersion};
+use sync_platform::MAX_SAFE_INTEGER;
 
 impl StateRow {
     /// Bind only stable source and revision fields. A host may refresh its
@@ -41,7 +42,7 @@ impl StateRow {
         }))
     }
 
-    pub(crate) fn matches_upload(&self, vault: Id) -> bool {
+    pub fn matches_upload(&self, vault: Id) -> bool {
         let Some(p) = self.dirty.as_ref().filter(|p| p.upload_attempt.is_some()) else {
             return true;
         };
@@ -49,9 +50,9 @@ impl StateRow {
             .is_some_and(|phase| self.upload_binding(vault, phase) == p.upload_attempt)
     }
 
-    // Valid records from a newer client must remain readable in the store.
-    // Check every revision involved before replacing a draft or replaying it.
-    pub(crate) fn keys_available(&self, key: KeyVersion) -> bool {
+    /// Check each referenced key before replacing or replaying an edit.
+    /// Valid records from newer clients remain readable in the store.
+    pub fn keys_available(&self, key: KeyVersion) -> bool {
         let dirty = self.dirty.as_ref();
         [
             self.base.v3.as_deref(),
@@ -65,10 +66,10 @@ impl StateRow {
         .all(|info| info.uses_key(key))
     }
 
-    // Only a fully installed base or an unsent draft can accept an edit.
-    // Never discard an ambiguous transfer or interrupted installation.
-    pub(crate) fn editable_v3(&self) -> bool {
-        if !self.keys_available(crate::VAULT_KEY_VERSION) {
+    /// Only a fully installed base or an unsent draft can accept an edit.
+    /// Never discard an ambiguous transfer or interrupted installation.
+    pub fn editable_v3(&self, key: KeyVersion) -> bool {
+        if !self.keys_available(key) {
             return false;
         }
         let Some(local) = &self.local else {
@@ -120,7 +121,7 @@ impl StateRow {
                     && local.hash == remote.hash)
     }
 
-    pub(crate) fn has_v3(&self) -> bool {
+    pub fn has_v3(&self) -> bool {
         self.base.v3.is_some()
             || self.remote.as_ref().is_some_and(|r| r.v3.is_some())
             || self.local.as_ref().is_some_and(|r| r.v3.is_some())
@@ -132,7 +133,7 @@ impl StateRow {
 }
 
 impl Record {
-    pub(crate) fn has_v3(&self) -> bool {
+    pub fn has_v3(&self) -> bool {
         self.remote_v3.is_some()
             || self.local_v3.is_some()
             || self.base_v3.is_some()
@@ -153,8 +154,7 @@ impl Record {
                 .map_err(invalid)
         };
         if let Some(info) = &self.remote_v3 {
-            if !self.remote_known || !(1..=crate::MAX_SAFE_INTEGER).contains(&self.remote_revision)
-            {
+            if !self.remote_known || !(1..=MAX_SAFE_INTEGER).contains(&self.remote_revision) {
                 return Err(invalid("Invalid v3 remote revision"));
             }
             check(
@@ -176,7 +176,7 @@ impl Record {
             )?;
         }
         if let Some(info) = &self.base_v3 {
-            if !(1..=crate::MAX_SAFE_INTEGER).contains(&self.base_revision) {
+            if !(1..=MAX_SAFE_INTEGER).contains(&self.base_revision) {
                 return Err(invalid("Invalid v3 base revision"));
             }
             check(info, &self.base_blob_id, &self.base_hash, self.base_deleted)?;
@@ -196,7 +196,7 @@ impl Record {
             if !self.has_pending()
                 || self
                     .pending_base_revision
-                    .is_none_or(|n| n >= crate::MAX_SAFE_INTEGER)
+                    .is_none_or(|n| n >= MAX_SAFE_INTEGER)
             {
                 return Err(invalid("Incomplete v3 mutation"));
             }
@@ -305,13 +305,19 @@ impl Reconcile {
                 .is_some_and(|p| {
                     p.op == Operation::Upsert && p.base_revision == 0 && p.v3.is_some()
                 });
-        if self.queue_block && !create && !old.is_some_and(|r| r.state().editable_v3()) {
+        if let Some(key) = self.local_v3_key
+            && !create
+            && !old.is_some_and(|r| r.state().editable_v3(key))
+        {
             return Err(Invalid("Cannot overwrite an unresolved v3 transfer".into()));
         }
         if self.delete_entry {
             // The entry may have changed since the legacy scan selected it.
             if let Some(record) = old.filter(|r| r.has_v3()) {
-                if self.queue_block && record.base_revision == 0 && self.local == record.local() {
+                if self.local_v3_key.is_some()
+                    && record.base_revision == 0
+                    && self.local == record.local()
+                {
                     return Ok(());
                 }
                 return Err(Invalid("Cannot delete v3 state with a legacy scan".into()));
@@ -322,6 +328,20 @@ impl Reconcile {
             check_owner(&self.entry_id, &local.entry_id, local.v3.is_some())?;
         }
         if let Some(Some(mutation)) = &self.dirty {
+            // A fresh create has no prior snapshot to check. A replacement
+            // must also keep the new revisions readable by this session.
+            if let Some(key) = self.local_v3_key
+                && [
+                    self.local.as_ref().and_then(|row| row.v3.as_deref()),
+                    mutation.v3.as_deref(),
+                    mutation.base_v3.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|info| !info.uses_key(key))
+            {
+                return Err(Invalid("Local edit key version unavailable".into()));
+            }
             mutation.validate_target(old)?;
             check_mutation(&self.entry_id, mutation)?;
         } else if (self.dirty.is_some() || self.clear_dirty)

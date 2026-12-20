@@ -44,7 +44,7 @@ impl Rescan {
             || observed
                 .dirty
                 .as_ref()
-                .is_some_and(|p| !p.queued_block || p.blocked.is_some())
+                .is_some_and(|p| !p.queued_block() || p.blocked.is_some())
         {
             return None;
         }
@@ -119,7 +119,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         // Replicas cannot create uploads. Leave legacy edits to the legacy
         // scan so it can prepare them against their original blob identity.
-        if read_only || !restored.editable_v3() {
+        if read_only || !restored.editable_v3(crate::VAULT_KEY_VERSION) {
             return Ok(None);
         }
         self.refresh_edit(restored, path, resources).await

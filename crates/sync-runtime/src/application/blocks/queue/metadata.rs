@@ -1,6 +1,7 @@
 //! Commit an authenticated rename or deletion without starting a transfer.
 use super::*;
-use crate::{realtime::V3Proof, store::PendingRow};
+use crate::realtime::V3Proof;
+use sync_vault_store::PendingRow;
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error>>
     Queue<'_, H, T, S>
@@ -82,7 +83,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let guard = blocks.coordinator.acquire(&resources, &[]).await.unwrap();
         // A file may have reappeared but been too large to scan. Leave
         // the deletion queued for reconciliation and drain other entries.
-        if deleted && pending.queued_block {
+        if deleted && pending.queued_block() {
             blocks.admit(source, true).await?;
             if blocks.host.writer().exists(source).await? {
                 return Ok(None);
@@ -117,12 +118,10 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         verify(state).await?;
         // Never let an offline edit supersede a request that might have reached
         // the server. A retry reuses the dispatched ID and the exact envelope.
-        let mutation = if pending.queued_block {
+        let mutation = if pending.queued_block() {
             let mutation = blocks.host.uuid()?;
             let p = journal.dirty.as_mut().ok_or_else(invalid)?;
-            p.queued_block = false;
-            p.mutation_id = mutation.to_string();
-            p.created_at = blocks.host.now();
+            p.dispatch_metadata(mutation, blocks.host.now());
             blocks
                 .persist(Some(state.clone()), journal.clone().into())
                 .await?;

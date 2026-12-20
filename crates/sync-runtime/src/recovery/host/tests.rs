@@ -15,8 +15,9 @@ use zeroize::Zeroizing;
 use super::{install::capture_source, replay::merge_io, *};
 use crate::{
     coordinator::{self, Coordinator},
-    store::{Plan, Tables, fixture::Memory},
+    test_support::Memory,
 };
+use sync_vault_store::{Plan, Tables};
 
 #[derive(Debug, PartialEq)]
 enum Error {
@@ -56,7 +57,7 @@ struct Fake {
 
 impl Fake {
     fn note_state(&self) -> Value {
-        crate::store::fixture::ask(&self.tables, json!({"state":"note"}))
+        sync_vault_store::fixture::ask(&self.tables, json!({"state":"note"}))
     }
 
     fn new(files: &[(&str, &str)]) -> Self {
@@ -383,13 +384,13 @@ impl Host for Fake {
         Ok(self.excluded.get() == Some(path))
     }
 
-    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>, Error> {
-        crate::store::local_at(&self.tables, path)
+    async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>, Error> {
+        sync_vault_store::local_at(&self.tables, path)
             .await
             .map_err(Error::Store)
     }
     async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, Error> {
-        crate::store::query(&self.tables, query)
+        sync_vault_store::query(&self.tables, query)
             .await
             .map_err(Error::Store)
     }
@@ -812,7 +813,7 @@ fn obsolete_download_cleans_its_stage_and_journal_without_replaying_over_a_newer
         .insert(stage.clone(), REMOTE.as_bytes().to_vec());
     let latest = b"revision five";
     host.write_bytes("note.md", latest).unwrap();
-    crate::store::fixture::apply(
+    sync_vault_store::fixture::apply(
         &host.tables,
         json!({"upsert": {
             "entry": {"entryId":"note","path":"note.md","revision":5,"blobId":"latest",
@@ -1206,7 +1207,7 @@ fn legacy_journal_cannot_overwrite_a_v3_file_or_discard_recovery_data() {
     host.journals
         .borrow_mut()
         .insert(ID.into(), (intent, source, target));
-    crate::store::fixture::apply(
+    sync_vault_store::fixture::apply(
         &host.tables,
         json!({"upsert":{"entry":{
             "entryId":ID,"path":"note.md","revision":2,"blobId":null,

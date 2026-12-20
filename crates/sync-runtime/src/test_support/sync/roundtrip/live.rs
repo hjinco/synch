@@ -242,7 +242,7 @@ impl FailureHost<String> for Device {
 use crate::application::activity;
 impl activity::Host<Rc<Vault>> for Device {
     type Error = String;
-    async fn counts(&self, _: &Rc<Vault>) -> Result<crate::store::Progress> {
+    async fn counts(&self, _: &Rc<Vault>) -> Result<sync_vault_store::Progress> {
         Ok(Default::default())
     }
     fn publish(&self, _: activity::Snapshot) -> Result<()> {

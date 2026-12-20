@@ -1,8 +1,6 @@
 use super::*;
-use crate::{
-    operations::{ScanHost, history_mutation},
-    store::{self, Tables, read},
-};
+use crate::operations::{ScanHost, history_mutation};
+use sync_vault_store::{self as store, Tables, read};
 
 /// Platform stores share the entry and dirty queries. The vault key stays
 /// with the host that authenticates and reseals the historical metadata.

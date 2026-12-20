@@ -129,7 +129,7 @@ pub enum Write {
         mutation_id: String,
     },
 }
-pub use crate::store::RemoteRow as Remote;
+pub use sync_vault_store::RemoteRow as Remote;
 
 // A preparation can observe the same path when planning and when capturing
 // conflict bytes. Conflicting observations require a fresh plan under the lock.

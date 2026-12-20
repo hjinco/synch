@@ -4,17 +4,18 @@ use crate::{
     crypto::Cipher,
     local_fixture::{EmptyOwners, Result},
     mutation::Metadata,
-    mutation::{Context, Pending, Writer},
-    store::{
-        self, Op,
-        fixture::{Memory, apply, ask},
-        read,
-    },
+    mutation::{Context, Writer},
+    test_support::Memory,
 };
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use sync_native::NativeCrypto;
+use sync_vault_store::{
+    self as store, Op, Pending,
+    fixture::{apply, ask},
+    read,
+};
 use zeroize::Zeroizing;
 
 struct Store {
@@ -89,7 +90,7 @@ impl Events for Store {
     fn protect_legacy(&self) -> bool {
         self.offline.get()
     }
-    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+    async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>> {
         Ok(store::local_at(&self.tables, path).await.unwrap())
     }
     async fn query<Q: read::Read>(&self, q: Q) -> Result<Q::Output> {
@@ -190,7 +191,7 @@ fn disconnect_during_delete_preserves_the_request_and_explicit_follow_up() {
     .unwrap();
     assert_eq!(result, Ok(true));
     let pending = s.tables.get("a").unwrap().pending().unwrap();
-    assert!(pending.deleted_after_v2);
+    assert!(pending.deleted_after_v2());
     assert_eq!(pending.mutation_id, before.mutation_id);
     assert_eq!(pending.encrypted_metadata, before.encrypted_metadata);
     run(&s, "a.md", write("recreated", 21., None, false)).unwrap();

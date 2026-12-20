@@ -4,8 +4,8 @@ use super::*;
 use std::cell::Cell;
 use sync_resources::memory::{FixedProfile, ResourceLimits};
 use sync_runtime::application::pull::PullStore;
-use sync_runtime::store::{Lookup, Tables};
 use sync_runtime::transport::v3::{Reply, Request};
+use sync_vault_store::{Lookup, Tables};
 
 pub(super) async fn open(
     store: Store,

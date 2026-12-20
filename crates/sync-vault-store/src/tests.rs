@@ -1,12 +1,16 @@
+mod identity;
+mod policy;
 mod v3;
 
 use super::{fixture::*, *};
 use serde_json::{Value, json};
 
+type Memory = fixture::Memory<()>;
+
 #[test]
 fn records_keep_the_stored_layout_and_unknown_fields() {
     let stored: Value = serde_json::from_str(include_str!(
-        "../../../../packages/sync-runtime/tests/fixtures/entry-record.json"
+        "../../../packages/sync-runtime/tests/fixtures/entry-record.json"
     ))
     .unwrap();
     let record: Record = serde_json::from_value(stored.clone()).unwrap();
@@ -41,7 +45,7 @@ fn typed_local_path_lookup_matches_the_wire_query() {
         let wire = ask(&store, json!({"localAt": path}));
         assert_eq!(wire, expected);
         let typed = block_on(local_at(&store, path)).unwrap();
-        let decoded: Option<crate::mutation::Row> = serde_json::from_value(wire).unwrap();
+        let decoded: Option<Row> = serde_json::from_value(wire).unwrap();
         assert_eq!(
             serde_json::to_value(typed).unwrap(),
             serde_json::to_value(decoded).unwrap()
@@ -80,25 +84,28 @@ fn applies_local_state_and_pending_mutations() {
 
 #[test]
 fn typed_reconciliation_matches_the_persisted_update_format() {
-    use crate::{
-        Operation, local_fixture,
-        mutation::{Blocked, Dirty, Status, Update},
+    let policy = EditPolicy {
+        track_v2: true,
+        key_version: sync_content::v3::KeyVersion::MIN,
     };
 
     let check = |update: Update| {
         let wire: Reconcile = serde_json::from_value(json!(update)).unwrap();
-        assert_eq!(json!(Reconcile::from(update)), json!(wire));
+        let Op::Reconcile(typed) = Op::reconcile([update], policy) else {
+            unreachable!()
+        };
+        assert_eq!(json!(typed[0]), json!(wire));
     };
     let change = |clear_dirty, dirty: Option<Dirty>| Update {
         entry_id: "a".into(),
-        local: Some(local_fixture::row("a", "a.md", None)),
+        local: Some(serde_json::from_value(local("a", "a.md")).unwrap()),
         clear_dirty,
         require_base_blob: dirty.as_ref().map(|_| true),
         dirty,
         ..Default::default()
     };
     let edit = |blocked| Dirty {
-        pending: local_fixture::pending(Operation::Upsert, "sealed"),
+        pending: serde_json::from_value(mutation("a")).unwrap(),
         mutation_id: "edit".into(),
         base_v3: None,
         base_blob_id: Some("base".into()),
@@ -497,8 +504,7 @@ fn lists_rows_in_update_order_and_pending_mutations_in_queue_order() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ids(ask(&store, json!("remotes"))), ["b", "c", "a"]);
-    let remotes: Vec<crate::mutation::Row> =
-        serde_json::from_value(ask(&store, json!("remotes"))).unwrap();
+    let remotes: Vec<Row> = serde_json::from_value(ask(&store, json!("remotes"))).unwrap();
     assert_eq!(block_on(query(&store, read::Remotes)).unwrap(), remotes);
     for (id, at) in [("a", 3), ("b", 1), ("c", 2)] {
         let mut m = mutation(id);
@@ -723,15 +729,7 @@ fn typed_reads_match_wire_queries_for_renames_and_pending_edits() {
         read::blocked(BlockedReason::FileTooLarge),
         json!({"blocked":"file_too_large"}),
     );
-    // The scanner consumes a narrower projection than the stored snapshot.
-    let expected: Vec<crate::reconcile::Entry> =
-        serde_json::from_value(ask(&store, json!("reconcileStates"))).unwrap();
-    let entries: Vec<_> = block_on(query(&store, read::ReconcileStates))
-        .unwrap()
-        .into_iter()
-        .map(crate::reconcile::Entry::from)
-        .collect();
-    assert_eq!(json!(entries), json!(expected));
+    check(&store, read::ReconcileStates, json!("reconcileStates"));
 }
 
 #[test]

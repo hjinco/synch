@@ -1,12 +1,8 @@
 use crate::coordinator::Owners;
 use crate::crypto::JsBytes;
 use std::rc::Rc;
-use sync_runtime::{
-    blob::Verified,
-    operations::config::Vault,
-    rules::PathRules,
-    store::{EntryRow, read},
-};
+use sync_runtime::{blob::Verified, operations::config::Vault, rules::PathRules};
+use sync_vault_store::{EntryRow, read};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

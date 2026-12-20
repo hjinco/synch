@@ -10,7 +10,7 @@ fn journal_failure_prevents_dispatch_even_when_the_mutation_was_saved() {
             client.push(0, &sample()),
             Err("Upload journal offline".into())
         );
-        assert!(client.state().editable_v3());
+        assert!(client.state().editable_v3(crate::VAULT_KEY_VERSION));
         assert!(client.0.tables.uploads.borrow().is_empty());
         assert!(server.status.borrow().is_null());
         assert!(server.manifest.writes.borrow().is_empty());
@@ -181,7 +181,7 @@ fn a_save_before_or_during_resumption_is_editable_after_confirmed_cancellation()
         server.edit_on_put.set(!before);
         assert!(block_on(next.blocks().push(id(2), PATH, 0, FileDigest::of(&bytes))).is_err());
         assert!(server.cancelled.get());
-        assert!(next.state().editable_v3());
+        assert!(next.state().editable_v3(crate::VAULT_KEY_VERSION));
         assert!(next.0.tables.uploads.borrow().is_empty());
         assert!(server.commit.borrow().is_null());
         let saved = next.writer().files.borrow()[PATH].clone();
@@ -211,7 +211,7 @@ fn a_cursor_from_another_attempt_cannot_resume_declarations() {
     let mut parts = client.0.tables.uploads.borrow_mut();
     let cursor = parts.get_mut(&key).unwrap();
     let mut saved: Value = serde_json::from_str(cursor).unwrap();
-    assert_eq!(saved["attempt"], *p.upload_attempt.as_ref().unwrap());
+    assert_eq!(saved["attempt"], *p.upload_attempt().unwrap());
     saved["attempt"]["operation"] = json!(id(999));
     *cursor = saved.to_string();
     drop(parts);

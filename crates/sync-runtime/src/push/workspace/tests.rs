@@ -3,7 +3,6 @@ use crate::local_fixture::{Log, Logged, Result, row};
 use crate::test_support::run_immediate as run;
 use crate::{
     blob::{LogicalBytes, StoredBytes, WholeV2Sizes},
-    local::Stat,
     push::{
         blocked::UploadBlock,
         commit::Action,
@@ -13,6 +12,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use sync_content::upload::V2FileLimit;
+use sync_vault_store::Stat;
 
 fn input(op: Operation) -> Input {
     serde_json::from_value(
@@ -21,7 +21,7 @@ fn input(op: Operation) -> Input {
     )
     .unwrap()
 }
-fn mutation() -> crate::store::Mutation {
+fn mutation() -> Mutation {
     serde_json::from_value(json!({
         "entryId":"a","mutationId":"m","baseRevision":2,"op":"upsert",
         "createdAt":1,"encryptedMetadata":"sealed","blobId":"blob-a","hash":"same"
@@ -33,7 +33,7 @@ fn mutation() -> crate::store::Mutation {
 struct Vault {
     state: Coordinator,
     log: Log,
-    current: RefCell<Vec<crate::store::Mutation>>,
+    current: RefCell<Vec<Mutation>>,
     local: Option<Row>,
     remote: Option<Row>,
     owner: Option<Row>,
@@ -105,7 +105,7 @@ impl coordinator::Store for Vault {
 }
 impl Entries for Vault {
     type Error = &'static str;
-    async fn dirty(&self, id: &str) -> Result<Option<crate::store::Mutation>> {
+    async fn dirty(&self, id: &str) -> Result<Option<Mutation>> {
         Ok(self
             .current
             .borrow()
@@ -113,7 +113,7 @@ impl Entries for Vault {
             .find(|v| v.entry_id == id)
             .cloned())
     }
-    async fn status(&self, _: crate::store::Mutation, patch: Status) -> Result<()> {
+    async fn status(&self, _: Mutation, patch: Status) -> Result<()> {
         self.assert_locked();
         self.writes.borrow_mut().push(json!(patch));
         Ok(())
@@ -155,7 +155,7 @@ impl Entries for Vault {
     async fn replace(
         &self,
         _: &str,
-        _: crate::store::Mutation,
+        _: Mutation,
         patch: Replacement,
         local: Option<Row>,
     ) -> Result<()> {
@@ -392,7 +392,7 @@ fn later_lookup_rechecks_selection_and_invalidates_earlier_delete_on_path_change
     b.path = "B.md".into();
     b.request.entry_id = "b".into();
     b.request.mutation_id = "delete-b".into();
-    v.current.get_mut().push(crate::store::Mutation {
+    v.current.get_mut().push(Mutation {
         entry_id: b.request.entry_id.clone(),
         mutation_id: b.request.mutation_id.clone(),
         base_revision: b.request.mutation.base_revision,

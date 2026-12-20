@@ -1,8 +1,9 @@
 //! Exercise config restores against the same encrypted server and store as normal sync.
 use super::selection::DeviceRules;
 use super::*;
-use crate::{blob, rules::PathRules, store::EntryRow};
+use crate::{blob, rules::PathRules};
 use sync_content::ports;
+use sync_vault_store::EntryRow;
 
 impl ports::Hash for Device {
     type Error = String;

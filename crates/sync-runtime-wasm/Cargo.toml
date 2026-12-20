@@ -16,6 +16,7 @@ sync-platform = { path = "../sync-platform" }
 sync-resources = { path = "../sync-resources" }
 sync-runtime = { path = "../sync-runtime" }
 sync-vault-io = { path = "../sync-vault-io" }
+sync-vault-store = { path = "../sync-vault-store" }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"

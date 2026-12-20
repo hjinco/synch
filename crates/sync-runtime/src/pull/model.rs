@@ -1,6 +1,7 @@
 use crate::Operation;
 use serde::{Deserialize, Serialize};
 use sync_content::{ContentIdentity, MissingContent, blob::StoredBytes};
+use sync_vault_store::{ContentFields, PendingRow, RevisionSnapshot, Row, StateRow};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -20,7 +21,7 @@ impl State {
     pub(super) fn stored_bytes(&self) -> Result<Option<StoredBytes>, String> {
         self.blob_size
             .map(|size| {
-                if !crate::is_safe_size(size) {
+                if !sync_platform::is_safe_size(size) {
                     return Err(format!(
                         "Entry state {} has an invalid blob size.",
                         self.entry_id
@@ -69,8 +70,7 @@ impl Entry {
     pub fn key(&self) -> String {
         format!("{}:{}", self.id(), self.state.revision)
     }
-    pub(super) fn snapshot(&self) -> crate::mutation::RevisionSnapshot<'_> {
-        use crate::mutation::{ContentFields, RevisionSnapshot};
+    pub(super) fn snapshot(&self) -> RevisionSnapshot<'_> {
         RevisionSnapshot::new(
             self.id(),
             self.state.revision,
@@ -145,7 +145,7 @@ pub struct Marker {
     pub path: String,
     pub revision: u64,
 }
-pub use crate::mutation::Row;
+
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Pending {
@@ -157,8 +157,8 @@ pub struct Pending {
     pub blob_id: Option<String>,
     pub encrypted_metadata: String,
 }
-impl From<crate::store::PendingRow> for Pending {
-    fn from(p: crate::store::PendingRow) -> Self {
+impl From<PendingRow> for Pending {
+    fn from(p: PendingRow) -> Self {
         Self {
             created_at: Some(p.created_at),
             entry_id: p.entry_id,
@@ -193,8 +193,8 @@ pub struct StoredEntry {
     pub base: Base,
     pub dirty: Option<Pending>,
 }
-impl From<crate::store::StateRow> for StoredEntry {
-    fn from(s: crate::store::StateRow) -> Self {
+impl From<StateRow> for StoredEntry {
+    fn from(s: StateRow) -> Self {
         Self {
             remote: s.remote.map(Into::into),
             local: s.local,

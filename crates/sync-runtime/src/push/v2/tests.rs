@@ -158,7 +158,7 @@ fn keeping_a_local_content_id_only_skips_upload_for_the_committed_base() {
         test_support::run_immediate,
     };
     let base = row("e", "old.md", Some(3));
-    let local = mutation::Row {
+    let local = sync_vault_store::Row {
         blob_id: Some("uncommitted".into()),
         ..base.clone()
     };

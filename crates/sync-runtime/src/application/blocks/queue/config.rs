@@ -320,9 +320,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 && state.dirty.as_ref().is_some_and(|p| {
                     p.op == Operation::Upsert
                         && if p.v3.is_some() {
-                            p.queued_block
+                            p.queued_block()
                         } else {
-                            p.queued_v2
+                            p.queued_v2()
                         }
                 })
             {

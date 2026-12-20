@@ -21,7 +21,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                 local_path: path,
                 hash,
                 previous: base.as_ref(),
-                stat: Some(mutation::Stat {
+                stat: Some(sync_vault_store::Stat {
                     size: length as f64,
                     mtime: 0.,
                 }),
@@ -45,7 +45,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             self.admit(name, true).await?;
         }
         let (write, queued) = PushWrite::queued_edit(state.clone(), next);
-        if !queued.editable_v3() {
+        if !queued.editable_v3(crate::VAULT_KEY_VERSION) {
             return Err(H::invalid("Invalid converted v3 edit"));
         }
         self.write_block(write).await?;

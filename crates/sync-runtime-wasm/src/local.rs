@@ -18,12 +18,11 @@ use sync_runtime::{
         read,
     },
     memory::Purpose,
-    mutation::Metadata,
-    mutation::*,
+    mutation::{Context, Metadata, Writer},
     realtime::{Deployment, DeploymentState, LocalEdits, SyncProtocol},
     reconcile::{FileSource, Listed, Scan},
-    store::{Op, read::Read},
 };
+use sync_vault_store::{Op, Pending, read::Read};
 use wasm_bindgen::prelude::*;
 
 type Stages = LocalStages<crate::crypto::JsBytes, JsValue>;
@@ -218,7 +217,7 @@ impl<P> Writer for Io<P> {
         metadata: &sync_content::v3::Metadata,
     ) -> Result<String, JsValue> {
         // Drafts are local work. The attached store already binds the vault.
-        let vault = sync_runtime::store::connection::Store::read(&self.tables)
+        let vault = sync_vault_store::connection::Store::read(&self.tables)
             .await?
             .ok_or_else(|| Self::invalid("Missing vault attachment"))?
             .remote_vault_id
@@ -278,7 +277,7 @@ impl<P> Events for Io<P> {
             None => self.edits.protocol != Some(SyncProtocol::V2),
         }
     }
-    async fn local_at(&self, path: &str) -> Result<Option<sync_runtime::mutation::Row>, JsValue> {
+    async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>, JsValue> {
         self.tables.local_at(path).await
     }
     async fn query<Q: Read>(&self, query: Q) -> Result<Q::Output, JsValue> {
@@ -312,7 +311,7 @@ impl Scan for Scanner {
         self.source.yield_if_needed().await
     }
     async fn entries(&self) -> Result<Vec<sync_runtime::reconcile::Entry>, JsValue> {
-        use sync_runtime::store::{ScanFields, Tables};
+        use sync_vault_store::{ScanFields, Tables};
         Ok(self
             .tables
             .scan(ScanFields::Reconcile, |row| {

@@ -381,7 +381,7 @@ fn changed_source_or_unsealed_transfer_cannot_publish() {
         assert_eq!(a.budget().usage().reserved, 0.);
         if changed {
             assert_eq!(a.writer().files.borrow()[PATH], b"newer");
-            assert!(a.state().editable_v3());
+            assert!(a.state().editable_v3(crate::VAULT_KEY_VERSION));
         }
     }
 }
@@ -663,8 +663,8 @@ fn corrupt_previous_manifest_releases_lease_and_keeps_the_base() {
     let interrupted = a.state();
     assert_eq!(interrupted.base, old.base);
     assert_eq!(interrupted.remote, old.remote);
-    assert!(interrupted.editable_v3());
-    assert!(interrupted.dirty.unwrap().upload_attempt.is_some());
+    assert!(interrupted.editable_v3(crate::VAULT_KEY_VERSION));
+    assert!(interrupted.dirty.unwrap().upload_attempt().is_some());
     assert!(s.manifest.lease.borrow().is_none());
     assert_eq!(s.manifest.writes.borrow().len(), 3);
 }
@@ -715,7 +715,7 @@ fn manifest_receipt_and_echo_queue_a_save_made_during_commit() {
             Some(digest(&FileDigest::of(&bytes).sha256))
         );
         let pending = state.dirty.unwrap();
-        assert!(pending.queued_block);
+        assert!(pending.queued_block());
         assert_eq!(pending.base_revision, 1);
         assert_eq!(
             pending.hash,

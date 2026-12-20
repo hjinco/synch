@@ -1,8 +1,8 @@
 //! Persist the source before planning, then advance the same operation
 //! through transfer and commit with conditional entry writes.
 use super::*;
-use crate::store::{Mutation, Record, UploadPhase};
 use sync_content::v3::SealedRevision;
+use sync_vault_store::{Mutation, Record, UploadPhase};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     pub(super) fn set_edit(
@@ -60,7 +60,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             && old
                 .as_ref()
                 .and_then(|s| s.dirty.as_ref())
-                .is_some_and(|p| p.queued_block)
+                .is_some_and(|p| p.queued_block())
         {
             // The queue already authenticated the draft against this source.
             let draft = next.dirty.as_mut().unwrap();
@@ -116,24 +116,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let mut input = plan.clone().into();
         self.set_edit(&mut input, file, id, sealed);
         PushWrite::upload(Some(plan), input, UploadPhase::Sending, self.vault)
-    }
-}
-
-impl StateRow {
-    pub(super) fn committing(&self) -> bool {
-        self.dirty.as_ref().and_then(|p| p.upload_phase()) == Some(UploadPhase::Committing)
-    }
-
-    pub(super) fn sending(&self) -> bool {
-        self.dirty.as_ref().and_then(|p| p.upload_phase()) == Some(UploadPhase::Sending)
-    }
-
-    pub(super) fn upload_id(&self) -> Result<Id, &'static str> {
-        self.dirty
-            .as_ref()
-            .ok_or("Missing upload attempt")?
-            .mutation_id
-            .parse()
     }
 }
 

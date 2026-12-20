@@ -9,15 +9,15 @@ use crate::{
     Operation,
     coordinator::{self, Coordinator, Resources, Watch},
     local::Spellings,
-    mutation::{Row, Update, Writer},
-    store::Op,
+    mutation::Writer,
 };
 use serde::Serialize;
+use sync_vault_store::{Mutation, Op, Row, Update};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Status {
-    pub status: crate::store::Status,
+    pub status: sync_vault_store::Status,
     pub blocked_reason: Reason,
     pub blocked_encrypted_size_bytes: Option<u64>,
     pub blocked_max_file_size_bytes: Option<u64>,
@@ -32,7 +32,7 @@ pub(super) struct Replacement {
 }
 
 impl Status {
-    pub(super) fn apply(self, row: &mut crate::store::Mutation) {
+    pub(super) fn apply(self, row: &mut Mutation) {
         row.status = Some(self.status);
         row.blocked_reason = Some(self.blocked_reason.as_str().into());
         row.blocked_encrypted_size_bytes = self.blocked_encrypted_size_bytes;
@@ -41,7 +41,7 @@ impl Status {
 }
 
 impl Replacement {
-    pub(super) fn apply(self, row: &mut crate::store::Mutation) {
+    pub(super) fn apply(self, row: &mut Mutation) {
         row.mutation_id = self.mutation_id;
         row.blob_id = Some(self.blob_id);
         row.encrypted_metadata = self.encrypted_metadata;
@@ -58,14 +58,10 @@ pub(super) fn resources(id: &str, path: Option<&str>) -> Resources {
 #[allow(async_fn_in_trait)]
 pub(super) trait Entries {
     type Error;
-    async fn dirty(&self, id: &str) -> Result<Option<crate::store::Mutation>, Self::Error>;
-    async fn status(
-        &self,
-        original: crate::store::Mutation,
-        patch: Status,
-    ) -> Result<(), Self::Error>;
+    async fn dirty(&self, id: &str) -> Result<Option<Mutation>, Self::Error>;
+    async fn status(&self, original: Mutation, patch: Status) -> Result<(), Self::Error>;
 
-    async fn current(&self, key: Key<'_>) -> Result<Option<crate::store::Mutation>, Self::Error> {
+    async fn current(&self, key: Key<'_>) -> Result<Option<Mutation>, Self::Error> {
         Ok(self.dirty(key.entry_id).await?.filter(|m| {
             m.entry_id == key.entry_id
                 && m.mutation_id == key.mutation_id
@@ -83,7 +79,7 @@ pub(super) trait Entries {
     async fn replace(
         &self,
         id: &str,
-        original: crate::store::Mutation,
+        original: Mutation,
         patch: Replacement,
         local: Option<Row>,
     ) -> Result<(), Self::Error>;

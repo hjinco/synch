@@ -10,8 +10,8 @@ use crate::{
     operations::FileOperation,
     pull::{self, *},
     scheduler::connection::{Host as Connection, Socket},
-    store::{self, read},
 };
+use sync_vault_store::{self as store, read};
 
 pub trait PullStore: SessionStore {
     async fn markers(&self) -> Result<Vec<Marker>, Self::Error>;
@@ -193,7 +193,7 @@ impl<P: PullPlatform> Lookup for PullWorkspace<P> {
     }
 }
 impl<P: PullPlatform> QueryStore for PullWorkspace<P> {
-    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>, P::Error> {
+    async fn local_at(&self, path: &str) -> Result<Option<store::Row>, P::Error> {
         store::local_at(self.files.store.tables(), path)
             .await
             .map_err(Into::into)

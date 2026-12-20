@@ -300,7 +300,7 @@ fn accepted_v2_edit_survives_offline_scan_and_rebases_the_latest_save_once() {
         assert!(server.commits.borrow().is_empty());
         if late {
             let p = a.state().dirty.unwrap();
-            assert!(p.queued_block);
+            assert!(p.queued_block());
             assert_eq!(p.base_revision, 2);
             assert_eq!(a.received(), b"latest save");
             assert_eq!(
@@ -366,7 +366,7 @@ fn push_first_schedules_a_pull_for_a_competing_revision_of_an_unsent_v2_edit() {
     let head = echo(&a, 6);
     a.edit(b"local");
     let saved = a.state();
-    assert!(saved.dirty.as_ref().unwrap().queued_v2);
+    assert!(saved.dirty.as_ref().unwrap().queued_v2());
     page(&a, &head);
     let result = block_on(a.queue().push(vec![], || false)).unwrap();
     assert!(result.should_pull_after_push && result.has_more);
@@ -431,7 +431,7 @@ fn a_v2_delete_after_an_unsent_rename_preserves_a_recreated_file() {
             .get(&copy.entry_id)
             .unwrap()
             .state()
-            .editable_v3()
+            .editable_v3(crate::VAULT_KEY_VERSION)
     );
     assert!(a.0.server.commits.borrow().is_empty());
 }
@@ -451,7 +451,7 @@ fn a_small_edit_can_follow_an_accepted_v2_upload_larger_than_the_current_budget(
     assert_eq!(result.mutations_pushed, 0);
     assert_eq!(a.state().base.revision, 2);
     let p = a.state().dirty.unwrap();
-    assert!(p.queued_block);
+    assert!(p.queued_block());
     assert_eq!(p.hash, Some(digest(&FileDigest::of(b"new").sha256)));
 }
 

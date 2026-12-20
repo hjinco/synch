@@ -166,7 +166,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                         H::invalid("No restorable version exists for this deleted file.")
                     })?;
                 if !(1..base).contains(&source.source_revision)
-                    || !crate::is_safe_size(source.captured_at)
+                    || !sync_platform::is_safe_size(source.captured_at)
                 {
                     return Err(H::invalid(STALE));
                 }

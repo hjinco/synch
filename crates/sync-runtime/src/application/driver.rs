@@ -17,9 +17,9 @@ use crate::{
         self, Control, PushResult,
         connection::{Host, Socket},
     },
-    store,
 };
 use std::{borrow::Borrow, rc::Rc};
+use sync_vault_store as store;
 
 pub struct Upload<T, H> {
     pub store: T,

@@ -57,7 +57,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     if selector.version == 1. {
                         return Ok(RevisionMetadata::Legacy);
                     }
-                    if selector.version > 2. && crate::is_safe_size(selector.version) {
+                    if selector.version > 2. && sync_platform::is_safe_size(selector.version) {
                         return Ok(RevisionMetadata::Deferred);
                     }
                 }
@@ -90,7 +90,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         &self,
         remote: &Remote,
     ) -> Result<Option<Target>, H::Error> {
-        if remote.deleted || !crate::is_safe_size(remote.updated_at) {
+        if remote.deleted || !sync_platform::is_safe_size(remote.updated_at) {
             return Err(H::invalid("Invalid file revision"));
         }
         let revision = Revision {
@@ -332,7 +332,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
                     || pending.v3 != row.v3
                     || pending.hash != row.hash
                     || pending.encrypted_metadata != remote.encrypted_metadata
-                    || pending.queued_block
+                    || pending.queued_block()
                 {
                     return Err(H::invalid("Conflicting pending edit"));
                 }

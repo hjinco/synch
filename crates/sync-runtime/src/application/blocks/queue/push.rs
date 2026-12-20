@@ -280,7 +280,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         Some(size) => size,
                         // The upgrade lookup can settle a deleted create without
                         // any file bytes. Recheck absence and ownership under lock.
-                        None if pending.deleted_after_v2 => 0,
+                        None if pending.deleted_after_v2() => 0,
                         None => continue,
                     }
                 };

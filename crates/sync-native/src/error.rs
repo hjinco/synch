@@ -2,8 +2,8 @@ use std::fmt;
 use sync_runtime::{
     realtime::Fault,
     scheduler::errors::{ErrorFacts, Kind},
-    store::Invalid,
 };
+use sync_vault_store::Invalid;
 
 pub(crate) const SERVER_GUIDE: &str =
     "https://github.com/hjinco/synch/blob/main/docs/server-upgrade.md";

@@ -2,8 +2,8 @@
 //! Futures can borrow their adapter and run on a single-threaded Wasm executor.
 use super::acceptance::Write;
 use crate::Operation;
-use crate::store::StateRow;
 use serde::Serialize;
+use sync_vault_store::StateRow;
 
 pub(super) trait AcceptanceStore {
     type Error;

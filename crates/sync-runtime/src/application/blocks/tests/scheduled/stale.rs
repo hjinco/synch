@@ -25,7 +25,7 @@ fn lost_acknowledgement_recovers_the_accepted_base_once_after_restart() {
         server.edit_on_commit.set(late);
         assert_eq!(push(&b).err().as_deref(), Some("lost acknowledgement"));
         let pending = b.state().dirty.unwrap();
-        assert!(!pending.queued_block);
+        assert!(!pending.queued_block());
         assert_eq!(server.commit.borrow()["mutationId"], pending.mutation_id);
         assert!(b.0.markers.borrow().is_empty());
         let next = restart(&b);
@@ -40,7 +40,7 @@ fn lost_acknowledgement_recovers_the_accepted_base_once_after_restart() {
         assert_eq!(server.commits.borrow().len(), 2);
         if late {
             let follow_up = next.state().dirty.unwrap();
-            assert!(follow_up.queued_block);
+            assert!(follow_up.queued_block());
             assert_eq!(follow_up.base_revision, 2);
             assert_ne!(follow_up.mutation_id, pending.mutation_id);
             assert_eq!(next.received(), b"late edit");
@@ -105,7 +105,7 @@ fn rejected_rename_applies_the_new_remote_bytes_before_retrying_metadata() {
     let result = push(&b).unwrap();
     assert!(result.has_more);
     assert_eq!(server.puts.get(), 1);
-    assert!(b.state().editable_v3());
+    assert!(b.state().editable_v3(crate::VAULT_KEY_VERSION));
     a.push(1, b"changed").unwrap();
     server.page(34, true);
     block_on(b.queue().pull(None)).unwrap();
@@ -215,7 +215,7 @@ fn a_crash_after_the_hold_cannot_resend_the_rejected_request() {
     b.0.tables.faults.fail(Point::BeforeEntryCommit, 4);
     assert!(push(&b).is_err());
     assert_eq!(b.0.markers.borrow()[0].revision, 2);
-    assert!(!b.state().dirty.unwrap().queued_block);
+    assert!(!b.state().dirty.unwrap().queued_block());
     b.write(b"later save");
     let next = restart(&b);
     assert_eq!(push(&next).unwrap().mutations_pushed, 0);

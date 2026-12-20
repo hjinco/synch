@@ -1,14 +1,14 @@
 use super::ports::{MetadataContext, MetadataReader};
-pub use crate::mutation::BlockedReason as Reason;
 use crate::{
     Operation,
     coordinator::{self, Coordinator},
     rules,
-    store::{self, Invalid, Mutation, Tables, read},
 };
 use serde::Serialize;
 use std::collections::HashMap;
 use sync_content::blob::StoredBytes;
+pub use sync_vault_store::BlockedReason as Reason;
+use sync_vault_store::{self as store, Invalid, Mutation, Tables, read};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadBlock {

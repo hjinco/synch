@@ -71,7 +71,7 @@ pub(super) fn plan_change(
         && base_path == path
         && (state.dirty.is_none()
             || state.dirty.as_ref().is_some_and(|p| {
-                !p.queued_block
+                !p.queued_block()
                     && p.op == Operation::Upsert
                     && p.v3 == row.v3
                     && p.hash == row.hash
@@ -117,7 +117,7 @@ pub(super) fn plan_change(
         {
             return Ok(Plan::Finish(Action::Defer));
         }
-    } else if config_delete && local.deleted && state.editable_v3() {
+    } else if config_delete && local.deleted && state.editable_v3(crate::VAULT_KEY_VERSION) {
         // An unsent deletion was canceled while this category was disabled.
         // Verify the path is still absent before accepting the remote deletion.
         return Ok(Plan::Acknowledge { same: false });

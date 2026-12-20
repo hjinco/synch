@@ -26,10 +26,10 @@ fn interrupted_scans_and_completed_declarations_are_unsent_until_dispatch() {
         assert!(push.as_mut().now_or_never().is_none());
         first.0.tables.faults.assert_paused(point);
         let stored = first.state();
-        assert!(stored.editable_v3());
+        assert!(stored.editable_v3(crate::VAULT_KEY_VERSION));
         assert!(stored.matches_upload(first.blocks().vault));
         let pending = stored.dirty.unwrap();
-        let attempt = pending.upload_attempt.unwrap();
+        let attempt = pending.upload_attempt().unwrap();
         assert_eq!(attempt["phase"], "planning");
         assert_eq!(attempt["partition"], sync_content::v3::PARTITION_VERSION);
         assert_eq!(attempt["operation"], pending.mutation_id);
@@ -68,7 +68,7 @@ fn a_late_scan_cannot_dispatch_after_the_file_was_replaced() {
     client.0.tables.faults.assert_paused(Point::UploadScan);
     client.edit(b"replacement");
     let updated = client.state();
-    assert!(updated.dirty.as_ref().unwrap().upload_attempt.is_none());
+    assert!(updated.dirty.as_ref().unwrap().upload_attempt().is_none());
     client.0.tables.faults.resume();
     assert!(block_on(push).is_err());
     assert!(server.status.borrow().is_null());
@@ -88,7 +88,7 @@ fn interrupted_commit_replays_only_the_exact_receipt_after_restart() {
         assert!(push.as_mut().now_or_never().is_none());
         first.0.tables.faults.assert_paused(Point::ServerCommitted);
         let pending = first.state().dirty.unwrap();
-        assert!(!pending.queued_block);
+        assert!(!pending.queued_block());
         assert_eq!(pending.upload_phase(), Some(store::UploadPhase::Committing));
         assert_eq!(server.commit.borrow()["mutationId"], pending.mutation_id);
         let puts = (server.puts.get(), server.manifest.writes.borrow().len());
@@ -137,7 +137,7 @@ fn changed_source_reopens_only_a_proven_precommit_transfer() {
         server.open.set(false);
         let _ = block_on(next.queue().push(vec![], || false));
         assert!(server.cancelled.get());
-        assert!(next.state().editable_v3());
+        assert!(next.state().editable_v3(crate::VAULT_KEY_VERSION));
         assert!(next.0.tables.uploads.borrow().is_empty());
         assert!(server.commit.borrow().is_null());
         next.edit(b"save");
@@ -253,7 +253,7 @@ fn a_save_in_the_commit_gap_requires_cancellation_and_a_definitive_receipt() {
             assert!(server.cancelled.get());
             assert!(server.receipt.borrow().is_none());
             assert_eq!(next.received(), b"later save");
-            assert!(next.state().editable_v3());
+            assert!(next.state().editable_v3(crate::VAULT_KEY_VERSION));
             if accepted {
                 assert_eq!(result.unwrap().mutations_pushed, 1);
                 assert_eq!(next.state().base.revision, 1);
@@ -263,7 +263,7 @@ fn a_save_in_the_commit_gap_requires_cancellation_and_a_definitive_receipt() {
                 );
             } else {
                 assert_eq!(next.state().base.revision, 0);
-                assert!(next.state().dirty.unwrap().upload_attempt.is_none());
+                assert!(next.state().dirty.unwrap().upload_attempt().is_none());
             }
             assert!(next.0.tables.uploads.borrow().is_empty());
         }

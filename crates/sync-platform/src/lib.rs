@@ -13,6 +13,37 @@ pub mod reply;
 /// The largest integer a JavaScript number holds exactly.
 pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
+/// Whether a host number is an integer that JavaScript can represent exactly.
+pub fn is_safe_integer(value: f64) -> bool {
+    value.abs() <= MAX_SAFE_INTEGER as f64 && value.fract() == 0.0
+}
+
+/// File sizes and other unsigned counts share the same precision limit.
+pub fn is_safe_size(value: f64) -> bool {
+    value >= 0.0 && is_safe_integer(value)
+}
+
+#[test]
+fn js_integer_and_size_boundaries() {
+    let max = MAX_SAFE_INTEGER as f64;
+    for value in [0.0, -0.0, 1.0, max] {
+        assert!(is_safe_size(value));
+    }
+    assert!(is_safe_integer(-max));
+    assert!(!is_safe_size(-1.0));
+    for value in [
+        0.5,
+        max + 1.0,
+        -max - 1.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ] {
+        assert!(!is_safe_integer(value));
+        assert!(!is_safe_size(value));
+    }
+}
+
 /// Match JavaScript `String.prototype.trim`, including BOM but excluding NEXT LINE.
 pub fn trim_js(value: &str) -> &str {
     value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')

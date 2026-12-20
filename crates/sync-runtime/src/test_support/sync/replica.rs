@@ -5,10 +5,10 @@ use crate::{
     Replica, SyncRuntime,
     crypto::Cipher,
     scheduler::connection::{Abort, Events, Isolated, IsolatedSessions, Lifetime, Socket},
-    store::fixture::apply,
 };
 use std::rc::Rc;
 use sync_native::NativeCrypto;
+use sync_vault_store::fixture::apply;
 use zeroize::Zeroizing;
 
 type Engine = SyncRuntime<Rc<Server>, Rc<Vault>>;

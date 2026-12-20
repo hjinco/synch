@@ -62,7 +62,7 @@ impl<S: ContentSource> PayloadIo for S {
         for path in paths {
             if host.exists(path).await? {
                 let size = host.size(path).await?;
-                if !crate::is_safe_size(size) || size > u32::MAX as f64 {
+                if !sync_platform::is_safe_size(size) || size > u32::MAX as f64 {
                     return Err(S::Host::invalid("Invalid local snapshot size"));
                 }
                 sizes.total += size;

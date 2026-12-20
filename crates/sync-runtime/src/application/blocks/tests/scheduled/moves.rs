@@ -47,12 +47,12 @@ fn independent_edits_and_moves_rebase_once_even_after_publication_interruption()
             }
             pull(&b).unwrap();
             let state = b.state();
-            assert!(state.editable_v3());
+            assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
             assert_eq!(state.base.revision, 2);
             assert_eq!(state.base.v3, remote.v3);
             assert_eq!(state.local.unwrap().path.as_deref(), Some(TO));
             let pending = state.dirty.unwrap();
-            assert!(pending.queued_block);
+            assert!(pending.queued_block());
             assert_eq!(pending.base_revision, 2);
             assert_eq!(pending.v3 == remote.v3, edit_first);
             assert_eq!(push(&b), 1);
@@ -112,7 +112,7 @@ fn a_late_save_at_the_local_name_remains_editable() {
     b.0.tables.faults.resume();
     block_on(attempt).unwrap();
     assert_eq!(b.writer().files.borrow()[TO], b"new local save");
-    assert!(b.state().editable_v3());
+    assert!(b.state().editable_v3(crate::VAULT_KEY_VERSION));
     assert_eq!(b.state().local.unwrap().path.as_deref(), Some(TO));
     assert_eq!(
         b.state().dirty.unwrap().hash,
@@ -283,7 +283,7 @@ fn an_interrupted_clean_merge_recovers_the_local_edit_at_the_new_name() {
         assert_eq!(next.writer().files.borrow().len(), 1);
         assert_eq!(next.state().base.revision, 1);
         if fail_at == 3 {
-            assert!(next.state().editable_v3());
+            assert!(next.state().editable_v3(crate::VAULT_KEY_VERSION));
             assert_eq!(next.state().local.unwrap().path.as_deref(), Some(TO));
             scan::scan(&next);
         }

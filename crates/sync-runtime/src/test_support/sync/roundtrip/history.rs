@@ -11,7 +11,7 @@ impl h::Errors for &Device {
 }
 
 impl h::Stored for &Device {
-    fn tables(&self) -> &impl crate::store::Tables<Error: Into<String>> {
+    fn tables(&self) -> &impl sync_vault_store::Tables<Error: Into<String>> {
         self.disk().tables()
     }
     async fn rebind(

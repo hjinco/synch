@@ -79,14 +79,6 @@ impl Plan {
     }
 }
 
-impl Row {
-    pub(super) fn live_path(&self) -> Option<&str> {
-        self.path
-            .as_deref()
-            .filter(|path| !self.deleted && !path.is_empty())
-    }
-}
-
 // Check ownership before reading or decrypting the pending mutation.
 fn can_adopt(owner: &Row, path: &str) -> bool {
     owner.revision == Some(0) && !owner.deleted && owner.path.as_deref() == Some(path)

@@ -254,7 +254,7 @@ impl Run {
 }
 impl activity::Host<Store> for Run {
     type Error = Error;
-    async fn counts(&self, s: &Store) -> Result<sync_runtime::store::Progress> {
+    async fn counts(&self, s: &Store) -> Result<sync_vault_store::Progress> {
         Ok(s.progress()?.0)
     }
     fn publish(&self, snapshot: activity::Snapshot) -> Result<()> {

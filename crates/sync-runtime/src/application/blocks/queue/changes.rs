@@ -260,7 +260,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             && !record.local_known
             && !record.dirty
             && !record.has_pending()
-            && record.extra.contains_key(store::Record::RESTORE_INTENT)
+            && record.restore_intent().is_some()
         {
             return Ok(Action::Done);
         }
@@ -527,7 +527,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         }
         if matches!(plan, Plan::Acknowledge { .. })
             && state.dirty.as_ref().is_some_and(|p| {
-                !p.queued_block
+                !p.queued_block()
                     && p.encrypted_metadata == envelope
                     && p.base_revision.checked_add(1) == Some(row.revision)
                     && p.v3 == row.v3

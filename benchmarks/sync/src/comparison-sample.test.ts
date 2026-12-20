@@ -1,7 +1,8 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "bun:test";
+import { nativeBuildArgs } from "./cli";
 import { runComparisonSample } from "./comparison-sample";
 import { SyncMetrics } from "./metrics";
 import { scenarios } from "./profiles";
@@ -10,6 +11,17 @@ import { renderReport, successful, validateReport, type Report } from "./report"
 let temporary: string;
 beforeEach(async () => { temporary = await mkdtemp(join(tmpdir(), "synch-comparison-test-")); });
 afterEach(async () => { await rm(temporary, { recursive: true, force: true }); });
+
+it("uses the same native worker across the vault store crate split", async () => {
+  const legacy = nativeBuildArgs(temporary);
+  const store = join(temporary, "crates/sync-vault-store");
+  await mkdir(store, { recursive: true });
+  await writeFile(join(store, "Cargo.toml"), "");
+  const [command, ...args] = nativeBuildArgs(temporary);
+  expect(command).toBe("build");
+  expect(args).toContain("sync-benchmark-worker");
+  expect(legacy).toEqual(["rustc", ...args, "--", "--check-cfg=cfg(synch_legacy_store)", "--cfg=synch_legacy_store"]);
+});
 
 function report(): Report {
   return {

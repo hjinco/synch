@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, readFile, readdir, writeFile, rename } from "node:fs/promises";
 import { availableParallelism, cpus, platform, arch, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -120,8 +121,11 @@ export async function runReport(report: Report, output: string, template?: strin
   }
 }
 export function nativeBuildArgs(checkout: string) {
-  return ["build", "--release", "--locked", "--target-dir", join(checkout, "target"),
+  const args = ["--release", "--locked", "--target-dir", join(checkout, "target"),
     "-p", "sync-native", "--example", "sync-benchmark-worker"];
+  if (existsSync(join(checkout, "crates/sync-vault-store/Cargo.toml"))) return ["build", ...args];
+  // Select the old import only for the worker. Both checkouts must hash the same definition.
+  return ["rustc", ...args, "--", "--check-cfg=cfg(synch_legacy_store)", "--cfg=synch_legacy_store"];
 }
 
 async function main() {

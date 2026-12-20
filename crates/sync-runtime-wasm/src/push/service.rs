@@ -4,7 +4,7 @@ use js_sys::Promise;
 use sync_runtime::Operation;
 use sync_runtime::diagnostics::files::FileStatus;
 
-use sync_runtime::local::Stat;
+use sync_vault_store::Stat;
 
 use sync_runtime::push::{commit, v2};
 use sync_runtime::realtime::Request as SocketRequest;

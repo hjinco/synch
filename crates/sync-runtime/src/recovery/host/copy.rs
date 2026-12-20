@@ -2,7 +2,7 @@ use super::*;
 
 /// JavaScript's `JSON.stringify` for the integral timestamps journals record.
 fn number(value: f64) -> String {
-    if crate::is_safe_integer(value) {
+    if sync_platform::is_safe_integer(value) {
         format!("{}", value as i64)
     } else {
         serde_json::to_string(&value).unwrap_or_default()

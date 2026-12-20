@@ -20,10 +20,8 @@ use crate::push::{
 use crate::{
     FileStatus::*,
     Operation, SessionStore,
-    local::Stat,
     mutation::{Context, Writer},
     realtime::{Request as SocketRequest, V2Request},
-    store,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -31,6 +29,7 @@ use std::{
 };
 use sync_content::ports::Stages as _;
 use sync_content::upload::V2FileLimit;
+use sync_vault_store::{self as store, Stat};
 
 struct Drain<'a, H: Host, R, T> {
     session: Session<T>,
@@ -490,7 +489,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Commit
                     input.blob_id(),
                     input.hash(),
                 ) {
-                    (Some(bytes), Some(blob), Some(hash)) => Some(crate::store::RemoteBlob {
+                    (Some(bytes), Some(blob), Some(hash)) => Some(sync_vault_store::RemoteBlob {
                         blob_id: blob.into(),
                         hash: hash.into(),
                         entry_id: input.entry_id().into(),

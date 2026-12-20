@@ -20,7 +20,7 @@ pub(crate) struct Host<T> {
     spellings: std::rc::Rc<roundtrip::aliases::Spellings>,
     pub cached: disk::Cache,
     cannot_compare: std::rc::Rc<Cell<bool>>,
-    tables: std::rc::Rc<store::fixture::Memory>,
+    tables: std::rc::Rc<crate::test_support::Memory>,
     next: std::rc::Rc<Cell<usize>>,
     device: &'static str,
 }

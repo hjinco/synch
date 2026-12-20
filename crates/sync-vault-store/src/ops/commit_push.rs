@@ -1,7 +1,7 @@
 //! Conditional push acknowledgements. Only a fully matching batch can claim
 //! paths, release displaced owners or publish selected ciphertext.
 use super::{Draft, Invalid, Lookup, Reads, Record};
-use crate::store::rows::{StateInput, StateRow, same_snapshot};
+use crate::rows::{StateInput, StateRow, same_snapshot};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -62,7 +62,7 @@ impl Expected {
 }
 
 impl PushWrite {
-    pub(crate) fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
+    pub fn observed(expected: Option<StateRow>, next: StateInput, blob: bool) -> Self {
         Self {
             queue_block: false,
             upload_attempt: None,
@@ -75,20 +75,20 @@ impl PushWrite {
 
     /// Retire an offline setting only in the same transaction that installs
     /// its authenticated remote owner. Never release a server-backed row.
-    pub(crate) fn retire_config_draft(draft: StateRow) -> Self {
+    pub fn retire_config_draft(draft: StateRow) -> Self {
         let mut write = Self::observed(Some(draft.clone()), draft.into(), false);
         write.retire = true;
         write
     }
 
-    pub(crate) fn queue_block(mut self) -> Self {
+    pub fn queue_block(mut self) -> Self {
         self.queue_block = true;
         self
     }
 
     /// Project the queued edit for immediate dispatch after the conditional
     /// write succeeds. The next write still checks this exact snapshot.
-    pub(crate) fn queued_edit(expected: StateRow, next: StateInput) -> (Self, StateRow) {
+    pub fn queued_edit(expected: StateRow, next: StateInput) -> (Self, StateRow) {
         let mut state = Record::from_state(&next).state();
         if let Some(pending) = &mut state.dirty {
             pending.queued_block = true;
@@ -101,15 +101,15 @@ impl PushWrite {
 
     /// Keep the projection used for the next CAS identical to the entry
     /// written by apply, including the unsent -> dispatched transition.
-    pub(crate) fn upload(
+    pub fn upload(
         expected: Option<StateRow>,
         next: StateInput,
-        phase: crate::store::UploadPhase,
+        phase: crate::UploadPhase,
         vault: sync_content::v3::Id,
     ) -> (Self, StateRow) {
         let mut state = Record::from_state(&next).state();
         let mut write = Self::observed(expected, next, false);
-        write.queue_block = phase == crate::store::UploadPhase::Planning;
+        write.queue_block = phase == crate::UploadPhase::Planning;
         state.dirty.as_mut().unwrap().queued_block = write.queue_block;
         write.upload_attempt = Some(
             state

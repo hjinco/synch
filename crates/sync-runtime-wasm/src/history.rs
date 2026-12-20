@@ -62,7 +62,7 @@ impl Reader for Io {
         let Some(sealed) = sealed else {
             return Ok(self.decrypt(wire, context).await?.path);
         };
-        let vault = sync_runtime::store::connection::Store::read(&self.run.store()?)
+        let vault = sync_vault_store::connection::Store::read(&self.run.store()?)
             .await?
             .ok_or_else(|| Session::invalid("Missing vault attachment"))?
             .remote_vault_id
@@ -108,7 +108,7 @@ impl Errors for Store {
     }
 }
 impl Stored for Store {
-    fn tables(&self) -> &impl sync_runtime::store::Tables<Error: Into<JsValue>> {
+    fn tables(&self) -> &impl sync_vault_store::Tables<Error: Into<JsValue>> {
         &self.tables
     }
     async fn rebind(

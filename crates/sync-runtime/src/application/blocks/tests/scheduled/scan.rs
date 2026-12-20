@@ -3,14 +3,14 @@ use crate::{
     local::{Paths, events::Events},
     reconcile::{self, FileSource, Listed, Scan, ScanRules},
     rules::Exclusion,
-    store::read,
 };
+use sync_vault_store::read;
 
 impl Paths for Local<'_> {
     async fn same(&self, a: &str, b: &str) -> Result<bool, String> {
         Ok(a == b)
     }
-    async fn decrypt(&self, p: &mutation::Pending) -> Result<String, String> {
+    async fn decrypt(&self, p: &sync_vault_store::Pending) -> Result<String, String> {
         self.0
             .cipher()
             .decrypt_metadata(&p.encrypted_metadata, &p.context().unwrap())
@@ -83,7 +83,7 @@ impl Scan for Local<'_> {
             .map(|(handle, (path, data))| Listed {
                 handle,
                 path: path.clone(),
-                stat: mutation::Stat {
+                stat: sync_vault_store::Stat {
                     mtime: 99.,
                     size: data.len() as f64,
                 },
@@ -145,13 +145,15 @@ fn scan_can_replace_or_cancel_an_unsent_conflict_copy() {
         scan(&b);
         if !remove {
             // A stale missing-file scan must not cancel the replacement draft.
-            let stale = mutation::Update {
+            let stale = sync_vault_store::Update {
                 entry_id: copy.entry_id.clone(),
                 local: Some(copy.clone()),
                 delete_entry: true,
                 ..Default::default()
             };
-            assert!(block_on(store::run(&b.0.tables, Op::reconcile([stale]))).is_err());
+            assert!(
+                block_on(store::run(&b.0.tables, crate::mutation::reconcile([stale]))).is_err()
+            );
         }
         let result = block_on(b.queue().push(vec![], || false)).unwrap();
         assert_eq!(result.mutations_pushed, usize::from(!remove));

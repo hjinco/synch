@@ -144,7 +144,7 @@ fn a_small_save_during_commit_is_queued_inside_the_grant() {
     server.edit_on_commit.set(true);
     assert_eq!(client.push(0, b"a"), Ok(33));
     assert_eq!(client.received(), b"late edit");
-    assert!(client.state().dirty.unwrap().queued_block);
+    assert!(client.state().dirty.unwrap().queued_block());
     assert_eq!(client.budget().usage().reserved, 0.);
 }
 

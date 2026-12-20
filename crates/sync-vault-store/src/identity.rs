@@ -58,7 +58,7 @@ impl<'de> Deserialize<'de> for RevisionInfo {
 impl RevisionInfo {
     /// Tombstones have no content key. A supported metadata key alone
     /// does not make a live file readable.
-    pub(crate) fn uses_key(&self, key: KeyVersion) -> bool {
+    pub fn uses_key(&self, key: KeyVersion) -> bool {
         self.metadata_key_version == key
             && self.content_key_version == self.content_ref.map(|_| key)
     }
@@ -107,7 +107,7 @@ impl RevisionInfo {
 /// Keep all the fields when comparing a recorded base. In particular, a
 /// legacy row and a v3 revision of the same whole object are distinct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ContentFields<'a> {
+pub struct ContentFields<'a> {
     pub v3: Option<&'a RevisionInfo>,
     pub blob_id: Option<&'a str>,
     pub hash: Option<&'a str>,
@@ -115,7 +115,7 @@ pub(crate) struct ContentFields<'a> {
 
 /// Compare revisions as stored, independent of timestamps and local stat data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RevisionSnapshot<'a> {
+pub struct RevisionSnapshot<'a> {
     pub entry_id: &'a str,
     pub revision: u64,
     pub path: Option<&'a str>,
@@ -124,7 +124,7 @@ pub(crate) struct RevisionSnapshot<'a> {
 }
 
 impl<'a> RevisionSnapshot<'a> {
-    pub(crate) fn new(
+    pub fn new(
         entry_id: &'a str,
         revision: u64,
         path: Option<&'a str>,
@@ -147,7 +147,7 @@ impl<'a> RevisionSnapshot<'a> {
 }
 
 impl Row {
-    pub(crate) fn content_fields(&self) -> ContentFields<'_> {
+    pub fn content_fields(&self) -> ContentFields<'_> {
         ContentFields {
             v3: self.v3.as_deref(),
             blob_id: self.blob_id.as_deref(),
@@ -155,7 +155,7 @@ impl Row {
         }
     }
 
-    pub(crate) fn snapshot(&self) -> Option<RevisionSnapshot<'_>> {
+    pub fn snapshot(&self) -> Option<RevisionSnapshot<'_>> {
         Some(RevisionSnapshot::new(
             &self.entry_id,
             self.revision?,
@@ -165,13 +165,13 @@ impl Row {
         ))
     }
 
-    pub(crate) fn matches_hash(&self, hash: &str) -> bool {
+    pub fn matches_hash(&self, hash: &str) -> bool {
         !self.deleted && !hash.is_empty() && self.hash.as_deref() == Some(hash)
     }
 
     /// Local rows have no revision and the physical spelling may differ.
     /// The caller checks the path or its alias separately.
-    pub(crate) fn same_replica(&self, other: &Row) -> bool {
+    pub fn same_replica(&self, other: &Row) -> bool {
         if self.entry_id != other.entry_id || self.deleted != other.deleted {
             return false;
         }
@@ -190,7 +190,7 @@ impl Row {
         }
     }
 
-    pub(crate) fn legacy_identity(&self) -> Option<ContentIdentity<'_>> {
+    pub fn legacy_identity(&self) -> Option<ContentIdentity<'_>> {
         if self.deleted || self.v3.is_some() {
             return None;
         }

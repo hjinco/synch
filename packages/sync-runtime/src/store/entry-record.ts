@@ -12,7 +12,7 @@ export type PendingMutationOp = PendingMutationRow["op"];
 /**
  * Denormalized per-entry persistence record stored by the sync store
  * adapters (Dexie in the Obsidian plugin, SQLite in the CLI). Rust owns its
- * layout and every transition. See `crates/sync-runtime/src/store`.
+ * layout and every transition. See `crates/sync-vault-store/src`.
  */
 export interface EntryRecord {
   entryId: string;

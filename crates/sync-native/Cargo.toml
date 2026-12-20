@@ -15,6 +15,7 @@ futures-executor = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 sync-runtime = { path = "../sync-runtime" }
 sync-vault-io = { path = "../sync-vault-io" }
+sync-vault-store = { path = "../sync-vault-store" }
 rusqlite = { version = "0.38", features = ["bundled", "fallible_uint"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -41,4 +42,4 @@ name = "sync-benchmark-worker"
 path = "../../benchmarks/sync/native-worker.rs"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(synch_fixed_e2e)', 'cfg(synch_legacy_store)'] }

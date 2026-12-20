@@ -30,7 +30,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         // A different root at the very next revision proves that a
         // dispatched write lost the race. A later revision cannot.
         let eligible = state.dirty.as_ref().is_some_and(|p| {
-            p.queued_block
+            p.queued_block()
                 || p.base_revision.checked_add(1) == Some(remote.revision)
                     && p.v3.as_ref().and_then(|v| v.content_ref) != Some(remote.content_ref)
         });
@@ -59,7 +59,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         else {
             return Ok(None);
         };
-        if !crate::is_safe_size(base.captured_at) {
+        if !sync_platform::is_safe_size(base.captured_at) {
             return Err(H::invalid("Invalid merge history timestamp"));
         }
         if base.op == Operation::Upsert
@@ -205,7 +205,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         // be returned to the queue, still based on the original revision.
         let mut journal = state.clone();
         if let Some(p) = journal.dirty.as_mut()
-            && !p.queued_block
+            && !p.queued_block()
         {
             p.reopen();
             let write = PushWrite::observed(Some(state.clone()), journal.clone().into(), false);
@@ -264,7 +264,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             let Some(moved) = attempt.owned(remote.entry_id, &paths).await? else {
                 return Ok(Some(Action::Defer));
             };
-            if !moved.editable_v3()
+            if !moved.editable_v3(crate::VAULT_KEY_VERSION)
                 || moved.dirty.as_ref().map(|p| &p.mutation_id) != mutation.as_ref()
             {
                 return Ok(Some(Action::Defer));

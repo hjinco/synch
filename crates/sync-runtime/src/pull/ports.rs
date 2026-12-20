@@ -1,7 +1,8 @@
 #![allow(async_fn_in_trait)]
 use super::*;
 use crate::blob::WorkingBytes;
-use crate::{coordinator::Coordinator, store::read};
+use crate::coordinator::Coordinator;
+use sync_vault_store::read;
 
 pub use crate::coordinator::Check;
 

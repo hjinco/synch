@@ -5,11 +5,11 @@ use super::*;
 use crate::{
     history::{Entry, Version},
     realtime::V3Proof,
-    store::Record,
 };
 use download::{Payload, RevisionMetadata};
 use serde::{Deserialize, Serialize};
 use sync_content::v3::SealedRevision;
+use sync_vault_store::Record;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -235,8 +235,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     fn saved_restore(record: &Record) -> Result<Option<Intent>, H::Error> {
         let invalid = || H::invalid("Invalid saved restore request");
         record
-            .extra
-            .get(Record::RESTORE_INTENT)
+            .restore_intent()
             .map(|saved| {
                 serde_json::from_str(saved.as_str().ok_or_else(invalid)?).map_err(|_| invalid())
             })
@@ -258,9 +257,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !store::run(self.tables, op).await.map_err(Into::into)? {
             return Err(H::invalid("Local file changed before restore"));
         }
-        record
-            .extra
-            .insert(Record::RESTORE_INTENT.into(), saved.into());
+        record.set_restore_intent(saved);
         Ok(record)
     }
 
@@ -305,7 +302,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
     ) -> Result<(), H::Error> {
         let id = entry.entry_id.parse().map_err(H::invalid)?;
         if !(1..=entry.revision).contains(&version.source_revision)
-            || !crate::is_safe_size(version.captured_at)
+            || !sync_platform::is_safe_size(version.captured_at)
             || entry.revision >= crate::MAX_SAFE_INTEGER
         {
             return Err(H::invalid("Invalid restore revision"));

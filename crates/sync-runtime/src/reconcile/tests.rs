@@ -1,15 +1,12 @@
 use super::*;
-use crate::{
-    Operation,
-    local_fixture::*,
-    store::{Op, read},
-};
+use crate::{Operation, local_fixture::*};
 use futures_util::FutureExt;
 use std::{
     cell::{Cell, RefCell},
     future::poll_fn,
     task::Poll,
 };
+use sync_vault_store::{Op, read};
 
 #[derive(Default)]
 struct Vault {
@@ -144,7 +141,7 @@ impl ScanRules<&'static str> for Vault {
     }
 }
 impl crate::local::events::Events for Vault {
-    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+    async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>> {
         panic!("unexpected local path lookup: {path}")
     }
     async fn query<Q: read::Read>(&self, _query: Q) -> Result<Q::Output> {
@@ -796,4 +793,34 @@ fn over_budget_files_remain_present_and_do_not_block_other_changes() {
     assert!(result.queued_deletes.is_empty());
     assert_eq!(*v.reads.borrow(), [2]);
     assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "note.md");
+}
+
+#[test]
+fn typed_scan_matches_the_host_projection() {
+    use crate::test_support::Memory;
+    use serde_json::json;
+    use sync_vault_store::{
+        fixture::{apply, ask, block_on, local, mutation, remote},
+        query,
+    };
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote":remote("a","old.md",1)})).unwrap();
+    apply(
+        &store,
+        json!({"reconcile":[{"entryId":"a","local":local("a","new.md"),"dirty":mutation("a")}]}),
+    )
+    .unwrap();
+    let mut blocked = mutation("b");
+    blocked["status"] = json!("blocked");
+    blocked["blockedReason"] = json!("file_too_large");
+    apply(&store, json!({"markDirty":{"mutation":blocked}})).unwrap();
+    // The scanner consumes a narrower projection than the stored snapshot.
+    let expected: Vec<Entry> =
+        serde_json::from_value(ask(&store, json!("reconcileStates"))).unwrap();
+    let entries: Vec<_> = block_on(query(&store, read::ReconcileStates))
+        .unwrap()
+        .into_iter()
+        .map(Entry::from)
+        .collect();
+    assert_eq!(json!(entries), json!(expected));
 }

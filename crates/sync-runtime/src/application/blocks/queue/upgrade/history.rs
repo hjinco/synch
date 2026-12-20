@@ -36,7 +36,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         let row = if version.op == Operation::Delete {
             if version.content_ref.is_some()
                 || version.root_cipher_bytes.is_some()
-                || !crate::is_safe_size(version.captured_at)
+                || !sync_platform::is_safe_size(version.captured_at)
             {
                 return Err(H::invalid("Invalid retained deletion"));
             }

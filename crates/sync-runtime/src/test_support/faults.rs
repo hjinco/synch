@@ -78,3 +78,13 @@ impl Faults {
         }
     }
 }
+
+impl sync_vault_store::fixture::CommitHooks for Faults {
+    async fn before_commit(&self) -> Result<(), String> {
+        self.hit(Point::BeforeEntryCommit).await
+    }
+
+    async fn after_commit(&self) -> Result<(), String> {
+        self.hit(Point::EntryStored).await
+    }
+}

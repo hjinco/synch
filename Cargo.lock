@@ -1971,6 +1971,7 @@ dependencies = [
  "sync-resources",
  "sync-runtime",
  "sync-vault-io",
+ "sync-vault-store",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
@@ -2049,6 +2050,7 @@ dependencies = [
  "sync-resources",
  "sync-rules",
  "sync-vault-io",
+ "sync-vault-store",
  "zeroize",
 ]
 
@@ -2065,6 +2067,7 @@ dependencies = [
  "sync-resources",
  "sync-runtime",
  "sync-vault-io",
+ "sync-vault-store",
  "wasm-bindgen",
  "wasm-bindgen-futures",
 ]
@@ -2080,6 +2083,17 @@ dependencies = [
  "sync-resources",
  "sync-rules",
  "zeroize",
+]
+
+[[package]]
+name = "sync-vault-store"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sync-content",
+ "sync-platform",
 ]
 
 [[package]]

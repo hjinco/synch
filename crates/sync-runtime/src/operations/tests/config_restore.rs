@@ -2,14 +2,15 @@ use super::*;
 use crate::{
     blob::Verified,
     coordinator::{Resources, Store},
-    store::{
-        self, EntryRow,
-        fixture::{Memory, apply, ask},
-        read,
-    },
+    test_support::Memory,
 };
 use serde_json::json;
 use std::collections::HashMap;
+use sync_vault_store::{
+    self as store, EntryRow,
+    fixture::{apply, ask},
+    read,
+};
 
 #[derive(Default)]
 struct Vault {

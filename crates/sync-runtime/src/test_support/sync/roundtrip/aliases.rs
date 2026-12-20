@@ -280,7 +280,7 @@ fn check_reused_path(original: &str, alternate: &str) {
             let id = a.entry_id(original).await;
             a.remove(original).await;
             a.disk().put(other, "replacement");
-            let row = crate::mutation::Row {
+            let row = sync_vault_store::Row {
                 entry_id: "other".into(),
                 path: Some(other.into()),
                 blob_id: Some("other".into()),

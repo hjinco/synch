@@ -1,6 +1,11 @@
-use crate::{Operation, local::Paths, mutation::*};
+use crate::{
+    Operation,
+    local::Paths,
+    mutation::{Context, Writer},
+};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
+use sync_vault_store::{Pending, Row, Update};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 

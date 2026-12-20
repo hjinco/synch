@@ -2,9 +2,8 @@ use super::*;
 use crate::{
     Operation,
     local_fixture::{pending, row},
-    mutation::Dirty,
-    store::Plan,
 };
+use sync_vault_store::{Dirty, Plan};
 
 fn renamed(id: &str) -> Entry {
     Entry {

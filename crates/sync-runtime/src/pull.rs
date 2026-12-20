@@ -29,7 +29,7 @@ pub(crate) use execute::execute;
 pub use execute::{Apply, ExpectedFile, JournalPlan};
 use model::{Adoption, Batch, Entry, Locks, Move, Plan, unique};
 pub use model::{
-    After, Base, Marker, Metadata, Options, Page, Pending, Progress, Request, Rollback, Row, State,
+    After, Base, Marker, Metadata, Options, Page, Pending, Progress, Request, Rollback, State,
     StoredEntry,
 };
 use placement::Placement;
@@ -37,6 +37,7 @@ pub use ports::*;
 pub use run::{ResultSummary, Totals};
 pub(crate) use selection::{Selection, SelectionCache, SelectionCheck, has_newly_included_files};
 pub(crate) use service::PullService;
+use sync_vault_store::Row;
 
 use groups::group_applications;
 use manifest::{Inspection, Item, Manifest};

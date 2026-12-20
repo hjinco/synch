@@ -3,9 +3,8 @@ mod gate;
 use super::*;
 use crate::Operation;
 use crate::mutation::Edit;
-use crate::store::{EntryRow, Op, read};
 pub use gate::EventGate;
-use mutation::Pending;
+use sync_vault_store::{EntryRow, Op, read};
 
 enum Source {
     Edit,
@@ -60,7 +59,7 @@ async fn deleted<E: Events>(io: &E, path: &str) -> Result<Option<Row>, E::Error>
             if let Some(state) = io.query(read::state(pending.entry_id)).await?
                 && state.base.path.as_deref() == Some(path)
             {
-                if !state.editable_v3() {
+                if !state.editable_v3(crate::VAULT_KEY_VERSION) {
                     return Err(E::invalid("Unresolved v3 deletion"));
                 }
                 return Ok(state.local);
@@ -139,19 +138,22 @@ async fn edit_base<E: Events>(
     let state = io.query(read::state(id.into())).await?;
     if state
         .as_ref()
-        .is_some_and(|s| s.has_v3() && !s.editable_v3())
+        .is_some_and(|s| s.has_v3() && !s.editable_v3(crate::VAULT_KEY_VERSION))
     {
         return Err(E::invalid("Unresolved v3 revision"));
     }
     if protected
         && let Some(s) = &state
-        && let Some(p) = s.dirty.as_ref().filter(|p| p.v3.is_none() && !p.queued_v2)
+        && let Some(p) = s
+            .dirty
+            .as_ref()
+            .filter(|p| p.v3.is_none() && !p.queued_v2())
     {
         // Keep the exact request for echo verification. A missing file alone
         // cannot authorize a follow-up deletion after an accepted upsert.
         let deleted = delete_path.is_some();
         if p.op == Operation::Upsert
-            && p.deleted_after_v2 != deleted
+            && p.deleted_after_v2() != deleted
             && delete_path
                 .is_none_or(|path| s.local.as_ref().and_then(|l| l.path.as_deref()) == Some(path))
         {
@@ -198,7 +200,7 @@ async fn plan<E: Events>(
             .prepare(io, None)
             .await?
             .into();
-            return Ok(Recording::Queue(Op::reconcile([update])));
+            return Ok(Recording::Queue(mutation::reconcile([update])));
         }
         Event::Write {
             hash,
@@ -266,7 +268,7 @@ async fn plan<E: Events>(
     .prepare(io, Some(require_base_blob))
     .await?
     .into();
-    Ok(Recording::Queue(Op::reconcile([update])))
+    Ok(Recording::Queue(mutation::reconcile([update])))
 }
 
 mod change;

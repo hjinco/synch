@@ -21,10 +21,12 @@ sync-protocol = { path = "../sync-protocol" }
 sync-resources = { path = "../sync-resources" }
 sync-rules = { path = "../sync-rules" }
 sync-vault-io = { path = "../sync-vault-io" }
+sync-vault-store = { path = "../sync-vault-store" }
 
 [dev-dependencies]
 syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
 sync-native = { path = "../sync-native" }
 sync-protocol = { path = "../sync-protocol", features = ["test-support"] }
 sync-vault-io = { path = "../sync-vault-io", features = ["test-support"] }
+sync-vault-store = { path = "../sync-vault-store", features = ["test-support"] }
 zeroize = "1"

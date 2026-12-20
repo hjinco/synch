@@ -1,9 +1,10 @@
 use super::*;
 use crate::{coordinator::Resources, realtime::SyncProtocol};
-use crate::{local_fixture::EmptyOwners, store::fixture::*};
+use crate::{local_fixture::EmptyOwners, test_support::Memory};
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::pin::pin;
+use sync_vault_store::fixture::*;
 
 fn block(store: &Memory, id: &str, size: Option<u64>) -> Value {
     let mut row = mutation(id);

@@ -82,7 +82,7 @@ impl adapter::Host for Push {
     fn check_hidden(&self) -> bool {
         true
     }
-    async fn stat(&self, p: &str) -> Result<Option<sync_runtime::mutation::Stat>> {
+    async fn stat(&self, p: &str) -> Result<Option<sync_vault_store::Stat>> {
         self.policy.host.vault.file_stat(p)
     }
     async fn file_size(&self, p: &str) -> Result<Option<f64>> {

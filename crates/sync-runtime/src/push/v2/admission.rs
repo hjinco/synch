@@ -4,15 +4,14 @@ use super::{Request, Staged, prepare::Input};
 use crate::{
     blob::{StoredBytes, WholeV2Sizes},
     coordinator::{self, Coordinator, Resources, Watch},
-    local::Stat,
-    mutation::{self, Row, Writer},
+    mutation::{self, Writer},
     push::{
         blocked::{Changes, Reason, UploadBlock},
         workspace::*,
     },
-    store::{self, Mutation, Op, Tables, read},
 };
 use sync_content::upload::V2FileLimit;
+use sync_vault_store::{self as store, Mutation, Op, Row, Stat, Tables, read};
 
 #[derive(Debug, PartialEq)]
 pub(in crate::push) enum UploadResult<T = ()> {
@@ -70,7 +69,7 @@ impl<
                 .status(
                     row,
                     Status {
-                        status: crate::store::Status::Blocked,
+                        status: store::Status::Blocked,
                         blocked_reason: block.reason(),
                         blocked_encrypted_size_bytes: bytes,
                         blocked_max_file_size_bytes: bytes.and(self.limits.maximum()),
@@ -160,8 +159,8 @@ impl<
         update.local.local_size = Some(sizes.logical().0);
         let outcome = if let Some(max) = self.limits.exceeded_by(sizes.stored()) {
             let reason = Reason::FileTooLarge;
-            update.dirty.blocked = Some(mutation::Blocked {
-                status: mutation::Status::Blocked,
+            update.dirty.blocked = Some(store::Blocked {
+                status: store::Status::Blocked,
                 blocked_reason: reason,
                 blocked_encrypted_size_bytes: sizes.stored().0,
                 blocked_max_file_size_bytes: max,

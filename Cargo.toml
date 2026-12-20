@@ -7,6 +7,7 @@ members = [
     "crates/sync-merge",
     "crates/sync-rules",
     "crates/sync-vault-io",
+    "crates/sync-vault-store",
     "crates/sync-protocol",
     "crates/sync-diagnostics",
     "crates/sync-runtime",

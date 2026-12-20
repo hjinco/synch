@@ -8,11 +8,10 @@ use super::{
     v2,
     workspace::{FilePolicy, Files},
 };
-use crate::{
-    FileStatus, Operation, SessionStore, local::Stat, mutation::Writer, realtime::SyncProtocol,
-};
+use crate::{FileStatus, Operation, SessionStore, mutation::Writer, realtime::SyncProtocol};
 use std::rc::Rc;
 use sync_content::ports;
+use sync_vault_store::Stat;
 
 /// Before sending, validate both the attachment and live selection. After
 /// a server commit, persist the reply even if the selection has changed.

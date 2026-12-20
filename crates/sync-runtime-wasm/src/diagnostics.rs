@@ -163,7 +163,7 @@ impl activity::Host<crate::operations::Store> for crate::app::App {
     async fn counts(
         &self,
         store: &crate::operations::Store,
-    ) -> Result<sync_runtime::store::Progress, JsValue> {
+    ) -> Result<sync_vault_store::Progress, JsValue> {
         crate::local::decode(store.counts().await?)
     }
 

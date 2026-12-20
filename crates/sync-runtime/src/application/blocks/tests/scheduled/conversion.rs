@@ -122,7 +122,7 @@ fn restart_on_either_side_of_conversion_keeps_one_edit_and_the_original_base() {
                 assert_eq!(saved, old);
                 list(&b);
             } else {
-                assert!(saved.editable_v3());
+                assert!(saved.editable_v3(crate::VAULT_KEY_VERSION));
                 assert!(p.blocked.is_none());
                 assert_eq!(p.base_v3, saved.base.v3);
                 assert_eq!(
@@ -226,7 +226,7 @@ fn restaged_v2_create_discards_only_the_local_fallback_after_an_empty_id_lookup(
     assert!(block_on(a.queue().push(vec![], || false)).is_err());
     let b = restart(&a);
     let state = b.state();
-    assert!(state.editable_v3());
+    assert!(state.editable_v3(crate::VAULT_KEY_VERSION));
     assert_eq!(state.base.revision, 0);
     assert!(state.base.blob_id.is_none() && state.base.hash.is_none());
     assert_eq!(

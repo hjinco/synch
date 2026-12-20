@@ -1,11 +1,10 @@
 use crate::{
     blob::Verified,
     coordinator::{self, Coordinator, Resources, Store},
-    mutation::Row,
     rules::{PathRules, portable},
-    store::{EntryRow, Op, RemoteBlob, RemoteWrites, read},
 };
 use std::{cell::Cell, rc::Rc};
+use sync_vault_store::{EntryRow, Op, RemoteBlob, RemoteWrites, Row, read};
 
 // A scan replaces the entire set. A restore queued behind another scan must
 // never acknowledge entries from the newer scan, even if the IDs match.

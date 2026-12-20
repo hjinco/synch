@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    history::{Entry, Version},
-    store::Record,
-};
+use crate::history::{Entry, Version};
 
 fn tombstone() -> (Client, Entry, Version) {
     let (a, b) = changes::pair();
@@ -58,8 +55,8 @@ fn expired_restore_source_clears_intent_but_mismatched_ack_preserves_it() {
         a.0.tables
             .get(&entry.entry_id)
             .unwrap()
-            .extra
-            .contains_key(Record::RESTORE_INTENT)
+            .restore_intent()
+            .is_some()
     };
     server.reject_once.set(Some("not_found"));
     assert_eq!(
@@ -80,6 +77,29 @@ fn expired_restore_source_clears_intent_but_mismatched_ack_preserves_it() {
     assert!(block_on(a.blocks().restore(PATH, &entry, &version)).is_err());
     assert_eq!(server.commits.borrow().len(), commits);
     assert!(pending());
+}
+
+#[test]
+fn malformed_saved_restore_never_starts_a_new_request_after_restart() {
+    for saved in [Value::Null, json!({}), json!("invalid")] {
+        let (a, entry, version) = tombstone();
+        let commits = a.0.server.commits.borrow().len();
+        let mut wire = json!(a.0.tables.get(&entry.entry_id).unwrap());
+        wire["v3RestoreIntent"] = saved;
+        let record = serde_json::from_value(wire).unwrap();
+        let op = Op::Restore(vec![(entry.entry_id.clone(), Some(record))]);
+        assert!(block_on(store::run(&a.0.tables, op)).unwrap());
+        let next = stale::restart(&a);
+        assert_eq!(
+            block_on(next.blocks().restore(PATH, &entry, &version)).unwrap_err(),
+            "Invalid saved restore request"
+        );
+        assert_eq!(next.0.server.commits.borrow().len(), commits);
+        assert_eq!(
+            next.0.tables.get(&entry.entry_id),
+            a.0.tables.get(&entry.entry_id)
+        );
+    }
 }
 
 #[test]
@@ -172,8 +192,8 @@ fn lost_batch_ack_is_resolved_only_by_the_exact_sealed_head() {
             a.0.tables
                 .get(&id(2).to_string())
                 .unwrap()
-                .extra
-                .contains_key(Record::RESTORE_INTENT)
+                .restore_intent()
+                .is_some()
         );
     }
 }

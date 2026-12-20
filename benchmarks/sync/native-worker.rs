@@ -18,14 +18,14 @@ use sync_native::{
     session::{Run, SessionObserver},
     store::Store,
 };
+// Comparisons use this same worker on revisions predating the store crate.
+#[cfg(synch_legacy_store)]
+use sync_runtime::store as sync_vault_store;
 use sync_runtime::{
-    FileStatus,
-    memory::AdmissionMetrics,
-    operations::queue_scan,
-    realtime::Policy,
+    FileStatus, memory::AdmissionMetrics, operations::queue_scan, realtime::Policy,
     rules::FileRules,
-    store::{self, Lookup, Op, Tables},
 };
+use sync_vault_store::{self as store, Lookup, Op, Tables};
 use zeroize::Zeroizing;
 
 #[derive(Serialize)]

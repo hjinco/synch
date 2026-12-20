@@ -131,7 +131,7 @@ impl Page {
             let id = item.entry_id.to_string();
             let key = (item.updated_seq, id.clone());
             if !(1..=crate::MAX_SAFE_INTEGER).contains(&item.revision)
-                || !crate::is_safe_size(item.updated_at)
+                || !sync_platform::is_safe_size(item.updated_at)
                 || !item.valid_root()
                 || item.updated_seq <= request.since_cursor
                 || item.updated_seq > self.target_cursor

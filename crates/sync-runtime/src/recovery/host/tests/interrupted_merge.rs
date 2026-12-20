@@ -14,7 +14,7 @@ fn interrupted_merge(length: usize) -> Fake {
         .blobs
         .get_mut()
         .insert("remote".into(), Some(intent.mutation.base_hash.clone()));
-    crate::store::fixture::apply(&host.tables, json!({"reconcile":[{
+    sync_vault_store::fixture::apply(&host.tables, json!({"reconcile":[{
         "entryId":"note",
         "local":{
             "entryId":"note", "path":"note.md", "hash":intent.source_hash,
@@ -114,7 +114,15 @@ fn edit_before_install_confirmation_keeps_the_merge_as_a_copy_across_cleanup_ret
     let before: Value = host.note_state();
     assert_eq!(before["dirty"]["hash"], sha256(latest.as_bytes()));
     assert_eq!(before["dirty"]["baseRevision"], 3);
+    // The host projection omits the marker that proves this edit is unsent.
+    let pending = || host.tables.get("note").unwrap().pending().unwrap();
+    let rebased = pending();
+    assert_eq!(
+        rebased.queued_v2(),
+        crate::realtime::SyncProtocol::in_grace()
+    );
     replay(&host).unwrap();
+    assert_eq!(pending(), rebased);
     let after: Value = host.note_state();
     assert_eq!(after, before);
     assert!(host.journals.borrow().is_empty());
@@ -133,7 +141,7 @@ fn renamed_merge_outside_selection_defers_cleanup_until_reincluded() {
         .insert(renamed.into(), bytes.clone());
     let mut local = host.note_state()["local"].clone();
     local["path"] = json!(renamed);
-    crate::store::fixture::apply(
+    sync_vault_store::fixture::apply(
         &host.tables,
         json!({"reconcile": [{
             "entryId": "note", "local": local

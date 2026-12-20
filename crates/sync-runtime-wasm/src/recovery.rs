@@ -13,8 +13,8 @@ use sync_runtime::{
         },
     },
     rules::LocalTime,
-    store::{Op, read},
 };
+use sync_vault_store::{Op, read};
 use wasm_bindgen::prelude::*;
 
 use crate::{
@@ -351,7 +351,7 @@ impl Host for JsRecovery<'_> {
         Ok(self.context.policy.excludes_recovery(path).await?
             || Primitives::hidden(self.js.as_ref(), path).await?)
     }
-    async fn local_at(&self, path: &str) -> Result<Option<sync_runtime::mutation::Row>, JsValue> {
+    async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>, JsValue> {
         self.context.tables.local_at(path).await
     }
     async fn query<Q: read::Read>(&self, query: Q) -> Result<Q::Output, JsValue> {

@@ -30,11 +30,8 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
     /// An explicit settings restore can precede the next scan. Recover
     /// selected current revisions without acknowledging unrelated changes.
     async fn reapply_settings(&self, socket: Self::Socket) -> Result<usize, Self::Error> {
-        use crate::{
-            application::pull::PullStore,
-            rules::ConfigPath,
-            store::{ScanFields, Tables},
-        };
+        use crate::{application::pull::PullStore, rules::ConfigPath};
+        use sync_vault_store::{ScanFields, Tables};
         socket.require_protocol(SyncProtocol::V3)?;
         let engine = self.runtime();
         let bound = engine.attachment()?;
@@ -121,7 +118,7 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
             .await?;
         policy.check("history restore")?;
         let blocks = attachment.blocks(host, vault);
-        let cursor = crate::store::SessionStore::cursor(&attachment.store).await?;
+        let cursor = crate::SessionStore::cursor(&attachment.store).await?;
         policy.check("history restore")?;
         let (mut result, accepted) = blocks
             .guarded(blocks.restore_deleted(entries, cursor, message))
@@ -135,7 +132,7 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
         let failure = pull.err().map(message);
         for revision in accepted {
             let id = revision.entry_id.to_string();
-            let installed = crate::store::by_id(attachment.store.tables(), &id)
+            let installed = sync_vault_store::by_id(attachment.store.tables(), &id)
                 .await
                 .map_err(Into::into)?;
             policy.check("history restore")?;
@@ -183,7 +180,7 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
         policy.check("history restore")?;
         Box::pin(self.pull_session(socket, PullMode::History)).await?;
         policy.check("history restore")?;
-        let installed = crate::store::by_id(attachment.store.tables(), &entry.entry_id)
+        let installed = sync_vault_store::by_id(attachment.store.tables(), &entry.entry_id)
             .await
             .map_err(Into::into)?;
         if installed.is_none_or(|row| row.base_revision <= entry.revision) {

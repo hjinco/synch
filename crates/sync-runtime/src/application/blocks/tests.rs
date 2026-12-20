@@ -4,7 +4,7 @@ mod manifests;
 mod pricing;
 use crate::{
     realtime::{Capabilities, Deployment},
-    store::fixture::{Memory, block_on},
+    test_support::Memory,
 };
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +13,7 @@ use std::{
 };
 use sync_native::MappedCrypto;
 use sync_vault_io::test_support::MemoryWriter;
+use sync_vault_store::fixture::block_on;
 use zeroize::Zeroizing;
 
 const PATH: &str = "notes/private.md";
@@ -659,7 +660,7 @@ fn changed_source_and_unsealed_transfer_never_commit() {
         assert!(a.push(0, b"note").is_err());
         assert!(server.commit.borrow().is_null());
         assert_eq!(server.cancelled.get(), edit);
-        assert_eq!(a.state().editable_v3(), edit);
+        assert_eq!(a.state().editable_v3(crate::VAULT_KEY_VERSION), edit);
         if edit {
             server.edit_on_put.set(false);
             assert_eq!(a.push(0, b"edited"), Ok(33));
@@ -793,7 +794,7 @@ fn accepted_and_reconciled_edits_queue_the_new_bytes_across_restart() {
             Some(digest(&FileDigest::of(b"note").sha256))
         );
         let dirty = state.dirty.unwrap();
-        assert!(dirty.queued_block);
+        assert!(dirty.queued_block());
         assert_eq!(dirty.base_revision, 1);
         assert_eq!(
             dirty.hash,
@@ -828,7 +829,7 @@ fn missing_transfer_needs_a_definitive_rejection_before_changing_ids() {
         let bytes = vec![0; if restart { 4 } else { 1024 }];
         s.lose_put.set(true);
         assert!(a.push(0, &bytes).is_err());
-        let old = a.state().dirty.unwrap();
+        let mut old = a.state().dirty.unwrap();
         let b = if restart {
             let b = Client::new(&s);
             a.0.tables.reopen_into(&b.0.tables);
@@ -841,10 +842,15 @@ fn missing_transfer_needs_a_definitive_rejection_before_changing_ids() {
         s.status_error.set(Some("upload_not_found"));
         s.reject_once.set(Some("mutation_conflict"));
         assert_eq!(b.push(0, &bytes), Err("mutation_conflict".into()));
-        let mut lookup = b.state().dirty.unwrap();
-        assert_eq!(lookup.upload_phase(), Some(store::UploadPhase::Committing));
-        // Only the phase guard changed. Replay keeps the exact wire request.
-        lookup.upload_attempt.clone_from(&old.upload_attempt);
+        let replay = b.state();
+        assert!(replay.committing());
+        assert!(replay.matches_upload(b.blocks().vault));
+        // Compare all pending fields, including the markers omitted from JSON.
+        // Reopening both snapshots removes the phase guard and resets the queue flag.
+        let mut lookup = replay.dirty.unwrap();
+        assert_eq!(lookup.queued_block(), old.queued_block());
+        lookup.reopen();
+        old.reopen();
         assert_eq!(lookup, old);
         assert_eq!(s.puts.get(), 1);
         s.reject_once.set(Some("invalid_upload"));

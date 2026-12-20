@@ -5,12 +5,11 @@ use sync_content::blob::VerifiedContent;
 use sync_runtime::{
     coordinator,
     local::events::Events,
-    mutation::Row,
     pull::Check,
     recovery::{PathKind, host::*},
-    store::{self, Op, read},
 };
 use sync_vault_io::{Expected, staging::StagedWrite};
+use sync_vault_store::{self as store, Op, Row, read};
 
 pub struct Guard<'a> {
     policy: &'a Policy,

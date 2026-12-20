@@ -2,7 +2,8 @@
 //! the original base or its authenticated successor before converting the edit.
 //! Never replay a v2 mutation or infer failure from a missing v3 receipt.
 use super::*;
-use crate::{mutation::BlockedReason, pull::PathFilter};
+use crate::pull::PathFilter;
+use sync_vault_store::BlockedReason;
 
 use std::collections::HashMap;
 
@@ -130,7 +131,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         };
         let base = &state.base;
         let deleted = p.op == Operation::Delete;
-        let legacy = crate::mutation::Pending::from(p.clone());
+        let legacy = store::Pending::from(p.clone());
         let context = legacy
             .context()
             .ok_or_else(|| H::invalid("Invalid pending v2 revision"))?;
@@ -155,7 +156,8 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
         // 0.7.0 did not distinguish queued edits from requests awaiting a
         // reply. A later head can hide either our commit or a competing one.
         let successor;
-        let head = if !p.queued_v2 && head.is_some_and(|(row, _)| row.revision > context.revision) {
+        let head = if !p.queued_v2() && head.is_some_and(|(row, _)| row.revision > context.revision)
+        {
             successor = self.retained_revision(state, context.revision).await?;
             let history::Retained::Opened(row, wire) = &successor else {
                 return Ok(Outcome::Deferred);
@@ -181,7 +183,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             Some((row, wire))
                 if base.revision > 0
                     && row.revision > base.revision
-                    && (p.queued_v2
+                    && (p.queued_v2()
                         || row.revision == context.revision && wire != p.encrypted_metadata) =>
             {
                 // Either the draft was never dispatched or another device won
@@ -265,7 +267,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             && state
                 .dirty
                 .as_ref()
-                .is_some_and(|p| p.deleted_after_v2 && p.op == Operation::Upsert)
+                .is_some_and(|p| p.deleted_after_v2() && p.op == Operation::Upsert)
         {
             // The receipt or unchanged base settles the original upsert. Only
             // an explicit delete event may now remove its authenticated head.
@@ -373,7 +375,7 @@ fn consistent(state: &StateRow, p: &store::PendingRow) -> bool {
     let deleted = p.op == Operation::Delete;
     if state.has_v3()
         || !eligible(p)
-        || p.queued_block
+        || p.queued_block()
         || local.deleted != deleted
         || local.path.is_none() != deleted
         || local.blob_id != p.blob_id

@@ -4,12 +4,12 @@ use sync_resources::memory::LocalStages;
 use sync_runtime::application::blocks::upload_purpose;
 use sync_runtime::{
     local::{Paths, events::Events},
-    mutation::{self, Context, Pending, Row, Writer},
+    mutation::{self, Context, Writer},
     operations::{FileSelection, LocalHost},
     realtime::{LocalEdits, SyncProtocol},
     reconcile::{FileSource, Listed, Scan},
-    store::{self, Op, read},
 };
+use sync_vault_store::{self as store, Op, Pending, Row, read};
 
 pub(super) fn now() -> f64 {
     std::time::SystemTime::now()
@@ -151,7 +151,7 @@ impl<S> Events for LocalIo<S> {
 }
 pub struct Listing {
     io: LocalIo,
-    files: Vec<(String, mutation::Stat)>,
+    files: Vec<(String, sync_vault_store::Stat)>,
 }
 impl Scan for Listing {
     type Error = Error;

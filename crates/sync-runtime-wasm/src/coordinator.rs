@@ -1,7 +1,5 @@
-use sync_runtime::{
-    coordinator::{Coordinator, Store},
-    store,
-};
+use sync_runtime::coordinator::{Coordinator, Store};
+use sync_vault_store as store;
 use wasm_bindgen::prelude::*;
 
 use crate::{connection::Io as Host, operations::Store as SyncStore};

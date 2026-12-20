@@ -1,10 +1,8 @@
 //! Translate persisted journals and entry rows into the metadata consumed by
 //! recovery decisions. This boundary never opens files or reads ciphertext.
 use super::{DownloadIntent, MergeIntent, Row};
-use crate::{
-    recovery::{DownloadMetadata, EntryState, Local, MergeMetadata, Pending},
-    store::StateRow,
-};
+use crate::recovery::{DownloadMetadata, EntryState, Local, MergeMetadata, Pending};
+use sync_vault_store::StateRow;
 
 impl From<StateRow> for EntryState {
     fn from(state: StateRow) -> Self {

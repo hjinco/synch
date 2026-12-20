@@ -1,6 +1,6 @@
 //! Internal reads have a fixed result type. Only the Wasm query protocol needs JSON.
 use super::{EntryRow, Lookup, PendingRow, Record, RemoteRow, StateRow, Tables, read_checked};
-use crate::mutation::{BlockedReason, Row};
+use crate::{BlockedReason, Row};
 
 // Execution needs Tables, which also permits writes. Only the store can define
 // operations accepted by the hosts' read-only query ports.
@@ -16,7 +16,7 @@ mod private {
 /// A store-defined query and its result.
 ///
 /// ```compile_fail,E0277
-/// use sync_runtime::store::{read::Read, Tables};
+/// use sync_vault_store::{read::Read, Tables};
 /// struct Custom;
 /// impl Read for Custom {
 ///     type Output = ();
@@ -94,7 +94,7 @@ pub fn pending() -> Pending {
 pub fn blocked(reason: BlockedReason) -> Pending {
     Pending(vec![Lookup::Blocked(reason.as_str().into())])
 }
-pub(crate) fn all_blocked() -> Pending {
+pub fn all_blocked() -> Pending {
     Pending(super::blocked_lookups().collect())
 }
 impl Read for Pending {

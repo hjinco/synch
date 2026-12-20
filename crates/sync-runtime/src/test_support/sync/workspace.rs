@@ -41,7 +41,7 @@ impl SelectionStore for Vault {
     }
 }
 impl QueryStore for Vault {
-    async fn local_at(&self, path: &str) -> Result<Option<crate::mutation::Row>> {
+    async fn local_at(&self, path: &str) -> Result<Option<sync_vault_store::Row>> {
         store::local_at(self.disk.tables(), path).await
     }
     async fn query<Q: read::Read>(&self, query: Q) -> std::result::Result<Q::Output, Self::Error> {

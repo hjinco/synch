@@ -1,13 +1,11 @@
 use super::*;
-use crate::{
-    realtime::V3Proof,
-    store::{Record, UploadPhase},
-};
+use crate::realtime::V3Proof;
 use manifest::Source;
 use sync_content::v3::{
     OVERHEAD, SealedRevision,
     plan::{Origin, Root, Scope},
 };
+use sync_vault_store::{Record, UploadPhase};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlockStatus {
@@ -196,7 +194,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         // Only a dispatched root is authoritative. Resolve it before
         // allocating new IDs or relying on the source still being readable.
-        if let Some(prior) = pending.filter(|p| !p.queued_block) {
+        if let Some(prior) = pending.filter(|p| !p.queued_block()) {
             let reference = prior
                 .v3
                 .as_ref()

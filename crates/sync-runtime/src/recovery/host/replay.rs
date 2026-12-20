@@ -6,6 +6,7 @@ mod merge;
 use super::*;
 use crate::recovery::{EntryState, ReplayOutcome};
 use std::cell::RefCell;
+use sync_vault_store::StateRow;
 
 #[cfg(test)]
 pub(super) use merge::merge_io;
@@ -20,7 +21,7 @@ impl<H: Host> Files<'_, H> {
             .host
             .query(read::state(stored.intent.entry_id().into()))
             .await?;
-        if state.as_ref().is_some_and(crate::store::StateRow::has_v3) {
+        if state.as_ref().is_some_and(StateRow::has_v3) {
             return Err(H::invalid("Cannot replay a legacy journal over v3 state"));
         }
         let entries = state.map(EntryState::from).unwrap_or_default();
@@ -161,7 +162,7 @@ where
         {
             return Err(H::invalid("Invalid sync update"));
         }
-        writer.run(Op::reconcile([change])).await
+        writer.run(crate::mutation::reconcile([change])).await
     }
     async fn installed(&self, path: &str) -> Result<(), H::Error> {
         self.files

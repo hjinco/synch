@@ -10,12 +10,12 @@ use super::{
     record::{Mutation, Progress, Record},
     rows::{EntryRow, RemoteRow},
 };
-use crate::mutation::Row;
+use crate::Row;
 
 mod commit_push;
 mod reconcile;
 pub use commit_push::PushWrite;
-pub use reconcile::Reconcile;
+pub use reconcile::{EditPolicy, Reconcile};
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -423,10 +423,9 @@ impl Plan {
                 if state.has_v3()
                     || state.remote.is_some()
                     || state.base.revision != 0
-                    || !state
-                        .dirty
-                        .as_ref()
-                        .is_some_and(|p| p.deleted_after_v2 && p.op == crate::Operation::Upsert)
+                    || !state.dirty.as_ref().is_some_and(|p| {
+                        p.deleted_after_v2 && p.op == sync_content::Operation::Upsert
+                    })
                     || draft.get(id).map(Record::state).as_ref() != Some(state.as_ref())
                 {
                     return Ok(None);
@@ -485,8 +484,7 @@ impl Plan {
                 }
                 let mut next = observed.as_ref().clone();
                 if let Some(request) = request {
-                    next.extra
-                        .insert(Record::RESTORE_INTENT.into(), request.clone().into());
+                    next.set_restore_intent(request.clone());
                     draft.set(key, Some(next));
                 } else {
                     next.extra.remove(Record::RESTORE_INTENT);

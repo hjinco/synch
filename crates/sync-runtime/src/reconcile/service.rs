@@ -2,10 +2,10 @@ use super::*;
 use crate::coordinator::Watch;
 use crate::{
     local::{self, events::Events},
-    mutation::{self, Edit, Row, Update, Writer},
-    store::read,
+    mutation::{self, Edit, Writer},
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use sync_vault_store::{Pending, ReconcileState, Row, Update, read};
 
 #[derive(Deserialize)]
 pub struct Listed {
@@ -23,12 +23,12 @@ pub struct Entry {
     pub base_is_v3: bool,
     pub local: Option<Row>,
     pub remote: Option<Row>,
-    pub dirty: Option<mutation::Pending>,
+    pub dirty: Option<Pending>,
     #[serde(skip)]
     pub(super) delete_path: Option<String>,
 }
-impl From<crate::store::ReconcileState> for Entry {
-    fn from(state: crate::store::ReconcileState) -> Self {
+impl From<ReconcileState> for Entry {
+    fn from(state: ReconcileState) -> Self {
         Self {
             entry_id: state.entry_id,
             base_is_v3: state.base_is_v3,
@@ -191,7 +191,7 @@ async fn protect_transfers<S: Scan>(
                         .local()
                         .query(read::dirty(e.entry_id.clone()))
                         .await?
-                        .is_some_and(|p| p.queued_v2 && p.v3.is_none()))
+                        .is_some_and(|p| p.queued_v2() && p.v3.is_none()))
         {
             // A save or disappearance cannot tell us if a previous commit
             // succeeded. The upgrade path checks the live bytes under lock.
@@ -267,7 +267,7 @@ async fn protect_transfers<S: Scan>(
                 };
                 if let Some(path) = setting
                     && let Some(state) = pending.as_ref()
-                    && state.editable_v3()
+                    && state.editable_v3(crate::VAULT_KEY_VERSION)
                 {
                     if state.dirty.is_some() && !rules.included(path)? {
                         changes.cancel_config_delete(state);
@@ -278,7 +278,10 @@ async fn protect_transfers<S: Scan>(
                         continue;
                     }
                 }
-                if pending.as_ref().is_some_and(|s| s.editable_v3()) {
+                if pending
+                    .as_ref()
+                    .is_some_and(|s| s.editable_v3(crate::VAULT_KEY_VERSION))
+                {
                     // An unsent draft is already represented by its local side.
                     // Exclusion rules must never clear its pending mutation.
                     if e.local.as_ref().is_some_and(|r| r.deleted) {

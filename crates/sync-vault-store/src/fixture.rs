@@ -1,22 +1,56 @@
-pub(crate) use crate::test_support::run_immediate as block_on;
-use std::{cell::RefCell, collections::BTreeMap};
-
+//! In-memory implementation for exercising the same plans as the hosts.
 use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
 
 use super::*;
+use sync_content::Operation;
+
+/// Require a synchronous fixture to complete without suspension.
+#[track_caller]
+pub fn block_on<T>(work: impl Future<Output = T>) -> T {
+    match pin!(work)
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("fixture unexpectedly suspended"),
+    }
+}
+
+/// Runtime tests can suspend or interrupt a commit on either side of the
+/// atomic write without teaching the store about runtime failure points.
+#[allow(async_fn_in_trait)]
+pub trait CommitHooks {
+    async fn before_commit(&self) -> Result<(), String>;
+    async fn after_commit(&self) -> Result<(), String>;
+}
+
+impl CommitHooks for () {
+    async fn before_commit(&self) -> Result<(), String> {
+        Ok(())
+    }
+    async fn after_commit(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 /// A store that enforces unique path keys the way IndexedDB does.
 #[derive(Default)]
-pub(crate) struct Memory {
-    pub(crate) faults: crate::test_support::faults::Faults,
+pub struct Memory<F> {
+    pub faults: F,
     /// Simulate loss of the store between writes, including any attempted rollback.
-    pub(crate) offline: std::cell::Cell<bool>,
-    pub(crate) pending_writes: RefCell<Option<Vec<crate::Operation>>>,
-    pub(crate) uploads: RefCell<BTreeMap<(String, String, String), String>>,
-    pub(crate) fail_part: std::cell::Cell<Option<&'static str>>,
+    pub offline: std::cell::Cell<bool>,
+    pub pending_writes: RefCell<Option<Vec<Operation>>>,
+    pub uploads: RefCell<BTreeMap<(String, String, String), String>>,
+    pub fail_part: std::cell::Cell<Option<&'static str>>,
     pub(super) entries: RefCell<BTreeMap<String, Record>>,
     /// Cached blob hashes that operations requiring a base blob check.
-    pub(crate) blobs: RefCell<BTreeMap<String, Option<String>>>,
+    pub blobs: RefCell<BTreeMap<String, Option<String>>>,
     pub(super) progress: RefCell<Progress>,
 }
 
@@ -26,8 +60,8 @@ impl From<Invalid> for String {
     }
 }
 
-impl Memory {
-    pub(crate) fn reopen_into(&self, fresh: &Self) {
+impl<F> Memory<F> {
+    pub fn reopen_into(&self, fresh: &Self) {
         let bytes = serde_json::to_vec(&*self.entries.borrow()).unwrap();
         fresh
             .entries
@@ -87,12 +121,12 @@ impl Memory {
         found
     }
 
-    pub(crate) fn get(&self, id: &str) -> Option<Record> {
+    pub fn get(&self, id: &str) -> Option<Record> {
         self.entries.borrow().get(id).cloned()
     }
 }
 
-impl Tables for Memory {
+impl<F: CommitHooks> Tables for Memory<F> {
     type Error = String;
     async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>, String> {
         let entries = self.entries.borrow();
@@ -146,19 +180,18 @@ impl Tables for Memory {
         // Keep the plan out of every enclosing scan, replay and transfer future
         // while a test suspends the transaction.
         Box::pin(async move {
-            use crate::test_support::faults::Point;
-            self.faults.hit(Point::BeforeEntryCommit).await?;
+            self.faults.before_commit().await?;
             let committed = self.transact_remote::<()>(plan, &[], |_| {})?;
             if committed {
-                self.faults.hit(Point::EntryStored).await?;
+                self.faults.after_commit().await?;
             }
             Ok(committed)
         })
         .await
     }
 }
-impl Memory {
-    pub(crate) fn transact_remote<'a, B>(
+impl<F> Memory<F> {
+    pub fn transact_remote<'a, B>(
         &self,
         plan: Plan,
         blobs: &'a [Option<RemoteBlob<B>>],
@@ -215,28 +248,28 @@ impl Memory {
     }
 }
 
-pub(crate) fn apply(store: &Memory, op: Value) -> Result<bool, String> {
+pub fn apply(store: &Memory<impl CommitHooks>, op: Value) -> Result<bool, String> {
     block_on(run(store, serde_json::from_value(op).unwrap()))
 }
 
-pub(crate) fn ask(store: &Memory, query: Value) -> Value {
+pub fn ask(store: &Memory<impl CommitHooks>, query: Value) -> Value {
     let query: Query = serde_json::from_value(query).unwrap();
     query
         .answer(block_on(store.read(&query.lookups())).unwrap())
         .unwrap()
 }
 
-pub(crate) fn local(id: &str, path: &str) -> Value {
+pub fn local(id: &str, path: &str) -> Value {
     json!({"entryId": id, "path": path, "blobId": "b", "hash": "h", "deleted": false,
         "updatedAt": 2, "localMtime": 3.5, "localSize": 4})
 }
 
-pub(crate) fn remote(id: &str, path: &str, revision: u64) -> Value {
+pub fn remote(id: &str, path: &str, revision: u64) -> Value {
     json!({"entryId": id, "path": path, "revision": revision, "blobId": "rb", "hash": "rh",
         "deleted": false, "updatedAt": 1})
 }
 
-pub(crate) fn mutation(id: &str) -> Value {
+pub fn mutation(id: &str) -> Value {
     json!({"mutationId": "m-".to_owned() + id, "entryId": id, "op": "upsert", "baseRevision": 1,
         "baseBlobId": "base", "baseHash": "base-hash", "blobId": "next", "hash": "next-hash",
         "encryptedMetadata": "sealed", "createdAt": 5})

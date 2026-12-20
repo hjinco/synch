@@ -1,16 +1,10 @@
+use crate::{BlockedReason, Dirty, RevisionInfo, Row, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-use sync_content::ContentRef;
+use sync_content::{ContentRef, Operation};
 
-use super::RevisionInfo;
 use super::rows::{BaseRow, EntryRow, RemoteRow, StateInput};
-use crate::{
-    Operation,
-    mutation::{BlockedReason, Row},
-};
-
-pub use crate::mutation::Status;
 
 /// One entry: the remote state, the base for local edits, the local state
 /// and at most one pending mutation. Unknown fields are kept as stored.
@@ -107,7 +101,7 @@ impl Default for Record {
 /// A pending mutation as written by the runtime. Optional fields default.
 #[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Serialize))]
+#[cfg_attr(any(test, feature = "test-support"), derive(Serialize))]
 pub struct Mutation {
     pub mutation_id: String,
     pub entry_id: String,
@@ -143,8 +137,8 @@ pub struct Mutation {
     pub created_at: f64,
 }
 
-impl From<crate::mutation::Dirty> for Mutation {
-    fn from(dirty: crate::mutation::Dirty) -> Self {
+impl From<Dirty> for Mutation {
+    fn from(dirty: Dirty) -> Self {
         let pending = dirty.pending;
         let blocked = dirty.blocked.as_ref();
         Self {
@@ -243,6 +237,17 @@ impl Record {
     pub(super) const DELETED_AFTER_V2: &'static str = "deletedAfterV2MutationId";
     pub(super) const QUEUED_V2: &'static str = "queuedV2MutationId";
     pub(super) const QUEUED_BLOCK: &'static str = "queuedBlockMutationId";
+
+    /// Keep malformed values distinguishable from an absent restore journal.
+    pub fn restore_intent(&self) -> Option<&Value> {
+        self.extra.get(Self::RESTORE_INTENT)
+    }
+
+    /// Update the projected snapshot with the same payload as the atomic write.
+    pub fn set_restore_intent(&mut self, request: String) {
+        self.extra
+            .insert(Self::RESTORE_INTENT.into(), request.into());
+    }
 
     pub fn empty(entry_id: String) -> Self {
         Self {

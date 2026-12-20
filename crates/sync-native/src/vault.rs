@@ -14,14 +14,12 @@ use std::{
     time::UNIX_EPOCH,
 };
 use sync_content::blob::VerifiedContent;
-use sync_runtime::{
-    mutation::Stat,
-    rules::{self, LocalTime, PathClass, PathRules},
-};
+use sync_runtime::rules::{self, LocalTime, PathClass, PathRules};
 use sync_vault_io::{
     Expected, Writer,
     staging::{Publish, StagedWrite},
 };
+use sync_vault_store::Stat;
 pub(crate) use volume::volume;
 type Result<T> = std::result::Result<T, Error>;
 

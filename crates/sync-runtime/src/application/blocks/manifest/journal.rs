@@ -97,7 +97,7 @@ impl<'a, 't, H: Host, T: Tables<Error: Into<H::Error>>> Journal<'a, 't, H, T> {
                 attempt: pending
                     .dirty
                     .as_ref()
-                    .and_then(|p| p.upload_attempt.clone()),
+                    .and_then(|p| p.upload_attempt().cloned()),
                 plan: String::new(),
                 legacy: None,
                 remaining: 0,

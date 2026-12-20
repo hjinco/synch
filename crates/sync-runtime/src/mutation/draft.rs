@@ -51,7 +51,7 @@ impl EditIntent<'_> {
             } if previous.is_some() == origin.is_some()
                 && previous.is_none_or(|r| r.entry_id == self.entry_id)
                 && *local_path == self.remote_path
-                && crate::is_safe_size(stat.size) =>
+                && sync_platform::is_safe_size(stat.size) =>
             {
                 let length = Some(stat.size as u64);
                 let reuse = self

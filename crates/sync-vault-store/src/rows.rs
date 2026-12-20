@@ -6,9 +6,8 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::RevisionInfo;
-use super::record::{Mutation, Record, Status};
-use crate::{Operation, mutation::Row};
+use crate::{ContentFields, Mutation, Pending, Record, RevisionInfo, Row, Status};
+use sync_content::{Operation, v3::Id};
 
 #[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -48,7 +47,7 @@ pub struct BaseRow {
 impl BaseRow {
     /// A v2 exclusion may have released the remote spelling while the
     /// installed base still owns its original local path.
-    pub(crate) fn matches_live_source(&self, previous: &RemoteRow) -> bool {
+    pub fn matches_live_source(&self, previous: &RemoteRow) -> bool {
         !self.deleted
             && !previous.deleted
             && self.revision > 0
@@ -84,11 +83,11 @@ pub struct EntryRow {
 
 #[derive(Clone, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(any(test, feature = "test-support"), derive(Deserialize))]
 pub struct PendingRow {
     /// A local edit queued behind an acknowledgement, never dispatched.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub queued_block: bool,
+    pub(crate) queued_block: bool,
     /// Only a matching local marker proves this v2 edit is still unsent.
     #[serde(skip)]
     pub(crate) queued_v2: bool,
@@ -128,7 +127,7 @@ pub struct PendingRow {
 
 #[derive(Clone, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(any(test, feature = "test-support"), derive(Deserialize))]
 pub struct BlockedRow {
     pub status: Status,
     pub blocked_reason: Option<String>,
@@ -138,7 +137,7 @@ pub struct BlockedRow {
 
 #[derive(Clone, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(any(test, feature = "test-support"), derive(Deserialize))]
 pub struct StateRow {
     pub entry_id: String,
     pub remote: Option<RemoteRow>,
@@ -149,31 +148,72 @@ pub struct StateRow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum UploadPhase {
+pub enum UploadPhase {
     Planning,
     Sending,
     Committing,
 }
 
 impl PendingRow {
-    pub(crate) fn upload_phase(&self) -> Option<UploadPhase> {
+    /// Whether the current v3 edit can still be replaced before dispatch.
+    pub fn queued_block(&self) -> bool {
+        self.queued_block
+    }
+
+    /// Keep the post-dispatch snapshot in sync with the metadata request.
+    pub fn dispatch_metadata(&mut self, mutation: Id, created_at: f64) {
+        self.queued_block = false;
+        self.mutation_id = mutation.to_string();
+        self.created_at = created_at;
+    }
+
+    pub fn queued_v2(&self) -> bool {
+        self.queued_v2
+    }
+
+    pub fn deleted_after_v2(&self) -> bool {
+        self.deleted_after_v2
+    }
+
+    pub fn upload_attempt(&self) -> Option<&Value> {
+        self.upload_attempt.as_ref()
+    }
+
+    pub fn upload_phase(&self) -> Option<UploadPhase> {
         serde_json::from_value(self.upload_attempt.as_ref()?["phase"].clone()).ok()
     }
 
-    pub(crate) fn reopen(&mut self) {
+    /// Project an edit back into the queue after resolving its prior attempt.
+    pub fn reopen(&mut self) {
         self.queued_block = true;
         self.upload_attempt = None;
     }
 }
 
 impl StateRow {
+    pub fn committing(&self) -> bool {
+        self.dirty.as_ref().and_then(|p| p.upload_phase()) == Some(UploadPhase::Committing)
+    }
+
+    pub fn sending(&self) -> bool {
+        self.dirty.as_ref().and_then(|p| p.upload_phase()) == Some(UploadPhase::Sending)
+    }
+
+    pub fn upload_id(&self) -> Result<Id, &'static str> {
+        self.dirty
+            .as_ref()
+            .ok_or("Missing upload attempt")?
+            .mutation_id
+            .parse()
+    }
+
     // A replay and an intervening scan must agree on the same file name
     // even when the final entry transaction has not committed.
-    pub(crate) fn conflict_path(&self) -> Option<String> {
+    pub fn conflict_path(&self) -> Option<String> {
         self.conflict_path_for(self.remote.as_ref()?)
     }
 
-    pub(crate) fn conflict_path_for(&self, remote: &RemoteRow) -> Option<String> {
+    pub fn conflict_path_for(&self, remote: &RemoteRow) -> Option<String> {
         let path = if remote.deleted {
             self.local.as_ref()?.path.as_deref()?
         } else {
@@ -206,16 +246,17 @@ pub struct StateInput {
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Deserialize, PartialEq))]
 pub struct ReconcileState {
     pub entry_id: String,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base_is_v3: bool,
     pub remote: Option<RemoteRow>,
     pub local: Option<Row>,
     pub dirty: Option<PendingRow>,
 }
 
-impl From<PendingRow> for crate::mutation::Pending {
+impl From<PendingRow> for Pending {
     fn from(p: PendingRow) -> Self {
         Self {
             entry_id: p.entry_id,
@@ -285,8 +326,8 @@ impl From<StateRow> for StateInput {
 }
 
 impl EntryRow {
-    pub(crate) fn content_fields(&self) -> crate::mutation::ContentFields<'_> {
-        crate::mutation::ContentFields {
+    pub fn content_fields(&self) -> ContentFields<'_> {
+        ContentFields {
             v3: self.v3.as_deref(),
             blob_id: self.blob_id.as_deref(),
             hash: self.hash.as_deref(),
