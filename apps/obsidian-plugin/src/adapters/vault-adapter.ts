@@ -12,7 +12,7 @@ import {
   type SyncVaultAdapter,
   type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
-import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
+import { adapterFile, readAdapterBytes, scanAdapterFolders } from "./vault-files";
 import { finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
 import { moveVerified } from "./verified-move";
 import { supportsProtectedCopy } from "./replacements/host-files";
@@ -93,8 +93,9 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       }
     }
 
-    for (const folder of this.getSyncFileRules().includedHiddenFolders) {
-      await scanAdapterFolder(this.plugin.app.vault.adapter, folder, {
+    const hiddenFolders = this.getSyncFileRules().includedHiddenFolders;
+    if (hiddenFolders.length > 0) {
+      await scanAdapterFolders(this.plugin.app.vault.adapter, hiddenFolders, {
         includeFolder: path => this.isScannableFolder(path),
         includeFile: path => this.isSyncablePath(path),
         onFile: file => {

@@ -139,6 +139,8 @@ export function serverUpgradeDeadline(): string | undefined;
 
 export function shouldSyncPath(path: string, rules: import('../../src/rules/types').SyncFileRules, dir?: string | null): boolean;
 
+export function shouldSyncVaultConfigFolder(path: string, rules: import('../../src/rules/types').VaultConfigSyncRules, dir: string): boolean;
+
 export function shouldSyncVaultConfigPath(path: string, rules: import('../../src/rules/types').VaultConfigSyncRules, dir: string): boolean;
 
 export function socketDefaults(): import('../../src/transport/realtime/protocol').SyncRealtimeClientOptions & { protocol: string, authPrefix: string };
@@ -191,6 +193,7 @@ export interface InitOutput {
     readonly sharedbudget_limit: (a: number) => [number, number];
     readonly sharedbudget_new: (a: number, b: number) => [number, number, number];
     readonly shouldSyncPath: (a: unknown, b: unknown, c: number) => [number, number, number];
+    readonly shouldSyncVaultConfigFolder: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketDefaults: () => [number, number, number];
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
