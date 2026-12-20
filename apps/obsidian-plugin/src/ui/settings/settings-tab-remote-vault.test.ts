@@ -56,18 +56,25 @@ async function openDeletedFiles(files: SynchDeletedFile[], overrides: Partial<Sy
 describe("SynchSettingTab remote vault settings", () => {
   beforeEach(resetObsidianMocks);
 
-  it("only offers create, connect, and sign out before connection", () => {
+  it("only offers create, connect, sign out, and diagnostics before connection", () => {
     openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false });
-    expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
+    expect(buttonTexts()).toEqual([
+      t("vault.create"),
+      t("vault.connect"),
+      t("auth.signOut"),
+      t("diagnostics.open"),
+      t("checks.run"),
+    ]);
     expect(getSettingNames()).not.toContain(t("vault.manage"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
     expect(getSettingNames()).not.toContain(t("deleted.header"));
     expect(getSettingNames()).not.toContain(t("fileSync.header"));
     expect(getSettingNames()).not.toContain(t("subscription.label"));
-    expect(getSettingNames()).not.toContain(t("diagnostics.header"));
+    expect(getSettingNames()).toContain(t("diagnostics.header"));
+    expect(getSettingNames()).toContain(t("checks.title"));
   });
 
-  it("returns to create and connect after disconnection", async () => {
+  it("returns to create, connect, and diagnostics after disconnection", async () => {
     let connected = true;
     const tab = openSettingsTab({
       hasAuthenticatedSession: () => true,
@@ -77,7 +84,13 @@ describe("SynchSettingTab remote vault settings", () => {
     await findLatestButton(t("sync.disconnect"))?.click();
     resetObsidianMocks();
     tab.open();
-    expect(buttonTexts()).toEqual([t("vault.create"), t("vault.connect"), t("auth.signOut")]);
+    expect(buttonTexts()).toEqual([
+      t("vault.create"),
+      t("vault.connect"),
+      t("auth.signOut"),
+      t("diagnostics.open"),
+      t("checks.run"),
+    ]);
   });
 
   it("shows management, disconnect and deleted file controls after connection", () => {

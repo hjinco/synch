@@ -8,6 +8,8 @@ import {
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { SharingModal } from "../ui/sharing/sharing-modal";
+import { DiagnosticsModal } from "../ui/settings/diagnostics-modal";
+import { SyncLogsModal } from "../ui/settings/sync-logs-modal";
 import type { PresenceSelection, UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
 
@@ -508,6 +510,18 @@ export class SynchPluginController implements SynchSettingsController {
 
   subscribeSyncLogs(listener: () => void): () => void {
     return this.diagnostics.subscribe(listener);
+  }
+
+  openSyncLogs(): void {
+    new SyncLogsModal(this.plugin.app, {
+      getSyncLogs: () => this.getSyncLogs(),
+      clearSyncLogs: () => this.clearSyncLogs(),
+      subscribeSyncLogs: (listener) => this.subscribeSyncLogs(listener),
+    }).open();
+  }
+
+  openPluginDiagnostics(): void {
+    new DiagnosticsModal(this.plugin.app, this.plugin.manifest).open();
   }
 
   private syncEnabledRequest = 0;

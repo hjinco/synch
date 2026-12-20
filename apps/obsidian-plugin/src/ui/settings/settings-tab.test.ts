@@ -32,15 +32,20 @@ describe("SynchSettingTab", () => {
     });
     openSettingsTab({ isDeviceLoginInProgress: () => isDeviceLoginInProgress, cancelDeviceLogin });
 
-    expect(buttonTexts()).toEqual([t("auth.openSignInAgain"), t("cancel")]);
+    expect(buttonTexts()).toEqual([
+      t("auth.openSignInAgain"),
+      t("cancel"),
+      t("diagnostics.open"),
+      t("checks.run"),
+    ]);
 
     await getButtonComponents()[1]?.click();
 
     expect(cancelDeviceLogin).toHaveBeenCalledTimes(1);
-    expect(getButtonComponents().at(-1)?.text).toBe(t("auth.signInOnThisDevice"));
+    expect(buttonTexts()).toContain(t("auth.signInOnThisDevice"));
   });
 
-  it("shows the idle sign-in action above server settings when signed out", () => {
+  it("shows the idle sign-in action above server settings and diagnostics when signed out", () => {
     openSettingsTab({ hasAuthenticatedSession: () => false, isDeviceLoginInProgress: () => false });
 
     expect(getSettingNames().slice(0, 4)).toEqual([
@@ -49,23 +54,45 @@ describe("SynchSettingTab", () => {
       t("server.heading"),
       t("server.mode"),
     ]);
-    expect(buttonTexts()).toEqual([t("auth.signInOnThisDevice")]);
+    expect(getSettingNames()).toContain(t("diagnostics.header"));
+    expect(getSettingNames()).toContain(t("checks.title"));
+    expect(buttonTexts()).toEqual([
+      t("auth.signInOnThisDevice"),
+      t("diagnostics.open"),
+      t("checks.run"),
+    ]);
     expect(getButtonComponents()[0]?.disabled).toBe(false);
     expect(getToggleComponents()[0]?.value).toBe(false);
     expect(getProgressBarComponents()).toEqual([]);
   });
 
-  it("only asks for network connection when stored sign-in needs online verification", () => {
+  it("shows network required and always-on diagnostics when stored sign-in needs online verification", () => {
     openSettingsTab({
       getAuthReadiness: () => ({ state: "pending_network", token: "stored-token" }),
       getAuthStatusLabel: () => t("network.requiredDesc"),
       hasAuthenticatedSession: () => false,
     });
 
-    expect(getSettingNames()).toEqual([t("network.required")]);
+    expect(getSettingNames()).toEqual([
+      t("network.required"),
+      t("diagnostics.header"),
+      t("checks.title"),
+    ]);
     expect(getSettingDescriptions()).toContain(t("network.requiredDesc"));
-    expect(getButtonComponents()).toEqual([]);
+    expect(buttonTexts()).toEqual([t("diagnostics.open"), t("checks.run")]);
     expect(getTextComponents()).toEqual([]);
+  });
+
+  it("shows sync and plugin diagnostics when signed in without a connected remote vault", () => {
+    openSettingsTab({
+      hasAuthenticatedSession: () => true,
+      hasConnectedRemoteVault: () => false,
+    });
+
+    expect(getSettingNames()).toContain(t("diagnostics.header"));
+    expect(getSettingNames()).toContain(t("checks.title"));
+    expect(buttonTexts()).toContain(t("diagnostics.open"));
+    expect(buttonTexts()).toContain(t("checks.run"));
   });
 
   it("shows a first-row update notice that opens Community plugins when an update is available", async () => {

@@ -109,6 +109,7 @@ export function buildSynchSettingDefinitions(
         name: t("network.required"),
         desc: t("network.requiredDesc"),
       },
+      ...diagnosticsDefinitions(host),
     ];
   }
 
@@ -173,6 +174,7 @@ export function buildSynchSettingDefinitions(
       heading: t("server.heading"),
       items: serverItems,
     });
+    definitions.push(...diagnosticsDefinitions(host));
     return definitions;
   }
 
@@ -239,6 +241,7 @@ export function buildSynchSettingDefinitions(
         );
       },
     });
+    definitions.push(...diagnosticsDefinitions(host));
     return definitions;
   }
 
@@ -312,15 +315,7 @@ export function buildSynchSettingDefinitions(
     });
   }
 
-  definitions.push({
-    name: t("diagnostics.header"),
-    render: setting => populateSyncDiagnosticsSetting(setting, host.app, controller),
-  });
-
-  definitions.push({
-    name: t("checks.title"),
-    render: setting => populateDiagnosticChecksSetting(setting, host.app, host.manifest),
-  });
+  definitions.push(...diagnosticsDefinitions(host));
 
   return definitions;
 }
@@ -524,6 +519,21 @@ function buildFileSyncItems(
  * The update check that can make the row appear is kicked off in
  * buildSynchSettingDefinitions.
  */
+function diagnosticsDefinitions(
+  host: SynchSettingDefinitionsHost,
+): SettingDefinition<SynchSettingControlKey>[] {
+  return [
+    {
+      name: t("diagnostics.header"),
+      render: (setting) => populateSyncDiagnosticsSetting(setting, host.app, host.controller),
+    },
+    {
+      name: t("checks.title"),
+      render: (setting) => populateDiagnosticChecksSetting(setting, host.app, host.manifest),
+    },
+  ];
+}
+
 function pluginUpdateDefinitions(
   host: SynchSettingDefinitionsHost,
 ): SettingDefinitionItem<SynchSettingControlKey>[] {

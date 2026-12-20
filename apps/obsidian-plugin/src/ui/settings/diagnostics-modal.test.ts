@@ -25,7 +25,18 @@ describe("diagnostics viewer", () => {
     setLanguage("ko");
     const writeText = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText } });
-    const getSyncLogs = vi.fn(() => ({ count: 1, text: "private log data" }));
+    const getSyncLogs = vi.fn(() => ({
+      count: 1,
+      text: "private log data",
+      records: [
+        {
+          timestamp: "2026-12-20T14:00:00.000Z",
+          level: "info" as const,
+          event: "session_started",
+          details: { pluginVersion: "0.0.1" },
+        },
+      ],
+    }));
     const { app } = createTestPlugin();
     const write = vi.spyOn(app.vault.adapter, "writeBinary");
     const tab = openConnectedSettingsTab({ getSyncLogs });

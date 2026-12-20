@@ -12,6 +12,8 @@ export interface SynchCommandController {
   disconnectRemoteVault(): Promise<void>;
   openVersionHistoryPane(): Promise<void>;
   openConflictPane(): Promise<void>;
+  openSyncLogs(): void;
+  openPluginDiagnostics(): void;
   syncNow(): Promise<void>;
 }
 
@@ -44,6 +46,16 @@ export function registerSynchCommands(
     id: "open-conflicts",
     name: t("conflict.openPane"),
     callback: () => controller.openConflictPane(),
+  });
+  plugin.addCommand({
+    id: "open-sync-logs",
+    name: t("diagnostics.openCommand"),
+    callback: () => controller.openSyncLogs(),
+  });
+  plugin.addCommand({
+    id: "run-plugin-diagnostics",
+    name: t("checks.runCommand"),
+    callback: () => controller.openPluginDiagnostics(),
   });
 }
 
