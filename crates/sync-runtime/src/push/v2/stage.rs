@@ -3,10 +3,9 @@ use super::{
     Publication, Request, prepare,
     uploads::{PendingPut, ReadyContent},
 };
-use crate::blob::StoredBytes;
 use crate::push::{
     admission::Admission,
-    blocked::{Reason, UploadBlock},
+    blocked::Reason,
     service::{FileIo, Outcome, Upload, Work},
 };
 
@@ -19,19 +18,12 @@ pub(in crate::push) enum Staged {
     Ready(ReadyContent),
     Retry,
     Quota,
-    /// The replacement mutation was already saved with its block reason.
-    Blocked(Reason),
-    /// The original mutation still needs to be marked under its entry lock.
-    TooLarge {
-        stored_bytes: StoredBytes,
-    },
 }
 
 #[allow(async_fn_in_trait)]
 pub(in crate::push) trait WholeFile: FileIo {
     async fn open(&self, file: &Self::File) -> Result<Open, Self::Error>;
-    async fn size(&self, file: &Self::File) -> Result<Option<StoredBytes>, Self::Error>;
-    async fn block(&self, file: &Self::File, block: UploadBlock) -> Result<(), Self::Error>;
+    async fn block(&self, file: &Self::File, block: Reason) -> Result<(), Self::Error>;
     async fn prepare(
         &self,
         file: &Self::File,
@@ -73,18 +65,11 @@ impl<I: WholeFile> Upload for I {
             }
             prepare::Action::Block(block) => {
                 self.block(file, block).await?;
-                Outcome::Blocked(block.reason())
+                Outcome::Blocked(block)
             }
             prepare::Action::Upload(plan) => {
-                let size = self.size(file).await?;
-                if admission.stopped() {
-                    return Ok(Work::Cancelled);
-                }
-                let staged = match size {
-                    Some(stored_bytes) => Staged::TooLarge { stored_bytes },
-                    None => self.prepare(file, plan, admission).await?,
-                };
-                return staged_work(self, file, input.request, staged).await;
+                let staged = self.prepare(file, plan, admission).await?;
+                return staged_work::<Self>(input.request, staged);
             }
         };
         Ok(Work::Complete(outcome))
@@ -96,16 +81,11 @@ impl<I: WholeFile> Upload for I {
         pending: Pending,
     ) -> Result<Work<Self>, Self::Error> {
         let staged = self.upload(file, pending.put).await?;
-        staged_work(self, file, pending.request, staged).await
+        staged_work::<Self>(pending.request, staged)
     }
 }
 
-async fn staged_work<I: WholeFile>(
-    io: &I,
-    file: &I::File,
-    request: Box<Request>,
-    staged: Staged,
-) -> Result<Work<I>, I::Error> {
+fn staged_work<I: WholeFile>(request: Box<Request>, staged: Staged) -> Result<Work<I>, I::Error> {
     Ok(Work::Complete(match staged {
         Staged::Cancelled => return Ok(Work::Cancelled),
         Staged::Pending(put) => return Ok(Work::Prepared(Pending { request, put })),
@@ -115,11 +95,5 @@ async fn staged_work<I: WholeFile>(
         Staged::Deferred => Outcome::Deferred,
         Staged::Retry => Outcome::Retry,
         Staged::Quota => Outcome::Quota,
-        Staged::Blocked(reason) => Outcome::Blocked(reason),
-        Staged::TooLarge { stored_bytes } => {
-            let block = UploadBlock::FileTooLarge { stored_bytes };
-            io.block(file, block).await?;
-            Outcome::Blocked(block.reason())
-        }
     }))
 }

@@ -17,8 +17,7 @@
     "requestId": "sync-request-1",
     "cursor": 6,
     "policy": {
-      "storageLimitBytes": 100000000,
-      "maxFileSizeBytes": 3000000
+      "storageLimitBytes": 100000000
     },
     "storageStatus": {
       "storageUsedBytes": 24300000,

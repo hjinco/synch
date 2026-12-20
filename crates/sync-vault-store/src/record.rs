@@ -1,4 +1,4 @@
-use crate::{BlockedReason, Dirty, RevisionInfo, Row, Status};
+use crate::{Dirty, RevisionInfo, Row, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -59,8 +59,6 @@ pub struct Record {
     pub pending_op: Option<Operation>,
     pub pending_status: Option<Status>,
     pub pending_blocked_reason: Option<String>,
-    pub pending_blocked_encrypted_size_bytes: Option<u64>,
-    pub pending_blocked_max_file_size_bytes: Option<u64>,
     pub pending_base_revision: Option<u64>,
     #[serde(
         default,
@@ -110,10 +108,6 @@ pub struct Mutation {
     pub status: Option<Status>,
     #[serde(default)]
     pub blocked_reason: Option<String>,
-    #[serde(default)]
-    pub blocked_encrypted_size_bytes: Option<u64>,
-    #[serde(default)]
-    pub blocked_max_file_size_bytes: Option<u64>,
     pub base_revision: u64,
     #[serde(
         default,
@@ -147,8 +141,6 @@ impl From<Dirty> for Mutation {
             op: pending.op,
             status: blocked.map(|b| b.status),
             blocked_reason: blocked.map(|b| b.blocked_reason.as_str().into()),
-            blocked_encrypted_size_bytes: blocked.map(|b| b.blocked_encrypted_size_bytes),
-            blocked_max_file_size_bytes: blocked.map(|b| b.blocked_max_file_size_bytes),
             base_revision: pending.base_revision,
             base_v3: dirty.base_v3,
             base_blob_id: dirty.base_blob_id,
@@ -280,8 +272,6 @@ impl Record {
             pending_op: None,
             pending_status: None,
             pending_blocked_reason: None,
-            pending_blocked_encrypted_size_bytes: None,
-            pending_blocked_max_file_size_bytes: None,
             pending_base_revision: None,
             pending_base_v3: None,
             pending_base_blob_id: None,
@@ -334,8 +324,6 @@ impl Record {
         self.pending_op = None;
         self.pending_status = None;
         self.pending_blocked_reason = None;
-        self.pending_blocked_encrypted_size_bytes = None;
-        self.pending_blocked_max_file_size_bytes = None;
         self.pending_base_revision = None;
         self.pending_base_v3 = None;
         self.pending_base_blob_id = None;
@@ -358,16 +346,7 @@ impl Record {
         } else {
             Status::Pending
         });
-        self.pending_blocked_reason = blocked.then(|| {
-            mutation
-                .blocked_reason
-                .clone()
-                .unwrap_or_else(|| BlockedReason::LEGACY.as_str().into())
-        });
-        self.pending_blocked_encrypted_size_bytes =
-            mutation.blocked_encrypted_size_bytes.filter(|_| blocked);
-        self.pending_blocked_max_file_size_bytes =
-            mutation.blocked_max_file_size_bytes.filter(|_| blocked);
+        self.pending_blocked_reason = mutation.blocked_reason.clone().filter(|_| blocked);
         self.pending_base_revision = Some(mutation.base_revision);
         self.pending_base_v3 = mutation.base_v3.clone();
         self.pending_base_blob_id = mutation.base_blob_id.clone();
@@ -403,13 +382,6 @@ impl Record {
         if let Some(base) = &self.base_v3 {
             self.base_deleted = base.content_ref.is_none();
         }
-    }
-
-    pub(super) fn unblock(&mut self) {
-        self.pending_status = Some(Status::Pending);
-        self.pending_blocked_reason = None;
-        self.pending_blocked_encrypted_size_bytes = None;
-        self.pending_blocked_max_file_size_bytes = None;
     }
 
     pub(super) fn set_local(&mut self, local: &Row) {

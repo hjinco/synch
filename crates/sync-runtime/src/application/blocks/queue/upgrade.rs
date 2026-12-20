@@ -3,7 +3,6 @@
 //! Never replay a v2 mutation or infer failure from a missing v3 receipt.
 use super::*;
 use crate::pull::PathFilter;
-use sync_vault_store::BlockedReason;
 
 use std::collections::HashMap;
 
@@ -196,11 +195,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
             }
             _ => return Ok(Outcome::Deferred),
         };
-        let outcome = self.recheck_legacy(state, path, decision).await?;
-        if p.blocked.is_some() && !matches!(outcome, Outcome::Deferred) {
-            self.blocked.record();
-        }
-        Ok(outcome)
+        self.recheck_legacy(state, path, decision).await
     }
 
     async fn recheck_legacy(
@@ -359,12 +354,7 @@ fn exact_echo(
 }
 
 pub(super) fn eligible(p: &store::PendingRow) -> bool {
-    p.blocked.as_ref().is_none_or(|block| {
-        p.v3.is_none()
-            && p.op == Operation::Upsert
-            && BlockedReason::from_stored(block.blocked_reason.as_deref())
-                == Ok(BlockedReason::FileTooLarge)
-    })
+    p.blocked.is_none()
 }
 
 fn consistent(state: &StateRow, p: &store::PendingRow) -> bool {

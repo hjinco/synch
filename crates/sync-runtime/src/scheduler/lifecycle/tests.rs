@@ -28,8 +28,6 @@ fn admission_distinguishes_stopped_shared_and_disposed() {
 #[derive(Default)]
 struct Socket {
     detached: Cell<bool>,
-    replace_on_unblock: bool,
-    unblocked: bool,
     included: bool,
     events: RefCell<Vec<String>>,
 }
@@ -49,13 +47,6 @@ impl Session for Socket {
     }
     fn subscribe(&self) -> Result<(), Self::Error> {
         self.record("subscribe")
-    }
-    async fn unblock(&self, _: impl Fn() -> bool) -> PolicyUpdate<Self::Error> {
-        self.detached.set(self.replace_on_unblock);
-        PolicyUpdate {
-            push: self.unblocked,
-            result: Ok(()),
-        }
     }
     async fn newly_included(&self) -> Result<bool, Self::Error> {
         self.record("rules")?;
@@ -98,7 +89,6 @@ fn cursor_validation_precedes_subscriptions_and_work_precedes_live() {
     s.borrow_mut().start().unwrap();
     let run = s.borrow().status().generation;
     let socket = Socket {
-        unblocked: true,
         included: true,
         ..Socket::default()
     };
@@ -111,37 +101,11 @@ fn cursor_validation_precedes_subscriptions_and_work_precedes_live() {
         .now_or_never()
         .unwrap()
         .unwrap();
-    assert!(s.borrow().status().pending_push && s.borrow().status().pending_pull);
+    assert!(!s.borrow().status().pending_push && s.borrow().status().pending_pull);
     assert_eq!(
         *socket.events.borrow(),
-        [
-            "subscribe",
-            "scheduled",
-            "rules",
-            "scheduled",
-            "live",
-            "ready"
-        ]
+        ["subscribe", "rules", "scheduled", "live", "ready"]
     );
-}
-
-#[test]
-fn replacement_keeps_durable_uploads_without_publishing_the_old_socket() {
-    let s = RefCell::new(Schedule::default());
-    s.borrow_mut().start().unwrap();
-    let run = s.borrow().status().generation;
-    let socket = Socket {
-        replace_on_unblock: true,
-        unblocked: true,
-        ..Socket::default()
-    };
-    initialize(&s, run, 1, 2, &socket)
-        .now_or_never()
-        .unwrap()
-        .unwrap();
-    assert_eq!(*socket.events.borrow(), ["subscribe", "scheduled"]);
-    assert!(s.borrow().status().pending_push && !s.borrow().status().pending_pull);
-    assert!(!s.borrow().status().live_and_idle);
 }
 
 #[test]

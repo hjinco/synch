@@ -8,7 +8,6 @@ use crate::{
         workspace::*,
     },
 };
-use sync_content::upload::V2FileLimit;
 
 impl<
     S: Entries,
@@ -16,7 +15,7 @@ impl<
     V: Files<Error = S::Error>,
     W: Writer<Error = S::Error>,
     P: FilePolicy<S::Error>,
-> Workspace<'_, S, O, V, W, P, V2FileLimit>
+> Workspace<'_, S, O, V, W, P>
 {
     pub async fn repair(
         &self,

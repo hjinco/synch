@@ -131,8 +131,6 @@ pub struct PendingRow {
 pub struct BlockedRow {
     pub status: Status,
     pub blocked_reason: Option<String>,
-    pub blocked_encrypted_size_bytes: Option<u64>,
-    pub blocked_max_file_size_bytes: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Debug, PartialEq)]
@@ -302,12 +300,6 @@ impl From<PendingRow> for Mutation {
             encrypted_metadata: row.encrypted_metadata,
             created_at: row.created_at,
             status: blocked.as_ref().map(|b| b.status),
-            blocked_encrypted_size_bytes: blocked
-                .as_ref()
-                .and_then(|b| b.blocked_encrypted_size_bytes),
-            blocked_max_file_size_bytes: blocked
-                .as_ref()
-                .and_then(|b| b.blocked_max_file_size_bytes),
             blocked_reason: blocked.and_then(|b| b.blocked_reason),
         }
     }
@@ -430,8 +422,6 @@ impl Record {
             blocked: (status == Status::Blocked).then(|| BlockedRow {
                 status,
                 blocked_reason: self.pending_blocked_reason.clone(),
-                blocked_encrypted_size_bytes: self.pending_blocked_encrypted_size_bytes,
-                blocked_max_file_size_bytes: self.pending_blocked_max_file_size_bytes,
             }),
         })
     }

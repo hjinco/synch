@@ -4,7 +4,7 @@ import type { SynchSettingsController } from "../controller";
 import type { SynchBlockedSyncFile, SynchStorageDisplayState } from "../../contracts";
 import { formatStorageDescription, formatSyncDescription, getStoragePercent, shouldShowSyncSpinner } from "../format";
 import {
-  FileSizeBlockedWarningControls,
+  BlockedFileWarningControls,
   ProgressBarControl,
   RefreshSettings,
   StorageRowSettingControls,
@@ -56,8 +56,8 @@ export function populateSyncStatusSetting(
   const refreshSyncDescription = (): void => {
     syncDescriptionEl.setText(getSyncDescription());
   };
-  const fileSizeWarning = createFileSizeBlockedWarningControls(syncSetting, controller);
-  fileSizeWarning.refreshFileSizeBlockedWarning();
+  const blockedFileWarning = createBlockedFileWarningControls(syncSetting, controller);
+  blockedFileWarning.refreshBlockedFileWarning();
   let spinnerEl: HTMLElement | null = null;
   const refreshSyncSpinner = (): void => {
     const shouldShow = shouldShowSyncSpinner(controller.getSyncState());
@@ -110,8 +110,8 @@ export function populateSyncStatusSetting(
       refreshSyncDescription();
       refreshSyncSpinner();
     },
-    refreshFileSizeBlockedWarning: () => {
-      fileSizeWarning.refreshFileSizeBlockedWarning();
+    refreshBlockedFileWarning: () => {
+      blockedFileWarning.refreshBlockedFileWarning();
     },
   };
 }
@@ -162,10 +162,10 @@ function applyStorageDisplayState(
 }
 
 
-function createFileSizeBlockedWarningControls(
+function createBlockedFileWarningControls(
   syncSetting: Setting,
   controller: SynchSettingsController,
-): FileSizeBlockedWarningControls {
+): BlockedFileWarningControls {
   let run = 0;
   let icon: HTMLElement | null = null;
 
@@ -187,36 +187,20 @@ function createFileSizeBlockedWarningControls(
     }
 
     icon = syncSetting.descEl.createSpan({
-      cls: "synch-sync-file-size-warning-icon",
+      cls: "synch-sync-blocked-file-warning-icon",
     });
     icon.setAttribute("aria-hidden", "true");
     setIcon(icon, "triangle-alert");
-    setTooltip(icon, formatBlockedSyncTooltip(blockedFiles), {
+    setTooltip(icon, t("sync.incompatiblePathBlockedCount", { count: blockedFiles.length }), {
       delay: 1,
       placement: "right",
     });
   }
 
   return {
-    refreshFileSizeBlockedWarning(): void {
+    refreshBlockedFileWarning(): void {
       run += 1;
       void refresh(run);
     },
   };
-}
-
-function formatBlockedSyncTooltip(blockedFiles: SynchBlockedSyncFile[]): string {
-  const incompatiblePathCount = blockedFiles.filter(
-    (file) => file.reason === "incompatible_path",
-  ).length;
-  const fileSizeCount = blockedFiles.length - incompatiblePathCount;
-
-  return [
-    fileSizeCount > 0 ? t("sync.fileSizeBlocked", { count: fileSizeCount }) : null,
-    incompatiblePathCount > 0
-      ? t("sync.incompatiblePathBlockedCount", { count: incompatiblePathCount })
-      : null,
-  ]
-    .filter((message): message is string => message !== null)
-    .join(" ");
 }

@@ -22,8 +22,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             op: Operation::Upsert,
             status: None,
             blocked_reason: None,
-            blocked_encrypted_size_bytes: None,
-            blocked_max_file_size_bytes: None,
             base_revision: input.base.revision,
             base_v3: input.base.v3.clone(),
             base_blob_id: input.base.blob_id.clone(),

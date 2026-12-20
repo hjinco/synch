@@ -19,8 +19,7 @@ fn edited_file() -> Record {
         "basePath": "old.md", "baseRevision": 4, "baseHash": "old-hash",
         "baseBlobId": "old-blob", "baseDeleted": false,
         "dirty": true, "pendingMutationId": "edit-1", "pendingOp": "upsert",
-        "pendingStatus": "blocked", "pendingBlockedReason": "file_too_large",
-        "pendingBlockedEncryptedSizeBytes": 140, "pendingBlockedMaxFileSizeBytes": 128,
+        "pendingStatus": "blocked", "pendingBlockedReason": "incompatible_path",
         "pendingBaseRevision": 4, "pendingBaseBlobId": "old-blob", "pendingBaseHash": "old-hash",
         "pendingBlobId": "new-blob", "pendingHash": "new-hash",
         "pendingEncryptedMetadata": "ciphertext", "pendingCreatedAt": 15.5,
@@ -111,15 +110,7 @@ fn pending_queue_filters_exclusions_before_applying_the_limit() {
                 limit: Some(1),
                 exclude: vec!["c".into()],
             },
-            Lookup::Blocked("file_too_large".into()),
-            Lookup::SizeBlocked {
-                limit: 1,
-                exclude: vec![],
-            },
-            Lookup::SizeBlocked {
-                limit: 1,
-                exclude: vec!["file".into()],
-            },
+            Lookup::Blocked("incompatible_path".into()),
             Lookup::MutationId("edit-b".into()),
         ],
     )
@@ -128,10 +119,7 @@ fn pending_queue_filters_exclusions_before_applying_the_limit() {
         .iter()
         .map(|rows| rows.iter().map(|r| r.entry_id.as_str()).collect())
         .collect();
-    assert_eq!(
-        ids,
-        [vec!["a"], vec!["file"], vec!["file"], vec![], vec!["b"]]
-    );
+    assert_eq!(ids, [vec!["a"], vec!["file"], vec!["b"]]);
 }
 
 #[test]

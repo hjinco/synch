@@ -95,69 +95,6 @@ fn unobserved_edit_replaces_the_stale_mutation_in_the_same_drain() {
 }
 
 #[test]
-fn matching_stat_blocks_before_read_and_the_exact_encrypted_limit_allows_retry() {
-    async {
-        let (a, b) = pair();
-        a.edit("note.md", "payload").await;
-        let id = a.entry_id("note.md").await;
-        let original = a.disk().state(&id)["dirty"]["mutationId"].clone();
-        let size = crate::crypto::encrypted_blob_size(7) as u64;
-        a.live.limit.set(Some(size - 1));
-        a.push().await.unwrap();
-        let blocked = &a.disk().state(&id)["dirty"];
-        assert_eq!(blocked["mutationId"], original);
-        assert_eq!(blocked["status"], "blocked");
-        assert_eq!(blocked["blockedReason"], "file_too_large");
-        assert_eq!(blocked["blockedEncryptedSizeBytes"], size);
-        assert_eq!(blocked["blockedMaxFileSizeBytes"], size - 1);
-        assert_eq!(a.upload_reads.get(), 0);
-        a.live.limit.set(Some(size));
-        a.sync().await.unwrap();
-        assert_eq!(a.upload_reads.get(), 1);
-        assert!(a.vault.mutations().await.unwrap().is_empty());
-        b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.disk().text("note.md").as_deref(), Some("payload"));
-    }
-    .now_or_never()
-    .unwrap()
-}
-
-#[test]
-fn same_size_edits_refresh_blocked_metadata_without_a_matching_stat() {
-    for source in [upload::StatSource::Full, upload::StatSource::SizeOnly] {
-        async {
-            let (a, b) = pair();
-            a.edit("note.md", "old").await;
-            let id = a.entry_id("note.md").await;
-            a.disk().put("note.md", "new");
-            a.touch();
-            a.upload_stat.set(source);
-            a.live.limit.set(Some(3));
-            a.push().await.unwrap();
-            let state = a.disk().state(&id);
-            assert_eq!(state["dirty"]["blockedReason"], "file_too_large");
-            assert_eq!(a.live.notices.get(), 1);
-            assert_eq!(state["dirty"]["hash"], disk::hash(b"new"));
-            let pending = a.vault.dirty(&id).await.unwrap().unwrap();
-            let metadata = a.vault.pending_metadata(&pending).await.unwrap();
-            assert_eq!(metadata.path, "note.md");
-            assert_eq!(metadata.hash, Some(disk::hash(b"new")));
-            assert_eq!(state["local"]["hash"], disk::hash(b"new"));
-            assert_eq!(state["local"]["localSize"].as_f64(), Some(3.));
-            assert!(state["local"]["localMtime"].is_null());
-            assert_eq!(a.upload_reads.get(), 1);
-            assert_eq!(a.remote.uploads.get(), 0);
-            a.live.limit.set(None);
-            a.sync().await.unwrap();
-            b.pull(PullMode::Scheduled).await.unwrap();
-            assert_eq!(b.disk().text("note.md").as_deref(), Some("new"));
-        }
-        .now_or_never()
-        .unwrap()
-    }
-}
-
-#[test]
 fn incompatible_paths_are_blocked_before_reading() {
     async {
         let (a, _) = pair();
@@ -357,19 +294,24 @@ fn overlapping_stale_deletes_keep_each_vaults_key_and_store() {
 }
 
 #[test]
-fn upload_uses_the_stored_size_before_reading_when_stat_is_unavailable() {
-    crate::test_support::run_ready(async {
-        let (mut a, _) = pair();
-        let body = "stored size";
-        a.edit("note.md", body).await;
-        a.upload_log = Some(upload::Log::default());
-        a.upload_stat.set(upload::StatSource::Unavailable);
-        a.push().await.unwrap();
-        assert_eq!(
-            *a.upload_log.unwrap().sizes.borrow(),
-            [Some(body.len() as f64)]
-        );
-    })
+fn upload_uses_available_size_before_reading_when_stat_is_unavailable() {
+    for source in [
+        upload::StatSource::SizeOnly,
+        upload::StatSource::Unavailable,
+    ] {
+        crate::test_support::run_ready(async {
+            let (mut a, _) = pair();
+            let body = "stored size";
+            a.edit("note.md", body).await;
+            a.upload_log = Some(upload::Log::default());
+            a.upload_stat.set(source);
+            a.push().await.unwrap();
+            assert_eq!(
+                *a.upload_log.unwrap().sizes.borrow(),
+                [Some(body.len() as f64)]
+            );
+        });
+    }
 }
 
 #[test]
@@ -467,13 +409,9 @@ fn acknowledging_an_earlier_upload_preserves_the_newer_blocked_mutation() {
         assert!(push.as_mut().now_or_never().is_none());
 
         a.edit("note.md", "edited after dispatch").await;
-        // This mutation was evaluated against a lower file-size limit while
-        // the earlier revision's acknowledgement was outstanding.
         let mut later = a.disk().state(&id)["dirty"].clone();
         later["status"] = json!("blocked");
-        later["blockedReason"] = json!("file_too_large");
-        later["blockedEncryptedSizeBytes"] = json!(128);
-        later["blockedMaxFileSizeBytes"] = json!(100);
+        later["blockedReason"] = json!("incompatible_path");
         store::fixture::apply(a.disk().tables(), json!({"markDirty": {"mutation": later}}))
             .unwrap();
         a.commit_reply().open();
@@ -491,8 +429,6 @@ fn acknowledging_an_earlier_upload_preserves_the_newer_blocked_mutation() {
             "createdAt",
             "status",
             "blockedReason",
-            "blockedEncryptedSizeBytes",
-            "blockedMaxFileSizeBytes",
         ] {
             assert_eq!(queued[field], later[field], "{field}");
         }

@@ -97,6 +97,24 @@ export class SyncDexieDatabase extends Dexie {
       entries: "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId],installingId",
       scanPages: "[last+after]",
     }).upgrade(enableScanPages);
+    this.version(9).stores({}).upgrade(async tx => {
+      // Before path checks, size was the only reason a mutation could be blocked.
+      type LegacyEntry = Omit<EntryRecord, "pendingBlockedReason"> & {
+        pendingBlockedReason?: string | null;
+        pendingBlockedEncryptedSizeBytes?: number | null;
+        pendingBlockedMaxFileSizeBytes?: number | null;
+      };
+      await tx.table<LegacyEntry>("entries")
+        .where("[pendingStatus+pendingCreatedAt+entryId]")
+        .between(["blocked"], ["blocked", []])
+        .filter(row => row.pendingBlockedReason == null || row.pendingBlockedReason === "file_too_large")
+        .modify(row => {
+          row.pendingStatus = "pending";
+          row.pendingBlockedReason = null;
+          delete row.pendingBlockedEncryptedSizeBytes;
+          delete row.pendingBlockedMaxFileSizeBytes;
+        });
+    });
     this.on("populate", enableScanPages);
   }
 }

@@ -77,13 +77,6 @@ impl connection::ListenerHost for Run {
     fn update_storage(&self, status: &sync_runtime::realtime::Storage) -> Result<(), JsValue> {
         self.io.storage(&crate::local::encode(status)?)
     }
-    fn apply_policy(&self) {
-        let run = self.clone();
-        drop(start(async move {
-            run.engine.apply_policy(&run).await?;
-            Ok(JsValue::UNDEFINED)
-        }));
-    }
     fn presence(&self, value: &serde_json::Value) -> Result<(), JsValue> {
         self.app
             .send(self.app.presence(), &crate::local::encode(value)?)
@@ -197,17 +190,6 @@ impl connection::Host for Run {
     }
     fn notify_blocked(&self) -> Result<(), JsValue> {
         self.app.notify_blocked()
-    }
-    async fn unblock(
-        &self,
-        socket: &Socket,
-        changes: &sync_runtime::push::blocked::Changes,
-    ) -> Result<(), JsValue> {
-        self.engine
-            .unblock(&self.app, socket, changes, |store| {
-                (self.io.owners(store), socket.file_limit())
-            })
-            .await
     }
     async fn newly_included(&self) -> Result<bool, JsValue> {
         self.engine.newly_included(self).await

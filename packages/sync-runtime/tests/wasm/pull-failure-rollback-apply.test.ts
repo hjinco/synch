@@ -21,10 +21,8 @@ it("preserves both JS errors and the blocked edit when merge rebasing and notifi
   const previous = await store.getDirtyEntryMutation(change.entryId);
   if (!previous) throw new Error("Missing pending edit");
   await markEntryDirty(store, {
-    ...previous, status: "blocked", blockedReason: "file_too_large",
-    blockedEncryptedSizeBytes: 1024, blockedMaxFileSizeBytes: 512,
+    ...previous, status: "blocked", blockedReason: "incompatible_path",
   });
-  session.maxFileSizeBytes = 512;
   const original = await store.getDirtyEntryMutation(change.entryId);
   const cause = new Error("rebase failed");
   const notificationError = new Error("notification failed");

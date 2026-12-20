@@ -16,7 +16,7 @@ afterEach(() => {
 
 async function openVault(options: {
   note?: string;
-  maxFileSizeBytes?: number;
+  notePath?: string;
   failPauseSave?: boolean;
   tokenFailure?: { status: number; json: { error: string } };
   upload?: () => { status: number; json?: { error: string } };
@@ -25,7 +25,7 @@ async function openVault(options: {
   const vault = createTestPlugin().app.vault;
   const files: TFile[] = [];
   if (options.note !== undefined) {
-    const path = "note.md";
+    const path = options.notePath ?? "note.md";
     await vault.adapter.write(path, options.note);
     files.push(Object.assign(new TFile(), { path, stat: await vault.adapter.stat(path) }));
   }
@@ -54,7 +54,7 @@ async function openVault(options: {
     if (method === "PUT" && path.startsWith("/v1/vaults/vault-1/blobs/") && options.upload) return options.upload();
     throw new Error(`Unexpected request ${method} ${path}`);
   });
-  const peer = createPeer(0, options.maxFileSizeBytes);
+  const peer = createPeer();
   const refreshUi = vi.fn();
   const emitUiEvent = vi.fn();
   if (options.failPauseSave) vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
@@ -214,8 +214,8 @@ it("pauses on an upload quota rejection and clears the warning after a successfu
   } finally { await controller.stop(); }
 });
 
-it("publishes granular UI events for a sync that discovers an oversized note", async () => {
-  const { controller, peer, emitUiEvent, refreshUi } = await openVault({ note: "oversized note", maxFileSizeBytes: 1 });
+it("publishes granular UI events for a sync that discovers an incompatible path", async () => {
+  const { controller, peer, emitUiEvent, refreshUi } = await openVault({ note: "note", notePath: "a:b.md" });
   const started = controller.ensureAutoSyncState();
   try {
     await peer.helloSent;
@@ -225,10 +225,10 @@ it("publishes granular UI events for a sync that discovers an oversized note", a
     peer.hello.resolve();
     peer.page.resolve();
     await started;
-    expect(await controller.listBlockedSyncFiles()).toMatchObject([{ path: "note.md" }]);
+    expect(await controller.listBlockedSyncFiles()).toMatchObject([{ path: "a:b.md" }]);
     expect(emitUiEvent).toHaveBeenCalledWith({ type: "sync-status-changed" });
     expect(emitUiEvent).toHaveBeenCalledWith({ type: "storage-status-changed" });
-    expect(emitUiEvent).toHaveBeenCalledWith({ type: "file-size-blocked-changed" });
+    expect(emitUiEvent).toHaveBeenCalledWith({ type: "blocked-file-changed" });
     expect(refreshUi).not.toHaveBeenCalled();
   } finally {
     peer.hello.resolve();

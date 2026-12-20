@@ -1,11 +1,11 @@
 //! Adapt native and Wasm whole-file hosts to the shared push queue.
-use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
+use crate::blob::LogicalBytes;
 use crate::push::{
     Candidate,
     acceptance::{self, ApplyError},
     adapter::{Batch, Host, Policy, Session},
     admission::Admission,
-    blocked::UploadBlock,
+    blocked::Reason,
     commit,
     ports::{MetadataContext, MetadataCrypto},
     service::*,
@@ -24,17 +24,15 @@ use crate::{
     realtime::{Request as SocketRequest, V2Request},
 };
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{OnceCell, RefCell},
     rc::Rc,
 };
 use sync_content::ports::Stages as _;
-use sync_content::upload::V2FileLimit;
 use sync_vault_store::{self as store, Stat};
 
 struct Drain<'a, H: Host, R, T> {
     session: Session<T>,
     uploads: &'a super::uploads::Uploads,
-    file_limit: V2FileLimit,
     report: &'a dyn Fn(crate::Progress) -> Result<(), H::Error>,
     generation: Option<u64>,
     policy: R,
@@ -42,7 +40,7 @@ struct Drain<'a, H: Host, R, T> {
     changes: crate::push::blocked::Changes,
 }
 impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Drain<'_, H, R, T> {
-    fn workspace(&self) -> Workspace<'_, H::Store, H::Owners, H::Files, H::Writer, R, V2FileLimit> {
+    fn workspace(&self) -> Workspace<'_, H::Store, H::Owners, H::Files, H::Writer, R> {
         Workspace {
             policy: &self.policy,
             state: &self.session.state,
@@ -50,7 +48,6 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> Drain<'_, 
             owners: self.host.owners(),
             store: self.host.store(),
             files: self.host.files(),
-            limits: self.file_limit,
         }
     }
 }
@@ -71,7 +68,6 @@ pub(crate) async fn drain<H: Host, R: Policy<H::Error>, T: SessionStore<Error = 
     let io = Drain {
         session,
         uploads,
-        file_limit: V2FileLimit::from_policy(batch.max_file_size_bytes),
         report: batch.report,
         generation: batch.generation,
         policy,
@@ -100,7 +96,6 @@ struct File<U: payload::Host> {
     request: v2::Request,
     encrypted_metadata: String,
     input: OnceCell<prepare::Input>,
-    source: Cell<payload::SourceInfo>,
     upload: RefCell<Option<Rc<Content<U>>>>,
 }
 impl<U: payload::Host> File<U> {
@@ -130,7 +125,6 @@ impl<U: payload::Host> File<U> {
                 request,
                 encrypted_metadata: row.encrypted_metadata,
                 input: OnceCell::new(),
-                source: Cell::default(),
                 upload: RefCell::default(),
             }),
         ))
@@ -209,33 +203,7 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
             .open(file.input()?, self.host.check_hidden())
             .await
     }
-    async fn size(&self, file: &Item<H>) -> Result<Option<StoredBytes>, H::Error> {
-        let input = file.input()?;
-        let path = input.path();
-        let stat: Option<Stat> = self.host.stat(path).await?;
-        let plaintext = match &stat {
-            Some(stat) => Some(stat.size),
-            None => match self.host.file_size(path).await? {
-                Some(size) => Some(size),
-                None => self
-                    .workspace()
-                    .store
-                    .entry(input.entry_id())
-                    .await?
-                    .and_then(|row| row.local_size),
-            },
-        };
-        file.source.set(payload::SourceInfo {
-            bytes: plaintext.map(LogicalBytes),
-            mtime: stat.map(|s| s.mtime),
-        });
-        let Some(stat) = stat else {
-            return Ok(None);
-        };
-        let stored = WholeV2Sizes::for_upload(LogicalBytes(stat.size)).stored();
-        self.workspace().oversized(input, stat, stored).await
-    }
-    async fn block(&self, file: &Item<H>, block: UploadBlock) -> Result<(), H::Error> {
+    async fn block(&self, file: &Item<H>, block: Reason) -> Result<(), H::Error> {
         if self
             .workspace()
             .block(file.input()?.request(), block)
@@ -252,7 +220,27 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
         admission: &Admission,
     ) -> Result<Staged, H::Error> {
         let input = file.input()?;
-        let source = file.source.get();
+        let path = input.path();
+        let stat: Option<Stat> = self.host.stat(path).await?;
+        let plaintext = match &stat {
+            Some(stat) => Some(stat.size),
+            None => match self.host.file_size(path).await? {
+                Some(size) => Some(size),
+                None => self
+                    .workspace()
+                    .store
+                    .entry(input.entry_id())
+                    .await?
+                    .and_then(|row| row.local_size),
+            },
+        };
+        let source = payload::SourceInfo {
+            bytes: plaintext.map(LogicalBytes),
+            mtime: stat.map(|s| s.mtime),
+        };
+        if admission.stopped() {
+            return Ok(Staged::Cancelled);
+        }
         // Reprice pending edits from the current stat. Unknown or unsupported
         // snapshots stay pending without blocking the rest of the drain.
         let budget = self.host.uploads().retry_cache().budget();
@@ -271,7 +259,6 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
             identity: plan.identity,
             metadata: &file.encrypted_metadata,
             source,
-            file_limit: self.file_limit,
         };
         let reserve = Content::reserve(self.host.uploads().clone(), request, transfer);
         let Some(upload) = admission.reserve(input.entry_id(), reserve).await? else {
@@ -305,9 +292,6 @@ impl<H: Host, R: Policy<H::Error>, T: SessionStore<Error = H::Error>> WholeFile
             Err(error) if self.host.uploads().deferred_snapshot(&error) => Staged::Deferred,
             result => result?,
         };
-        if matches!(outcome, Staged::Blocked(_)) {
-            self.changes.record();
-        }
         Ok(outcome)
     }
     async fn upload(&self, file: &Item<H>, put: PendingPut) -> Result<Staged, H::Error> {

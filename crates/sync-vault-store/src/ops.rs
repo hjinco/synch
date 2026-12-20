@@ -84,7 +84,6 @@ pub enum Op {
         #[serde(default)]
         require_base_blob: bool,
     },
-    Unblock(String),
     ClearMutation(String),
     MarkClean(String),
     /// A deferred move releases the remote path it no longer occupies.
@@ -350,7 +349,6 @@ impl Plan {
             Op::ApplyLocal(row) => single("applyLocal", &row.entry_id),
             Op::Upsert { entry, .. } => single("upsert", &entry.entry_id),
             Op::MarkDirty { mutation, .. } => single("markDirty", &mutation.entry_id),
-            Op::Unblock(reason) => Reads::for_entries("unblock", [Lookup::Blocked(reason.clone())]),
             Op::ClearMutation(key) => {
                 Reads::for_entries("clearMutation", [Lookup::MutationId(key.clone())])
             }
@@ -558,7 +556,6 @@ impl Plan {
                 mutation.validate_target(draft.get(&mutation.entry_id))?;
                 draft.update(&mutation.entry_id, |record| record.set_pending(mutation))
             }
-            Op::Unblock(_) => draft.update_existing(Record::unblock),
             Op::ClearMutation(_) | Op::MarkClean(_) => draft.update_existing(Record::clear_pending),
             Op::Defer(files) => {
                 for file in files {

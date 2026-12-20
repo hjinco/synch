@@ -126,9 +126,6 @@ impl<H: Host> Channel<H> {
         self.live()?;
         Err(self.connection("sync websocket has no negotiated session"))
     }
-    pub fn file_limit(&self) -> u64 {
-        self.policy().max_file_size_bytes
-    }
     pub fn policy(&self) -> Policy {
         self.state.borrow().policy
     }

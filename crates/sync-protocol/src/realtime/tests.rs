@@ -26,7 +26,6 @@ fn connected() -> Session<u32> {
     );
     assert_eq!(s.cursor, 6);
     assert_eq!(s.storage.storage_used_bytes, 24_300_000);
-    assert_eq!(s.policy.max_file_size_bytes, 3_000_000);
     s
 }
 
@@ -55,12 +54,12 @@ fn capabilities_are_bound_to_the_local_endpoint_and_the_validated_hello() {
         update["type"] = json!("policy_updated");
         update["apiVersion"] = json!("2026.04.01");
         update["presenceSupported"] = json!(false);
-        update["policy"]["maxFileSizeBytes"] = json!(42);
+        update["policy"]["storageLimitBytes"] = json!(42);
         assert!(matches!(
             receive(&mut s, &update),
             Event::Notify(Notification::Policy(..))
         ));
-        assert_eq!(s.policy.max_file_size_bytes, 42);
+        assert_eq!(s.policy.storage_limit_bytes, 42);
         assert_eq!(s.negotiated, Some(negotiated));
     }
 }
@@ -210,14 +209,11 @@ fn invalid_policy_or_usage_never_partially_replaces_session_limits() {
         json!(9_007_199_254_740_992u64),
         Value::Null,
     ] {
-        let update = json!({"type":"policy_updated","policy":{"storageLimitBytes":60,"maxFileSizeBytes":20},"storageStatus":{"storageUsedBytes":invalid}});
+        let update = json!({"type":"policy_updated","policy":{"storageLimitBytes":60},"storageStatus":{"storageUsedBytes":invalid}});
         assert!(matches!(receive(&mut s, &update), Event::Error(_)));
         assert_eq!((s.policy, s.storage), old);
     }
-    for policy in [
-        Value::Null,
-        json!({"storageLimitBytes":60,"maxFileSizeBytes":-1}),
-    ] {
+    for policy in [Value::Null, json!({"storageLimitBytes":-1})] {
         let update = json!({"type":"policy_updated","policy":policy,"storageStatus":{"storageUsedBytes":42}});
         assert!(matches!(receive(&mut s, &update), Event::Error(_)));
         assert_eq!((s.policy, s.storage), old);
@@ -287,12 +283,11 @@ fn failed_restore_leaves_concurrent_batch_pending() {
 }
 
 #[test]
-fn policy_updates_replace_both_limits_and_govern_subsequent_usage_reports() {
+fn policy_updates_replace_the_storage_limit_and_govern_subsequent_usage_reports() {
     let mut s = connected();
-    let update = json!({"type":"policy_updated","policy":{"storageLimitBytes":60,"maxFileSizeBytes":20},"storageStatus":{"storageUsedBytes":10,"storageLimitBytes":50}});
+    let update = json!({"type":"policy_updated","policy":{"storageLimitBytes":60},"storageStatus":{"storageUsedBytes":10,"storageLimitBytes":50}});
     let policy = Policy {
         storage_limit_bytes: 60,
-        max_file_size_bytes: 20,
     };
     let storage = Storage {
         storage_used_bytes: 10,
@@ -341,7 +336,7 @@ fn a_second_hello_cannot_replace_the_negotiated_protocol_or_policy() {
     let mut ack = frames()["helloAck"].take();
     ack["requestId"] = json!(s.begin(Request::Hello, 2).unwrap().id);
     ack["apiVersion"] = json!("2026.12.15");
-    ack["policy"]["maxFileSizeBytes"] = json!(0);
+    ack["policy"]["storageLimitBytes"] = json!(0);
     assert!(matches!(receive(&mut s, &ack), Event::Reply(2, Err(_))));
     assert_eq!(s.negotiated, Some(initial));
     assert_eq!(s.policy, policy);

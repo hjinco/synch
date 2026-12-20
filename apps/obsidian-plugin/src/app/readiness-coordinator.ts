@@ -212,7 +212,7 @@ export class SynchReadinessCoordinator {
       sessionStore.setStoredRemoteVaultId(vaultId);
       await syncController.activateVaultEvents(signal);
       if (signal.aborted) return false;
-      this.deps.emitUiEvent({ type: "file-size-blocked-changed" });
+      this.deps.emitUiEvent({ type: "blocked-file-changed" });
       this.deps.onStoreReady();
       return true;
     });

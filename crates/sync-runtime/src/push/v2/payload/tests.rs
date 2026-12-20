@@ -2,7 +2,7 @@ use super::{fixture::*, *};
 use crate::crypto::encrypted_blob_size;
 use crate::test_support::run_immediate as run;
 
-fn upload<'a>(host: &'a Fake, hash: &str, known: Option<f64>, limit: u64) -> Upload<&'a Fake> {
+fn upload<'a>(host: &'a Fake, hash: &str, known: Option<f64>) -> Upload<&'a Fake> {
     let request = Request {
         path: "a.bin",
         identity: sync_content::ContentIdentity::whole_v2(Some("blob"), Some(hash)).unwrap(),
@@ -11,7 +11,6 @@ fn upload<'a>(host: &'a Fake, hash: &str, known: Option<f64>, limit: u64) -> Upl
             bytes: known.map(LogicalBytes),
             mtime: None,
         },
-        file_limit: V2FileLimit::from_policy(limit),
     };
     run(Upload::reserve(host, request, ())).unwrap()
 }
@@ -20,7 +19,7 @@ fn upload<'a>(host: &'a Fake, hash: &str, known: Option<f64>, limit: u64) -> Upl
 fn a_whole_read_is_verified_before_it_is_encrypted_and_uploaded() {
     let host = fake(b"hello");
     let hash = sha(b"hello");
-    let up = upload(&host, &hash, Some(5.0), 0);
+    let up = upload(&host, &hash, Some(5.0));
 
     assert_eq!(run(up.verify(true)), Ok(UploadResult::Ready(())));
     assert_eq!(run(up.upload()), Ok(UploadResult::Ready(())));
@@ -51,7 +50,7 @@ fn a_whole_read_is_verified_before_it_is_encrypted_and_uploaded() {
 #[test]
 fn a_changed_file_reports_its_new_hash_without_encrypting() {
     let host = fake(b"edited");
-    let up = upload(&host, "stale hash", None, 0);
+    let up = upload(&host, "stale hash", None);
 
     assert_eq!(
         run(up.verify(true)),
@@ -66,20 +65,6 @@ fn a_changed_file_reports_its_new_hash_without_encrypting() {
 }
 
 #[test]
-fn files_over_the_server_limit_are_reported_after_verification() {
-    let host = fake(b"0123456789");
-    let hash = sha(b"0123456789");
-    let limit = encrypted_blob_size(9) as u64;
-    let up = upload(&host, &hash, None, limit);
-    assert_eq!(
-        run(up.verify(true)),
-        Ok(UploadResult::TooLarge {
-            stored_bytes: StoredBytes(encrypted_blob_size(10) as u64)
-        })
-    );
-}
-
-#[test]
 fn a_retry_reuses_retained_ciphertext_but_still_verifies_the_file() {
     let host = fake(b"hello");
     let hash = sha(b"hello");
@@ -89,7 +74,7 @@ fn a_retry_reuses_retained_ciphertext_but_still_verifies_the_file() {
         "sealed metadata",
         &b"old ciphertext".to_vec(),
     );
-    let up = upload(&host, &hash, Some(5.0), 0);
+    let up = upload(&host, &hash, Some(5.0));
 
     assert!(!up.cached("other vault"));
     assert!(up.cached("vault"));
@@ -113,7 +98,7 @@ fn cached_uploads_verify_the_live_digest_and_reject_same_size_edits() {
     let mut host = fake(b"note");
     let uploads = crate::push::v2::uploads::Uploads::default();
     let stage = |host: &Fake| {
-        let up = upload(host, &sha(b"note"), None, 0);
+        let up = upload(host, &sha(b"note"), None);
         let result = run(uploads.stage(&up, "vault", "blob", false, true));
         up.release();
         result
@@ -145,10 +130,10 @@ fn cached_uploads_verify_the_live_digest_and_reject_same_size_edits() {
 }
 
 #[test]
-fn rejected_uploads_map_to_quota_and_size_results() {
+fn reports_quota_rejections() {
     let host = fake(b"hello");
     let hash = sha(b"hello");
-    let up = upload(&host, &hash, None, 0);
+    let up = upload(&host, &hash, None);
     assert_eq!(
         run(up.upload()),
         Err("Upload needs a verified encrypted payload.".into())
@@ -156,13 +141,6 @@ fn rejected_uploads_map_to_quota_and_size_results() {
     run(up.verify(true)).unwrap();
     host.uploaded.set(Some(Uploaded::Quota));
     assert_eq!(run(up.upload()), Ok(UploadResult::Quota));
-    host.uploaded.set(Some(Uploaded::TooLarge));
-    assert_eq!(
-        run(up.upload()),
-        Ok(UploadResult::TooLarge {
-            stored_bytes: StoredBytes(encrypted_blob_size(5) as u64)
-        })
-    );
 }
 
 #[test]
@@ -170,7 +148,7 @@ fn retry_after_eviction_rebuilds_a_decryptable_base_without_uploading_again() {
     let host = fake(b"note");
     let uploads = crate::push::v2::uploads::Uploads::default();
     let stage = || {
-        let up = upload(&host, &sha(b"note"), None, 0);
+        let up = upload(&host, &sha(b"note"), None);
         assert_eq!(
             run(uploads.stage(&up, "vault", "blob", false, true)),
             Ok(UploadResult::Ready(PublicationProof::Uploaded))
@@ -196,7 +174,7 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
     let hash = sha(b"note");
     for retain in [false, true] {
         let uploads = crate::push::v2::uploads::Uploads::default();
-        let up = upload(&host, &hash, None, 0);
+        let up = upload(&host, &hash, None);
         assert_eq!(
             run(uploads.stage(&up, "vault", "blob", true, retain)),
             Ok(UploadResult::Ready(PublicationProof::CommittedBase))
@@ -205,7 +183,7 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
         up.release();
     }
     let edited = fake(b"edit");
-    let up = upload(&edited, &hash, None, 0);
+    let up = upload(&edited, &hash, None);
     let uploads = crate::push::v2::uploads::Uploads::default();
     assert_eq!(
         run(uploads.stage(&up, "vault", "blob", true, true)),
@@ -216,40 +194,4 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
     );
     assert_eq!(host.attempts.get(), 0);
     assert_eq!(edited.attempts.get(), 0);
-}
-
-#[test]
-fn staged_retries_check_the_current_encrypted_size_limit() {
-    let host = fake(b"body");
-    let uploads = crate::push::v2::uploads::Uploads::default();
-    let size = encrypted_blob_size(4) as u64;
-    let stage = |limit| {
-        let up = upload(&host, &sha(b"body"), None, limit);
-        let result = run(uploads.stage(&up, "vault", "blob", false, false));
-        up.release();
-        result
-    };
-    host.fail_upload.set(true);
-    assert_eq!(stage(0), Err("upload failed".into()));
-    assert_eq!(
-        stage(0),
-        Ok(UploadResult::Ready(PublicationProof::Uploaded))
-    );
-    assert_eq!(
-        stage(size - 1),
-        Ok(UploadResult::TooLarge {
-            stored_bytes: StoredBytes(size)
-        })
-    );
-    assert_eq!(
-        stage(size),
-        Ok(UploadResult::Ready(PublicationProof::Uploaded))
-    );
-    assert_eq!(host.attempts.get(), 2);
-    assert!(
-        (&host)
-            .retry_cache()
-            .get("vault", "blob", "sealed metadata")
-            .is_none()
-    );
 }

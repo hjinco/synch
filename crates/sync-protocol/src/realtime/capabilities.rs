@@ -27,7 +27,7 @@ impl Deployment {
     }
 }
 
-/// Fixed at hello. Quota and file limits remain live through policy_updated.
+/// Fixed at hello. Storage quota remains live through policy_updated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     pub deployment: Deployment,

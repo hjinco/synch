@@ -1,8 +1,7 @@
 use super::*;
-use crate::blob::StoredBytes;
 use crate::{
     push::{
-        blocked::UploadBlock,
+        blocked::Reason,
         v2::admission::UploadResult,
         v2::payload::{
             self,
@@ -166,11 +165,8 @@ impl WholeFile for Vault<'_> {
         }
         Ok(Open::Inspect(from_value(self.header(*id)).unwrap()))
     }
-    async fn size(&self, _: &usize) -> Result<Option<StoredBytes>, String> {
-        Ok(None)
-    }
-    async fn block(&self, id: &usize, block: UploadBlock) -> Result<(), String> {
-        assert_eq!(block, UploadBlock::IncompatiblePath);
+    async fn block(&self, id: &usize, block: Reason) -> Result<(), String> {
+        assert_eq!(block, Reason::IncompatiblePath);
         self.pending.borrow_mut().remove(id);
         Ok(())
     }
@@ -192,7 +188,6 @@ impl WholeFile for Vault<'_> {
                         bytes: Some(crate::blob::LogicalBytes(host.file.len() as f64)),
                         mtime: None,
                     },
-                    file_limit: sync_content::upload::V2FileLimit::from_policy(0),
                 },
                 (),
             )

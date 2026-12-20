@@ -11,7 +11,6 @@ import type {
 import type {
   CachedSyncBlobRow,
   DeferredSyncFile,
-  PendingMutationBlockedReason,
   PendingMutationRow,
   SyncEntryRow,
   SyncProgressCounts,
@@ -152,10 +151,6 @@ export abstract class EntryStore implements SyncEntryTables {
 
   listDirtyEntries(limit?: number, excludedEntryIds?: ReadonlySet<string>): Promise<PendingMutationRow[]> {
     return this.query({ pending: { limit: limit ?? null, exclude: [...(excludedEntryIds ?? [])] } });
-  }
-
-  listBlockedDirtyEntriesByReason(reason: PendingMutationBlockedReason): Promise<PendingMutationRow[]> {
-    return this.query({ blocked: reason });
   }
 }
 

@@ -18,7 +18,6 @@ const COMMIT_FAILED: &str = "commit failed";
 #[derive(Default)]
 pub(super) struct Network {
     blocks: RefCell<Option<crate::application::blocks::tests::Client>>,
-    pub(super) limit: Cell<Option<u64>>,
     fail_credentials: Cell<Option<&'static str>>,
     fail_pull: Cell<Option<&'static str>>,
     pub(super) quota_exceeded: Cell<bool>,
@@ -31,12 +30,10 @@ pub(super) struct Network {
     ready: Cell<bool>,
     deferred: Cell<bool>,
     events: RefCell<Vec<String>>,
-    unblock: Gate,
     pub(super) notices: Cell<usize>,
     pub(super) fail_notice: Cell<bool>,
     initializing: Gate,
     last_socket: RefCell<Option<Rc<replica::Server>>>,
-    fail_unblock: Cell<bool>,
     interval: Cell<f64>,
     polling: Cell<bool>,
     scanning: Gate,
@@ -208,7 +205,6 @@ impl FailureHost<String> for Device {
             | REPLY_LOST
             | "offline"
             | "notification failed"
-            | "unblock failed"
             | "unresolved stale revision" => Ok(None),
             "rules changed" => Ok(Some(Kind::Rules)),
             "history" | "behind" | "cursor_ahead_of_server" => Ok(Some(Kind::History)),
@@ -292,8 +288,8 @@ impl crate::application::TransferHost for Device {
             },
         )
     }
-    fn upload_limits(&self, _: &Rc<replica::Server>) -> (u64, Option<usize>) {
-        (self.live.limit.get().unwrap_or(1_000_000), None)
+    fn upload_workers(&self) -> Option<usize> {
+        None
     }
     async fn upload_vault(&self) -> Result<String> {
         self.vault.gates.authorizing.wait().await;
@@ -327,50 +323,6 @@ impl scheduler::Runtime for Device {
         self.live.callback("retry");
         Ok(())
     }
-}
-
-#[test]
-fn staged_retry_checks_the_latest_encrypted_size_limit() {
-    async {
-        let (a, _) = pair();
-        a.sync().await.unwrap();
-        a.edit(PATH, "data").await;
-        let id = a.vault.owner(PATH).await.unwrap().unwrap().entry_id;
-        let size = crate::crypto::encrypted_blob_size(4) as u64;
-        a.live.limit.set(Some(size));
-        let ops = &a.engine.core;
-
-        a.live.fail_upload.set(Some(UPLOAD_FAILED));
-        ops.scheduler.push_due(&a).await.unwrap();
-        assert_eq!(a.live.errors.take(), [UPLOAD_FAILED]);
-        assert_eq!(a.remote.uploads.get(), 1);
-        assert!(a.remote.blobs.borrow().is_empty());
-
-        a.live.fail_commit.set(true);
-        a.retry_after(1000.).await;
-        assert_eq!(a.live.errors.take(), [COMMIT_FAILED]);
-        assert_eq!(a.remote.uploads.get(), 2);
-        assert_eq!(
-            a.remote.blobs.borrow().values().next().unwrap().len() as u64,
-            size
-        );
-
-        a.live.limit.set(Some(size - 1));
-        ops.scheduler.push_due(&a).await.unwrap();
-        assert_eq!(a.remote.cursor.get(), 0);
-        a.retry_after(2000.).await;
-        let dirty = &a.disk().state(&id)["dirty"];
-        assert_eq!(dirty["status"], "blocked");
-        assert_eq!(dirty["blockedReason"], "file_too_large");
-        assert_eq!(dirty["blockedEncryptedSizeBytes"], size);
-        assert_eq!(dirty["blockedMaxFileSizeBytes"], size - 1);
-        assert!(a.disk().cached.borrow().is_empty());
-        assert_eq!(a.remote.uploads.get(), 2);
-        assert_eq!(a.remote.cursor.get(), 0);
-        assert!(!a.engine.core.scheduler.timers.armed(Timer::SyncRetry));
-    }
-    .now_or_never()
-    .unwrap()
 }
 
 #[test]

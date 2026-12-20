@@ -42,8 +42,6 @@ fn block(a: &Client, entry: Id, reason: &str) {
     let p = next.dirty.as_mut().unwrap();
     p.status = Some(store::Status::Blocked);
     p.blocked_reason = Some(reason.into());
-    p.blocked_encrypted_size_bytes = Some(200);
-    p.blocked_max_file_size_bytes = Some(100);
     next.local.as_mut().unwrap().local_size = None;
     block_on(a.blocks().persist(Some(old), next)).unwrap();
 }
@@ -91,7 +89,6 @@ fn restart_on_either_side_of_conversion_keeps_one_edit_and_the_original_base() {
             if let Some(bytes) = bytes {
                 if path == PATH {
                     a.edit(bytes);
-                    block(&a, id(2), "file_too_large");
                 } else {
                     a.write_at(TO, bytes);
                 }
@@ -202,7 +199,6 @@ fn missing_or_reappearing_sources_leave_the_legacy_request_intact() {
 fn restaged_v2_create_discards_only_the_local_fallback_after_an_empty_id_lookup() {
     let a = Client::new(&Rc::default());
     a.edit(b"restaged");
-    block(&a, id(2), "file_too_large");
     let old = a.state();
     let mut next: StateInput = old.clone().into();
     next.base.blob_id = Some(id(8).to_string());
@@ -242,7 +238,7 @@ fn restaged_v2_create_discards_only_the_local_fallback_after_an_empty_id_lookup(
 }
 
 #[test]
-fn deferred_size_warnings_do_not_hide_an_eligible_edit_on_the_next_page() {
+fn deferred_pending_edits_do_not_hide_an_eligible_edit_on_the_next_page() {
     let a = Client::new(&Rc::default());
     for index in 0..101 {
         let entry = id(1000 + index);
@@ -252,7 +248,6 @@ fn deferred_size_warnings_do_not_hide_an_eligible_edit_on_the_next_page() {
             _ => format!("excluded/{index}.md"),
         };
         a.edit_at(entry, &path, b"offline");
-        block(&a, entry, "file_too_large");
     }
     a.0.excluded.replace(vec!["excluded/".into()]);
     a.0.server.page(0, false);
@@ -265,17 +260,19 @@ fn deferred_size_warnings_do_not_hide_an_eligible_edit_on_the_next_page() {
     assert_eq!(*a.0.server.commits.borrow(), [json!(id(1100))]);
     let rows = block_on(store::read_checked(
         &a.0.tables,
-        &[Lookup::Blocked("file_too_large".into())],
+        &[Lookup::Pending {
+            limit: None,
+            exclude: vec![],
+        }],
     ))
     .unwrap();
     assert_eq!(rows[0].len(), 100);
 }
 
 #[test]
-fn size_warning_survives_exclusion_and_resource_deferral_then_clears_on_conversion() {
+fn legacy_edit_survives_exclusion_and_resource_deferral_then_converts() {
     let a = v2_replica();
     a.edit(b"changed");
-    block(&a, id(2), "file_too_large");
     a.edit_at(id(3), "other.md", b"other");
     block(&a, id(3), "incompatible_path");
     let other = a.0.tables.get(&id(3).to_string()).unwrap();
@@ -287,7 +284,6 @@ fn size_warning_survives_exclusion_and_resource_deferral_then_clears_on_conversi
     a.0.upload_limit.set(2);
     block_on(queue.push(vec![], || false)).unwrap();
     assert_eq!(a.state(), saved);
-    assert!(!queue.blocked.changed());
     assert!(a.0.server.requests.borrow().is_empty());
     a.0.upload_limit.set(u64::MAX);
     a.write(b"latest");
@@ -295,7 +291,6 @@ fn size_warning_survives_exclusion_and_resource_deferral_then_clears_on_conversi
     a.0.server.reject_once.set(Some("quota_exceeded"));
     let result = block_on(queue.push(vec![], || false)).unwrap();
     assert_eq!(result.stop_reason, Some(StopReason::StorageQuotaExceeded));
-    assert!(queue.blocked.changed());
     let pending = a.state().dirty.unwrap();
     assert!(pending.blocked.is_none());
     assert_eq!(

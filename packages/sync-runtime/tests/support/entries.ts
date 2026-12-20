@@ -6,7 +6,6 @@ import type {
   CachedSyncBlobRow,
   LocalSyncEntryRow,
   MarkEntryDirtyOptions,
-  PendingMutationBlockedReason,
   PendingMutationRow,
   RemoteSyncEntryRow,
   SyncEntryRow,
@@ -84,12 +83,6 @@ export async function getOrCreateEntryId(tables: SyncEntryTables, path: string):
 
 /** Queues or replaces the entry's pending mutation. */
 export const replaceDirtyEntry = markEntryDirty;
-
-export async function unblockDirtyEntriesByReason(
-  tables: SyncEntryTables, reason: PendingMutationBlockedReason,
-): Promise<void> {
-  await runEntryOp(tables, { unblock: reason });
-}
 
 export async function clearDirtyEntryByMutationId(tables: SyncEntryTables, mutationId: string): Promise<void> {
   await runEntryOp(tables, { clearMutation: mutationId });

@@ -19,7 +19,6 @@ pub trait ListenerHost: Host {
     ) -> Result<Option<Self::Error>, Self::Error>;
     fn request_pull(&self);
     fn update_storage(&self, storage: &Storage) -> Result<(), Self::Error>;
-    fn apply_policy(&self);
     fn presence(&self, value: &Value) -> Result<(), Self::Error>;
     fn cleared(&self, id: &str) -> Result<(), Self::Error>;
 }
@@ -102,9 +101,6 @@ impl<H: ListenerHost> Listener<H> {
             Notification::Policy(_, status) => {
                 if run.listener_state().connections.watching_storage() {
                     run.update_storage(&status)?;
-                }
-                if self.active().is_some() {
-                    run.apply_policy();
                 }
             }
             Notification::Presence(value) => run.presence(&value)?,

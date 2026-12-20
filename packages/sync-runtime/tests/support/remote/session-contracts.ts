@@ -50,7 +50,6 @@ export interface SyncRealtimeSession extends SocketSource {
   serverCursor: number;
   storageUsedBytes: number;
   storageLimitBytes: number;
-  maxFileSizeBytes: number;
   /** Whether the server advertised support for ephemeral presence messages. */
   presenceSupported?: boolean;
   watchStorageStatus(): void;

@@ -398,18 +398,6 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         Ok(())
     }
 
-    pub async fn apply_policy(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
-        self.core
-            .scheduler
-            .track_session(async {
-                if self.links.policy(&self.core.scheduler, host).await? {
-                    self.core.scheduler.run_scheduled(host).await?;
-                }
-                Ok(())
-            })
-            .await
-    }
-
     /// A paused read keeps its place and cancellation lifetime even if auto
     /// sync starts before it reaches the front of the socket queue.
     pub async fn with_history<H: SessionHost<S>, I: Isolated<Socket = S, Error = S::Error>, O>(

@@ -149,11 +149,8 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
     if ("blocked" in lookup) {
       return where((row) => row.pendingStatus === "blocked" && row.pendingBlockedReason === lookup.blocked);
     }
-    const blocked = "sizeBlocked" in lookup;
-    const { limit, exclude } = blocked ? lookup.sizeBlocked : lookup.pending;
-    const pending = where((row) => !exclude.includes(row.entryId) && (blocked
-      ? row.pendingStatus === "blocked" && (row.pendingBlockedReason ?? "file_too_large") === "file_too_large"
-      : row.pendingStatus === "pending"))
+    const { limit, exclude } = lookup.pending;
+    const pending = where((row) => !exclude.includes(row.entryId) && row.pendingStatus === "pending")
       .sort((a, b) => (a.pendingCreatedAt ?? 0) - (b.pendingCreatedAt ?? 0) ||
         (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0));
     return limit === null ? pending : pending.slice(0, limit);

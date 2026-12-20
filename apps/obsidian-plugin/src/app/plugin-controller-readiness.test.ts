@@ -143,7 +143,7 @@ describe("SynchPluginController readiness reconciliation", () => {
         }));
         if (type === "hello") {
           queueMicrotask(() => reply({ type: "hello_ack", apiVersion: "2026.12.13", cursor: 0,
-            policy: { storageLimitBytes: 1000, maxFileSizeBytes: 100 },
+            policy: { storageLimitBytes: 1000 },
             storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000 } }));
         } else if (type === "list_entry_versions") {
           pageRequested.resolve();
@@ -241,7 +241,7 @@ describe("SynchPluginController readiness reconciliation", () => {
     expect(startSync).not.toHaveBeenCalled();
   });
 
-  it("refreshes file-size blocked UI after the stored sync store is initialized", async () => {
+  it("refreshes blocked file UI after the stored sync store is initialized", async () => {
     const plugin = await createConnectedPlugin();
     mockOnlineReadinessRequests();
     mockStoredVaultStartup();
@@ -251,7 +251,7 @@ describe("SynchPluginController readiness reconciliation", () => {
     await controller.ensureAutoSyncState();
 
     expect(emitUiEvent).toHaveBeenCalledWith({
-      type: "file-size-blocked-changed",
+      type: "blocked-file-changed",
     });
   });
 

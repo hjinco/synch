@@ -1,6 +1,6 @@
 //! Internal reads have a fixed result type. Only the Wasm query protocol needs JSON.
 use super::{EntryRow, Lookup, PendingRow, Record, RemoteRow, StateRow, Tables, read_checked};
-use crate::{BlockedReason, Row};
+use crate::Row;
 
 // Execution needs Tables, which also permits writes. Only the store can define
 // operations accepted by the hosts' read-only query ports.
@@ -106,9 +106,6 @@ pub fn pending() -> Pending {
         limit: None,
         exclude: vec![],
     }])
-}
-pub fn blocked(reason: BlockedReason) -> Pending {
-    Pending(vec![Lookup::Blocked(reason.as_str().into())])
 }
 pub fn all_blocked() -> Pending {
     Pending(super::blocked_lookups().collect())

@@ -23,8 +23,7 @@ macro_rules! select_record {
             scan_columns!(),
             ",
             base_path, base_revision, base_blob_id, base_hash, base_deleted,
-            pending_blocked_reason, pending_blocked_encrypted_size_bytes,
-            pending_blocked_max_file_size_bytes, base_v3,
+            pending_blocked_reason, base_v3,
             remote_path_key, local_path_key, extra FROM entries ",
             $filter
         )
@@ -145,8 +144,6 @@ fn read_record(row: &Row<'_>) -> rusqlite::Result<Record> {
         base_hash: row.get("base_hash")?,
         base_deleted: row.get("base_deleted")?,
         pending_blocked_reason: row.get("pending_blocked_reason")?,
-        pending_blocked_encrypted_size_bytes: row.get("pending_blocked_encrypted_size_bytes")?,
-        pending_blocked_max_file_size_bytes: row.get("pending_blocked_max_file_size_bytes")?,
         base_v3: revision_info(row, row.as_ref().column_index("base_v3")?)?,
         remote_path_key: row.get("remote_path_key")?,
         local_path_key: row.get("local_path_key")?,
@@ -181,18 +178,6 @@ pub(super) fn lookups(db: &Connection, lookups: &[Lookup]) -> Result<Vec<Vec<Rec
             Lookup::Blocked(reason) => (
                 select_record!("WHERE pending_status='blocked' AND pending_blocked_reason=?"),
                 vec![reason.clone().into()],
-            ),
-            Lookup::SizeBlocked { limit, exclude } => (
-                select_record!(
-                    "WHERE pending_status='blocked'
-                   AND COALESCE(pending_blocked_reason, 'file_too_large')='file_too_large'
-                   AND id NOT IN (SELECT value FROM json_each(?))
-                 ORDER BY pending_created_at, id LIMIT ?"
-                ),
-                vec![
-                    serde_json::to_string(exclude)?.into(),
-                    i64::from(*limit).into(),
-                ],
             ),
             Lookup::Pending { limit, exclude } => (
                 select_record!(
@@ -262,8 +247,6 @@ pub(super) fn put(db: &Connection, records: &[Record]) -> Result<()> {
             op,
             status,
             r.pending_blocked_reason,
-            r.pending_blocked_encrypted_size_bytes,
-            r.pending_blocked_max_file_size_bytes,
             r.pending_base_revision,
             r.pending_base_blob_id,
             r.pending_base_hash,

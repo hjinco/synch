@@ -9,9 +9,6 @@ impl RealtimeSession {
     ) -> Result<sync_runtime::push::commit::BatchReply, JsValue> {
         crate::local::decode(self.0.commit_v3(items).await?)
     }
-    pub(crate) fn file_limit(&self) -> u64 {
-        self.0.file_limit()
-    }
     pub(crate) fn status(&self) -> Result<JsValue, JsValue> {
         encode(&self.0.storage())
     }

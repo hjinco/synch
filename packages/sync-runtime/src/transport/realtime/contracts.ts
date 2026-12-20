@@ -28,7 +28,6 @@ export interface SyncStorageStatus {
 
 export interface SyncPolicy {
   storageLimitBytes: number;
-  maxFileSizeBytes: number;
 }
 
 export function rejection(code: string, message: string) {

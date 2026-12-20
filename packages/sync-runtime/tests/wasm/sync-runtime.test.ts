@@ -649,13 +649,12 @@ describe("SyncRuntime", () => {
     syncRuntime.stopAutoSync();
   });
 
-  it("decodes blocked file sizes and nullable path warnings", async ({ store }) => {
+  it("decodes local and remote path warnings", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     vault.seedText("note.md", "body");
     await queueMutation(store, {
-      entryId: "entry-large", path: "Folder/large.md", hash: "hash-large", blobId: "large", mutationId: "large",
-      status: "blocked", blockedReason: "file_too_large",
-      blockedEncryptedSizeBytes: 12_400_000, blockedMaxFileSizeBytes: 10_000_000,
+      entryId: "entry-large", path: "Folder/bad:name.md", hash: "hash-large", blobId: "large", mutationId: "large",
+      status: "blocked", blockedReason: "incompatible_path",
     });
     await applyRemoteState(store, {
       entryId: "remote-only",
@@ -671,16 +670,12 @@ describe("SyncRuntime", () => {
 
     await expect(syncRuntime.listBlockedSyncFiles()).resolves.toEqual([
       {
-        path: "Folder/large.md",
-        reason: "file_too_large",
-        encryptedSizeBytes: 12_400_000,
-        maxFileSizeBytes: 10_000_000,
+        path: "Folder/bad:name.md",
+        reason: "incompatible_path",
       },
       {
         path: "remote:only.md",
         reason: "incompatible_path",
-        encryptedSizeBytes: null,
-        maxFileSizeBytes: null,
       },
     ]);
   });

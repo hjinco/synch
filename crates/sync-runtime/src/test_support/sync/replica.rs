@@ -353,7 +353,7 @@ fn a_failed_write_can_replay_the_same_page_from_the_previous_cursor() {
 
 #[test]
 fn pending_and_blocked_edits_reject_before_opening_a_socket() {
-    for reason in [None, Some("file_too_large"), Some("incompatible_path")] {
+    for reason in [None, Some("incompatible_path")] {
         let d = Device::new(Vault::record_plans(vec![]), 0);
         d.vault.disk.edit("a", "a.md", "local", 0);
         if let Some(reason) = reason {

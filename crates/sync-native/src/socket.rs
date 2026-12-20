@@ -342,9 +342,6 @@ impl Socket {
     pub async fn commit_v3(&self, batch: &[realtime::V3Mutation<'_>]) -> Result<Value> {
         self.0.commit_v3(batch).await
     }
-    pub fn file_limit(&self) -> u64 {
-        self.0.file_limit()
-    }
     pub fn policy(&self) -> realtime::Policy {
         self.0.policy()
     }

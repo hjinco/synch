@@ -24,7 +24,6 @@ pub(crate) trait Policy<E>: FilePolicy<E> {
 
 pub(crate) struct Batch<'a, E> {
     pub protocol: SyncProtocol,
-    pub max_file_size_bytes: u64,
     pub report: &'a dyn Fn(crate::Progress) -> Result<(), E>,
     pub priority: Vec<String>,
     pub workers: Option<usize>,

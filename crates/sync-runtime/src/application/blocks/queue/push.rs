@@ -30,7 +30,6 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         let mut skip = HashSet::new();
         let mut claims = None;
         let mut priority = priority.into_iter();
-        let mut size_blocks = false;
         'drain: loop {
             self.check()?;
             if should_yield() {
@@ -41,24 +40,14 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             let regular = lookups.is_empty();
             if regular {
                 let exclude = skip.iter().cloned().collect();
-                lookups.push(if size_blocks {
-                    Lookup::SizeBlocked {
-                        limit: PAGE as u32,
-                        exclude,
-                    }
-                } else {
-                    Lookup::Pending {
-                        limit: Some(PAGE as u32),
-                        exclude,
-                    }
+                lookups.push(Lookup::Pending {
+                    limit: Some(PAGE as u32),
+                    exclude,
                 });
             }
             let Some(edits) = self.pending(&lookups, &mut skip, &mut claims).await? else {
                 if regular {
-                    if size_blocks {
-                        break;
-                    }
-                    size_blocks = true;
+                    break;
                 }
                 continue;
             };
@@ -251,9 +240,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             // remote marker yet. Keep its intent and drain other files.
             let local = state.local.as_ref().and_then(|l| l.path.as_deref());
             let pending = state.dirty.as_ref().unwrap();
-            // Some old size warnings predate portable path checks. They
-            // cannot authorize a write or stop a later eligible entry.
-            let incompatible = pending.blocked.is_some()
+            // Old pending edits may predate portable path checks.
+            let incompatible = pending.v3.is_none()
+                && pending.op == Operation::Upsert
                 && [local, state.base.path.as_deref()]
                     .into_iter()
                     .flatten()

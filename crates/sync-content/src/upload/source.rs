@@ -23,14 +23,8 @@ pub enum SourceData<B> {
 }
 
 pub(super) enum Snapshot<B> {
-    Verified {
-        bytes: Option<B>,
-        sizes: WholeV2Sizes,
-    },
-    Changed {
-        hash: String,
-        sizes: WholeV2Sizes,
-    },
+    Verified { bytes: Option<B> },
+    Changed { hash: String, sizes: WholeV2Sizes },
 }
 
 impl<R> ContentSource<'_, R> {
@@ -88,7 +82,7 @@ impl<R> ContentSource<'_, R> {
             })
             .await?;
         Ok(if hash == self.expected_hash {
-            Snapshot::Verified { bytes, sizes }
+            Snapshot::Verified { bytes }
         } else {
             Snapshot::Changed { hash, sizes }
         })
