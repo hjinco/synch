@@ -85,10 +85,38 @@ describe("SynchSettingTab remote vault settings", () => {
 
     expect(getSettingNames()).toContain(t("vault.manage"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
+    expect(buttonTexts()).toContain(t("sharing.title"));
     expect(buttonTexts()).toContain(t("vault.manageRemote"));
     expect(buttonTexts()).toContain(t("sync.disconnect"));
     expect(getSettingNames()).toContain(t("deleted.header"));
     expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
+  });
+
+  it.each([
+    ["free", "https://api.synch.run", false],
+    ["starter", "https://api.synch.run", true],
+    ["plus", "https://api.synch.run", true],
+    ["free", "https://self-hosted.example", false],
+  ] as const)("always shows Vault sharing for %s plan on %s", async (planId, apiBaseUrl, active) => {
+    const openVaultSharing = vi.fn(async () => {});
+    openConnectedSettingsTab({
+      getApiBaseUrl: () => apiBaseUrl,
+      getSubscriptionStatus: () => ({
+        state: "loaded",
+        planId,
+        billingInterval: active ? "monthly" : null,
+        active,
+        status: active ? "active" : "none",
+        cancelAtPeriodEnd: false,
+        periodEnd: null,
+      }),
+      openVaultSharing,
+    });
+
+    const sharingButton = findButton(t("sharing.title"));
+    expect(sharingButton).toBeDefined();
+    await sharingButton!.click();
+    expect(openVaultSharing).toHaveBeenCalledTimes(1);
   });
 
   it("shows an empty deleted files modal", async () => {

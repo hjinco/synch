@@ -271,6 +271,7 @@ export class MockProgressBarComponent {
 export class MockDropdownComponent {
   options = new Map<string, string>();
   value = "";
+  disabled = false;
   private changeCallback: ((value: string) => void | Promise<void>) | null = null;
 
   addOption(value: string, display: string): this {
@@ -280,6 +281,11 @@ export class MockDropdownComponent {
 
   setValue(value: string): this {
     this.value = value;
+    return this;
+  }
+
+  setDisabled(value: boolean): this {
+    this.disabled = value;
     return this;
   }
 
