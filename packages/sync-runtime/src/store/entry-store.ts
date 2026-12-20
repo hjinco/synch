@@ -40,6 +40,31 @@ const scanFields = {
   reconcile: [...withoutPending, ...nullablePending],
 } satisfies Record<EntryScanFields, (keyof EntryRecord)[]>;
 
+// Only collapse identical live sides. Preserve malformed and partial records
+// for the full Rust decoder, including explicit null v3 fields.
+function hasPairedContent(row: EntryRecord): boolean {
+  if (typeof row.entryId !== "string" || !Number.isSafeInteger(row.remoteRevision) ||
+      row.dirty !== false || row.pendingV3 !== undefined || row.pendingBaseV3 !== undefined ||
+      row.localKnown !== true || row.remoteKnown !== true || row.localDeleted !== false || row.remoteDeleted !== false ||
+      typeof row.localPath !== "string" || row.localPath !== row.remotePath ||
+      typeof row.localHash !== "string" || row.localHash !== row.remoteHash || row.localBlobId !== row.remoteBlobId ||
+      !Number.isFinite(row.localMtime) || !Number.isFinite(row.localSize) ||
+      !Number.isFinite(row.remoteUpdatedAt) || !Number.isFinite(row.localUpdatedAt)) return false;
+  if (row.localV3 === undefined) return row.remoteV3 === undefined && row.baseV3 === undefined;
+  if (!row.localV3 || row.baseRevision !== row.remoteRevision || row.baseDeleted !== false ||
+      row.baseHash !== row.localHash || row.baseBlobId !== row.localBlobId) return false;
+  const v3 = JSON.stringify(row.localV3);
+  // A malformed value like Infinity can stringify to the legacy null sentinel.
+  return v3?.startsWith("{") && v3 === JSON.stringify(row.remoteV3) && v3 === JSON.stringify(row.baseV3);
+}
+
+function pair(row: EntryRecord) {
+  return [
+    row.entryId, row.localPath, row.remoteRevision, row.localHash, row.localBlobId,
+    row.localMtime, row.localSize, row.localUpdatedAt, row.remoteUpdatedAt, row.localV3 ?? null,
+  ];
+}
+
 /**
  * Every entry operation of a sync store, decided in Rust. A store supplies
  * indexed reads and transactions. Database stores page large scans in a single snapshot.
@@ -56,11 +81,14 @@ export abstract class EntryStore implements SyncEntryTables {
     }
   }
 
-  async scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void): Promise<void> {
+  async scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void, paired = false): Promise<void> {
     return this.forEachEntryPage((rows, total) => {
       // Keep the full projection for mixed pages, including partial edits.
       const compact = fields === "reconcile" && rows.every(row =>
         !row.dirty && nullablePending.every(key => row[key] == null));
+      if (paired && compact && rows.length && rows.every(hasPairedContent)) {
+        return visit(JSON.stringify({ paired: rows.map(pair) }), total);
+      }
       const keys = compact ? withoutPending : scanFields[fields];
       // A JSON property list also filters nested fields. Preserve complete
       // revision objects for Rust to reject unexpected or conflicting data.

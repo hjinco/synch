@@ -108,8 +108,10 @@ export type EntryScanFields = "reconcile" | "local" | "remote" | "remotePaths";
 export interface SyncEntryTables {
   readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]>;
   /** Deliver projected pages in primary key order from one snapshot with a fixed total.
-   * Call visit synchronously for each page, including one empty page for an empty snapshot. */
-  scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void): Promise<void>;
+   * Call visit synchronously for each page, including one empty page for an empty snapshot.
+   * A compatible Wasm reader can opt into paired local/remote rows for reconciliation.
+   * Stores may always send ordinary record arrays. */
+  scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void, paired?: boolean): Promise<void>;
   /**
    * Atomically read the records and blob hashes, call `decide` synchronously and apply its writes.
    * Rows follow the order of `reads`. A missing blob is `null`. Throwing from `decide` aborts.

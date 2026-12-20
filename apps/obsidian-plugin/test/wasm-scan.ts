@@ -28,11 +28,11 @@ class ScanStore extends InMemorySyncStore {
     }
   }
 
-  override scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void) {
+  override scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void, paired?: boolean) {
     return super.scanEntries(fields, (json, total) => {
       this.characters += json.length;
       visit(json, total);
-    });
+    }, paired);
   }
 }
 
