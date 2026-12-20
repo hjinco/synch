@@ -50,13 +50,14 @@ describe("vault storage usage listing", () => {
 		await statusRepo.upsert(
 			{
 				vaultId: "vault-synced",
-				healthStatus: "healthy",
+				healthStatus: "ok",
 				healthReasons: [],
 				currentCursor: 10,
 				entryCount: 42,
 				liveBlobCount: 12,
 				stagedBlobCount: 0,
 				pendingDeleteBlobCount: 0,
+				collectiblePendingDeleteBlobCount: 0,
 				storageUsedBytes: 142_000_000,
 				storageLimitBytes: 1_000_000_000,
 				activeLocalVaultCount: 1,
