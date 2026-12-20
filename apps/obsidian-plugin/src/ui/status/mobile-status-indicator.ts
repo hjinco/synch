@@ -9,6 +9,7 @@ import {
 
 export class SynchMobileStatusIndicator {
   private indicator: HTMLElement | null = null;
+  private conflictBadge: HTMLElement | null = null;
 
   constructor(
     private readonly plugin: Plugin,
@@ -29,11 +30,16 @@ export class SynchMobileStatusIndicator {
     icon.setAttribute("aria-hidden", "true");
     setIcon(icon, "triangle-alert");
     this.plugin.registerDomEvent(this.indicator, "click", () => {
+      if ((this.state.getConflictCount?.() ?? 0) > 0 && this.state.openConflictPane) {
+        void this.state.openConflictPane();
+        return;
+      }
       openSynchSettings(this.plugin);
     });
     this.plugin.register(() => {
       this.indicator?.remove();
       this.indicator = null;
+      this.conflictBadge = null;
     });
     this.refresh();
   }
@@ -43,11 +49,31 @@ export class SynchMobileStatusIndicator {
       return;
     }
 
-    const { state, hasStorageWarning } = updateStatusAttributes(this.indicator, this.state);
+    const { state, hasStorageWarning, conflictCount, hasConflicts } = updateStatusAttributes(
+      this.indicator,
+      this.state,
+    );
     const needsAttention = state === "attention_needed" || state === "update_required";
-    this.indicator.toggleClass("synch-mobile-status-indicator-hidden", !hasStorageWarning && !needsAttention);
+    this.indicator.toggleClass(
+      "synch-mobile-status-indicator-hidden",
+      !hasStorageWarning && !needsAttention && !hasConflicts,
+    );
     for (const alert of ["attention_needed", "update_required"] as const) {
-      this.indicator.toggleClass(getStatusBarStateClass(alert), !hasStorageWarning && state === alert);
+      this.indicator.toggleClass(
+        getStatusBarStateClass(alert),
+        !hasStorageWarning && state === alert,
+      );
+    }
+    if (hasConflicts) {
+      if (!this.conflictBadge) {
+        this.conflictBadge = this.indicator.createSpan({
+          cls: "synch-mobile-status-indicator-count",
+        });
+      }
+      this.conflictBadge.textContent = String(conflictCount);
+    } else if (this.conflictBadge) {
+      this.conflictBadge.remove();
+      this.conflictBadge = null;
     }
   }
 }

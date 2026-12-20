@@ -58,6 +58,11 @@ it("refreshes status indicators only for sync and storage events", () => {
   expect(desktop).toHaveBeenCalledTimes(2);
   expect(mobile).toHaveBeenCalledTimes(2);
   expect(handleUiEvent).toHaveBeenCalledTimes(3);
+
+  plugin["handleUiEvent"]({ type: "conflict-count-changed" });
+  expect(desktop).toHaveBeenCalledTimes(3);
+  expect(mobile).toHaveBeenCalledTimes(3);
+  expect(handleUiEvent).toHaveBeenLastCalledWith({ type: "conflict-count-changed" });
 });
 
 async function loadPlugin({

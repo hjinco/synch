@@ -38,6 +38,7 @@ export class SynchConflictView extends ItemView {
   private refreshTimer: number | null = null;
   private closed = false;
   private resolving = false;
+  private previewingCopyPath: string | null = null;
   private loadError: string | null = null;
 
   constructor(
@@ -162,12 +163,13 @@ export class SynchConflictView extends ItemView {
       });
     }
 
-    const refresh = header.createDiv({
+    const refresh = header.createEl("button", {
       cls: "clickable-icon synch-conflict-refresh",
-      attr: { role: "button", tabindex: "0" },
+      attr: { type: "button", "aria-label": t("refresh") },
     });
     setIcon(refresh, "refresh-cw");
     setTooltip(refresh, t("refresh"));
+    refresh.disabled = this.loading;
     refresh.toggleClass("is-disabled", this.loading);
     refresh.addEventListener("click", () => {
       if (!this.loading) void this.refresh();
@@ -184,19 +186,19 @@ export class SynchConflictView extends ItemView {
     if (!conflict.originalExists) row.addClass("is-missing-original");
 
     const top = row.createDiv({ cls: "synch-conflict-row-top" });
-    const name = top.createDiv({
+    const name = top.createEl("button", {
       text: basename(conflict.originalPath),
       cls: "synch-conflict-row-name",
-      attr: { role: "link", tabindex: "0" },
+      attr: { type: "button" },
     });
     setTooltip(name, `${t("conflict.originalPath", { path: conflict.originalPath })}\n${t("conflict.copyPath", { path: conflict.copyPath })}`);
     name.addEventListener("click", () => {
       void this.openFile(conflict.originalExists ? conflict.originalPath : conflict.copyPath);
     });
 
-    const dismiss = top.createDiv({
+    const dismiss = top.createEl("button", {
       cls: "clickable-icon synch-conflict-dismiss",
-      attr: { role: "button", tabindex: "0", "aria-label": t("conflict.dismiss") },
+      attr: { type: "button", "aria-label": t("conflict.dismiss") },
     });
     setIcon(dismiss, "x");
     setTooltip(dismiss, t("conflict.dismissHint"));
@@ -225,8 +227,16 @@ export class SynchConflictView extends ItemView {
       });
     }
 
+    const isPreviewing = this.previewingCopyPath === conflict.copyPath;
     const actions = row.createDiv({ cls: "synch-conflict-row-actions" });
-    this.addButton(actions, `${t("conflict.resolve")}…`, () => this.openPreview(conflict));
+    const resolveButton = this.addButton(
+      actions,
+      isPreviewing ? t("preview.loading") : `${t("conflict.resolve")}…`,
+      () => this.openPreview(conflict),
+    );
+    if (isPreviewing) {
+      resolveButton.disabled = true;
+    }
   }
 
   private addButton(
@@ -238,6 +248,7 @@ export class SynchConflictView extends ItemView {
     const button = container.createEl("button", {
       text: label,
       cls: primary ? "synch-conflict-action mod-cta" : "synch-conflict-action",
+      attr: { type: "button" },
     });
     button.disabled = this.loading || this.resolving;
     button.addEventListener("click", () => {
@@ -288,8 +299,17 @@ export class SynchConflictView extends ItemView {
   }
 
   private async openPreview(conflict: SynchConflictFile): Promise<void> {
+    if (this.previewingCopyPath !== null || this.resolving) {
+      return;
+    }
+
+    this.previewingCopyPath = conflict.copyPath;
+    this.render();
     try {
       const preview = await this.controller.previewConflict(conflict.copyPath);
+      if (this.closed) {
+        return;
+      }
       new ConflictPreviewModal(this.app, {
         conflict,
         preview,
@@ -298,11 +318,20 @@ export class SynchConflictView extends ItemView {
         },
       }).open();
     } catch (error) {
-      new Notice(
-        t("conflict.resolveFailed", {
-          message: error instanceof Error ? error.message : String(error),
-        }),
-      );
+      if (!this.closed) {
+        new Notice(
+          t("conflict.resolveFailed", {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+    } finally {
+      if (this.previewingCopyPath === conflict.copyPath) {
+        this.previewingCopyPath = null;
+      }
+      if (!this.closed) {
+        this.render();
+      }
     }
   }
 }

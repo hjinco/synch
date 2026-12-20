@@ -138,4 +138,33 @@ describe("SynchMobileStatusIndicator", () => {
 
     expect(root.contains(item)).toBe(false);
   });
+
+  it("shows conflict count when unresolved conflicts exist and opens conflict pane on click", () => {
+    let conflicts = 3;
+    let openedConflicts = 0;
+    const { item, plugin, indicator } = renderIndicator({
+      getSyncState: () => "up_to_date",
+      getSyncPercent: () => 100,
+      getStorageDisplayState: () => "normal",
+      getConflictCount: () => conflicts,
+      openConflictPane: () => {
+        openedConflicts++;
+      },
+    });
+
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(false);
+    expect(item.classList).toContain("synch-status-conflicts");
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("3");
+    expect(item.querySelector(".synch-mobile-status-indicator-count")?.textContent).toBe("3");
+
+    item.click();
+    expect(openedConflicts).toBe(1);
+    expect(plugin.openedSettings).toEqual([]);
+
+    conflicts = 0;
+    indicator.refresh();
+    expect(item.classList.contains("synch-mobile-status-indicator-hidden")).toBe(true);
+    expect(item.classList).not.toContain("synch-status-conflicts");
+    expect(item.querySelector(".synch-mobile-status-indicator-count")).toBeNull();
+  });
 });

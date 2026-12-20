@@ -201,19 +201,14 @@ export class SynchPluginController implements SynchSettingsController {
     notifyError: (error, phase) => {
       this.notifyError(error, getErrorContextKeyForPhase(phase));
     },
-    notify: (message, timeout) => {
-      new Notice(message, timeout);
-    },
-    formatSyncConflictNotice: (event) => {
-      if (event.reason === "remote_path_collision" && event.conflictPath) {
-        return t("sync.pathCollision", { path: event.conflictPath });
-      }
-
-      if (event.op === "upsert" && event.conflictPath) {
-        return t("sync.conflictLocalSaved", { path: event.conflictPath });
-      }
-
-      return t("sync.conflictRemoteKept", { path: event.originalPath });
+    notify: (message, timeout) => new Notice(message, timeout),
+    formatSyncConflictNotice: (event, hideNotice) => {
+      const text = event.reason === "remote_path_collision" && event.conflictPath
+        ? t("sync.pathCollision", { path: event.conflictPath })
+        : event.op === "upsert" && event.conflictPath
+          ? t("sync.conflictLocalSaved", { path: event.conflictPath })
+          : t("sync.conflictRemoteKept", { path: event.originalPath });
+      return this.buildSyncConflictNoticeFragment(text, hideNotice);
     },
     formatRollbackDetectedNotice: (event) =>
       t("sync.rollbackDetected", { path: event.path ?? event.entryId }),
@@ -281,7 +276,12 @@ export class SynchPluginController implements SynchSettingsController {
     hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),
     refreshUi: () => this.refreshUi(),
   });
-  private readonly conflictController = new SynchConflictController({ plugin: this.plugin });
+  private readonly conflictController = new SynchConflictController({
+    plugin: this.plugin,
+    onConflictCountChange: () => {
+      this.emitUiEvent({ type: "conflict-count-changed" });
+    },
+  });
   private readonly remoteVaultController = new SynchRemoteVaultController({
     plugin: this.plugin,
     remoteVaultManager: this.remoteVaultManager,
@@ -336,6 +336,7 @@ export class SynchPluginController implements SynchSettingsController {
 
   async stop(): Promise<void> {
     this.lifetime.abort();
+    this.conflictController.dispose();
     this.vaultSettingsService.clear();
     this.subscriptionService.clearSubscriptionStatus();
     this.updateService.resetServerCompatibility();
@@ -865,7 +866,16 @@ export class SynchPluginController implements SynchSettingsController {
     await this.conflictController.openPane();
   }
 
+  getConflictCount(): number {
+    return this.conflictController.getConflictCount();
+  }
+
+  refreshConflictCount(): number {
+    return this.conflictController.refreshConflictCount();
+  }
+
   refreshConflictViews(paths?: readonly string[]): void {
+    this.conflictController.queueConflictCountRefresh(paths);
     this.conflictController.refreshViews(paths);
   }
 
@@ -959,6 +969,40 @@ export class SynchPluginController implements SynchSettingsController {
     }
 
     this.refreshUi();
+  }
+
+  private buildSyncConflictNoticeFragment(
+    text: string,
+    hideNotice?: () => void,
+  ): string | DocumentFragment {
+    if (typeof document === "undefined") {
+      return text;
+    }
+
+    const fragment = document.createDocumentFragment();
+    const container = document.createElement("div");
+    container.className = "synch-conflict-notice";
+
+    const messageEl = document.createElement("div");
+    messageEl.className = "synch-conflict-notice-message";
+    messageEl.textContent = text;
+    container.appendChild(messageEl);
+
+    const actions = document.createElement("div");
+    actions.className = "synch-conflict-notice-actions";
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "mod-cta synch-conflict-notice-button";
+    button.textContent = t("conflict.openPane");
+    button.addEventListener("click", () => {
+      hideNotice?.();
+      void this.openConflictPane();
+    });
+    actions.appendChild(button);
+    container.appendChild(actions);
+    fragment.appendChild(container);
+    return fragment;
   }
 
   private notifyError(error: unknown, contextKey: SynchErrorContextKey): void {

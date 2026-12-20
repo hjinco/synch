@@ -150,4 +150,45 @@ describe("SynchStatusBar", () => {
     expect(item.getAttribute("data-synch-sync-state")).toBe("update_required");
     expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
   });
+
+  it("shows conflict count warning and routes clicks to the conflict pane when conflicts exist", () => {
+    const plugin = createStatusPlugin();
+    let conflicts = 2;
+    let openedConflicts = 0;
+    const bar = new SynchStatusBar(plugin, {
+      getSyncState: () => "up_to_date",
+      getSyncPercent: () => 100,
+      getStorageDisplayState: () => "normal",
+      getConflictCount: () => conflicts,
+      openConflictPane: () => {
+        openedConflicts++;
+      },
+    });
+    bar.initialize();
+
+    const item = plugin.addedStatusBarItems[0];
+    expect(item.classList).toContain("synch-status-conflicts");
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("2");
+    expect(item.getAttribute("aria-label")).toBe(t("conflict.count", { count: 2 }));
+    expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
+    expect(item.querySelector(".synch-status-bar-count")?.textContent).toBe(
+      t("status.conflicts", { count: 2 }),
+    );
+
+    item.click();
+    expect(openedConflicts).toBe(1);
+    expect(plugin.openedSettings).toEqual([]);
+
+    conflicts = 0;
+    bar.refresh();
+    expect(item.classList).not.toContain("synch-status-conflicts");
+    expect(item.getAttribute("data-synch-conflict-count")).toBe("0");
+    expect(item.querySelector(".synch-status-bar-count")).toBeNull();
+    expect(item.children).toHaveLength(1);
+    expect(item.children[0].getAttribute("data-icon")).toBe("check");
+
+    item.click();
+    expect(openedConflicts).toBe(1);
+    expect(plugin.openedSettings).toEqual(["open", "synch"]);
+  });
 });

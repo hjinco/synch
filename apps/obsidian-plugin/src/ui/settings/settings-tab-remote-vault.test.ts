@@ -87,8 +87,35 @@ describe("SynchSettingTab remote vault settings", () => {
     expect(getSettingNames()).not.toContain(t("vault.setting"));
     expect(buttonTexts()).toContain(t("vault.manageRemote"));
     expect(buttonTexts()).toContain(t("sync.disconnect"));
+    expect(getSettingNames()).toContain(t("conflict.header"));
+    expect(getSettingNames()).toContain(t("version.header"));
     expect(getSettingNames()).toContain(t("deleted.header"));
+    expect(buttonTexts()).toContain(t("conflict.openPane"));
+    expect(buttonTexts()).toContain(t("vault.openVersionHistory"));
     expect(buttonTexts()).toContain(t("vault.viewDeletedFiles"));
+  });
+
+  it("opens conflict and version history panes from settings and updates conflict count live", async () => {
+    let conflictCount = 2;
+    const openConflictPane = vi.fn(async () => {});
+    const openVersionHistoryPane = vi.fn(async () => {});
+    const tab = openConnectedSettingsTab({
+      getConflictCount: () => conflictCount,
+      openConflictPane,
+      openVersionHistoryPane,
+    });
+
+    const conflictButton = findButton(t("conflict.openPane"));
+    expect(conflictButton?.buttonEl.classes).toContain("mod-cta");
+    await conflictButton?.click();
+    expect(openConflictPane).toHaveBeenCalledOnce();
+
+    await findButton(t("vault.openVersionHistory"))?.click();
+    expect(openVersionHistoryPane).toHaveBeenCalledOnce();
+
+    conflictCount = 0;
+    tab.handleUiEvent({ type: "conflict-count-changed" });
+    expect(conflictButton?.buttonEl.classes).not.toContain("mod-cta");
   });
 
   it("shows an empty deleted files modal", async () => {

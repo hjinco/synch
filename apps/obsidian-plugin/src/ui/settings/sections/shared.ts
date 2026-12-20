@@ -9,6 +9,10 @@ export interface StorageRowSettingControls {
   refreshStorageStatus(): void;
 }
 
+export interface ConflictRowSettingControls {
+  refreshConflictCount(): void;
+}
+
 export interface BlockedFileWarningControls {
   refreshBlockedFileWarning(): void;
 }

@@ -11,6 +11,7 @@ import {
   type SynchSettingDefinitionsHost,
 } from "./setting-definitions";
 import type {
+  ConflictRowSettingControls,
   StorageRowSettingControls,
   SyncRowSettingControls,
 } from "./sections";
@@ -19,6 +20,7 @@ export class SynchSettingTab extends PluginSettingTab {
   private readonly manifest: Plugin["manifest"];
   private syncRowControls: SyncRowSettingControls | null = null;
   private storageRowControls: StorageRowSettingControls | null = null;
+  private conflictRowControls: ConflictRowSettingControls | null = null;
   private serverVersion = new ServerVersionRow();
   private showSelfHostedServerUrl: boolean | null = null;
 
@@ -38,6 +40,7 @@ export class SynchSettingTab extends PluginSettingTab {
     // their controls from their render callbacks.
     this.syncRowControls = null;
     this.storageRowControls = null;
+    this.conflictRowControls = null;
     return buildSynchSettingDefinitions(this.createDefinitionsHost());
   }
 
@@ -80,12 +83,16 @@ export class SynchSettingTab extends PluginSettingTab {
       case "blocked-file-changed":
         this.refreshBlockedFileWarning();
         return;
+      case "conflict-count-changed":
+        this.conflictRowControls?.refreshConflictCount();
+        return;
     }
   }
 
   hide(): void {
     this.syncRowControls = null;
     this.storageRowControls = null;
+    this.conflictRowControls = null;
     this.serverVersion = new ServerVersionRow();
     super.hide();
   }
@@ -106,6 +113,9 @@ export class SynchSettingTab extends PluginSettingTab {
       },
       setStorageRowControls: (controls) => {
         this.storageRowControls = controls;
+      },
+      setConflictRowControls: (controls) => {
+        this.conflictRowControls = controls;
       },
     };
   }

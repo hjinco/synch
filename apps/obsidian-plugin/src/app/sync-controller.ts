@@ -47,6 +47,8 @@ import { createObsidianSyncRuntime, type ObsidianSyncRuntimeDeps } from "../adap
 import type { PresenceRelay } from "../ui/presence/presence-relay";
 import type { SynchPluginUpdateService } from "./update-service";
 
+const SYNC_CONFLICT_NOTICE_TIMEOUT_MS = 10_000;
+
 export interface SyncControllerDeps {
   plugin: Plugin;
   runtime: Pick<ObsidianSyncRuntimeDeps,
@@ -58,13 +60,16 @@ export interface SyncControllerDeps {
   hasAuthenticatedSession: () => boolean;
   diagnostics: SyncDiagnostics;
   notifyError: (error: unknown, phase: SyncFailurePhase) => void;
-  notify?: (message: string, timeout?: number) => void;
-  formatSyncConflictNotice?: (event: {
-    op: "upsert" | "delete";
-    reason?: "local_pending_mutation" | "remote_path_collision";
-    originalPath: string;
-    conflictPath: string | null;
-  }) => string;
+  notify?: (message: string | DocumentFragment, timeout?: number) => Notice | void;
+  formatSyncConflictNotice?: (
+    event: {
+      op: "upsert" | "delete";
+      reason?: "local_pending_mutation" | "remote_path_collision";
+      originalPath: string;
+      conflictPath: string | null;
+    },
+    hideNotice?: () => void,
+  ) => string | DocumentFragment;
   formatRollbackDetectedNotice?: (event: {
     entryId: string;
     path: string | null;
@@ -539,13 +544,12 @@ export class SyncController {
     this.deps.onStorageStatusChange?.();
   }
 
-  private notify(message: string, timeout?: number): void {
+  private notify(message: string | DocumentFragment, timeout?: number): Notice | void {
     if (this.deps.notify) {
-      this.deps.notify(message, timeout);
-      return;
+      return this.deps.notify(message, timeout);
     }
 
-    new Notice(message, timeout);
+    return new Notice(message, timeout);
   }
 
   private async handleRemoteVaultUnavailable(
@@ -565,9 +569,12 @@ export class SyncController {
     originalPath: string;
     conflictPath: string | null;
   }): void {
-    const message = this.deps.formatSyncConflictNotice?.(event);
+    let notice: Notice | null = null;
+    const message = this.deps.formatSyncConflictNotice?.(event, () => {
+      notice?.hide();
+    });
     if (message) {
-      this.notify(message);
+      notice = this.notify(message, SYNC_CONFLICT_NOTICE_TIMEOUT_MS) ?? null;
     }
   }
 
