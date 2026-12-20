@@ -6,7 +6,9 @@
   "scripts": {
     "lint": "bun lint --no-script --config .oxlintrc.json --type-aware --max-warnings=0",
     "lint:obsidian": "pnpm -C apps/obsidian-plugin lint",
+    "lint:rust": "cargo clippy --workspace --all-targets --locked -- -D warnings",
     "lint:all": "pnpm lint && pnpm lint:obsidian",
+    "fmt:rust:check": "cargo fmt --all -- --check",
     "dev:api": "pnpm --filter @synch/api dev",
     "dev:plugin": "pnpm --filter @synch/obsidian-plugin dev",
     "dev": "pnpm -r --parallel --filter @synch/api --filter @synch/obsidian-plugin run dev",

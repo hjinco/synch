@@ -3,6 +3,7 @@
 - Preserve end-to-end encryption, vault safety, and Obsidian plugin compatibility.
 - Use `pnpm` exclusively for JavaScript and TypeScript.
 - Always use `pnpm typecheck` for local type checks.
+- Check Rust formatting with `pnpm fmt:rust:check` and run Rust lints with `pnpm lint:rust`.
 - Run the full Rust suite with `pnpm test:rust` (includes doctests). For targeted tests, use `cargo nextest run --locked -p <package> [filter]`. Reserve `cargo test` for doctests (`cargo test --doc --locked`).
 - After each implementation, refactor the affected code for clarity and thoroughly test the changes, including edge cases and regressions.
 - Run sync benchmarks once at the end of a task only when changes are likely to affect sync performance through changes to algorithms, network requests, disk I/O, or concurrency. Skip when uncertain.
