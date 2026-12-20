@@ -77,7 +77,7 @@ export interface SharingStore {
 	invitation(id: string): Promise<InvitationRecord | null>;
 	createInvitation(input: CreateInvitation): Promise<InvitationRecord | null>;
 	setInvitationStatus(id: string, status: string): Promise<void>;
-	acceptInvitation(invite: InvitationRecord, userId: string): Promise<boolean>;
+	acceptInvitation(invite: InvitationRecord, userId: string): Promise<RefreshTask[] | null>;
 	ensureVaultEnrollment(vaultId: string, userId: string): Promise<void>;
 	changeOrganizationRole(organizationId: string, userId: string, role: string): Promise<void>;
 	removeOrganizationMember(organizationId: string, userId: string): Promise<void>;
@@ -86,12 +86,13 @@ export interface SharingStore {
 	createKeyRequest(request: KeyRequest): Promise<void>;
 	approveKeyRequest(id: string, approvedBy: string, envelopeJson: string): Promise<boolean>;
 	passwordWrapper(vaultId: string, userId: string): Promise<PasswordEnvelope | null>;
-	completeKeyRequest(request: KeyRequest, envelope: PasswordEnvelope): Promise<boolean>;
+	completeKeyRequest(request: KeyRequest, envelope: PasswordEnvelope): Promise<RefreshTask[] | null>;
 	audit(organizationId: string, actorId: string, action: string, targetId: string): Promise<void>;
 	claimInvitationDelivery(invite: InvitationRecord): Promise<boolean>;
 	pruneExpiredRequests(): Promise<void>;
-	refreshes(): Promise<RefreshTask[]>;
+	refreshes(organizationId?: string): Promise<RefreshTask[]>;
 	deferRefreshes(tasks: RefreshTask[]): Promise<void>;
 	accessVersions(vaultId: string): Promise<{ userId: string; accessVersion: number }[]>;
 	finishRefresh(vaultId: string, revision: string): Promise<void>;
+	finishRefreshes(tasks: RefreshTask[]): Promise<void>;
 }
