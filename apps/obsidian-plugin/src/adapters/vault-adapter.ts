@@ -220,7 +220,13 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
   }
 
   async mkdir(path: string): Promise<void> {
-    await this.plugin.app.vault.adapter.mkdir(path);
+    const adapter = this.plugin.app.vault.adapter;
+    try {
+      await adapter.mkdir(path);
+    } catch (error) {
+      // Sibling downloads can both observe a missing parent before either creates it.
+      if (await this.statKind(path) !== "folder" || await this.storedPath(path, false) !== path) throw error;
+    }
   }
 
   async writeText(path: string, content: string): Promise<void> {

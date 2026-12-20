@@ -32,6 +32,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 
 ### Synch Cloud and self-hosted servers running 2026.12.15 or later
 
+- Synch can upload and download independent notes in parallel to speed up the first sync on a device.
 - The diagnostic log now distinguishes unsupported file writes from a lack of memory for a download.
 - After a server update, Synch resumes unsent edits, renames and deletions. It also retries files blocked by the old file size limit.
 - If Obsidian closes while preparing an upload, Synch checks for your latest save when it restarts. It resumes interrupted transfers without resending blocks the server confirmed it received.

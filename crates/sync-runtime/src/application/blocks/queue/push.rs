@@ -1,6 +1,5 @@
 use super::{intent::Publication, *};
 use crate::{application::pull::PullStore, pull::PathFilter};
-use futures_util::{StreamExt, stream::FuturesUnordered};
 
 impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> Queue<'_, H, T, S> {
     pub(in crate::application::blocks) async fn push(
@@ -68,12 +67,13 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 break;
             }
             let mut heads = self.legacy_heads(&edits, cursor).await?;
+            let width = self.width();
             let mut edits = edits.iter().peekable();
             let stop = std::cell::Cell::new(false);
             while edits.peek().is_some() {
                 let mut paths = Paths::default();
-                let mut active = FuturesUnordered::new();
-                while active.len() < self.width()
+                let active = FuturesUnordered::new();
+                while active.len() < width
                     && let Some(&state) = edits.peek()
                 {
                     let p = state.dirty.as_ref().unwrap();
@@ -101,7 +101,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                     active.push(async move {
                         // Enqueuing a future does not start it. A peer may
                         // have already reported a quota or stale-base stop.
-                        if stop.get() || self.width() > 1 && should_yield() {
+                        if stop.get() || width > 1 && should_yield() {
                             stop.set(true);
                             return (p, None);
                         }
@@ -113,12 +113,12 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 }
                 // Join already admitted work after a soft stop. Only an
                 // authenticated contiguous prefix can advance the cursor.
-                while let Some((p, completed)) = active.next().await {
+                self.join_batch(&stop, active, async |(p, completed)| {
                     self.check()?;
                     let Some(completed) = completed else {
                         result.has_more = true;
                         progress.total_entries -= 1;
-                        continue;
+                        return Ok(());
                     };
                     let completed = match completed {
                         Err(e) if H::server_code(&e).as_deref() == Some("stale_revision") => {
@@ -135,20 +135,20 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                                 .await
                                 .map_err(Into::into)?
                                 .is_some_and(|r| r.has_pending());
-                            continue;
+                            return Ok(());
                         }
                         Ok(Publication::Deferred) => {
                             progress.total_entries -= 1;
-                            continue;
+                            return Ok(());
                         }
                         Err(e) if self.blocks.host.deferred_snapshot(&e) || H::journal_full(&e) => {
                             progress.total_entries -= 1;
-                            continue;
+                            return Ok(());
                         }
                         Err(e) if H::server_code(&e).as_deref() == Some("quota_exceeded") => {
                             result.stop_reason = Some(StopReason::StorageQuotaExceeded);
                             stop.set(true);
-                            continue;
+                            return Ok(());
                         }
                         Err(e) => return Err(e),
                         Ok(Publication::Stale) => {
@@ -162,7 +162,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                             // rebased rename. Resume the interrupted drain once.
                             result.has_more = true;
                             stop.set(true);
-                            continue;
+                            return Ok(());
                         }
                     };
                     checkpoint.acknowledge(seq);
@@ -180,7 +180,9 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                         // Only unresolved entries must be excluded from subsequent pages.
                         skip.remove(&p.entry_id);
                     }
-                }
+                    Ok(())
+                })
+                .await?;
                 if stop.get() {
                     break 'drain;
                 }

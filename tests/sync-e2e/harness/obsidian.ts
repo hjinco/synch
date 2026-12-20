@@ -27,7 +27,7 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
   describe.each(["desktop", "mobile"])(`Obsidian ${protocol} on %s`, platform => {
     const mobile = platform === "mobile";
     async function setup(
-      bulk?: number | "legacy",
+      bulk?: number | "legacy" | "release",
       existing?: {
         remote: Awaited<ReturnType<typeof createVault>>;
         vault?: ReturnType<typeof snapshotVault>;
@@ -37,8 +37,8 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
       const remote = existing?.remote ?? await createVault(server.baseUrl, cookie);
       const vault = existing?.vault ?? snapshotVault(mobile);
       const protectedBytes = (mobile ? 8 : 24) * MiB;
-      const budget = bulk === "legacy"
-        ? createBytesInFlightBudget(4 * MiB)
+      const budget = bulk === "legacy" || bulk === "release"
+        ? createBytesInFlightBudget((bulk === "legacy" ? 4 : mobile ? 128 : 512) * MiB)
         : createFixedBudget(mobile, undefined, {}, bulk ? { bytes: protectedBytes + bulk } : {});
       const content = new SyncContentRuntime({ byteBudget: budget });
       const store = existing?.store ?? createTestSyncStore(undefined, null);
@@ -66,6 +66,116 @@ export function obsidianSnapshots(protocol: "v2" | "v3") {
 
     const settings = ".obsidian/app.json";
     const encode = (value: string) => new TextEncoder().encode(value);
+    it.runIf(protocol === "v3")("syncs independent notes while the first commit and copy are waiting", async () => {
+      const sender = await setup("release");
+      const notes = ["a.md", "b.md", "c.md", "d.md", "e.md"];
+      const width = mobile ? 2 : 4;
+      for (const name of notes) await sender.vault.save(name, encode(name));
+      const gate = sender.device.network.holdNextCommit();
+      const push = sender.runtime.syncOnce(undefined);
+      try {
+        await expect.poll(gate.hasReached, { timeout: 5000 }).toBe(true);
+        await expect.poll(() => sender.device.network.uploads.length, { timeout: 5000 }).toBe(width);
+        expect(await sender.store.getCursor()).toBe(0);
+      } finally {
+        gate.release();
+      }
+      expect((await push).complete, String(sender.device.errors)).toBe(true);
+      expect(await sender.store.getCursor()).toBe(notes.length);
+      expect(await sender.store.listDirtyEntries()).toEqual([]);
+
+      const peer = await setup("release", { remote: sender.remote });
+      const copy = Promise.withResolvers<void>();
+      peer.vault.duringNextRead(() => copy.promise);
+      const pull = peer.runtime.pullOnlyOnce();
+      try {
+        await expect.poll(() => peer.device.network.downloads.length, { timeout: 5000 }).toBe(width);
+        expect(await peer.store.getCursor()).toBe(0);
+      } finally {
+        copy.resolve();
+      }
+      await pull;
+      expect(await peer.store.getCursor()).toBe(notes.length);
+      for (const name of notes) expect(await peer.vault.adapter.readBytes(name)).toEqual(encode(name));
+      expect(peer.device.errors).toEqual([]);
+    });
+
+    it.runIf(protocol === "v3")("finishes active uploads after a sibling fails and retries only pending notes", async () => {
+      const sender = await setup("release");
+      const width = mobile ? 2 : 4;
+      for (let i = 0; i <= width; i++) await sender.vault.save(`note-${i}.md`, encode(String(i)));
+      const http = sender.device.network.httpClient;
+      const request = http.request.bind(http);
+      const gate = Promise.withResolvers<void>();
+      let attempts = 0;
+      http.request = async input => {
+        if (input.method === "PUT" && input.body instanceof ArrayBuffer) {
+          attempts++;
+          if (attempts === 1) await gate.promise;
+          else if (attempts === 2) {
+            const json = { error: "unavailable" };
+            return { status: 503, json, text: JSON.stringify(json) };
+          }
+        }
+        return request(input);
+      };
+      const push = sender.runtime.syncOnce(undefined);
+      try {
+        await expect.poll(() => attempts, { timeout: 5000 }).toBe(width);
+      } finally {
+        gate.resolve();
+      }
+      expect((await push).complete).toBe(false);
+      expect(await sender.store.getCursor()).toBe(0);
+      expect(await sender.store.listDirtyEntries()).toHaveLength(2);
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+      expect(await sender.store.getCursor()).toBe(width + 1);
+      expect(await sender.store.listDirtyEntries()).toEqual([]);
+      expect(attempts).toBe(width + 2);
+    });
+
+    it.runIf(protocol === "v3")("waits for an active vault copy when a sibling install fails", async () => {
+      const sender = await setup("release");
+      const width = mobile ? 2 : 4;
+      const notes = Array.from({ length: width + 1 }, (_, i) => `note-${i}.md`);
+      for (const name of notes) await sender.vault.save(name, encode(name));
+      expect((await sender.runtime.syncOnce(undefined)).complete).toBe(true);
+
+      const peer = await setup("release", { remote: sender.remote });
+      const { adapter } = peer.vault;
+      const create = adapter.writeBytesIfAbsent.bind(adapter);
+      const gate = Promise.withResolvers<void>();
+      let started = false;
+      let copied = false;
+      let failed = false;
+      adapter.writeBytesIfAbsent = async (name, bytes, operation) => {
+        if (!started) {
+          started = true;
+          await gate.promise;
+          copied = await create(name, bytes, operation);
+          return copied;
+        }
+        if (!failed) {
+          failed = true;
+          throw new Error("sibling install failed");
+        }
+        return create(name, bytes, operation);
+      };
+      const pull = peer.runtime.pullOnlyOnce().catch((error: Error) => ({ error, copied }));
+      try {
+        await expect.poll(() => failed, { timeout: 5000 }).toBe(true);
+      } finally {
+        gate.resolve();
+      }
+      expect(await pull).toMatchObject({ error: { message: "sibling install failed" }, copied: true });
+      expect(peer.device.network.downloads).toHaveLength(width);
+      expect(await peer.store.getCursor()).toBe(0);
+      adapter.writeBytesIfAbsent = create;
+      await peer.runtime.pullOnlyOnce();
+      expect(await peer.store.getCursor()).toBe(notes.length);
+      for (const name of notes) expect(await adapter.readBytes(name)).toEqual(encode(name));
+    });
+
     const enabled = { enabled: true, mainSettings: true };
     async function settingsPair() {
       const sender = await setup();

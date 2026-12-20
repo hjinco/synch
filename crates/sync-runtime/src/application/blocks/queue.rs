@@ -7,6 +7,7 @@ use crate::{
     pull::{After, Request},
     scheduler::{PushResult, Stale, StopReason},
 };
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -171,18 +172,48 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: SessionStore<Error = H::Error
     // Only fan out bounded, independent content work. A rename, deletion
     // or conflict can affect multiple paths and remains an ordering barrier.
     fn width(&self) -> usize {
-        self.blocks
-            .host
-            .budget()
-            .fixed_limits()
-            .map_or(1, |limits| {
-                (limits.initial_blocks + limits.lookahead).min(PAGE as u64) as usize
-            })
+        let host = &self.blocks.host;
+        let budget = host.budget();
+        if let Some(limits) = budget.fixed_limits() {
+            return (limits.initial_blocks + limits.lookahead).min(PAGE as u64) as usize;
+        }
+        // An Obsidian snapshot holds a whole file and its bridge copy. Size
+        // the window for full direct blocks. Each attempt still reserves its
+        // actual cost, including exclusive admission for oversized files.
+        let Some(reader @ manifest::Reader::Snapshot { .. }) = host.reader() else {
+            return 1;
+        };
+        let Some(cost) = reader.reservation(sync_content::v3::MAX_BLOCK as u64, false) else {
+            return 1;
+        };
+        (budget.bulk_capacity() / cost).clamp(1, 4) as usize
     }
 
     fn check(&self) -> Result<(), H::Error> {
         self.blocks.check_generation()?;
         (self.check)()
+    }
+
+    // Dropping a future does not cancel a host copy or commit. On error,
+    // keep the locks of started operations until they settle, without
+    // starting queued peers or reporting progress past the failure.
+    async fn join_batch<F: Future>(
+        &self,
+        stop: &std::cell::Cell<bool>,
+        mut active: FuturesUnordered<F>,
+        mut complete: impl AsyncFnMut(F::Output) -> Result<(), H::Error>,
+    ) -> Result<(), H::Error> {
+        while let Some(item) = active.next().await {
+            if let Err(error) = complete(item).await {
+                stop.set(true);
+                while !active.is_empty() {
+                    self.check()?;
+                    active.next().await;
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     async fn list(&self, request: &Request, floor: u64) -> Result<Page, H::Error> {

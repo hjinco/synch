@@ -1,6 +1,5 @@
 use super::{selection::Replay, *};
 use crate::{application::pull::PullStore, pull::SelectionStore};
-use futures_util::{StreamExt, stream};
 use std::collections::BTreeMap;
 
 struct Pull {
@@ -158,15 +157,27 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
         deferred: &mut Option<u64>,
         run: &mut Pull,
     ) -> Result<(), H::Error> {
-        let mut active = stream::iter(batch.drain(..))
-            .map(|(seq, remote, target)| async move {
-                (remote.entry_id, seq, self.apply_file(remote, target).await)
-            })
-            .buffer_unordered(self.width());
-        while let Some((entry, seq, result)) = active.next().await {
-            self.applied(entry, seq, result, deferred, run)?;
+        if batch.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let stop = std::cell::Cell::new(false);
+        let active = FuturesUnordered::new();
+        for (seq, remote, target) in batch.drain(..) {
+            let stop = &stop;
+            active.push(async move {
+                if stop.get() {
+                    return None;
+                }
+                Some((remote.entry_id, seq, self.apply_file(remote, target).await))
+            });
+        }
+        self.join_batch(&stop, active, async |completed| {
+            if let Some((entry, seq, result)) = completed {
+                self.applied(entry, seq, result, deferred, run)?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     async fn pages(
@@ -270,6 +281,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             run.replay.begin(self, &entries).await?;
             self.check()?;
         }
+        let width = self.width();
         let mut batch = Vec::new();
         let mut paths = Paths::default();
         for item in entries {
@@ -388,7 +400,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 delayed.push((seq, entry.to_string()));
                 continue;
             }
-            let independent = self.width() > 1
+            let independent = width > 1
                 && record.is_none_or(|row| {
                     !row.dirty && row.base_path.as_deref() == Some(target.path.as_str())
                 });
@@ -398,7 +410,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
                 paths.add(&target.path);
             }
             batch.push((seq, remote, target));
-            if !independent || batch.len() == self.width() {
+            if !independent || batch.len() == width {
                 self.install_batch(&mut batch, deferred, run).await?;
                 paths = Paths::default();
             }

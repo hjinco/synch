@@ -13,6 +13,34 @@ function createAdapter() {
 }
 
 describe("ObsidianSyncVaultAdapter", () => {
+  it("allows sibling downloads to create the same parent folder", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    const mkdir = storage.mkdir.bind(storage);
+    vi.spyOn(storage, "mkdir")
+      .mockImplementationOnce(mkdir)
+      .mockRejectedValueOnce(new Error("Folder already exists"));
+    await Promise.all([adapter.mkdir("Notes"), adapter.mkdir("Notes")]);
+    expect(await adapter.statKind("Notes")).toBe("folder");
+  });
+
+  it("surfaces failed folder creation if the path is absent, a file or only an alias", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    await storage.write("File", "preserve me");
+    await storage.mkdir("Notes");
+    const error = new Error("Cannot create folder");
+    vi.spyOn(storage, "mkdir").mockRejectedValue(error);
+    await expect(adapter.mkdir("Missing")).rejects.toBe(error);
+    await expect(adapter.mkdir("File")).rejects.toBe(error);
+    expect(await storage.read("File")).toBe("preserve me");
+    const folder = await storage.stat("Notes");
+    vi.spyOn(storage, "exists").mockImplementation(async (path, sensitive) => !sensitive || path.endsWith("/Sub"));
+    vi.spyOn(storage, "stat").mockResolvedValue(folder);
+    await expect(adapter.mkdir("notes")).rejects.toBe(error);
+    await expect(adapter.mkdir("notes/Sub")).rejects.toBe(error);
+  });
+
   it("finds attachments on disk even when the vault index omits them", async () => {
     const { adapter } = createAdapter();
     const path = "Attachments/photo.jpg";
