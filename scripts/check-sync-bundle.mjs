@@ -26,6 +26,7 @@ const production = [
   ].map(name => "syncruntime_" + name),
 ];
 
+assert(wasmBase64.split("\n").every(line => line.length <= 4096), "Sync Wasm Base64 line exceeds 4096 characters");
 const wasm = new WebAssembly.Module(Buffer.from(wasmBase64, "base64"));
 const glue = /^(?:__wbg_(?:syncruntime|sharedbudget)_free$|__wbindgen_|__externref_|wasm_bindgen_[a-f0-9]+___convert__closures_____invoke_)/;
 const api = WebAssembly.Module.exports(wasm)

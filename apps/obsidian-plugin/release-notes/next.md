@@ -4,4 +4,6 @@
 
 ## Changed
 
+- Adjusted how Synch packages WebAssembly for Obsidian’s automated review.
+
 ## Fixed
