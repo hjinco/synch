@@ -1,7 +1,8 @@
-import { Notice, setIcon, setTooltip, Setting } from "obsidian";
+import { Notice, setIcon, Setting } from "obsidian";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
 import type { SynchBlockedSyncFile, SynchStorageDisplayState } from "../../contracts";
+import { createBlockedFileWarningButton } from "../../blocked-files/blocked-file-warning";
 import { formatStorageDescription, formatSyncDescription, getStoragePercent, shouldShowSyncSpinner } from "../format";
 import {
   BlockedFileWarningControls,
@@ -167,7 +168,8 @@ function createBlockedFileWarningControls(
   controller: SynchSettingsController,
 ): BlockedFileWarningControls {
   let run = 0;
-  let icon: HTMLElement | null = null;
+  let warningButton: HTMLButtonElement | null = null;
+  let warningStatusText: HTMLElement | null = null;
 
   async function refresh(currentRun: number): Promise<void> {
     let blockedFiles: SynchBlockedSyncFile[];
@@ -180,20 +182,26 @@ function createBlockedFileWarningControls(
       return;
     }
 
-    icon?.remove();
-    icon = null;
+    warningButton?.remove();
+    warningButton = null;
+    warningStatusText?.remove();
+    warningStatusText = null;
     if (blockedFiles.length === 0) {
       return;
     }
 
-    icon = syncSetting.descEl.createSpan({
+    const message = t("sync.incompatiblePathBlockedCount", { count: blockedFiles.length });
+    warningButton = createBlockedFileWarningButton(syncSetting.descEl, {
       cls: "synch-sync-blocked-file-warning-icon",
+      message,
+      tooltipOptions: {
+        delay: 1,
+        placement: "right",
+      },
     });
-    icon.setAttribute("aria-hidden", "true");
-    setIcon(icon, "triangle-alert");
-    setTooltip(icon, t("sync.incompatiblePathBlockedCount", { count: blockedFiles.length }), {
-      delay: 1,
-      placement: "right",
+    warningStatusText = syncSetting.descEl.createSpan({
+      cls: "synch-sr-only",
+      text: ` ${message}`,
     });
   }
 
