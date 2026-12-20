@@ -15,6 +15,10 @@ const exec = promisify(execFile);
 let bin: string;
 
 beforeAll(async () => {
+  if (process.env.SYNC_E2E_CLI_BIN) {
+    bin = process.env.SYNC_E2E_CLI_BIN;
+    return;
+  }
   await exec("cargo", ["build", "--locked", "-p", "synch-cli"], { cwd: root });
   const { stdout } = await exec("cargo", ["metadata", "--no-deps", "--format-version", "1"], { cwd: root });
   const target = (JSON.parse(stdout) as { target_directory: string }).target_directory;
