@@ -153,7 +153,7 @@ describe("RemoteVaultManager bootstrap", () => {
 
     expect(summary.vaultId).toBe("vault-remote");
     expect(summary.vaultName).toBe("Remote");
-    expect(Array.from(savedVaults.at(-1)?.remoteVaultKey ?? [])).toEqual(
+    expect(Array.from(savedVaults[savedVaults.length - 1]?.remoteVaultKey ?? [])).toEqual(
       Array.from(createdWrapper.remoteVaultKey),
     );
     expect(notify).toHaveBeenCalledWith({ type: "connected", label: "Remote" });
