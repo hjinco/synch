@@ -230,7 +230,8 @@ async fn handle(
     {
         let data = AppData::at(&directory.with_file_name("native-state"))?;
         let (replica, store) = data.connect(&directory, &base_url, &vault_id)?;
-        let access = Access::new(base_url, vault_id, replica.id().to_string(), token)?;
+        let access = Access::new(base_url, vault_id, replica.id().to_string(), token)?
+            .with_cli_version(env!("CARGO_PKG_VERSION"));
         let observations = Rc::new(Observations::default());
         let rules = FileRules {
             include_other_files: true,
