@@ -15,6 +15,11 @@ export const ja = {
     "vault.checkApproval": "承認を確認",
     "vault.requestHelp": "新しい申請が必要ですか？",
     "vault.invitedNeedsEmpty": "招待されたvaultは空のローカルvaultにのみ接続できます。新しいObsidian vaultを作成し、Synchを有効にして接続してください。",
+    "vault.nonEmptyPersonalWarning": "このローカルvaultにはすでにファイルがあります。同期を開始するとローカルファイルとリモートファイルがマージされます。接続前にローカルvaultのバックアップを作成してください。",
+    "vault.nonEmptyPersonalConfirm": "vaultをバックアップし、ローカルファイルとリモートファイルがマージされることを理解しました",
+    "sync.initialSyncBanner": "Vaultに接続しました — 同期は一時停止中です。初回同期を開始する前に、下のファイル同期ルールを確認してください。ローカルファイルはリモートファイルとマージされます。",
+    "sync.pausedBeforeInitialSync": "初回同期前に一時停止中",
+    "sync.pausedBeforeInitialSyncNamed": ({ name }: { name: string }) => `${name} に接続済み · 初回同期前に一時停止中`,
     "vault.saveAndConnect": "パスワードを保存して接続",
 
     "sharing.organization": "組織",

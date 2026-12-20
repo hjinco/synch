@@ -165,7 +165,10 @@ export class SynchPluginController implements SynchSettingsController {
       this.vaultSettingsService.clear();
       this.subscriptionService.clearSubscriptionStatus();
     },
-    onVaultUnavailable: () => this.clearStorageIssue(),
+    onVaultUnavailable: () => {
+      this.clearStorageIssue();
+      void this.clearPendingInitialSync();
+    },
     onStop: () => {
       this.vaultSettingsService.clear();
       this.subscriptionService.clearSubscriptionStatus();
@@ -203,8 +206,8 @@ export class SynchPluginController implements SynchSettingsController {
     initializeSyncStoreForActiveRemoteVault: async () => {
       await this.readinessCoordinator.initializeSyncStoreForActiveRemoteVault();
     },
-    ensureAutoSyncState: async () => {
-      await this.ensureAutoSyncState();
+    pauseSyncForInitialSetup: async () => {
+      await this.pauseSyncForInitialSetup();
     },
     resetSyncConnection: async () => {
       await this.readinessCoordinator.resetSyncConnection();
@@ -353,6 +356,11 @@ export class SynchPluginController implements SynchSettingsController {
     this.authManager.cancelDeviceLogin();
   }
 
+  getRemoteVaultName(): string | null {
+    const session = this.remoteVaultManager.getActiveSession();
+    return this.vaultSettingsService.getVaultName() ?? session?.summary.vaultName ?? null;
+  }
+
   getRemoteVaultStatusLabel(): string {
     const status = this.remoteVaultManager.getRemoteVaultStatus();
     return status.state === "loaded" ? status.label : formatRemoteVaultStatusLabel(status);
@@ -450,8 +458,34 @@ export class SynchPluginController implements SynchSettingsController {
     return this.application.isSyncEnabled();
   }
 
+  isPendingInitialSync(): boolean {
+    return this.settingsStore.getSnapshot().pendingInitialSync && !this.isSyncEnabled();
+  }
+
   hasUnsavedPause(): boolean {
     return this.pauseRequested && this.settingsStore.getSnapshot().syncEnabled;
+  }
+
+  private async pauseSyncForInitialSetup(): Promise<void> {
+    this.syncEnabledRequest += 1;
+    this.pauseRequested = true;
+    this.syncController.stopAutoSyncAndMarkPaused();
+    try {
+      await this.settingsStore.updateSyncActivation({
+        syncEnabled: false,
+        pendingInitialSync: true,
+      });
+    } finally {
+      this.refreshUi();
+    }
+  }
+
+  private async clearPendingInitialSync(): Promise<void> {
+    try {
+      await this.settingsStore.updatePendingInitialSync(false);
+    } catch {
+      // Do not block disconnect or sign-out if saving settings fails.
+    }
   }
 
   private async pauseAfterSyncError(): Promise<void> {
@@ -511,7 +545,10 @@ export class SynchPluginController implements SynchSettingsController {
       this.clearSyncTokenState();
     }
 
-    const changed = await this.settingsStore.updateSyncEnabled(true);
+    const changed = await this.settingsStore.updateSyncActivation({
+      syncEnabled: true,
+      pendingInitialSync: false,
+    });
     if (request !== this.syncEnabledRequest) return;
     const resumed = changed || this.pauseRequested;
     this.pauseRequested = false;
@@ -726,6 +763,7 @@ export class SynchPluginController implements SynchSettingsController {
       this.clearSyncTokenState();
       this.remoteVaultManager.clearSession();
       await this.sessionStore.saveStoredRemoteVaultKeySecret(null);
+      await this.clearPendingInitialSync();
       await this.readinessCoordinator.resetSyncConnection();
       this.clearStorageIssue();
       this.refreshUi();
@@ -895,6 +933,7 @@ export class SynchPluginController implements SynchSettingsController {
 
   async disconnectRemoteVault(): Promise<void> {
     await this.remoteVaultController.disconnectRemoteVault();
+    await this.clearPendingInitialSync();
     this.clearStorageIssue();
   }
 
