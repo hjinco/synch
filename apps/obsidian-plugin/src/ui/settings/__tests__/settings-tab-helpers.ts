@@ -116,7 +116,7 @@ export function createSettingsTab(
     getServerCompatibilityStatus: () => ({ state: "idle" }),
     getOrganizationRole: () => "owner",
     isOrganizationRoleApiUnavailable: () => false,
-    ensureOrganizationRoleCheck: vi.fn(async () => {}),
+    ensureVaultSettings: vi.fn(async () => {}),
     getSubscriptionStatus: () => ({ state: "idle" }),
     ensureSubscriptionStatusCheck: vi.fn(async () => {}),
     retrySubscriptionStatusCheck: vi.fn(async () => {}),

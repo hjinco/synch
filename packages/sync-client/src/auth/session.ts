@@ -6,7 +6,8 @@ export type AuthReadiness =
 
 // Auth state for UI display. Label formatting lives in the host app layer.
 export type AuthStatus =
-  | { state: "signed_in"; displayName: string }
+  // null until the identity is loaded. A loaded profile can have an empty name.
+  | { state: "signed_in"; displayName: string | null }
   | { state: "pending_network" }
   | { state: "needs_relogin" }
   | { state: "not_signed_in" };

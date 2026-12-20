@@ -274,24 +274,24 @@ describe("SynchSettingTab", () => {
   });
 
   it.each([true, false])("loads the organization only when connected settings render (blocked=%s)", (blocked) => {
-    const ensureOrganizationRoleCheck = vi.fn(async () => {});
+    const ensureVaultSettings = vi.fn(async () => {});
     const tab = createConnectedSettingsTab({
-      ensureOrganizationRoleCheck,
+      ensureVaultSettings,
       getOrganizationRole: () => null,
       getServerCompatibilityStatus: () => blocked
         ? { state: "sync_unavailable", currentVersion: "1.0.0", message: t("sync.unavailable") }
         : { state: "idle" },
     });
     tab.getSettingDefinitions();
-    expect(ensureOrganizationRoleCheck).not.toHaveBeenCalled();
+    expect(ensureVaultSettings).not.toHaveBeenCalled();
     tab.open();
-    expect(ensureOrganizationRoleCheck).toHaveBeenCalledTimes(1);
+    expect(ensureVaultSettings).toHaveBeenCalledTimes(1);
   });
 
   it("skips the organization lookup until a vault is connected", () => {
-    const ensureOrganizationRoleCheck = vi.fn(async () => {});
-    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false, ensureOrganizationRoleCheck });
-    expect(ensureOrganizationRoleCheck).not.toHaveBeenCalled();
+    const ensureVaultSettings = vi.fn(async () => {});
+    openSettingsTab({ hasAuthenticatedSession: () => true, hasConnectedRemoteVault: () => false, ensureVaultSettings });
+    expect(ensureVaultSettings).not.toHaveBeenCalled();
   });
 
   it("loads the self-hosted version once per open tab and reloads it on reopen", async () => {

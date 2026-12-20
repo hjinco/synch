@@ -186,7 +186,7 @@ export function buildSynchSettingDefinitions(
       render: (setting) => {
         populateSyncPausedSetting(setting, compatibilityMessage);
         if (hasConnectedRemoteVault) {
-          void controller.ensureOrganizationRoleCheck();
+          void controller.ensureVaultSettings();
           if (serverCompatibility.state === "sync_unavailable") {
             setting.addButton(button => button
               .setButtonText(t("plugin.retryServer"))
@@ -209,7 +209,7 @@ export function buildSynchSettingDefinitions(
       name: t("sync.label"),
       aliases: [t("sync.start"), t("sync.stop"), t("sync.now"), t("sync.disconnect"), t("vault.disconnect")],
       render: (setting) => {
-        void controller.ensureOrganizationRoleCheck();
+        void controller.ensureVaultSettings();
         addVaultDisconnectButton(setting, controller, requestRefresh);
         host.setSyncRowControls(populateSyncStatusSetting(setting, controller));
       },

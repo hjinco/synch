@@ -2,7 +2,7 @@ import { OrganizationApiUnavailableError, RemoteVaultClient } from "@synch/sync-
 import { ContextRequestCache } from "./context-request-cache";
 import { defaultHttpClient } from "../adapters/http";
 
-interface OrganizationRoleServiceDeps {
+interface VaultSettingsServiceDeps {
   getRemoteVaultId(): string | null;
   getApiBaseUrl(): string;
   hasAuthenticatedSession(): boolean;
@@ -10,16 +10,16 @@ interface OrganizationRoleServiceDeps {
   refreshUi(): void;
 }
 
-interface VaultSettings {
+interface VaultSettingsSnapshot {
   vaultName: string;
   organizationId: string;
   role: string | null;
   apiUnavailable: boolean;
 }
 
-export class SynchOrganizationRoleService {
+export class SynchVaultSettingsService {
   private readonly client = new RemoteVaultClient(defaultHttpClient);
-  private settings: VaultSettings | null = null;
+  private settings: VaultSettingsSnapshot | null = null;
   private readonly cache = new ContextRequestCache({
     getContextKey: () => JSON.stringify([
       this.deps.getApiBaseUrl(),
@@ -32,7 +32,7 @@ export class SynchOrganizationRoleService {
     onSettled: () => this.deps.refreshUi(),
   });
 
-  constructor(private readonly deps: OrganizationRoleServiceDeps) {}
+  constructor(private readonly deps: VaultSettingsServiceDeps) {}
 
   clear(): void {
     this.cache.invalidate();
@@ -57,7 +57,7 @@ export class SynchOrganizationRoleService {
     return this.settings?.apiUnavailable ?? false;
   }
 
-  async ensureOrganizationRoleCheck(): Promise<void> {
+  async ensureVaultSettings(): Promise<void> {
     this.cache.syncContext();
     const vaultId = this.deps.getRemoteVaultId();
     if (!this.deps.hasAuthenticatedSession() || !vaultId) return;
@@ -69,7 +69,7 @@ export class SynchOrganizationRoleService {
   }
 
   // This lookup is for settings only. The vault list cannot authorize sync.
-  private async loadSettings(vaultId: string): Promise<VaultSettings | null> {
+  private async loadSettings(vaultId: string): Promise<VaultSettingsSnapshot | null> {
     const base = this.deps.getApiBaseUrl();
     const token = this.deps.getAuthSessionToken();
     let apiUnavailable = false;

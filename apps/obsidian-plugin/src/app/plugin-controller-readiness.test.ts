@@ -343,7 +343,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       await controller.showRemoteVaultStatus();
       expect(getNotices().at(-1)?.message).toBe(t("vault.loaded", { label: "Work" }));
       expect(request).toHaveBeenCalledTimes(2);
-      await controller.ensureOrganizationRoleCheck();
+      await controller.ensureVaultSettings();
       expect(controller.getOrganizationRole()).toBe("admin");
       request.mockClear();
       await controller.showRemoteVaultStatus();

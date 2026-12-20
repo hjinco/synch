@@ -14,9 +14,9 @@ describe("formatAuthStatusLabel", () => {
     expect(signedIn).toBe(t("auth.signedIn", { name: "user@example.com" }));
     expect(signedIn).toContain("user@example.com");
 
-    expect(
-      formatAuthStatusLabel({ state: "signed_in", displayName: "" }),
-    ).toBe(t("auth.signedInDevice"));
+    for (const displayName of [null, ""]) {
+      expect(formatAuthStatusLabel({ state: "signed_in", displayName })).toBe(t("auth.signedInDevice"));
+    }
     for (const [state, key] of [
       ["pending_network", "network.requiredDesc"],
       ["needs_relogin", "auth.signInAgain"],

@@ -25,7 +25,7 @@ export interface SynchSettingsController {
   getServerCompatibilityStatus(): SynchServerCompatibilityStatus;
   getOrganizationRole(): string | null;
   isOrganizationRoleApiUnavailable(): boolean;
-  ensureOrganizationRoleCheck(): Promise<void>;
+  ensureVaultSettings(): Promise<void>;
   getSubscriptionStatus(): SynchSubscriptionStatus;
   ensureSubscriptionStatusCheck(): Promise<void>;
   retrySubscriptionStatusCheck(): Promise<void>;
