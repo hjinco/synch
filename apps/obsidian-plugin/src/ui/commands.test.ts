@@ -1,15 +1,20 @@
-import type { Command, Plugin } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
+import type { Command } from "obsidian";
 
 import { t } from "../i18n";
 import {
-  App,
+  createMockPlugin,
   findLatestButton,
   getCreatedElementTexts,
+  getNotices,
   getOpenModals,
   resetObsidianMocks,
 } from "../test-stubs/obsidian";
-import { registerSynchAccountCommands, type SynchCommandController } from "./commands";
+import {
+  registerSynchAccountCommands,
+  registerSynchCommands,
+  type SynchCommandController,
+} from "./commands";
 
 function createCommandController(
   overrides: Partial<SynchCommandController> = {},
@@ -24,22 +29,28 @@ function createCommandController(
     disconnectRemoteVault: vi.fn(async () => {}),
     openVersionHistoryPane: vi.fn(async () => {}),
     openConflictPane: vi.fn(async () => {}),
+    openSyncLogs: vi.fn(),
+    openDeletedFiles: vi.fn(),
+    isSyncEnabled: () => true,
+    setSyncEnabled: vi.fn(async () => {}),
     syncNow: vi.fn(async () => {}),
     ...overrides,
   };
 }
 
-function registerCommands(controller: SynchCommandController): Map<string, Command> {
+function registerCommands(overrides: Partial<SynchCommandController> = {}) {
+  const plugin = createMockPlugin();
   const commands = new Map<string, Command>();
-  const plugin = {
-    app: new App(),
+  Object.assign(plugin, {
     addCommand: (command: Command) => {
       commands.set(command.id, command);
       return command;
     },
-  } as unknown as Plugin;
+  });
+  const controller = createCommandController(overrides);
+  registerSynchCommands(plugin, controller);
   registerSynchAccountCommands(plugin, controller);
-  return commands;
+  return { commands, controller };
 }
 
 describe("registerSynchAccountCommands", () => {
@@ -47,7 +58,7 @@ describe("registerSynchAccountCommands", () => {
 
   it("requires confirmation before disconnecting the vault from the command palette", async () => {
     const disconnectRemoteVault = vi.fn(async () => {});
-    const commands = registerCommands(createCommandController({ disconnectRemoteVault }));
+    const { commands } = registerCommands({ disconnectRemoteVault });
     const disconnectCommand = commands.get("disconnect-vault");
 
     const cancelRun = disconnectCommand?.callback?.();
@@ -68,7 +79,7 @@ describe("registerSynchAccountCommands", () => {
 
   it("requires a single confirmation before signing out from the command palette", async () => {
     const signOutDevice = vi.fn(async () => {});
-    const commands = registerCommands(createCommandController({ signOutDevice }));
+    const { commands } = registerCommands({ signOutDevice });
     const signOutCommand = commands.get("sign-out-on-this-device");
 
     const cancelRun = signOutCommand?.callback?.();
@@ -85,5 +96,76 @@ describe("registerSynchAccountCommands", () => {
     await confirmRun;
     expect(signOutDevice).toHaveBeenCalledTimes(1);
     expect(getOpenModals()).toHaveLength(0);
+  });
+});
+
+describe("registerSynchCommands", () => {
+  beforeEach(resetObsidianMocks);
+
+  it("registers stop-sync, start-sync, open-sync-logs, and open-deleted-files commands", () => {
+    const { commands } = registerCommands();
+
+    expect(commands.get("stop-sync")?.name).toBe(t("sync.stop"));
+    expect(commands.get("start-sync")?.name).toBe(t("sync.start"));
+    expect(commands.get("open-sync-logs")?.name).toBe(t("diagnostics.open"));
+    expect(commands.get("open-deleted-files")?.name).toBe(t("deleted.header"));
+  });
+
+  it("toggles sync pause and resume via checkCallback based on current state", async () => {
+    let enabled = true;
+    const setSyncEnabled = vi.fn(async (next: boolean) => {
+      enabled = next;
+    });
+    const { commands } = registerCommands({
+      isSyncEnabled: () => enabled,
+      setSyncEnabled,
+    });
+
+    const stopSync = commands.get("stop-sync")!;
+    const startSync = commands.get("start-sync")!;
+
+    expect(stopSync.checkCallback?.(true)).toBe(true);
+    expect(startSync.checkCallback?.(true)).toBe(false);
+    expect(setSyncEnabled).not.toHaveBeenCalled();
+
+    expect(stopSync.checkCallback?.(false)).toBe(true);
+    await Promise.resolve();
+    expect(setSyncEnabled).toHaveBeenCalledWith(false);
+
+    expect(stopSync.checkCallback?.(true)).toBe(false);
+    expect(startSync.checkCallback?.(true)).toBe(true);
+
+    expect(startSync.checkCallback?.(false)).toBe(true);
+    await Promise.resolve();
+    expect(setSyncEnabled).toHaveBeenLastCalledWith(true);
+  });
+
+  it("shows a notice if pausing or resuming sync fails from a command", async () => {
+    let enabled = true;
+    const { commands } = registerCommands({
+      isSyncEnabled: () => enabled,
+      setSyncEnabled: vi.fn(async () => {
+        throw new Error("disk full");
+      }),
+    });
+
+    commands.get("stop-sync")!.checkCallback?.(false);
+    await Promise.resolve();
+    expect(getNotices().map((notice) => notice.message)).toContain(t("sync.pauseSaveFailed"));
+
+    enabled = false;
+    commands.get("start-sync")!.checkCallback?.(false);
+    await Promise.resolve();
+    expect(getNotices().map((notice) => notice.message)).toContain(t("error.autoSyncResume"));
+  });
+
+  it("opens sync logs and deleted files modals from commands", () => {
+    const { commands, controller } = registerCommands();
+
+    commands.get("open-sync-logs")!.callback?.();
+    commands.get("open-deleted-files")!.callback?.();
+
+    expect(controller.openSyncLogs).toHaveBeenCalledTimes(1);
+    expect(controller.openDeletedFiles).toHaveBeenCalledTimes(1);
   });
 });

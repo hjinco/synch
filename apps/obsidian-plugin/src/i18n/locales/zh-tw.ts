@@ -174,6 +174,8 @@ export const zhTw = {
     "server.versionUnknown": "未知",
     "server.url": "自架伺服器 URL",
     "server.urlDesc": "輸入你自行託管的 Synch 伺服器 URL。",
+    "status.openConflicts": "開啟衝突",
+    "status.openSettings": "開啟 Synch 設定",
     "status.storageAlmostFull": "Synch 儲存空間即將用盡。",
     "storage.checking": "正在檢查儲存使用量...",
     "storage.label": "儲存空間",

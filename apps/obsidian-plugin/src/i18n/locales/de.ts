@@ -182,6 +182,8 @@ export const de = {
     "server.versionUnknown": "Unbekannt",
     "server.url": "URL des selbst gehosteten Servers",
     "server.urlDesc": "Geben Sie die URL des von Ihnen betriebenen Synch-Servers ein.",
+    "status.openConflicts": "Konflikte öffnen",
+    "status.openSettings": "Synch-Einstellungen öffnen",
     "status.storageAlmostFull": "Synch-Speicher ist fast voll.",
     "storage.checking": "Speichernutzung wird geprüft...",
     "storage.label": "Speicher",
