@@ -805,10 +805,19 @@ fn assert_held(peer: &Client, before: &StateRow) {
 fn unavailable_writer_or_merge_capacity_is_not_a_conflict() {
     for prefer in [false, true] {
         for large in [false, true] {
-            let middle = "same\n".repeat(if large { 1500 } else { 1 });
-            let base = format!("a\n{middle}c\n");
-            let local = format!("mine\n{middle}c\n");
-            let remote = format!("a\n{middle}theirs\n");
+            let (base, local, remote) = if large {
+                (
+                    "a\n".repeat(2_500),
+                    "b\n".repeat(2_500),
+                    format!("{}theirs\n", "a\n".repeat(2_499)),
+                )
+            } else {
+                (
+                    "a\nsame\nc\n".to_string(),
+                    "mine\nsame\nc\n".to_string(),
+                    "a\nsame\ntheirs\n".to_string(),
+                )
+            };
             let (sender, peer, body) = markdown_edits(base.as_bytes(), local.as_bytes());
             let server = &sender.0.server;
             peer.0.prefer_remote.set(prefer);
