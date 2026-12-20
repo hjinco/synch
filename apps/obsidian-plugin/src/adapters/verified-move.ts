@@ -1,5 +1,5 @@
 import type { DataAdapter } from "obsidian";
-import { supportsProtectedCopy } from "./replacements/host-files";
+import { copyMode } from "./replacements/host-files";
 import { copyIfAbsent, digest, ensureDirectory, StorageCheckError } from "./replacements/files";
 
 // DataAdapter.rename can overwrite its destination. Use it only for a fresh
@@ -12,7 +12,8 @@ export async function moveVerified(
   const dir = ".trash/synch-" + operation;
   const matches = async (path: string) => await digest(storage, path, limit) === hash;
   try {
-    if (signal?.aborted || !await supportsProtectedCopy(storage)) return false;
+    const mode = await copyMode(storage);
+    if (signal?.aborted || mode === "unsupported") return false;
     const starting = await storage.exists(from);
     if (starting) {
       if (to !== null && await storage.exists(to)) return false;
@@ -38,7 +39,7 @@ export async function moveVerified(
     // Keep the original for writes through handles opened before capture.
     if (to === from) {
       return !starting && allowed() && !signal?.aborted
-        && await copyIfAbsent(storage, capture, from)
+        && await copyIfAbsent(storage, capture, from, mode)
         && await matches(from) && await matches(capture);
     }
 
@@ -60,7 +61,7 @@ export async function moveVerified(
             restore = false;
             return false;
           }
-          if (!allowed() || !await copyIfAbsent(storage, capture, to)) return false;
+          if (!allowed() || !await copyIfAbsent(storage, capture, to, mode)) return false;
         }
         if (!await matches(to) || !await matches(capture)) return false;
       }
@@ -76,7 +77,7 @@ export async function moveVerified(
       throw error;
     } finally {
       if (restore && await storage.exists(capture)) {
-        if (!await storage.exists(from)) await copyIfAbsent(storage, capture, from);
+        if (!await storage.exists(from)) await copyIfAbsent(storage, capture, from, mode);
         if (captured && await storage.exists(from)) {
           // This capture no longer represents a pending move. Preserve it
           // for open handles without blocking a retry of the same revision.

@@ -72,8 +72,9 @@ export class ReplacementFiles {
 
   async publish(limit: number): Promise<boolean> {
     const { path, target } = this.record;
+    const mode = await requireCopy(this.adapter);
     this.setPhase("publishing");
-    if (!await copyIfAbsent(this.adapter, this.incoming, path)) {
+    if (!await copyIfAbsent(this.adapter, this.incoming, path, mode)) {
       this.setPhase("prepared");
       return false;
     }
@@ -98,8 +99,8 @@ export class ReplacementFiles {
       },
     }, beside, () => started);
     if (!await this.adapter.exists(conflict)) {
-      await requireCopy(this.adapter);
-      await copyIfAbsent(this.adapter, source, conflict);
+      const mode = await requireCopy(this.adapter);
+      await copyIfAbsent(this.adapter, source, conflict, mode);
     }
     if (await this.digest(conflict) !== hash || await this.digest(source) !== hash) {
       throw new Error("Could not preserve a concurrent attachment edit");
@@ -166,9 +167,9 @@ export class ReplacementFiles {
     if (live === null && phase !== "installed") {
       const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
       if (!parent || (await this.adapter.stat(parent))?.type === "folder") {
-        await requireCopy(this.adapter);
+        const mode = await requireCopy(this.adapter);
         this.setPhase("restoring");
-        const restored = await copyIfAbsent(this.adapter, this.source, path);
+        const restored = await copyIfAbsent(this.adapter, this.source, path, mode);
         live = await this.digest(path);
         if (live === null || (restored && live !== hash)) throw new Error("Incomplete attachment restore");
       }

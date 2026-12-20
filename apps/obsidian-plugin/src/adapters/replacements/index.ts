@@ -4,7 +4,7 @@ import {
   shouldSyncVaultConfigPath, vaultPathAliasKey,
 } from "@synch/sync-runtime/rules";
 import { ensureDirectory } from "./files";
-import { operationId, requireCopy, ROOT, supportsProtectedCopy } from "./host-files";
+import { copyMode, operationId, requireCopy, ROOT } from "./host-files";
 import { ReplacementFiles, type Replacement } from "./transaction";
 
 // Local to this installation of this vault, independent of login and the
@@ -184,7 +184,7 @@ export function replaceAttachment(
     const { adapter } = app.vault;
     if (policy) {
       // Conditional installs can defer this file before any live bytes move.
-      if (!await supportsProtectedCopy(adapter)) return false;
+      if (await copyMode(adapter) === "unsupported") return false;
     } else {
       await requireCopy(adapter);
     }

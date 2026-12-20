@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { DataAdapter, Stat } from "obsidian";
 import { describe, expect, it, onTestFinished, vi } from "bun:test";
 import { createTestPlugin } from "../../test-support/test-plugin";
-import { checkReplacements } from "./diagnostics";
-import { PROBES } from "./files";
+import { checkReplacements, replacementDiagnostics } from "./diagnostics";
+import { checkCopy, PROBES } from "./files";
 
 async function diskAdapter() {
   const root = await mkdtemp(join(tmpdir(), "synch-probes-"));
@@ -87,5 +87,35 @@ describe("on-device attachment checks", () => {
     expect(results.slice(1).every(r => r.expected === r.actual)).toBe(true);
     expect((await adapter.list(PROBES)).files).toEqual([]);
     expect((await adapter.list(PROBES + "/live")).files).toHaveLength(1);
+  });
+
+  it("verifies and passes the guarded fallback when native copy overwrites occupied paths", async () => {
+    const { app } = createTestPlugin();
+    const adapter = app.vault.adapter;
+    vi.spyOn(adapter, "copy").mockImplementation(async (from, to) => {
+      await adapter.writeBinary(to, await adapter.readBinary(from));
+    });
+    const results = await checkReplacements(adapter);
+    expect(results.map(r => r.actual)).toEqual(["checked", "incoming", "original", "edited"]);
+    const report = await replacementDiagnostics.run(app);
+    expect(report.every(r => r.expected === r.actual)).toBe(true);
+    expect(report[0].detail).toBe("Native copy overwrites; guarded fallback preserved existing file");
+    expect(report.slice(1).every(r => r.detail === undefined)).toBe(true);
+    expect((await adapter.list(PROBES)).files).toEqual([]);
+    expect((await adapter.list(PROBES + "/live")).files).toEqual([]);
+  });
+
+  it("reports unexpected when copy corrupts an occupied destination instead of copying source bytes", async () => {
+    const { app } = createTestPlugin();
+    const adapter = app.vault.adapter;
+    const copy = adapter.copy.bind(adapter);
+    vi.spyOn(adapter, "copy").mockImplementation(async (from, to) => {
+      if (await adapter.exists(to)) {
+        await adapter.writeBinary(to, Uint8Array.of(9, 9, 9).buffer);
+        return;
+      }
+      await copy(from, to);
+    });
+    expect(await checkCopy(adapter)).toBe("unexpected");
   });
 });

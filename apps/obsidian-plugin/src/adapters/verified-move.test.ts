@@ -2,7 +2,7 @@ import { hashBytes } from "@synch/sync-runtime/content";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { expect, it, vi } from "bun:test";
 import { createTestPlugin } from "../test-support/test-plugin";
-import { supportsProtectedCopy } from "./replacements/host-files";
+import { copyMode, supportsProtectedCopy } from "./replacements/host-files";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { moveVerified } from "./verified-move";
 
@@ -162,4 +162,39 @@ it("restores a captured local rename only to its vacant name", async () => {
   expect(await move(from)).toBe(true);
   expect(await storage.read(from)).toBe("base");
   expect(await storage.read(files[0])).toBe("base");
+});
+
+it("moves, deletes and preserves occupied paths when native copy overwrites destinations", async () => {
+  const plugin = createTestPlugin();
+  const storage = plugin.app.vault.adapter;
+  vi.spyOn(storage, "copy").mockImplementation(async (source, destination) => {
+    await storage.writeBinary(destination, await storage.readBinary(source));
+  });
+  expect(await supportsProtectedCopy(storage)).toBe(false);
+  expect(await copyMode(storage)).toBe("checked");
+
+  const base = new TextEncoder().encode("base");
+  await storage.write(from, "base");
+  const hash = await hashBytes(base);
+  const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+
+  // Move succeeds on vacant destination.
+  expect(await adapter.moveVerifiedFile(from, target, hash, 4, operation)).toBe(true);
+  expect(await storage.exists(from)).toBe(false);
+  expect(await adapter.readBytes(target)).toEqual(base);
+
+  // Occupied destination is preserved without overwriting.
+  const secondOp = crypto.randomUUID() + "-3";
+  await storage.write("other.md", "keep");
+  expect(await adapter.moveVerifiedFile(target, "other.md", hash, 4, secondOp)).toBe(false);
+  expect(await storage.read("other.md")).toBe("keep");
+  expect(await adapter.readBytes(target)).toEqual(base);
+
+  // Delete succeeds and restore refuses to overwrite a recreated source.
+  const thirdOp = crypto.randomUUID() + "-4";
+  expect(await adapter.moveVerifiedFile(target, null, hash, 4, thirdOp)).toBe(true);
+  expect(await storage.exists(target)).toBe(false);
+  await storage.write(target, "recreated");
+  expect(await adapter.moveVerifiedFile(target, target, hash, 4, thirdOp)).toBe(false);
+  expect(await storage.read(target)).toBe("recreated");
 });

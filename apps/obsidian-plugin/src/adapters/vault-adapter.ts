@@ -15,7 +15,7 @@ import {
 import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
 import { finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
 import { moveVerified } from "./verified-move";
-import { supportsProtectedCopy } from "./replacements/host-files";
+import { copyMode } from "./replacements/host-files";
 import { copyIfAbsent } from "./replacements/files";
 
 export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
@@ -294,7 +294,9 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async writeBytesIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter;
-    if (!await supportsProtectedCopy(adapter)) return false;
+    const mode = await copyMode(adapter);
+    if (mode === "unsupported") return false;
+    if (mode === "checked" && await adapter.exists(path)) return false;
     const scratch = this.stagedWritePath(operationId);
     if (await adapter.exists(scratch)) return false;
     let written = false;
@@ -313,7 +315,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       await this.writeBinary(scratch, bytes);
       written = true;
       if (!await ownsScratch() || !this.allowed(path)) return false;
-      return await copyIfAbsent(adapter, scratch, path);
+      return await copyIfAbsent(adapter, scratch, path, mode);
     } finally {
       // A failed write can leave a prefix. A later edit or a replaced file
       // cannot be identified by the scratch name alone.

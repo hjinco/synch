@@ -1,8 +1,10 @@
 import type { DataAdapter } from "obsidian";
 import { hashBytes } from "@synch/sync-runtime/content";
+import { vaultPathAliasKey } from "@synch/sync-runtime/rules";
 import { toArrayBuffer } from "@synch/vault-crypto";
 
 export const PROBES = ".synch/replacements-v1/probes";
+export type CopyMode = "protected" | "checked" | "unsupported";
 
 const storageErrors = {
   INVALID_DIRECTORY: "Cannot use the replacement directory",
@@ -15,9 +17,32 @@ export class StorageCheckError extends Error {
   }
 }
 
-export async function copyIfAbsent(adapter: DataAdapter, source: string, destination: string): Promise<boolean> {
+const copyLocks = new WeakMap<DataAdapter, Map<string, Promise<void>>>();
+
+async function withDestinationLock<T>(adapter: DataAdapter, destination: string, run: () => Promise<T>): Promise<T> {
+  const key = vaultPathAliasKey(destination);
+  let locks = copyLocks.get(adapter);
+  if (!locks) {
+    locks = new Map();
+    copyLocks.set(adapter, locks);
+  }
+  const previous = locks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => { release = resolve; });
+  const tail = previous.then(() => current);
+  locks.set(key, tail);
+  await previous;
   try {
-    // DataAdapter.copy rejects an existing destination. rename has no such contract.
+    return await run();
+  } finally {
+    release();
+    if (locks.get(key) === tail) locks.delete(key);
+  }
+}
+
+async function rawCopyIfAbsent(adapter: DataAdapter, source: string, destination: string): Promise<boolean> {
+  try {
+    // DataAdapter.copy rejects an existing destination on desktop/Android. rename has no such contract.
     await adapter.copy(source, destination);
     return true;
   } catch (error) {
@@ -27,6 +52,18 @@ export async function copyIfAbsent(adapter: DataAdapter, source: string, destina
           ("message" in error && error.message === "Destination file already exists!"))) return false;
     throw error;
   }
+}
+
+export async function copyIfAbsent(
+  adapter: DataAdapter, source: string, destination: string, mode: "protected" | "checked" = "protected",
+): Promise<boolean> {
+  if (mode === "checked") {
+    return withDestinationLock(adapter, destination, async () => {
+      if (await adapter.exists(destination)) return false;
+      return rawCopyIfAbsent(adapter, source, destination);
+    });
+  }
+  return rawCopyIfAbsent(adapter, source, destination);
 }
 
 export async function ensureDirectory(adapter: DataAdapter, root: string): Promise<void> {
@@ -140,8 +177,9 @@ export function checkCopy(adapter: DataAdapter): Promise<CopyObservation> {
         && (error.code === "ENOTSUP" || error.code === "EOPNOTSUPP" || error.code === "ENOSYS")) return "unavailable";
       throw error;
     }
-    if (await files.read(live) !== second) return "overwritten";
     if (await files.read(stage) !== first) return "unexpected";
+    const destination = await files.read(live);
+    if (destination !== second) return destination === first ? "overwritten" : "unexpected";
     return copied ? "accepted" : "protected";
   });
 }

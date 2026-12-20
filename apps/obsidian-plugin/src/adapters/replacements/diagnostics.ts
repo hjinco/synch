@@ -12,7 +12,7 @@ const expectedResults = {
 } as const;
 
 type Check = keyof typeof expectedResults;
-type Observation = CopyObservation | typeof expectedResults[Check] | "missing" | "declined" |
+type Observation = CopyObservation | typeof expectedResults[Check] | "checked" | "missing" | "declined" |
   "duplicate" | "error";
 type Step = "setup" | "copy" | "stage" | "rename" | "publish" | "recover" | "verify" | "cleanup";
 
@@ -34,10 +34,22 @@ function errorCode(error: unknown): string | undefined {
   if (error instanceof Error && error.name === "QuotaExceededError") return "QuotaExceededError";
 }
 
-async function exercise(adapter: DataAdapter, result: ReplacementCheck): Promise<Observation> {
+async function exercise(
+  adapter: DataAdapter, result: ReplacementCheck, mode: "protected" | "checked",
+): Promise<Observation> {
   if (result.check === "collision") {
     result.step = "copy";
-    return checkCopy(adapter);
+    const observed = await checkCopy(adapter);
+    if (observed !== "overwritten") return observed;
+    return withProbes(adapter, async files => {
+      const { live, stage } = files;
+      const first = await files.write(stage, crypto.getRandomValues(new Uint8Array(32)));
+      const second = await files.write(live, crypto.getRandomValues(new Uint8Array(32)));
+      const copied = await copyIfAbsent(adapter, stage, live, "checked");
+      if (await files.read(stage) !== first) return "unexpected";
+      if (await files.read(live) !== second) return "overwritten";
+      return copied ? "accepted" : "checked";
+    });
   }
   return withProbes(adapter, async files => {
     const { live, stage, source } = files;
@@ -62,7 +74,7 @@ async function exercise(adapter: DataAdapter, result: ReplacementCheck): Promise
     // the captured bytes. All inputs and outputs are synthetic.
     const publish = result.check !== "recovery" && moved === original;
     result.step = publish ? "publish" : "recover";
-    if (!await copyIfAbsent(adapter, publish ? stage : source, live)) return "declined";
+    if (!await copyIfAbsent(adapter, publish ? stage : source, live, mode)) return "declined";
     result.step = "verify";
     const hash = await files.read(live);
     if (hash === null) return "missing";
@@ -74,10 +86,12 @@ async function exercise(adapter: DataAdapter, result: ReplacementCheck): Promise
 
 async function runChecks(adapter: DataAdapter): Promise<ReplacementCheck[]> {
   const results: ReplacementCheck[] = [];
+  let mode: "protected" | "checked" = "protected";
   for (const check of Object.keys(expectedResults) as Check[]) {
     const result: ReplacementCheck = { check, expected: expectedResults[check], actual: "error", step: "setup" };
     try {
-      result.actual = await exercise(adapter, result);
+      result.actual = await exercise(adapter, result, mode);
+      if (check === "collision" && result.actual === "checked") mode = "checked";
     } catch (error) {
       if (error instanceof ProbeCleanupError) {
         result.step = "cleanup";
@@ -111,6 +125,7 @@ const names: Record<Check, string> = {
 
 const observations: Record<Observation, string> = {
   protected: "Copy refused and existing file preserved",
+  checked: "Native copy overwrites; guarded fallback preserved existing file",
   unavailable: "Could not copy to a vacant path",
   overwritten: "Existing file contents changed",
   accepted: "Copy reported success for an occupied path",
@@ -128,11 +143,16 @@ export const replacementDiagnostics: DiagnosticSuite = {
   name: "File replacement",
   async run(app) {
     const results = await checkReplacements(app.vault.adapter);
-    return results.map(({ check, expected, actual, step, code }) => ({
-      name: names[check],
-      expected: observations[expected],
-      actual: observations[actual],
-      detail: expected === actual ? undefined : [step, code].filter(Boolean).join(" · "),
-    }));
+    return results.map(({ check, expected, actual, step, code }) => {
+      const passed = expected === actual || (check === "collision" && actual === "checked");
+      return {
+        name: names[check],
+        expected: observations[expected],
+        actual: passed ? observations[expected] : observations[actual],
+        detail: passed
+          ? (actual === "checked" ? observations.checked : undefined)
+          : [step, code].filter(Boolean).join(" · "),
+      };
+    });
   },
 };

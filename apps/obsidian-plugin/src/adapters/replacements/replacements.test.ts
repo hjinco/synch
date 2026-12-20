@@ -5,7 +5,7 @@ import { createTestPlugin } from "../../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "../vault-adapter";
 import { checkReplacements } from "./diagnostics";
 import { digest, PROBES } from "./files";
-import { ROOT } from "./host-files";
+import { copyMode, ROOT, supportsProtectedCopy } from "./host-files";
 import { isInternalDelete, recentlyReplaced, recoverReplacements, replaceAttachment } from "./index";
 
 const path = "Media/test.mp4";
@@ -457,13 +457,25 @@ describe("attachment replacement", () => {
     expect(await t.host.readBytes(ROOT)).toEqual(edit);
   });
 
-  it("does not capture when no-clobber copy or durable intent storage is unavailable", async () => {
-    for (const broken of ["copy", "EEXIST", "ENOTSUP", "storage"]) {
+  it("does not capture when copy or durable intent storage is unavailable", async () => {
+    for (const broken of ["accepted", "corrupt", "EEXIST", "ENOTSUP", "storage"]) {
       const t = await setup();
-      if (broken === "copy") vi.spyOn(t.storage, "copy").mockImplementation(async (from, to) => {
-        await t.host.writeBinary(to, await t.host.readBytes(from));
-      });
-      else if (broken !== "storage") {
+      if (broken === "accepted") {
+        const copy = t.storage.copy.bind(t.storage);
+        vi.spyOn(t.storage, "copy").mockImplementation(async (from, to) => {
+          if (await t.storage.exists(to)) return;
+          await copy(from, to);
+        });
+      } else if (broken === "corrupt") {
+        const copy = t.storage.copy.bind(t.storage);
+        vi.spyOn(t.storage, "copy").mockImplementation(async (from, to) => {
+          if (await t.storage.exists(to)) {
+            await t.host.writeBinary(to, Uint8Array.of(0, 0, 0));
+            return;
+          }
+          await copy(from, to);
+        });
+      } else if (broken !== "storage") {
         vi.spyOn(t.storage, "copy").mockRejectedValue(Object.assign(new Error("unsupported"), { code: broken }));
       } else vi.spyOn(t.app, "saveLocalStorage").mockImplementation(() => {});
       const rename = vi.spyOn(t.storage, "rename");
@@ -481,6 +493,32 @@ describe("attachment replacement", () => {
       expect(rename).not.toHaveBeenCalled();
       expect(await t.host.readBytes(path)).toEqual(original);
     }
+  });
+
+  it("replaces, recovers and preserves concurrent saves when native copy overwrites occupied paths", async () => {
+    const t = await setup();
+    const host = new ObsidianSyncVaultAdapter(t.plugin, () => ({ ...DEFAULT_SYNC_FILE_RULES, includeVideos: true }));
+    vi.spyOn(t.storage, "copy").mockImplementation(async (from, to) => {
+      await t.host.writeBinary(to, await t.host.readBytes(from));
+    });
+    expect(await supportsProtectedCopy(t.storage)).toBe(false);
+    expect(await copyMode(t.storage)).toBe("checked");
+    expect(await host.replaceBinaryIfUnchanged(path, t.expected, incoming, t.id, original.length)).toBe(true);
+    expect(await host.readBytes(path)).toEqual(incoming);
+    expect(await host.interruptedWriteSize()).toBeNull();
+
+    // A save that claims the vacated destination before publish is preserved instead of overwritten.
+    const nextId = crypto.randomUUID();
+    const nextStage = ROOT + "/" + nextId + ".incoming";
+    const rename = t.storage.rename.bind(t.storage);
+    vi.spyOn(t.storage, "rename").mockImplementationOnce(async (from, to) => {
+      await rename(from, to);
+      await t.host.writeBinary(path, edit);
+    });
+    expect(await host.replaceBinaryIfUnchanged(path, t.target, original, nextId, incoming.length)).toBe(false);
+    expect(await host.readBytes(path)).toEqual(edit);
+    expect(await t.copies()).toEqual([incoming]);
+    expect(await t.storage.exists(nextStage)).toBe(false);
   });
 
   it("rejects invalid or protected recovery paths without reading the staged file", async () => {

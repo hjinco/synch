@@ -4,7 +4,7 @@ import { TFile } from "obsidian";
 import { describe, expect, it, vi } from "bun:test";
 
 import { createTestPlugin } from "../test-support/test-plugin";
-import { supportsProtectedCopy } from "./replacements/host-files";
+import { copyMode, supportsProtectedCopy } from "./replacements/host-files";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
 function createAdapter() {
@@ -231,6 +231,36 @@ describe("ObsidianSyncVaultAdapter", () => {
     await expect(adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(1, 2), "operation")).rejects.toBe(failure);
     expect(await adapter.readBytes("download.bin")).toEqual(partial);
     expect((await plugin.app.vault.adapter.list(plugin.manifest.dir!)).files).toEqual([]);
+  });
+
+  it("uses the checked fallback for writeBytesIfAbsent when native copy overwrites occupied paths", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    vi.spyOn(storage, "copy").mockImplementation(async (source, destination) => {
+      await storage.writeBinary(destination, await storage.readBinary(source));
+    });
+    expect(await supportsProtectedCopy(storage)).toBe(false);
+    expect(await copyMode(storage)).toBe("checked");
+
+    const first = Uint8Array.of(1, 2, 3);
+    const second = Uint8Array.of(4, 5, 6);
+    await adapter.writeText("occupied.md", "keep me");
+    expect(await adapter.writeBytesIfAbsent("occupied.md", first, "op-occupied")).toBe(false);
+    expect(await storage.read("occupied.md")).toBe("keep me");
+
+    // Concurrent in-process installs on the same destination serialize so only one wins.
+    const [a, b] = await Promise.all([
+      adapter.writeBytesIfAbsent("race.bin", first, "op-a"),
+      adapter.writeBytesIfAbsent("race.bin", second, "op-b"),
+    ]);
+    expect([a, b].filter(Boolean)).toHaveLength(1);
+    expect(await adapter.readBytes("race.bin")).toEqual(a ? first : second);
+    expect((await storage.list(plugin.manifest.dir!)).files).toEqual([]);
+
+    const full = Object.assign(new Error("Disk full"), { code: "ENOSPC" });
+    vi.spyOn(storage, "copy").mockRejectedValueOnce(full);
+    await expect(adapter.writeBytesIfAbsent("fail.bin", first, "op-fail")).rejects.toBe(full);
+    expect((await storage.list(plugin.manifest.dir!)).files).toEqual([]);
   });
 
   it("filters indexed snapshots in order and reads live rules after each yield", async () => {

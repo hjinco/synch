@@ -1,5 +1,5 @@
 import type { DataAdapter } from "obsidian";
-import { checkCopy, PROBES } from "./files";
+import { checkCopy, PROBES, type CopyMode } from "./files";
 
 export const ROOT = ".synch/replacements-v1/obsidian";
 export const operationId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -16,12 +16,16 @@ export function isReplacementPath(path: string): boolean {
 }
 
 // Concurrent downloads on one vault share a single probe. Retry I/O failures.
-const checked = new WeakMap<DataAdapter, Promise<boolean>>();
+const checked = new WeakMap<DataAdapter, Promise<CopyMode>>();
 
-export function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
+export function copyMode(adapter: DataAdapter): Promise<CopyMode> {
   const existing = checked.get(adapter);
   if (existing) return existing;
-  const result = checkCopy(adapter).then(observation => observation === "protected").catch(error => {
+  const result = checkCopy(adapter).then((observation): CopyMode => {
+    if (observation === "protected") return "protected";
+    if (observation === "overwritten") return "checked";
+    return "unsupported";
+  }).catch(error => {
     checked.delete(adapter);
     throw error;
   });
@@ -29,6 +33,12 @@ export function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
   return result;
 }
 
-export async function requireCopy(adapter: DataAdapter): Promise<void> {
-  if (!await supportsProtectedCopy(adapter)) throw new Error("Storage cannot safely copy a file");
+export async function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
+  return (await copyMode(adapter)) === "protected";
+}
+
+export async function requireCopy(adapter: DataAdapter): Promise<"protected" | "checked"> {
+  const mode = await copyMode(adapter);
+  if (mode === "unsupported") throw new Error("Storage cannot safely copy a file");
+  return mode;
 }
