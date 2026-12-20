@@ -3,10 +3,7 @@
 //! needs separate private storage outside the vault.
 use super::*;
 use std::num::NonZeroUsize;
-use sync_runtime::{
-    blob::VerifiedContent,
-    vault::staging::{Staging as ChunkStage, VerifiedChunk, stage_verified_chunks},
-};
+use sync_vault_io::staging::{Staging as ChunkStage, VerifiedChunk, stage_verified_chunks};
 use tempfile::{Builder, NamedTempFile};
 
 mod recovery;

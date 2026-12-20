@@ -505,7 +505,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         let prior = old.as_ref().and_then(|s| s.remote.clone());
         self.persist(old, intent.clone().into()).await?;
         if !already_installed {
-            vault::parents(writer, path).await?;
+            sync_vault_io::parents(writer, path).await?;
             self.admit(path, false).await?;
             if !self.can_install(&row, prior_length) {
                 return Ok(Installation::Deferred);

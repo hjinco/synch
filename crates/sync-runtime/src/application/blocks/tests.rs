@@ -5,7 +5,6 @@ mod pricing;
 use crate::{
     realtime::{Capabilities, Deployment},
     store::fixture::{Memory, block_on},
-    test_support::writer::MemoryWriter,
 };
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +12,7 @@ use std::{
     rc::Rc,
 };
 use sync_native::MappedCrypto;
+use sync_vault_io::test_support::MemoryWriter;
 use zeroize::Zeroizing;
 
 const PATH: &str = "notes/private.md";

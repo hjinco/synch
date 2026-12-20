@@ -110,7 +110,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
             if writer.exists(path).await? {
                 return Ok(false);
             }
-            vault::parents(writer, path).await?;
+            sync_vault_io::parents(writer, path).await?;
             let op = self.host.uuid()?;
             let journal = async {
                 self.admit(path, false).await?;

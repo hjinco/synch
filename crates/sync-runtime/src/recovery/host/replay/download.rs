@@ -138,9 +138,9 @@ impl<H: Host> DownloadIo for DownloadReplay<'_, H> {
         *self.journal.replacement.borrow_mut() = Some(replacement.clone());
         let disk = self.disk.borrow().clone();
         if check {
-            let partial = disk
-                .as_ref()
-                .is_some_and(|(_, disk)| interrupted(disk, &previous, &received));
+            let partial = disk.as_ref().is_some_and(|(_, disk)| {
+                sync_vault_io::matches_partial_write(disk, &previous, &received)
+            });
             if !partial {
                 return Ok(Repair::IndependentEdit);
             }
@@ -148,7 +148,7 @@ impl<H: Host> DownloadIo for DownloadReplay<'_, H> {
         // Decode text only after the partial-write check has ruled out an independent edit.
         let compare = match &disk {
             Some((_, disk)) if desired => {
-                crate::vault::can_replace_text(self.files.host, path, disk, &replacement)?
+                sync_vault_io::can_replace_text(self.files.host, path, disk, &replacement)?
             }
             _ => false,
         };

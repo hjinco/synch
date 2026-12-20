@@ -1,7 +1,6 @@
 use crate::coordinator::Owners;
 use crate::crypto::JsBytes;
 use std::rc::Rc;
-use sync_runtime::vault;
 use sync_runtime::{
     blob::Verified,
     operations::config::Vault,
@@ -78,13 +77,15 @@ impl Vault for Adapter {
         Ok(self.runtime.engine.event_gate())
     }
     async fn remove(&self, path: &str) -> Result<(), JsValue> {
-        vault::remove(&self.io.writer(), path).await.map(drop)
+        sync_vault_io::remove(&self.io.writer(), path)
+            .await
+            .map(drop)
     }
     async fn create(&self, path: &str, bytes: &JsBytes) -> Result<bool, JsValue> {
-        vault::create(&self.io.writer(), path, bytes, &self.io.uuid()?).await
+        sync_vault_io::create(&self.io.writer(), path, bytes, &self.io.uuid()?).await
     }
     async fn write(&self, path: &str, bytes: &JsBytes) -> Result<(), JsValue> {
-        vault::write(&self.io.writer(), path, bytes).await
+        sync_vault_io::write(&self.io.writer(), path, bytes).await
     }
     type Tables = crate::store::Tables;
     fn tables(&self) -> &Self::Tables {

@@ -2,9 +2,9 @@
 //! choose what to do. This module reads and writes the journal, the vault and
 //! the store to carry them out. File bytes stay in host buffers.
 
-use crate::vault::VaultContent;
 use sync_content::ports::Hash;
 use sync_resources::memory::Reservation;
+use sync_vault_io::VaultContent;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -12,7 +12,7 @@ use sync_platform::{Bytes, Crypto};
 
 use super::{
     CopyIo, Destination, DownloadIo, Install, JournalWrite, MergeIo, PathKind, Repair, install,
-    interrupted, replay_download, replay_merge, save_copy,
+    replay_download, replay_merge, save_copy,
 };
 use crate::{
     Operation, blob, crypto,

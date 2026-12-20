@@ -151,7 +151,7 @@ pub(crate) async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> +
     let compare = match (plan.merge_source, saved.text.as_ref()) {
         (Some(source), _) => Some(source),
         (None, Some(text))
-            if crate::vault::can_replace_text(host, path, text, content.bytes())? =>
+            if sync_vault_io::can_replace_text(host, path, text, content.bytes())? =>
         {
             Some(text)
         }

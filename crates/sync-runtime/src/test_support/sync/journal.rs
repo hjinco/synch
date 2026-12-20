@@ -1,12 +1,12 @@
 //! Paired devices keep encrypted intents across pulls. The runtime decides
 //! how to install and replay them against the same files and entry tables.
 use super::*;
-use crate::vault::VaultContent;
 use crate::{
     crypto::Cipher,
     recovery::{PathKind, host},
     test_support::TestCrypto,
 };
+use sync_vault_io::VaultContent;
 
 pub(crate) struct JournalContext<'a> {
     disk: &'a Disk,
@@ -188,7 +188,7 @@ impl host::FileIo for encrypted::Host<JournalContext<'_>> {
         // Recovery moves a partial file to a visible conflict copy. Only
         // ordinary pull moves require suppression on both paths.
         assert!(!self.exists(to).await?);
-        crate::vault::rename(&self.context.disk.writer, from, to).await
+        sync_vault_io::rename(&self.context.disk.writer, from, to).await
     }
     async fn discard_staged(&self, operation: &str) -> Result<()> {
         if self.context.disk.staged_copy.borrow().as_deref() == Some(operation) {

@@ -1,51 +1,13 @@
 //! Install verified downloads while the caller holds the application locks.
-//! Creating a file needs no local snapshot. Replacement rechecks the local
-//! file using the same reservation as the download.
-use super::{Expected, VaultContent, Writer, can_replace_text, replace};
-use crate::{blob::VerifiedContent, rules};
+use crate::{
+    Expected, VaultContent, Writer, can_replace_text, replace,
+    staging::{Publish, StagedWrite},
+};
+use sync_content::blob::VerifiedContent;
 
-pub enum Publish<'a> {
-    /// Preserve any local file that claimed the destination during staging.
-    Create(&'a str),
-    /// The caller owns the replica or has checked the v2 local snapshot.
-    Overwrite,
-}
-
-/// A single prepared write bound to its destination. Dropping it must
-/// discard temporary data. A declined create must never retry as overwrite.
-#[allow(async_fn_in_trait)]
-pub trait StagedWrite {
-    type Error;
-    async fn publish(self, mode: Publish<'_>) -> Result<bool, Self::Error>;
-}
-
-/// A whole-buffer host can defer both write primitives until installation.
-/// Keep the verified bytes borrowed and execute only the selected primitive.
-pub(crate) struct Buffered<'a, B, C, W> {
-    pub content: &'a VerifiedContent<B>,
-    pub create: C,
-    pub overwrite: W,
-}
-
-impl<'a, B, C, W, E> StagedWrite for Buffered<'a, B, C, W>
-where
-    C: AsyncFnOnce(&'a B, &str) -> Result<bool, E>,
-    W: AsyncFnOnce(&'a B) -> Result<(), E>,
-{
-    type Error = E;
-    async fn publish(self, mode: Publish<'_>) -> Result<bool, E> {
-        let bytes = self.content.bytes();
-        match mode {
-            Publish::Create(operation) => (self.create)(bytes, operation).await,
-            Publish::Overwrite => {
-                (self.overwrite)(bytes).await?;
-                Ok(true)
-            }
-        }
-    }
-}
-
-pub(crate) struct ContentInstaller<'a, W: Writer> {
+/// A verified download and its destination. Creating a file needs no local
+/// snapshot. Replacement rechecks the file using the download reservation.
+pub struct ContentInstaller<'a, W: Writer> {
     pub writer: &'a W,
     pub path: &'a str,
     pub content: &'a VerifiedContent<W::Bytes>,
@@ -72,7 +34,7 @@ impl<W: Writer> ContentInstaller<'_, W> {
         if !local.exists(self.path).await? {
             return Ok(false);
         }
-        if rules::supports_text_replacement(self.path) {
+        if sync_rules::supports_text_replacement(self.path) {
             let size = local.size(self.path).await?;
             let (hash, current) = local.verified_read(self.path, size, reservation).await?;
             if hash != expected_hash {
@@ -94,6 +56,7 @@ impl<W: Writer> ContentInstaller<'_, W> {
         staged.publish(Publish::Overwrite).await
     }
 
+    /// Only for a caller-owned replica that permits unconditional replacement.
     pub async fn write_replica(self) -> Result<bool, W::Error> {
         self.writer
             .stage_verified(self.path, self.content)
@@ -103,5 +66,5 @@ impl<W: Writer> ContentInstaller<'_, W> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

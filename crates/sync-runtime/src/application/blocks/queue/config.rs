@@ -224,7 +224,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             let applied = blocks
                 .stage(ResourceStage::ReadAndHash, async {
                     if expected.is_none() {
-                        vault::parents(blocks.host.writer(), path).await?;
+                        sync_vault_io::parents(blocks.host.writer(), path).await?;
                     }
                     let ready = async {
                         self.check()?;

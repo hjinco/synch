@@ -4,10 +4,10 @@ use super::{Host, Loaded, Payload, Prepared, PreparedSlot, RecoveryFor};
 use crate::{
     pull::{DiskExpectation, ExpectedFile, JournalPlan},
     recovery::host as recovery,
-    vault,
 };
 use std::rc::Rc;
 use sync_resources::memory::Reservation;
+use sync_vault_io::{ContentInstaller, Writer};
 
 impl<H: Host> Payload<H> {
     pub(crate) async fn journal(
@@ -110,7 +110,7 @@ impl<H: Host> PreparedSlot<H> {
     pub async fn create_conflict_copy(
         &self,
         path: &str,
-        writer: &impl vault::Writer<Bytes = H::Bytes, Error = H::Error>,
+        writer: &impl Writer<Bytes = H::Bytes, Error = H::Error>,
     ) -> Result<bool, H::Error> {
         let payload = self.payload()?;
         let bytes = payload
@@ -122,7 +122,7 @@ impl<H: Host> PreparedSlot<H> {
         payload
             .reservation
             .pin()?
-            .scope(vault::create(
+            .scope(sync_vault_io::create(
                 writer,
                 path,
                 &bytes,
@@ -134,13 +134,13 @@ impl<H: Host> PreparedSlot<H> {
         &self,
         id: &str,
         expected: &DiskExpectation,
-        writer: &impl vault::Writer<Bytes = H::Bytes, Error = H::Error>,
+        writer: &impl Writer<Bytes = H::Bytes, Error = H::Error>,
     ) -> Result<bool, H::Error> {
         use DiskExpectation::*;
         let payload = self.payload()?;
         let blob = payload.blob(id)?;
         let host = &self.content.host;
-        let installer = vault::ContentInstaller {
+        let installer = ContentInstaller {
             writer,
             path: &blob.path,
             content: &blob.content,

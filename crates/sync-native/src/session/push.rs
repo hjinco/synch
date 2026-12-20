@@ -6,7 +6,6 @@ use sync_runtime::{
     application::{TransferHost, Upload, pull::PullWorkspace},
     push::{adapter, commit, v2, workspace::Files},
     realtime::Request,
-    vault,
 };
 pub struct Push {
     policy: Policy,
@@ -29,7 +28,7 @@ impl Files for Push {
     }
     async fn copy(&self, p: &str) -> Result<String> {
         let v = &self.policy.host.vault;
-        vault::conflict_copy(
+        sync_vault_io::conflict_copy(
             v,
             p,
             crate::vault::local_time(),

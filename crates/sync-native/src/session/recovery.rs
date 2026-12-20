@@ -1,6 +1,7 @@
 use super::*;
 use chrono::{Datelike, Local, Timelike};
 use content::Io;
+use sync_content::blob::VerifiedContent;
 use sync_runtime::{
     coordinator,
     local::events::Events,
@@ -8,8 +9,9 @@ use sync_runtime::{
     pull::Check,
     recovery::{PathKind, host::*},
     store::{self, Op, read},
-    vault,
 };
+use sync_vault_io::{Expected, staging::StagedWrite};
+
 pub struct Guard<'a> {
     policy: &'a Policy,
     check: Check<'a, Error>,
@@ -107,12 +109,12 @@ impl FileIo for Recovery<'_> {
     async fn stage_verified<'a>(
         &'a self,
         path: &'a str,
-        content: &'a sync_runtime::blob::VerifiedContent<Vec<u8>>,
-    ) -> Result<impl vault::StagedWrite<Error = Error> + 'a> {
-        vault::Writer::stage_verified(&self.run.vault, path, content).await
+        content: &'a VerifiedContent<Vec<u8>>,
+    ) -> Result<impl StagedWrite<Error = Error> + 'a> {
+        sync_vault_io::Writer::stage_verified(&self.run.vault, path, content).await
     }
     async fn write_if_absent(&self, p: &str, b: &Vec<u8>, op: &str) -> Result<bool> {
-        vault::create(&self.run.vault, p, b, op).await
+        sync_vault_io::create(&self.run.vault, p, b, op).await
     }
     fn creates_atomically(&self) -> bool {
         true
@@ -123,7 +125,7 @@ impl FileIo for Recovery<'_> {
         path: &str,
         expected: &str,
         target: &str,
-        content: &sync_runtime::blob::VerifiedContent<Vec<u8>>,
+        content: &VerifiedContent<Vec<u8>>,
         _reservation: &Self::Reservation,
     ) -> Result<bool> {
         self.run
@@ -134,13 +136,13 @@ impl FileIo for Recovery<'_> {
         self.run.vault.finish_replacement(operation)
     }
     async fn replace_if_unchanged(&self, p: &str, e: &Vec<u8>, b: &Vec<u8>) -> Result<bool> {
-        vault::replace(&self.run.vault, p, vault::Expected::Bytes(e), b).await
+        sync_vault_io::replace(&self.run.vault, p, Expected::Bytes(e), b).await
     }
     async fn write(&self, p: &str, b: &Vec<u8>) -> Result<()> {
-        vault::write(&self.run.vault, p, b).await
+        sync_vault_io::write(&self.run.vault, p, b).await
     }
     async fn rename(&self, a: &str, b: &str) -> Result<()> {
-        vault::rename(&self.run.vault, a, b).await
+        sync_vault_io::rename(&self.run.vault, a, b).await
     }
     async fn discard_staged(&self, _: &str) -> Result<()> {
         Ok(())

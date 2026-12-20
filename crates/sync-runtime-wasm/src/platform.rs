@@ -190,7 +190,7 @@ impl<J: AsRef<Files>, T> ports::Stages<JsValue> for Platform<J, T> {
 }
 
 impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>, T>
-    sync_runtime::vault::VaultContent for Platform<J, T>
+    sync_vault_io::VaultContent for Platform<J, T>
 {
     type Reservation = ContentReservation;
     async fn exists(&self, path: &str) -> Result<bool, JsValue> {

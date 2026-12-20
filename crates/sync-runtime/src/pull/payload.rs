@@ -9,10 +9,10 @@ use crate::blob::WorkingBytes;
 use crate::{
     crypto,
     recovery::host::{self as recovery, MergeIntent},
-    vault::merge_working_bytes,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use sync_platform::Crypto;
+use sync_vault_io::merge_working_bytes;
 
 /// A cached encrypted blob.
 pub struct Cached<'a, B> {
@@ -23,7 +23,7 @@ pub struct Cached<'a, B> {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Host: crate::vault::VaultContent + sync_content::ports::Stages<Self::Error> {
+pub trait Host: sync_vault_io::VaultContent + sync_content::ports::Stages<Self::Error> {
     type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
 
     fn invalid(message: &str) -> Self::Error;

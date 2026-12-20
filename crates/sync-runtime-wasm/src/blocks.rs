@@ -371,7 +371,7 @@ impl blocks::Host for Direct {
         revision: sync_content::v3::Revision,
     ) -> Result<bool> {
         if let Some(path) = to {
-            sync_runtime::vault::parents(self.writer(), path).await?;
+            sync_vault_io::parents(self.writer(), path).await?;
             self.policy.check_block(path, false)?;
         }
         self.policy.check_block(from, false)?;

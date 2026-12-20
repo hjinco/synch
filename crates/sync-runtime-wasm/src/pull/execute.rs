@@ -9,7 +9,6 @@ use sync_runtime::FileStatus;
 use sync_runtime::pull::{
     Apply, Conflict, DiskExpectation, ExpectedFile, FileEvent, payload::Payload,
 };
-use sync_runtime::vault;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -46,16 +45,16 @@ impl Apply for Io {
         Primitives::hidden(self.host.as_ref(), path).await
     }
     async fn remove(&self, path: &str) -> Result<bool, JsValue> {
-        vault::remove(&Primitives::writer(self.host.as_ref()), path).await
+        sync_vault_io::remove(&Primitives::writer(self.host.as_ref()), path).await
     }
     async fn move_file(&self, from: &str, to: &str) -> Result<(), JsValue> {
-        vault::rename(&Primitives::writer(self.host.as_ref()), from, to).await
+        sync_vault_io::rename(&Primitives::writer(self.host.as_ref()), from, to).await
     }
     async fn only_child(&self, path: &str) -> Result<bool, JsValue> {
         boolean(self.host.only_child(path).await?)
     }
     async fn respell(&self, from: &str, to: &str) -> Result<(), JsValue> {
-        vault::respell(&Primitives::writer(self.host.as_ref()), from, to).await
+        sync_vault_io::respell(&Primitives::writer(self.host.as_ref()), from, to).await
     }
     async fn cleanup(&self, id: &str) -> Result<(), JsValue> {
         self.store.remove_journal(id).await
@@ -85,7 +84,7 @@ impl Apply for Io {
         self.policy.host.engine.event_gate()
     }
     fn writable(&self, path: &str) -> Result<(), JsValue> {
-        vault::writable(&Primitives::writer(self.host.as_ref()), path)
+        sync_vault_io::writable(&Primitives::writer(self.host.as_ref()), path)
     }
     fn event(&self, file: &FileEvent, status: FileStatus<'_>) -> Result<(), JsValue> {
         Primitives::download_log(self.host.as_ref()).event(file.operation, &file.path, status)

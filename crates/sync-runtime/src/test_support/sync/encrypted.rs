@@ -86,7 +86,7 @@ impl<T> ports::Stages<String> for Host<T> {
     }
 }
 
-impl<T> crate::vault::VaultContent for Host<T> {
+impl<T> sync_vault_io::VaultContent for Host<T> {
     type Reservation = encrypted::Reservation;
     async fn exists(&self, path: &str) -> Result<bool> {
         Ok(self.spellings.existing(&self.files, path).is_some())

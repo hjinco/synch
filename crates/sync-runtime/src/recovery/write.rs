@@ -1,14 +1,4 @@
-use crate::vault::{Publish, StagedWrite, matching_end};
-use sync_platform::Bytes;
-
-/// A write may truncate the destination first or overwrite a prefix in place.
-pub fn interrupted(disk: &impl Bytes, source: &impl Bytes, target: &impl Bytes) -> bool {
-    let prefix = matching_end(disk, target, 0);
-    if prefix == disk.len() {
-        return prefix < target.len();
-    }
-    prefix > 0 && disk.len() == source.len() && matching_end(disk, source, prefix) == disk.len()
-}
+use sync_vault_io::staging::{Publish, StagedWrite};
 
 pub(super) enum Install<'a> {
     Create(&'a str),
@@ -58,22 +48,6 @@ mod tests {
     use super::*;
     use futures_util::FutureExt;
     use std::cell::Cell;
-    #[test]
-    fn distinguishes_truncation_and_overwritten_prefixes_from_independent_edits() {
-        let check = |disk: &[u8]| interrupted(&disk.to_vec(), &b"abcd".to_vec(), &b"wxyz".to_vec());
-        assert!(check(b"wx"));
-        assert!(check(b"wxcd"));
-        assert!(!check(b"wxed"));
-        assert!(!check(b"wxyz"));
-        assert!(!check(b"abcd"));
-        let source = vec![1; 20_000];
-        let target = vec![2; 20_000];
-        let mut disk = source.clone();
-        disk[..9000].fill(2);
-        assert!(interrupted(&disk, &source, &target));
-        disk[19_999] = 3;
-        assert!(!interrupted(&disk, &source, &target));
-    }
 
     #[derive(Default)]
     struct File {

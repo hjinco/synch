@@ -4,7 +4,6 @@
 use crate::platform::*;
 use js_sys::{Error, Promise};
 use sync_resources::memory::Hold;
-use sync_runtime::vault;
 use sync_runtime::{
     crypto::Cipher,
     recovery::{
@@ -206,7 +205,7 @@ impl FileIo for JsRecovery<'_> {
         bytes: &JsBytes,
         operation: &str,
     ) -> Result<bool, JsValue> {
-        vault::create(
+        sync_vault_io::create(
             &Primitives::writer(self.js.as_ref()),
             path,
             bytes,
@@ -229,7 +228,7 @@ impl FileIo for JsRecovery<'_> {
         // Capture and publication run inside this grant. A queued edit can
         // grow even between the last engine hash and the adapter's rename.
         let (limit, hold) = if self.js.uses_snapshot() {
-            let size = vault::VaultContent::size(self, path).await?;
+            let size = sync_vault_io::VaultContent::size(self, path).await?;
             let source = u32::try_from(crate::local::byte_count(size)?)
                 .map_err(|_| self.changed(vec![path.into()]))?;
             let peak = source.max(content.bytes().0.length());
@@ -241,7 +240,7 @@ impl FileIo for JsRecovery<'_> {
             (None, Hold::current())
         };
         self.for_write()?;
-        vault::writable(&Primitives::writer(self.js.as_ref()), path)?;
+        sync_vault_io::writable(&Primitives::writer(self.js.as_ref()), path)?;
         let task = self.js.replace_attachment(
             operation,
             path,
@@ -266,19 +265,19 @@ impl FileIo for JsRecovery<'_> {
         expected: &JsBytes,
         bytes: &JsBytes,
     ) -> Result<bool, JsValue> {
-        vault::replace(
+        sync_vault_io::replace(
             &Primitives::writer(self.js.as_ref()),
             path,
-            vault::Expected::Bytes(expected),
+            sync_vault_io::Expected::Bytes(expected),
             bytes,
         )
         .await
     }
     async fn write(&self, path: &str, bytes: &JsBytes) -> Result<(), JsValue> {
-        vault::write(&Primitives::writer(self.js.as_ref()), path, bytes).await
+        sync_vault_io::write(&Primitives::writer(self.js.as_ref()), path, bytes).await
     }
     async fn rename(&self, from: &str, to: &str) -> Result<(), JsValue> {
-        vault::rename(&Primitives::writer(self.js.as_ref()), from, to).await
+        sync_vault_io::rename(&Primitives::writer(self.js.as_ref()), from, to).await
     }
     async fn discard_staged(&self, operation: &str) -> Result<(), JsValue> {
         wait(self.js.discard_staged(operation)).await.map(drop)

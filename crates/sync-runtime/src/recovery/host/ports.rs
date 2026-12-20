@@ -1,7 +1,7 @@
 #![allow(async_fn_in_trait)]
 use super::*;
-use crate::vault::{Buffered, StagedWrite};
 use sync_content::ports::Stages;
+use sync_vault_io::staging::{BufferedWrite, StagedWrite};
 pub trait WriteGuard<E> {
     /// Revalidate the attachment and rules immediately before each mutation.
     /// A failed replay leaves the journal available to the next attachment.
@@ -25,7 +25,7 @@ pub trait JournalIo<E, B>: WriteGuard<E> {
 }
 
 pub trait FileIo:
-    crate::vault::VaultContent + Stages<Self::Error> + WriteGuard<Self::Error>
+    sync_vault_io::VaultContent + Stages<Self::Error> + WriteGuard<Self::Error>
 {
     /// The files at `paths` changed while recovery read or wrote them.
     fn changed(&self, paths: Vec<String>) -> Self::Error;
@@ -46,7 +46,7 @@ pub trait FileIo:
     where
         Self: Sized,
     {
-        Ok(Buffered {
+        Ok(BufferedWrite {
             content,
             create: async move |bytes: &'a Self::Bytes, operation: &str| {
                 self.write_if_absent(path, bytes, operation).await

@@ -14,6 +14,7 @@ zeroize = { version = "1", features = ["serde"] }
 futures-executor = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 sync-runtime = { path = "../sync-runtime" }
+sync-vault-io = { path = "../sync-vault-io" }
 rusqlite = { version = "0.38", features = ["bundled", "fallible_uint"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }

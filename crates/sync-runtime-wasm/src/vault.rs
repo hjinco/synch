@@ -7,7 +7,7 @@ use crate::{
 };
 use js_sys::{Error, Function, JsString, Object, Promise, Reflect, Uint8Array};
 use sync_resources::memory::Hold;
-use sync_runtime::vault::{self, Expected};
+use sync_vault_io::Expected;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -52,7 +52,7 @@ pub(crate) fn decode_utf8(bytes: &JsBytes) -> Result<JsString, JsValue> {
     TextDecoder::new("utf-8", &options)?.decode(&bytes.0)
 }
 
-impl vault::Writer for Writer {
+impl sync_vault_io::Writer for Writer {
     type Error = JsValue;
     type Bytes = JsBytes;
     type Text = JsString;
@@ -175,5 +175,5 @@ pub async fn write(
     name: JsString,
     data: Uint8Array,
 ) -> Result<(), JsValue> {
-    vault::write(&writer, &crate::rules::path(&name)?, &JsBytes(data)).await
+    sync_vault_io::write(&writer, &crate::rules::path(&name)?, &JsBytes(data)).await
 }

@@ -137,7 +137,7 @@ impl workspace::Files for Disk {
         Ok(self.indexed_path(p).map(|_| p.into()))
     }
     async fn copy(&self, path: &str) -> Result<String> {
-        crate::vault::conflict_copy(&self.writer, path, TEST_TIME, "copy", async || {
+        sync_vault_io::conflict_copy(&self.writer, path, TEST_TIME, "copy", async || {
             Ok(self.writer.files.borrow()[path].clone())
         })
         .await

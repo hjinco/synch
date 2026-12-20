@@ -2,7 +2,6 @@ mod crypto;
 mod decisions;
 pub(crate) mod faults;
 pub(crate) mod sync;
-pub(crate) mod writer;
 pub(crate) use crypto::TestCrypto;
 
 use std::{

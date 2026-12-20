@@ -4,11 +4,11 @@ use sync_content::ports;
 use sync_resources::memory::{
     CiphertextCache as RetryCache, ContentReservation, Hold, Reservation,
 };
-use sync_runtime::vault::VaultContent;
 use sync_runtime::{
     pull::payload::{self, Cached},
     push::v2::payload as push,
 };
+use sync_vault_io::VaultContent;
 
 #[derive(Clone)]
 pub struct Io<C> {
@@ -63,7 +63,7 @@ impl<C> VaultContent for Io<C> {
         .map(|(hash, _)| hash)
     }
     async fn exists(&self, path: &str) -> Result<bool> {
-        sync_runtime::vault::Writer::exists(&self.run.vault, path).await
+        sync_vault_io::Writer::exists(&self.run.vault, path).await
     }
     async fn size(&self, path: &str) -> Result<f64> {
         Ok(self

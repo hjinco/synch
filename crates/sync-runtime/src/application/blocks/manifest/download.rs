@@ -142,7 +142,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         }
         intent.remote = Some(row.clone());
         if expected.is_none() {
-            vault::parents(self.host.writer(), path).await?;
+            sync_vault_io::parents(self.host.writer(), path).await?;
             self.admit(path, false).await?;
             if !self.can_install(&row, None) {
                 return Ok(Installation::Deferred);

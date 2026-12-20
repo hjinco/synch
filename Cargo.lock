@@ -1970,6 +1970,7 @@ dependencies = [
  "sync-platform",
  "sync-resources",
  "sync-runtime",
+ "sync-vault-io",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
@@ -2047,6 +2048,7 @@ dependencies = [
  "sync-protocol",
  "sync-resources",
  "sync-rules",
+ "sync-vault-io",
  "zeroize",
 ]
 
@@ -2062,8 +2064,22 @@ dependencies = [
  "sync-platform",
  "sync-resources",
  "sync-runtime",
+ "sync-vault-io",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "sync-vault-io"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "sha2",
+ "sync-content",
+ "sync-platform",
+ "sync-resources",
+ "sync-rules",
+ "zeroize",
 ]
 
 [[package]]

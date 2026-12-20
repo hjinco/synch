@@ -34,7 +34,6 @@ use crate::{
     rules,
     store::{self, BaseRow, Lookup, Op, PushWrite, RemoteRow, StateInput, StateRow, Tables},
     transport::v3::{self as http, Reply},
-    vault::{self, Writer},
 };
 use download::{Payload, Target};
 use std::fmt::Write as _;
@@ -44,6 +43,7 @@ use sync_content::{
     v3::{Block, FileDigest, Id, KeyVersion, Metadata, Revision},
 };
 use sync_platform::{Bytes, Crypto};
+use sync_vault_io::{Expected, Writer};
 
 const SLOT: u64 = 36 * 1024 * 1024;
 
@@ -58,10 +58,10 @@ pub enum Comparison<T> {
     Text(T),
 }
 impl<T> Comparison<T> {
-    fn expected<'a, B>(&'a self, bytes: &'a B) -> vault::Expected<'a, B, T> {
+    fn expected<'a, B>(&'a self, bytes: &'a B) -> Expected<'a, B, T> {
         match self {
-            Self::Bytes => vault::Expected::Bytes(bytes),
-            Self::Text(text) => vault::Expected::Text(text),
+            Self::Bytes => Expected::Bytes(bytes),
+            Self::Text(text) => Expected::Text(text),
         }
     }
 }
@@ -199,7 +199,7 @@ pub trait Host: Clone + 'static {
         };
         if writer.exists(from).await? {
             let applied = if let Some(to) = to {
-                vault::rename_if(writer, from, to, async || {
+                sync_vault_io::rename_if(writer, from, to, async || {
                     Ok(matches(from).await?
                         && !writer.exists(to).await?
                         && check(from)?
@@ -209,7 +209,7 @@ pub trait Host: Clone + 'static {
                 })
                 .await?
             } else {
-                vault::remove_if(writer, from, async || {
+                sync_vault_io::remove_if(writer, from, async || {
                     Ok(matches(from).await? && check(from)? && self.writes(from).remove)
                 })
                 .await?
@@ -450,7 +450,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>> Blocks<'_, H, T> {
         if !rules::portable(path) || rules::normalize(path) != path {
             return Err(H::invalid("Invalid block path"));
         }
-        vault::writable(self.host.writer(), path)?;
+        sync_vault_io::writable(self.host.writer(), path)?;
         self.check_generation()?;
         if self.host.session(path, upload)?.protocol != SyncProtocol::V3 {
             return Err(H::invalid("Expected v3 block session"));

@@ -1,34 +1,11 @@
 use super::*;
-use crate::{
-    blob,
-    crypto::Cipher,
-    memory::{ByteBudget, ContentReservation},
-    test_support::{TestCrypto, run_immediate as run, writer::MemoryWriter},
+use crate::test_support::{
+    MemoryWriter,
+    encrypted::{digest, verified},
+    run,
 };
-use sha2::{Digest, Sha256};
 use sync_content::ports;
-use zeroize::Zeroizing;
-
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-fn verified(body: &[u8]) -> VerifiedContent<Vec<u8>> {
-    let cipher = Cipher::new(TestCrypto::default(), Zeroizing::new(vec![7; 32]));
-    let encrypted = run(cipher.encrypt_blob(&body.to_vec(), "id")).unwrap();
-    let expected = digest(body);
-    let opened = run(blob::decrypt(
-        &cipher,
-        &encrypted,
-        "id",
-        Some(&expected),
-        str::to_owned,
-    ))
-    .unwrap();
-    let (_, verified) =
-        run(opened.verify(async |bytes| Ok((digest(&bytes), bytes)), || "mismatch")).unwrap();
-    verified
-}
+use sync_resources::memory::{ByteBudget, ContentReservation};
 
 #[test]
 fn buffered_hosts_defer_writes_and_keep_markdown_handling_at_publication() {
@@ -82,7 +59,7 @@ impl ports::Hash for Local<'_> {
 impl ports::Read for Local<'_> {
     async fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         assert!(
-            rules::supports_text_replacement(path),
+            sync_rules::supports_text_replacement(path),
             "only text comparisons need the original bytes"
         );
         self.0.read(path).await
@@ -116,7 +93,7 @@ fn binary_install_preserves_edits_made_while_staging_including_markdown_fallback
     for path in ["note.md", "attachment.bin"] {
         let grant = run(budget.request(512.)).unwrap();
         run(writer.binary(path, &b"original".to_vec())).unwrap();
-        writer.staging.close();
+        writer.pause_staging.set(true);
         let installer = ContentInstaller {
             writer: &writer,
             path,
@@ -126,7 +103,6 @@ fn binary_install_preserves_edits_made_while_staging_including_markdown_fallback
         assert!(install.as_mut().now_or_never().is_none());
         assert_eq!(writer.files.borrow()[path], b"original");
         run(writer.binary(path, &b"editor".to_vec())).unwrap();
-        writer.staging.open();
         assert_eq!(run(install), Ok(false));
         assert_eq!(writer.files.borrow()[path], b"editor");
     }
@@ -183,4 +159,43 @@ fn replacement_rechecks_the_local_hash_and_respects_a_declined_write() {
     assert_eq!(writer.text_writes.get(), 1);
 }
 
-mod chunks;
+#[test]
+fn cancellation_during_staging_never_publishes_the_download() {
+    use futures_util::FutureExt;
+
+    let writer = MemoryWriter::default();
+    let content = verified(b"download");
+    let path = "file.bin";
+    run(writer.binary(path, &b"local".to_vec())).unwrap();
+    let installer = || ContentInstaller {
+        writer: &writer,
+        path,
+        content: &content,
+    };
+    writer.pause_staging.set(true);
+    assert!(installer().write_replica().now_or_never().is_none());
+    assert_eq!(writer.files.borrow()[path], b"local");
+
+    assert_eq!(run(installer().write_replica()), Ok(true));
+    assert_eq!(writer.files.borrow()[path], b"download");
+}
+
+#[test]
+fn insufficient_memory_for_a_text_snapshot_leaves_the_file_intact() {
+    let writer = MemoryWriter::default();
+    let local = Local(&writer);
+    let path = "file.md";
+    run(writer.binary(path, &b"local".to_vec())).unwrap();
+    let budget = ByteBudget::bounded(40, str::to_owned).unwrap();
+    let grant = run(budget.request(32.)).unwrap();
+    let content = verified(b"remote");
+    let installer = ContentInstaller {
+        writer: &writer,
+        path,
+        content: &content,
+    };
+    assert!(run(installer.replace_if_unchanged(&local, &grant, &digest(b"local"))).is_err());
+    assert_eq!(writer.files.borrow()[path], b"local");
+    assert_eq!(writer.text_writes.get(), 0);
+    assert_eq!(budget.usage().retained, 0.);
+}

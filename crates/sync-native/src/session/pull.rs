@@ -12,8 +12,8 @@ use sync_runtime::{
         *,
     },
     realtime,
-    vault::{self, Writer},
 };
+use sync_vault_io::Writer;
 pub struct Pull {
     pub(super) run: Run,
     pub(super) socket: Socket,
@@ -181,13 +181,13 @@ impl Apply for Target {
         self.slot.hash(p).await
     }
     async fn remove(&self, p: &str) -> Result<bool> {
-        vault::remove(&self.policy.host.vault, p).await
+        sync_vault_io::remove(&self.policy.host.vault, p).await
     }
     async fn move_file(&self, a: &str, b: &str) -> Result<()> {
-        vault::rename(&self.policy.host.vault, a, b).await
+        sync_vault_io::rename(&self.policy.host.vault, a, b).await
     }
     async fn respell(&self, a: &str, b: &str) -> Result<()> {
-        vault::respell(&self.policy.host.vault, a, b).await
+        sync_vault_io::respell(&self.policy.host.vault, a, b).await
     }
     async fn only_child(&self, p: &str) -> Result<bool> {
         let path = self.policy.host.vault.path(p)?.canonicalize()?;
@@ -221,7 +221,7 @@ impl Apply for Target {
         self.policy.host.engine.event_gate()
     }
     fn writable(&self, p: &str) -> Result<()> {
-        vault::writable(&self.policy.host.vault, p)
+        sync_vault_io::writable(&self.policy.host.vault, p)
     }
     fn event(&self, file: &FileEvent, status: FileStatus<'_>) -> Result<()> {
         if let Some(observer) = &self.policy.host.observer {

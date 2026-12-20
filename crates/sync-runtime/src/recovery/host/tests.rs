@@ -131,7 +131,6 @@ fn sha256(bytes: &[u8]) -> String {
 
 #[derive(Clone, Default)]
 struct TestReservation {
-    charges: std::rc::Rc<RefCell<Vec<f64>>>,
     reserved: std::rc::Rc<Cell<bool>>,
     reject_reservation: bool,
 }
@@ -139,7 +138,6 @@ struct TestReservation {
 impl Reservation for TestReservation {
     type Error = Error;
     fn retain(&self, bytes: f64) -> Result<(), Error> {
-        self.charges.borrow_mut().push(bytes);
         if self.reject_reservation {
             return Err(Error::Invalid(format!("reservation denied: {bytes}")));
         }
@@ -175,7 +173,7 @@ impl ports::Stages<Error> for Fake {
     }
 }
 
-impl crate::vault::VaultContent for Fake {
+impl sync_vault_io::VaultContent for Fake {
     type Reservation = TestReservation;
     async fn exists(&self, path: &str) -> Result<bool, Error> {
         Ok(self.files.borrow().contains_key(path))
@@ -1193,31 +1191,6 @@ fn merge_commit_rechecks_the_attachment_between_store_writes() {
         Err(Error::Stale)
     );
     assert_eq!(writes.get(), 1);
-}
-
-#[test]
-fn vault_reads_charge_growth_after_the_initial_file_estimate() {
-    use crate::vault::VaultContent;
-    let host = Fake::new(&[("a.md", "abcde")]);
-    let merged = host
-        .read_for_merge("a.md", 2., &host.reservation)
-        .now_or_never()
-        .unwrap()
-        .unwrap();
-    assert_eq!(merged, b"abcde");
-    assert_eq!(host.reservation.charges.take(), [16., 24.]);
-    let (_, verified) = host
-        .verified_read("a.md", 3., &host.reservation)
-        .now_or_never()
-        .unwrap()
-        .unwrap();
-    assert_eq!(verified, merged);
-    assert_eq!(host.reservation.charges.take(), [24., 16.]);
-    host.read_for_merge("a.md", 6., &host.reservation)
-        .now_or_never()
-        .unwrap()
-        .unwrap();
-    assert_eq!(host.reservation.charges.take(), [48.]);
 }
 
 #[test]

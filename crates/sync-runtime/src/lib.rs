@@ -17,7 +17,6 @@ pub mod reconcile;
 pub mod recovery;
 pub mod scheduler;
 pub mod store;
-pub mod vault;
 
 pub use application::{Replica, SessionHost, SyncRuntime};
 pub use store::SessionStore;

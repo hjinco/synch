@@ -79,7 +79,7 @@ pub(crate) struct Disk {
     // A staged conflict file survives restart. In-memory pull staging does not.
     pub staged_copy: RefCell<Option<String>>,
     pub cannot_compare: Rc<Cell<bool>>,
-    pub writer: crate::test_support::writer::MemoryWriter,
+    pub writer: sync_vault_io::test_support::MemoryWriter,
     pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
     pub spellings: Rc<roundtrip::aliases::Spellings>,

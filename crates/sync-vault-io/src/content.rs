@@ -1,7 +1,6 @@
-use sync_content::blob::WorkingBytes;
-use sync_content::ports::Read;
+use sync_content::{blob::WorkingBytes, ports::Read};
 use sync_platform::Bytes;
-use sync_resources::memory::Reservation;
+use sync_resources::memory::{Hold, Reservation};
 
 /// Whole-buffer reads reserve room for local copies and text merging.
 /// Use the same estimate for admission, the actual read and any growth.
@@ -9,6 +8,8 @@ pub fn merge_working_bytes(size: f64) -> WorkingBytes {
     WorkingBytes(size * 8.0)
 }
 
+/// Local reads share the reservation held by the surrounding transfer.
+/// Hosts can provide a stable read-and-hash operation or a streaming digest.
 #[allow(async_fn_in_trait)]
 pub trait VaultContent: Read {
     type Reservation: Reservation<Error = Self::Error> + Clone;
@@ -19,7 +20,7 @@ pub trait VaultContent: Read {
         &self,
         path: &str,
         _size: f64,
-        hold: crate::memory::Hold,
+        hold: Hold,
     ) -> Result<(String, Self::Bytes), Self::Error> {
         let bytes = self.read_held(path, hold.clone()).await?;
         self.hash_held(bytes, hold).await
@@ -38,20 +39,6 @@ pub trait VaultContent: Read {
             .map(|(hash, _)| hash)
     }
 
-    /// The file can grow between the initial stat and the read.
-    fn charge_growth(
-        &self,
-        reservation: &Self::Reservation,
-        size: f64,
-        bytes: &Self::Bytes,
-    ) -> Result<(), Self::Error> {
-        let extra = bytes.len() as f64 - size;
-        if extra > 0.0 {
-            reservation.retain(merge_working_bytes(extra).0)?;
-        }
-        Ok(())
-    }
-
     async fn read_for_merge(
         &self,
         path: &str,
@@ -60,7 +47,7 @@ pub trait VaultContent: Read {
     ) -> Result<Self::Bytes, Self::Error> {
         reservation.retain(merge_working_bytes(size).0)?;
         let bytes = self.read_held(path, reservation.pin()?).await?;
-        self.charge_growth(reservation, size, &bytes)?;
+        charge_growth(reservation, size, &bytes)?;
         Ok(bytes)
     }
 
@@ -72,10 +59,26 @@ pub trait VaultContent: Read {
     ) -> Result<(String, Self::Bytes), Self::Error> {
         reservation.retain(merge_working_bytes(size).0)?;
         let (hash, bytes) = self.read_and_hash(path, size, reservation.pin()?).await?;
-        self.charge_growth(reservation, size, &bytes)?;
+        charge_growth(reservation, size, &bytes)?;
         Ok((hash, bytes))
     }
 
     /// Whether the host can compare `text` before replacing the file.
     fn comparable(&self, text: &Self::Bytes, path: &str) -> Result<bool, Self::Error>;
 }
+
+// Charge only growth between the initial stat and the completed read.
+fn charge_growth<R: Reservation>(
+    reservation: &R,
+    size: f64,
+    bytes: &impl Bytes,
+) -> Result<(), R::Error> {
+    let extra = bytes.len() as f64 - size;
+    if extra > 0.0 {
+        reservation.retain(merge_working_bytes(extra).0)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

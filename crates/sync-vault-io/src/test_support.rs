@@ -1,19 +1,23 @@
-use crate::vault::{Expected, Writer};
-use std::rc::Rc;
+//! In-memory host shared by vault unit tests and runtime workflow tests.
+use crate::{Expected, Writer};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    rc::Rc,
 };
 
 #[derive(Default)]
-pub(crate) struct MemoryWriter {
-    pub(crate) files: Rc<RefCell<HashMap<String, Vec<u8>>>>,
-    pub(crate) dirs: RefCell<Vec<String>>,
+pub struct MemoryWriter {
+    pub files: Rc<RefCell<HashMap<String, Vec<u8>>>>,
+    pub dirs: RefCell<Vec<String>>,
     pub(crate) text_writes: Cell<usize>,
-    pub(crate) conditional: Cell<bool>,
-    pub(crate) race: Cell<bool>,
-    pub(crate) compare_bytes: Cell<bool>,
-    pub(crate) staging: super::Gate,
+    pub conditional: Cell<bool>,
+    pub race: Cell<bool>,
+    pub compare_bytes: Cell<bool>,
+    #[cfg(test)]
+    pub(crate) decline_create: Cell<bool>,
+    #[cfg(test)]
+    pub(crate) pause_staging: Cell<bool>,
 }
 
 impl Writer for MemoryWriter {
@@ -39,13 +43,23 @@ impl Writer for MemoryWriter {
     async fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         Ok(self.files.borrow()[path].clone())
     }
+    #[cfg(test)]
     async fn stage_verified<'a>(
         &'a self,
         path: &'a str,
-        content: &'a crate::blob::VerifiedContent<Self::Bytes>,
-    ) -> Result<impl crate::vault::StagedWrite<Error = String> + 'a, String> {
-        let staged = crate::vault::buffered_download(self, path, content);
-        self.staging.wait().await;
+        content: &'a sync_content::blob::VerifiedContent<Self::Bytes>,
+    ) -> Result<impl crate::staging::StagedWrite<Error = String> + 'a, String> {
+        let staged = crate::write::buffered_download(self, path, content);
+        // Let a local edit land between preparation and publication.
+        std::future::poll_fn(|cx| {
+            if self.pause_staging.replace(false) {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        })
+        .await;
         Ok(staged)
     }
     async fn binary(&self, path: &str, bytes: &Vec<u8>) -> Result<(), String> {
@@ -72,6 +86,10 @@ impl Writer for MemoryWriter {
     async fn create(&self, path: &str, bytes: &Vec<u8>, _: &str) -> Result<Option<bool>, String> {
         if !self.conditional.get() {
             return Ok(None);
+        }
+        #[cfg(test)]
+        if self.decline_create.get() {
+            return Ok(Some(false));
         }
         if self.race.replace(false) {
             self.files
@@ -101,5 +119,45 @@ impl Writer for MemoryWriter {
             return Ok(Some(true));
         }
         Ok(Some(false))
+    }
+}
+
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn run<T>(work: impl Future<Output = T>) -> T {
+    use futures_util::FutureExt;
+    work.now_or_never().expect("fixture unexpectedly suspended")
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod encrypted {
+    use super::run;
+    use sha2::{Digest, Sha256};
+    use sync_content::{
+        blob::{self, VerifiedContent},
+        crypto::Cipher,
+    };
+    use sync_platform::native_crypto::MappedCrypto;
+    use zeroize::Zeroizing;
+
+    pub(crate) fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    pub(crate) fn verified(body: &[u8]) -> VerifiedContent<Vec<u8>> {
+        let cipher = Cipher::new(MappedCrypto::default(), Zeroizing::new(vec![7; 32]));
+        let encrypted = run(cipher.encrypt_blob(&body.to_vec(), "id")).unwrap();
+        let expected = digest(body);
+        let opened = run(blob::decrypt(
+            &cipher,
+            &encrypted,
+            "id",
+            Some(&expected),
+            str::to_owned,
+        ))
+        .unwrap();
+        let (_, verified) =
+            run(opened.verify(async |bytes| Ok((digest(&bytes), bytes)), || "mismatch")).unwrap();
+        verified
     }
 }

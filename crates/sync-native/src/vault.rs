@@ -13,10 +13,14 @@ use std::{
     sync::{Arc, Mutex},
     time::UNIX_EPOCH,
 };
+use sync_content::blob::VerifiedContent;
 use sync_runtime::{
     mutation::Stat,
     rules::{self, LocalTime, PathClass, PathRules},
-    vault::{Expected, Publish, StagedWrite, Writer},
+};
+use sync_vault_io::{
+    Expected, Writer,
+    staging::{Publish, StagedWrite},
 };
 pub(crate) use volume::volume;
 type Result<T> = std::result::Result<T, Error>;
@@ -300,9 +304,9 @@ impl Writer for Vault {
     async fn stage_verified<'a>(
         &'a self,
         path: &'a str,
-        content: &'a sync_runtime::blob::VerifiedContent<Vec<u8>>,
+        content: &'a VerifiedContent<Vec<u8>>,
     ) -> Result<impl StagedWrite<Error = Error> + 'a> {
-        sync_runtime::vault::parents(self, path).await?;
+        sync_vault_io::parents(self, path).await?;
         self.stage_verified_bytes(path, content).await
     }
     async fn binary(&self, path: &str, bytes: &Vec<u8>) -> Result<()> {

@@ -209,7 +209,7 @@ impl blocks::Host for Direct {
         revision: sync_content::v3::Revision,
     ) -> Result<bool> {
         if let Some(destination) = to {
-            sync_runtime::vault::parents(self.writer(), destination).await?;
+            sync_vault_io::parents(self.writer(), destination).await?;
             self.policy.check_block(destination, false)?;
             self.policy.check_block(from, false)?;
         }

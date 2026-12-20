@@ -53,7 +53,7 @@ impl<S: ContentSource> PayloadIo for S {
         Ok(self.payloads()?.host.bulk_window())
     }
     async fn snapshot_sizes(&self, paths: &[String]) -> Result<Option<SnapshotSizes>, Self::Error> {
-        use crate::vault::VaultContent;
+        use sync_vault_io::VaultContent;
         let host = &self.payloads()?.host;
         if !host.uses_snapshot() {
             return Ok(None);

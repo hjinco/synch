@@ -163,7 +163,9 @@ impl<H: Host> MergeIo for MergeReplay<'_, H> {
             &intent.source_hash,
         )
         .await?;
-        Ok(interrupted(&disk, &previous, &received))
+        Ok(sync_vault_io::matches_partial_write(
+            &disk, &previous, &received,
+        ))
     }
     async fn mark_installed(&self) -> Result<(), H::Error> {
         save_merge(

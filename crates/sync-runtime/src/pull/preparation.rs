@@ -78,7 +78,7 @@ impl<I: Preparation> PullService<'_, I> {
                 }
             }
             let backup = if keeps_local {
-                crate::vault::merge_working_bytes(local.total).0 + 4. * local.total
+                sync_vault_io::merge_working_bytes(local.total).0 + 4. * local.total
             } else {
                 0.
             };
