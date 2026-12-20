@@ -1,7 +1,6 @@
 # Client transfer batching
 
-**Proposal · 2026-12-18** · [Synch v3](sync-v3.md) follow-up in
-[Phase 3 of the runtime plan](sync-runtime.md#phase-3-tune-from-measurements).
+**A04 · 2026-12-18** · [Sync optimization backlog](sync-optimization.md#transfers)
 
 Start with individual requests. When enabling batching in the plugin and
 CLI, negotiate uploads and downloads independently. Read `blockPutBatch`
@@ -33,10 +32,9 @@ keys and revision metadata.
 
 ### Scheduling
 
-Follow the runtime's [byte accounting](sync-runtime.md#byte-accounting)
-and [backpressure rules](sync-runtime.md#scheduling-and-backpressure).
-Reserve assembly and dispatch space before filling a batch. Flush early
-or use a single PUT if the next item cannot fit.
+Reserve assembly and dispatch space within the [shared memory budget](../crates/sync-resources/src/memory.rs)
+before filling a batch. Preserve the capacity reserved for notes. Flush
+early or use a single PUT if the next item cannot fit.
 
 In the [v3 push queue](../crates/sync-runtime/src/application/blocks/queue/push.rs),
 separate encryption completion from upload completion. Journal each plan
@@ -118,7 +116,7 @@ Measure time to first committed note, p95 edit latency, total drain time,
 batch occupancy, peak memory, coordinator calls and storage PUTs with
 batching enabled and disabled. Include slow storage, mixed attachments,
 high network latency and a single priority edit during initial sync.
-Tune the proposed caps and flush interval on real devices before release.
+Use these measurements to tune the batch limits and flush interval.
 
 ### Implementation checks
 
@@ -145,7 +143,7 @@ Measure small direct `whole` and `block` reads against individual GETs
 before enabling `POST /roots/batch`. Keep manifest reads on their device lease.
 
 Decode the [SGB1 response](../apps/api/src/server/modules/sync/v3/download-batch.ts)
-under the [same budget](sync-runtime.md#byte-accounting). Match each record
+within the same memory budget. Match each record
 by request index even when results arrive out of order. Reject duplicate or out-of-range indexes
 and authenticate complete objects against their requested revisions before
 installation. Retry incomplete items with fresh authorization. Test mixed

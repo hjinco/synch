@@ -1,6 +1,6 @@
 # Resuming manifest downloads
 
-**Proposal · 2026-12-18** · Client follow-up to [Synch v3](sync-v3.md).
+**A06 · 2026-12-18** · [Sync optimization backlog](sync-optimization.md#transfers)
 
 Retain a verified prefix of an interrupted manifest download to avoid
 fetching those blocks again. Keep the existing server API, ciphertext
@@ -21,17 +21,17 @@ Upload recovery and installation recovery remain independent.
    and authenticate the manifest, pages and membership. A checkpoint gives
    no read authority. If the revision is unavailable, reconcile the entry.
 4. Verify the staging file still belongs to this operation. Reread the
-   prefix within the [runtime budget](sync-runtime.md#byte-accounting). Check
+   prefix within the [runtime budget](../crates/sync-resources/src/memory.rs). Check
    each length and SHA-256 against the authenticated records, verify the
    offset lands on the expected boundary and rebuild the whole-file hash.
    Discard any uncommitted tail only if safe truncation is available.
 5. Fetch from the next occurrence. Keep the lease valid through verification,
-   check final length and digest, then use the existing
-   [installation checks](sync-runtime.md#host-capabilities).
+   check final length and digest, then verify that the destination still
+   matches the expected local state before installing the file.
 
 The CLI can verify a prefix with bounded reads. Obsidian desktop and
 mobile must admit the **entire staging file**, including any uncommitted
-tail, under the [snapshot rules](sync-runtime.md#obsidian-snapshots).
+tail, within the whole-file snapshot budget.
 If the stage cannot fit, skip the reread and restart from the first block.
 An append API alone cannot verify a saved prefix.
 

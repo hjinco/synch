@@ -1,11 +1,11 @@
 # Selective file reads on the CLI
 
-**A05 · 2026-12-19** · [Runtime tuning](sync-runtime.md#phase-3-tune-from-measurements)
+**A05 · 2026-12-19** · [Sync optimization backlog](sync-optimization.md#transfers)
 
 Evaluate local block reuse on download and selective rereads on upload
 independently. Keep the protocol, schema, encrypted formats and
-[runtime limits](sync-runtime.md#byte-accounting) unchanged. Neither
-optimization changes the [Obsidian snapshot rules](sync-runtime.md#obsidian-snapshots).
+[runtime limits](../crates/sync-resources/src/memory/fixed.rs) unchanged.
+Keep Obsidian on whole-file snapshots.
 
 ## Local block reuse
 
@@ -18,7 +18,7 @@ manifest for the same vault, entry and content key version can supply
 candidate offsets. Save a bounded index of block IDs, offsets and lengths
 with the installed revision. Use it only while it matches the installed
 revision and local file identity. Skip reuse when the index or
-[verified range reads](sync-runtime.md#host-capabilities) are unavailable.
+verified range reads are unavailable.
 
 1. Walk the target records in order. For each matching ID and length, read
    the candidate range from the managed file. Verify its exact length and
@@ -29,8 +29,9 @@ revision and local file identity. Skip reuse when the index or
    check never grants permission to overwrite a local edit.
 3. Feed every occurrence into the same whole-file hash and private staging
    file, regardless of source. Keep the lease valid through verification.
-   Never patch the installed file in place. Apply the [installation checks](sync-runtime.md#host-capabilities)
-   even when no block GETs were needed.
+   Never patch the installed file in place. Verify that the installed file
+   still matches the expected base before replacing it, even when no block
+   GETs were needed.
 
 This saves network traffic while retaining the full staging space and
 verification work. A reader needs neither FastCDC nor a persistent copy

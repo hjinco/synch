@@ -97,8 +97,8 @@ absent fields. Reject trailing bytes and noncanonical encodings.
 
 The replay also changes IDs, root kinds, keys and page placement. A page
 must still open at another valid offset under the same ID. See the
-[partition and page vectors](../../../../docs/sync-v3.md#encoding-vectors)
-for the exact FastCDC inputs and packed page digest.
+[partition tests](../../../../crates/sync-content/tests/partition.rs)
+for the exact FastCDC inputs and [v3.json](v3.json) for the packed page digest.
 
 ## Stored entries
 

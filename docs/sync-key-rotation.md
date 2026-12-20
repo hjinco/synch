@@ -1,6 +1,6 @@
 # Vault key rotation
 
-**Proposal · 2026-12-19** · After [Synch v3](sync-v3.md#e2ee).
+**Proposal · 2026-12-19** · After [Synch v3](sync-v3.md).
 
 Keep rotation disabled until the CLI and Obsidian can read older
 revisions and recover interrupted transfers across key versions.
