@@ -87,16 +87,20 @@ impl Source for Modified {
         Err(invalid("Unexpected rename in content notification"))
     }
     async fn inspect(&self) -> Result<Inspection<()>> {
+        let vault = self.run.vault.clone();
+        let path = self.path.clone();
         self.stages
-            .disk(async |_| {
-                let vault = &self.run.vault;
-                if vault.excluded(&self.path)?
-                    || !vault.rules.select(&self.path, false).included
-                    || vault.file_stat(&self.path)?.is_none()
-                {
-                    return Ok(Inspection::Ignore);
-                }
-                Ok(Inspection::File(()))
+            .disk(async move |_| {
+                blocking(move || {
+                    if vault.excluded(&path)?
+                        || !vault.rules.select(&path, false).included
+                        || vault.file_stat(&path)?.is_none()
+                    {
+                        return Ok(Inspection::Ignore);
+                    }
+                    Ok(Inspection::File(()))
+                })
+                .await
             })
             .await
     }

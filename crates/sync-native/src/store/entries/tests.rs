@@ -220,38 +220,42 @@ fn reopening_and_inspecting_preserve_pending_work_and_recovery_data() {
         .unwrap()
         .connect(vault.path(), "server", "vault")
         .unwrap();
-    let db = store.db();
     let record = edited_file();
-    put(db, std::slice::from_ref(&record)).unwrap();
-    db.execute_batch(
-        "UPDATE metadata SET cursor=17,completed=2,total=3;
+    let record_for_insert = record.clone();
+    store.with_db(move |db| {
+        put(db, std::slice::from_ref(&record_for_insert)).unwrap();
+        db.execute_batch(
+            "UPDATE metadata SET cursor=17,completed=2,total=3;
         INSERT INTO blobs VALUES ('old-blob','old-hash',x'0102','file',0);
         INSERT INTO journal VALUES ('file','intent',x'03',x'04');",
-    )
-    .unwrap();
+        )
+        .unwrap();
+    });
     drop(store);
 
     let verify = |store: &Store| {
-        let db = store.db();
         assert_eq!(store.identity().unwrap().2, 17);
         let (counts, dirty) = store.progress().unwrap();
         assert_eq!(
             (counts.completed_entries, counts.total_entries, dirty),
             (2, 3, true)
         );
-        assert_eq!(
-            lookups(db, &[Lookup::All]).unwrap()[0],
-            std::slice::from_ref(&record)
-        );
-        assert!(
-            db.query_row(
-                "SELECT bytes=x'0102' FROM blobs WHERE id='old-blob'",
-                [],
-                |r| r.get::<_, bool>(0)
-            )
-            .unwrap()
-        );
-        assert!(db.query_row("SELECT intent='intent' AND source=x'03' AND target=x'04' FROM journal WHERE id='file'", [], |r|r.get::<_,bool>(0)).unwrap());
+        let expected = record.clone();
+        store.with_db(move |db| {
+            assert_eq!(
+                lookups(db, &[Lookup::All]).unwrap()[0],
+                std::slice::from_ref(&expected)
+            );
+            assert!(
+                db.query_row(
+                    "SELECT bytes=x'0102' FROM blobs WHERE id='old-blob'",
+                    [],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap()
+            );
+            assert!(db.query_row("SELECT intent='intent' AND source=x'03' AND target=x'04' FROM journal WHERE id='file'", [], |r|r.get::<_,bool>(0)).unwrap());
+        });
     };
     verify(&replica.inspect().unwrap());
     assert!(replica.open("server", "other").is_err());
@@ -270,7 +274,7 @@ async fn upload_parts_survive_reopen_and_compare_the_pending_owner_and_cursor() 
         .unwrap()
         .connect(vault.path(), "server", "vault")
         .unwrap();
-    put(store.db(), &[edited_file()]).unwrap();
+    store.with_db(|db| put(db, &[edited_file()]).unwrap());
     assert!(
         !store
             .write_upload_part("file", "wrong", "cursor", None, "initial")

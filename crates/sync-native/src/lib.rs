@@ -17,6 +17,8 @@
 
 pub use sync_platform::native_crypto::{CryptoError, MappedCrypto, NativeCrypto};
 
+mod crypto;
+pub use crypto::{AsyncCrypto, OFFLOAD_THRESHOLD};
 mod executor;
 pub use executor::{Executor, LocalTasks};
 pub use sync_runtime::application::{CommandHost, sync_once};
@@ -29,3 +31,19 @@ pub mod app_data;
 pub mod credentials;
 pub mod session;
 pub mod socket;
+
+pub(crate) async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle
+            .spawn_blocking(work)
+            .await
+            .map_err(|e| Error::Local(e.to_string()))?
+    } else {
+        work()
+    }
+}
+
+#[cfg(test)]
+mod offload_tests;

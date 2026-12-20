@@ -66,10 +66,10 @@ impl<C> VaultContent for Io<C> {
         sync_vault_io::Writer::exists(&self.run.vault, path).await
     }
     async fn size(&self, path: &str) -> Result<f64> {
-        Ok(self
-            .run
-            .vault
-            .file_stat(path)?
+        let vault = self.run.vault.clone();
+        let path = path.to_owned();
+        Ok(blocking(move || vault.file_stat(&path))
+            .await?
             .ok_or(Error::StaleLocal)?
             .size)
     }
@@ -120,12 +120,13 @@ impl payload::Host for Download {
             .await
     }
     async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
-        self.run.store.cached(id)
+        self.run.store.cached(id).await
     }
     async fn cache(&self, b: Cached<'_, Vec<u8>>) -> Result<()> {
         self.run
             .store
             .cache(b.blob_id, b.hash, b.bytes, b.entry_id, local::now())
+            .await
     }
     fn atomic_writes(&self) -> bool {
         true

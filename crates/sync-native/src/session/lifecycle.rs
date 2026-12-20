@@ -303,7 +303,7 @@ impl Run {
                 .or_else(|| self.last_error.take())
                 .unwrap_or_else(|| invalid("Sync did not complete")));
         }
-        let (progress, _) = self.store.progress()?;
+        let (progress, _) = self.store.progress_async().await?;
         println!(
             "Sync complete ({}/{} entries).",
             progress.completed_entries, progress.total_entries
