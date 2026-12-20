@@ -160,15 +160,25 @@ describe("organization management", () => {
       "Invitation link",
     )) as HTMLInputElement;
     expect(link.value).toContain("invitationId=invite-1");
+    const inviteResult = link.closest("#invite-result")!;
+    const copyLiveRegion = inviteResult.querySelector<HTMLElement>('[role="status"][aria-live="polite"][aria-atomic="true"]');
+    expect(copyLiveRegion).toBeTruthy();
+    expect(copyLiveRegion?.textContent).toBe("");
     const copy = screen.getByRole("button", { name: "Copy link" });
     await user.click(copy);
     await screen.findByRole("button", { name: "Copied" });
+    expect(inviteResult.querySelector('[role="status"]')).toBe(copyLiveRegion);
+    expect(copyLiveRegion?.textContent).toBe("Copied");
+    expect(copyLiveRegion?.className).toContain("sr-only");
     expect(await navigator.clipboard.readText()).toBe(link.value);
 
     const browser: { readonly clipboard?: Clipboard } = navigator;
     vi.spyOn(browser, "clipboard", "get").mockReturnValueOnce(undefined);
     await user.click(copy);
     await screen.findByText("Copy the selected link manually.");
+    expect(inviteResult.querySelector('[role="status"]')).toBe(copyLiveRegion);
+    expect(copyLiveRegion?.textContent).toBe("Copy the selected link manually.");
+    expect(copyLiveRegion?.className).not.toContain("sr-only");
     expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
     expect(document.activeElement).toBe(link);
     expect(link.selectionStart).toBe(0);
