@@ -239,7 +239,7 @@ pub struct Lease<K: PartialEq, V> {
     budget: SharedBudget<K, V>,
     slot: Slot,
     pub(super) policy: Policy,
-    pub(super) payload: bool,
+    payload: bool,
     stage: Cell<Option<Stage>>,
     pins: Cell<usize>,
     released: Cell<bool>,
@@ -256,39 +256,6 @@ impl<K: PartialEq, V> Lease<K, V> {
             State::Released => Poll::Ready(false),
         })
         .await
-    }
-
-    /// Grow to a total size without jumping the queue or disturbing caches
-    /// when the other active grants leave too little room.
-    pub fn try_grow_to(&self, total: u64) -> Result<bool, &'static str> {
-        if self.released.get() {
-            return Err("Content reservation was released.");
-        }
-        let mut state = self.slot.borrow_mut();
-        let State::Active { size, .. } = &mut *state else {
-            return Err("Content reservation was released.");
-        };
-        let mut budget = self.budget.borrow_mut();
-        if self.policy == Policy::LegacyV2 {
-            return Err("Explicit growth requires a bounded reservation.");
-        }
-        let total = budget.validate_request(total as f64, self.policy)?;
-        if total <= *size {
-            return Ok(true);
-        }
-        if self.policy == Policy::Exclusive {
-            return Err("Release and reprice the whole file before growing.");
-        }
-        let extra = total - *size;
-        if !budget.waiting.is_empty() || extra > budget.limit - budget.reserved {
-            return Ok(false);
-        }
-        if !budget.charge(extra, self.policy) {
-            return Ok(false);
-        }
-        budget.record_charge();
-        *size = total;
-        Ok(true)
     }
 
     pub fn retain(&self, bytes: f64) -> Result<(), &'static str> {
