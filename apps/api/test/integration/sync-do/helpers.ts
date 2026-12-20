@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect } from "vitest";
 
 import type { SyncCoordinator } from "../../../src/deploy/targets/cloudflare-managed/worker";
+import { encodeId } from "../../../src/server/db/do/uuid";
 import type { CommitMutationPayload } from "../../../src/server/modules/sync";
 import type {
 	ListDeletedEntriesMessage,
@@ -46,21 +47,48 @@ export async function createAuthorizedSyncSession(localVaultId: string) {
 
 export async function uploadBlob(
 	vaultId: string,
-	syncToken: string,
+	_syncToken: string,
 	blobId: string,
 	body: string,
 ): Promise<void> {
 	await initializeCoordinatorState(vaultId);
 	const payload = new TextEncoder().encode(body);
-	const uploaded = await apiRequest(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${blobId}`, {
-		method: "PUT",
-		headers: {
-			authorization: `Bearer ${syncToken}`,
-			"x-blob-size": String(payload.byteLength),
-		},
-		body: payload,
+	await env.SYNC_BLOBS.put(`${vaultId}/${blobId}`, payload);
+	const now = Date.now();
+	const deleteAfter = now + 3_600_000;
+	const stub = env.SYNC_COORDINATOR.getByName(vaultId);
+	await runInDurableObject(stub, async (_coordinator, state) => {
+		state.storage.sql.exec(
+			`INSERT INTO blobs (blob_id, state, size_bytes, created_at, last_uploaded_at, delete_after)
+			 VALUES (?, 'staged', ?, ?, ?, ?)
+			 ON CONFLICT(blob_id) DO UPDATE SET
+			   size_bytes = excluded.size_bytes,
+			   last_uploaded_at = excluded.last_uploaded_at,
+			   delete_after = excluded.delete_after`,
+			encodeId(blobId),
+			payload.byteLength,
+			now,
+			now,
+			deleteAfter,
+		);
+		state.storage.sql.exec(
+			"UPDATE coordinator_state SET storage_used_bytes = storage_used_bytes + ? WHERE id = 1",
+			payload.byteLength,
+		);
+		state.storage.sql.exec(
+			`INSERT INTO maintenance_jobs (key, due_at, updated_at)
+			 VALUES ('blob_gc', ?, ?)
+			 ON CONFLICT(key) DO UPDATE SET
+			   due_at = MIN(due_at, excluded.due_at),
+			   updated_at = excluded.updated_at`,
+			deleteAfter,
+			now,
+		);
+		const currentAlarm = await state.storage.getAlarm();
+		if (currentAlarm === null || deleteAfter < currentAlarm) {
+			await state.storage.setAlarm(deleteAfter);
+		}
 	});
-	expect(uploaded.status).toBe(201);
 }
 
 export async function createStagedSyncSession(localVaultId: string) {

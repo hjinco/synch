@@ -3,10 +3,10 @@ import { serveBun } from "../../runtimes/bun/server";
 import { shutdownBunServer } from "../../runtimes/bun/shutdown";
 import { LocalDiskBlobObjectStorage } from "../../runtimes/bun/local-disk-object-storage";
 import { S3BlobObjectStorage } from "../../runtimes/bun/s3-object-storage";
-import type { BlobObjectStorage } from "../../../server/modules/sync";
+import type { BlobObjectRepository } from "../../../server/engine";
 import { createBunRuntime } from "./application";
 
-function createBlobStorage(config: BunBlobConfig): BlobObjectStorage {
+function createBlobStorage(config: BunBlobConfig): BlobObjectRepository {
 	if (config.kind === "s3") {
 		return new S3BlobObjectStorage({
 			endpoint: config.endpoint,

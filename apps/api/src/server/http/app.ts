@@ -10,11 +10,9 @@ import { registerAuthPageRoutes, registerAuthRoutes } from "../modules/auth";
 import type { AuthProviders } from "../modules/auth/pages/data";
 import { registerPluginVersionRoutes } from "../modules/plugin-version";
 import { registerRedirectRoutes } from "../modules/redirect";
-import type { CoordinatorClient, DownloadBlob, IssueSyncToken, UploadBlob } from "../modules/sync";
+import type { CoordinatorClient, IssueSyncToken } from "../modules/sync";
 import {
-	mapBlobTransferApplicationError,
 	mapSyncAccessApplicationError,
-	registerBlobTransferRoutes,
 	registerCoordinatorAdminRoutes,
 	registerCoordinatorProxyRoutes,
 	registerSyncAccessRoutes,
@@ -34,8 +32,6 @@ export type AppDependencies = {
 	syncTokenIssuer: IssueSyncToken;
 	syncTokenRequestVerifier: CoordinatorRequestTokenVerifier;
 	transferVerifier: CoordinatorRequestTokenVerifier;
-	uploadBlob: UploadBlob;
-	downloadBlob: DownloadBlob;
 	coordinatorClient: CoordinatorClient;
 	vaultService: VaultService;
 	routes?: {
@@ -101,10 +97,6 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 		requireTrustedWriteOrigin,
 	});
 	deps.routes?.register(app, { sessionReader: deps.sessionReader, requireTrustedWriteOrigin });
-	registerBlobTransferRoutes(app, {
-		uploadBlob: deps.uploadBlob,
-		downloadBlob: deps.downloadBlob,
-	});
 	registerCoordinatorProxyRoutes(app, {
 		syncTokenVerifier: deps.syncTokenRequestVerifier,
 		transferVerifier: deps.transferVerifier,
@@ -128,7 +120,6 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 	app.onError(
 		(error, c) =>
 			mapSyncAccessApplicationError(error) ??
-			mapBlobTransferApplicationError(error) ??
 			mapVaultApplicationError(error) ??
 			deps.routes?.mapError(error) ??
 			onError(error, c),

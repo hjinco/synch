@@ -3,6 +3,7 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { CoordinatorSocketService } from "../../src/deploy/runtimes/cloudflare/durable-object-service";
 import { R2BlobObjectStorage } from "../../src/deploy/runtimes/cloudflare/r2-object-storage";
+import { encodeId } from "../../src/server/db/do/uuid";
 import { apiRequest, initializeCoordinatorState, issueSyncToken, signUpAccount, signUpAndCreateVault } from "../helpers/api";
 import { clientOperation, plus } from "../helpers/cloudflare-sharing";
 import { decodeDownload } from "../helpers/v3-binary";
@@ -44,8 +45,23 @@ async function setup() {
 		const revoke = await shareVault(apiRequest, vault, account, clientOperation);
 		return { member: await client({ vaultId: vault.vaultId, sessionCookie: account.sessionCookie }), revoke };
 	}
+	async function seedLegacyWholeBlob(blobId: string, bytes: Uint8Array) {
+		await env.SYNC_BLOBS.put(`${vault.vaultId}/${blobId}`, bytes);
+		const now = Date.now();
+		await runInDurableObject(stub, async (_, state) => {
+			state.storage.sql.exec(
+				`INSERT INTO blobs (blob_id, state, size_bytes, created_at, last_uploaded_at, delete_after)
+				 VALUES (?, 'staged', ?, ?, ?, ?)`,
+				encodeId(blobId), bytes.byteLength, now, now, now + 3_600_000,
+			);
+			state.storage.sql.exec(
+				`UPDATE coordinator_state SET storage_used_bytes = storage_used_bytes + ?`,
+				bytes.byteLength,
+			);
+		});
+	}
 	return {
-		maintenance, invite,
+		maintenance, invite, seedLegacyWholeBlob,
 		owner: await client(vault), peer: await client(vault),
 		otherVault: async () => client(await signUpAndCreateVault()),
 		setQuota: (storageLimitBytes: number) => initializeCoordinatorState(vault.vaultId, { storageLimitBytes }),

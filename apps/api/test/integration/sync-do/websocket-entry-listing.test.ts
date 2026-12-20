@@ -2,6 +2,7 @@ import { testId } from "../../helpers/uuid";
 import { describe, expect, it } from "vitest";
 import type { ClientControlMessage } from "../../../src/server/modules/sync/websocket/requests";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
+import { uploadBlob } from "./helpers";
 
 async function sendControlMessage(socket: WebSocket, request: ClientControlMessage): Promise<unknown> {
 	const reply = new Promise<MessageEvent>((resolve) => {
@@ -43,16 +44,8 @@ async function saveEntry(
 	const revision = baseRevision + 1;
 	const blobId = testId(`${entryId}-blob-${revision}`);
 	const encryptedMetadata = `metadata-${entryId}-${revision}`;
-	const body = new TextEncoder().encode(`ciphertext-${entryId}-${revision}`);
-	const uploaded = await apiRequest(`/v1/vaults/${vaultId}/blobs/${blobId}`, {
-		method: "PUT",
-		headers: {
-			authorization: `Bearer ${token}`,
-			"x-blob-size": String(body.byteLength),
-		},
-		body,
-	});
-	expect(uploaded.status).toBe(201);
+	const body = `ciphertext-${entryId}-${revision}`;
+	await uploadBlob(vaultId, token, blobId, body);
 
 	const reply = await sendControlMessage(socket, {
 		type: "commit_mutations",
@@ -70,7 +63,7 @@ async function saveEntry(
 		type: "commit_mutations_committed",
 		results: [{ status: "accepted", entryId, revision }],
 	});
-	return { entryId, revision, blobId, encryptedMetadata, blobSize: body.byteLength };
+	return { entryId, revision, blobId, encryptedMetadata, blobSize: new TextEncoder().encode(body).byteLength };
 }
 
 describe("WebSocket entry listing", () => {

@@ -3,9 +3,8 @@ import { ReadableStream as NodeReadableStream } from "node:stream/web";
 
 import { AwsClient } from "aws4fetch";
 
-import type { BlobObjectStorage } from "../../../server/modules/sync";
+import type { BlobObjectRepository } from "../../../server/engine";
 import { ciphertextReader } from "./ciphertext-stream";
-import { consumeUploadBody } from "./upload-body";
 
 const LIST_BATCH_SIZE = 1000;
 
@@ -18,7 +17,7 @@ export interface S3BlobObjectStorageConfig {
 	retries?: number;
 }
 
-export class S3BlobObjectStorage implements BlobObjectStorage {
+export class S3BlobObjectStorage implements BlobObjectRepository {
 	private readonly client: AwsClient;
 	private readonly baseUrl: string;
 
@@ -101,28 +100,6 @@ export class S3BlobObjectStorage implements BlobObjectStorage {
 			throw new Error(`s3 ciphertext upload failed: ${response.status}`);
 		}
 		return response.headers.get("x-amz-checksum-sha256") === digest ? "stored" as const : "verify" as const;
-	}
-
-	async upload(
-		key: string,
-		body: ReadableStream<Uint8Array>,
-		declaredSizeBytes: number,
-	): Promise<{ size: number; sizeMismatch: boolean }> {
-		const read = await consumeUploadBody(body, declaredSizeBytes, (readable) =>
-			new Response(readable).arrayBuffer(),
-		);
-		if (read.sizeMismatch) return read;
-		const buffer = read.value;
-		const response = await this.client.fetch(this.objectUrl(key), {
-			method: "PUT",
-			body: buffer,
-		});
-		if (!response.ok) {
-			throw new Error(
-				`s3 blob upload failed for ${key}: ${response.status} ${await response.text()}`,
-			);
-		}
-		return { size: buffer.byteLength, sizeMismatch: false };
 	}
 
 	async download(key: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | null> {

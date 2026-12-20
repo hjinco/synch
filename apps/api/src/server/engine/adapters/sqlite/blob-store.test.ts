@@ -2,11 +2,9 @@ import { encodeId } from "../../../db/do/uuid";
 import { testId } from "../../../../../test/helpers/uuid";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { SyncCoordinatorApplicationError } from "../../application/errors";
 import type { CoordinatorUnitOfWork } from "../../application/ports/unit-of-work";
 import { GC_BATCH_SIZE } from "../../domain/blobs/gc-policy";
 import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/blobs/accounting";
-import { canReadBlob } from "../../application/blobs/references";
 import { enqueueBlobDeletion } from "../../application/blobs/lifecycle";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import {
@@ -60,63 +58,6 @@ describe("sqlite backend: blob staging", () => {
 		});
 
 		await expect(stage(unitOfWork, testId("blob-1"), 1_000_000_000, 100, 200)).resolves.toEqual({ status: "staged" });
-	});
-
-	it("rejects a blob that would exceed the vault storage quota", async () => {
-		const { unitOfWork } = await createSqliteCoordinator(testId("vault-1"), {
-			storageLimitBytes: 1_000,
-			versionHistoryRetentionDays: 1,
-		});
-
-		await expect(stage(unitOfWork, testId("blob-1"), 2_000, 100, 200)).rejects.toThrow(
-			SyncCoordinatorApplicationError,
-		);
-	});
-
-	it("does not mutate storage_used_bytes when a stage is rejected mid-transaction", async () => {
-		const { unitOfWork, blobStore, healthStore } =
-			await createSqliteCoordinator(testId("vault-1"), {
-				storageLimitBytes: 1_000,
-				versionHistoryRetentionDays: 1,
-			});
-
-		await stage(unitOfWork, testId("blob-a"), 500, 100, 200);
-		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(500);
-
-		await expect(stage(unitOfWork, testId("blob-b"), 900, 100, 200)).rejects.toThrow(
-			SyncCoordinatorApplicationError,
-		);
-
-		// The rejected stage must not have partially applied: no leftover blob
-		// row, and the quota counter must reflect only the first, successful
-		// stage. This is the transactional invariant the DO model gets for
-		// free from `this.getDb().transaction(...)`; bun:sqlite's sync
-		// transaction must roll back the same way on a thrown error.
-		expect(blobStore.readBlob(testId("blob-b"))).toBeNull();
-		expect(healthStore.readStorageStatus().storageUsedBytes).toBe(500);
-	});
-
-	it("rejects re-staging a blob that is already live", async () => {
-		const { unitOfWork, blobStore, commitEntries } =
-			await createSqliteCoordinator();
-		await stage(unitOfWork, testId("blob-1"), 100, 1_000, 2_000);
-		await commitEntries(testSession(), {
-			mutations: [
-				{
-					mutationId: testId("m1"),
-					entryId: testId("entry-1"),
-					op: "upsert",
-					baseRevision: 0,
-					blobId: testId("blob-1"),
-					encryptedMetadata: "ciphertext",
-				},
-			],
-		});
-
-		expect(blobStore.readBlob(testId("blob-1"))?.state).toBe("live");
-		await expect(
-			stage(unitOfWork, testId("blob-1"), 100, 3_000, 4_000),
-		).rejects.toThrow(SyncCoordinatorApplicationError);
 	});
 
 	it("collects a staged-but-never-committed blob once its grace period passes", async () => {
@@ -301,7 +242,6 @@ describe("sqlite backend: blob staging", () => {
 		unitOfWork.run(stores => {
 			enqueueBlobDeletion(stores, id, 3_000);
 			expect(blobStore.readBlob(id)).toMatchObject({ state: "unknown", deleteAfter: 2_000 });
-			expect(canReadBlob(stores, id, 3_000)).toBe(false);
 			expect(claimForDeletion(stores, [id], id => `vault/${id}`, 3_000, 3_000)).toEqual([]);
 			expect(stores.state.readStorageUsedBytes()).toBe(100);
 		});

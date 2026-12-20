@@ -87,7 +87,7 @@ describe("account deletion on D1", () => {
 		expect(result.status).toBe(204);
 		expect(result.headers.get("set-cookie")).toMatch(/session_token=;.*max-age=0/i);
 		expect(await closed).toBe(1012);
-		expect((await apiRequest(endpoint + "/blobs/" + testId("old-blob"), {
+		expect((await apiRequest("/v1/sync/transfers/" + testId("old-transfer"), {
 			headers: { authorization: "Bearer " + token },
 		})).status).toBe(403);
 		expect((await apiRequest(endpoint + "/bootstrap", { headers: { cookie: owner.sessionCookie } })).status).toBe(200);

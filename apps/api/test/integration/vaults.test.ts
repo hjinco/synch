@@ -180,10 +180,13 @@ describe("vault integration", () => {
 		expect(await env.SYNC_BLOBS.head(key)).toBeNull();
 		expect(await env.DB.prepare("SELECT id FROM vault WHERE id = ?").bind(primary.vaultId).first()).toBeNull();
 		expect(await env.DB.prepare("SELECT vault_id FROM vault_purge_job WHERE vault_id = ?").bind(primary.vaultId).first()).toBeNull();
-		const staleDownload = await jsonRequest(`/v1/vaults/${primary.vaultId}/blobs/${testId("old-blob")}`, {
-			headers: { authorization: `Bearer ${previousToken.token}` },
+		const staleSocket = await jsonRequest(`/v1/vaults/${primary.vaultId}/socket`, {
+			headers: {
+				Upgrade: "websocket",
+				"Sec-WebSocket-Protocol": `synch.v1, synch.auth.${previousToken.token}`,
+			},
 		});
-		expect(staleDownload.response.status).toBe(403);
+		expect(staleSocket.response.status).toBe(403);
 
 		const listed = await jsonRequest<{
 			vaults: Array<{ id: string; name: string }>;

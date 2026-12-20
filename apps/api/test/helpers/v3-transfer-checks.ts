@@ -25,16 +25,14 @@ export function transferChecks(setup: SyncFixture) {
 	});
 
 	it("streams current and historical whole objects by exact revision after real legacy commits", async () => {
-		const { owner, peer } = await setup();
+		const { owner, peer, seedLegacyWholeBlob } = await setup();
 		const socket = await owner.connect();
 		expect(await socket.request("hello", { lastKnownCursor: 0 })).toMatchObject({ type: "hello_ack" });
 		const entryId = id();
 		const roots = [object(), object(), object()];
 		for (const [index, root] of roots.entries()) {
 			root.bytes.fill(index);
-			const upload = await owner.vaultRequest("blobs/" + root.blobId, "PUT", root.bytes, { "x-blob-size": "48" });
-			expect(upload.status).toBe(201);
-			await upload.text();
+			await seedLegacyWholeBlob(root.blobId, root.bytes);
 			const reply = await socket.request("commit_mutations", { mutations: [{
 				mutationId: id(), entryId, baseRevision: index, op: "upsert", blobId: root.blobId, encryptedMetadata: "opaque",
 			}] });
@@ -68,7 +66,7 @@ export function transferChecks(setup: SyncFixture) {
 		expect(await json(peer.status(input), 403)).toMatchObject({ error: "upload_forbidden" });
 		expect((await peer.cancel(input)).status).toBe(403);
 		expect((await owner.vaultRequest(`blobs/${rootId}`)).status).toBe(404);
-		expect((await owner.vaultRequest(`blobs/${rootId}`, "PUT", input.root.bytes, { "x-blob-size": "32" })).status).toBe(409);
+		expect((await owner.vaultRequest(`blobs/${rootId}`, "PUT", input.root.bytes, { "x-blob-size": "32" })).status).toBe(404);
 		expect(await json(owner.direct(rootId, input.entryId, 1), 409)).toMatchObject({ error: "invalid_reference" });
 		expect(await json(owner.renew(input))).toMatchObject({ phase: "sealed" });
 		const retry = plan(input.root, input.entryId, 1);

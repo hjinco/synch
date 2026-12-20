@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createManagedApp } from "../../../src/deploy/targets/cloudflare-managed/worker";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
 import { createAuthorizedSyncSession, uploadBlob } from "./helpers";
-import { expectCiphertext, json, mutation, plan, transferClient } from "../../helpers/v3-client";
+import { expectCiphertext, json, mutation, object, plan, transferClient } from "../../helpers/v3-client";
 
 const ADMIN_TOKEN = "integration-admin-token";
 
@@ -60,11 +60,7 @@ describe("admin sync repair integration", () => {
 			remainingStaleStagedBlobCount: 0,
 		});
 
-		const missing = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{ headers: { authorization: `Bearer ${syncToken.token}` } },
-		);
-		expect(missing.status).toBe(404);
+		expect(await env.SYNC_BLOBS.head(`${primary.vaultId}/${blobId}`)).toBeNull();
 
 		const state = await runInDurableObject(stub, async (_instance, durableState) => ({
 			pause: durableState.storage.sql
@@ -79,11 +75,9 @@ describe("admin sync repair integration", () => {
 		expect(state.pause).toBeNull();
 		expect(state.blob).toBeUndefined();
 		const renewed = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("repair-device"));
-		await uploadBlob(primary.vaultId, renewed.token, blobId, "retry after repair");
-		const downloaded = await apiRequest(`/v1/vaults/${primary.vaultId}/blobs/${blobId}`, {
-			headers: { authorization: `Bearer ${renewed.token}` },
-		});
-		expect(await downloaded.text()).toBe("retry after repair");
+		const client = transferClient(apiRequest, renewed.token);
+		const retry = plan({ ...object("block", 32), blobId });
+		expect(await json(client.begin(retry))).toMatchObject({ phase: "sealed" });
 
 	});
 });
@@ -117,8 +111,9 @@ describe("admin sync pause integration", () => {
 	it("blocks socket reconnects and blob transfers until resume, preserving stored ciphertext", async () => {
 		const primary = await signUpAndCreateVault();
 		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("pause-device"));
-		const blobId = crypto.randomUUID();
-		await uploadBlob(primary.vaultId, token.token, blobId, "keep this ciphertext");
+		const client = transferClient(apiRequest, token.token);
+		const preserved = plan(object("block", 48));
+		expect(await json(client.begin(preserved))).toMatchObject({ phase: "sealed" });
 		const headers = { authorization: `Bearer ${token.token}` };
 		const socketUrl = `/v1/vaults/${primary.vaultId}/socket`;
 		const opened = await apiRequest(socketUrl, { headers: { ...headers, upgrade: "websocket" } });
@@ -138,23 +133,20 @@ describe("admin sync pause integration", () => {
 		expect(await (await adminRequest(primary.vaultId, "sync-pause", "retry")).json()).toEqual(pauseState);
 		expect((await adminRepairRequest(primary.vaultId)).status).toBe(409);
 
-		const blockedUrl = `/v1/vaults/${primary.vaultId}/blobs/${crypto.randomUUID()}`;
-		const blobUrl = `/v1/vaults/${primary.vaultId}/blobs/${blobId}`;
-		const requests: [string, RequestInit][] = [
-			[socketUrl, { headers: { ...headers, upgrade: "websocket" } }],
-			[blobUrl, { headers }],
-			[blockedUrl, { method: "PUT", headers: { ...headers, "x-blob-size": "1" }, body: "x" }],
+		const blocked = plan(object("block", 32));
+		const responses = [
+			await apiRequest(socketUrl, { headers: { ...headers, upgrade: "websocket" } }),
+			await client.status(preserved),
+			await client.begin(blocked),
 		];
-		for (const [url, init] of requests) {
-			const response = await apiRequest(url, init);
+		for (const response of responses) {
 			expect(response.status).toBe(503);
 			expect(await response.json()).toMatchObject({ error: "sync_paused" });
 		}
 
 		expect(await (await adminRequest(primary.vaultId, "sync-resume")).json()).toEqual({ syncPause: null });
-		expect((await apiRequest(blockedUrl, { headers })).status).toBe(404);
-		const downloaded = await apiRequest(blobUrl, { headers });
-		expect(await downloaded.text()).toBe("keep this ciphertext");
+		expect((await client.status(blocked)).status).toBe(404);
+		expect(await json(client.status(preserved))).toMatchObject({ phase: "sealed" });
 		await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("pause-device"));
 	});
 });

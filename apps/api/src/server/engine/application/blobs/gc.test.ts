@@ -62,7 +62,7 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
 		expect(usage()).toBe(40);
 	});
 
-	it.each(["commit", "upload"] as const)("protects a concurrent %s while object deletion is in flight", async (operation) => {
+	it("protects a concurrent commit while object deletion is in flight", async () => {
 		const { engine, objects, holdNextDeletion, upload, usage, collect } = await prepare();
 		const deletion = holdNextDeletion();
 		const collection = collect();
@@ -71,11 +71,7 @@ describe.each(["abandoned upload", "purged history"] as const)("%s blob collecti
 			entryId: testId("new"), op: "upsert", blobId: testId("a"), mutationId: testId("new"), baseRevision: 0, encryptedMetadata: "new",
 		}] });
 		try {
-			if (operation === "commit") {
-				await expect(commit()).resolves.toMatchObject({ results: [{ status: "rejected", code: "blob_not_found" }] });
-			} else {
-				await expect(upload(testId("a"), 10)).rejects.toMatchObject({ code: "blob_already_live" });
-			}
+			await expect(commit()).resolves.toMatchObject({ results: [{ status: "rejected", code: "blob_not_found" }] });
 			await upload(testId("other"), 5);
 			expect(usage()).toBe(75);
 		} finally {
@@ -171,7 +167,6 @@ it("retries after object deletion succeeds but accounting rolls back", async () 
 	await expect(engine.blobs.runGc()).rejects.toThrow("accounting failed");
 	expect(objects.size).toBe(0);
 	expect(sqlite.blobStore.readBlob(testId("blob"))).toMatchObject({ state: "deleting", sizeBytes: 7 });
-	await expect(upload(testId("blob"), 7)).rejects.toMatchObject({ code: "blob_already_live" });
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
 	sqlite.handle.exec("DROP TRIGGER fail_gc_accounting");
 	await engine.blobs.runGc();
@@ -240,8 +235,6 @@ it("retries an interrupted delete after restart and releases its key only after 
 	await upload(testId("old"), 8);
 	// The previous process stopped after the claim, before it could settle.
 	sqlite.blobStore.updateState(testId("old"), "deleting", 30_100);
-	await expect(upload(testId("old"), 8)).rejects.toMatchObject({ code: "blob_already_live" });
-	expect(await engine.blobs.canRead(author.vaultId, testId("old"))).toBe(false);
 	clock.advanceTo(60_100);
 	await engine.maintenance.run();
 	expect(objects.size).toBe(0);

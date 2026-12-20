@@ -1,21 +1,21 @@
 import { expect, it, vi } from "vitest";
+import type { BlobObjectRepository } from "../../src/server/engine";
 import { SqliteLeaseStore } from "../../src/server/engine/adapters/sqlite/lease-store";
-import type { BlobObjectStorage } from "../../src/server/modules/sync";
 import { download, publish } from "./v3-binary";
 import { expectCiphertext, json, mutation, object, plan } from "./v3-client";
 import { commit, expectUsage, hello, states, type SyncFixture } from "./v3-socket";
 
 // Hold the acknowledgement after the real storage adapter has finished its PUT.
-export function afterBlockPut(storage: BlobObjectStorage, after: () => Promise<void>) {
+export function afterBlockPut(storage: BlobObjectRepository, after: () => Promise<void>) {
 	const write = Reflect.get(storage, "putCiphertext");
-	return vi.spyOn(storage, "putCiphertext").mockImplementationOnce(async function (this: BlobObjectStorage, ...args) {
+	return vi.spyOn(storage, "putCiphertext").mockImplementationOnce(async function (this: BlobObjectRepository, ...args) {
 		const result = await write.apply(this, args);
 		await after();
 		return result;
 	});
 }
 
-export function socketLoadChecks(setup: SyncFixture, storage: BlobObjectStorage) {
+export function socketLoadChecks(setup: SyncFixture, storage: BlobObjectRepository) {
 	it("rechecks the base revision when a binary PUT finishes after another device commits its HTTP upload", async () => {
 		const { owner, peer } = await setup();
 		const a = await hello(owner);
@@ -59,7 +59,7 @@ export function socketLoadChecks(setup: SyncFixture, storage: BlobObjectStorage)
 		// Hold only the storage calls. Frames, admission, pins and replies use both real sockets.
 		const gate = Promise.withResolvers<void>();
 		const read = Reflect.get(storage, "download");
-		const reads = vi.spyOn(storage, "download").mockImplementation(async function (this: BlobObjectStorage, ...args) {
+		const reads = vi.spyOn(storage, "download").mockImplementation(async function (this: BlobObjectRepository, ...args) {
 			await gate.promise;
 			return read.apply(this, args);
 		});

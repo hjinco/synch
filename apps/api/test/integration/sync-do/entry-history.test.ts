@@ -11,6 +11,7 @@ import {
 	apiRequest,
 	initializeCoordinatorState,
 } from "../../helpers/api";
+import { json, object, plan, transferClient } from "../../helpers/v3-client";
 import {
 	createAuthorizedSyncSession,
 	commitMutation,
@@ -328,14 +329,8 @@ describe("sync durable object entry history integration", () => {
 			blob_id: blobId,
 		});
 
-		const stillDownloadable = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
+		const client = transferClient(apiRequest, token.token);
+		const stillDownloadable = await client.direct(blobId, entryId, 1);
 		expect(stillDownloadable.status).toBe(200);
 		await stillDownloadable.arrayBuffer();
 
@@ -348,15 +343,8 @@ describe("sync durable object entry history integration", () => {
 			await instance.runGc();
 		});
 
-		const deleted = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
-		expect(deleted.status).toBe(404);
+		const deleted = await client.direct(blobId, entryId, 1);
+		expect(deleted.status).toBe(409);
 	});
 
 	it("closes access when history is purged and releases bytes only after R2 deletion", async () => {
@@ -449,15 +437,9 @@ describe("sync durable object entry history integration", () => {
 			},
 		});
 
-		const deletedBlob = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
-		expect(deletedBlob.status).toBe(404);
+		const client = transferClient(apiRequest, token.token);
+		const deletedBlob = await client.direct(blobId, entryId, 1);
+		expect(deletedBlob.status).toBe(409);
 		const key = `${primary.vaultId}/${blobId}`;
 		expect(await env.SYNC_BLOBS.head(key)).not.toBeNull();
 		await runInDurableObject(stub, async (instance, state) => {
@@ -468,13 +450,8 @@ describe("sync durable object entry history integration", () => {
 				.toEqual([]);
 		});
 		expect(await env.SYNC_BLOBS.head(key)).toBeNull();
-		const retry = await apiRequest(`/v1/vaults/${primary.vaultId}/blobs/${blobId}`, {
-			method: "PUT",
-			headers: { authorization: `Bearer ${token.token}`, "x-blob-size": "4" },
-			body: "test",
-		});
-		expect(retry.ok).toBe(true);
-		expect(await (await env.SYNC_BLOBS.get(key))?.text()).toBe("test");
+		const retry = plan({ ...object("block", 32), blobId });
+		expect(await json(client.begin(retry))).toMatchObject({ phase: "sealed" });
 	});
 
 	it("does not delete purged history blobs that are still pinned by another version", async () => {
@@ -511,14 +488,7 @@ describe("sync durable object entry history integration", () => {
 			},
 		]);
 
-		const stillDownloadable = await apiRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
+		const stillDownloadable = await transferClient(apiRequest, token.token).direct(blobId, testId("entry-shared-b"), 1);
 		expect(stillDownloadable.status).toBe(200);
 		await stillDownloadable.arrayBuffer();
 

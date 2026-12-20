@@ -3,13 +3,14 @@ import { decodeBatch, ref } from "./v3-batch-checks";
 import { envelope } from "./metadata-envelope";
 import { expect, it } from "vitest";
 import { id, json, mutation, object, plan } from "./v3-client";
-import { commit, expectUsage, hello, history, states, type SyncDevice, type SyncFixture } from "./v3-socket";
+import { commit, expectUsage, hello, history, states, type SyncFixture } from "./v3-socket";
 
-async function legacyUpload(device: SyncDevice, entryId: string = id()) {
+async function legacyUpload(
+	seedLegacyWholeBlob: (blobId: string, bytes: Uint8Array) => Promise<void>,
+	entryId: string = id(),
+) {
 	const root = object();
-	const response = await device.vaultRequest("blobs/" + root.blobId, "PUT", root.bytes, { "x-blob-size": String(root.sizeBytes) });
-	expect(response.status).toBe(201);
-	await response.text();
+	await seedLegacyWholeBlob(root.blobId, root.bytes);
 	const mutation = { entryId, mutationId: id(), op: "upsert", baseRevision: 0, blobId: root.blobId, encryptedMetadata: envelope("v2 metadata", 1) };
 	return { mutation, root };
 }
@@ -48,10 +49,10 @@ export function publicationChecks(setup: SyncFixture) {
 	});
 
 	it("uses v2 and v3 on one socket without a protocol handshake, including a null reference", async () => {
-		const { owner, peer } = await setup();
+		const { owner, peer, seedLegacyWholeBlob } = await setup();
 		const socket = await hello(owner);
 		const other = await hello(peer, { clientType: "cli", clientVersion: "0.1.0" });
-		const { mutation: legacy, root } = await legacyUpload(owner);
+		const { mutation: legacy, root } = await legacyUpload(seedLegacyWholeBlob);
 		const input = plan();
 		const file = mutation(input);
 		expect(await json(owner.begin(input))).toMatchObject({ phase: "sealed" });
@@ -95,9 +96,9 @@ export function publicationChecks(setup: SyncFixture) {
 	});
 
 	it("rejects every mixed batch before touching either upload or advancing the cursor", async () => {
-		const { owner } = await setup();
+		const { owner, seedLegacyWholeBlob } = await setup();
 		const socket = await hello(owner, { clientType: "obsidian-plugin", clientVersion: "0.8.0" });
-		const { mutation: legacy } = await legacyUpload(owner);
+		const { mutation: legacy } = await legacyUpload(seedLegacyWholeBlob);
 		const input = plan();
 		const file = mutation(input);
 		await json(owner.begin(input));
@@ -111,9 +112,9 @@ export function publicationChecks(setup: SyncFixture) {
 	});
 
 	it("keeps legacy whole ciphertext through v3 conversion, restore, rename and receipt replay", async () => {
-		const { owner, peer } = await setup();
+		const { owner, peer, seedLegacyWholeBlob } = await setup();
 		const socket = await hello(owner);
-		const { mutation: legacy, root } = await legacyUpload(owner);
+		const { mutation: legacy, root } = await legacyUpload(seedLegacyWholeBlob);
 		const { entryId, blobId } = legacy;
 		const whole = { rootKind: "whole", rootId: blobId };
 		await commit(socket, legacy);

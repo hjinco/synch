@@ -21,11 +21,6 @@ function visibleV2Blob(blob: V2BlobFacts): boolean {
 	}
 }
 
-/** The download handler fetches the object only after this decision. */
-export function canReadV2Blob(blob: V2BlobFacts | null): boolean {
-	return blob !== null && visibleV2Blob(blob);
-}
-
 /** A commit needs physical preflight and a fresh transactional check.
  * Missing objects and missing reservations require different client repairs. */
 export function v2PublicationStatus(

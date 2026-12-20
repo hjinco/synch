@@ -13,7 +13,7 @@ import { communityAuth, communityPolicy } from "../../editions/community";
 import { createApiApplication } from "../../../server/composition/api";
 import * as schema from "../../../server/db/d1";
 import type { OidcProviderConfig } from "../../../server/modules/auth";
-import type { BlobObjectStorage } from "../../../server/modules/sync";
+import type { BlobObjectRepository } from "../../../server/engine";
 import { createLibsqlDb } from "../../runtimes/bun/app-db";
 import { resolveBunAsset } from "../../runtimes/bun/assets";
 import { BunCoordinatorNamespace } from "../../runtimes/bun/coordinator-namespace";
@@ -45,7 +45,7 @@ export interface BunRuntimeConfig {
 	syncTokenSecret: string;
 	syncTokenTtlSeconds?: number;
 	versionHistoryRetentionDays?: number;
-	blobStorage: BlobObjectStorage;
+	blobStorage: BlobObjectRepository;
 	/** Defaults to the drizzle/*.sql folder shared with the D1 (Cloudflare) backend. */
 	migrationsFolder?: string;
 }
@@ -75,7 +75,6 @@ export async function createBunRuntime(config: BunRuntimeConfig) {
 	const application = createApiApplication(
 		{
 			db,
-			blobStorage: config.blobStorage,
 			coordinator,
 			policyReader: policy.policyReader,
 		},

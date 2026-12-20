@@ -7,6 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LocalDiskBlobObjectStorage } from "./local-disk-object-storage";
 
+function bytesOf(text: string): Uint8Array<ArrayBuffer> {
+	return new TextEncoder().encode(text);
+}
+
 function streamOf(text: string): ReadableStream<Uint8Array> {
 	return new Response(text).body as ReadableStream<Uint8Array>;
 }
@@ -22,10 +26,7 @@ describe("LocalDiskBlobObjectStorage", () => {
 	it("round-trips and isolates vault prefixes", async () => {
 		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
 		const storage = new LocalDiskBlobObjectStorage(dir);
-		await expect(storage.upload("vault-1/blob-1", streamOf("hello"), 5)).resolves.toEqual({
-			size: 5,
-			sizeMismatch: false,
-		});
+		await expect(storage.putCiphertext("vault-1/blob-1", bytesOf("hello"))).resolves.toBe("stored");
 		expect(await storage.exists("vault-1/blob-1")).toBe(true);
 		expect(await storage.download("vault-1/missing")).toBeNull();
 		await storage.deleteByPrefix("vault-1/");
@@ -35,9 +36,9 @@ describe("LocalDiskBlobObjectStorage", () => {
 	it("keeps generated keys separate from legacy files and purges both with the vault", async () => {
 		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
 		const storage = new LocalDiskBlobObjectStorage(dir);
-		await storage.upload("vault/v3", streamOf("legacy"), 6);
+		await storage.putCiphertext("vault/v3", bytesOf("legacy"));
 		const key = "vault/v3/pages/id/generation";
-		await storage.upload(key, streamOf("page"), 4);
+		await storage.putCiphertext(key, bytesOf("page"));
 		expect(readFileSync(path.join(dir, "vault/.v3/pages/id.generation"), "utf8")).toBe("page");
 		await storage.delete("vault/v3/pages/id/previous");
 		expect(await new Response(await storage.download(key)).text()).toBe("page");
@@ -51,8 +52,8 @@ describe("LocalDiskBlobObjectStorage", () => {
 		const storage = new LocalDiskBlobObjectStorage(dir);
 		const oldKey = "vault/v3/blocks/id/previous";
 		const newKey = "vault/v3/blocks/id/current";
-		await storage.upload(oldKey, streamOf("old"), 3);
-		await storage.upload(newKey, streamOf("new"), 3);
+		await storage.putCiphertext(oldKey, bytesOf("old"));
+		await storage.putCiphertext(newKey, bytesOf("new"));
 		await storage.delete(oldKey);
 		expect(await new Response(await storage.download(newKey)).text()).toBe("new");
 		expect(await storage.deleteMany([oldKey, newKey])).toEqual({ failedKeys: [] });
@@ -62,9 +63,9 @@ describe("LocalDiskBlobObjectStorage", () => {
 	it("deletes many keys without touching other vault prefixes", async () => {
 		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
 		const storage = new LocalDiskBlobObjectStorage(dir);
-		await storage.upload("vault-1/blob-1", streamOf("one"), 3);
-		await storage.upload("vault-1/blob-2", streamOf("two"), 3);
-		await storage.upload("vault-2/blob-1", streamOf("keep"), 4);
+		await storage.putCiphertext("vault-1/blob-1", bytesOf("one"));
+		await storage.putCiphertext("vault-1/blob-2", bytesOf("two"));
+		await storage.putCiphertext("vault-2/blob-1", bytesOf("keep"));
 
 		await storage.deleteMany(["vault-1/blob-1", "vault-1/blob-2"]);
 
@@ -76,8 +77,8 @@ describe("LocalDiskBlobObjectStorage", () => {
 	it("reports failed keys without rolling back deletes that succeeded", async () => {
 		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
 		const storage = new LocalDiskBlobObjectStorage(dir);
-		await storage.upload("vault-1/blob-1", streamOf("one"), 3);
-		await storage.upload("vault-1/blob-2", streamOf("two"), 3);
+		await storage.putCiphertext("vault-1/blob-1", bytesOf("one"));
+		await storage.putCiphertext("vault-1/blob-2", bytesOf("two"));
 
 		await expect(
 			storage.deleteMany(["vault-1/blob-1", "vault-1/../escape", "vault-1/blob-2"]),
@@ -88,25 +89,31 @@ describe("LocalDiskBlobObjectStorage", () => {
 		expect(await storage.exists("vault-1/blob-2")).toBe(false);
 	});
 
-	it.each(["input_error", "short", "long"])("cleans up a %s upload and permits a subsequent retry", async (failure) => {
+	it.each(["input_error", "short", "long"])("cleans up a %s streamed upload and permits a subsequent retry", async (failure) => {
 		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
 		const storage = new LocalDiskBlobObjectStorage(dir);
+		const good = bytesOf("good");
+		const checksum = createHash("sha256").update(good).digest();
 		let controller!: ReadableStreamDefaultController<Uint8Array>;
 		const interrupted = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
-		const failedAttempt = storage.upload("vault/blob", interrupted, 4);
-		const settled = Promise.allSettled([failedAttempt]);
-		controller.enqueue(new TextEncoder().encode("x"));
-		if (failure === "input_error") controller.error(new Error("connection reset"));
-		else {
-			if (failure === "long") controller.enqueue(new Uint8Array(4));
-			controller.close();
+		const source = storage.openCiphertext(interrupted);
+		try {
+			const failedAttempt = source.prepare("vault/blob", good.length, checksum);
+			const settled = Promise.allSettled([failedAttempt]);
+			controller.enqueue(new TextEncoder().encode("x"));
+			if (failure === "input_error") controller.error(new Error("connection reset"));
+			else {
+				if (failure === "long") controller.enqueue(new Uint8Array(4));
+				controller.close();
+			}
+			const [result] = await settled;
+			expect(result.status).toBe("rejected");
+		} finally {
+			await source.close();
 		}
-		const [result] = await settled;
-		if (failure === "input_error") expect(result.status).toBe("rejected");
-		else expect(result).toMatchObject({ status: "fulfilled", value: { sizeMismatch: true } });
 		expect(await storage.exists("vault/blob")).toBe(false);
-		expect(readdirSync(path.join(dir, "vault"))).toEqual([]);
-		await storage.upload("vault/blob", streamOf("good"), 4);
+		expect(readdirSync(path.join(dir, ".uploads"))).toEqual([]);
+		await storage.putCiphertext("vault/blob", good);
 		expect(await new Response(await storage.download("vault/blob")).text()).toBe("good");
 		expect(readdirSync(path.join(dir, "vault"))).toEqual(["blob"]);
 	});
@@ -143,41 +150,16 @@ describe("LocalDiskBlobObjectStorage", () => {
 	it("rejects traversal keys", async () => {
 		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-disk-"));
 		const storage = new LocalDiskBlobObjectStorage(dir);
-		await expect(storage.upload("../escape", streamOf("x"), 1)).rejects.toThrow(
+		await expect(storage.putCiphertext("../escape", bytesOf("x"))).rejects.toThrow(
 			/must not contain "\.\." segments/,
 		);
-	});
-
-	it.each(["input_error", "short", "long"])("preserves a completed retry when an overlapping upload fails (%s)", async (failure) => {
-		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-race-"));
-		const storage = new LocalDiskBlobObjectStorage(dir);
-		let controller!: ReadableStreamDefaultController<Uint8Array>;
-		const first = storage.upload("vault/blob", new ReadableStream({ start(c) { controller = c; } }), 4);
-		const settled = Promise.allSettled([first]);
-		controller.enqueue(new TextEncoder().encode("x"));
-		await expect.poll(() => {
-			try {
-				const part = readdirSync(path.join(dir, ".uploads")).find(name => name.endsWith(".part"));
-				return part ? readFileSync(path.join(dir, ".uploads", part)).length : 0;
-			} catch { return 0; }
-		}).toBe(1);
-		expect(await storage.download("vault/blob")).toBeNull();
-		await storage.upload("vault/blob", streamOf("good"), 4);
-		if (failure === "input_error") controller.error(new Error("disconnected"));
-		else {
-			if (failure === "long") controller.enqueue(new Uint8Array(4));
-			controller.close();
-		}
-		await settled;
-		expect(await new Response(await storage.download("vault/blob")).text()).toBe("good");
-		expect(readdirSync(path.join(dir, ".uploads"))).toEqual([]);
 	});
 
 	it("cleans abandoned parts at startup without touching completed blobs", async () => {
 		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-startup-"));
 		const first = new LocalDiskBlobObjectStorage(dir);
 		await first.initialize();
-		await first.upload("vault/blob", streamOf("good"), 4);
+		await first.putCiphertext("vault/blob", bytesOf("good"));
 		writeFileSync(path.join(dir, ".uploads", "abandoned.part"), "partial");
 		const next = new LocalDiskBlobObjectStorage(dir);
 		await next.initialize();
@@ -194,11 +176,11 @@ describe("LocalDiskBlobObjectStorage", () => {
 			const storage = new LocalDiskBlobObjectStorage(link);
 			await storage.initialize();
 			writeFileSync(path.join(target, ".uploads", "pending.part"), "partial");
-			await storage.upload("vault/blob", streamOf("good"), 4);
+			await storage.putCiphertext("vault/blob", bytesOf("good"));
 			for (const key of [".uploads/pending.part", "./.uploads/pending.part", ""]) {
 				await expect(storage.download(key)).rejects.toThrow("reserved storage directory");
 				await expect(storage.deleteByPrefix(key)).rejects.toThrow("reserved storage directory");
-				await expect(storage.upload(key, streamOf("x"), 1)).rejects.toThrow("reserved storage directory");
+				await expect(storage.putCiphertext(key, bytesOf("x"))).rejects.toThrow("reserved storage directory");
 			}
 			await storage.deleteByPrefix("vault/");
 			expect(readFileSync(path.join(target, ".uploads", "pending.part"), "utf8")).toBe("partial");

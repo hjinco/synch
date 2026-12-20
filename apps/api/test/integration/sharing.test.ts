@@ -19,6 +19,7 @@ import {
 	DEFAULT_VAULT_WRAPPER,
 	issueSyncToken,
 } from "../helpers/api";
+import { object, plan, transferClient } from "../helpers/v3-client";
 
 describe("Plus organization sharing on Cloudflare", () => {
 	it("lists visible members and invitations without draining pending sharing refreshes", async () => {
@@ -90,7 +91,7 @@ describe("Plus organization sharing on Cloudflare", () => {
 		const token = await issueSyncToken(admin.sessionCookie, owner.vaultId, testId("admin-device"));
 		expect((await jsonRequest(`/v1/organizations/${owner.organizationId}/members/${admin.userId}`, mutation(owner.sessionCookie, { role: "member" }, "PATCH"))).response.status).toBe(200);
 		expect((await jsonRequest(`/v1/vaults/${owner.vaultId}/bootstrap`, { headers: { cookie: admin.sessionCookie } })).response.status).toBe(200);
-		expect((await apiRequest(`/v1/vaults/${owner.vaultId}/blobs/${testId("denied")}`, { headers: { authorization: `Bearer ${token.token}` } })).status).toBe(404);
+		expect((await transferClient(apiRequest, token.token).status(plan())).status).toBe(404);
 		expect((await jsonRequest(`/v1/vaults/${owner.vaultId}`, mutation(admin.sessionCookie, undefined, "DELETE"))).response.status).toBe(403);
 	});
 
@@ -248,9 +249,7 @@ describe("Plus organization sharing on Cloudflare", () => {
 		const ownerSocket = ownerConnection.webSocket!;
 		ownerSocket.accept();
 		// Every member with active vault access can edit encrypted content.
-		expect((await apiRequest(`/v1/vaults/${owner.vaultId}/blobs/${testId("member-edit")}`, {
-			method: "PUT", headers: { authorization: `Bearer ${issued.token}`, "x-blob-size": "17" }, body: "member ciphertext",
-		})).status).toBe(201);
+		expect((await transferClient(apiRequest, issued.token).begin(plan({ ...object("block", 32), blobId: testId("member-edit") }))).status).toBe(200);
 		expect((await jsonRequest(`/v1/vaults/${owner.vaultId}`, mutation(member.sessionCookie, undefined, "DELETE"))).response.status).toBe(403);
 		for (const path of ["grants", "members"]) {
 			expect((await jsonRequest(`/v1/vaults/${owner.vaultId}/${path}`, mutation(owner.sessionCookie, { userId: member.userId }))).response.status).toBe(410);
@@ -280,7 +279,7 @@ describe("Plus organization sharing on Cloudflare", () => {
 		expect(revocations).toContainEqual({ key: `user:${member.userId}`, minimum_version: 2 });
 		expect(
 			(
-				await apiRequest(`/v1/vaults/${owner.vaultId}/blobs/${testId("old-blob")}`, {
+				await apiRequest(`/v1/sync/transfers/${testId("old-transfer")}`, {
 					headers: { authorization: `Bearer ${issued.token}` },
 				})
 			).status,
@@ -373,18 +372,8 @@ describe("Plus organization sharing on Cloudflare", () => {
 		});
 		expect(connected.status).toBe(101);
 		connected.webSocket!.accept();
-		expect(
-			(
-				await apiRequest(`/v1/vaults/${owner.vaultId}/blobs/${testId("paused-history")}`, {
-					method: "PUT",
-					headers: {
-						authorization: `Bearer ${issued.token}`,
-						"x-blob-size": "19",
-					},
-					body: "retained ciphertext",
-				})
-			).status,
-		).toBe(201);
+		const pausedTransfer = plan({ ...object("block", 32), blobId: testId("paused-history") });
+		expect((await transferClient(apiRequest, issued.token).begin(pausedTransfer)).status).toBe(200);
 		const closed = new Promise<number>((resolve) =>
 			connected.webSocket!.addEventListener("close", (event) =>
 				resolve(event.code),
@@ -401,9 +390,7 @@ describe("Plus organization sharing on Cloudflare", () => {
 		expect(await stillConnected).toMatchObject({ type: "heartbeat_ack", requestId: "before-webhook" });
 		await deliverPolicyRefresh(owner.organizationId);
 		expect(await closed).toBe(1012);
-		expect((await apiRequest(`/v1/vaults/${owner.vaultId}/blobs/${testId("paused-history")}`, {
-			headers: { authorization: `Bearer ${issued.token}` },
-		})).status).toBe(403);
+		expect((await transferClient(apiRequest, issued.token).status(pausedTransfer)).status).toBe(403);
 		expect((await apiRequest(`/v1/vaults/${owner.vaultId}/socket`, {
 			headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": `${SYNC_WEBSOCKET_PROTOCOL}, ${SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX}${issued.token}` },
 		})).status).toBe(403);

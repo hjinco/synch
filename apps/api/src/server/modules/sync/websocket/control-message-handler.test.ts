@@ -772,18 +772,20 @@ describe("coordinator websocket control messages", () => {
 	it("broadcasts the charged bytes and the reclaimed bytes for an unlimited vault", async () => {
 		vi.useFakeTimers();
 		const socket = socketServiceMock();
-		const { engine, upload } = await createTestEngine({ socketGateway: socket, blobGracePeriodMs: 1 });
+		const { engine, reserveV3 } = await createTestEngine({ socketGateway: socket, blobGracePeriodMs: 1 });
 		const service = createCoordinatorApi(engine);
 		await service.applyVaultPolicy(author.vaultId, { ...DEFAULT_TEST_LIMITS, storageLimitBytes: 0 });
 		expect(socket.broadcastPolicyUpdated).toHaveBeenCalledWith({
 			policy: { storageLimitBytes: 0 },
 			storageStatus: { storageUsedBytes: 0, storageLimitBytes: 0 },
 		});
-		await upload(testId("unlimited"), 50_000_000);
+		const created = await reserveV3(testId("unlimited"), 1_000_000);
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(socket.broadcastStorageStatus).toHaveBeenLastCalledWith({
-			storageStatus: { storageUsedBytes: 50_000_000, storageLimitBytes: 0 },
+			storageStatus: { storageUsedBytes: 1_000_000, storageLimitBytes: 0 },
 		});
+		await engine.uploads.cancel(author, created.transferId);
+		await vi.advanceTimersByTimeAsync(1_000);
 		await service.runGc(author.vaultId);
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(socket.broadcastStorageStatus).toHaveBeenLastCalledWith({

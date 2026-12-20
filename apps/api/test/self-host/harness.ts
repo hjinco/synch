@@ -11,7 +11,8 @@ import { type OidcProviderConfig } from "../../src/server/modules/auth/oidc/conf
 import { createBunRuntime, type BunRuntime } from "../../src/deploy/targets/bun-community/application";
 import { serveBun } from "../../src/deploy/runtimes/bun/server";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/bun/local-disk-object-storage";
-import { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL, type BlobObjectStorage } from "../../src/server/modules/sync";
+import type { BlobObjectRepository } from "../../src/server/engine";
+import { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL } from "../../src/server/modules/sync";
 import { createApiRequest, createTestApiClient } from "../helpers/api-client";
 
 export const API_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -55,7 +56,7 @@ export function listPublicFiles(dir: string, prefix = ""): string[] {
 
 /** Boots a full self-hosted Bun runtime (libSQL app DB + SQLite coordinator + local disk blobs) against an ephemeral port. */
 export async function bootServer(
-	existingDataDir?: string, oidc?: OidcProviderConfig, storage?: BlobObjectStorage,
+	existingDataDir?: string, oidc?: OidcProviderConfig, storage?: BlobObjectRepository,
 ) {
 	const dataDir = existingDataDir ?? mkdtempSync(path.join(tmpdir(), "synch-self-host-e2e-"));
 	// Keep the bound port while initializing the runtime with its public URL.
@@ -142,28 +143,6 @@ export function killAndWaitForExit(child: ChildProcess): Promise<void> {
 		child.once("exit", () => resolve());
 		child.kill("SIGKILL");
 	});
-}
-
-export async function uploadBlob(
-	baseUrl: string,
-	token: string,
-	vaultId: string,
-	blobId: string,
-	body: string,
-): Promise<void> {
-	const payload = new TextEncoder().encode(body);
-	const response = await fetch(
-		`${baseUrl}/v1/vaults/${vaultId}/blobs/${blobId}`,
-		{
-			method: "PUT",
-			headers: {
-				authorization: `Bearer ${token}`,
-				"x-blob-size": String(payload.byteLength),
-			},
-			body: payload,
-		},
-	);
-	expect(response.status).toBe(201);
 }
 
 export function connectSocket(baseUrl: string, vaultId: string, token: string): Promise<WebSocket> {

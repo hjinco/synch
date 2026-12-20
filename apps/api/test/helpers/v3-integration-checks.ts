@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import type { BlobObjectStorage, SocketGateway } from "../../src/server/modules/sync";
+import type { BlobObjectRepository } from "../../src/server/engine";
+import type { SocketGateway } from "../../src/server/modules/sync";
 import { envelope } from "./metadata-envelope";
 import { batchChecks } from "./v3-batch-checks";
 import { combinedChecks } from "./v3-combined-checks";
@@ -32,7 +33,7 @@ async function sealManifest(owner: TransferClient, input: Plan, page: TestObject
 
 export function integrationChecks(setup: SyncFixture, runtime: {
 	withMaintenance: LifecycleFixture;
-	storage: BlobObjectStorage;
+	storage: BlobObjectRepository;
 	gateway: SocketGateway;
 }) {
 	transferChecks(setup);

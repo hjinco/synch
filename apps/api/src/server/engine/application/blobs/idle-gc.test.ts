@@ -68,7 +68,7 @@ it("postpones scheduled GC after a read without writing a transfer record", asyn
 	clock.advanceTo(30_099);
 	const changes = () => sqlite.handle.exec("SELECT total_changes() AS writes").one();
 	const before = changes();
-	expect(await engine.blobs.canRead(author.vaultId, testId("old"))).toBe(true);
+	await engine.entries.listStates(author, { sinceCursor: 0, targetCursor: null, after: null, limit: 10 });
 	expect(changes()).toEqual(before);
 	clock.advanceTo(30_100);
 	await engine.maintenance.run();
@@ -86,6 +86,7 @@ it("keeps the next GC deadline across shutdown while a delete is in flight", asy
 	const maintenance = engine.maintenance.run();
 	await deletion.started;
 	await upload(testId("second"), 2);
+	await engine.entries.listStates(author, { sinceCursor: 0, targetCursor: null, after: null, limit: 1 });
 	const shutdown = engine.stopMaintenance();
 	deletion.release();
 	await Promise.all([maintenance, shutdown]);

@@ -6,7 +6,6 @@ import {
 } from "../../../../../test/helpers/sqlite-coordinator";
 import { decideBlobCollection } from "../../domain/blobs/gc-policy";
 import { claimForDeletion, eligibleClaims, settleDeletion } from "../../application/blobs/accounting";
-import { canReadBlob } from "../../application/blobs/references";
 import type { BlobState } from "../../domain/blobs/model";
 
 afterEach(closeAllTestSqliteCoordinators);
@@ -74,10 +73,6 @@ describe("SQL and domain GC contract", () => {
 								hasCurrentReference: facts.hasCurrentReference,
 								hasRetainedHistory: facts.hasRetainedHistory,
 							});
-							const read = canReadBlob(stores, id, now);
-							const readable = state === "live" || state === "staged" ||
-								(state === "pending_delete" && (current || facts.hasRetainedHistory));
-							expect(read).toBe(readable);
 							const unpinned = !current && !facts.hasRetainedHistory;
 							const collectible = unpinned &&
 								(state === "staged" || state === "pending_delete") &&

@@ -7,9 +7,9 @@ import {
 	apiRequest,
 	initializeCoordinatorState,
 	issueSyncToken,
-	jsonRequest,
 	signUpAndCreateVault,
 } from "../../helpers/api";
+import { json, object, plan, transferClient } from "../../helpers/v3-client";
 import { uploadBlob } from "./helpers";
 
 describe("sync durable object maintenance integration", () => {
@@ -22,8 +22,10 @@ describe("sync durable object maintenance integration", () => {
 			testId("local-vault-alarm"),
 		);
 		const blobId = crypto.randomUUID();
-
-		await uploadBlob(primary.vaultId, token.token, blobId, "alarm-body");
+		const client = transferClient(apiRequest, token.token);
+		const upload = plan({ ...object("block", 48), blobId });
+		expect(await json(client.begin(upload))).toMatchObject({ phase: "sealed" });
+		expect((await client.cancel(upload)).status).toBe(204);
 
 		const scheduled = await runInDurableObject(stub, async (_instance, state) => {
 			const rows = state.storage.sql
@@ -37,7 +39,7 @@ describe("sync durable object maintenance integration", () => {
 			};
 		});
 
-		expect(scheduled.keys).toEqual(["blob_gc"]);
+		expect(scheduled.keys).toContain("blob_gc");
 		expect(scheduled.alarm).toEqual(expect.any(Number));
 
 		await runInDurableObject(stub, async (instance, state) => {
@@ -89,23 +91,19 @@ describe("sync durable object maintenance integration", () => {
 		const primary = await signUpAndCreateVault();
 		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
 		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("pressure"));
-		await uploadBlob(primary.vaultId, token.token, testId("abandoned"), "old");
+		await uploadBlob(primary.vaultId, token.token, testId("abandoned"), "o".repeat(48));
 		await runInDurableObject(stub, async (_instance, state) => {
-			state.storage.sql.exec("UPDATE coordinator_state SET storage_limit_bytes = 3 WHERE id = 1");
+			state.storage.sql.exec("UPDATE coordinator_state SET storage_limit_bytes = 48 WHERE id = 1");
 			state.storage.sql.exec("UPDATE blobs SET delete_after = 1 WHERE blob_id = unhex(?, '-')", testId("abandoned"));
 		});
 
-		const response = await apiRequest("/v1/vaults/" + primary.vaultId + "/blobs/" + testId("replacement"), {
-			method: "PUT",
-			headers: { authorization: "Bearer " + token.token, "x-blob-size": "3" },
-			body: "new",
-		});
-		expect(response.status).toBe(201);
+		const client = transferClient(apiRequest, token.token);
+		const replacement = plan({ ...object("block", 48), blobId: testId("replacement") });
+		expect(await json(client.begin(replacement))).toMatchObject({ phase: "sealed" });
 		expect(await env.SYNC_BLOBS.head(primary.vaultId + "/" + testId("abandoned"))).toBeNull();
-		expect(await (await env.SYNC_BLOBS.get(primary.vaultId + "/" + testId("replacement")))?.text()).toBe("new");
 		await runInDurableObject(stub, async (_instance, state) => {
 			expect(state.storage.sql.exec("SELECT storage_used_bytes FROM coordinator_state WHERE id = 1").one())
-				.toEqual({ storage_used_bytes: 3 });
+				.toEqual({ storage_used_bytes: 48 });
 		});
 	});
 
@@ -115,20 +113,8 @@ describe("sync durable object maintenance integration", () => {
 		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("local-vault-blob"));
 		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
 		const blobId = testId("blob-staged-gc");
-		const payload = new TextEncoder().encode("staged blob");
 
-		const uploaded = await jsonRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				method: "PUT",
-				headers: {
-					authorization: `Bearer ${token.token}`,
-					"x-blob-size": String(payload.byteLength),
-				},
-				body: payload,
-			},
-		);
-		expect(uploaded.response.status).toBe(201);
+		await uploadBlob(primary.vaultId, token.token, blobId, "staged blob");
 
 		await runInDurableObject(stub, async (instance, state) => {
 			const expiredAt = Date.now() - 1;
@@ -141,15 +127,7 @@ describe("sync durable object maintenance integration", () => {
 			await instance.runGc();
 		});
 
-		const missing = await jsonRequest(
-			`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`,
-			{
-				headers: {
-					authorization: `Bearer ${token.token}`,
-				},
-			},
-		);
-		expect(missing.response.status).toBe(404);
+		expect(await env.SYNC_BLOBS.head(`${primary.vaultId}/${blobId}`)).toBeNull();
 
 		const blobRow = await runInDurableObject(stub, async (_instance, state) => {
 			return state.storage.sql

@@ -35,7 +35,7 @@ async function issueBlobRequests(testEnv: RuntimeTestEnv, count: number): Promis
 	const responses: Response[] = [];
 	for (let i = 0; i < count; i++) {
 		responses.push(
-			await requestWithEnv(`/v1/vaults/outage-vault/blobs/outage-blob-${i}`, testEnv, {
+			await requestWithEnv(`/v1/sync/transfers/${crypto.randomUUID()}`, testEnv, {
 				method: "GET",
 			}),
 		);

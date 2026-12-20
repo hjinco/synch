@@ -37,9 +37,12 @@ it("rejects oversized replacement metadata without changing the restored entry o
 });
 
 it("checks a shared object once and reports missing objects separately from missing rows", async () => {
-	const { engine, upload, objects, blobStorage } = await createTestEngine();
+	const { engine, sqlite, upload, objects, blobStorage } = await createTestEngine();
 	await upload(testId("shared"), 10);
-	await engine.blobs.stage("token", author.vaultId, testId("missing"), 20);
+	sqlite.unitOfWork.run(stores => {
+		stores.blobs.persistStage(testId("missing"), { sizeBytes: 20, now: 100, deleteAfter: 100 + 60_000 });
+		stores.state.adjustStorageUsedBytes(20);
+	});
 	objects.add(`${author.vaultId}/${testId("untracked")}`);
 	using exists = vi.spyOn(blobStorage, "exists");
 	const result = await engine.entries.commit(author, {

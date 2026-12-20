@@ -2,21 +2,17 @@ import { createTransferRoutes, type TransferOperations } from "../v3/routes";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
-import { blobParams, vaultParams } from "../../../platform/http/vault-params";
+import { vaultParams } from "../../../platform/http/vault-params";
 
 import type { CoordinatorApi } from "../coordinator-api";
 import type { SocketSession } from "../../../engine";
 import { onError } from "../../../http/errors";
-import {
-	BLOB_SIZE_HEADER,
-	parseBlobSizeHeader,
-} from "../../../platform/http/blob-size";
 import { readSyncTokenFromRequest } from "../access/request-auth";
 import { mapSyncCoordinatorApplicationError } from "./error-mapper";
 
 export type CoordinatorHttpServices = Pick<CoordinatorApi,
 	| "setSyncPause" | "repairSyncState" | "readSyncPause"
-	| "stageBlob" | "abortStagedBlob" | "canReadBlob" | "applyVaultPolicy" | "purgeVault"
+	| "applyVaultPolicy" | "purgeVault"
 	| "prepareSocketSession" | "completeSocketOpen" | "assertSessionAccess"
 >;
 
@@ -76,52 +72,6 @@ export function createCoordinatorApp(deps: {
 		async (c) => {
 			const { vaultId } = c.req.valid("param");
 			return c.json({ syncPause: deps.services.readSyncPause(vaultId) });
-		},
-	);
-
-	/** @deprecated Only the v2 blob GET needs this check. V3 authorizes reads by revision. */
-	app.get("/internal/v1/vaults/:vaultId/blobs/:blobId", blobParams, async (c) => {
-		const { vaultId, blobId } = c.req.valid("param");
-		const allowed = await deps.services.canReadBlob(vaultId, blobId, readSyncTokenFromRequest(c.req.raw));
-		return new Response(null, { status: allowed ? 204 : 404 });
-	});
-
-	/** @deprecated Only the v2 blob PUT stages uploads here. Use v3 transfers. */
-	app.put(
-		"/internal/v1/vaults/:vaultId/blobs/:blobId/stage",
-		blobParams,
-		async (c) => {
-			const { vaultId, blobId } = c.req.valid("param");
-			const sizeBytes = parseBlobSizeHeader(
-				c.req.raw.headers.get(BLOB_SIZE_HEADER),
-			);
-			if (sizeBytes === null) {
-				return c.json(
-					{
-						error: "bad_request",
-						message: `blob stage requires a valid ${BLOB_SIZE_HEADER} header`,
-					},
-					400,
-				);
-			}
-			await deps.services.stageBlob(
-				readSyncTokenFromRequest(c.req.raw),
-				vaultId,
-				blobId,
-				sizeBytes,
-			);
-			return new Response(null, { status: 204 });
-		},
-	);
-
-	/** @deprecated Keep until in-flight v2 uploads have finished or aborted. */
-	app.delete(
-		"/internal/v1/vaults/:vaultId/blobs/:blobId/stage",
-		blobParams,
-		async (c) => {
-			const { vaultId, blobId } = c.req.valid("param");
-			await deps.services.abortStagedBlob(vaultId, blobId);
-			return new Response(null, { status: 204 });
 		},
 	);
 

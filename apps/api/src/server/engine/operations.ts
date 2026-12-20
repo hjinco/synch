@@ -6,7 +6,6 @@ import { VaultActivity } from "./application/vault/activity";
 import { BlobOperationLocks } from "./application/blobs/operation-locks";
 import { createStorageStatusBroadcast } from "./application/maintenance/storage-status-broadcast";
 import type { EngineRuntime } from "./application/ports/runtime";
-import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "./domain/blobs/lifecycle";
 import { createBlobDeletion } from "./application/blobs/deletion";
 import { createBlobGc } from "./application/blobs/gc";
 import { createBlobOperations } from "./application/blobs/uploads";
@@ -66,7 +65,6 @@ export type VaultOperations = ReturnType<typeof createOperations>;
 export function createOperations(deps: Dependencies) {
 	const { runtime, unitOfWork, healthStore, syncTokenService, requireSessionAccess } = deps;
 	const { state, connections } = unitOfWork.stores;
-	const blobGracePeriodMs = deps.blobGracePeriodMs ?? DEFAULT_BLOB_GRACE_PERIOD_MS;
 	const cursorActiveTtlMs = deps.cursorActiveTtlMs ?? DEFAULT_CURSOR_ACTIVE_TTL_MS;
 	const objectKeyBuilder = deps.objectKeyBuilder;
 	const healthService = new HealthService(
@@ -109,14 +107,10 @@ export function createOperations(deps: Dependencies) {
 	});
 	const blobs = createBlobOperations({
 		activity,
-		blobLocks,
 		now: runtime.now,
 		syncTokenService,
 		unitOfWork,
 		gc,
-		socketService: deps.socketGateway,
-		blobGracePeriodMs,
-		healthService: blobHealth,
 	});
 	const publications = new PendingPublications();
 	const { recoverWrites, drainWritesForPurge, expireUpload, ...uploads } = createUploadSessions({

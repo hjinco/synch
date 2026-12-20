@@ -5,6 +5,8 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { onTestFinished, describe, expect, it } from "vitest";
+import { createApiRequest } from "../helpers/api-client";
+import { beginHeaders, json, object, plan, transferClient } from "../helpers/v3-client";
 import { signUpAndCreateVault, listPublicFiles, waitForHealth, bootSubprocessServer, killAndWaitForExit, connectSocket, sendHello } from "./harness";
 
 describe("self-hosted Bun runtime: end-to-end sync", () => {
@@ -19,11 +21,13 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		onTestFinished(() => device.terminate());
 		await sendHello(device, "hello");
 
-		const payload = Buffer.alloc(64 * 1024, 7);
-		const endpoint = `/v1/vaults/${vaultId}/blobs/${testId("sigterm")}`;
+		const file = plan({ ...object("block", 64 * 1024), blobId: testId("sigterm") });
+		const payload = Buffer.from(file.root.bytes);
+		const headers = await beginHeaders(file);
+		const endpoint = `/v1/sync/transfers/${file.transferId}`;
 		const req = httpRequest(first.baseUrl + endpoint, {
 			method: "PUT",
-			headers: { authorization: `Bearer ${token}`, "content-length": payload.length, "x-blob-size": payload.length },
+			headers: { ...headers, authorization: `Bearer ${token}`, "content-length": payload.length },
 		});
 		onTestFinished(() => { req.destroy(); });
 		const response = once(req, "response");
@@ -38,15 +42,14 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		req.end(payload.subarray(-1));
 		const [res] = await response;
 		res.resume();
-		expect(res.statusCode).toBe(201);
+		expect(res.statusCode).toBe(200);
 		expect(await exited).toEqual([0, null]);
 
 		const second = await bootSubprocessServer(dataDir);
 		onTestFinished(() => killAndWaitForExit(second.child));
-		const { token: renewed } = await second.api.issueSyncToken(sessionCookie, vaultId, testId("device-b"));
-		const downloaded = await fetch(second.baseUrl + endpoint, { headers: { authorization: `Bearer ${renewed}` } });
-		expect(downloaded.status).toBe(200);
-		expect(Buffer.from(await downloaded.arrayBuffer()).equals(payload)).toBe(true);
+		const { token: renewed } = await second.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
+		const client = transferClient(createApiRequest(second.baseUrl, r => fetch(r)), renewed);
+		expect(await json(client.status(file))).toMatchObject({ phase: "sealed" });
 	});
 
 	it.each(["timeout", "disconnect"] as const)("survives five concurrent upload failures (%s), then retries after restart", async (mode) => {
@@ -62,10 +65,13 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		// Internal compensation and administrator repair stay private in self-hosting.
 		expect((await fetch(`${first.baseUrl}/internal/v1/vaults/${vaultId}/blobs/interrupted-0/stage`, { method: "DELETE" })).status).toBe(404);
 		expect((await fetch(`${first.baseUrl}/admin/v1/vaults/${vaultId}/sync-repair`, { method: "POST" })).status).toBe(404);
-		const sizes = [6, 10, 11, 11, 16].map((mb) => mb * 1024 * 1024);
-		const responses = await Promise.all(sizes.map((size, i) => new Promise<number | null>((resolve, reject) => {
-			const req = httpRequest(`${first.baseUrl}/v1/vaults/${vaultId}/blobs/${testId("interrupted-" + i)}`, {
-				method: "PUT", headers: { authorization: `Bearer ${token}`, "content-length": size, "x-blob-size": size },
+		const sizes = [2, 3, 4, 5, 6].map((mb) => mb * 1024 * 1024);
+		const files = sizes.map((size, i) => plan({ ...object("block", size), blobId: testId("interrupted-" + i) }));
+		const headerList = await Promise.all(files.map(file => beginHeaders(file)));
+		const responses = await Promise.all(files.map((file, i) => new Promise<number | null>((resolve, reject) => {
+			const req = httpRequest(`${first.baseUrl}/v1/sync/transfers/${file.transferId}`, {
+				method: "PUT",
+				headers: { ...headerList[i], authorization: `Bearer ${token}`, "content-length": file.root.sizeBytes },
 			}, (res) => {
 				res.resume();
 				res.on("end", () => resolve(res.statusCode!));
@@ -94,29 +100,31 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		const second = await bootSubprocessServer(dataDir);
 		onTestFinished(() => killAndWaitForExit(second.child));
 		const { token: retryToken } = await second.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
-		// Retry the same blob IDs with complete bodies, in parallel, at a bounded rate.
-		await Promise.all(sizes.map(async (size, i) => {
-			const payload = Buffer.alloc(size, i + 1);
-			const url = `${second.baseUrl}/v1/vaults/${vaultId}/blobs/${testId("interrupted-" + i)}`;
+		const client = transferClient(createApiRequest(second.baseUrl, r => fetch(r)), retryToken);
+		// Retry the same transfers with complete bodies, in parallel, at a bounded rate.
+		await Promise.all(files.map(async (file, i) => {
+			const payload = Buffer.from(file.root.bytes);
+			const url = `${second.baseUrl}/v1/sync/transfers/${file.transferId}`;
 			await new Promise<void>((resolve, reject) => {
-				const req = httpRequest(url, { method: "PUT", headers: { authorization: `Bearer ${retryToken}`, "x-blob-size": size, "content-length": size } }, res => {
+				const req = httpRequest(url, {
+					method: "PUT",
+					headers: { ...headerList[i], authorization: `Bearer ${retryToken}`, "content-length": payload.length },
+				}, res => {
 					res.resume();
-					res.on("end", () => res.statusCode === 201 ? resolve() : reject(new Error(`upload status ${res.statusCode}`)));
+					res.on("end", () => res.statusCode === 200 ? resolve() : reject(new Error(`upload status ${res.statusCode}`)));
 				});
 				let offset = 0;
 				const timer = setInterval(() => {
 					if (req.writableNeedDrain) return;
-					const end = Math.min(offset + 256 * 1024, size);
+					const end = Math.min(offset + 256 * 1024, payload.length);
 					req.write(payload.subarray(offset, end));
 					offset = end;
-					if (offset === size) { clearInterval(timer); req.end(); }
+					if (offset === payload.length) { clearInterval(timer); req.end(); }
 				}, 10);
 				req.on("error", reject);
 				req.on("close", () => clearInterval(timer));
 			});
-			const downloaded = await fetch(url, { headers: { authorization: `Bearer ${retryToken}` } });
-			expect(downloaded.status).toBe(200);
-			expect(Buffer.from(await downloaded.arrayBuffer()).equals(payload)).toBe(true);
+			expect(await json(client.status(file))).toMatchObject({ phase: "sealed" });
 		}));
 	}, 40_000);
 });

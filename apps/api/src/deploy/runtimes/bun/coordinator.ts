@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { VerifiedVaultAccess } from "../../../server/engine";
+import type { BlobObjectRepository, SocketSession, VerifiedVaultAccess } from "../../../server/engine";
 import { formatLogError } from "../../../server/platform/logging";
 
 import {
@@ -8,8 +8,6 @@ import {
 } from "../../../server/composition/coordinator";
 import type { AppDb } from "../../../server/db/client";
 import type { ClientSocketMessage } from "../../../server/modules/sync";
-import type { SocketSession } from "../../../server/engine";
-import type { BlobObjectStorage } from "../../../server/modules/sync";
 import { BunMaintenanceScheduler } from "./maintenance-scheduler";
 import { BunSocketGateway } from "./socket-gateway";
 import { SqliteCoordinatorStorageHandle } from "./storage-handle";
@@ -20,7 +18,7 @@ const ALARM_FAILURE_RETRY_MS = 30 * 1000;
 
 export interface BunCoordinatorSharedDeps extends Pick<CoordinatorApplicationConfig, "policyReader" | "configuredLimits"> {
 	db: AppDb;
-	blobStorage: BlobObjectStorage;
+	blobStorage: BlobObjectRepository;
 	syncTokenSecret: string;
 	syncTokenTtlSeconds?: number;
 }
@@ -103,8 +101,7 @@ export function createBunCoordinatorRuntime(
 				const path = new URL(request.url).pathname;
 				// The engine admits and drains storage work independently. Holding the
 				// lifecycle lock across a stream would block revocation and pause.
-				if (path.startsWith(`/internal/v1/vaults/${vaultId}/blobs/`) ||
-					path.startsWith("/v1/sync/")) {
+				if (path.startsWith("/v1/sync/")) {
 					return application.app.fetch(request);
 				}
 				return lifecycle.run(vaultId, () => application.app.fetch(request));

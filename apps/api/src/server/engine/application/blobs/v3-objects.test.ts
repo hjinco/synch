@@ -391,11 +391,9 @@ it("retires the last history root exactly once even without a transfer", async (
 	expect(read(b)).toMatchObject({ state: "pending_delete", deleteAfter: 200 + grace });
 });
 
-it("excludes v3 reservations from v2 reads, staging and repair, including unresolved writes after expiry", async () => {
+it("excludes v3 reservations from repair, including unresolved writes after expiry", async () => {
 	const { start, read, advance, engine, usage, db, vaultId, work, clock } = await fixture();
 	const upload = start(b, null, 0);
-	await expect(engine.blobs.canRead(vaultId, b)).resolves.toBe(false);
-	await expect(engine.blobs.stage("token", vaultId, b, 64)).rejects.toMatchObject({ code: "blob_already_live" });
 	db.update(blobs).set({ ioUntil: 110 }).where(eq(blobs.blobId, b)).run();
 	expect(() => upload.confirm(b)).toThrow("invalid_object");
 	await advance(V3_UPLOAD_IDLE_MS);
@@ -432,8 +430,8 @@ it("refuses reuse after the irreversible claim and only settles confirmed keys o
 	expect(usage()).toBe(0);
 });
 
-it("does not grant v2 access or collect a due legacy key solely because a reader still holds it", async () => {
-	const { engine, db, upload, advance, usage, vaultId } = await fixture();
+it("does not collect a due legacy key while a reader still holds it", async () => {
+	const { db, upload, advance, usage } = await fixture();
 	await upload(b, 5);
 	db.update(blobs).set({ state: "pending_delete", deleteAfter: 101 }).run();
 	db.insert(transfers).values({
@@ -441,7 +439,6 @@ it("does not grant v2 access or collect a due legacy key solely because a reader
 		entryId: testId("entry"), userId: author.userId, localVaultId: author.localVaultId, expiresAt: 300,
 	}).run();
 	expect(await advance(10)).toBe(300);
-	expect(await engine.blobs.canRead(vaultId, b)).toBe(false);
 	expect(usage()).toBe(5);
 	await advance(190);
 	expect(usage()).toBe(0);

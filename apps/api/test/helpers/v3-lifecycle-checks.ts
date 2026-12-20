@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { BlobObjectStorage } from "../../src/server/modules/sync";
+import type { BlobObjectRepository } from "../../src/server/engine";
 import { publish } from "./v3-binary";
 import { verifyStorageRecovery } from "./v3-recovery";
 import { afterBlockPut } from "./v3-socket-load";
@@ -21,7 +21,7 @@ async function publishTree(device: SyncDevice, writer: TestSocket) {
 	return { file, page, block, size: file.root.sizeBytes + page.sizeBytes + block.sizeBytes };
 }
 
-export function lifecycleChecks(setup: LifecycleFixture, storage: BlobObjectStorage) {
+export function lifecycleChecks(setup: LifecycleFixture, storage: BlobObjectRepository) {
 	it("probes a lost storage acknowledgement without a second PUT or premature publication", async () => {
 		const fixture = await setup();
 		const writes = afterBlockPut(storage, async () => {
@@ -97,7 +97,7 @@ export function lifecycleChecks(setup: LifecycleFixture, storage: BlobObjectStor
 		await maintenance.sql("UPDATE blobs SET delete_after = 1 WHERE state = 'pending_delete'");
 		const gate = Promise.withResolvers<void>();
 		const remove = Reflect.get(storage, "deleteMany");
-		const deletion = vi.spyOn(storage, "deleteMany").mockImplementationOnce(async function (this: BlobObjectStorage, keys) {
+		const deletion = vi.spyOn(storage, "deleteMany").mockImplementationOnce(async function (this: BlobObjectRepository, keys) {
 			await gate.promise;
 			return remove.call(this, keys);
 		});

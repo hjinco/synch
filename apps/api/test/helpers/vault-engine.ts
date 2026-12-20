@@ -1,3 +1,4 @@
+import { GC_QUIET_MS } from "../../src/server/engine/domain/blobs/gc-policy";
 import { blobObjectKey, blobObjectKeyPrefix } from "../../src/server/platform/blob/object-key";
 import { testId } from "./uuid";
 import { onTestFinished, vi } from "vitest";
@@ -84,11 +85,38 @@ export async function createTestEngine(overrides: Partial<Options> = {}) {
 		...overrides,
 	});
 	onTestFinished(() => engine.dispose());
+	const graceMs = overrides.blobGracePeriodMs ?? 60 * 60 * 1000;
+	const now = () => overrides.runtime?.now() ?? Date.now();
 	async function upload(blobId: string, size: number) {
-		await engine.blobs.stage("token", author.vaultId, blobId, size);
+		const at = now();
+		const deadline = at + graceMs;
+		const wake = sqlite.unitOfWork.run(stores => {
+			const existing = stores.blobs.readBlob(blobId);
+			stores.blobs.persistStage(blobId, { sizeBytes: size, now: at, deleteAfter: deadline });
+			if (!existing) stores.state.adjustStorageUsedBytes(size);
+			return stores.maintenance.enqueueEarlier("blob_gc", Math.max(deadline, at + GC_QUIET_MS), at);
+		});
+		if (wake) await scheduler.ensureArmed();
 		objects.add(`${author.vaultId}/${blobId}`);
 	}
-	return { engine, sqlite, objects, blobStorage, holdNextDeletion, holdNextPreflight, alarm, scheduler, statusWriter, upload };
+	async function reserveV3(blobId: string, sizeBytes: number) {
+		const result = await engine.uploads.begin(author, {
+			transferId: crypto.randomUUID(),
+			mutationId: crypto.randomUUID(),
+			entryId: crypto.randomUUID(),
+			baseRevision: 0,
+			root: { blobId, kind: "block", sizeBytes },
+			reuseRoot: false,
+			checksum: new Uint8Array(32),
+			memberKind: null,
+			expectedMembers: 0,
+		}, undefined, () => true);
+		const rootGeneration = sqlite.blobStore.readBlob(blobId)?.storageGeneration;
+		if (!rootGeneration) throw new Error(`missing storageGeneration for ${blobId}`);
+		objects.add(blobObjectKey(author.vaultId, blobId, { kind: "block", generation: rootGeneration }));
+		return { ...result, rootGeneration };
+	}
+	return { engine, sqlite, objects, blobStorage, holdNextDeletion, holdNextPreflight, alarm, scheduler, statusWriter, upload, reserveV3 };
 }
 
 export async function createGcFixture(options: Pick<Partial<Options>, "canApplyPolicy"> = {}) {

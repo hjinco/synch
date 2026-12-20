@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 
-import type { BlobObjectStorage } from "../../../server/modules/sync";
+import type { BlobObjectRepository } from "../../../server/engine";
 import { ciphertextReader } from "./ciphertext-stream";
-import { consumeUploadBody } from "./upload-body";
 
-export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
+export class LocalDiskBlobObjectStorage implements BlobObjectRepository {
 	private get uploadsDir(): string {
 		return path.join(path.resolve(this.baseDir), ".uploads");
 	}
@@ -81,23 +79,6 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 			if (directory === root) return;
 			directory = path.dirname(directory);
 		}
-	}
-
-	async upload(
-		key: string,
-		body: ReadableStream<Uint8Array>,
-		declaredSizeBytes: number,
-	): Promise<{ size: number; sizeMismatch: boolean }> {
-		const stored = await this.writeAtomically(key, async temporaryPath => {
-			const written = await consumeUploadBody(body, declaredSizeBytes, (readable) =>
-				pipeline(
-					Readable.fromWeb(readable as unknown as import("node:stream/web").ReadableStream),
-					createWriteStream(temporaryPath, { flags: "wx" }),
-				),
-			);
-			return !written.sizeMismatch;
-		});
-		return { size: stored ? declaredSizeBytes : 0, sizeMismatch: !stored };
 	}
 
 	private async writeAtomically(key: string, write: (temporaryPath: string) => Promise<boolean>) {

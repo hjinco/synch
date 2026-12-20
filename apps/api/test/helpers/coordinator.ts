@@ -2,8 +2,6 @@ import { testId } from "./uuid";
 import { vi } from "vitest";
 
 import type { SocketSession } from "../../src/server/engine";
-import { SyncCoordinatorApplicationError } from "../../src/server/engine/application/errors";
-import { stageBlobRecord } from "../../src/server/engine/application/blobs/uploads";
 import type { CoordinatorUnitOfWork } from "../../src/server/engine/application/ports/unit-of-work";
 import type { SocketGateway } from "../../src/server/modules/sync";
 
@@ -32,18 +30,12 @@ export function stageBlobForTest(
 	sizeBytes: number,
 	now: number,
 	deleteAfter: number,
-): { status: "staged" | "sync_paused" } {
+): { status: "staged" } {
 	return unitOfWork.run((stores) => {
-		const decision = stageBlobRecord(
-			stores,
-			blobId,
-			sizeBytes,
-			now,
-			deleteAfter,
-		);
-		if (decision.kind === "rejected")
-			throw new SyncCoordinatorApplicationError(decision.code);
-		return { status: decision.kind };
+		const existing = stores.blobs.readBlob(blobId);
+		stores.blobs.persistStage(blobId, { sizeBytes, now, deleteAfter });
+		if (!existing) stores.state.adjustStorageUsedBytes(sizeBytes);
+		return { status: "staged" };
 	});
 }
 

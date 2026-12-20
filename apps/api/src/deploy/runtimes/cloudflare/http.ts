@@ -2,7 +2,6 @@ import type { ApiApplicationConfig } from "../../../server/composition/api";
 import { WorkerCoordinatorClient } from "./worker-upload";
 import { logServerError } from "../../../server/platform/logging";
 import { createDb } from "./app-db";
-import { R2BlobObjectStorage } from "./r2-object-storage";
 import { parseCloudflareHttpConfig, type CloudflareRuntimeEnv } from "./config";
 
 export function cloudflareHttp(env: CloudflareRuntimeEnv, request: Request, auth: {
@@ -13,7 +12,6 @@ export function cloudflareHttp(env: CloudflareRuntimeEnv, request: Request, auth
 	return {
 		deps: {
 			db: createDb(env.DB),
-			blobStorage: new R2BlobObjectStorage(env.SYNC_BLOBS),
 			coordinator: new WorkerCoordinatorClient(env),
 		},
 		config: {

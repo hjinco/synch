@@ -10,6 +10,7 @@ export type SyncFixture = () => Promise<{
 	peer: SyncDevice;
 	otherVault: () => Promise<SyncDevice>;
 	setQuota: (bytes: number) => Promise<void>;
+	seedLegacyWholeBlob: (blobId: string, bytes: Uint8Array) => Promise<void>;
 }>;
 
 export type Maintenance = {

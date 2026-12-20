@@ -2,9 +2,7 @@ import type { AppDb } from "../db/client";
 import { createApp, type AppDependencies } from "../http/app";
 import type { AuthFeatureConfig, AuthPlugin } from "../modules/auth";
 import type { SubscriptionPolicyReader } from "../modules/subscription";
-import type { BlobObjectStorage, CoordinatorClient } from "../modules/sync";
-import { BlobTransferService, BlobCoordinatorAdapter } from "../modules/sync";
-import { blobObjectKey } from "../platform/blob/object-key";
+import type { CoordinatorClient } from "../modules/sync";
 import { createAuthFeature } from "./auth";
 import { createAccountService } from "./account";
 import { createSharingFeature } from "./sharing";
@@ -13,7 +11,6 @@ import { createVaultService } from "./vault";
 
 export type ApiApplicationDependencies = {
 	db: AppDb;
-	blobStorage: BlobObjectStorage;
 	coordinator: CoordinatorClient;
 	policyReader: SubscriptionPolicyReader;
 	authPlugins?: AuthPlugin[];
@@ -63,12 +60,6 @@ export function createApiApplication(
 		syncTokenSecret: config.syncTokenSecret,
 		syncTokenTtlSeconds: config.syncTokenTtlSeconds,
 	});
-	const blobTransfer = new BlobTransferService(
-		syncAccessFeature.tokenVerifier,
-		new BlobCoordinatorAdapter(coordinator),
-		deps.blobStorage,
-		{ blobObjectKey },
-	);
 	return {
 		flushSharingRefreshes: () => sharingFeature.service.flushRefreshes(),
 		app: createApp(
@@ -81,8 +72,6 @@ export function createApiApplication(
 				syncTokenIssuer: syncAccessFeature.tokenIssuer,
 				syncTokenRequestVerifier: syncAccessFeature.requestTokenVerifier,
 				transferVerifier: syncAccessFeature.transferVerifier,
-				uploadBlob: blobTransfer,
-				downloadBlob: blobTransfer,
 				vaultService,
 				coordinatorClient: coordinator,
 				routes: deps.routes,

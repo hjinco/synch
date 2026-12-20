@@ -2,25 +2,17 @@ import { testId } from "../../../../../test/helpers/uuid";
 import { testSocketSession } from "../../../../../test/helpers/coordinator";
 import { describe, expect, it, vi } from "vitest";
 
-import { VaultAccessError } from "../../../engine";
-import { SyncAccessApplicationError } from "../access/errors";
-import { BLOB_SIZE_HEADER } from "../../../platform/http/blob-size";
 import { createCoordinatorApp, type CoordinatorHttpServices } from "./routes";
 
 function unused(): never {
 	throw new Error("unexpected coordinator use case call");
 }
 
-function testServices(error = new Error("unexpected blob operation")) {
+function testServices() {
 	return {
 		repairSyncState: unused,
 		readSyncPause: unused,
 		setSyncPause: unused,
-		stageBlob: vi.fn(async () => {
-			throw error;
-		}),
-		abortStagedBlob: unused,
-		canReadBlob: vi.fn(async () => { throw error; }),
 		applyVaultPolicy: unused,
 		purgeVault: unused,
 		prepareSocketSession: unused,
@@ -29,8 +21,8 @@ function testServices(error = new Error("unexpected blob operation")) {
 	} satisfies CoordinatorHttpServices;
 }
 
-function testApp(error?: Error) {
-	const services = testServices(error);
+function testApp() {
+	const services = testServices();
 	return {
 		app: createCoordinatorApp({ services, socketHandshake: null }),
 		services,
@@ -73,48 +65,16 @@ describe("coordinator HTTP routes", () => {
 	});
 
 	it.each([
-		[new VaultAccessError(403, "vault_access_denied", "revoked"), 403, "forbidden"],
-		[new VaultAccessError(403, "sharing_suspended", "disabled"), 403, "forbidden"],
-		[new VaultAccessError(503, "sync_paused", "repair"), 503, "sync_paused"],
-	] as const)("preserves the HTTP error when access changes during a wait (%s)", async (error, status, code) => {
-		const { app, services } = testApp(error);
-		const response = await app.request(`/internal/v1/vaults/${testId("vault-1")}/blobs/${testId("blob-1")}`, {
-			headers: { authorization: "Bearer token" },
+		["GET", `/internal/v1/vaults/${testId("vault-1")}/blobs/${testId("blob-1")}`],
+		["PUT", `/internal/v1/vaults/${testId("vault-1")}/blobs/${testId("blob-1")}/stage`],
+		["DELETE", `/internal/v1/vaults/${testId("vault-1")}/blobs/${testId("blob-1")}/stage`],
+	] as const)("returns 404 for retired internal v2 route %s %s", async (method, path) => {
+		const { app } = testApp();
+		const response = await app.request(path, { method });
+		expect(response.status).toBe(404);
+		expect(await response.json()).toEqual({
+			error: "not_found",
+			message: "unknown sync coordinator route",
 		});
-
-		expect(services.canReadBlob).toHaveBeenCalledWith(testId("vault-1"), testId("blob-1"), "token");
-		expect(response.status).toBe(status);
-		await expect(response.json()).resolves.toMatchObject({ error: code });
-	});
-
-	it("maps a missing sync token on blob stage to 401 unauthorized", async () => {
-		const { app, services } = testApp(
-			new SyncAccessApplicationError("missing_token"),
-		);
-		const response = await app.request(
-			`/internal/v1/vaults/${testId("vault-1")}/blobs/${testId("blob-1")}/stage`,
-			{
-				method: "PUT",
-				headers: { [BLOB_SIZE_HEADER]: "42" },
-			},
-		);
-
-		expect(response.status).toBe(401);
-		await expect(response.json()).resolves.toMatchObject({ error: "unauthorized" });
-		expect(services.stageBlob).toHaveBeenCalledWith(null, testId("vault-1"), testId("blob-1"), 42);
-	});
-
-	it("maps a vault mismatch on blob stage to 403 forbidden", async () => {
-		const { app } = testApp(new SyncAccessApplicationError("vault_mismatch"));
-		const response = await app.request(
-			`/internal/v1/vaults/${testId("vault-1")}/blobs/${testId("blob-1")}/stage`,
-			{
-				method: "PUT",
-				headers: { [BLOB_SIZE_HEADER]: "42" },
-			},
-		);
-
-		expect(response.status).toBe(403);
-		await expect(response.json()).resolves.toMatchObject({ error: "forbidden" });
 	});
 });

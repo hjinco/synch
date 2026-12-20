@@ -28,9 +28,9 @@ it("keeps ciphertext referenced only by unexpired history, then collects it afte
 });
 
 it("reclaims a shared blob when the remaining history expires after purging the later version", async () => {
-	const { engine, clock, sqlite, upload, limit, objects } = await createGcFixture();
-	await limit(5);
-	await upload(testId("shared"), 5);
+	const { engine, clock, sqlite, upload, reserveV3, limit, objects } = await createGcFixture();
+	await limit(32);
+	await upload(testId("shared"), 32);
 	const firstExpiry = clock.now() + 86_400_000;
 	for (const entryId of [testId("first"), testId("second")]) {
 		const entry = { entryId, encryptedMetadata: "meta" };
@@ -46,17 +46,17 @@ it("reclaims a shared blob when the remaining history expires after purging the 
 	expect(sqlite.blobStore.readBlob(testId("shared"))?.deleteAfter).toBe(firstExpiry);
 	clock.advanceTo(firstExpiry - 1);
 	await engine.maintenance.run();
-	expect(await engine.blobs.canRead(author.vaultId, testId("shared"))).toBe(true);
+	expect(objects.has(testBlobKey("shared"))).toBe(true);
 	clock.advanceTo(firstExpiry);
-	await upload(testId("replacement"), 5);
-	expect([...objects]).toEqual([testBlobKey("replacement")]);
+	const replacement = await reserveV3(testId("replacement"), 32);
+	expect([...objects]).toEqual([`${author.vaultId}/v3/blocks/${testId("replacement")}/${replacement.rootGeneration}`]);
 });
 
-async function deletedNote() {
+async function deletedNote(size = 7) {
 	const clock = createTestRuntime();
 	const expiry = clock.now() + 86_400_000;
 	const fixture = await createTestEngine({ runtime: clock });
-	await fixture.upload(testId("history"), 7);
+	await fixture.upload(testId("history"), size);
 	const note = { entryId: testId("note"), encryptedMetadata: "note" };
 	await fixture.engine.entries.commit(author, { mutations: [
 		{ ...note, op: "upsert", mutationId: testId("add"), baseRevision: 0, blobId: testId("history") },
@@ -119,23 +119,18 @@ it.each(["repair", "gc"] as const)("protects a stale stage with only a history r
 
 it("blocks access to purged history until its object is removed and a new upload is staged", async () => {
 	const { engine, purge, objects, upload, sqlite } = await deletedNote();
-	expect(await engine.blobs.canRead(author.vaultId, testId("history"))).toBe(true);
 	await purge();
 	const copy = () => engine.entries.commit(author, { mutations: [{
 		entryId: testId("copy"), op: "upsert", mutationId: testId("copy"), baseRevision: 0, blobId: testId("history"), encryptedMetadata: "copy",
 	}] });
-	expect(await engine.blobs.canRead(author.vaultId, testId("history"))).toBe(false);
 	await expect(copy()).resolves.toMatchObject({ results: [{ status: "rejected", code: "blob_not_found" }] });
 	expect(objects.has(testBlobKey("history"))).toBe(true);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
-	await expect(upload(testId("history"), 7)).rejects.toMatchObject({ code: "blob_already_live" });
 	await engine.blobs.runGc();
 	expect(objects.has(testBlobKey("history"))).toBe(false);
 	expect(sqlite.blobStore.readBlob(testId("history"))).toBeNull();
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(0);
-	expect(await engine.blobs.canRead(author.vaultId, testId("history"))).toBe(false);
 	await upload(testId("history"), 7);
-	expect(await engine.blobs.canRead(author.vaultId, testId("history"))).toBe(true);
 	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
 });
 
@@ -155,20 +150,19 @@ it("persists an earlier deadline and leaves physical deletion to idle GC", async
 });
 
 it("reclaims a purged file under quota pressure before the idle deadline", async () => {
-	const { engine, purge, objects, upload, blobStorage } = await deletedNote();
-	await engine.vault.applyPolicy(author.vaultId, { ...DEFAULT_TEST_LIMITS, storageLimitBytes: 7 });
+	const { engine, purge, objects, reserveV3, blobStorage } = await deletedNote(32);
+	await engine.vault.applyPolicy(author.vaultId, { ...DEFAULT_TEST_LIMITS, storageLimitBytes: 32 });
 	await purge();
 	expect(blobStorage.deleteMany).not.toHaveBeenCalled();
-	await upload(testId("new"), 7);
+	const created = await reserveV3(testId("new"), 32);
 	expect(blobStorage.deleteMany).toHaveBeenCalledExactlyOnceWith([testBlobKey("history")]);
-	expect([...objects]).toEqual([testBlobKey("new")]);
-	expect(engine.vault.storageStatus().storageUsedBytes).toBe(7);
+	expect([...objects]).toEqual([`${author.vaultId}/v3/blocks/${testId("new")}/${created.rootGeneration}`]);
+	expect(engine.vault.storageStatus().storageUsedBytes).toBe(32);
 });
 
 it("blocks an expired reference before the maintenance alarm removes its row", async () => {
 	const { engine, clock, objects, expiry } = await deletedNote();
 	clock.advanceTo(expiry);
-	expect(await engine.blobs.canRead(author.vaultId, testId("history"))).toBe(false);
 	const result = await engine.entries.commit(author, { mutations: [{
 		entryId: testId("copy"), op: "upsert", mutationId: testId("copy"), baseRevision: 0, blobId: testId("history"), encryptedMetadata: "meta",
 	}] });

@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { onTestFinished, describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
-import { signUpAndCreateVault, bootServer, bootSubprocessServer, killAndWaitForExit, uploadBlob, connectSocket, nextMessage, sendHello, commitFirstEntry, listEntryStates } from "./harness";
+import { createApiRequest } from "../helpers/api-client";
+import { mutation, object, plan, transferClient } from "../helpers/v3-client";
+import { signUpAndCreateVault, bootServer, bootSubprocessServer, killAndWaitForExit, connectSocket, nextMessage, sendHello, listEntryStates } from "./harness";
 
 describe("self-hosted Bun runtime: end-to-end sync", () => {
 	it("rejects a coordinator file restored under a different vault ID", async () => {
@@ -45,13 +47,13 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			const ws = await connectSocket(running.baseUrl, owner.vaultId, token);
 			onTestFinished(() => ws.terminate());
 			await sendHello(ws, "hello");
+			const transfers = transferClient(createApiRequest(running.baseUrl, req => fetch(req)), token);
 			for (let revision = 0; revision < 2; revision++) {
-				const blobId = testId(`blob-${phase}-${revision}`);
-				await uploadBlob(running.baseUrl, token, owner.vaultId, blobId, "encrypted content");
+				const file = plan({ ...object("block", 48), blobId: testId(`blob-${phase}-${revision}`) }, testId(`entry-${phase}`), revision);
+				expect((await transfers.begin(file)).status).toBe(200);
 				ws.send(JSON.stringify({
 					type: "commit_mutations", requestId: `commit-${phase}-${revision}`,
-					mutations: [{ mutationId: testId(`m-${phase}-${revision}`), entryId: testId(`entry-${phase}`),
-						op: "upsert", baseRevision: revision, blobId, encryptedMetadata: `encrypted-${revision}` }],
+					mutations: [{ ...mutation(file), mutationId: testId(`m-${phase}-${revision}`), encryptedMetadata: `encrypted-${revision}` }],
 				}));
 				await nextMessage(ws, message => message.type === "commit_mutations_committed");
 			}
@@ -100,8 +102,14 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		const device = await connectSocket(first.baseUrl, vaultId, token);
 
 		await sendHello(device, "hello");
-		await uploadBlob(first.baseUrl, token, vaultId, testId("blob-1"), "encrypted file contents");
-		await commitFirstEntry(device, "ciphertext-before-crash");
+		const transfers = transferClient(createApiRequest(first.baseUrl, req => fetch(req)), token);
+		const file = plan({ ...object("block", 48), blobId: testId("blob-1") }, testId("entry-1"), 0);
+		expect((await transfers.begin(file)).status).toBe(200);
+		device.send(JSON.stringify({
+			type: "commit_mutations", requestId: "commit-1",
+			mutations: [{ ...mutation(file), encryptedMetadata: "ciphertext-before-crash" }],
+		}));
+		await nextMessage(device, message => message.type === "commit_mutations_committed");
 
 		// This is a *clean* shutdown (dispose() checkpoints and closes SQLite
 		// properly) - it verifies that data persists across a normal restart.
@@ -143,8 +151,14 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 			const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, testId("device-a"));
 			const device = await connectSocket(first.baseUrl, vaultId, token);
 			await sendHello(device, "hello");
-			await uploadBlob(first.baseUrl, token, vaultId, testId("blob-1"), "encrypted file contents");
-			await commitFirstEntry(device, "ciphertext-before-sigkill");
+			const transfers = transferClient(createApiRequest(first.baseUrl, req => fetch(req)), token);
+			const file = plan({ ...object("block", 48), blobId: testId("blob-1") }, testId("entry-1"), 0);
+			expect((await transfers.begin(file)).status).toBe(200);
+			device.send(JSON.stringify({
+				type: "commit_mutations", requestId: "commit-1",
+				mutations: [{ ...mutation(file), encryptedMetadata: "ciphertext-before-sigkill" }],
+			}));
+			await nextMessage(device, message => message.type === "commit_mutations_committed");
 
 			// No graceful shutdown at all: the OS tears the process down mid-flight,
 			// leaving whatever the SQLite WAL/lock state happened to be at that

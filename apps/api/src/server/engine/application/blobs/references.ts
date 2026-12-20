@@ -1,6 +1,5 @@
 import type { CoordinatorStores } from "../ports/unit-of-work";
 import {
-	canReadV2Blob,
 	v2PublicationStatus,
 	type PublicationStatus,
 	type V2BlobFacts,
@@ -60,8 +59,4 @@ function v2BlobFacts(stores: Stores, id: string, now: number): V2BlobFacts | nul
 	return state === "pending_delete"
 		? { state, references: stores.blobReferences.read(id, now) }
 		: { state, deleteAfter: blob.deleteAfter };
-}
-
-export function canReadBlob(stores: Stores, id: string, now: number): boolean {
-	return canReadV2Blob(v2BlobFacts(stores, id, now));
 }

@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import { expect, it, vi } from "vitest";
 import {
-	BlobTransferService, CoordinatorClient, VerifySyncTokenService, createRequestTokenVerifier,
-	mapSyncAccessApplicationError, registerBlobTransferRoutes, registerCoordinatorProxyRoutes,
+	CoordinatorClient, VerifySyncTokenService, createRequestTokenVerifier,
+	mapSyncAccessApplicationError, registerCoordinatorProxyRoutes,
 } from "../../src/server/modules/sync";
 import { onError } from "../../src/server/http/errors";
 import { testId } from "../helpers/uuid";
@@ -14,8 +14,6 @@ const root = "/v1/sync/roots/" + testId("root");
 
 it.each([
 	["GET", vault + "/socket"],
-	["GET", vault + "/blobs/" + blob],
-	["PUT", vault + "/blobs/" + blob],
 	["PUT", "/v1/sync/transfers/batch"],
 	["PUT", transfer],
 	["PUT", transfer + "/members/" + blob + "/0"],
@@ -35,14 +33,7 @@ it.each([
 	});
 	const verifier = new VerifySyncTokenService({ verifySyncToken: backend });
 	const requestVerifier = createRequestTokenVerifier(verifier);
-	const blobs = new BlobTransferService(
-		verifier,
-		{ stageBlob: backend, abortStagedBlob: backend, canReadBlob: backend },
-		{ upload: backend, download: backend },
-		{ blobObjectKey: backend },
-	);
 	const app = new Hono();
-	registerBlobTransferRoutes(app, { uploadBlob: blobs, downloadBlob: blobs });
 	registerCoordinatorProxyRoutes(app, {
 		syncTokenVerifier: requestVerifier,
 		transferVerifier: requestVerifier,
@@ -50,10 +41,7 @@ it.each([
 	});
 	app.onError((error, c) => mapSyncAccessApplicationError(error) ?? onError(error, c));
 
-	const response = await app.request(path, {
-		method,
-		...(method === "PUT" && path.startsWith(vault) ? { headers: { "x-blob-size": "1" }, body: "a" } : {}),
-	});
+	const response = await app.request(path, { method });
 	expect(response.status).toBe(401);
 	expect(await response.json()).toMatchObject({ error: "unauthorized", message: "missing sync token" });
 	expect(backend).not.toHaveBeenCalled();
