@@ -11,7 +11,7 @@ const production = [
   "isManagedSyncHost", "isPortableVaultPath", "isReservedSyncPath", "isServerPause",
   "isSyncableVaultPath", "memoryBudget", "minimumApiVersion", "normalizeSyncConflictPolicy",
   "normalizeSyncFileRules", "normalizeVaultConfigSyncRules", "normalizeVaultPath",
-  "queryEntries", "runEntryOp", "shouldSyncPath", "shouldSyncVaultConfigPath",
+  "queryEntries", "runEntryOp", "serverUpgradeDeadline", "shouldSyncPath", "shouldSyncVaultConfigPath",
   "socketDefaults", "socketUrl", "syncPercent", "vaultPathAliasKey",
   "sharedbudget_dispose", "sharedbudget_fixedLimits", "sharedbudget_new",
   ...[
