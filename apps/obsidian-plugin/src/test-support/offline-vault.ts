@@ -8,18 +8,28 @@ import { snapshotVault } from "./snapshot-vault";
 
 // Open the schema shipped in 0.7.0 before the current plugin runs any migrations.
 export async function seedPlugin070Store(
-  plugin: ReturnType<typeof snapshotVault>["plugin"], remoteVaultId: string, entries: object[],
+  plugin: ReturnType<typeof snapshotVault>["plugin"],
+  remoteVaultId: string,
+  entries: object[],
 ) {
   const db = new Dexie(syncStoreDbName(getOrCreateLocalVaultId(plugin)));
   db.version(4).stores({
-    entries: "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]",
-    metadata: "&id", blobs: "&blobId", deferredFiles: "&entryId", textMerges: "&entryId",
+    entries:
+      "&entryId,&remotePathKey,&localPathKey,pendingStatus,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId]",
+    metadata: "&id",
+    blobs: "&blobId",
+    deferredFiles: "&entryId",
+    textMerges: "&entryId",
   });
   try {
     await db.table("entries").bulkPut(entries);
     await db.table("metadata").put({
-      id: "sync", remoteVaultId, lastPulledCursor: entries.length,
-      progressSnapshotVersion: 1, progressCompletedEntries: 0, progressTotalEntries: entries.length,
+      id: "sync",
+      remoteVaultId,
+      lastPulledCursor: entries.length,
+      progressSnapshotVersion: 1,
+      progressCompletedEntries: 0,
+      progressTotalEntries: entries.length,
     });
   } finally {
     db.close();
@@ -29,7 +39,12 @@ export async function seedPlugin070Store(
 export function offlineVault(mobile: boolean) {
   const vault = snapshotVault(mobile);
   return Object.assign(vault, {
-    async open(baseUrl: string, vaultId: string, session: string, issueSyncToken: SyncAccessClientLike["issueSyncToken"]) {
+    async open(
+      baseUrl: string,
+      vaultId: string,
+      session: string,
+      issueSyncToken: SyncAccessClientLike["issueSyncToken"],
+    ) {
       const store = await createDexieSyncStore(vault.plugin);
       let now = Date.now();
       const tokens = new SyncTokenManager({
@@ -42,7 +57,8 @@ export function offlineVault(mobile: boolean) {
       });
       const token = () => tokens.getTokenForActiveRemoteVault();
       return {
-        store, token,
+        store,
+        token,
         async expire() {
           const current = await token();
           now = (current.expiresAt + 1) * 1000;

@@ -15,7 +15,9 @@ describe("formatAuthStatusLabel", () => {
     expect(signedIn).toContain("user@example.com");
 
     for (const displayName of [null, ""]) {
-      expect(formatAuthStatusLabel({ state: "signed_in", displayName })).toBe(t("auth.signedInDevice"));
+      expect(formatAuthStatusLabel({ state: "signed_in", displayName })).toBe(
+        t("auth.signedInDevice"),
+      );
     }
     for (const [state, key] of [
       ["pending_network", "network.requiredDesc"],
@@ -38,23 +40,14 @@ describe("formatAuthNotice", () => {
     ] as const) {
       expect(formatAuthNotice({ type }, status)).toBe(t(key));
     }
-    expect(formatAuthNotice({ type: "signed_in" }, status)).toBe(
-      formatAuthStatusLabel(status),
-    );
+    expect(formatAuthNotice({ type: "signed_in" }, status)).toBe(formatAuthStatusLabel(status));
 
-    const failed = formatAuthNotice(
-      { type: "device_sign_in_failed", message: "boom" },
-      status,
-    );
+    const failed = formatAuthNotice({ type: "device_sign_in_failed", message: "boom" }, status);
     expect(failed).toBe(t("auth.deviceSignInFailed", { message: "boom" }));
     expect(failed).toContain("boom");
 
-    const openingBrowser = formatAuthNotice(
-      { type: "opening_browser", code: "USER-CODE" },
-      status,
-    );
+    const openingBrowser = formatAuthNotice({ type: "opening_browser", code: "USER-CODE" }, status);
     expect(openingBrowser).toBe(t("auth.openingBrowser", { code: "USER-CODE" }));
     expect(openingBrowser).toContain("USER-CODE");
-
   });
 });

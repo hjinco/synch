@@ -16,14 +16,23 @@ it("keeps a server cutover across vault removal and equivalent URLs", async () =
   await clearDexieSyncStore(plugin);
   expect(await readDeployment(base)).toBe("v3");
   expect(await confirmDeployment(base, "v2")).toBe("v3");
-  for (const other of [base + "/other", base + "2", "http://sync.example.org/team", "https://sync.example.org:8443/team"]) {
+  for (const other of [
+    base + "/other",
+    base + "2",
+    "http://sync.example.org/team",
+    "https://sync.example.org:8443/team",
+  ]) {
     expect(await confirmDeployment(other, "v2")).toBe("v2");
   }
 });
 
 it("merges concurrent confirmations and rejects corrupt records", async () => {
   const base = "https://concurrent.example.org";
-  await Promise.all([confirmDeployment(base, "v2"), confirmDeployment(base, "v3"), confirmDeployment(base, "v2")]);
+  await Promise.all([
+    confirmDeployment(base, "v2"),
+    confirmDeployment(base, "v3"),
+    confirmDeployment(base, "v2"),
+  ]);
   expect(await confirmDeployment(base, "v2")).toBe("v3");
   const db = new Dexie("synch:deployments:v1");
   try {
@@ -37,7 +46,11 @@ it("merges concurrent confirmations and rejects corrupt records", async () => {
 });
 
 it("does not persist credentials, query strings or fragments as deployment keys", async () => {
-  for (const base of ["https://user@example.org", "https://example.org/?token=x", "https://example.org/#x"]) {
+  for (const base of [
+    "https://user@example.org",
+    "https://example.org/?token=x",
+    "https://example.org/#x",
+  ]) {
     await expect(confirmDeployment(base, "v3")).rejects.toThrow("Invalid deployment URL");
   }
 });

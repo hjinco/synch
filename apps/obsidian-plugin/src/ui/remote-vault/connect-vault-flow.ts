@@ -21,7 +21,10 @@ export interface ConnectableVault {
 export interface ConnectVaultFlowDeps extends VaultAccessContext {
   listLegacyVaults(): Promise<RemoteVaultRecord[]>;
   hasExistingFiles(): Promise<boolean>;
-  bootstrap(input: BootstrapRemoteVaultInput, beforeActivate: () => Promise<void>): Promise<unknown>;
+  bootstrap(
+    input: BootstrapRemoteVaultInput,
+    beforeActivate: () => Promise<void>,
+  ): Promise<unknown>;
 }
 
 /** One connection attempt is bound to the account that opened the picker. */
@@ -43,9 +46,16 @@ export class ConnectVaultFlow {
       const vaults = await this.deps.listLegacyVaults();
       this.assertCurrentAccount();
       // Older servers lack sharing information, so hide enrollment controls.
-      return vaults.map(vault => ({
-        vault: { id: vault.id, name: vault.name, personal: true, shared: false,
-          canManage: false, status: "active", members: [] },
+      return vaults.map((vault) => ({
+        vault: {
+          id: vault.id,
+          name: vault.name,
+          personal: true,
+          shared: false,
+          canManage: false,
+          status: "active",
+          members: [],
+        },
         organizationName: "",
         sharingEnabled: false,
       }));
@@ -66,7 +76,7 @@ export class ConnectVaultFlow {
     if (item.vault.shared && !item.sharingEnabled) return t("sharing.suspended");
     // A vault creator owns its grant, including in an organization they joined.
     // Invited admins and members must both start with an empty local vault.
-    if (!item.vault.personal && await this.deps.hasExistingFiles()) {
+    if (!item.vault.personal && (await this.deps.hasExistingFiles())) {
       return t("vault.invitedNeedsEmpty");
     }
     return null;
@@ -97,7 +107,7 @@ export class ConnectVaultFlow {
   async connect(vaultId: string, password: string, confirmPassword?: string): Promise<void> {
     let item = await this.requireAvailable(vaultId);
     if (confirmPassword !== undefined) {
-      if (item.vault.status === "pending_key" || await this.localRequest(vaultId)) {
+      if (item.vault.status === "pending_key" || (await this.localRequest(vaultId))) {
         this.assertCurrentAccount();
         await this.deps.manager.receive(vaultId, password, confirmPassword);
         item = await this.requireAvailable(vaultId);

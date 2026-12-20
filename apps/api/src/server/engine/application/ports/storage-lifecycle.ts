@@ -1,4 +1,4 @@
 export interface CoordinatorStorageLifecycle {
-	migrate(): Promise<void>;
-	purgeVaultState(): Promise<void>;
+  migrate(): Promise<void>;
+  purgeVaultState(): Promise<void>;
 }

@@ -38,7 +38,9 @@ export class SharingModal extends Modal {
     }
     this.busy = true;
     if (button) button.buttonEl.ariaBusy = "true";
-    this.controls.forEach((control) => { control.setDisabled(true); });
+    this.controls.forEach((control) => {
+      control.setDisabled(true);
+    });
     try {
       await action?.();
     } catch (error) {
@@ -49,7 +51,9 @@ export class SharingModal extends Modal {
       } finally {
         if (button) button.buttonEl.ariaBusy = "false";
         this.busy = false;
-        this.controls.forEach((control) => { control.setDisabled(false); });
+        this.controls.forEach((control) => {
+          control.setDisabled(false);
+        });
       }
     }
   }
@@ -71,7 +75,10 @@ export class SharingModal extends Modal {
     });
     let refreshButton!: ButtonComponent;
     new Setting(footer).addButton((button) => {
-      button.setButtonText(t("sharing.refresh")).setDisabled(this.busy).onClick(() => this.run(button));
+      button
+        .setButtonText(t("sharing.refresh"))
+        .setDisabled(this.busy)
+        .onClick(() => this.run(button));
       this.controls.push(button);
       refreshButton = button;
       refreshButton.buttonEl.ariaBusy = "true";
@@ -84,8 +91,7 @@ export class SharingModal extends Modal {
       let vaultCount = 0;
       for (const organization of organizations) {
         const vaults = organization.vaults.filter(
-          (vault) =>
-            vault.status === "active" || vault.status === "pending_key",
+          (vault) => vault.status === "active" || vault.status === "pending_key",
         );
         if (!vaults.length) continue;
         vaultCount += vaults.length;
@@ -100,7 +106,8 @@ export class SharingModal extends Modal {
           }
         }
       }
-      if (!vaultCount) body.createEl("p", { text: t("sharing.noVaults"), cls: "synch-sharing-empty" });
+      if (!vaultCount)
+        body.createEl("p", { text: t("sharing.noVaults"), cls: "synch-sharing-empty" });
     } catch (error) {
       if (this.closed) return;
       loading.remove();
@@ -129,12 +136,21 @@ export class SharingModal extends Modal {
         ? this.activeSession()?.remoteVaultKey
         : undefined;
     header.createSpan({
-      text: t(vault.status === "pending_key" ? "sharing.accessNeeded" : key ? "sharing.connected" : "sharing.notConnected"),
+      text: t(
+        vault.status === "pending_key"
+          ? "sharing.accessNeeded"
+          : key
+            ? "sharing.connected"
+            : "sharing.notConnected",
+      ),
       cls: "synch-sharing-badge",
     });
     const access = section.createDiv({ cls: "synch-sharing-panel" });
     if (!canShare) {
-      access.createEl("p", { text: t(vault.shared ? "sharing.suspended" : "sharing.unavailable"), cls: "synch-sharing-empty" });
+      access.createEl("p", {
+        text: t(vault.shared ? "sharing.suspended" : "sharing.unavailable"),
+        cls: "synch-sharing-empty",
+      });
       return;
     }
     if (vault.status === "pending_key") {
@@ -145,7 +161,11 @@ export class SharingModal extends Modal {
     if (this.closed) return;
     let visibleRequests = 0;
     for (const request of requests) {
-      if (request.userId !== this.manager.userId && request.status === "pending" && vault.canManage) {
+      if (
+        request.userId !== this.manager.userId &&
+        request.status === "pending" &&
+        vault.canManage
+      ) {
         visibleRequests++;
         this.approvalForm(access, vault, request, key);
       }
@@ -162,9 +182,7 @@ export class SharingModal extends Modal {
     request: VaultKeyRequest,
     key?: Uint8Array,
   ): void {
-    const member = vault.members.find(
-      (member) => member.userId === request.userId,
-    );
+    const member = vault.members.find((member) => member.userId === request.userId);
     const setting = new Setting(parent)
       .setName(
         `${member?.email ?? request.userId} · ${t(request.purpose === "recovery" ? "sharing.recovery" : "sharing.setup")}`,
@@ -178,15 +196,21 @@ export class SharingModal extends Modal {
       }),
     );
     setting.addButton((button) => {
-      button.setButtonText(t("sharing.approve")).setDisabled(this.busy).onClick(() =>
-        this.run(button, async () => {
-          await this.manager.approve(request, key, code);
-          new Notice(t("sharing.approved", {
-            member: member?.email ?? request.userId,
-            vault: vault.name,
-          }), 6000);
-        }),
-      );
+      button
+        .setButtonText(t("sharing.approve"))
+        .setDisabled(this.busy)
+        .onClick(() =>
+          this.run(button, async () => {
+            await this.manager.approve(request, key, code);
+            new Notice(
+              t("sharing.approved", {
+                member: member?.email ?? request.userId,
+                vault: vault.name,
+              }),
+              6000,
+            );
+          }),
+        );
       this.controls.push(button);
     });
   }

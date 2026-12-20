@@ -99,23 +99,21 @@ export function toTarget(rect: ItemRect) {
  */
 export function resolveHighlightTransition(
   transition: Transition | false | undefined,
-  reduceMotion: boolean
+  reduceMotion: boolean,
 ): Transition {
-  const positional =
-    transition === false || reduceMotion ? snap : (transition ?? spring.fast);
+  const positional = transition === false || reduceMotion ? snap : (transition ?? spring.fast);
   return { ...positional, opacity: fade };
 }
 
 /** The rect and session a set of props resolves to. Exported for the test. */
-export function resolveHighlightSource(
-  props: FluidHoverHighlightProps
-): { rect: ItemRect | null; session: number } {
+export function resolveHighlightSource(props: FluidHoverHighlightProps): {
+  rect: ItemRect | null;
+  session: number;
+} {
   if (props.hover) {
     const { activeIndex, itemRects, isMeasured, session } = props.hover;
     const rect =
-      !props.hidden && isMeasured && activeIndex !== null
-        ? (itemRects[activeIndex] ?? null)
-        : null;
+      !props.hidden && isMeasured && activeIndex !== null ? (itemRects[activeIndex] ?? null) : null;
     return { rect, session };
   }
   return { rect: props.rect, session: props.session };
@@ -140,10 +138,7 @@ export function FluidHoverHighlight(props: FluidHoverHighlightProps) {
           // re-laying out every frame. Width and height are real layout
           // values, but they only change when the target rect's size does,
           // which in most lists is never.
-          className={cn(
-            "pointer-events-none absolute left-0 top-0 bg-hover",
-            className
-          )}
+          className={cn("pointer-events-none absolute left-0 top-0 bg-hover", className)}
           initial={{ opacity: fadeIn ? 0 : 1, ...toTarget(from ?? rect) }}
           animate={{ opacity: 1, ...toTarget(rect) }}
           exit={{ opacity: 0, transition: spring.fast.exit }}

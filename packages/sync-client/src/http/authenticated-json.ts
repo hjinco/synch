@@ -2,7 +2,13 @@ import { createApiRequestError, type HttpClient } from "@synch/sync-transport/ht
 
 export async function requestAuthenticatedJson<T>(
   http: HttpClient,
-  { url, token, failureMessage, method = "GET", body }: {
+  {
+    url,
+    token,
+    failureMessage,
+    method = "GET",
+    body,
+  }: {
     url: string;
     token: string;
     failureMessage: (status: number) => string;

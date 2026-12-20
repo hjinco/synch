@@ -1,7 +1,12 @@
 import type { DataAdapter } from "obsidian";
 import type { DiagnosticSuite } from "../../app/diagnostics";
 import {
-  checkCopy, copyIfAbsent, withProbes, ProbeCleanupError, StorageCheckError, type CopyObservation,
+  checkCopy,
+  copyIfAbsent,
+  withProbes,
+  ProbeCleanupError,
+  StorageCheckError,
+  type CopyObservation,
 } from "./files";
 
 const expectedResults = {
@@ -12,8 +17,13 @@ const expectedResults = {
 } as const;
 
 type Check = keyof typeof expectedResults;
-type Observation = CopyObservation | typeof expectedResults[Check] | "missing" | "declined" |
-  "duplicate" | "error";
+type Observation =
+  | CopyObservation
+  | (typeof expectedResults)[Check]
+  | "missing"
+  | "declined"
+  | "duplicate"
+  | "error";
 type Step = "setup" | "copy" | "stage" | "rename" | "publish" | "recover" | "verify" | "cleanup";
 
 export interface ReplacementCheck {
@@ -25,12 +35,29 @@ export interface ReplacementCheck {
 }
 
 // Neither exception messages nor arbitrary provider codes are safe to export.
-const knownCodes = new Set(["EACCES", "EEXIST", "EIO", "ENOENT", "ENOSPC", "ENOTDIR", "ENOTSUP", "EPERM", "EROFS", "EXDEV"]);
+const knownCodes = new Set([
+  "EACCES",
+  "EEXIST",
+  "EIO",
+  "ENOENT",
+  "ENOSPC",
+  "ENOTDIR",
+  "ENOTSUP",
+  "EPERM",
+  "EROFS",
+  "EXDEV",
+]);
 
 function errorCode(error: unknown): string | undefined {
   if (error instanceof StorageCheckError) return error.code;
-  if (typeof error === "object" && error !== null && "code" in error &&
-      typeof error.code === "string" && knownCodes.has(error.code)) return error.code;
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    knownCodes.has(error.code)
+  )
+    return error.code;
   if (error instanceof Error && error.name === "QuotaExceededError") return "QuotaExceededError";
 }
 
@@ -39,17 +66,18 @@ async function exercise(adapter: DataAdapter, result: ReplacementCheck): Promise
     result.step = "copy";
     return checkCopy(adapter);
   }
-  return withProbes(adapter, async files => {
+  return withProbes(adapter, async (files) => {
     const { live, stage, source } = files;
     const original = await files.write(live, crypto.getRandomValues(new Uint8Array(32)));
     result.step = "stage";
     const incoming = await files.write(stage, crypto.getRandomValues(new Uint8Array(64)));
-    if (await files.read(stage) !== incoming) return "unexpected";
+    if ((await files.read(stage)) !== incoming) return "unexpected";
 
     // Simulate a save after checking the original but before moving it.
-    const edited = result.check === "edit"
-      ? await files.write(live, crypto.getRandomValues(new Uint8Array(32)), original)
-      : undefined;
+    const edited =
+      result.check === "edit"
+        ? await files.write(live, crypto.getRandomValues(new Uint8Array(32)), original)
+        : undefined;
     result.step = "rename";
     if (await adapter.exists(source)) return "declined";
     await adapter.rename(live, source);
@@ -62,7 +90,7 @@ async function exercise(adapter: DataAdapter, result: ReplacementCheck): Promise
     // the captured bytes. All inputs and outputs are synthetic.
     const publish = result.check !== "recovery" && moved === original;
     result.step = publish ? "publish" : "recover";
-    if (!await copyIfAbsent(adapter, publish ? stage : source, live)) return "declined";
+    if (!(await copyIfAbsent(adapter, publish ? stage : source, live))) return "declined";
     result.step = "verify";
     const hash = await files.read(live);
     if (hash === null) return "missing";
@@ -75,7 +103,12 @@ async function exercise(adapter: DataAdapter, result: ReplacementCheck): Promise
 async function runChecks(adapter: DataAdapter): Promise<ReplacementCheck[]> {
   const results: ReplacementCheck[] = [];
   for (const check of Object.keys(expectedResults) as Check[]) {
-    const result: ReplacementCheck = { check, expected: expectedResults[check], actual: "error", step: "setup" };
+    const result: ReplacementCheck = {
+      check,
+      expected: expectedResults[check],
+      actual: "error",
+      step: "setup",
+    };
     try {
       result.actual = await exercise(adapter, result);
     } catch (error) {

@@ -54,8 +54,7 @@ export function populateServerUrlSetting(
   options: ApiBaseUrlSettingOptions,
 ): void {
   const apiBaseUrl = controller.getApiBaseUrl();
-  const visibleApiBaseUrl =
-    getServerDeployment(apiBaseUrl) === "official_cloud" ? "" : apiBaseUrl;
+  const visibleApiBaseUrl = getServerDeployment(apiBaseUrl) === "official_cloud" ? "" : apiBaseUrl;
   let apiBaseUrlInput = visibleApiBaseUrl;
   const saveApiBaseUrl = async (): Promise<void> => {
     try {

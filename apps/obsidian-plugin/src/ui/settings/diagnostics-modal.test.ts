@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as diagnostics from "../../app/diagnostics";
 import { createTestPlugin } from "../../test-support/test-plugin";
 import {
-  createMockPlugin, findLatestButton, getNotices, getOpenModals, getTextComponents, resetObsidianMocks, setLanguage,
+  createMockPlugin,
+  findLatestButton,
+  getNotices,
+  getOpenModals,
+  getTextComponents,
+  resetObsidianMocks,
+  setLanguage,
 } from "../../test-stubs/obsidian";
 import { openConnectedSettingsTab } from "./__tests__/settings-tab-helpers";
 import { DiagnosticsModal } from "./diagnostics-modal";
@@ -51,7 +57,9 @@ describe("diagnostics viewer", () => {
   it("reports the failing step and only known error codes without exposing private data", async () => {
     const plugin = createTestPlugin();
     vi.spyOn(plugin.app.vault.adapter, "rename")
-      .mockRejectedValueOnce(Object.assign(new Error("Disk full in /private/Vault"), { code: "ENOSPC" }))
+      .mockRejectedValueOnce(
+        Object.assign(new Error("Disk full in /private/Vault"), { code: "ENOSPC" }),
+      )
       .mockRejectedValueOnce({ code: "/private/file", message: "local details" });
     new DiagnosticsModal(plugin.app, plugin.manifest).open();
     await ready();
@@ -64,12 +72,16 @@ describe("diagnostics viewer", () => {
   it("shows mismatches first and replaces the report on rerun", async () => {
     const plugin = createMockPlugin();
     const pass = { name: "First", expected: "Ready", actual: "Ready" };
-    const run = vi.fn().mockResolvedValueOnce([pass, { ...pass, name: "Second", actual: "Busy" }])
+    const run = vi
+      .fn()
+      .mockResolvedValueOnce([pass, { ...pass, name: "Second", actual: "Busy" }])
       .mockResolvedValueOnce([pass]);
     new DiagnosticsModal(plugin.app, plugin.manifest, [{ name: "Example", run }]).open();
     await ready();
     expect(report().value).toContain("1 passed, 1 failed");
-    expect(report().value).toContain("[FAIL] Example / Second\n  Expected: Ready\n  Actual:   Busy");
+    expect(report().value).toContain(
+      "[FAIL] Example / Second\n  Expected: Ready\n  Actual:   Busy",
+    );
     expect(report().value.indexOf("[FAIL]")).toBeLessThan(report().value.indexOf("[PASS]"));
     await findLatestButton("Run again")!.click();
     expect(report().value).toContain("1 passed, 0 failed");
@@ -79,7 +91,12 @@ describe("diagnostics viewer", () => {
   it("continues after a failed suite without exposing the exception", async () => {
     const plugin = createMockPlugin();
     new DiagnosticsModal(plugin.app, plugin.manifest, [
-      { name: "Broken", run: async () => { throw new Error("/private/Vault"); } },
+      {
+        name: "Broken",
+        run: async () => {
+          throw new Error("/private/Vault");
+        },
+      },
       { name: "Next", run: async () => [{ name: "Check", expected: "ok", actual: "ok" }] },
     ]).open();
     await ready();
@@ -99,15 +116,26 @@ describe("diagnostics viewer", () => {
     const select = vi.spyOn(report(), "select");
     await findLatestButton("Copy report")!.click();
     expect(select).toHaveBeenCalledOnce();
-    expect(getNotices()).toContainEqual({ message: "Copy the selected report manually.", timeout: undefined });
+    expect(getNotices()).toContainEqual({
+      message: "Copy the selected report manually.",
+      timeout: undefined,
+    });
   });
 
   it("ignores a pending result after closing", async () => {
     const plugin = createMockPlugin();
     let resume!: () => void;
-    const pending = new Promise<void>(resolve => { resume = resolve; });
+    const pending = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
     const modal = new DiagnosticsModal(plugin.app, plugin.manifest, [
-      { name: "Slow", run: async () => { await pending; return []; } },
+      {
+        name: "Slow",
+        run: async () => {
+          await pending;
+          return [];
+        },
+      },
     ]);
     modal.open();
     const old = report();

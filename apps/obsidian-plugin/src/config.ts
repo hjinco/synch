@@ -4,9 +4,7 @@ declare const __SYNCH_API_BASE_URL__: string;
 
 const FALLBACK_API_BASE_URL = "http://127.0.0.1:8787";
 const API_BASE_URL = normalizeApiBaseUrl(
-  typeof __SYNCH_API_BASE_URL__ === "string"
-    ? __SYNCH_API_BASE_URL__
-    : FALLBACK_API_BASE_URL,
+  typeof __SYNCH_API_BASE_URL__ === "string" ? __SYNCH_API_BASE_URL__ : FALLBACK_API_BASE_URL,
   FALLBACK_API_BASE_URL,
 );
 
@@ -53,15 +51,12 @@ export function parseApiBaseUrlInput(value: string, fallback: string): string {
 
   const hasProtocol = /^[a-z][a-z\d+.-]*:\/\//i.test(trimmed);
   const hasSchemeWithoutSlashes =
-    /^[a-z][a-z\d+.-]*:/i.test(trimmed) &&
-    !/^[^/?#]+:\d+(?:[/?#]|$)/.test(trimmed);
+    /^[a-z][a-z\d+.-]*:/i.test(trimmed) && !/^[^/?#]+:\d+(?:[/?#]|$)/.test(trimmed);
   if (hasSchemeWithoutSlashes && !hasProtocol) {
     throw new Error("API base URL must be a valid http:// or https:// URL.");
   }
 
-  const valueWithProtocol = hasProtocol
-    ? trimmed
-    : `https://${trimmed}`;
+  const valueWithProtocol = hasProtocol ? trimmed : `https://${trimmed}`;
   const normalized = normalizeApiBaseUrl(valueWithProtocol, "");
   if (!normalized) {
     throw new Error("API base URL must be a valid http:// or https:// URL.");

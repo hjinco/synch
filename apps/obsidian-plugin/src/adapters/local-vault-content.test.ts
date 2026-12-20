@@ -9,7 +9,13 @@ function app(files: string[], entries: Record<string, { files: string[]; folders
     return entry;
   });
   return {
-    app: { vault: { configDir: ".custom-obsidian", getFiles: () => files.map((path) => ({ path })), adapter: { list } } } as unknown as App,
+    app: {
+      vault: {
+        configDir: ".custom-obsidian",
+        getFiles: () => files.map((path) => ({ path })),
+        adapter: { list },
+      },
+    } as unknown as App,
     list,
   };
 }

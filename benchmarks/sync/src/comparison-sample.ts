@@ -13,21 +13,43 @@ export async function runComparisonSample(
 ): Promise<Sample> {
   const output = join(await mkdtemp(join(temporary, "sample-")), "report.json");
   const errors: string[] = [];
-  try { await execute(output); }
-  catch (error) { errors.push(`Sample command failed: ${String(error)}`); }
+  try {
+    await execute(output);
+  } catch (error) {
+    errors.push(`Sample command failed: ${String(error)}`);
+  }
 
   let result: Sample;
   try {
     const report: unknown = JSON.parse(await readFile(output, "utf8"));
     validateReport(report);
-    if (report.kind !== "run" || report.scenarios.length !== 1 || report.scenarios[0].samples.length !== 1) throw new Error("Missing comparison sample");
+    if (
+      report.kind !== "run" ||
+      report.scenarios.length !== 1 ||
+      report.scenarios[0].samples.length !== 1
+    )
+      throw new Error("Missing comparison sample");
     assertComparable(expected, report);
-    if (report.source.commit !== expected.source.commit || report.source.dirtyHash !== expected.source.dirtyHash ||
-        report.source.lockfile !== expected.source.lockfile || report.source.cargoLockfile !== expected.source.cargoLockfile) throw new Error("Unexpected comparison sample source");
+    if (
+      report.source.commit !== expected.source.commit ||
+      report.source.dirtyHash !== expected.source.dirtyHash ||
+      report.source.lockfile !== expected.source.lockfile ||
+      report.source.cargoLockfile !== expected.source.cargoLockfile
+    )
+      throw new Error("Unexpected comparison sample source");
     result = { ...report.scenarios[0].samples[0], rehearsal };
   } catch (error) {
     errors.push(`Sample report failed: ${String(error)}`);
-    result = { rehearsal, status: "failed", preparationMs: 0, verificationMs: 0, metrics: null, error: null, fixture: null, policy: null };
+    result = {
+      rehearsal,
+      status: "failed",
+      preparationMs: 0,
+      verificationMs: 0,
+      metrics: null,
+      error: null,
+      fixture: null,
+      policy: null,
+    };
   }
   if (errors.length) {
     result.status = "failed";

@@ -13,9 +13,7 @@ export const SYNCH_CONFLICT_VIEW_TYPE = "synch-conflict-view";
 
 export interface ConflictViewController {
   listConflicts(): Promise<SynchConflictFile[]>;
-  previewConflict(
-    copyPath: string,
-  ): Promise<ConflictPreview>;
+  previewConflict(copyPath: string): Promise<ConflictPreview>;
   resolveConflict(
     copyPath: string,
     action: ConflictAction,
@@ -73,11 +71,17 @@ export class SynchConflictView extends ItemView {
 
   queueRefresh(paths?: readonly string[]): void {
     // Folder events omit paths because they can move whole conflict subtrees.
-    if (paths && !paths.some((path) =>
-      getConflictOriginalPath(path) !== null || this.conflicts.some((conflict) =>
-        path === conflict.originalPath || path === conflict.copyPath,
-      ),
-    )) return;
+    if (
+      paths &&
+      !paths.some(
+        (path) =>
+          getConflictOriginalPath(path) !== null ||
+          this.conflicts.some(
+            (conflict) => path === conflict.originalPath || path === conflict.copyPath,
+          ),
+      )
+    )
+      return;
     if (this.closed || this.refreshTimer !== null) return;
     this.requestId++;
     this.refreshTimer = window.setTimeout(() => {
@@ -189,7 +193,10 @@ export class SynchConflictView extends ItemView {
       cls: "synch-conflict-row-name",
       attr: { role: "link", tabindex: "0" },
     });
-    setTooltip(name, `${t("conflict.originalPath", { path: conflict.originalPath })}\n${t("conflict.copyPath", { path: conflict.copyPath })}`);
+    setTooltip(
+      name,
+      `${t("conflict.originalPath", { path: conflict.originalPath })}\n${t("conflict.copyPath", { path: conflict.copyPath })}`,
+    );
     name.addEventListener("click", () => {
       void this.openFile(conflict.originalExists ? conflict.originalPath : conflict.copyPath);
     });
@@ -205,8 +212,10 @@ export class SynchConflictView extends ItemView {
       void this.refresh();
     });
 
-    const location = [parentPath(conflict.originalPath), formatConflictTime(conflict.modifiedAt)]
-      .filter((part): part is string => Boolean(part));
+    const location = [
+      parentPath(conflict.originalPath),
+      formatConflictTime(conflict.modifiedAt),
+    ].filter((part): part is string => Boolean(part));
     row.createDiv({ text: location.join(" · "), cls: "synch-conflict-row-meta" });
     if (conflict.originalSize !== null) {
       row.createDiv({
@@ -262,11 +271,12 @@ export class SynchConflictView extends ItemView {
     preview: ConflictPreview,
   ): Promise<void> {
     const path = conflict.originalPath;
-    const [question, done] = action === "keep-original"
-      ? [t("conflict.resolveKeepOriginal", { path }), t("conflict.resolvedKeepOriginal")]
-      : action === "keep-copy"
-        ? [t("conflict.resolveKeepCopy", { path }), t("conflict.resolvedKeepCopy")]
-        : [t("conflict.resolveMerge", { path }), t("conflict.resolvedMerge")];
+    const [question, done] =
+      action === "keep-original"
+        ? [t("conflict.resolveKeepOriginal", { path }), t("conflict.resolvedKeepOriginal")]
+        : action === "keep-copy"
+          ? [t("conflict.resolveKeepCopy", { path }), t("conflict.resolvedKeepCopy")]
+          : [t("conflict.resolveMerge", { path }), t("conflict.resolvedMerge")];
     if (!(await openConfirmModal(this.app, question, t("conflict.resolve")))) return;
 
     this.resolving = true;

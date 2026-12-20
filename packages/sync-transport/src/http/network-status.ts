@@ -28,10 +28,7 @@ export function isOffline(isOfflineOverride?: OfflineDetector): boolean {
   return isOfflineOverride?.() ?? isBrowserOffline();
 }
 
-export function isOfflineLikeError(
-  error: unknown,
-  isOfflineOverride?: OfflineDetector,
-): boolean {
+export function isOfflineLikeError(error: unknown, isOfflineOverride?: OfflineDetector): boolean {
   if (isOffline(isOfflineOverride)) {
     return true;
   }

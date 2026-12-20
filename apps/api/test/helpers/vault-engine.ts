@@ -2,101 +2,149 @@ import { blobObjectKey, blobObjectKeyPrefix } from "../../src/server/platform/bl
 import { testId } from "./uuid";
 import { onTestFinished, vi } from "vitest";
 import {
-	createVaultEngine, PersistentMaintenanceScheduler, type MaintenanceAlarm, type VaultEngineDependencies, type VaultSyncStatusWriter,
+  createVaultEngine,
+  PersistentMaintenanceScheduler,
+  type MaintenanceAlarm,
+  type VaultEngineDependencies,
+  type VaultSyncStatusWriter,
 } from "../../src/server/engine";
 import { createTestRuntime } from "./engine-runtime";
 import { createMockCoordinatorSocketService } from "./coordinator";
 import { createSqliteCoordinator, DEFAULT_TEST_LIMITS } from "./sqlite-coordinator";
 
-export const author = { sid: "sid-1", authExpiresAt: Number.MAX_SAFE_INTEGER, userId: "user-1", vaultId: testId("vault-1"), localVaultId: testId("local-1") };
+export const author = {
+  sid: "sid-1",
+  authExpiresAt: Number.MAX_SAFE_INTEGER,
+  userId: "user-1",
+  vaultId: testId("vault-1"),
+  localVaultId: testId("local-1"),
+};
 
-type Options = Pick<VaultEngineDependencies, "runtime" | "databaseCapacity" | "socketGateway" | "blobGracePeriodMs" | "createVerifier" | "initialLimits" | "canApplyPolicy" | "readAccess">;
+type Options = Pick<
+  VaultEngineDependencies,
+  | "runtime"
+  | "databaseCapacity"
+  | "socketGateway"
+  | "blobGracePeriodMs"
+  | "createVerifier"
+  | "initialLimits"
+  | "canApplyPolicy"
+  | "readAccess"
+>;
 
 export async function createTestEngine(overrides: Partial<Options> = {}) {
-	const sqlite = await createSqliteCoordinator(author.vaultId);
-	const objects = new Set<string>();
-	async function deleteMany(keys: readonly string[]): Promise<{ failedKeys: string[] }> {
-		for (const key of keys) objects.delete(key);
-		return { failedKeys: [] };
-	}
-	const blobStorage = {
-		putCiphertext: vi.fn<VaultEngineDependencies["blobStorage"]["putCiphertext"]>().mockResolvedValue("stored"),
-		download: vi.fn<VaultEngineDependencies["blobStorage"]["download"]>(),
-		exists: async (key: string) => objects.has(key),
-		delete: async (key: string) => { objects.delete(key); },
-		deleteMany: vi.fn(deleteMany),
-		deleteByPrefix: async (prefix: string) => {
-			for (const key of objects) if (key.startsWith(prefix)) objects.delete(key);
-		},
-	};
-	// Keep the real fixture deletion and its effects, but let tests control
-	// the instant the storage backend confirms the next batch.
-	function holdNextDeletion() {
-		const started = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		blobStorage.deleteMany.mockImplementationOnce(async keys => {
-			started.resolve();
-			await release.promise;
-			return deleteMany(keys);
-		});
-		return { started: started.promise, release: release.resolve };
-	}
-	// Capture the result before yielding, like a commit whose storage check
-	// completes after a concurrent purge or quota request.
-	function holdNextPreflight() {
-		const started = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		vi.spyOn(blobStorage, "exists").mockImplementationOnce(async key => {
-			const exists = objects.has(key);
-			started.resolve();
-			await release.promise;
-			return exists;
-		});
-		return { started: started.promise, release: release.resolve };
-	}
-	let dueAt: number | null = null;
-	const alarm = {
-		getAlarm: () => dueAt,
-		setAlarm: vi.fn((at: number) => { dueAt = at; }),
-		deleteAlarm: () => { dueAt = null; },
-	} satisfies MaintenanceAlarm;
-	const scheduler = new PersistentMaintenanceScheduler(sqlite.handle, alarm, "[test]");
-	const statusWriter = { upsert: vi.fn<VaultSyncStatusWriter["upsert"]>(async () => {}) };
-	const engine = createVaultEngine({
-		storageHandle: sqlite.handle,
-		storage: sqlite.lifecycle,
-		socketGateway: createMockCoordinatorSocketService(),
-		socketCounter: { count: () => 0 },
-		blobStorage,
-		objectKeyBuilder: { blobObjectKey, blobObjectKeyPrefix },
-		maintenanceScheduler: scheduler,
-		statusWriter,
-		canApplyPolicy: async () => true,
-		initialLimits: { readInitialVaultLimits: async () => DEFAULT_TEST_LIMITS },
-		readAccess: async () => ({ suspended: false, grants: [] }),
-		authorizationLifetimeMs: 900_000,
-		createVerifier: (requireAccess) => ({
-			verifySyncToken: async () => {
-				requireAccess({ ...author, accessVersion: 1 });
-				return { ...author, socketExp: Math.floor(author.authExpiresAt / 1000), sub: author.userId, displayName: "User", accessVersion: 1, exp: Math.floor((overrides.runtime?.now() ?? Date.now()) / 1000) + 120 };
-			},
-		}),
-		...overrides,
-	});
-	onTestFinished(() => engine.dispose());
-	async function upload(blobId: string, size: number) {
-		await engine.blobs.stage("token", author.vaultId, blobId, size);
-		objects.add(`${author.vaultId}/${blobId}`);
-	}
-	return { engine, sqlite, objects, blobStorage, holdNextDeletion, holdNextPreflight, alarm, scheduler, statusWriter, upload };
+  const sqlite = await createSqliteCoordinator(author.vaultId);
+  const objects = new Set<string>();
+  async function deleteMany(keys: readonly string[]): Promise<{ failedKeys: string[] }> {
+    for (const key of keys) objects.delete(key);
+    return { failedKeys: [] };
+  }
+  const blobStorage = {
+    putCiphertext: vi
+      .fn<VaultEngineDependencies["blobStorage"]["putCiphertext"]>()
+      .mockResolvedValue("stored"),
+    download: vi.fn<VaultEngineDependencies["blobStorage"]["download"]>(),
+    exists: async (key: string) => objects.has(key),
+    delete: async (key: string) => {
+      objects.delete(key);
+    },
+    deleteMany: vi.fn(deleteMany),
+    deleteByPrefix: async (prefix: string) => {
+      for (const key of objects) if (key.startsWith(prefix)) objects.delete(key);
+    },
+  };
+  // Keep the real fixture deletion and its effects, but let tests control
+  // the instant the storage backend confirms the next batch.
+  function holdNextDeletion() {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    blobStorage.deleteMany.mockImplementationOnce(async (keys) => {
+      started.resolve();
+      await release.promise;
+      return deleteMany(keys);
+    });
+    return { started: started.promise, release: release.resolve };
+  }
+  // Capture the result before yielding, like a commit whose storage check
+  // completes after a concurrent purge or quota request.
+  function holdNextPreflight() {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(blobStorage, "exists").mockImplementationOnce(async (key) => {
+      const exists = objects.has(key);
+      started.resolve();
+      await release.promise;
+      return exists;
+    });
+    return { started: started.promise, release: release.resolve };
+  }
+  let dueAt: number | null = null;
+  const alarm = {
+    getAlarm: () => dueAt,
+    setAlarm: vi.fn((at: number) => {
+      dueAt = at;
+    }),
+    deleteAlarm: () => {
+      dueAt = null;
+    },
+  } satisfies MaintenanceAlarm;
+  const scheduler = new PersistentMaintenanceScheduler(sqlite.handle, alarm, "[test]");
+  const statusWriter = { upsert: vi.fn<VaultSyncStatusWriter["upsert"]>(async () => {}) };
+  const engine = createVaultEngine({
+    storageHandle: sqlite.handle,
+    storage: sqlite.lifecycle,
+    socketGateway: createMockCoordinatorSocketService(),
+    socketCounter: { count: () => 0 },
+    blobStorage,
+    objectKeyBuilder: { blobObjectKey, blobObjectKeyPrefix },
+    maintenanceScheduler: scheduler,
+    statusWriter,
+    canApplyPolicy: async () => true,
+    initialLimits: { readInitialVaultLimits: async () => DEFAULT_TEST_LIMITS },
+    readAccess: async () => ({ suspended: false, grants: [] }),
+    authorizationLifetimeMs: 900_000,
+    createVerifier: (requireAccess) => ({
+      verifySyncToken: async () => {
+        requireAccess({ ...author, accessVersion: 1 });
+        return {
+          ...author,
+          socketExp: Math.floor(author.authExpiresAt / 1000),
+          sub: author.userId,
+          displayName: "User",
+          accessVersion: 1,
+          exp: Math.floor((overrides.runtime?.now() ?? Date.now()) / 1000) + 120,
+        };
+      },
+    }),
+    ...overrides,
+  });
+  onTestFinished(() => engine.dispose());
+  async function upload(blobId: string, size: number) {
+    await engine.blobs.stage("token", author.vaultId, blobId, size);
+    objects.add(`${author.vaultId}/${blobId}`);
+  }
+  return {
+    engine,
+    sqlite,
+    objects,
+    blobStorage,
+    holdNextDeletion,
+    holdNextPreflight,
+    alarm,
+    scheduler,
+    statusWriter,
+    upload,
+  };
 }
 
 export async function createGcFixture(options: Pick<Partial<Options>, "canApplyPolicy"> = {}) {
-	const clock = createTestRuntime();
-	const fixture = await createTestEngine({ runtime: clock, blobGracePeriodMs: 10, ...options });
-	const limit = (storageLimitBytes: number) => fixture.engine.vault.applyPolicy(author.vaultId, {
-		...DEFAULT_TEST_LIMITS, storageLimitBytes,
-	});
-	const usage = () => fixture.engine.vault.storageStatus().storageUsedBytes;
-	return { ...fixture, clock, limit, usage };
+  const clock = createTestRuntime();
+  const fixture = await createTestEngine({ runtime: clock, blobGracePeriodMs: 10, ...options });
+  const limit = (storageLimitBytes: number) =>
+    fixture.engine.vault.applyPolicy(author.vaultId, {
+      ...DEFAULT_TEST_LIMITS,
+      storageLimitBytes,
+    });
+  const usage = () => fixture.engine.vault.storageStatus().storageUsedBytes;
+  return { ...fixture, clock, limit, usage };
 }

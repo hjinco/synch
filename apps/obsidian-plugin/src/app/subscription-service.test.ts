@@ -68,28 +68,47 @@ function fixture() {
 const billingResponse = {
   status: 200,
   json: {
-    planId: "plus", billingInterval: "monthly", active: true,
-    status: "active", cancelAtPeriodEnd: false, periodEnd: null,
+    planId: "plus",
+    billingInterval: "monthly",
+    active: true,
+    status: "active",
+    cancelAtPeriodEnd: false,
+    periodEnd: null,
   },
 };
 
-it.each(["account-change", "sign-out", "clear"])("discards pending billing results after %s without a UI read", async (action) => {
-  let finish!: (value: unknown) => void;
-  setRequestUrlMock(vi.fn(() => new Promise((resolve) => { finish = resolve; })));
-  const { context, service, refreshUi } = fixture();
-  const pending = service.ensureSubscriptionStatusCheck();
-  if (action === "account-change") context.token = "new-token";
-  else if (action === "sign-out") context.authenticated = false;
-  else service.clearSubscriptionStatus();
-  finish(billingResponse);
-  await pending;
-  expect(refreshUi).not.toHaveBeenCalled();
-  expect(service.getSubscriptionStatus()).toEqual({ state: "idle" });
-});
+it.each(["account-change", "sign-out", "clear"])(
+  "discards pending billing results after %s without a UI read",
+  async (action) => {
+    let finish!: (value: unknown) => void;
+    setRequestUrlMock(
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      ),
+    );
+    const { context, service, refreshUi } = fixture();
+    const pending = service.ensureSubscriptionStatusCheck();
+    if (action === "account-change") context.token = "new-token";
+    else if (action === "sign-out") context.authenticated = false;
+    else service.clearSubscriptionStatus();
+    finish(billingResponse);
+    await pending;
+    expect(refreshUi).not.toHaveBeenCalled();
+    expect(service.getSubscriptionStatus()).toEqual({ state: "idle" });
+  },
+);
 
 it("deduplicates checks, caches failures, and allows a manual retry", async () => {
   let fail!: (error: unknown) => void;
-  const request = vi.fn(() => new Promise<unknown>((_resolve, reject) => { fail = reject; }));
+  const request = vi.fn(
+    () =>
+      new Promise<unknown>((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
   setRequestUrlMock(request);
   const { service } = fixture();
   const pending = service.ensureSubscriptionStatusCheck();

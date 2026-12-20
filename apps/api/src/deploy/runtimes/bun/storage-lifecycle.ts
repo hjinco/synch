@@ -9,17 +9,17 @@ import { purgeCoordinatorState, type CoordinatorStorageLifecycle } from "../../.
 const DEFAULT_MIGRATIONS_FOLDER = resolveBunAsset("drizzle-do");
 
 export class SqliteCoordinatorStorage implements CoordinatorStorageLifecycle {
-	constructor(
-		private readonly sqlite: Database,
-		private readonly migrationsFolder: string = DEFAULT_MIGRATIONS_FOLDER,
-	) {}
+  constructor(
+    private readonly sqlite: Database,
+    private readonly migrationsFolder: string = DEFAULT_MIGRATIONS_FOLDER,
+  ) {}
 
-	async migrate(): Promise<void> {
-		const db = drizzle(this.sqlite, { schema: doSchema });
-		migrate(db, { migrationsFolder: this.migrationsFolder });
-	}
+  async migrate(): Promise<void> {
+    const db = drizzle(this.sqlite, { schema: doSchema });
+    migrate(db, { migrationsFolder: this.migrationsFolder });
+  }
 
-	async purgeVaultState(): Promise<void> {
-		purgeCoordinatorState(drizzle(this.sqlite, { schema: doSchema }));
-	}
+  async purgeVaultState(): Promise<void> {
+    purgeCoordinatorState(drizzle(this.sqlite, { schema: doSchema }));
+  }
 }

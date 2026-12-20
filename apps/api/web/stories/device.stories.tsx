@@ -15,9 +15,7 @@ const meta = {
     msw: {
       handlers: [
         json("/v1/auth/device", { status: "pending" }),
-        http.post("*/v1/auth/device/:decision", () =>
-          HttpResponse.json({ ok: true }),
-        ),
+        http.post("*/v1/auth/device/:decision", () => HttpResponse.json({ ok: true })),
       ],
     },
   },

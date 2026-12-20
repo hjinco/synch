@@ -9,16 +9,8 @@ import {
 
 describe("presence codec", () => {
   it("labels peers by display name and falls back to Anonymous", () => {
-    expect(
-      presencePeerLabel(
-        { displayName: "Ada" },
-      ),
-    ).toBe("Ada");
-    expect(
-      presencePeerLabel(
-        { displayName: "  " },
-      ),
-    ).toBe("Anonymous");
+    expect(presencePeerLabel({ displayName: "Ada" })).toBe("Ada");
+    expect(presencePeerLabel({ displayName: "  " })).toBe("Anonymous");
   });
 
   it("matches roster entries by locally resolved path", () => {
@@ -44,5 +36,4 @@ describe("presence codec", () => {
     expect(colorForPresenceId("peer-1")).toBe(colorForPresenceId("peer-1"));
     expect(colorForPresenceId("peer-1")).not.toBe(colorForPresenceId("peer-2"));
   });
-
 });

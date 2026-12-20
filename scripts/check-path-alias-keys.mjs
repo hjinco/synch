@@ -8,7 +8,7 @@ function compare(path) {
   const expected = path.normalize("NFC").toLowerCase();
   const actual = vaultPathAliasKey(path);
   if (actual !== expected) {
-    const points = Array.from(path, c => "U+" + c.codePointAt(0).toString(16)).join(" ");
+    const points = Array.from(path, (c) => "U+" + c.codePointAt(0).toString(16)).join(" ");
     assert.equal(actual, expected, `Unicode ${process.versions.unicode} mismatch for ${points}`);
   }
   checked++;

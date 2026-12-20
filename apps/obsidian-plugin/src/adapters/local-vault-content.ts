@@ -9,7 +9,9 @@ export async function hasExistingVaultFiles(app: App): Promise<boolean> {
     const folder = folders.pop()!;
     const entries = await vault.adapter.list(folder);
     if (entries.files.length > 0) return true;
-    folders.push(...entries.folders.filter((path) => path !== vault.configDir && path !== ".trash"));
+    folders.push(
+      ...entries.folders.filter((path) => path !== vault.configDir && path !== ".trash"),
+    );
   }
   return false;
 }

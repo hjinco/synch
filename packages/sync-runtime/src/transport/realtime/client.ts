@@ -29,10 +29,17 @@ export class SyncRealtimeClient {
     _lastKnownCursor: number,
   ): Promise<SocketSource> {
     return {
-      transport: renewToken => socketTransport(() => this.webSocketFactory.create(
-        socketUrl(apiBaseUrl, token.vaultId),
-        [this.defaults.protocol, `${this.defaults.authPrefix}${token.token}`],
-      ), token.vaultId, this.options, renewToken),
+      transport: (renewToken) =>
+        socketTransport(
+          () =>
+            this.webSocketFactory.create(socketUrl(apiBaseUrl, token.vaultId), [
+              this.defaults.protocol,
+              `${this.defaults.authPrefix}${token.token}`,
+            ]),
+          token.vaultId,
+          this.options,
+          renewToken,
+        ),
     };
   }
 }

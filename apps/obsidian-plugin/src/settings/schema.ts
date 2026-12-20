@@ -69,8 +69,7 @@ export function normalizeSynchPluginSettings(
 }
 
 export function normalizeSyncIntervalMs(value: unknown): number {
-  return typeof value === "number" &&
-    SYNC_INTERVAL_OPTIONS_MS.includes(value)
+  return typeof value === "number" && SYNC_INTERVAL_OPTIONS_MS.includes(value)
     ? value
     : REALTIME_SYNC_INTERVAL_MS;
 }

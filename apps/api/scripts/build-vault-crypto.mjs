@@ -1,11 +1,4 @@
-import {
-  access,
-  mkdir,
-  readFile,
-  readdir,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -63,9 +56,7 @@ export async function buildVaultCrypto({ check = false } = {}) {
   const emitted = declarations.emit(undefined, (filename, text) => {
     if (filename.endsWith(".internal.d.ts")) return;
     files.set(
-      path.basename(filename) === "index.d.ts"
-        ? "vault-crypto.d.ts"
-        : path.basename(filename),
+      path.basename(filename) === "index.d.ts" ? "vault-crypto.d.ts" : path.basename(filename),
       Buffer.from(text),
     );
   });

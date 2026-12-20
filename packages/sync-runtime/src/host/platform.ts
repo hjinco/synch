@@ -3,7 +3,10 @@ import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "..
 import type { RemoteVaultUnavailableError, SyncAccess } from "@synch/sync-transport/access";
 import type { SyncContentRuntime } from "../content/runtime";
 import type { SyncDiagnostics, SyncFailurePhase } from "../diagnostics/types";
-import type { UserVisibleSyncProgress, UserVisibleSyncState } from "../diagnostics/user-visible-status";
+import type {
+  UserVisibleSyncProgress,
+  UserVisibleSyncState,
+} from "../diagnostics/user-visible-status";
 import type { WebSocketFactory } from "../transport/realtime/protocol";
 import type { OfflineDetector } from "@synch/sync-transport/http";
 import type { PresenceUpdatedPush, SyncStorageStatus } from "../transport/realtime/contracts";
@@ -12,7 +15,11 @@ import type { LocalChangeEvent, LocalChangeResult } from "./local";
 
 export type { ChangedFile, LocalChangeEvent } from "./local";
 
-export type LocalFileEvent = { operation: "create" | "modify" | "rename" | "delete"; path: string; oldPath?: string };
+export type LocalFileEvent = {
+  operation: "create" | "modify" | "rename" | "delete";
+  path: string;
+  oldPath?: string;
+};
 
 export interface SyncChangeSourceContext {
   handleLocalChange(event: LocalChangeEvent, isCurrent?: () => boolean): Promise<LocalChangeResult>;
@@ -69,9 +76,7 @@ export interface SyncEngineDeps extends SyncAccess {
   onPresenceSessionReset?: () => void;
   onLocalChangeQueued?: () => void;
   onStorageQuotaExceeded?: () => void | Promise<void>;
-  onRemoteVaultUnavailable?: (
-    error: RemoteVaultUnavailableError,
-  ) => void | Promise<void>;
+  onRemoteVaultUnavailable?: (error: RemoteVaultUnavailableError) => void | Promise<void>;
   isOffline?: OfflineDetector;
   notifySyncConflict: (event: ConflictNotice) => void;
   notifyRollbackDetected: (event: PullRollbackEvent) => void;

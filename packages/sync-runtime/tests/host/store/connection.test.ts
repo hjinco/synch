@@ -18,7 +18,9 @@ describe("vault attachment", () => {
     expect(await runtime.attachVault(store, "remote-a")).toBe(id);
     expect(await runtime.readLocalVaultId()).toBe(id);
     expect(await store.readSyncConnection()).toEqual({
-      localVaultId: id, remoteVaultId: "remote-a", lastPulledCursor: 42,
+      localVaultId: id,
+      remoteVaultId: "remote-a",
+      lastPulledCursor: 42,
     });
     expect(close).not.toHaveBeenCalled();
     await runtime.dispose();
@@ -35,7 +37,9 @@ describe("vault attachment", () => {
     expect(close).toHaveBeenCalledOnce();
     expect(runtime.hasStore()).toBe(false);
     const next = createTestSyncStore(undefined, null);
-    await expect(runtime.attachVault(next, "remote-b")).resolves.toBe(await next.readLocalVaultId());
+    await expect(runtime.attachVault(next, "remote-b")).resolves.toBe(
+      await next.readLocalVaultId(),
+    );
     await runtime.dispose();
   });
 
@@ -61,7 +65,9 @@ describe("vault attachment", () => {
       controller.abort();
       return "local";
     });
-    await expect(runtime.attachVault(store, "remote", controller.signal)).rejects.toThrow("cancelled");
+    await expect(runtime.attachVault(store, "remote", controller.signal)).rejects.toThrow(
+      "cancelled",
+    );
     expect(await store.readSyncConnection()).toBeNull();
     expect(runtime.hasStore()).toBe(false);
     await runtime.dispose();
@@ -89,32 +95,35 @@ describe("vault attachment", () => {
     await runtime.dispose();
   });
 
-  it.each(["abort", "close", "dispose"] as const)("discards late progress after %s", async action => {
-    const publish = vi.fn();
-    const runtime = new SyncRuntime(testPlatform({ setSyncProgress: publish }));
-    const store = createTestSyncStore();
-    const close = vi.spyOn(store, "close");
-    const controller = new AbortController();
-    const reading = createDeferred();
-    const resume = createDeferred();
-    const counts = await store.countSyncProgress();
-    vi.spyOn(store, "countSyncProgress").mockImplementationOnce(async () => {
-      reading.resolve();
-      await resume.promise;
-      return counts;
-    });
-    const pending = runtime.attachVault(store, "vault-1", controller.signal);
-    await reading.promise;
-    expect(runtime.hasStore()).toBe(false);
-    if (action === "abort") controller.abort();
-    if (action === "close") await runtime.closeStore();
-    const disposing = action === "dispose" ? runtime.dispose() : undefined;
-    resume.resolve();
-    await expect(pending).rejects.toThrow();
-    await disposing;
-    expect(runtime.hasStore()).toBe(false);
-    expect(publish).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledOnce();
-    await runtime.dispose();
-  });
+  it.each(["abort", "close", "dispose"] as const)(
+    "discards late progress after %s",
+    async (action) => {
+      const publish = vi.fn();
+      const runtime = new SyncRuntime(testPlatform({ setSyncProgress: publish }));
+      const store = createTestSyncStore();
+      const close = vi.spyOn(store, "close");
+      const controller = new AbortController();
+      const reading = createDeferred();
+      const resume = createDeferred();
+      const counts = await store.countSyncProgress();
+      vi.spyOn(store, "countSyncProgress").mockImplementationOnce(async () => {
+        reading.resolve();
+        await resume.promise;
+        return counts;
+      });
+      const pending = runtime.attachVault(store, "vault-1", controller.signal);
+      await reading.promise;
+      expect(runtime.hasStore()).toBe(false);
+      if (action === "abort") controller.abort();
+      if (action === "close") await runtime.closeStore();
+      const disposing = action === "dispose" ? runtime.dispose() : undefined;
+      resume.resolve();
+      await expect(pending).rejects.toThrow();
+      await disposing;
+      expect(runtime.hasStore()).toBe(false);
+      expect(publish).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+      await runtime.dispose();
+    },
+  );
 });

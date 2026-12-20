@@ -7,7 +7,13 @@ export function bodyClassName(size: SizeVariant = "compact") {
   return `flex min-h-dvh flex-col bg-background font-sans ${typeClass("body", size)} text-foreground antialiased`;
 }
 
-export function FluidRoot({ children, size = "compact" }: { children: ReactNode; size?: SizeVariant }) {
+export function FluidRoot({
+  children,
+  size = "compact",
+}: {
+  children: ReactNode;
+  size?: SizeVariant;
+}) {
   return (
     <MotionConfig reducedMotion="user">
       <ShapeProvider defaultShape="rounded">

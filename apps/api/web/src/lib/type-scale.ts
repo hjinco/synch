@@ -65,11 +65,14 @@ const typeClasses = {
     micro: "text-[length:var(--fs-micro,11px)] leading-[var(--lh-micro,14px)]",
   },
   compact: {
-    display: "text-[length:var(--fs-display-compact,24px)] leading-[var(--lh-display-compact,30px)]",
+    display:
+      "text-[length:var(--fs-display-compact,24px)] leading-[var(--lh-display-compact,30px)]",
     title: "text-[length:var(--fs-title-compact,15px)] leading-[var(--lh-title-compact,20px)]",
-    subtitle: "text-[length:var(--fs-subtitle-compact,13px)] leading-[var(--lh-subtitle-compact,18px)]",
+    subtitle:
+      "text-[length:var(--fs-subtitle-compact,13px)] leading-[var(--lh-subtitle-compact,18px)]",
     body: "text-[length:var(--fs-body-compact,12px)] leading-[var(--lh-body-compact,18px)]",
-    caption: "text-[length:var(--fs-caption-compact,11px)] leading-[var(--lh-caption-compact,14px)]",
+    caption:
+      "text-[length:var(--fs-caption-compact,11px)] leading-[var(--lh-caption-compact,14px)]",
     micro: "text-[length:var(--fs-micro-compact,10px)] leading-[var(--lh-micro-compact,12px)]",
   },
 } as const satisfies Record<TypeScaleVariant, Record<TypeScaleRole, string>>;

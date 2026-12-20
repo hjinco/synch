@@ -19,7 +19,9 @@ it("binds host protection to the writer and rejects malformed paths before writi
   const vault = {
     ...createVaultAdapter(),
     protectedPath: ".obsidian/workspace.json",
-    isProtectedVaultPath(path: string) { return path === this.protectedPath; },
+    isProtectedVaultPath(path: string) {
+      return path === this.protectedPath;
+    },
   };
   const bytes = new Uint8Array();
   await expect(writeVaultBytes(vault, vault.protectedPath, bytes)).rejects.toThrow(/reserved/);

@@ -11,11 +11,7 @@ export class ObsidianVaultConfigSource {
   ) {}
 
   isSyncablePath(path: string): boolean {
-    return shouldSyncVaultConfigPath(
-      path,
-      this.getVaultConfigSyncRules(),
-      this.configDir(),
-    );
+    return shouldSyncVaultConfigPath(path, this.getVaultConfigSyncRules(), this.configDir());
   }
 
   async listFiles(): Promise<SyncVaultFile[]> {
@@ -26,8 +22,8 @@ export class ObsidianVaultConfigSource {
 
     const files: SyncVaultFile[] = [];
     await scanAdapterFolder(this.plugin.app.vault.adapter, this.configDir(), {
-      includeFile: path => this.isSyncablePath(path),
-      onFile: file => files.push(file),
+      includeFile: (path) => this.isSyncablePath(path),
+      onFile: (file) => files.push(file),
     });
     return files;
   }

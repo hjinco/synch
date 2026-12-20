@@ -24,12 +24,15 @@ for (const root of roots) {
   const manifest: PackageManifest = JSON.parse(
     readFileSync(resolve(root, "../package.json"), "utf8"),
   );
-  declaredDependencies.set(manifest.name, Object.keys({
-    ...manifest.dependencies,
-    ...manifest.devDependencies,
-    ...manifest.peerDependencies,
-    ...manifest.optionalDependencies,
-  }));
+  declaredDependencies.set(
+    manifest.name,
+    Object.keys({
+      ...manifest.dependencies,
+      ...manifest.devDependencies,
+      ...manifest.peerDependencies,
+      ...manifest.optionalDependencies,
+    }),
+  );
   for (const [key, path] of Object.entries(manifest.exports)) {
     entries.set(manifest.name + key.slice(1), resolve(root, "..", path));
   }
@@ -116,22 +119,30 @@ function packageGraph(root: string) {
     if (testOnly(path)) continue;
     const absolute = resolve(root, file);
     const deps = dependencies(absolute, readFileSync(absolute, "utf8"));
-    graph.set(path, deps.map((dep) => {
-      const resolved = target(absolute, dep.name);
-      if (!resolved || !resolved.startsWith(root + sep)) return dep;
-      return { ...dep, name: relative(root, resolved).split(sep).join("/") };
-    }));
+    graph.set(
+      path,
+      deps.map((dep) => {
+        const resolved = target(absolute, dep.name);
+        if (!resolved || !resolved.startsWith(root + sep)) return dep;
+        return { ...dep, name: relative(root, resolved).split(sep).join("/") };
+      }),
+    );
   }
   return graph;
 }
 
 const runtimeGraph = packageGraph(src);
 const clientGraph = packageGraph(client);
-const transportImports = ["@synch/sync-transport/access", "@synch/sync-transport/http", "@synch/sync-transport/platform"];
+const transportImports = [
+  "@synch/sync-transport/access",
+  "@synch/sync-transport/http",
+  "@synch/sync-transport/platform",
+];
 const decisions = new Set([
   "wasm/bindings.js",
-  "store/entries.ts", "rules.ts",
-  ...Array.from(runtimeGraph.keys()).filter(path => path.startsWith("rules/")),
+  "store/entries.ts",
+  "rules.ts",
+  ...Array.from(runtimeGraph.keys()).filter((path) => path.startsWith("rules/")),
 ]);
 
 const packages = [
@@ -175,35 +186,43 @@ function feature(path: string) {
   return path === "wasm/bindings.d.ts" ? path : path.split("/")[0];
 }
 
-it.each(packages)("keeps $name files and feature modules acyclic, including type imports", ({ graph }) => {
-  const files = new Map<string, Set<string>>();
-  const modules = new Map<string, Set<string>>();
-  for (const [path, deps] of graph) {
-    files.set(path, new Set(deps.map((dep) => dep.name)));
-    const owner = feature(path);
-    const imports = modules.get(owner) ?? new Set<string>();
-    for (const dep of deps) {
-      const other = feature(dep.name);
-      if (other !== owner) imports.add(other);
+it.each(packages)(
+  "keeps $name files and feature modules acyclic, including type imports",
+  ({ graph }) => {
+    const files = new Map<string, Set<string>>();
+    const modules = new Map<string, Set<string>>();
+    for (const [path, deps] of graph) {
+      files.set(path, new Set(deps.map((dep) => dep.name)));
+      const owner = feature(path);
+      const imports = modules.get(owner) ?? new Set<string>();
+      for (const dep of deps) {
+        const other = feature(dep.name);
+        if (other !== owner) imports.add(other);
+      }
+      modules.set(owner, imports);
     }
-    modules.set(owner, imports);
-  }
-  checkCycles(files);
-  checkCycles(modules);
-});
+    checkCycles(files);
+    checkCycles(modules);
+  },
+);
 
-it.each(packages)("enforces package and feature boundaries in $name", ({ root, graph, allowed }) => {
-  const violations: string[] = [];
-  for (const [path, deps] of graph) {
-    for (const { name } of deps) {
-      const external = !graph.has(name) && !allowed.has(name) && !/^@synch\/vault-crypto(\/|$)/.test(name);
-      const facade = path.includes("/") && !name.includes("/") && publicFiles.has(resolve(root, name));
-      const wiring = root === src && path.includes("/") && name === "runtime.ts";
-      if (external || facade || wiring) violations.push(path + " -> " + name);
+it.each(packages)(
+  "enforces package and feature boundaries in $name",
+  ({ root, graph, allowed }) => {
+    const violations: string[] = [];
+    for (const [path, deps] of graph) {
+      for (const { name } of deps) {
+        const external =
+          !graph.has(name) && !allowed.has(name) && !/^@synch\/vault-crypto(\/|$)/.test(name);
+        const facade =
+          path.includes("/") && !name.includes("/") && publicFiles.has(resolve(root, name));
+        const wiring = root === src && path.includes("/") && name === "runtime.ts";
+        if (external || facade || wiring) violations.push(path + " -> " + name);
+      }
     }
-  }
-  expect(violations).toEqual([]);
-});
+    expect(violations).toEqual([]);
+  },
+);
 
 it("keeps runtime tests outside src and exposes test helpers only through testing exports", () => {
   expect(globSync("**/*.test.ts", { cwd: src })).toEqual([]);
@@ -217,20 +236,26 @@ it("keeps runtime tests outside src and exposes test helpers only through testin
 it("keeps sync decisions independent of I/O, including type imports", () => {
   for (const path of decisions) {
     expect(runtimeGraph.has(path), path).toBe(true);
-    expect(runtimeGraph.get(path)?.filter(dep => !decisions.has(dep.name)), path).toEqual([]);
-  }
-});
-
-it.each(packages)("keeps $name policies independent of runtime implementations", ({ graph, policies }) => {
-  // Every value dependency must itself be a policy. Types may describe inputs from any module.
-  for (const path of policies) {
-    expect(graph.has(path), path).toBe(true);
     expect(
-      graph.get(path)?.filter((dep) => !dep.typeOnly && !policies.includes(dep.name)),
+      runtimeGraph.get(path)?.filter((dep) => !decisions.has(dep.name)),
       path,
     ).toEqual([]);
   }
 });
+
+it.each(packages)(
+  "keeps $name policies independent of runtime implementations",
+  ({ graph, policies }) => {
+    // Every value dependency must itself be a policy. Types may describe inputs from any module.
+    for (const path of policies) {
+      expect(graph.has(path), path).toBe(true);
+      expect(
+        graph.get(path)?.filter((dep) => !dep.typeOnly && !policies.includes(dep.name)),
+        path,
+      ).toEqual([]);
+    }
+  },
+);
 
 it("limits hosts to exported entry points and reserves testing exports for tests", () => {
   const violations: string[] = [];
@@ -243,7 +268,8 @@ it("limits hosts to exported entry points and reserves testing exports for tests
     for (const { name } of dependencies(absolute, source)) {
       const resolved = target(absolute, name);
       const packageImport = /^@synch\/sync-(client|runtime|transport)(\/|$)/.test(name);
-      if (!packageImport && !roots.some(root => resolved?.startsWith(resolve(root, "..") + sep))) continue;
+      if (!packageImport && !roots.some((root) => resolved?.startsWith(resolve(root, "..") + sep)))
+        continue;
       if (
         !resolved ||
         !publicFiles.has(resolved) ||

@@ -11,7 +11,7 @@ it("rejects queued and future file reads with the original JS disposal error", a
   const reason = new Error("vault closed");
   try {
     const waiting = runtime.hashFile(1, read);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     budget.dispose(reason);
     budget.dispose(new Error("second shutdown"));
     await expect(waiting).rejects.toBe(reason);
@@ -25,7 +25,9 @@ it("rejects queued and future file reads with the original JS disposal error", a
 it("admits the next file after a read fails at the memory limit", async () => {
   const runtime = createTestContentRuntime({ maxBytesInFlight: 1 });
   const error = new Error("read failed");
-  const failed = runtime.hashFile(1, async () => { throw error; });
+  const failed = runtime.hashFile(1, async () => {
+    throw error;
+  });
   const next = runtime.hashFile(1, async () => new Uint8Array(1));
   await expect(failed).rejects.toBe(error);
   await expect(next).resolves.toEqual(expect.any(String));

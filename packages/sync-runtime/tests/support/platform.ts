@@ -8,7 +8,10 @@ import { SyncRuntime } from "../wasm/bindings.js";
 import type { SessionClient } from "../../src/host/connection";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+} from "@synch/sync-runtime/rules";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import { InMemoryVaultAdapter } from "./memory/in-memory-vault-adapter";
@@ -27,12 +30,14 @@ export function testSelection(
   lookup?: (path: string) => Promise<{ path: string } | null>,
 ) {
   return {
-    rules: () => JSON.stringify({
-      configDir: CONFIG_DIR,
-      fileRules: { ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true, ...deps.fileRules },
-      vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, ...deps.vaultConfigRules },
-    }),
-    resolvePath: deps.resolvePath ?? (lookup && (async (path: string) => (await lookup(path))?.path ?? path)),
+    rules: () =>
+      JSON.stringify({
+        configDir: CONFIG_DIR,
+        fileRules: { ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true, ...deps.fileRules },
+        vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, ...deps.vaultConfigRules },
+      }),
+    resolvePath:
+      deps.resolvePath ?? (lookup && (async (path: string) => (await lookup(path))?.path ?? path)),
   };
 }
 
@@ -45,7 +50,9 @@ export function testPlatform(
 ): SyncEngineDeps {
   const deployments = new Map<string, "v2" | "v3">();
   return {
-    async readDeployment(base) { return deployments.get(base) ?? "unknown"; },
+    async readDeployment(base) {
+      return deployments.get(base) ?? "unknown";
+    },
     async confirmDeployment(base, observed) {
       if (deployments.get(base) === "v3") return "v3";
       deployments.set(base, observed);
@@ -83,7 +90,10 @@ function unexpected(): never {
 
 export type RuntimeHost = ConstructorParameters<typeof SyncRuntime>[0];
 
-export async function attachTestStore(runtime: Pick<SyncRuntime, "attachVault">, store: SyncStore | null) {
+export async function attachTestStore(
+  runtime: Pick<SyncRuntime, "attachVault">,
+  store: SyncStore | null,
+) {
   if (!store) throw new Error("Sync store is not initialized.");
   const remote = (await store.readSyncConnection())?.remoteVaultId ?? "vault-1";
   // Pipeline fixtures seed the reconciled index directly. Scanning their
@@ -95,9 +105,10 @@ export type TestVault = Partial<Omit<VaultPlatform, "blobs">> & {
   blobs?: Partial<VaultPlatform["blobs"]>;
 };
 
-type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncEngineDeps, "contentRuntime"> & {
-  vault?: TestVault;
-};
+type TestHost = Partial<Omit<RuntimeHost, "vault">> &
+  Pick<SyncEngineDeps, "contentRuntime"> & {
+    vault?: TestVault;
+  };
 
 export function testSessionRuntime(
   { contentRuntime, vault, ...io }: TestHost = {},
@@ -107,30 +118,41 @@ export function testSessionRuntime(
   const content = contentRuntime ?? app.contentRuntime ?? createTestContentRuntime();
   const host = createRuntimeHost(app, content, client, async () => {});
   const blobs = vault?.blobs;
-  return new SyncRuntime({
-    ...host,
-    // Tests opt into path lookup and watcher callbacks explicitly.
-    resolvePath: undefined,
-    rules: testSelection().rules,
-    scanning() {},
-    vault: {
-      ...host.vault, ...vault,
-      blobs: blobs ? {
-        transferV3: (...args) => blobs.transferV3 ? blobs.transferV3(...args) : unexpected(),
-        uploadBlob: (...args) => blobs.uploadBlob ? blobs.uploadBlob(...args) : unexpected(),
-        downloadBlob: (...args) => blobs.downloadBlob ? blobs.downloadBlob(...args) : unexpected(),
-      } : host.vault.blobs,
+  return new SyncRuntime(
+    {
+      ...host,
+      // Tests opt into path lookup and watcher callbacks explicitly.
+      resolvePath: undefined,
+      rules: testSelection().rules,
+      scanning() {},
+      vault: {
+        ...host.vault,
+        ...vault,
+        blobs: blobs
+          ? {
+              transferV3: (...args) =>
+                blobs.transferV3 ? blobs.transferV3(...args) : unexpected(),
+              uploadBlob: (...args) =>
+                blobs.uploadBlob ? blobs.uploadBlob(...args) : unexpected(),
+              downloadBlob: (...args) =>
+                blobs.downloadBlob ? blobs.downloadBlob(...args) : unexpected(),
+            }
+          : host.vault.blobs,
+      },
+      registerVaultEvents() {},
+      ...io,
     },
-    registerVaultEvents() {},
-    ...io,
-  }, testBudget(content));
+    testBudget(content),
+  );
 }
 
 export function testEventRuntime(host: TestHost) {
   let handleLocalChange: SyncChangeSourceContext["handleLocalChange"] | undefined;
   const ops = testSessionRuntime({
     ...host,
-    registerVaultEvents(handle) { handleLocalChange = handle; },
+    registerVaultEvents(handle) {
+      handleLocalChange = handle;
+    },
   });
   ops.registerVaultEvents();
   if (!handleLocalChange) throw new Error("Vault events were not registered.");

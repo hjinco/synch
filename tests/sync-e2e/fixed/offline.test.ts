@@ -10,7 +10,9 @@ beforeAll(async () => {
   server = await startServer("self-host");
   cookie = await signUp(server.baseUrl);
 });
-afterAll(async () => { await server?.close(); });
+afterAll(async () => {
+  await server?.close();
+});
 
 const encode = (value: string) => new TextEncoder().encode(value);
 
@@ -18,7 +20,7 @@ function setup(mobile: boolean, remote: TestVault) {
   return offlinePeer(server.baseUrl, cookie, mobile, remote);
 }
 
-describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platform => {
+describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", (platform) => {
   const mobile = platform === "mobile";
   it("reopens sealed edits with an expired token and commits only the latest intent once", async () => {
     const remote = await createVault(server.baseUrl, cookie);
@@ -54,21 +56,26 @@ describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platfor
         expect(row.pendingV3).toBeDefined();
       }
     }
-    expect(rows.find(r => r.localPath === "new.md")).toMatchObject({ pendingBaseRevision: 0, pendingHash: digest(encode("last")) });
-    expect(rows.find(r => r.localPath === "edit.md")?.pendingHash).toBe(digest(encode("final")));
-    const moved = rows.find(r => r.localPath === "moved.md")!;
+    expect(rows.find((r) => r.localPath === "new.md")).toMatchObject({
+      pendingBaseRevision: 0,
+      pendingHash: digest(encode("last")),
+    });
+    expect(rows.find((r) => r.localPath === "edit.md")?.pendingHash).toBe(digest(encode("final")));
+    const moved = rows.find((r) => r.localPath === "moved.md")!;
     expect(moved.basePath).toBe("move.md");
     expect(moved.pendingV3?.contentRef).toEqual(moved.baseV3?.contentRef);
-    expect(rows.find(r => r.basePath === "remove.md")?.pendingOp).toBe("delete");
+    expect(rows.find((r) => r.basePath === "remove.md")?.pendingOp).toBe("delete");
 
     const next = await local.restart();
     await local.expectOffline();
     expect(await next.store.readEntries(["all"])).toEqual([rows]);
     await next.sync();
     await next.sync();
-    const commits: { entryId: string }[] = next.network.sent.map(frame => JSON.parse(frame))
-      .filter(frame => frame.type === "commit_mutations").flatMap(frame => frame.mutations);
-    expect(commits.map(m => m.entryId).sort()).toEqual(rows.map(row => row.entryId).sort());
+    const commits: { entryId: string }[] = next.network.sent
+      .map((frame) => JSON.parse(frame))
+      .filter((frame) => frame.type === "commit_mutations")
+      .flatMap((frame) => frame.mutations);
+    expect(commits.map((m) => m.entryId).sort()).toEqual(rows.map((row) => row.entryId).sort());
     expect(await next.store.getCursor()).toBe(7);
     expect((await next.store.getEntryByPath("new.md"))?.v3?.contentRef?.rootKind).toBe("block");
     await peer.runtime.pullOnlyOnce();
@@ -89,10 +96,16 @@ describe.each(["desktop", "mobile"])("offline v3 drafts on Obsidian %s", platfor
     await local.disconnect();
     expect(await local.write("modify", "note.md", "sealed")).toBe("queued");
     const [before] = await local.store.readEntries(["all"]);
-    expect(before).toMatchObject([{ pendingV3: expect.any(Object), pendingHash: digest(encode("sealed")) }]);
+    expect(before).toMatchObject([
+      { pendingV3: expect.any(Object), pendingHash: digest(encode("sealed")) },
+    ]);
     // The session can disappear after Obsidian has admitted a file event.
-    vault.duringNextRead(async () => { local.device.key = null; });
-    await expect(local.write("modify", "note.md", "interrupted")).rejects.toThrow("Vault session is not loaded");
+    vault.duringNextRead(async () => {
+      local.device.key = null;
+    });
+    await expect(local.write("modify", "note.md", "interrupted")).rejects.toThrow(
+      "Vault session is not loaded",
+    );
     expect(await local.store.readEntries(["all"])).toEqual([before]);
     // Further saves while locked have no change event for the engine.
     await vault.save("note.md", encode("still local"));

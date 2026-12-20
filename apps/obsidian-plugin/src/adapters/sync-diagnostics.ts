@@ -65,7 +65,9 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
     if (!this.db) return;
     this.pending.push(record);
     if (this.pending.length > MAX_SYNC_DIAGNOSTIC_ENTRIES) this.pending.shift();
-    this.timer ??= window.setTimeout(() => { void this.flush(); }, 100);
+    this.timer ??= window.setTimeout(() => {
+      void this.flush();
+    }, 100);
   }
 
   flush(): Promise<void> {
@@ -75,19 +77,24 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
     this.pending = [];
     if (!batch.length) return this.writing;
 
-    this.writing = this.writing.then(() => {
-      const table = this.table;
-      if (!table) return;
-      return Dexie.ignoreTransaction(() =>
-        table.db.transaction("rw", table, async () => {
-          const lastKey = await table.bulkAdd(batch);
-          // Auto-generated keys increase monotonically, including across clear().
-          await table.where(":id").belowOrEqual(lastKey - MAX_SYNC_DIAGNOSTIC_ENTRIES).delete();
-        })
-      );
-    }).catch(() => {
-      // Quota or I/O failures must not interrupt vault operations.
-    });
+    this.writing = this.writing
+      .then(() => {
+        const table = this.table;
+        if (!table) return;
+        return Dexie.ignoreTransaction(() =>
+          table.db.transaction("rw", table, async () => {
+            const lastKey = await table.bulkAdd(batch);
+            // Auto-generated keys increase monotonically, including across clear().
+            await table
+              .where(":id")
+              .belowOrEqual(lastKey - MAX_SYNC_DIAGNOSTIC_ENTRIES)
+              .delete();
+          }),
+        );
+      })
+      .catch(() => {
+        // Quota or I/O failures must not interrupt vault operations.
+      });
     return this.writing;
   }
 
@@ -105,7 +112,7 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
   }
 
   async close(syncStopped?: Promise<void>): Promise<void> {
-    const closing = this.host[closingSessions] ??= new Set();
+    const closing = (this.host[closingSessions] ??= new Set());
     const closed = (syncStopped ?? Promise.resolve()).finally(async () => {
       await this.flush();
       this.table = undefined;

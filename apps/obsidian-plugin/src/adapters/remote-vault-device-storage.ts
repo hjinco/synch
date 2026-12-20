@@ -12,9 +12,7 @@ function remoteVaultKeySecretName(secretScopeId: string): string {
   return `${LEGACY_REMOTE_VAULT_KEY_SECRET}-${secretScopeId}`;
 }
 
-export async function migrateLegacyRemoteVaultKeySecret(
-  plugin: Plugin,
-): Promise<void> {
+export async function migrateLegacyRemoteVaultKeySecret(plugin: Plugin): Promise<void> {
   try {
     const secretScopeId = getOrCreateSecretScopeId(plugin);
     const scopedSecretName = remoteVaultKeySecretName(secretScopeId);
@@ -31,10 +29,7 @@ export async function migrateLegacyRemoteVaultKeySecret(
       return;
     }
 
-    plugin.app.secretStorage.setSecret(
-      scopedSecretName,
-      encodeBase64(legacySecret.remoteVaultKey),
-    );
+    plugin.app.secretStorage.setSecret(scopedSecretName, encodeBase64(legacySecret.remoteVaultKey));
     plugin.app.secretStorage.setSecret(LEGACY_REMOTE_VAULT_KEY_SECRET, "");
   } catch {
     // Leave the legacy secret untouched if copying fails so the next plugin
@@ -73,9 +68,7 @@ export async function clearStoredRemoteVaultKeySecret(plugin: Plugin): Promise<v
   plugin.app.secretStorage.setSecret(LEGACY_REMOTE_VAULT_KEY_SECRET, "");
 }
 
-function decodeStoredRemoteVaultKey(
-  raw: string,
-): StoredRemoteVaultKeySecret | null {
+function decodeStoredRemoteVaultKey(raw: string): StoredRemoteVaultKeySecret | null {
   if (!raw) {
     return null;
   }

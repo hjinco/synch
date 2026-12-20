@@ -2,13 +2,7 @@ import { ArrowUpRight, Check, CheckCircle } from "@untitledui/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
-import {
-  BusyButton,
-  PageHeader,
-  Spinner,
-  Status,
-  type StatusValue,
-} from "../components/common";
+import { BusyButton, PageHeader, Spinner, Status, type StatusValue } from "../components/common";
 import { ApiError, errorMessage, getSession, request } from "../lib/api";
 import { signIn, supportedReturnUri } from "../lib/navigation";
 import { cn } from "@/lib/utils";
@@ -20,12 +14,8 @@ import type { PageProps } from "../lib/i18n";
 export function DevicePage({ t, locale }: PageProps<"device">) {
   const shape = useShape();
   const [params] = useState(() => new URLSearchParams(location.search));
-  const code = (params.get("user_code") ?? "")
-    .trim()
-    .replaceAll("-", "")
-    .toUpperCase();
-  const displayCode =
-    code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+  const code = (params.get("user_code") ?? "").trim().replaceAll("-", "").toUpperCase();
+  const displayCode = code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
   const returnUri = supportedReturnUri(params.get("return_uri"));
   const [identity, setIdentity] = useState("");
   const [deviceStatus, setDeviceStatus] = useState("");
@@ -38,10 +28,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
     const controller = new AbortController();
     async function initialize() {
       try {
-        const session = await getSession(
-          t("unableToCheckSession"),
-          controller.signal,
-        );
+        const session = await getSession(t("unableToCheckSession"), controller.signal);
         if (controller.signal.aborted) return;
         const account = session?.user?.email || session?.user?.name;
         if (!account) {
@@ -98,10 +85,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
       });
     } catch (error) {
       setStatus({
-        message:
-          error instanceof ApiError
-            ? error.message
-            : t("apiUnavailableWithHint"),
+        message: error instanceof ApiError ? error.message : t("apiUnavailableWithHint"),
         tone: "error",
       });
     } finally {
@@ -140,9 +124,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
               />
               <span>{identity}</span>
             </p>
-            {displayCode && (
-              <Badge>{displayCode}</Badge>
-            )}
+            {displayCode && <Badge>{displayCode}</Badge>}
           </Elevated>
         )}
 
@@ -155,10 +137,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
         )}
 
         {deviceStatus === "pending" && (
-          <div
-            id="approval-panel"
-            className="grid gap-2.5 pt-1 sm:grid-cols-2"
-          >
+          <div id="approval-panel" className="grid gap-2.5 pt-1 sm:grid-cols-2">
             <BusyButton
               id="approve-button"
               busy={busy}
@@ -186,28 +165,17 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
 
         {deviceStatus === "approved" && returnUri && (
           <div id="return-panel" className="grid gap-2.5 pt-1">
-            <Button
-              variant="primary"
-              trailingIcon={ArrowUpRight}
-              asChild
-              className="w-full"
-            >
+            <Button variant="primary" trailingIcon={ArrowUpRight} asChild className="w-full">
               <a id="return-button" href={returnUri}>
                 {t("returnToObsidian")}
               </a>
             </Button>
-            <p
-              className={cn(
-                typeClass("caption", "compact"),
-                "text-center text-muted-foreground",
-              )}
-            >
+            <p className={cn(typeClass("caption", "compact"), "text-center text-muted-foreground")}>
               {t("returnHint")}
             </p>
           </div>
         )}
       </div>
-
     </main>
   );
 }

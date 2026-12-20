@@ -6,7 +6,4 @@ export * from "./authentication";
 export * from "./subscription";
 export * from "./remote-vault";
 export * from "./file-sync";
-export type {
-  StorageRowSettingControls,
-  SyncRowSettingControls,
-} from "./shared";
+export type { StorageRowSettingControls, SyncRowSettingControls } from "./shared";

@@ -2,7 +2,11 @@ import { describe, expect, it } from "bun:test";
 
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { createManager } from "./__tests__/manager";
-import type { CreateRemoteVaultResponse, RemoteVaultBootstrapResponse, StoredRemoteVaultKeySecret } from "./types";
+import type {
+  CreateRemoteVaultResponse,
+  RemoteVaultBootstrapResponse,
+  StoredRemoteVaultKeySecret,
+} from "./types";
 
 describe("RemoteVaultManager create", () => {
   it("creates a vault and stores a loaded session", async () => {

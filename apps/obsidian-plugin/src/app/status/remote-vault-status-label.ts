@@ -1,12 +1,7 @@
 import { t } from "../../i18n";
-import type {
-  RemoteVaultNoticeEvent,
-  RemoteVaultStatus,
-} from "@synch/sync-client/remote";
+import type { RemoteVaultNoticeEvent, RemoteVaultStatus } from "@synch/sync-client/remote";
 
-export function formatRemoteVaultStatusLabel(
-  status: RemoteVaultStatus,
-): string {
+export function formatRemoteVaultStatusLabel(status: RemoteVaultStatus): string {
   switch (status.state) {
     case "loaded":
       return t("vault.loaded", { label: status.label });

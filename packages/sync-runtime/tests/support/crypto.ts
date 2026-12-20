@@ -36,14 +36,8 @@ export interface SyncCryptoContext {
     encryptedMetadata: string,
     context: SyncMetadataCryptoContext,
   ): Promise<SyncedEntryMetadata>;
-  encryptBlob(
-    plaintext: Uint8Array,
-    context: SyncBlobCryptoContext,
-  ): Promise<Uint8Array>;
-  decryptBlob(
-    encryptedBlob: Uint8Array,
-    context: SyncBlobCryptoContext,
-  ): Promise<Uint8Array>;
+  encryptBlob(plaintext: Uint8Array, context: SyncBlobCryptoContext): Promise<Uint8Array>;
+  decryptBlob(encryptedBlob: Uint8Array, context: SyncBlobCryptoContext): Promise<Uint8Array>;
   dispose(): void;
 }
 
@@ -64,10 +58,7 @@ export async function decryptSyncMetadata(
   encryptedMetadata: string,
   context: SyncMetadataCryptoContext,
 ): Promise<SyncedEntryMetadata> {
-  return await createSyncCryptoContext(remoteVaultKey).decryptMetadata(
-    encryptedMetadata,
-    context,
-  );
+  return await createSyncCryptoContext(remoteVaultKey).decryptMetadata(encryptedMetadata, context);
 }
 
 export async function encryptSyncBlob(
@@ -75,10 +66,7 @@ export async function encryptSyncBlob(
   plaintext: Uint8Array,
   context: SyncBlobCryptoContext,
 ): Promise<Uint8Array> {
-  return await createSyncCryptoContext(remoteVaultKey).encryptBlob(
-    plaintext,
-    context,
-  );
+  return await createSyncCryptoContext(remoteVaultKey).encryptBlob(plaintext, context);
 }
 
 export async function decryptSyncBlob(
@@ -86,10 +74,7 @@ export async function decryptSyncBlob(
   encryptedBlob: Uint8Array,
   context: SyncBlobCryptoContext,
 ): Promise<Uint8Array> {
-  return await createSyncCryptoContext(remoteVaultKey).decryptBlob(
-    encryptedBlob,
-    context,
-  );
+  return await createSyncCryptoContext(remoteVaultKey).decryptBlob(encryptedBlob, context);
 }
 
 /** Rust owns the envelope formats. WebCrypto or Node supplies the primitives. */
@@ -103,7 +88,14 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     metadata: SyncedEntryMetadata,
     { entryId, revision, op, blobId }: SyncMetadataCryptoContext,
   ): Promise<string> {
-    return await this.cipher().encryptMetadata(metadata.path, metadata.hash, entryId, revision, op, blobId);
+    return await this.cipher().encryptMetadata(
+      metadata.path,
+      metadata.hash,
+      entryId,
+      revision,
+      op,
+      blobId,
+    );
   }
 
   async decryptMetadata(
@@ -113,10 +105,7 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     return await this.cipher().decryptMetadata(encryptedMetadata, entryId, revision, op, blobId);
   }
 
-  async encryptBlob(
-    plaintext: Uint8Array,
-    context: SyncBlobCryptoContext,
-  ): Promise<Uint8Array> {
+  async encryptBlob(plaintext: Uint8Array, context: SyncBlobCryptoContext): Promise<Uint8Array> {
     return await this.cipher().encryptBlob(plaintext, context.blobId);
   }
 
@@ -137,6 +126,6 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     if (this.disposed) {
       throw new SyncCryptoError("disposed", "Sync crypto context has been disposed.");
     }
-    return this.handle ??= new SyncCipher(webCryptoHost, this.remoteVaultKey);
+    return (this.handle ??= new SyncCipher(webCryptoHost, this.remoteVaultKey));
   }
 }

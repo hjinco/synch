@@ -7,9 +7,19 @@ import type {
   EntryVersionsRestoredResponse,
   DeletedEntriesPurgedResponse,
 } from "./history";
-import type { DeletedEntryPageCursor, EntryVersionPageCursor, PurgeDeletedEntryPayload } from "../../../src/types";
+import type {
+  DeletedEntryPageCursor,
+  EntryVersionPageCursor,
+  PurgeDeletedEntryPayload,
+} from "../../../src/types";
 import type { ListEntryStatesRequest, ListEntryStatesResponse } from "./pull";
-import type { PresenceSelection, PresenceUpdatedPush, SocketClose, SyncPolicy, SyncStorageStatus } from "../../../src/transport/realtime/contracts";
+import type {
+  PresenceSelection,
+  PresenceUpdatedPush,
+  SocketClose,
+  SyncPolicy,
+  SyncStorageStatus,
+} from "../../../src/transport/realtime/contracts";
 
 export interface CommitMutationPayload {
   mutationId: string;
@@ -68,15 +78,9 @@ export interface SyncRealtimeSession extends SocketSource {
     before: DeletedEntryPageCursor | null;
     limit: number;
   }): Promise<DeletedEntriesResponse>;
-  restoreEntryVersion(
-    input: RestoreEntryVersionPayload,
-  ): Promise<EntryVersionRestoredResponse>;
-  restoreEntryVersions(
-    input: RestoreEntryVersionPayload[],
-  ): Promise<EntryVersionsRestoredResponse>;
-  purgeDeletedEntries(
-    input: PurgeDeletedEntryPayload[],
-  ): Promise<DeletedEntriesPurgedResponse>;
+  restoreEntryVersion(input: RestoreEntryVersionPayload): Promise<EntryVersionRestoredResponse>;
+  restoreEntryVersions(input: RestoreEntryVersionPayload[]): Promise<EntryVersionsRestoredResponse>;
+  purgeDeletedEntries(input: PurgeDeletedEntryPayload[]): Promise<DeletedEntriesPurgedResponse>;
   detachLocalVault(): Promise<void>;
   commitMutations(mutations: CommitMutationPayload[]): Promise<CommitMutationsResult>;
   close(): void;

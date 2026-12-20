@@ -3,7 +3,12 @@ import type { SyncContentRuntime } from "../content/runtime";
 import { webCryptoHost } from "../crypto/web-crypto";
 import type { PushConflictEvent, PullConflictEvent, PullRollbackEvent } from "./events";
 import type { SyncDiagnosticEvent } from "../diagnostics/types";
-import { LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, localStateErrors } from "../errors";
+import {
+  LocalFilesChangedError,
+  PullLocalSnapshotChangedError,
+  RecoveryPendingDependenciesError,
+  localStateErrors,
+} from "../errors";
 import { rejection } from "../transport/realtime/contracts";
 import { SyncBlobClient, SyncBlobUploadError } from "../transport/transfer/blob-client";
 import { fileReads, vaultFiles } from "./files";
@@ -22,12 +27,17 @@ class PushNoProgressError extends Error {
 // selection and authorization timing. Never capture a token, key or file here.
 export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentRuntime) {
   const vault = deps.vaultAdapter;
-  const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob" | "transferV3"> = new SyncBlobClient(deps.authorizedRequests);
+  const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob" | "transferV3"> =
+    new SyncBlobClient(deps.authorizedRequests);
   const timers = hostTimers();
   const events = {
     record: (event: SyncDiagnosticEvent) => deps.diagnostics.record(event),
-    ...(deps.diagnostics.recordFormatted && { recordFormatted: deps.diagnostics.recordFormatted.bind(deps.diagnostics) }),
-    flush: async () => { await deps.diagnostics.flush?.(); },
+    ...(deps.diagnostics.recordFormatted && {
+      recordFormatted: deps.diagnostics.recordFormatted.bind(deps.diagnostics),
+    }),
+    flush: async () => {
+      await deps.diagnostics.flush?.();
+    },
   };
   const lookupFile = vault.lookupFile?.bind(vault);
   return {
@@ -39,8 +49,11 @@ export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentR
     yieldUpload: createScanYield(),
     ...vaultFiles(vault),
     splitJournal,
-    ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),
-    openEvent: (file: ChangedFile | null) => openEvent({ contentRuntime, vaultAdapter: vault }, file),
+    ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () =>
+      deps.vaultConfigSource.listFiles(),
+    ),
+    openEvent: (file: ChangedFile | null) =>
+      openEvent({ contentRuntime, vaultAdapter: vault }, file),
     uploadEvents: events,
     downloadEvents: events,
     authorize: async (_direction: "upload" | "download") => (await deps.getSyncToken()).vaultId,
@@ -66,9 +79,12 @@ export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentR
     stalled: () => new PushNoProgressError(),
     timer(ms: number) {
       let cancel!: () => void;
-      const done = new Promise<void>(resolve => {
+      const done = new Promise<void>((resolve) => {
         const timer = timers.setTimeout(resolve, ms);
-        cancel = () => { timers.clearTimeout(timer); resolve(); };
+        cancel = () => {
+          timers.clearTimeout(timer);
+          resolve();
+        };
       });
       return { done, cancel };
     },

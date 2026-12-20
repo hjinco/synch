@@ -50,11 +50,11 @@ export class ReplacementFiles {
     }
     this.setPhase("staging");
     // Recheck after persisting the intent, immediately before writing.
-    if (!isReplacementPath(this.incoming) || await this.adapter.exists(this.incoming)) {
+    if (!isReplacementPath(this.incoming) || (await this.adapter.exists(this.incoming))) {
       throw new Error("Replacement path in use");
     }
     await this.adapter.writeBinary(this.incoming, toArrayBuffer(bytes));
-    if (await this.digest(this.incoming, bytes.length) !== this.record.target) {
+    if ((await this.digest(this.incoming, bytes.length)) !== this.record.target) {
       throw new Error("Incomplete staged attachment");
     }
   }
@@ -67,17 +67,18 @@ export class ReplacementFiles {
     if (allowed && !allowed()) return false;
     this.setPhase("prepared");
     await this.adapter.rename(path, this.source);
-    return await this.digest(this.source, limit) === expected;
+    return (await this.digest(this.source, limit)) === expected;
   }
 
   async publish(limit: number): Promise<boolean> {
     const { path, target } = this.record;
     this.setPhase("publishing");
-    if (!await copyIfAbsent(this.adapter, this.incoming, path)) {
+    if (!(await copyIfAbsent(this.adapter, this.incoming, path))) {
       this.setPhase("prepared");
       return false;
     }
-    if (await this.digest(path, limit) !== target) throw new Error("Attachment changed during publication");
+    if ((await this.digest(path, limit)) !== target)
+      throw new Error("Attachment changed during publication");
     this.setPhase("installed");
     return true;
   }
@@ -87,21 +88,31 @@ export class ReplacementFiles {
   private async preserve(source: string, hash: string): Promise<void> {
     const { path, started } = this.record;
     const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
-    const beside = parent && (await this.adapter.stat(parent))?.type !== "folder"
-      ? path.slice(path.lastIndexOf("/") + 1) : path;
-    const conflict = await getAvailableConflictCopyPath({
-      exists: async candidate => {
-        if (!await this.adapter.exists(candidate)) return false;
-        const stat = await this.adapter.stat(candidate);
-        // An unrelated larger copy cannot match the admitted source.
-        return stat?.type !== "file" || stat.size > this.limit || await this.digest(candidate) !== hash;
+    const beside =
+      parent && (await this.adapter.stat(parent))?.type !== "folder"
+        ? path.slice(path.lastIndexOf("/") + 1)
+        : path;
+    const conflict = await getAvailableConflictCopyPath(
+      {
+        exists: async (candidate) => {
+          if (!(await this.adapter.exists(candidate))) return false;
+          const stat = await this.adapter.stat(candidate);
+          // An unrelated larger copy cannot match the admitted source.
+          return (
+            stat?.type !== "file" ||
+            stat.size > this.limit ||
+            (await this.digest(candidate)) !== hash
+          );
+        },
       },
-    }, beside, () => started);
-    if (!await this.adapter.exists(conflict)) {
+      beside,
+      () => started,
+    );
+    if (!(await this.adapter.exists(conflict))) {
       await requireCopy(this.adapter);
       await copyIfAbsent(this.adapter, source, conflict);
     }
-    if (await this.digest(conflict) !== hash || await this.digest(source) !== hash) {
+    if ((await this.digest(conflict)) !== hash || (await this.digest(source)) !== hash) {
       throw new Error("Could not preserve a concurrent attachment edit");
     }
   }
@@ -112,8 +123,13 @@ export class ReplacementFiles {
     const { path } = this.record;
     const stage = await this.adapter.stat(from);
     const live = await this.adapter.stat(path);
-    if (stage?.type !== "file" || live?.type !== "file" || live.size >= stage.size ||
-        await this.digest(from) !== expected) return false;
+    if (
+      stage?.type !== "file" ||
+      live?.type !== "file" ||
+      live.size >= stage.size ||
+      (await this.digest(from)) !== expected
+    )
+      return false;
     if (stage.size > this.limit || live.size > this.limit) throw new Error("Recovery file grew");
     const prefix = new Uint8Array(await this.adapter.readBinary(path));
     if (prefix.length !== live.size) throw new Error("Recovery prefix changed");
@@ -130,8 +146,12 @@ export class ReplacementFiles {
     if (hash !== this.record.target) {
       if (!bytes) return false;
       const stat = await this.adapter.stat(this.incoming);
-      if (stat?.type !== "file" || stat.size >= bytes.length ||
-          await hashBytes(bytes.subarray(0, stat.size)) !== hash) return false;
+      if (
+        stat?.type !== "file" ||
+        stat.size >= bytes.length ||
+        (await hashBytes(bytes.subarray(0, stat.size))) !== hash
+      )
+        return false;
     }
     await this.adapter.remove(this.incoming);
     return true;
@@ -152,9 +172,17 @@ export class ReplacementFiles {
     if (phase === "restoring") await this.preservePartial();
     const folder = (await this.adapter.stat(path))?.type === "folder";
     let live = folder ? null : await this.digest(path);
-    if ((phase === "publishing" || phase === "restoring") && live !== null && live !== target && live !== hash &&
-        !await this.adapter.exists(this.partial) &&
-        await this.interrupted(phase === "publishing" ? this.incoming : this.source, phase === "publishing" ? target : hash)) {
+    if (
+      (phase === "publishing" || phase === "restoring") &&
+      live !== null &&
+      live !== target &&
+      live !== hash &&
+      !(await this.adapter.exists(this.partial)) &&
+      (await this.interrupted(
+        phase === "publishing" ? this.incoming : this.source,
+        phase === "publishing" ? target : hash,
+      ))
+    ) {
       await this.adapter.rename(path, this.partial);
       live = await this.digest(path);
     }
@@ -170,13 +198,14 @@ export class ReplacementFiles {
         this.setPhase("restoring");
         const restored = await copyIfAbsent(this.adapter, this.source, path);
         live = await this.digest(path);
-        if (live === null || (restored && live !== hash)) throw new Error("Incomplete attachment restore");
+        if (live === null || (restored && live !== hash))
+          throw new Error("Incomplete attachment restore");
       }
     }
     if (live !== hash && (hash !== expected || (phase !== "installed" && live !== target))) {
       await this.preserve(this.source, hash);
     }
-    if (await this.digest(this.source) !== hash) throw new Error("Captured attachment changed");
+    if ((await this.digest(this.source)) !== hash) throw new Error("Captured attachment changed");
   }
 
   async finish(bytes?: Uint8Array): Promise<boolean> {

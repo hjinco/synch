@@ -72,17 +72,16 @@ export class SynchVersionHistoryView extends ItemView {
     await this.loadPage(null, source);
   }
 
-  private async loadPage(before: SynchEntryVersionCursor | null, source: HistoryRequestSource): Promise<void> {
+  private async loadPage(
+    before: SynchEntryVersionCursor | null,
+    source: HistoryRequestSource,
+  ): Promise<void> {
     const requestId = ++this.requestId;
     this.loading = true;
     this.render();
 
     try {
-      const state = await this.controller.listActiveFileVersions(
-        before,
-        HISTORY_PAGE_SIZE,
-        source,
-      );
+      const state = await this.controller.listActiveFileVersions(before, HISTORY_PAGE_SIZE, source);
       if (requestId !== this.requestId) {
         return;
       }

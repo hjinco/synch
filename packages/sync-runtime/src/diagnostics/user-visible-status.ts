@@ -22,11 +22,12 @@ export type { SyncOperationProgress } from "./types";
 
 export type UserVisibleSyncProgress = VaultSyncProgress | SyncOperationProgress;
 
-export function getUserVisibleSyncPercent(
-  progress: UserVisibleSyncProgress | null,
-): number | null {
+export function getUserVisibleSyncPercent(progress: UserVisibleSyncProgress | null): number | null {
   if (!progress) return null;
-  return syncPercent(progress.completedEntries, progress.totalEntries, progress.totalKnown !== false) ?? null;
+  return (
+    syncPercent(progress.completedEntries, progress.totalEntries, progress.totalKnown !== false) ??
+    null
+  );
 }
 
 export function getUserVisibleSyncDisplayPercent(

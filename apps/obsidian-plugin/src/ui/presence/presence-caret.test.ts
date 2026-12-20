@@ -4,10 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "bun:test";
 
-import {
-  applyRemotePresence,
-  createSynchPresenceEditorExtension,
-} from "./presence-editor";
+import { applyRemotePresence, createSynchPresenceEditorExtension } from "./presence-editor";
 
 let view: EditorView | undefined;
 
@@ -27,20 +24,27 @@ describe("presence caret rendering", () => {
       parent: document.body,
     });
 
-    applyRemotePresence(view, [{
-      presenceId: "peer-1",
-      label: "Alice <mobile editor>",
-      color: "red",
-      line: 0,
-      ch: 3,
-    }], []);
+    applyRemotePresence(
+      view,
+      [
+        {
+          presenceId: "peer-1",
+          label: "Alice <mobile editor>",
+          color: "red",
+          line: 0,
+          ch: 3,
+        },
+      ],
+      [],
+    );
 
     const caret = view.contentDOM.querySelector(".synch-presence-caret");
     expect(caret).not.toBeNull();
     expect(caret?.textContent).toBe("");
     expect(caret?.getAttribute("contenteditable")).toBe("false");
-    expect(caret?.querySelector(".synch-presence-caret-label")?.getAttribute("data-label"))
-      .toBe("Alice <mobile editor>");
+    expect(caret?.querySelector(".synch-presence-caret-label")?.getAttribute("data-label")).toBe(
+      "Alice <mobile editor>",
+    );
     expect(view.contentDOM.textContent).toBe("hello");
     expect(view.state.doc.toString()).toBe("hello");
   });

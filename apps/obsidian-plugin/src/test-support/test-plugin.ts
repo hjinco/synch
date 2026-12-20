@@ -5,9 +5,7 @@ import type { Plugin } from "obsidian";
 // code hardcodes ".obsidian".
 const TEST_CONFIG_DIR = ".test-config";
 
-export function createTestPlugin(
-  options: { configDir?: string } = {},
-): Plugin {
+export function createTestPlugin(options: { configDir?: string } = {}): Plugin {
   const configDir = options.configDir ?? TEST_CONFIG_DIR;
   const pluginDir = `${configDir}/plugins/synch`;
   let data: unknown = null;
@@ -94,9 +92,7 @@ export function createTestPlugin(
               const rest = folderPath.slice(prefix.length);
               const slashIndex = rest.indexOf("/");
               childFolders.add(
-                slashIndex < 0
-                  ? folderPath
-                  : `${prefix}${rest.slice(0, slashIndex)}`,
+                slashIndex < 0 ? folderPath : `${prefix}${rest.slice(0, slashIndex)}`,
               );
             }
 
@@ -128,8 +124,11 @@ export function createTestPlugin(
           async process(path: string, transform: (value: string) => string): Promise<string> {
             const current = files.get(path);
             if (current === undefined) throw new Error(`missing test file: ${path}`);
-            const replacement = transform(typeof current === "string" ? current :
-              new TextDecoder("utf-8", { ignoreBOM: true }).decode(current));
+            const replacement = transform(
+              typeof current === "string"
+                ? current
+                : new TextDecoder("utf-8", { ignoreBOM: true }).decode(current),
+            );
             files.set(path, replacement);
             return replacement;
           },

@@ -11,8 +11,21 @@ export function getSynchLocale(): SynchLocale {
   if (language === "ko" || language.startsWith("ko-")) return "ko";
   if (language === "ja" || language.startsWith("ja-")) return "ja";
   if (language === "de" || language.startsWith("de-")) return "de";
-  if (language === "zh-tw" || language === "zh-hk" || language === "zh-hant" || language.startsWith("zh-hant-")) return "zh-tw";
-  if (language === "zh" || language === "zh-cn" || language === "zh-sg" || language === "zh-hans" || language.startsWith("zh-hans-")) return "zh-cn";
+  if (
+    language === "zh-tw" ||
+    language === "zh-hk" ||
+    language === "zh-hant" ||
+    language.startsWith("zh-hant-")
+  )
+    return "zh-tw";
+  if (
+    language === "zh" ||
+    language === "zh-cn" ||
+    language === "zh-sg" ||
+    language === "zh-hans" ||
+    language.startsWith("zh-hans-")
+  )
+    return "zh-cn";
   return "en";
 }
 
@@ -30,10 +43,7 @@ export function t<K extends SynchMessageKey>(
   return value;
 }
 
-export function formatErrorNotice(
-  error: unknown,
-  contextKey: SynchErrorContextKey,
-): string {
+export function formatErrorNotice(error: unknown, contextKey: SynchErrorContextKey): string {
   if (
     error &&
     typeof error === "object" &&

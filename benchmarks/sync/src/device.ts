@@ -13,12 +13,18 @@ import { directScenario, type Scenario } from "./profiles";
 
 // The comparison driver runs this same file against historical checkouts.
 type LegacyConstructor = new (deps: SyncEngineDeps) => SyncRuntime;
-function runtimeFactory(exports: { createSyncRuntime: (deps: SyncEngineDeps) => SyncRuntime } | {
-  SyncRuntime?: LegacyConstructor;
-  SyncEngine?: LegacyConstructor;
-}) {
+function runtimeFactory(
+  exports:
+    | { createSyncRuntime: (deps: SyncEngineDeps) => SyncRuntime }
+    | {
+        SyncRuntime?: LegacyConstructor;
+        SyncEngine?: LegacyConstructor;
+      },
+) {
   if ("createSyncRuntime" in exports && exports.createSyncRuntime) return exports.createSyncRuntime;
-  const Runtime = ("SyncRuntime" in exports && exports.SyncRuntime) || ("SyncEngine" in exports && exports.SyncEngine);
+  const Runtime =
+    ("SyncRuntime" in exports && exports.SyncRuntime) ||
+    ("SyncEngine" in exports && exports.SyncEngine);
   if (!Runtime) throw new Error("This checkout has no supported sync runtime.");
   return (deps: SyncEngineDeps) => new Runtime(deps);
 }
@@ -62,7 +68,7 @@ export class Device {
   downloadedBytes = 0;
   pageRequests = 0;
   private readonly transport = createTransport({
-    beforeSend: text => {
+    beforeSend: (text) => {
       const message = JSON.parse(text) as { type: string };
       if (!this.measuring) return;
       if (message.type === "commit_mutations") {
@@ -74,19 +80,37 @@ export class Device {
         return delay(this.profile.pageDelayMs);
       }
     },
-    received: text => {
-      const message = JSON.parse(text) as { type: string; policy: { storageLimitBytes: number }; cursor?: number; targetCursor?: number; results?: { status: string; entryId: string }[] };
-      if (message.type === "hello_ack") this.policy = { storageLimitBytes: message.policy.storageLimitBytes };
+    received: (text) => {
+      const message = JSON.parse(text) as {
+        type: string;
+        policy: { storageLimitBytes: number };
+        cursor?: number;
+        targetCursor?: number;
+        results?: { status: string; entryId: string }[];
+      };
+      if (message.type === "hello_ack")
+        this.policy = { storageLimitBytes: message.policy.storageLimitBytes };
       if (typeof message.cursor === "number") this.cursor = Math.max(this.cursor, message.cursor);
-      if (typeof message.targetCursor === "number") this.cursor = Math.max(this.cursor, message.targetCursor);
-      if (this.measuring && message.type === "commit_mutations_committed" && message.results?.some((r: { status: string }) => r.status === "accepted")) this.metrics.commitAcknowledged(message.results.some(r => r.status === "accepted" && this.noteIds.has(r.entryId)));
+      if (typeof message.targetCursor === "number")
+        this.cursor = Math.max(this.cursor, message.targetCursor);
+      if (
+        this.measuring &&
+        message.type === "commit_mutations_committed" &&
+        message.results?.some((r: { status: string }) => r.status === "accepted")
+      )
+        this.metrics.commitAcknowledged(
+          message.results.some((r) => r.status === "accepted" && this.noteIds.has(r.entryId)),
+        );
     },
-    beforeRequest: input => {
+    beforeRequest: (input) => {
       if (!this.measuring || !isContentTransfer(input)) return;
       if (input.method === "PUT" && input.body instanceof ArrayBuffer) {
         this.metrics.uploadStarted(input.body.byteLength);
-        const attachment = this.profile.fixture === "mixed" && input.body.byteLength >= 8 * 1024 ** 2;
-        return delay(this.profile.uploadDelayMs + (attachment ? this.profile.attachmentDelayMs : 0));
+        const attachment =
+          this.profile.fixture === "mixed" && input.body.byteLength >= 8 * 1024 ** 2;
+        return delay(
+          this.profile.uploadDelayMs + (attachment ? this.profile.attachmentDelayMs : 0),
+        );
       }
       this.downloadRequests++;
       return delay(this.profile.downloadDelayMs);
@@ -94,24 +118,38 @@ export class Device {
     response: (input, status, bytes) => {
       if (!this.measuring || !isContentTransfer(input)) return;
       if (input.method !== "PUT") this.downloadedBytes += bytes.byteLength;
-      if (status >= 200 && status < 300 && input.method === "PUT" && this.profile.fixture === "mixed" && input.body instanceof ArrayBuffer && input.body.byteLength >= 8 * 1024 ** 2) this.metrics.attachmentUploadCompleted();
+      if (
+        status >= 200 &&
+        status < 300 &&
+        input.method === "PUT" &&
+        this.profile.fixture === "mixed" &&
+        input.body instanceof ArrayBuffer &&
+        input.body.byteLength >= 8 * 1024 ** 2
+      )
+        this.metrics.attachmentUploadCompleted();
     },
   });
 
   constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array) {
     this.vault = new FilesystemVault(directory);
-    const error = (message: unknown) => { if (this.errors.length < 20) this.errors.push(String(message)); };
+    const error = (message: unknown) => {
+      if (this.errors.length < 20) this.errors.push(String(message));
+    };
     const requests: SyncRequestDeps = {
       getApiBaseUrl: () => baseUrl,
       getSyncToken: () => remote.token(this.localId),
       invalidateSyncToken() {},
-      httpClient: { request: async input => {
-        const shaped = this.measuring && isContentTransfer(input) ? this.bandwidth : undefined;
-        if (input.method === "PUT" && input.body instanceof ArrayBuffer) await shaped?.transfer(input.body.byteLength);
-        const response = await this.transport.httpClient.request(input);
-        if (input.method !== "PUT" && response.arrayBuffer) await shaped?.transfer(response.arrayBuffer.byteLength);
-        return response;
-      } },
+      httpClient: {
+        request: async (input) => {
+          const shaped = this.measuring && isContentTransfer(input) ? this.bandwidth : undefined;
+          if (input.method === "PUT" && input.body instanceof ArrayBuffer)
+            await shaped?.transfer(input.body.byteLength);
+          const response = await this.transport.httpClient.request(input);
+          if (input.method !== "PUT" && response.arrayBuffer)
+            await shaped?.transfer(response.arrayBuffer.byteLength);
+          return response;
+        },
+      },
     };
     let protocol: "unknown" | "v2" | "v3" = "unknown";
     this.runtime = createRuntime({
@@ -121,36 +159,59 @@ export class Device {
         return protocol;
       },
       clientInfo: { type: "obsidian-plugin", version: "0.8.0" },
-      vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
+      vaultAdapter: this.vault,
+      vaultConfigSource: { listFiles: () => Promise.resolve([]) },
+      changeSource: { start() {} },
       // Older comparison targets construct their own authorized HTTP client.
       ...requests,
       ...createSyncAccess(requests),
       createWebSocket: (url, protocols) => this.transport.createWebSocket(url, protocols),
-      getRemoteVaultKey: () => key, getConfigDir: () => ".obsidian",
+      getRemoteVaultKey: () => key,
+      getConfigDir: () => ".obsidian",
       ...benchmarkSelection,
-      shouldDeferSyncWork: () => this.deferred, hasActiveRemoteVaultSession: () => true, isOffline: () => false,
+      shouldDeferSyncWork: () => this.deferred,
+      hasActiveRemoteVaultSession: () => true,
+      isOffline: () => false,
       diagnostics: {
-        record: event => { if (this.measuring && event.type === "file_sync_completed") this.metrics.fileCompleted(event.path); },
-        recordError: error, clear() {}, getSnapshot: () => ({ count: 0, text: "" }), subscribe: () => () => {},
+        record: (event) => {
+          if (this.measuring && event.type === "file_sync_completed")
+            this.metrics.fileCompleted(event.path);
+        },
+        recordError: error,
+        clear() {},
+        getSnapshot: () => ({ count: 0, text: "" }),
+        subscribe: () => () => {},
       },
-      onSyncError: e => { error(e); return Promise.resolve(); }, notifySyncConflict: () => error("Unexpected conflict"),
+      onSyncError: (e) => {
+        error(e);
+        return Promise.resolve();
+      },
+      notifySyncConflict: () => error("Unexpected conflict"),
       notifyRollbackDetected: () => error("Unexpected rollback"),
-      setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
+      setSyncProgress() {},
+      setSyncStatus() {},
+      setStorageStatus() {},
     } satisfies SyncEngineDeps);
   }
   async initialize(remote: TestVault) {
     this.localId = await attachBenchmarkVault(this.runtime, this.store, remote.id);
   }
   async connect() {
-    if (!(await this.runtime.startAutoSync()) || !this.policy) throw new Error(`Session setup failed: ${this.errors.join("; ")}`);
+    if (!(await this.runtime.startAutoSync()) || !this.policy)
+      throw new Error(`Session setup failed: ${this.errors.join("; ")}`);
   }
   async queue(paths: string[]) {
     this.scan.start();
-    try { await this.runtime.reconcileOnce(); } finally { this.scan.stop(); }
-    const entries = new Map((await listEntries(this.store)).map(e => [e.path, e]));
+    try {
+      await this.runtime.reconcileOnce();
+    } finally {
+      this.scan.stop();
+    }
+    const entries = new Map((await listEntries(this.store)).map((e) => [e.path, e]));
     const dirty = await this.store.listDirtyEntries();
-    if (dirty.length !== paths.length) throw new Error(`Pending count ${dirty.length} != ${paths.length}`);
-    const mutations = new Map(dirty.map(m => [m.entryId, m]));
+    if (dirty.length !== paths.length)
+      throw new Error(`Pending count ${dirty.length} != ${paths.length}`);
+    const mutations = new Map(dirty.map((m) => [m.entryId, m]));
     for (const [i, path] of paths.entries()) {
       const id = entries.get(path)?.entryId;
       const mutation = id ? mutations.get(id) : undefined;
@@ -165,27 +226,46 @@ export class Device {
       if (!(await this.runtime.syncNow())) throw new Error("syncNow did not complete successfully");
       await drain(this.runtime);
       if (this.errors.length) throw new Error(this.errors.join("; "));
-      if (this.runtime.hasInFlightSyncWork() || await this.runtime.hasPendingMutations()) throw new Error("Sync did not drain");
-      if (await this.store.getCursor() !== this.cursor) throw new Error("Cursor did not converge");
-    } finally { this.deferred = true; }
+      if (this.runtime.hasInFlightSyncWork() || (await this.runtime.hasPendingMutations()))
+        throw new Error("Sync did not drain");
+      if ((await this.store.getCursor()) !== this.cursor)
+        throw new Error("Cursor did not converge");
+    } finally {
+      this.deferred = true;
+    }
   }
   async measure(profile: Scenario) {
     this.profile = profile;
     this.bandwidth = profile.bandwidth ? new SharedBandwidth(profile.bandwidth) : undefined;
     this.metrics.startTransfer(this.runtime);
     this.measuring = true;
-    try { await this.sync(); }
-    finally { this.measuring = false; this.metrics.stop(); }
+    try {
+      await this.sync();
+    } finally {
+      this.measuring = false;
+      this.metrics.stop();
+    }
     const scan = this.scan.snapshot();
-    return { ...this.metrics.snapshot(),
-      scanPeakRssBytes: scan.peakSampledRssBytes, scanPeakArrayBuffersBytes: scan.peakArrayBuffersBytes,
-      scanRssIncreaseBytes: scan.sampledRssIncreaseBytes, scanMs: scan.totalMs,
-      pageRequests: this.pageRequests, downloadRequests: this.downloadRequests, downloadedBytes: this.downloadedBytes };
+    return {
+      ...this.metrics.snapshot(),
+      scanPeakRssBytes: scan.peakSampledRssBytes,
+      scanPeakArrayBuffersBytes: scan.peakArrayBuffersBytes,
+      scanRssIncreaseBytes: scan.sampledRssIncreaseBytes,
+      scanMs: scan.totalMs,
+      pageRequests: this.pageRequests,
+      downloadRequests: this.downloadRequests,
+      downloadedBytes: this.downloadedBytes,
+    };
   }
   async close() {
-    try { await this.runtime.dispose(); } finally { this.transport.close(); await this.store.close(); }
+    try {
+      await this.runtime.dispose();
+    } finally {
+      this.transport.close();
+      await this.store.close();
+    }
   }
 }
 function delay(ms: number): Promise<void> | undefined {
-  if (ms > 0) return new Promise(resolve => setTimeout(resolve, ms));
+  if (ms > 0) return new Promise((resolve) => setTimeout(resolve, ms));
 }

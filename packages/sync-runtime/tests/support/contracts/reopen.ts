@@ -1,6 +1,12 @@
 import { expect } from "bun:test";
 import type { SyncStore } from "@synch/sync-runtime/store";
-import { createPullService, createVaultAdapter, encryptedBlobs, remoteCommit, singlePageSession } from "../scenarios/pull";
+import {
+  createPullService,
+  createVaultAdapter,
+  encryptedBlobs,
+  remoteCommit,
+  singlePageSession,
+} from "../scenarios/pull";
 import { getRemoteStateById } from "../entries";
 
 // Both persistent hosts must be able to replay a real encrypted download
@@ -15,7 +21,9 @@ export async function checkInterruptedDownload(open: () => Promise<SyncStore>) {
   const store = await open();
   try {
     await store.writeSyncConnection({
-      localVaultId: await store.readLocalVaultId(), remoteVaultId: "vault", lastPulledCursor: 0,
+      localVaultId: await store.readLocalVaultId(),
+      remoteVaultId: "vault",
+      lastPulledCursor: 0,
     });
     const interrupted = {
       ...vault,
@@ -24,8 +32,9 @@ export async function checkInterruptedDownload(open: () => Promise<SyncStore>) {
         throw new Error("interrupted write");
       },
     };
-    await expect(createPullService(store, interrupted, { blobClient }).pullOnce(session()))
-      .rejects.toThrow("interrupted write");
+    await expect(
+      createPullService(store, interrupted, { blobClient }).pullOnce(session()),
+    ).rejects.toThrow("interrupted write");
     expect(await store.getCursor()).toBe(0);
     expect(await store.fileWriteJournal.listEntryIds()).toEqual(["entry"]);
   } finally {
@@ -38,7 +47,7 @@ export async function checkInterruptedDownload(open: () => Promise<SyncStore>) {
     await service.recoverPendingWrites();
     await service.recoverPendingWrites();
     expect(vault.text(path)).toBe(body);
-    expect(vault.conflictPaths().map(name => vault.text(name))).toEqual(["orig"]);
+    expect(vault.conflictPaths().map((name) => vault.text(name))).toEqual(["orig"]);
     expect(await reopened.fileWriteJournal.listEntryIds()).toEqual([]);
     expect(await reopened.getCursor()).toBe(0);
     await createPullService(reopened, vault, { blobClient }).pullOnce(session());

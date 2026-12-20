@@ -29,10 +29,7 @@ export function presencePeerFromSelection(
   };
 }
 
-export function peersOnPath(
-  roster: Iterable<PresencePeer>,
-  path: string,
-): PresencePeer[] {
+export function peersOnPath(roster: Iterable<PresencePeer>, path: string): PresencePeer[] {
   const matched: PresencePeer[] = [];
   for (const peer of roster) {
     if (peer.path === path) {
@@ -42,9 +39,7 @@ export function peersOnPath(
   return matched;
 }
 
-export function presencePeerLabel(
-  peer: Pick<PresencePeer, "displayName">,
-): string {
+export function presencePeerLabel(peer: Pick<PresencePeer, "displayName">): string {
   const name = peer.displayName.trim();
   return name || "Anonymous";
 }
@@ -63,7 +58,5 @@ function presenceColor(presenceId: string, alpha?: number): string {
     hash = (hash * 31 + presenceId.charCodeAt(index)) | 0;
   }
   const hue = Math.abs(hash) % 360;
-  return alpha === undefined
-    ? `hsl(${hue} 70% 45%)`
-    : `hsl(${hue} 70% 45% / ${alpha})`;
+  return alpha === undefined ? `hsl(${hue} 70% 45%)` : `hsl(${hue} 70% 45% / ${alpha})`;
 }

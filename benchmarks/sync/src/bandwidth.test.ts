@@ -9,7 +9,9 @@ it("counts direct uploads and object bodies without charging transfer control re
   expect(isContentTransfer({ url, method: "PUT", body })).toBe(true);
   expect(isContentTransfer({ url, method: "PUT" })).toBe(false);
   expect(isContentTransfer({ url, method: "GET" })).toBe(false);
-  expect(isContentTransfer({ url: url + "/members/root/0", method: "PUT", body: "{}" })).toBe(false);
+  expect(isContentTransfer({ url: url + "/members/root/0", method: "PUT", body: "{}" })).toBe(
+    false,
+  );
   for (const route of ["/objects/id", "/blobs/id"]) {
     expect(isContentTransfer({ url: url + route, method: "PUT", body })).toBe(true);
     expect(isContentTransfer({ url: url + route, method: "GET" })).toBe(true);
@@ -21,8 +23,12 @@ it("shares one budget, allowing small bodies past a large attachment", async () 
   const link = new SharedBandwidth([{ afterMs: 0, bytesPerSecond: 1000 }], () => Date.now());
   let large = false;
   let small = false;
-  void link.transfer(900).then(() => { large = true; });
-  void link.transfer(100).then(() => { small = true; });
+  void link.transfer(900).then(() => {
+    large = true;
+  });
+  void link.transfer(100).then(() => {
+    small = true;
+  });
   await vi.advanceTimersByTimeAsync(190);
   expect(small).toBe(false);
   await vi.advanceTimersByTimeAsync(10);
@@ -37,9 +43,17 @@ it("shares one budget, allowing small bodies past a large attachment", async () 
 
 it("integrates a capacity change for already active transfers", async () => {
   vi.useFakeTimers();
-  const link = new SharedBandwidth([{ afterMs: 0, bytesPerSecond: 1000 }, { afterMs: 500, bytesPerSecond: 500 }], () => Date.now());
+  const link = new SharedBandwidth(
+    [
+      { afterMs: 0, bytesPerSecond: 1000 },
+      { afterMs: 500, bytesPerSecond: 500 },
+    ],
+    () => Date.now(),
+  );
   let done = false;
-  void link.transfer(1000).then(() => { done = true; });
+  void link.transfer(1000).then(() => {
+    done = true;
+  });
   await vi.advanceTimersByTimeAsync(1490);
   expect(done).toBe(false);
   await vi.advanceTimersByTimeAsync(10);
@@ -51,10 +65,14 @@ it("does not bank idle capacity or charge a new body for time before admission",
   const link = new SharedBandwidth([{ afterMs: 0, bytesPerSecond: 1000 }], () => Date.now());
   await vi.advanceTimersByTimeAsync(10_000);
   let done = false;
-  void link.transfer(100).then(() => { done = true; });
+  void link.transfer(100).then(() => {
+    done = true;
+  });
   await vi.advanceTimersByTimeAsync(50);
   let second = false;
-  void link.transfer(100).then(() => { second = true; });
+  void link.transfer(100).then(() => {
+    second = true;
+  });
   await vi.advanceTimersByTimeAsync(90);
   expect(done).toBe(false);
   await vi.advanceTimersByTimeAsync(10);
@@ -65,7 +83,15 @@ it("does not bank idle capacity or charge a new body for time before admission",
 });
 
 it("rejects invalid schedules", () => {
-  for (const steps of [[], [{ afterMs: 0, bytesPerSecond: 0 }], [{ afterMs: 1, bytesPerSecond: 1 }], [{ afterMs: 0, bytesPerSecond: 1 }, { afterMs: 0, bytesPerSecond: 2 }]]) {
+  for (const steps of [
+    [],
+    [{ afterMs: 0, bytesPerSecond: 0 }],
+    [{ afterMs: 1, bytesPerSecond: 1 }],
+    [
+      { afterMs: 0, bytesPerSecond: 1 },
+      { afterMs: 0, bytesPerSecond: 2 },
+    ],
+  ]) {
     expect(() => new SharedBandwidth(steps)).toThrow("Invalid bandwidth schedule");
   }
 });

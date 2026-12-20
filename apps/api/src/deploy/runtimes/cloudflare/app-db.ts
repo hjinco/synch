@@ -3,7 +3,7 @@ import * as schema from "../../../server/db/d1";
 import type { AppDb } from "../../../server/db/client";
 
 export function createDb(database: D1Database): AppDb {
-	return drizzleD1(database, {
-		schema,
-	});
+  return drizzleD1(database, {
+    schema,
+  });
 }

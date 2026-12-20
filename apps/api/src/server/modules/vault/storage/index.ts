@@ -6,9 +6,9 @@ import { createLifecycleStore } from "./lifecycle";
 import { createVaultQueries } from "./vaults";
 
 export function createVaultStore(db: AppDb) {
-	return {
-		...createVaultQueries(db),
-		...createLifecycleStore(db),
-		...createKeysStore(db),
-	} satisfies VaultStore & VaultLifecycleStore;
+  return {
+    ...createVaultQueries(db),
+    ...createLifecycleStore(db),
+    ...createKeysStore(db),
+  } satisfies VaultStore & VaultLifecycleStore;
 }

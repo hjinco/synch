@@ -9,24 +9,33 @@ describe("vault KDF metadata", () => {
     const actual = await deriveWrapKey(vector.password, vector.metadata);
     // Compare AES output so the production key can stay non-extractable.
     const expected = await crypto.subtle.importKey(
-      "raw", toArrayBuffer(decodeBase64(vector.keyBase64)), "AES-GCM", false, ["encrypt"],
+      "raw",
+      toArrayBuffer(decodeBase64(vector.keyBase64)),
+      "AES-GCM",
+      false,
+      ["encrypt"],
     );
     const params = { name: "AES-GCM", iv: new Uint8Array(12) };
     const probe = new Uint8Array(32);
-    const seal = async (key: CryptoKey) => new Uint8Array(await crypto.subtle.encrypt(params, key, probe));
+    const seal = async (key: CryptoKey) =>
+      new Uint8Array(await crypto.subtle.encrypt(params, key, probe));
     expect(await seal(actual)).toEqual(await seal(expected));
   });
 
   it("rejects KDF parameters that would truncate at the WASM boundary", async () => {
     for (const iterations of [1.5, 2 ** 32 + 1]) {
-      await expect(deriveWrapKey(vector.password, { ...vector.metadata, iterations })).rejects.toThrow();
+      await expect(
+        deriveWrapKey(vector.password, { ...vector.metadata, iterations }),
+      ).rejects.toThrow();
     }
   });
 
   it("rejects costs above the vault budget for new and received metadata", async () => {
     for (const overrides of [{ memoryKiB: 65_537 }, { iterations: 4 }]) {
       expect(() => createArgon2idMetadata(overrides)).toThrow("cost exceeds");
-      await expect(deriveWrapKey(vector.password, { ...vector.metadata, ...overrides })).rejects.toThrow("cost exceeds");
+      await expect(
+        deriveWrapKey(vector.password, { ...vector.metadata, ...overrides }),
+      ).rejects.toThrow("cost exceeds");
     }
   });
 

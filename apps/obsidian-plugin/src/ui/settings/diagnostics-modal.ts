@@ -1,5 +1,10 @@
 import { type App, Modal, Platform, type PluginManifest, Setting, apiVersion } from "obsidian";
-import { diagnosticSuites, runDiagnostics, type DiagnosticResult, type DiagnosticSuite } from "../../app/diagnostics";
+import {
+  diagnosticSuites,
+  runDiagnostics,
+  type DiagnosticResult,
+  type DiagnosticSuite,
+} from "../../app/diagnostics";
 import { addReportArea, copyReport } from "./diagnostic-report";
 
 function platformName(): string {
@@ -16,10 +21,11 @@ function formatReport(manifest: PluginManifest, results: DiagnosticResult[]): st
     `${manifest.name} ${manifest.version} · Obsidian API ${apiVersion} · ${platformName()}`,
     "",
   ];
-  if (!results.length) return [...lines, "No diagnostic checks are available in this version."].join("\n");
+  if (!results.length)
+    return [...lines, "No diagnostic checks are available in this version."].join("\n");
 
-  const failures = results.filter(r => r.actual !== r.expected);
-  const passes = results.filter(r => r.actual === r.expected);
+  const failures = results.filter((r) => r.actual !== r.expected);
+  const passes = results.filter((r) => r.actual === r.expected);
   lines.push(`${passes.length} passed, ${failures.length} failed`, "");
   for (const { name, expected, actual, detail } of [...failures, ...passes]) {
     if (expected === actual) {
@@ -56,20 +62,26 @@ export class DiagnosticsModal extends Modal {
     const area = addReportArea(contentEl, "Running checks…", this.suites.length ? 17 : 5);
     const actions = new Setting(contentEl);
     actions.settingEl.addClass("synch-diagnostics-actions");
-    actions.addButton(button => button.setButtonText("Close").onClick(() => this.close()));
+    actions.addButton((button) => button.setButtonText("Close").onClick(() => this.close()));
 
     const results = await runDiagnostics(this.app, this.suites);
     if (generation !== this.generation) return;
     const report = formatReport(this.manifest, results);
     area.value = report;
     if (this.suites.length) {
-      actions.addButton(button => button.setButtonText("Run again").onClick(() => this.run()));
+      actions.addButton((button) => button.setButtonText("Run again").onClick(() => this.run()));
     }
-    actions.addButton(button => button.setButtonText("Copy report").setCta()
-      .onClick(() => copyReport(report, area, {
-        copied: "Report copied.",
-        copyFailed: "Copy the selected report manually.",
-      })));
+    actions.addButton((button) =>
+      button
+        .setButtonText("Copy report")
+        .setCta()
+        .onClick(() =>
+          copyReport(report, area, {
+            copied: "Report copied.",
+            copyFailed: "Copy the selected report manually.",
+          }),
+        ),
+    );
   }
 
   onClose(): void {

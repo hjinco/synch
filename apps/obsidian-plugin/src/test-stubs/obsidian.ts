@@ -114,7 +114,11 @@ class MockElement {
 }
 
 export class MockButtonComponent {
-  buttonEl = Object.assign(new MockSettingElement(), { click: () => { void this.click(); } });
+  buttonEl = Object.assign(new MockSettingElement(), {
+    click: () => {
+      void this.click();
+    },
+  });
   text = "";
   disabled = false;
   private clickCallback: (() => void | Promise<void>) | null = null;
@@ -455,7 +459,10 @@ export class PluginSettingTab {
   containerEl = new MockElement();
   settingItems: unknown[] = [];
 
-  constructor(public app: unknown, public plugin: unknown) {}
+  constructor(
+    public app: unknown,
+    public plugin: unknown,
+  ) {}
 
   getSettingDefinitions(): unknown[] {
     return [];
@@ -493,9 +500,11 @@ export class MockSettingElement extends MockElement {
 
   removeClass(value: string): void {
     // Mutate in place: getSettingClasses tracks this array by reference.
-    this.classes.splice(0, this.classes.length, ...this.classes.filter(
-      (className) => className !== value,
-    ));
+    this.classes.splice(
+      0,
+      this.classes.length,
+      ...this.classes.filter((className) => className !== value),
+    );
   }
 
   toggleClass(value: string, enabled: boolean): void {
@@ -653,7 +662,9 @@ export function buttonTexts() {
 }
 
 export function findLatestButton(text: string) {
-  return getButtonComponents().reverse().find((button) => button.text === text);
+  return getButtonComponents()
+    .reverse()
+    .find((button) => button.text === text);
 }
 
 export function getButtonComponents(): MockButtonComponent[] {

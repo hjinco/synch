@@ -10,8 +10,7 @@ async function fetchServerVersion(base: string): Promise<string | null> {
     const body = response.json as Record<string, unknown> | null;
     if (body?.ok !== true || body.service !== "synch-api") return null;
     const version = body.version;
-    return typeof version === "string" && /^[a-zA-Z0-9.+-]{1,64}$/.test(version)
-      ? version : null;
+    return typeof version === "string" && /^[a-zA-Z0-9.+-]{1,64}$/.test(version) ? version : null;
   } catch {
     return null;
   }

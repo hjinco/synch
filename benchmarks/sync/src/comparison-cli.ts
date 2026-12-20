@@ -9,9 +9,14 @@ const [template, ...args] = process.argv.slice(2);
 const config = options(args);
 const report: unknown = JSON.parse(await readFile(join(root, checkoutReportPath), "utf8"));
 validateReport(report);
-if (report.kind !== "run" || report.runtime !== config.runtime) throw new Error("Invalid comparison checkout metadata");
-await runReport({
-  ...report,
-  options: { ...report.options, iterations: config.iterations, warmup: config.warmup },
-  scenarios: config.groups.map(group => ({ ...group, samples: [] })),
-}, config.output, template);
+if (report.kind !== "run" || report.runtime !== config.runtime)
+  throw new Error("Invalid comparison checkout metadata");
+await runReport(
+  {
+    ...report,
+    options: { ...report.options, iterations: config.iterations, warmup: config.warmup },
+    scenarios: config.groups.map((group) => ({ ...group, samples: [] })),
+  },
+  config.output,
+  template,
+);

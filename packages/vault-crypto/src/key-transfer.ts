@@ -1,13 +1,7 @@
 import { vaultAdapter } from "./wasm-adapter.internal";
 import { decodeBase64, encodeBase64, randomBytes } from "./bytes";
-import {
-  isTransferPublicKey,
-  type KeyTransferEnvelope,
-} from "./key-transfer-format";
-export {
-  isTransferPublicKey,
-  type KeyTransferEnvelope,
-} from "./key-transfer-format";
+import { isTransferPublicKey, type KeyTransferEnvelope } from "./key-transfer-format";
+export { isTransferPublicKey, type KeyTransferEnvelope } from "./key-transfer-format";
 
 export type KeyTransferContext = {
   requestId: string;

@@ -8,160 +8,144 @@ import { evaluateHealth, PENDING_DELETE_STALE_MS } from "../../domain/vault-heal
 import { CoordinatorHealthStore } from "./health-store";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 import {
-	closeAllTestSqliteCoordinators,
-	createSqliteCoordinator,
-	testSession,
+  closeAllTestSqliteCoordinators,
+  createSqliteCoordinator,
+  testSession,
 } from "../../../../../test/helpers/sqlite-coordinator";
 
 afterEach(() => {
-	closeAllTestSqliteCoordinators();
+  closeAllTestSqliteCoordinators();
 });
 
 describe("sqlite backend: health summary", () => {
-	it("reports entry/blob counts and defers to the injected socket counter", async () => {
-		const { handle, commitEntries } = await createSqliteCoordinator();
-		const healthStore = new CoordinatorHealthStore(handle, { count: () => 3 });
+  it("reports entry/blob counts and defers to the injected socket counter", async () => {
+    const { handle, commitEntries } = await createSqliteCoordinator();
+    const healthStore = new CoordinatorHealthStore(handle, { count: () => 3 });
 
-		await commitEntries(testSession(), {
-			mutations: [
-				{
-					mutationId: testId("m1"),
-					entryId: testId("entry-1"),
-					op: "upsert",
-					baseRevision: 0,
-					blobId: null,
-					encryptedMetadata: "ciphertext",
-				},
-			],
-		});
+    await commitEntries(testSession(), {
+      mutations: [
+        {
+          mutationId: testId("m1"),
+          entryId: testId("entry-1"),
+          op: "upsert",
+          baseRevision: 0,
+          blobId: null,
+          encryptedMetadata: "ciphertext",
+        },
+      ],
+    });
 
-		const snapshot = healthStore.readHealthSnapshot(
-			10_000,
-			30 * 24 * 60 * 60 * 1000,
-		);
-		expect(snapshot).toMatchObject({
-			vaultId: testId("vault-1"),
-			entryCount: 1,
-			websocketCount: 3,
-		});
-	});
+    const snapshot = healthStore.readHealthSnapshot(10_000, 30 * 24 * 60 * 60 * 1000);
+    expect(snapshot).toMatchObject({
+      vaultId: testId("vault-1"),
+      entryCount: 1,
+      websocketCount: 3,
+    });
+  });
 
-	it("counts v3 reservations but only warns about stale legacy uploads", async () => {
-		const { handle, healthStore, blobStore } = await createSqliteCoordinator();
-		const { start } = objectFixture(handle, { now: () => 0 });
-		const now = STAGED_BLOB_STALE_MS;
-		start(testId("manifest"), "block", 1);
-		const snapshot = healthStore.readHealthSnapshot(now, 0)!;
-		expect(snapshot).toMatchObject({ stagedBlobCount: 1, oldestStagedBlobAgeMs: null });
-		expect(evaluateHealth(snapshot, now).reasons).not.toContain("staged_blob_stale");
+  it("counts v3 reservations but only warns about stale legacy uploads", async () => {
+    const { handle, healthStore, blobStore } = await createSqliteCoordinator();
+    const { start } = objectFixture(handle, { now: () => 0 });
+    const now = STAGED_BLOB_STALE_MS;
+    start(testId("manifest"), "block", 1);
+    const snapshot = healthStore.readHealthSnapshot(now, 0)!;
+    expect(snapshot).toMatchObject({ stagedBlobCount: 1, oldestStagedBlobAgeMs: null });
+    expect(evaluateHealth(snapshot, now).reasons).not.toContain("staged_blob_stale");
 
-		blobStore.persistStage(testId("legacy"), { now: 1, sizeBytes: 64, deleteAfter: now });
-		const mixed = healthStore.readHealthSnapshot(now + 1, 0)!;
-		expect(mixed).toMatchObject({ stagedBlobCount: 2, oldestStagedBlobAgeMs: now });
-		expect(evaluateHealth(mixed, now + 1).reasons).toContain("staged_blob_stale");
-	});
+    blobStore.persistStage(testId("legacy"), { now: 1, sizeBytes: 64, deleteAfter: now });
+    const mixed = healthStore.readHealthSnapshot(now + 1, 0)!;
+    expect(mixed).toMatchObject({ stagedBlobCount: 2, oldestStagedBlobAgeMs: now });
+    expect(evaluateHealth(mixed, now + 1).reasons).toContain("staged_blob_stale");
+  });
 
-	it("counts version-pinned pending_delete as census only", async () => {
-		const { handle, healthStore } = await createSqliteCoordinator();
-		const now = 1_000_000;
-		insertPendingDeleteBlob(
-			handle,
-			testId("blob-pinned"),
-			now - PENDING_DELETE_STALE_MS,
-		);
-		insertEntryVersion(handle, {
-			blobId: testId("blob-pinned"),
-			expiresAt: now + 1,
-		});
+  it("counts version-pinned pending_delete as census only", async () => {
+    const { handle, healthStore } = await createSqliteCoordinator();
+    const now = 1_000_000;
+    insertPendingDeleteBlob(handle, testId("blob-pinned"), now - PENDING_DELETE_STALE_MS);
+    insertEntryVersion(handle, {
+      blobId: testId("blob-pinned"),
+      expiresAt: now + 1,
+    });
 
-		const snapshot = healthStore.readHealthSnapshot(
-			now,
-			30 * 24 * 60 * 60 * 1000,
-		);
+    const snapshot = healthStore.readHealthSnapshot(now, 30 * 24 * 60 * 60 * 1000);
 
-		expect(snapshot).toMatchObject({
-			pendingDeleteBlobCount: 1,
-			collectiblePendingDeleteBlobCount: 0,
-			oldestPendingDeleteAgeMs: null,
-		});
-	});
+    expect(snapshot).toMatchObject({
+      pendingDeleteBlobCount: 1,
+      collectiblePendingDeleteBlobCount: 0,
+      oldestPendingDeleteAgeMs: null,
+    });
+  });
 
-	it("treats unpinned past-due pending_delete as collectible", async () => {
-		const { handle, healthStore } = await createSqliteCoordinator();
-		const now = 1_000_000;
-		const deleteAfter = now - 5_000;
-		insertPendingDeleteBlob(handle, testId("blob-collectible"), deleteAfter);
+  it("treats unpinned past-due pending_delete as collectible", async () => {
+    const { handle, healthStore } = await createSqliteCoordinator();
+    const now = 1_000_000;
+    const deleteAfter = now - 5_000;
+    insertPendingDeleteBlob(handle, testId("blob-collectible"), deleteAfter);
 
-		const snapshot = healthStore.readHealthSnapshot(
-			now,
-			30 * 24 * 60 * 60 * 1000,
-		);
+    const snapshot = healthStore.readHealthSnapshot(now, 30 * 24 * 60 * 60 * 1000);
 
-		expect(snapshot).toMatchObject({
-			pendingDeleteBlobCount: 1,
-			collectiblePendingDeleteBlobCount: 1,
-			oldestPendingDeleteAgeMs: now - deleteAfter,
-		});
-	});
+    expect(snapshot).toMatchObject({
+      pendingDeleteBlobCount: 1,
+      collectiblePendingDeleteBlobCount: 1,
+      oldestPendingDeleteAgeMs: now - deleteAfter,
+    });
+  });
 
-	it("reports collectible pending_delete age without evaluating health", async () => {
-		const { handle, healthStore } = await createSqliteCoordinator();
-		const now = PENDING_DELETE_STALE_MS + 5_000;
-		insertPendingDeleteBlob(handle, testId("blob-stale"), 0);
+  it("reports collectible pending_delete age without evaluating health", async () => {
+    const { handle, healthStore } = await createSqliteCoordinator();
+    const now = PENDING_DELETE_STALE_MS + 5_000;
+    insertPendingDeleteBlob(handle, testId("blob-stale"), 0);
 
-		const snapshot = healthStore.readHealthSnapshot(
-			now,
-			30 * 24 * 60 * 60 * 1000,
-		);
+    const snapshot = healthStore.readHealthSnapshot(now, 30 * 24 * 60 * 60 * 1000);
 
-		expect(snapshot).toMatchObject({
-			collectiblePendingDeleteBlobCount: 1,
-			oldestPendingDeleteAgeMs: now,
-		});
-	});
+    expect(snapshot).toMatchObject({
+      collectiblePendingDeleteBlobCount: 1,
+      oldestPendingDeleteAgeMs: now,
+    });
+  });
 });
 
 function insertPendingDeleteBlob(
-	handle: CoordinatorStorageHandle,
-	blobId: string,
-	deleteAfter: number,
+  handle: CoordinatorStorageHandle,
+  blobId: string,
+  deleteAfter: number,
 ): void {
-	handle.exec(
-		`
+  handle.exec(
+    `
 		INSERT INTO blobs (
 			blob_id, state, size_bytes, created_at, last_uploaded_at, delete_after
 		) VALUES (?, 'pending_delete', 100, ?, ?, ?)
 		`,
-		encodeId(blobId),
-		deleteAfter,
-		deleteAfter,
-		deleteAfter,
-	);
+    encodeId(blobId),
+    deleteAfter,
+    deleteAfter,
+    deleteAfter,
+  );
 }
 
 function insertEntryVersion(
-	handle: CoordinatorStorageHandle,
-	input: { blobId: string; expiresAt: number },
+  handle: CoordinatorStorageHandle,
+  input: { blobId: string; expiresAt: number },
 ): void {
-	handle.exec(
-		`
+  handle.exec(
+    `
 		INSERT INTO entry_versions (
 			version_id, entry_id, source_revision, op_type, blob_id,
 			encrypted_metadata, reason, bucket_start_ms, captured_at, expires_at,
 			created_by_user_id, created_by_local_vault_id
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
-		encodeId(testId("version-1")),
-		encodeId(testId("entry-1")),
-		1,
-		"upsert",
-		encodeId(input.blobId),
-		"metadata",
-		"before_delete",
-		null,
-		1,
-		input.expiresAt,
-		"user-1",
-		encodeId(testId("local-1")),
-	);
+    encodeId(testId("version-1")),
+    encodeId(testId("entry-1")),
+    1,
+    "upsert",
+    encodeId(input.blobId),
+    "metadata",
+    "before_delete",
+    null,
+    1,
+    input.expiresAt,
+    "user-1",
+    encodeId(testId("local-1")),
+  );
 }

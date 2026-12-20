@@ -10,11 +10,7 @@ import {
 } from "./conflict-preview";
 
 import type { SynchConflictFile } from "../contracts";
-import {
-  findConflictFiles,
-  type ConflictAction,
-  type ConflictVaultFile,
-} from "./conflict-files";
+import { findConflictFiles, type ConflictAction, type ConflictVaultFile } from "./conflict-files";
 import {
   SYNCH_CONFLICT_VIEW_TYPE,
   SynchConflictView,
@@ -76,8 +72,7 @@ export class SynchConflictController implements ConflictViewController {
    */
   async openPane(): Promise<void> {
     const { workspace } = this.deps.plugin.app;
-    let leaf: WorkspaceLeaf | null =
-      workspace.getLeavesOfType(SYNCH_CONFLICT_VIEW_TYPE)[0] ?? null;
+    let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(SYNCH_CONFLICT_VIEW_TYPE)[0] ?? null;
 
     if (!leaf) {
       leaf = workspace.getRightLeaf(false);
@@ -109,9 +104,7 @@ export class SynchConflictController implements ConflictViewController {
       });
     }
 
-    return findConflictFiles(files).filter(
-      (conflict) => !this.hidden.has(conflict.copyPath),
-    );
+    return findConflictFiles(files).filter((conflict) => !this.hidden.has(conflict.copyPath));
   }
 
   /** Capture the exact bytes to compare and later validate, even for images. */
@@ -125,9 +118,10 @@ export class SynchConflictController implements ConflictViewController {
       copyFile: { path: copy.path, bytes: copy.bytes },
       original: originalText,
       copy: copyText,
-      merged: originalText !== null && copyText !== null && !isImagePath(originalPath)
-        ? mergeSides(originalText, copyText)
-        : null,
+      merged:
+        originalText !== null && copyText !== null && !isImagePath(originalPath)
+          ? mergeSides(originalText, copyText)
+          : null,
     };
   }
 
@@ -158,9 +152,10 @@ export class SynchConflictController implements ConflictViewController {
     } else {
       const originalText = current.original ? decodeConflictText(current.original.bytes) : null;
       const copyText = decodeConflictText(current.copy.bytes);
-      const merged = originalText !== null && copyText !== null && !isImagePath(originalPath)
-        ? mergeSides(originalText, copyText)
-        : null;
+      const merged =
+        originalText !== null && copyText !== null && !isImagePath(originalPath)
+          ? mergeSides(originalText, copyText)
+          : null;
       if (action === "merge" && merged === null) {
         throw new Error("These versions cannot be merged automatically.");
       }
@@ -197,9 +192,8 @@ export class SynchConflictController implements ConflictViewController {
 
     // A copy can be edited while the original's write is pending. Never trash
     // those newer bytes; likewise preserve it if the original changed/disappeared.
-    const finalPair = action === "keep-original"
-      ? current
-      : await this.readPair(originalPath, copyPath);
+    const finalPair =
+      action === "keep-original" ? current : await this.readPair(originalPath, copyPath);
     this.assertPairMatches(
       finalPair,
       expectedOriginal ? { path: originalPath, bytes: expectedOriginal } : null,
@@ -219,9 +213,7 @@ export class SynchConflictController implements ConflictViewController {
   }
 
   refreshViews(paths?: readonly string[]): void {
-    for (const leaf of this.deps.plugin.app.workspace.getLeavesOfType(
-      SYNCH_CONFLICT_VIEW_TYPE,
-    )) {
+    for (const leaf of this.deps.plugin.app.workspace.getLeavesOfType(SYNCH_CONFLICT_VIEW_TYPE)) {
       const view = leaf.view;
       if (view instanceof SynchConflictView) {
         view.queueRefresh(paths);
@@ -232,7 +224,8 @@ export class SynchConflictController implements ConflictViewController {
   private originalPathFor(copyPath: string): string {
     const originalPath = getConflictOriginalPath(copyPath);
     if (
-      !originalPath || this.hidden.has(copyPath) ||
+      !originalPath ||
+      this.hidden.has(copyPath) ||
       copyPath.split("/").some((part) => part.startsWith(".")) ||
       !(this.deps.plugin.app.vault.getAbstractFileByPath(copyPath) instanceof TFile)
     ) {
@@ -266,9 +259,13 @@ export class SynchConflictController implements ConflictViewController {
   private assertCurrent(snapshot: CapturedFile): void {
     const file = this.deps.plugin.app.vault.getAbstractFileByPath(snapshot.path);
     if (
-      !(file instanceof TFile) || file !== snapshot.file || file.path !== snapshot.path ||
-      file.stat.mtime !== snapshot.stat.mtime || file.stat.size !== snapshot.stat.size
-    ) throw filesChanged();
+      !(file instanceof TFile) ||
+      file !== snapshot.file ||
+      file.path !== snapshot.path ||
+      file.stat.mtime !== snapshot.stat.mtime ||
+      file.stat.size !== snapshot.stat.size
+    )
+      throw filesChanged();
   }
 
   private assertPairMatches(
@@ -280,7 +277,8 @@ export class SynchConflictController implements ConflictViewController {
       Boolean(pair.original) !== Boolean(original) ||
       (pair.original && original && !sameConflictBytes(pair.original.bytes, original.bytes)) ||
       !sameConflictBytes(pair.copy.bytes, copy.bytes)
-    ) throw filesChanged();
+    )
+      throw filesChanged();
   }
 
   private async ensureParentFolders(path: string): Promise<void> {

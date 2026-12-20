@@ -1,9 +1,4 @@
-import {
-  Decoration,
-  EditorView,
-  WidgetType,
-  type DecorationSet,
-} from "@codemirror/view";
+import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import {
   RangeSetBuilder,
   StateEffect,
@@ -11,10 +6,7 @@ import {
   type Extension,
   type Text,
 } from "@codemirror/state";
-import type {
-  PresencePosition,
-  PresenceSelection,
-} from "@synch/sync-runtime";
+import type { PresencePosition, PresenceSelection } from "@synch/sync-runtime";
 
 export type RemotePresenceCaret = {
   presenceId: string;
@@ -79,10 +71,7 @@ const caretsField = StateField.define<RemotePresenceCaret[]>({
 const caretDecorations = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(_value, transaction) {
-    return buildCaretDecorations(
-      transaction.state.doc,
-      transaction.state.field(caretsField),
-    );
+    return buildCaretDecorations(transaction.state.doc, transaction.state.field(caretsField));
   },
   provide: (field) => EditorView.decorations.from(field as never),
 });
@@ -128,9 +117,7 @@ export function createSynchPresenceEditorExtension(onUpdate: () => void): Extens
   ];
 }
 
-export function getMarkdownEditorView(view: {
-  editor?: { cm?: unknown };
-}): EditorView | null {
+export function getMarkdownEditorView(view: { editor?: { cm?: unknown } }): EditorView | null {
   const editorView = view.editor?.cm;
   if (!editorView || typeof editorView !== "object") {
     return null;
@@ -144,10 +131,7 @@ export function applyRemotePresence(
   selections: RemotePresenceSelection[],
 ): void {
   view.dispatch({
-    effects: [
-      setRemotePresenceCarets.of(carets),
-      setRemotePresenceSelections.of(selections),
-    ],
+    effects: [setRemotePresenceCarets.of(carets), setRemotePresenceSelections.of(selections)],
   });
 }
 

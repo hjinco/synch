@@ -3,7 +3,10 @@ import type { HttpRequestInput, HttpResponseLike } from "../http/request";
 import type { SyncTokenResponse } from "./token";
 import { createSyncAccess, SyncAuthorizedRequestClient } from "./request-client";
 
-const unauthorized = { status: 401, json: { error: "unauthorized", message: "sync token expired" } };
+const unauthorized = {
+  status: 401,
+  json: { error: "unauthorized", message: "sync token expired" },
+};
 
 function setup(responses: HttpResponseLike[]) {
   const requests: HttpRequestInput[] = [];
@@ -32,7 +35,9 @@ it("bypasses the cached token only for forced refreshes", async () => {
   const access = createSyncAccess({
     getApiBaseUrl: () => "http://localhost",
     getSyncToken: async () => cached,
-    invalidateSyncToken: () => { cached = createToken("fresh"); },
+    invalidateSyncToken: () => {
+      cached = createToken("fresh");
+    },
     httpClient: { request: vi.fn() },
   });
   expect((await access.getSyncToken()).token).toBe("initial");

@@ -22,7 +22,11 @@ export class ConnectVaultModal extends Modal {
   private selectedId: string | null = null;
   private recovering = false;
 
-  constructor(app: App, private readonly flow: ConnectVaultFlow, private readonly preferredId: string | null) {
+  constructor(
+    app: App,
+    private readonly flow: ConnectVaultFlow,
+    private readonly preferredId: string | null,
+  ) {
     super(app);
   }
 
@@ -60,10 +64,18 @@ export class ConnectVaultModal extends Modal {
     return row;
   }
 
-  private addButton(setting: Setting, label: string, action: () => Promise<void> | void, cta = false): ButtonComponent {
+  private addButton(
+    setting: Setting,
+    label: string,
+    action: () => Promise<void> | void,
+    cta = false,
+  ): ButtonComponent {
     let control!: ButtonComponent;
     setting.addButton((button) => {
-      button.setButtonText(label).setDisabled(this.busy).onClick(() => this.run(action, button));
+      button
+        .setButtonText(label)
+        .setDisabled(this.busy)
+        .onClick(() => this.run(action, button));
       if (cta) button.setCta();
       this.controls.push(button);
       control = button;
@@ -90,7 +102,9 @@ export class ConnectVaultModal extends Modal {
     this.busy = true;
     if (button) button.buttonEl.ariaBusy = "true";
     this.errorEl.setText("");
-    this.controls.forEach((button) => { button.setDisabled(true); });
+    this.controls.forEach((button) => {
+      button.setDisabled(true);
+    });
     try {
       this.flow.assertCurrentAccount();
       await action();
@@ -99,7 +113,9 @@ export class ConnectVaultModal extends Modal {
     } finally {
       if (button) button.buttonEl.ariaBusy = "false";
       this.busy = false;
-      this.controls.forEach((button) => { button.setDisabled(false); });
+      this.controls.forEach((button) => {
+        button.setDisabled(false);
+      });
       if (this.connected) this.close();
     }
   }
@@ -123,17 +139,26 @@ export class ConnectVaultModal extends Modal {
     this.resetScreen();
     this.title(t("vault.choose"));
     for (const owned of [true, false]) {
-      const group = items.filter((item) => (item.vault.personal) === owned);
+      const group = items.filter((item) => item.vault.personal === owned);
       if (!group.length) continue;
-      this.bodyEl.createEl("h3", { text: t(owned ? "vault.yourVaults" : "vault.sharedWithYou"), cls: "synch-connect-group" });
+      this.bodyEl.createEl("h3", {
+        text: t(owned ? "vault.yourVaults" : "vault.sharedWithYou"),
+        cls: "synch-connect-group",
+      });
       // A previous connection affects ordering only; the user always chooses.
-      group.sort((a, b) => Number(b.vault.id === this.preferredId) - Number(a.vault.id === this.preferredId));
+      group.sort(
+        (a, b) => Number(b.vault.id === this.preferredId) - Number(a.vault.id === this.preferredId),
+      );
       for (const item of group) {
-        const button = this.addButton(this.row("synch-connect-choice"), item.vault.name, async () => {
-          this.selectedId = item.vault.id;
-          this.recovering = false;
-          await this.refresh();
-        });
+        const button = this.addButton(
+          this.row("synch-connect-choice"),
+          item.vault.name,
+          async () => {
+            this.selectedId = item.vault.id;
+            this.recovering = false;
+            await this.refresh();
+          },
+        );
         const el = button.buttonEl;
         el.empty();
         const icon = el.createSpan({ cls: "synch-connect-vault-icon" });
@@ -141,13 +166,18 @@ export class ConnectVaultModal extends Modal {
         icon.setAttribute("aria-hidden", "true");
         const text = el.createSpan({ cls: "synch-connect-choice-text" });
         text.createSpan({ text: item.vault.name });
-        if (item.organizationName) text.createSpan({ text: item.organizationName, cls: "synch-connect-choice-meta" });
+        if (item.organizationName)
+          text.createSpan({ text: item.organizationName, cls: "synch-connect-choice-meta" });
         const arrow = el.createSpan({ cls: "synch-connect-chevron" });
         setIcon(arrow, "chevron-right");
         arrow.setAttribute("aria-hidden", "true");
       }
     }
-    if (!items.length) this.bodyEl.createEl("p", { text: t(loading ? "loading" : "vault.noVaults"), cls: "synch-connect-hint" });
+    if (!items.length)
+      this.bodyEl.createEl("p", {
+        text: t(loading ? "loading" : "vault.noVaults"),
+        cls: "synch-connect-hint",
+      });
     const help = this.bodyEl.createEl("details", { cls: "synch-connect-help" });
     help.createEl("summary", { text: t("vault.missingShared") });
     help.createEl("p", { text: t("vault.acceptOnWeb") });
@@ -161,7 +191,8 @@ export class ConnectVaultModal extends Modal {
       this.recovering = false;
       await this.refresh();
     });
-    if (item.organizationName) this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
+    if (item.organizationName)
+      this.bodyEl.createEl("p", { text: item.organizationName, cls: "synch-connect-eyebrow" });
     this.title(item.vault.name);
     const blocked = await this.flow.blockingReason(item);
     this.flow.assertCurrentAccount();
@@ -172,16 +203,18 @@ export class ConnectVaultModal extends Modal {
     const { vault } = item;
     if (vault.status === "active" && !this.recovering) {
       this.passwordForm(vault.id, false);
-      if (item.sharingEnabled) this.addButton(this.row("synch-connect-secondary"), t("sharing.recovery"), async () => {
-        this.recovering = true;
-        await this.refresh();
-      });
+      if (item.sharingEnabled)
+        this.addButton(this.row("synch-connect-secondary"), t("sharing.recovery"), async () => {
+          this.recovering = true;
+          await this.refresh();
+        });
       return;
     }
-    if (vault.status === "active") this.addButton(this.row("synch-connect-secondary"), t("vault.usePassword"), async () => {
-      this.recovering = false;
-      await this.refresh();
-    });
+    if (vault.status === "active")
+      this.addButton(this.row("synch-connect-secondary"), t("vault.usePassword"), async () => {
+        this.recovering = false;
+        await this.refresh();
+      });
     if (!item.sharingEnabled) {
       this.bodyEl.createEl("p", { text: t("sharing.suspended"), cls: "synch-connect-notice" });
       return;
@@ -244,19 +277,27 @@ export class ConnectVaultModal extends Modal {
       .addText((text) => {
         text.inputEl.type = "password";
         text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
-        text.inputEl.setAttribute("aria-label", t(enrollment ? "sharing.setPassword" : "vault.password"));
-        text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
+        text.inputEl.setAttribute(
+          "aria-label",
+          t(enrollment ? "sharing.setPassword" : "vault.password"),
+        );
+        text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => {
+          password = value;
+        });
         submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
       });
-    if (enrollment) this.row("synch-connect-field")
-      .setName(t("vault.confirmPassword"))
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text.inputEl.autocomplete = "new-password";
-        text.inputEl.setAttribute("aria-label", t("vault.confirmPassword"));
-        text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => { confirmation = value; });
-        submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
-      });
+    if (enrollment)
+      this.row("synch-connect-field")
+        .setName(t("vault.confirmPassword"))
+        .addText((text) => {
+          text.inputEl.type = "password";
+          text.inputEl.autocomplete = "new-password";
+          text.inputEl.setAttribute("aria-label", t("vault.confirmPassword"));
+          text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => {
+            confirmation = value;
+          });
+          submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
+        });
     submitButton = this.primary(t(enrollment ? "vault.saveAndConnect" : "vault.connect"), submit);
   }
 }

@@ -29,7 +29,9 @@ export function AuthDocument(props: z.infer<typeof authDocumentSchema>) {
         <link rel="icon" href="/favicon.ico" />
       </head>
       <body className={bodyClassName("default")}>
-        <FluidRoot size="default"><AuthPage {...page} t={t} /></FluidRoot>
+        <FluidRoot size="default">
+          <AuthPage {...page} t={t} />
+        </FluidRoot>
         <script type="module" src={clientScript} />
       </body>
     </html>

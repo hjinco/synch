@@ -9,16 +9,12 @@ export function populateVaultManageSetting(
   setting: Setting,
   controller: SynchSettingsController,
 ): void {
-  setting
-    .setName(t("vault.manage"))
-    .setDesc(t("vault.manageDesc"));
+  setting.setName(t("vault.manage")).setDesc(t("vault.manageDesc"));
 
   const subscription = controller.getSubscriptionStatus();
   if (
     getServerDeployment(controller.getApiBaseUrl()) === "self_hosted" ||
-    (subscription.state === "loaded" &&
-      subscription.planId === "plus" &&
-      subscription.active)
+    (subscription.state === "loaded" && subscription.planId === "plus" && subscription.active)
   ) {
     setting.addButton((button) =>
       button.setButtonText(t("sharing.title")).onClick(() => {
@@ -39,13 +35,12 @@ export function addVaultDisconnectButton(
   controller: SynchSettingsController,
   refresh: RefreshSettings,
 ): void {
-  setting
-    .addButton((button) =>
-      button.setButtonText(t("sync.disconnect")).onClick(async () => {
-        await controller.disconnectRemoteVault();
-        refresh();
-      }),
-    );
+  setting.addButton((button) =>
+    button.setButtonText(t("sync.disconnect")).onClick(async () => {
+      await controller.disconnectRemoteVault();
+      refresh();
+    }),
+  );
 }
 
 export function populateDeletedFilesSetting(

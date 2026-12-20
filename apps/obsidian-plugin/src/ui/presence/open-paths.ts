@@ -1,7 +1,4 @@
-import type {
-  PresencePosition,
-  PresenceSelection,
-} from "@synch/sync-runtime";
+import type { PresencePosition, PresenceSelection } from "@synch/sync-runtime";
 import { getMarkdownEditorView } from "./presence-editor";
 
 export type PresenceWorkspaceLeaf = {
@@ -23,9 +20,7 @@ export type PresenceWorkspace = {
   activeLeaf: unknown;
 };
 
-export function collectOpenMarkdownPresencePaths(
-  workspace: PresenceWorkspace,
-): string[] {
+export function collectOpenMarkdownPresencePaths(workspace: PresenceWorkspace): string[] {
   const leaves = workspace.getLeavesOfType("markdown");
   const activeLeaf = leaves.find((leaf) => leaf === workspace.activeLeaf);
   const orderedLeaves = activeLeaf

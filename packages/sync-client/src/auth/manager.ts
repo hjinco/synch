@@ -1,5 +1,9 @@
 import { hostTimers } from "@synch/sync-transport/platform";
-import { isOffline as detectOffline, isOfflineLikeError, type OfflineDetector } from "@synch/sync-transport/http";
+import {
+  isOffline as detectOffline,
+  isOfflineLikeError,
+  type OfflineDetector,
+} from "@synch/sync-transport/http";
 import {
   AuthClient,
   type AuthenticatedUserSession,
@@ -59,7 +63,10 @@ export class AuthManager {
 
   // A successful authenticated request can verify a saved session before its
   // display name is needed. A rejected request may only concern the resource.
-  async initialize(verifySession?: () => Promise<void>, signal?: AbortSignal): Promise<AuthInitializationResult> {
+  async initialize(
+    verifySession?: () => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<AuthInitializationResult> {
     const previous = this.status;
     const token = (await this.deps.sessionTokenStore.read()).trim();
     if (signal?.aborted || previous !== this.status) return { kind: "cancelled" };
@@ -98,7 +105,8 @@ export class AuthManager {
   }
 
   async ensureDisplayName(): Promise<void> {
-    if (this.status.state === "signed_in" && this.status.displayName === null) await this.refreshIdentity();
+    if (this.status.state === "signed_in" && this.status.displayName === null)
+      await this.refreshIdentity();
   }
 
   getAuthSessionToken(): string {
@@ -158,9 +166,7 @@ export class AuthManager {
     const apiBaseUrl = this.deps.getApiBaseUrl();
 
     try {
-      const authorization = await this.authClient.startDeviceAuthorization(
-        apiBaseUrl,
-      );
+      const authorization = await this.authClient.startDeviceAuthorization(apiBaseUrl);
       if (!this.isActiveDeviceLoginRun(run)) {
         return true;
       }
@@ -247,10 +253,7 @@ export class AuthManager {
 
     try {
       if (this.authSessionToken) {
-        await this.authClient.signOut(
-          apiBaseUrl,
-          this.authSessionToken,
-        );
+        await this.authClient.signOut(apiBaseUrl, this.authSessionToken);
       }
     } finally {
       await this.clearLocalAuthSession();
@@ -293,7 +296,11 @@ export class AuthManager {
 
   private openDeviceLogin(authorization: DeviceAuthorizationStart): void {
     this.deps.notify({ type: "opening_browser", code: authorization.userCode });
-    const localized = withQueryParam(authorization.verificationUriComplete, "lang", this.deps.getLocale());
+    const localized = withQueryParam(
+      authorization.verificationUriComplete,
+      "lang",
+      this.deps.getLocale(),
+    );
     const returnUri = this.deps.deviceLoginReturnUri;
     const url = returnUri ? withQueryParam(localized, "return_uri", returnUri) : localized;
     if (this.deps.openExternalUrl) {
@@ -334,11 +341,17 @@ export class AuthManager {
     }
   }
 
-  private async loadIdentity(status: AuthStatus, signal?: AbortSignal): Promise<AuthStatus | undefined> {
+  private async loadIdentity(
+    status: AuthStatus,
+    signal?: AbortSignal,
+  ): Promise<AuthStatus | undefined> {
     const displayOnly = status.state === "signed_in";
     let next: AuthStatus;
     try {
-      const session = await this.authClient.getAuthenticatedUser(this.deps.getApiBaseUrl(), this.authSessionToken);
+      const session = await this.authClient.getAuthenticatedUser(
+        this.deps.getApiBaseUrl(),
+        this.authSessionToken,
+      );
       // A missing profile during a display-only lookup cannot revoke a verified session.
       if (displayOnly && !session) return;
       next = session ? verifiedStatus(session) : { state: "needs_relogin" };

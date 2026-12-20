@@ -22,13 +22,21 @@ describe("organization API discovery", () => {
     await expect(client.organizations()).rejects.toBeInstanceOf(ApiRequestError);
   });
 
-  it.each([401, 403, 500, 503])("preserves collection errors (%s)", async status => {
+  it.each([401, 403, 500, 503])("preserves collection errors (%s)", async (status) => {
     const { client } = setup([{ status, json: { error: "failed" } }]);
     await expect(client.organizations()).rejects.toMatchObject({ name: "ApiRequestError", status });
   });
 
   it("preserves network failures", async () => {
-    const client = new SharingClient({ request: async () => { throw new Error("offline"); } }, "https://server.example", "token");
+    const client = new SharingClient(
+      {
+        request: async () => {
+          throw new Error("offline");
+        },
+      },
+      "https://server.example",
+      "token",
+    );
     await expect(client.organizations()).rejects.toThrow("offline");
   });
 });

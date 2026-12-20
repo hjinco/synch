@@ -71,9 +71,12 @@ export class SynchReadinessCoordinator {
       : () => this.deps.syncController.ensureAutoSyncState();
     connection.resume ??= this.runWhenReady(resume)
       .catch((error) => {
-        if (!connection.lifetime.signal.aborted) this.notifyUnlessOffline(error, "error.autoSyncResume");
+        if (!connection.lifetime.signal.aborted)
+          this.notifyUnlessOffline(error, "error.autoSyncResume");
       })
-      .finally(() => { connection.resume = undefined; });
+      .finally(() => {
+        connection.resume = undefined;
+      });
   }
 
   async initializeSyncStoreForActiveRemoteVault(): Promise<void> {
@@ -82,7 +85,10 @@ export class SynchReadinessCoordinator {
 
   private changeStore<T>(work: () => Promise<T>): Promise<T> {
     const result = this.storeChanges.then(work);
-    this.storeChanges = result.then(() => {}, () => {});
+    this.storeChanges = result.then(
+      () => {},
+      () => {},
+    );
     return result;
   }
 
@@ -97,10 +103,7 @@ export class SynchReadinessCoordinator {
     }
   }
 
-  notifyUnlessOffline(
-    error: unknown,
-    contextKey: SynchErrorContextKey,
-  ): void {
+  notifyUnlessOffline(error: unknown, contextKey: SynchErrorContextKey): void {
     if (isRemoteVaultUnavailableError(error)) {
       void this.disconnectUnavailableRemoteVault(error);
       return;
@@ -115,9 +118,7 @@ export class SynchReadinessCoordinator {
     this.deps.notifyError(error, contextKey);
   }
 
-  async disconnectUnavailableRemoteVault(
-    error: RemoteVaultUnavailableError,
-  ): Promise<void> {
+  async disconnectUnavailableRemoteVault(error: RemoteVaultUnavailableError): Promise<void> {
     const manager = this.deps.remoteVaultManager;
     const vaultId = manager.getRemoteVaultId() ?? this.deps.sessionStore.getStoredRemoteVaultId();
     if (vaultId !== error.remoteVaultId || !manager.hasConnectedRemoteVault()) return;
@@ -130,18 +131,14 @@ export class SynchReadinessCoordinator {
     ]);
 
     const message =
-      error.reason === "not_found"
-        ? t("vault.remoteRemoved")
-        : t("vault.remoteAccessUnavailable");
+      error.reason === "not_found" ? t("vault.remoteRemoved") : t("vault.remoteAccessUnavailable");
     new Notice(message);
   }
 
-  async runWhenReady(
-    startAutoSync: () => Promise<void>,
-  ): Promise<void> {
+  async runWhenReady(startAutoSync: () => Promise<void>): Promise<void> {
     const connection = this.connection;
     const { signal } = connection.lifetime;
-    if (!await this.deps.waitForStartup() || signal.aborted) return;
+    if (!(await this.deps.waitForStartup()) || signal.aborted) return;
     if (this.deps.isSyncBlocked()) {
       this.deps.syncController.stopAutoSyncAndMarkNotReady();
       return;
@@ -194,7 +191,9 @@ export class SynchReadinessCoordinator {
         connection.storeReady = ready;
         return ready;
       })
-      .finally(() => { connection.preparation = undefined; });
+      .finally(() => {
+        connection.preparation = undefined;
+      });
     return connection.preparation;
   }
 

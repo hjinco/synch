@@ -7,8 +7,8 @@
 // covers only the identities that provider asserts, and does nothing for a
 // password sign-up.
 export function requiresSignUpAllowlist(
-	signUpAccess: "allowlist" | "open",
-	emailAndPassword: "enabled" | "disabled",
+  signUpAccess: "allowlist" | "open",
+  emailAndPassword: "enabled" | "disabled",
 ): boolean {
-	return signUpAccess === "allowlist" && emailAndPassword === "enabled";
+  return signUpAccess === "allowlist" && emailAndPassword === "enabled";
 }

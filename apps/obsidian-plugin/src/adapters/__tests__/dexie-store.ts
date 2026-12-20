@@ -4,7 +4,9 @@ import { createDexieSyncStore } from "../dexie-store";
 
 export function createPlugin() {
   const plugin = createTestPlugin({ configDir: ".obsidian" });
-  plugin.saveData = async () => { throw new Error("dexie sync store should not write plugin data"); };
+  plugin.saveData = async () => {
+    throw new Error("dexie sync store should not write plugin data");
+  };
   return plugin;
 }
 

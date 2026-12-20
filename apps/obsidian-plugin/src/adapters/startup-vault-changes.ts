@@ -5,7 +5,11 @@ export type StartupVaultChange =
   | { operation: "delete"; path: string }
   | { operation: "rename"; oldPath: string; path: string };
 
-type Replay = (change: StartupVaultChange, file: TFile | null, signal: AbortSignal) => Promise<void>;
+type Replay = (
+  change: StartupVaultChange,
+  file: TFile | null,
+  signal: AbortSignal,
+) => Promise<void>;
 
 // A plugin reload can overlap a file read from the previous instance. The
 // same App hosts both instances even when Obsidian re-evaluates the bundle.
@@ -13,10 +17,18 @@ const replayKey = Symbol.for("synch.startupVaultReplay");
 type ReplayHost = Plugin["app"] & { [replayKey]?: Promise<void> };
 
 function isChange(value: unknown): value is StartupVaultChange {
-  if (!value || typeof value !== "object" || !("path" in value) || typeof value.path !== "string" ||
-      !("operation" in value)) return false;
-  return value.operation === "delete" || (value.operation === "rename" &&
-    "oldPath" in value && typeof value.oldPath === "string");
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("path" in value) ||
+    typeof value.path !== "string" ||
+    !("operation" in value)
+  )
+    return false;
+  return (
+    value.operation === "delete" ||
+    (value.operation === "rename" && "oldPath" in value && typeof value.oldPath === "string")
+  );
 }
 
 /** The first scan recovers ordinary edits. Record path changes in event order
@@ -100,7 +112,9 @@ export class VaultEventReadiness {
     if (!this.pending) {
       const localId = readLocalVaultId(this.plugin);
       this.storageKey = localId ? `synch.startupVaultChanges.${localId}` : undefined;
-      const saved: unknown = this.storageKey ? this.plugin.app.loadLocalStorage(this.storageKey) : null;
+      const saved: unknown = this.storageKey
+        ? this.plugin.app.loadLocalStorage(this.storageKey)
+        : null;
       this.pending = Array.isArray(saved) && saved.every(isChange) ? [...saved] : [];
     }
     return this.pending;
@@ -108,14 +122,19 @@ export class VaultEventReadiness {
 
   private persist(): void {
     if (this.storageKey && this.pending) {
-      this.plugin.app.saveLocalStorage(this.storageKey, this.pending.length ? [...this.pending] : null);
+      this.plugin.app.saveLocalStorage(
+        this.storageKey,
+        this.pending.length ? [...this.pending] : null,
+      );
     }
   }
 
   private resolveRenamedFile(change: StartupVaultChange): TFile | null {
     const observed = this.observedFiles.get(change);
     if (observed) {
-      return this.plugin.app.vault.getAbstractFileByPath(observed.path) === observed ? observed : null;
+      return this.plugin.app.vault.getAbstractFileByPath(observed.path) === observed
+        ? observed
+        : null;
     }
     // After reload there is no TFile reference. Follow only this file's moves
     // through the unprocessed suffix, stopping when its identity is deleted.

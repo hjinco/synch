@@ -9,7 +9,11 @@ describe("persistent sync diagnostics", () => {
     await logs.initialize();
     const listener = vi.fn();
     logs.subscribe(listener);
-    logs.recordFormatted({ level: "info", event: "file_sync_completed", details: { path: "노트.md", revision: 3 } });
+    logs.recordFormatted({
+      level: "info",
+      event: "file_sync_completed",
+      details: { path: "노트.md", revision: 3 },
+    });
     logs.record({ type: "sync_completed", source: "manual" });
     expect(listener).toHaveBeenCalledTimes(2);
     await logs.close();
@@ -19,7 +23,10 @@ describe("persistent sync diagnostics", () => {
       const text = reopened.getSnapshot().text;
       expect(text).toContain('path="노트.md" revision=3');
       expect(text.match(/session_started|file_sync_completed|sync_completed/g)).toEqual([
-        "session_started", "file_sync_completed", "sync_completed", "session_started",
+        "session_started",
+        "file_sync_completed",
+        "sync_completed",
+        "session_started",
       ]);
     } finally {
       await reopened.close();
@@ -95,7 +102,11 @@ describe("persistent sync diagnostics", () => {
     expect(reloaded.getSnapshot().count).toBe(5);
     const text = reloaded.getSnapshot().text;
     expect(text.match(/session_started|sync_started|sync_completed/g)).toEqual([
-      "session_started", "sync_started", "sync_completed", "session_started", "sync_started",
+      "session_started",
+      "sync_started",
+      "sync_completed",
+      "session_started",
+      "sync_started",
     ]);
     await reloaded.close();
   });
@@ -153,7 +164,9 @@ describe("persistent sync diagnostics", () => {
   it("keeps recording in memory when device storage is unavailable", async () => {
     const plugin = createTestPlugin();
     plugin.manifest.version = "test";
-    vi.spyOn(plugin.app, "loadLocalStorage").mockImplementation(() => { throw new Error("Unavailable"); });
+    vi.spyOn(plugin.app, "loadLocalStorage").mockImplementation(() => {
+      throw new Error("Unavailable");
+    });
     const diagnostics = new ObsidianSyncDiagnostics(plugin);
     await diagnostics.initialize();
     diagnostics.record({ type: "sync_completed", source: "manual" });

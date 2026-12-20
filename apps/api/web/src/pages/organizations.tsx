@@ -8,33 +8,17 @@ import {
   RefreshCw01,
   UserPlus01,
 } from "@untitledui/icons";
-import {
-  Banner,
-  BannerTitle,
-  BannerDescription,
-  BannerActions,
-} from "@/components/ui/banner";
+import { Banner, BannerTitle, BannerDescription, BannerActions } from "@/components/ui/banner";
 import { AppLink } from "@/components/app-link";
 import { Button } from "@/components/ui/button";
 import { FieldLabel, Field } from "@/components/ui/field";
-import {
-  Select,
-  SelectTrigger,
-  SelectContent,
-  SelectItem,
-} from "@/components/ui/select";
+import { Select, SelectTrigger, SelectContent, SelectItem } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { AccountMenu } from "../components/account-menu";
 import { ManagementHeader } from "../components/management-header";
 import { VaultIcon } from "../components/vault-icon";
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type SubmitEvent,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode, type SubmitEvent } from "react";
 import {
   BusyButton,
   FluidList,
@@ -75,17 +59,10 @@ interface ManagementProps {
   feedbackFor: (key: string) => ReactNode;
   t: Translator<"organizations">;
   perform: (action: Action, key: string) => Promise<void>;
-  api: <T = unknown>(
-    suffix: string,
-    method: string,
-    body?: unknown,
-  ) => Promise<T>;
+  api: <T = unknown>(suffix: string, method: string, body?: unknown) => Promise<T>;
 }
 
-export function OrganizationsPage({
-  t,
-  locale,
-}: PageProps<"organizations">) {
+export function OrganizationsPage({ t, locale }: PageProps<"organizations">) {
   const router = useRouter({ warn: false });
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
   const [organization, setOrganization] = useState<Organization | null>(null);
@@ -109,9 +86,7 @@ export function OrganizationsPage({
     rememberOrganization(viewer.id, detail.id);
     setOrganization(detail);
     setOrganizations((items) =>
-      items.map((item) =>
-        item.id === detail.id ? { ...item, name: detail.name } : item,
-      ),
+      items.map((item) => (item.id === detail.id ? { ...item, name: detail.name } : item)),
     );
     const url = new URL(location.href);
     if (url.searchParams.get("organizationId") !== detail.id) {
@@ -153,9 +128,7 @@ export function OrganizationsPage({
           return;
         }
         setOrganizations(visible);
-        const requested = new URLSearchParams(location.search).get(
-          "organizationId",
-        );
+        const requested = new URLSearchParams(location.search).get("organizationId");
         const id = preferredOrganization(visible, session.user.id, requested).id;
         setSelectedId(id);
         const detail = await request<Organization>(organizationPath(id), {
@@ -210,11 +183,7 @@ export function OrganizationsPage({
       applyOrganization(detail, user);
       setRefreshRequired(false);
       setStatus({
-        message: isRead
-          ? ""
-          : typeof message === "string"
-            ? message
-            : t("saved"),
+        message: isRead ? "" : typeof message === "string" ? message : t("saved"),
         tone: "success",
       });
     } catch (error) {
@@ -222,9 +191,7 @@ export function OrganizationsPage({
       if (key === "switch") setSelectedId(organization?.id ?? "");
       setRefreshRequired(committed || (isRead && refreshRequired));
       setStatus({
-        message: committed
-          ? t("savedRefreshFailed")
-          : errorMessage(error, t("failed")),
+        message: committed ? t("savedRefreshFailed") : errorMessage(error, t("failed")),
         tone: "error",
       });
     } finally {
@@ -248,8 +215,7 @@ export function OrganizationsPage({
   const mutationBlocked = busy || refreshRequired;
 
   function feedbackFor(key: string) {
-    if (statusAction !== key && !statusAction.startsWith(`${key}:`))
-      return null;
+    if (statusAction !== key && !statusAction.startsWith(`${key}:`)) return null;
     if (!status.message && !refreshRequired) return null;
     return (
       <div className="grid min-w-0 justify-items-start gap-3 wrap-anywhere">
@@ -283,22 +249,21 @@ export function OrganizationsPage({
       }
     : null;
 
-  const billingUrl = organization?.billingUrl && localizedBillingUrl(organization.billingUrl, locale);
+  const billingUrl =
+    organization?.billingUrl && localizedBillingUrl(organization.billingUrl, locale);
 
   const showDetail = organization && pendingAction !== "switch";
 
   return (
     <>
       <header className="flex min-h-11 w-full items-start gap-2 px-4 py-2">
-        <Button
-          variant="tertiary"
-          size="compact"
-          leadingIcon={ArrowLeft}
-          asChild
-        >
+        <Button variant="tertiary" size="compact" leadingIcon={ArrowLeft} asChild>
           <AppLink
             id="vaults-link"
-            href={localUrl(organization ? organizationVaultsPath(organization.id) : "/vaults", locale)}
+            href={localUrl(
+              organization ? organizationVaultsPath(organization.id) : "/vaults",
+              locale,
+            )}
           >
             {t("vaults")}
           </AppLink>
@@ -366,17 +331,11 @@ export function OrganizationsPage({
         )}
 
         <div id="detail" className="grid min-w-0 gap-6 sm:gap-8" aria-busy={busy}>
-          {busy && (!organization || pendingAction === "switch") && (
-            <LoadingSkeleton />
-          )}
+          {busy && (!organization || pendingAction === "switch") && <LoadingSkeleton />}
           {showDetail && props && (
             <>
               {!organization.sharing.enabled && (
-                <SharingNotice
-                  organization={organization}
-                  billingUrl={billingUrl}
-                  t={t}
-                />
+                <SharingNotice organization={organization} billingUrl={billingUrl} t={t} />
               )}
 
               <section className="grid gap-3">
@@ -426,11 +385,7 @@ export function OrganizationsPage({
                     {t("vaults")}
                   </h2>
                   {organization.vaults.length > 0 && (
-                    <Badge
-                      variant="solid"
-                      color="gray"
-                      size="compact"
-                    >
+                    <Badge variant="solid" color="gray" size="compact">
                       {organization.vaults.length}
                     </Badge>
                   )}
@@ -439,9 +394,7 @@ export function OrganizationsPage({
                 {organization.vaults.some(
                   (vault) =>
                     vault.status === "pending_key" ||
-                    vault.members.some(
-                      (member) => member.status === "pending_key",
-                    ),
+                    vault.members.some((member) => member.status === "pending_key"),
                 ) && (
                   <Banner status="warning" contrast="low" size="compact">
                     <BannerDescription>{t("keyHelp")}</BannerDescription>
@@ -501,11 +454,7 @@ function OrganizationVaultCard({
 }) {
   const shape = useShape();
   return (
-    <Elevated
-      offset={1}
-      shadowLevel={2}
-      className={cn(shape.item, "grid gap-2 p-3")}
-    >
+    <Elevated offset={1} shadowLevel={2} className={cn(shape.item, "grid gap-2 p-3")}>
       <div className="flex flex-wrap items-center gap-3">
         <VaultIcon size="sm" />
         <h3
@@ -584,15 +533,8 @@ function SharingNotice({
       </BannerDescription>
       {billingUrl && (
         <BannerActions>
-          <Button
-            variant="secondary"
-            size="compact"
-            trailingIcon={ArrowUpRight}
-            asChild
-          >
-            <a href={billingUrl}>
-              {t(paused ? "restoreSharing" : "startPlus")}
-            </a>
+          <Button variant="secondary" size="compact" trailingIcon={ArrowUpRight} asChild>
+            <a href={billingUrl}>{t(paused ? "restoreSharing" : "startPlus")}</a>
           </Button>
         </BannerActions>
       )}
@@ -650,7 +592,11 @@ function MemberRow({
   const initial = Array.from(label.trim())[0]?.toLocaleUpperCase() || "?";
 
   return (
-    <div ref={ref} data-fluid-hover-index={index} className="relative z-10 flex flex-wrap items-center gap-2.5 px-3 py-1.5">
+    <div
+      ref={ref}
+      data-fluid-hover-index={index}
+      className="relative z-10 flex flex-wrap items-center gap-2.5 px-3 py-1.5"
+    >
       <div className="flex min-w-0 flex-[1_1_12rem] flex-wrap items-center gap-3 wrap-anywhere">
         <span
           className={cn(
@@ -681,10 +627,7 @@ function MemberRow({
       >
         {pendingAction === `role:${member.id}` && <Spinner />}
         {member.role === "owner" || organizationRole !== "owner" ? (
-          <Badge
-            variant="dot"
-            color={member.role === "owner" ? "accent" : "gray"}
-          >
+          <Badge variant="dot" color={member.role === "owner" ? "accent" : "gray"}>
             {t(member.role)}
           </Badge>
         ) : (
@@ -711,33 +654,36 @@ function MemberRow({
             </SelectContent>
           </Select>
         )}
-        {member.role !== "owner" &&
-          (organizationRole === "owner" || member.role === "member") && (
-            <ActionButton
-              busy={busy}
-              pending={pendingAction === `remove:${member.id}`}
-              danger
-              onClick={() => {
-                if (!confirm(t("removeConfirm"))) return;
-                void perform(async () => {
-                  const result = await api<{ pending?: boolean }>(
-                    `/members/${encodeURIComponent(member.id)}`,
-                    "DELETE",
-                  );
-                  return t(result.pending ? "pendingRefresh" : "saved");
-                }, `remove:${member.id}`);
-              }}
-            >
-              {t("remove")}
-            </ActionButton>
-          )}
+        {member.role !== "owner" && (organizationRole === "owner" || member.role === "member") && (
+          <ActionButton
+            busy={busy}
+            pending={pendingAction === `remove:${member.id}`}
+            danger
+            onClick={() => {
+              if (!confirm(t("removeConfirm"))) return;
+              void perform(async () => {
+                const result = await api<{ pending?: boolean }>(
+                  `/members/${encodeURIComponent(member.id)}`,
+                  "DELETE",
+                );
+                return t(result.pending ? "pendingRefresh" : "saved");
+              }, `remove:${member.id}`);
+            }}
+          >
+            {t("remove")}
+          </ActionButton>
+        )}
       </div>
     </div>
   );
 }
 
 function EmptyList({ children }: { children: string }) {
-  return <p className={cn(typeClass("body", "compact"), "py-4 text-center text-muted-foreground")}>{children}</p>;
+  return (
+    <p className={cn(typeClass("body", "compact"), "py-4 text-center text-muted-foreground")}>
+      {children}
+    </p>
+  );
 }
 
 function Members({
@@ -758,11 +704,7 @@ function Members({
         >
           {t("members")}
         </h2>
-        <Badge
-          variant="solid"
-          color="gray"
-          size="compact"
-        >
+        <Badge variant="solid" color="gray" size="compact">
           {organization.members.length}
         </Badge>
       </div>
@@ -817,16 +759,16 @@ function InvitationRow({
   const expired = new Date(invitation.expiresAt).getTime() <= Date.now();
 
   return (
-    <div ref={ref} data-fluid-hover-index={index} className="relative z-10 flex flex-wrap items-center gap-2.5 px-3 py-1.5">
+    <div
+      ref={ref}
+      data-fluid-hover-index={index}
+      className="relative z-10 flex flex-wrap items-center gap-2.5 px-3 py-1.5"
+    >
       <span className="flex min-w-0 flex-[1_1_12rem] flex-wrap items-center gap-3 wrap-anywhere">
         <span className={cn(typeClass("body", "compact"), "text-foreground")}>
           {invitation.email}
         </span>
-        <Badge
-          variant="dot"
-          size="compact"
-          color={expired ? "gray" : "amber"}
-        >
+        <Badge variant="dot" size="compact" color={expired ? "gray" : "amber"}>
           {t(expired ? "expired" : "pending")}
         </Badge>
       </span>
@@ -837,10 +779,7 @@ function InvitationRow({
             busy={busy}
             onClick={() =>
               void perform(
-                () =>
-                  send(
-                    `/invitations/${encodeURIComponent(invitation.id)}/resend`,
-                  ),
+                () => send(`/invitations/${encodeURIComponent(invitation.id)}/resend`),
                 `resend:${invitation.id}`,
               )
             }
@@ -855,11 +794,7 @@ function InvitationRow({
           disabled={busy}
           onClick={() =>
             void perform(
-              () =>
-                api(
-                  `/invitations/${encodeURIComponent(invitation.id)}/cancel`,
-                  "POST",
-                ),
+              () => api(`/invitations/${encodeURIComponent(invitation.id)}/cancel`, "POST"),
               `cancel:${invitation.id}`,
             )
           }
@@ -887,9 +822,7 @@ function Invitations({
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "manual">("idle");
   const inviteLinkInput = useRef<HTMLInputElement>(null);
   const copyTimer = useRef<number | null>(null);
-  const pending = organization.invitations.filter(
-    (invitation) => invitation.status === "pending",
-  );
+  const pending = organization.invitations.filter((invitation) => invitation.status === "pending");
 
   useEffect(() => {
     setCopyStatus("idle");
@@ -899,11 +832,7 @@ function Invitations({
   }, [inviteUrl]);
 
   async function send(suffix: string, body?: unknown) {
-    const result = await api<{ url: string; emailSent: boolean }>(
-      suffix,
-      "POST",
-      body,
-    );
+    const result = await api<{ url: string; emailSent: boolean }>(suffix, "POST", body);
     setInviteUrl(result.url);
     setEmail("");
     return t(result.emailSent ? "sent" : "linkReady");
@@ -917,7 +846,10 @@ function Invitations({
   async function copyInviteUrl() {
     const input = inviteLinkInput.current;
     if (!input || !inviteUrl) return;
-    const copied = await navigator.clipboard?.writeText(inviteUrl).then(() => true, () => false);
+    const copied = await navigator.clipboard?.writeText(inviteUrl).then(
+      () => true,
+      () => false,
+    );
     if (inviteLinkInput.current !== input || input.value !== inviteUrl) return;
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
     if (!copied) {
@@ -940,18 +872,17 @@ function Invitations({
           {t("invitations")}
         </h2>
         {pending.length > 0 && (
-          <Badge
-            variant="solid"
-            color="gray"
-            size="compact"
-          >
+          <Badge variant="solid" color="gray" size="compact">
             {pending.length}
           </Badge>
         )}
       </div>
 
       {organization.sharing.enabled && (
-        <form className="grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,0.45fr)_auto]" onSubmit={submit}>
+        <form
+          className="grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,0.45fr)_auto]"
+          onSubmit={submit}
+        >
           <Field>
             <FieldLabel htmlFor="invite-email">{t("email")}</FieldLabel>
             <Input
@@ -966,15 +897,11 @@ function Invitations({
             />
           </Field>
           <Field>
-            <FieldLabel htmlFor="invite-role">
-              {t("organizationRole")}
-            </FieldLabel>
+            <FieldLabel htmlFor="invite-role">{t("organizationRole")}</FieldLabel>
             <Select
               value={role}
               disabled={busy}
-              onValueChange={(value) =>
-                setRole(value === "admin" ? "admin" : "member")
-              }
+              onValueChange={(value) => setRole(value === "admin" ? "admin" : "member")}
             >
               <SelectTrigger id="invite-role" />
               <SelectContent>

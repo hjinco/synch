@@ -10,10 +10,7 @@ import {
   type SynchSettingControlKey,
   type SynchSettingDefinitionsHost,
 } from "./setting-definitions";
-import type {
-  StorageRowSettingControls,
-  SyncRowSettingControls,
-} from "./sections";
+import type { StorageRowSettingControls, SyncRowSettingControls } from "./sections";
 
 export class SynchSettingTab extends PluginSettingTab {
   private readonly manifest: Plugin["manifest"];

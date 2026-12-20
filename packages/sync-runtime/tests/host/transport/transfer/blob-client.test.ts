@@ -9,7 +9,8 @@ describe("SyncBlobClient HTTP", () => {
   it("rejects missing and detached download bodies", async () => {
     const detached = new ArrayBuffer(1);
     structuredClone(detached, { transfer: [detached] });
-    const request = vi.fn<AuthorizedRequests["request"]>()
+    const request = vi
+      .fn<AuthorizedRequests["request"]>()
       .mockResolvedValueOnce({ status: 200 })
       .mockResolvedValueOnce({ status: 200, arrayBuffer: detached })
       .mockResolvedValueOnce({ status: 200, arrayBuffer: new ArrayBuffer(2) });
@@ -21,7 +22,9 @@ describe("SyncBlobClient HTTP", () => {
 
   it("passes duplicate status to the runtime for both directions", async () => {
     const client = createBlobClient([], { status: 409 });
-    await expect(client.uploadBlob("v", "b", new Uint8Array(1))).rejects.toMatchObject({ status: 409 });
+    await expect(client.uploadBlob("v", "b", new Uint8Array(1))).rejects.toMatchObject({
+      status: 409,
+    });
     await expect(client.downloadBlob("v", "b")).rejects.toMatchObject({ status: 409 });
   });
 
@@ -32,33 +35,65 @@ describe("SyncBlobClient HTTP", () => {
     await expect(client.downloadBlob("v", "b")).rejects.toMatchObject({ status });
   });
 
-  it.each(["upload", "download"] as const)("preserves the server pause code on %s errors", async direction => {
-    const client = new SyncBlobClient(new SyncAuthorizedRequestClient({
-      getApiBaseUrl: () => "https://sync.example",
-      getSyncToken: async () => ({ token: "token", expiresAt: 1_000, vaultId: "v", localVaultId: "l" }),
-      invalidateSyncToken: () => {},
-      httpClient: { request: async () => ({ status: 503, json: { error: "sync_paused", message: "paused" } }) },
-    }));
-    const operation = direction === "upload" ? client.uploadBlob("v", "b", new Uint8Array([1])) : client.downloadBlob("v", "b");
-    const error = await operation.catch(error => error);
-    expect(error).toMatchObject({ status: 503, code: "sync_paused" });
-    expect(isSyncPausedError(error)).toBe(true);
-  });
+  it.each(["upload", "download"] as const)(
+    "preserves the server pause code on %s errors",
+    async (direction) => {
+      const client = new SyncBlobClient(
+        new SyncAuthorizedRequestClient({
+          getApiBaseUrl: () => "https://sync.example",
+          getSyncToken: async () => ({
+            token: "token",
+            expiresAt: 1_000,
+            vaultId: "v",
+            localVaultId: "l",
+          }),
+          invalidateSyncToken: () => {},
+          httpClient: {
+            request: async () => ({
+              status: 503,
+              json: { error: "sync_paused", message: "paused" },
+            }),
+          },
+        }),
+      );
+      const operation =
+        direction === "upload"
+          ? client.uploadBlob("v", "b", new Uint8Array([1]))
+          : client.downloadBlob("v", "b");
+      const error = await operation.catch((error) => error);
+      expect(error).toMatchObject({ status: 503, code: "sync_paused" });
+      expect(isSyncPausedError(error)).toBe(true);
+    },
+  );
 
-  it.each(["upload", "download"] as const)("rechecks selection on %s authorization retry", async direction => {
-    const request = vi.fn(async () => ({ status: 401 }));
-    const client = new SyncBlobClient(new SyncAuthorizedRequestClient({
-      getApiBaseUrl: () => "https://sync.example",
-      getSyncToken: async () => ({ token: "token", expiresAt: 1000, vaultId: "v", localVaultId: "l" }),
-      invalidateSyncToken() {},
-      httpClient: { request },
-    }));
-    const check = () => { if (request.mock.calls.length) throw new Error("rules changed"); };
-    await expect(direction === "upload"
-      ? client.uploadBlob("v", "b", new Uint8Array(1), check)
-      : client.downloadBlob("v", "b", check)).rejects.toThrow("rules changed");
-    expect(request).toHaveBeenCalledOnce();
-  });
+  it.each(["upload", "download"] as const)(
+    "rechecks selection on %s authorization retry",
+    async (direction) => {
+      const request = vi.fn(async () => ({ status: 401 }));
+      const client = new SyncBlobClient(
+        new SyncAuthorizedRequestClient({
+          getApiBaseUrl: () => "https://sync.example",
+          getSyncToken: async () => ({
+            token: "token",
+            expiresAt: 1000,
+            vaultId: "v",
+            localVaultId: "l",
+          }),
+          invalidateSyncToken() {},
+          httpClient: { request },
+        }),
+      );
+      const check = () => {
+        if (request.mock.calls.length) throw new Error("rules changed");
+      };
+      await expect(
+        direction === "upload"
+          ? client.uploadBlob("v", "b", new Uint8Array(1), check)
+          : client.downloadBlob("v", "b", check),
+      ).rejects.toThrow("rules changed");
+      expect(request).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["upload", "download"] as const)(
     "refreshes authorization for a %s without changing the blob request",
@@ -66,25 +101,29 @@ describe("SyncBlobClient HTTP", () => {
       const requests: HttpRequestInput[] = [];
       const bytes = new Uint8Array([1, 2, 3]);
       let token = "expired-token";
-      const invalidateSyncToken = vi.fn(() => { token = "fresh-token"; });
-      const client = new SyncBlobClient(new SyncAuthorizedRequestClient({
-        getApiBaseUrl: () => "https://sync.example/",
-        getSyncToken: async () => ({
-          token,
-          expiresAt: 1_000,
-          vaultId: "vault/1",
-          localVaultId: "local-1",
-        }),
-        invalidateSyncToken,
-        httpClient: {
-          async request(input) {
-            requests.push(input);
-            return requests.length === 1
-              ? { status: 401 }
-              : { status: 200, arrayBuffer: bytes.buffer };
+      const invalidateSyncToken = vi.fn(() => {
+        token = "fresh-token";
+      });
+      const client = new SyncBlobClient(
+        new SyncAuthorizedRequestClient({
+          getApiBaseUrl: () => "https://sync.example/",
+          getSyncToken: async () => ({
+            token,
+            expiresAt: 1_000,
+            vaultId: "vault/1",
+            localVaultId: "local-1",
+          }),
+          invalidateSyncToken,
+          httpClient: {
+            async request(input) {
+              requests.push(input);
+              return requests.length === 1
+                ? { status: 401 }
+                : { status: 200, arrayBuffer: bytes.buffer };
+            },
           },
-        },
-      }));
+        }),
+      );
 
       if (operation === "upload") {
         await client.uploadBlob("vault/1", "blob?1", bytes);
@@ -102,8 +141,10 @@ describe("SyncBlobClient HTTP", () => {
         expect(request.url).toBe("https://sync.example/v1/vaults/vault%2F1/blobs/blob%3F1");
         expect(request.method).toBe(operation === "upload" ? "PUT" : "GET");
       }
-      expect(requests.map((request) => request.headers?.authorization))
-        .toEqual(["Bearer expired-token", "Bearer fresh-token"]);
+      expect(requests.map((request) => request.headers?.authorization)).toEqual([
+        "Bearer expired-token",
+        "Bearer fresh-token",
+      ]);
     },
   );
 
@@ -129,11 +170,7 @@ describe("SyncBlobClient HTTP", () => {
     const client = createBlobClient(requests);
     const bytes = new Uint8Array([1, 2, 3]);
 
-    await client.uploadBlob(
-      "vault-1",
-      "blob-1",
-      bytes,
-    );
+    await client.uploadBlob("vault-1", "blob-1", bytes);
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.body).toBe(bytes.buffer);
@@ -145,11 +182,7 @@ describe("SyncBlobClient HTTP", () => {
     const backing = new Uint8Array([0, 1, 2, 3]);
     const bytes = backing.subarray(1, 3);
 
-    await client.uploadBlob(
-      "vault-1",
-      "blob-1",
-      bytes,
-    );
+    await client.uploadBlob("vault-1", "blob-1", bytes);
 
     const body = requests[0]?.body;
     expect(body).toBeInstanceOf(ArrayBuffer);
@@ -158,7 +191,10 @@ describe("SyncBlobClient HTTP", () => {
   });
 });
 
-function createBlobClient(requests: HttpRequestInput[], response: HttpResponseLike = { status: 201 }): SyncBlobClient {
+function createBlobClient(
+  requests: HttpRequestInput[],
+  response: HttpResponseLike = { status: 201 },
+): SyncBlobClient {
   const requestClient = new SyncAuthorizedRequestClient({
     getApiBaseUrl: () => "http://127.0.0.1:8787",
     getSyncToken: async () => ({
@@ -188,48 +224,70 @@ describe("v3 HTTP adapter", () => {
     const calls: HttpRequestInput[] = [];
     const before = vi.fn();
     let token = "first";
-    const client = new SyncBlobClient(new SyncAuthorizedRequestClient({
-      getApiBaseUrl: () => "https://sync.example",
-      getSyncToken: async () => ({ token, expiresAt: 1_000, vaultId: "v", localVaultId: "l" }),
-      invalidateSyncToken: () => { token = "next"; },
-      httpClient: { request: async input => {
-        calls.push(input);
-        return calls.length === 1 ? { status: 401 } : { status: 202, json: { phase: "open" } };
-      } },
-    }));
+    const client = new SyncBlobClient(
+      new SyncAuthorizedRequestClient({
+        getApiBaseUrl: () => "https://sync.example",
+        getSyncToken: async () => ({ token, expiresAt: 1_000, vaultId: "v", localVaultId: "l" }),
+        invalidateSyncToken: () => {
+          token = "next";
+        },
+        httpClient: {
+          request: async (input) => {
+            calls.push(input);
+            return calls.length === 1 ? { status: 401 } : { status: 202, json: { phase: "open" } };
+          },
+        },
+      }),
+    );
     const bytes = new Uint8Array(32);
-    await expect(client.transferV3(put, bytes, before)).resolves.toEqual({ status: 202, json: { phase: "open" } });
+    await expect(client.transferV3(put, bytes, before)).resolves.toEqual({
+      status: 202,
+      json: { phase: "open" },
+    });
     expect(before).toHaveBeenCalledTimes(2);
-    expect(calls).toEqual(["first", "next"].map(value => ({
-      url: "https://sync.example" + path, method: "PUT", body: bytes.buffer,
-      headers: { ...headers, authorization: "Bearer " + value },
-    })));
+    expect(calls).toEqual(
+      ["first", "next"].map((value) => ({
+        url: "https://sync.example" + path,
+        method: "PUT",
+        body: bytes.buffer,
+        headers: { ...headers, authorization: "Bearer " + value },
+      })),
+    );
   });
 
-  it.each([200, 202, 404])("checks the control limit before parsing HTTP %i JSON", async status => {
-    const parse = vi.fn(() => ({ error: "upload_not_found" }));
-    const response = (size: number) => ({
-      status,
-      arrayBuffer: new ArrayBuffer(size),
-      get json() { return parse(); },
-    });
-    const limit = 128 * 1024;
-    const request = vi.fn<AuthorizedRequests["request"]>()
-      .mockResolvedValueOnce(response(limit + 1))
-      .mockResolvedValueOnce(response(limit));
-    const client = new SyncBlobClient({ request });
-    const input = status === 404 ? { method: "GET" as const, path, headers, downloadLimit: 32 } : put;
-    const send = () => client.transferV3(input, undefined, vi.fn());
-    await expect(send()).rejects.toThrow("exceeds its bound");
-    expect(parse).not.toHaveBeenCalled();
-    if (status === 404) await expect(send()).rejects.toMatchObject({ status, code: "upload_not_found" });
-    else await expect(send()).resolves.toMatchObject({ status });
-    expect(parse).toHaveBeenCalledOnce();
-  });
+  it.each([200, 202, 404])(
+    "checks the control limit before parsing HTTP %i JSON",
+    async (status) => {
+      const parse = vi.fn(() => ({ error: "upload_not_found" }));
+      const response = (size: number) => ({
+        status,
+        arrayBuffer: new ArrayBuffer(size),
+        get json() {
+          return parse();
+        },
+      });
+      const limit = 128 * 1024;
+      const request = vi
+        .fn<AuthorizedRequests["request"]>()
+        .mockResolvedValueOnce(response(limit + 1))
+        .mockResolvedValueOnce(response(limit));
+      const client = new SyncBlobClient({ request });
+      const input =
+        status === 404 ? { method: "GET" as const, path, headers, downloadLimit: 32 } : put;
+      const send = () => client.transferV3(input, undefined, vi.fn());
+      await expect(send()).rejects.toThrow("exceeds its bound");
+      expect(parse).not.toHaveBeenCalled();
+      if (status === 404)
+        await expect(send()).rejects.toMatchObject({ status, code: "upload_not_found" });
+      else await expect(send()).resolves.toMatchObject({ status });
+      expect(parse).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps bodyless writes, JSON and ciphertext separate and reports server errors once", async () => {
     const buffer = new ArrayBuffer(32);
-    const request = vi.fn<AuthorizedRequests["request"]>()
+    const request = vi
+      .fn<AuthorizedRequests["request"]>()
       .mockResolvedValueOnce({ status: 200, json: { phase: "sealed" } })
       .mockResolvedValueOnce({ status: 200, json: { nextBatch: 1 } })
       .mockResolvedValueOnce({ status: 204 })
@@ -243,12 +301,24 @@ describe("v3 HTTP adapter", () => {
     const json = JSON.stringify({ children: [] });
     await client.transferV3({ ...put, json }, undefined, before);
     expect(request.mock.calls[1][0].body).toBe(json);
-    await expect(client.transferV3({ ...put, method: "DELETE" }, undefined, before)).resolves.toEqual({ status: 204 });
-    const get = { method: "GET", path: "/v1/sync/roots/r/objects/r", headers: {}, downloadLimit: 32 } as const;
+    await expect(
+      client.transferV3({ ...put, method: "DELETE" }, undefined, before),
+    ).resolves.toEqual({ status: 204 });
+    const get = {
+      method: "GET",
+      path: "/v1/sync/roots/r/objects/r",
+      headers: {},
+      downloadLimit: 32,
+    } as const;
     const reply = await client.transferV3(get, undefined, before);
     expect(reply.bytes?.buffer).toBe(buffer);
-    await expect(client.transferV3(get, undefined, before)).rejects.toThrow("Invalid transfer download body");
-    await expect(client.transferV3(put, undefined, before)).rejects.toMatchObject({ status: 404, code: "upload_not_found" });
+    await expect(client.transferV3(get, undefined, before)).rejects.toThrow(
+      "Invalid transfer download body",
+    );
+    await expect(client.transferV3(put, undefined, before)).rejects.toMatchObject({
+      status: 404,
+      code: "upload_not_found",
+    });
     expect(request).toHaveBeenCalledTimes(6);
   });
 });

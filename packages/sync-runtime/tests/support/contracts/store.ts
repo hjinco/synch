@@ -2,7 +2,21 @@ import { pushWithConcurrentEdit } from "../fixtures/acceptance";
 import { describe, expect, it, vi } from "bun:test";
 import type { RemoteWriteIntent, SyncStore } from "@synch/sync-runtime/store";
 import { decryptPendingMetadata, queueMutation, TEST_VAULT_KEY } from "../fixtures/sync";
-import { applyLocalState, applyReconcileEntryUpdates, applyRemoteState, clearDirtyEntryByMutationId, clearLocalState, clearRemoteState, commitPushEntries, getEntryStateById, getLocalStateById, getLocalStateByPath, getRemoteStateById, getRemoteStateByPath, readPushEntries } from "../entries";
+import {
+  applyLocalState,
+  applyReconcileEntryUpdates,
+  applyRemoteState,
+  clearDirtyEntryByMutationId,
+  clearLocalState,
+  clearRemoteState,
+  commitPushEntries,
+  getEntryStateById,
+  getLocalStateById,
+  getLocalStateByPath,
+  getRemoteStateById,
+  getRemoteStateByPath,
+  readPushEntries,
+} from "../entries";
 
 // Each host supplies a fresh store and owns its teardown.
 export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
@@ -21,14 +35,20 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
     it("orders the entire snapshot by primary key before splitting it into pages", async () => {
       const store = await open();
       const ids = Array.from({ length: 501 }, (_, i) => String(i).padStart(3, "0"));
-      await applyReconcileEntryUpdates(store, ids.map(entryId => ({
-        entryId, local: { ...local, entryId, path: entryId + ".md" },
-      })).reverse());
+      await applyReconcileEntryUpdates(
+        store,
+        ids
+          .map((entryId) => ({
+            entryId,
+            local: { ...local, entryId, path: entryId + ".md" },
+          }))
+          .reverse(),
+      );
       const seen: string[] = [];
       await store.scanEntries("reconcile", (json, total) => {
         expect(total).toBe(ids.length);
         const page = JSON.parse(json) as { entryId: string }[];
-        seen.push(...page.map(row => row.entryId));
+        seen.push(...page.map((row) => row.entryId));
       });
       expect(seen).toEqual(ids);
     });
@@ -38,20 +58,27 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       await applyLocalState(store, { ...local, localMtime: 12.25 });
       const scan = async () => {
         const rows: Record<string, unknown>[] = [];
-        await store.scanEntries("reconcile", json => rows.push(...JSON.parse(json)));
+        await store.scanEntries("reconcile", (json) => rows.push(...JSON.parse(json)));
         return rows;
       };
       const [clean] = await scan();
       expect(clean).toMatchObject({ entryId: file.entryId, localMtime: 12.25, dirty: false });
       expect(clean).not.toHaveProperty("pendingMutationId");
       expect(clean).not.toHaveProperty("pendingEncryptedMetadata");
-      await queueMutation(store, { ...file, entryId: "edited", mutationId: "edit", path: "edit.md" });
+      await queueMutation(store, {
+        ...file,
+        entryId: "edited",
+        mutationId: "edit",
+        path: "edit.md",
+      });
       const mixed = await scan();
       expect(mixed).toHaveLength(2);
-      expect(mixed.find(row => row.entryId === "edited")).toMatchObject({
-        dirty: true, pendingMutationId: "edit", pendingEncryptedMetadata: expect.any(String),
+      expect(mixed.find((row) => row.entryId === "edited")).toMatchObject({
+        dirty: true,
+        pendingMutationId: "edit",
+        pendingEncryptedMetadata: expect.any(String),
       });
-      expect(mixed.find(row => row.entryId === file.entryId)).toMatchObject(clean);
+      expect(mixed.find((row) => row.entryId === file.entryId)).toMatchObject(clean);
     });
 
     it("keeps both sides of concurrent entry updates", async () => {
@@ -69,14 +96,27 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       await applyLocalState(store, local);
       await queueMutation(store, { ...file, mutationId: "existing" });
       const before = await getEntryStateById(store, file.entryId);
-      await expect(applyReconcileEntryUpdates(store, [
-        { entryId: file.entryId, local: { ...local, path: "moved.md" }, clearDirty: true },
-        { entryId: "other", requireBaseBlob: true, dirty: {
-          entryId: "other", mutationId: "queued", op: "upsert", baseRevision: 1,
-          baseBlobId: "missing", baseHash: "original", blobId: "next", hash: "next",
-          encryptedMetadata: "opaque", createdAt: 1,
-        } },
-      ])).rejects.toThrow("requires cached base blob");
+      await expect(
+        applyReconcileEntryUpdates(store, [
+          { entryId: file.entryId, local: { ...local, path: "moved.md" }, clearDirty: true },
+          {
+            entryId: "other",
+            requireBaseBlob: true,
+            dirty: {
+              entryId: "other",
+              mutationId: "queued",
+              op: "upsert",
+              baseRevision: 1,
+              baseBlobId: "missing",
+              baseHash: "original",
+              blobId: "next",
+              hash: "next",
+              encryptedMetadata: "opaque",
+              createdAt: 1,
+            },
+          },
+        ]),
+      ).rejects.toThrow("requires cached base blob");
       expect(await getEntryStateById(store, file.entryId)).toEqual(before);
       expect(await getEntryStateById(store, "other")).toBeNull();
     });
@@ -104,7 +144,10 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       await applyLocalState(store, local);
       await clearRemoteState(store, file.entryId);
       expect(await getRemoteStateById(store, file.entryId)).toBeNull();
-      expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: file.entryId, revision: 0 });
+      expect(await store.getEntryByPath(file.path)).toMatchObject({
+        entryId: file.entryId,
+        revision: 0,
+      });
       await applyRemoteState(store, remote);
       await applyLocalState(store, { ...local, path: "moved.md" });
       // The remote path no longer resolves once a local rename displaces it.
@@ -128,7 +171,12 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       const store = await open();
       await applyRemoteState(store, remote);
       await applyLocalState(store, { ...local, path: "moved.md" });
-      await queueMutation(store, { ...file, path: "moved.md", mutationId: "move", baseRevision: 1 });
+      await queueMutation(store, {
+        ...file,
+        path: "moved.md",
+        mutationId: "move",
+        baseRevision: 1,
+      });
       const former = await getEntryStateById(store, file.entryId);
       if (!former) throw new Error("Expected former owner");
       const replacement = { ...local, entryId: "replacement" };
@@ -144,7 +192,8 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       expect(await commitPushEntries(store, [{ expected, next, blob: null }])).toBe(true);
       expect(await getRemoteStateByPath(store, file.path)).toEqual(nextRemote);
       expect(await getEntryStateById(store, file.entryId)).toEqual({
-        ...former, remote: { ...remote, path: null },
+        ...former,
+        remote: { ...remote, path: null },
       });
     });
 
@@ -161,8 +210,11 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
         {
           expected: null,
           next: {
-            entryId: other.entryId, local: null, dirty: null,
-            remote: { ...remote, ...other }, base: { ...expected.base, entryId: other.entryId },
+            entryId: other.entryId,
+            local: null,
+            dirty: null,
+            remote: { ...remote, ...other },
+            base: { ...expected.base, entryId: other.entryId },
           },
           blob: { blobId: "cached", hash: null, encryptedBytes: new Uint8Array([1]), cachedAt: 1 },
         },
@@ -187,30 +239,54 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
         }
         return transact(reads, decide);
       });
-      const { hash } = await pushWithConcurrentEdit(store, TEST_VAULT_KEY, { ...file, baseRevision: 0 }, async () => {});
+      const { hash } = await pushWithConcurrentEdit(
+        store,
+        TEST_VAULT_KEY,
+        { ...file, baseRevision: 0 },
+        async () => {},
+      );
       spy.mockRestore();
       expect(attempts).toBe(2);
       const pending = await store.getDirtyEntryMutation(file.entryId);
       expect(pending).toMatchObject({ baseRevision: 1, mutationId: "editing", hash: edit.hash });
       expect(await decryptPendingMetadata(pending)).toEqual({ path: edit.path, hash: edit.hash });
       expect(await getLocalStateById(store, file.entryId)).toMatchObject(edit);
-      expect(await getRemoteStateById(store, file.entryId)).toMatchObject({ ...remote, hash, updatedAt: expect.any(Number) });
+      expect(await getRemoteStateById(store, file.entryId)).toMatchObject({
+        ...remote,
+        hash,
+        updatedAt: expect.any(Number),
+      });
     });
 
     it("persists a checkpoint on the active connection", async () => {
       const store = await open();
       const localVaultId = await store.readLocalVaultId();
-      await store.writeSyncConnection({ localVaultId, remoteVaultId: "vault", lastPulledCursor: 3 });
+      await store.writeSyncConnection({
+        localVaultId,
+        remoteVaultId: "vault",
+        lastPulledCursor: 3,
+      });
       await store.setCursor(7);
       expect(await store.getCursor()).toBe(7);
-      expect(await store.readSyncConnection()).toEqual({ localVaultId, remoteVaultId: "vault", lastPulledCursor: 7 });
+      expect(await store.readSyncConnection()).toEqual({
+        localVaultId,
+        remoteVaultId: "vault",
+        lastPulledCursor: 7,
+      });
     });
 
     it("retains an interrupted download until explicitly removed", async () => {
       const store = await open();
       const intent: RemoteWriteIntent = {
-        kind: "download", entryId: file.entryId, path: file.path, revision: 1, remoteUpdatedAt: 1,
-        journalId: "install", createdAt: 1, source: null, target: { blobId: "first", hash: "a", ciphertext: "YQ==" },
+        kind: "download",
+        entryId: file.entryId,
+        path: file.path,
+        revision: 1,
+        remoteUpdatedAt: 1,
+        journalId: "install",
+        createdAt: 1,
+        source: null,
+        target: { blobId: "first", hash: "a", ciphertext: "YQ==" },
         pendingMutationId: null,
       };
       await store.fileWriteJournal.put(intent);

@@ -75,11 +75,7 @@ function parseLatestCommunityRelease(
     return null;
   }
 
-  const parts: [number, number, number] = [
-    Number(match[1]),
-    Number(match[2]),
-    Number(match[3]),
-  ];
+  const parts: [number, number, number] = [Number(match[1]), Number(match[2]), Number(match[3])];
   return {
     version: `${parts[0]}.${parts[1]}.${parts[2]}`,
     parts,
@@ -95,10 +91,7 @@ function parseStrictSemver(value: string): [number, number, number] | null {
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
-function compareSemver(
-  left: [number, number, number],
-  right: [number, number, number],
-): number {
+function compareSemver(left: [number, number, number], right: [number, number, number]): number {
   for (let index = 0; index < left.length; index += 1) {
     const difference = left[index] - right[index];
     if (difference !== 0) {

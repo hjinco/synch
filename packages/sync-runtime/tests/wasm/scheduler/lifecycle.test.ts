@@ -4,7 +4,10 @@ import { SyncRealtimeError } from "../../../src/transport/realtime/contracts";
 import { createRealtimeClient, it } from "./helpers";
 
 describe("SyncRuntime lifecycle", () => {
-  it("keeps the store open when a pull starts shutdown and other callers join", async ({ store, sync }) => {
+  it("keeps the store open when a pull starts shutdown and other callers join", async ({
+    store,
+    sync,
+  }) => {
     const entered = createDeferred<void>();
     const finish = createDeferred<void>();
     const release = vi.fn(async () => {});
@@ -23,7 +26,7 @@ describe("SyncRuntime lifecycle", () => {
     const waits = [autoLoop.drain(), autoLoop.drain()];
     try {
       expect(autoLoop.dispose()).toBe(closing);
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
       expect(release).not.toHaveBeenCalled();
     } finally {
       finish.resolve();
@@ -47,7 +50,9 @@ describe("SyncRuntime lifecycle", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("keeps a replacement session live when reading the previous handshake error restarts sync", async ({ sync }) => {
+  it("keeps a replacement session live when reading the previous handshake error restarts sync", async ({
+    sync,
+  }) => {
     const failure = new SyncRealtimeError("sync_paused", "old session paused");
     const openSession = vi.fn(createRealtimeClient().openSession).mockRejectedValueOnce(failure);
     const onTerminalStop = vi.fn();

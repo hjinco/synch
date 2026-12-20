@@ -26,7 +26,17 @@ function setup() {
     refreshUi,
   });
   startup.start(layout.promise, "local");
-  return { startup, lifetime, connection, layout, authentication, initialize, handleStartupTokenError, notifyError, refreshUi };
+  return {
+    startup,
+    lifetime,
+    connection,
+    layout,
+    authentication,
+    initialize,
+    handleStartupTokenError,
+    notifyError,
+    refreshUi,
+  };
 }
 
 const denied = { kind: "fallback_verified", verificationError: new Error("denied") } as const;
@@ -46,7 +56,7 @@ it("keeps vault operations waiting for layout when authentication throws unexpec
   const error = new Error("session store failed");
   const waiting = startup.waitForStartup();
   authentication.reject(error);
-  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(startup.isPending).toBe(true);
   layout.resolve();
   expect(await waiting).toBe(true);
@@ -54,20 +64,24 @@ it("keeps vault operations waiting for layout when authentication throws unexpec
   expect(handleStartupTokenError).not.toHaveBeenCalled();
 });
 
-it.each([false, true])("waits for layout and applies a denial only to the original connection (replaced=%s)", async replaced => {
-  const { startup, connection, layout, authentication, initialize, handleStartupTokenError } = setup();
-  expect(initialize).toHaveBeenCalledOnce();
-  authentication.resolve(denied);
-  await authentication.promise;
-  expect(startup.isPending).toBe(true);
-  expect(handleStartupTokenError).not.toHaveBeenCalled();
-  if (replaced) connection.abort();
-  layout.resolve();
-  expect(await startup.waitForStartup()).toBe(true);
-  expect(startup.isPending).toBe(false);
-  if (replaced) expect(handleStartupTokenError).not.toHaveBeenCalled();
-  else expect(handleStartupTokenError).toHaveBeenCalledExactlyOnceWith(denied.verificationError);
-});
+it.each([false, true])(
+  "waits for layout and applies a denial only to the original connection (replaced=%s)",
+  async (replaced) => {
+    const { startup, connection, layout, authentication, initialize, handleStartupTokenError } =
+      setup();
+    expect(initialize).toHaveBeenCalledOnce();
+    authentication.resolve(denied);
+    await authentication.promise;
+    expect(startup.isPending).toBe(true);
+    expect(handleStartupTokenError).not.toHaveBeenCalled();
+    if (replaced) connection.abort();
+    layout.resolve();
+    expect(await startup.waitForStartup()).toBe(true);
+    expect(startup.isPending).toBe(false);
+    if (replaced) expect(handleStartupTokenError).not.toHaveBeenCalled();
+    else expect(handleStartupTokenError).toHaveBeenCalledExactlyOnceWith(denied.verificationError);
+  },
+);
 
 it("releases waiters on unload even when neither layout nor authentication has completed", async () => {
   const { startup, lifetime, layout, authentication, handleStartupTokenError, refreshUi } = setup();
@@ -82,7 +96,8 @@ it("releases waiters on unload even when neither layout nor authentication has c
 });
 
 it("makes settings available if cleanup fails after confirmed denial", async () => {
-  const { startup, layout, authentication, handleStartupTokenError, notifyError, refreshUi } = setup();
+  const { startup, layout, authentication, handleStartupTokenError, notifyError, refreshUi } =
+    setup();
   const error = new Error("local reset failed");
   handleStartupTokenError.mockRejectedValueOnce(error);
   authentication.resolve(denied);

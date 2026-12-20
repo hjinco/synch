@@ -203,10 +203,10 @@ const FOCUSABLE =
  *  focusable element after the banner, else the last one before it. */
 function focusNeighbour(banner: HTMLElement) {
   const candidates = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-    (el) => !banner.contains(el) && (el.checkVisibility?.() ?? true)
+    (el) => !banner.contains(el) && (el.checkVisibility?.() ?? true),
   );
   const after = candidates.find(
-    (el) => banner.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING
+    (el) => banner.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING,
   );
   const before = candidates
     .filter((el) => banner.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING)
@@ -327,8 +327,7 @@ function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionPro
     const shownFrom = shown.get();
     const scaleFrom = scale.get();
     const unfollow = row.on("change", (v) => {
-      const left =
-        rowFrom > end ? (v - end) / (rowFrom - end) : rowFrom > 0 ? v / rowFrom : 0;
+      const left = rowFrom > end ? (v - end) / (rowFrom - end) : rowFrom > 0 ? v / rowFrom : 0;
       shown.set(shownFrom * Math.min(1, Math.max(0, left)));
       if (scaled) scale.set(Math.min(scaleFrom, Math.max(v, end)));
     });
@@ -413,7 +412,7 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
       children,
       ...props
     },
-    ref
+    ref,
   ) => {
     const shape = useShape();
     const sizeClasses = useSize(size);
@@ -441,7 +440,7 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
     // selector made Chrome restyle the whole page on every DOM insertion
     // anywhere (each menu opening, about 25ms on a long page).
     const described = Children.toArray(children).some(
-      (child) => isValidElement(child) && child.type === BannerDescription
+      (child) => isValidElement(child) && child.type === BannerDescription,
     );
 
     const body = (
@@ -464,7 +463,7 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
           compact ? "p-3" : "p-4",
           // A fixed bar runs edge to edge: square corners, no frame.
           !fixed && shape.container,
-          className
+          className,
         )}
         style={
           {
@@ -485,7 +484,7 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
           aria-hidden="true"
           className={cn(
             "col-start-1 row-start-1 flex items-center justify-center text-[color:var(--banner-tone)]",
-            compact ? "mr-2.5 h-[18px]" : "mr-3 h-5"
+            compact ? "mr-2.5 h-[18px]" : "mr-3 h-5",
           )}
         >
           {OutlineIcon ? (
@@ -507,7 +506,7 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
               // Pulled into the padding so the glyph, not the 28px box, sits
               // on the title line and the inset edge.
               compact ? "-my-[5px] -mr-1.5 ml-1.5" : "-my-1 -mr-1.5 ml-2",
-              shape.button
+              shape.button,
             )}
           >
             <XIcon size={compact ? 13 : 15} strokeWidth={1.5} />
@@ -532,7 +531,7 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
     );
 
     return size ? <SizeProvider size={size}>{banner}</SizeProvider> : banner;
-  }
+  },
 );
 
 Banner.displayName = "Banner";
@@ -549,13 +548,13 @@ const BannerTitle = forwardRef<HTMLParagraphElement, HTMLAttributes<HTMLParagrap
         className={cn(
           "col-start-2 row-start-1 min-w-0 text-foreground",
           typeClass("subtitle", compact ? "compact" : "default"),
-          className
+          className,
         )}
         style={{ fontVariationSettings: fontWeights.semibold, ...style }}
         {...props}
       />
     );
-  }
+  },
 );
 
 BannerTitle.displayName = "BannerTitle";
@@ -564,24 +563,23 @@ BannerTitle.displayName = "BannerTitle";
 // Foreground, like the title: muted grey drops under 4.5:1 on the tinted
 // and neutral fills, and the title already stands apart by its weight.
 
-const BannerDescription = forwardRef<
-  HTMLParagraphElement,
-  HTMLAttributes<HTMLParagraphElement>
->(({ className, ...props }, ref) => {
-  const compact = useSize().variant === "compact";
-  return (
-    <p
-      ref={ref}
-      data-slot="banner-description"
-      className={cn(
-        "col-start-2 min-w-0 wrap-anywhere text-foreground [[data-slot=banner-title]~&]:mt-0.5",
-        typeClass("subtitle", compact ? "compact" : "default"),
-        className
-      )}
-      {...props}
-    />
-  );
-});
+const BannerDescription = forwardRef<HTMLParagraphElement, HTMLAttributes<HTMLParagraphElement>>(
+  ({ className, ...props }, ref) => {
+    const compact = useSize().variant === "compact";
+    return (
+      <p
+        ref={ref}
+        data-slot="banner-description"
+        className={cn(
+          "col-start-2 min-w-0 wrap-anywhere text-foreground [[data-slot=banner-title]~&]:mt-0.5",
+          typeClass("subtitle", compact ? "compact" : "default"),
+          className,
+        )}
+        {...props}
+      />
+    );
+  },
+);
 
 BannerDescription.displayName = "BannerDescription";
 
@@ -604,18 +602,16 @@ const BannerActions = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>
           compact ? "-my-[5px] ml-2.5" : "-my-1 ml-3",
           // With a description
           "group-data-described/banner:col-start-2 group-data-described/banner:row-start-3 group-data-described/banner:my-0 group-data-described/banner:ml-0",
-          compact
-            ? "group-data-described/banner:mt-1.5"
-            : "group-data-described/banner:mt-2",
+          compact ? "group-data-described/banner:mt-1.5" : "group-data-described/banner:mt-2",
           // Narrow banner
           "@max-sm/banner:col-start-2 @max-sm/banner:row-start-3 @max-sm/banner:my-0 @max-sm/banner:ml-0",
           compact ? "@max-sm/banner:mt-1.5" : "@max-sm/banner:mt-2",
-          className
+          className,
         )}
         {...props}
       />
     );
-  }
+  },
 );
 
 BannerActions.displayName = "BannerActions";

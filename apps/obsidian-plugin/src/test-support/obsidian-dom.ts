@@ -1,12 +1,15 @@
 // jsdom returns the tag-specific HTML element, but lib.dom types createElementNS
 // as HTMLElement for every XHTML tag.
-function htmlElement<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K): HTMLElementTagNameMap[K];
+function htmlElement<K extends keyof HTMLElementTagNameMap>(
+  doc: Document,
+  tag: K,
+): HTMLElementTagNameMap[K];
 function htmlElement(doc: Document, tag: keyof HTMLElementTagNameMap): HTMLElement {
   return doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
 }
 
 function options(info?: DomElementInfo | string): DomElementInfo {
-  return typeof info === "string" ? { cls: info } : info ?? {};
+  return typeof info === "string" ? { cls: info } : (info ?? {});
 }
 
 // Implement the subset of Obsidian's DOM helpers used by the plugin UI tests.

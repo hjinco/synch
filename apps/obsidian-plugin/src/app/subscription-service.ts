@@ -24,14 +24,17 @@ export class SynchSubscriptionService {
   };
 
   private readonly cache = new ContextRequestCache({
-    getContextKey: () => JSON.stringify([
-      this.deps.getApiBaseUrl(),
-      this.deps.getAuthSessionToken(),
-      this.deps.hasAuthenticatedSession(),
-      this.deps.getOrganizationId?.(),
-    ]),
+    getContextKey: () =>
+      JSON.stringify([
+        this.deps.getApiBaseUrl(),
+        this.deps.getAuthSessionToken(),
+        this.deps.hasAuthenticatedSession(),
+        this.deps.getOrganizationId?.(),
+      ]),
     intervalMs: SUBSCRIPTION_STATUS_CHECK_INTERVAL_MS,
-    onInvalidate: () => { this.subscriptionStatus = { state: "idle" }; },
+    onInvalidate: () => {
+      this.subscriptionStatus = { state: "idle" };
+    },
     onSettled: () => this.deps.refreshUi(),
   });
 
@@ -81,15 +84,10 @@ export class SynchSubscriptionService {
   }
 
   private openBillingWebPage(page: BillingWebPage): void {
-    const url = buildBillingWebPageUrl(
-      this.deps.getApiBaseUrl(),
-      page,
-      getSynchLocale(),
-    );
+    const url = buildBillingWebPageUrl(this.deps.getApiBaseUrl(), page, getSynchLocale());
     const scopedUrl = new URL(url);
     const organizationId = this.deps.getOrganizationId?.();
-    if (organizationId)
-      scopedUrl.searchParams.set("organizationId", organizationId);
+    if (organizationId) scopedUrl.searchParams.set("organizationId", organizationId);
     openExternalUrl(scopedUrl.toString());
   }
 

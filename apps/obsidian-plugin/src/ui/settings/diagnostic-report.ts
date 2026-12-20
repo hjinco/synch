@@ -1,10 +1,14 @@
 import { Notice, Setting } from "obsidian";
 
-export function addReportArea(container: HTMLElement, text: string, rows = 20): HTMLTextAreaElement {
+export function addReportArea(
+  container: HTMLElement,
+  text: string,
+  rows = 20,
+): HTMLTextAreaElement {
   const setting = new Setting(container);
   setting.settingEl.addClass("synch-diagnostics-log-setting");
   let area!: HTMLTextAreaElement;
-  setting.addTextArea(component => {
+  setting.addTextArea((component) => {
     component.setValue(text);
     area = component.inputEl;
     area.readOnly = true;
@@ -15,7 +19,9 @@ export function addReportArea(container: HTMLElement, text: string, rows = 20): 
 }
 
 export async function copyReport(
-  text: string, area: HTMLTextAreaElement, messages: { copied: string; copyFailed: string },
+  text: string,
+  area: HTMLTextAreaElement,
+  messages: { copied: string; copyFailed: string },
 ): Promise<void> {
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {

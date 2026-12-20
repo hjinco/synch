@@ -1,4 +1,8 @@
-import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-runtime/rules";
+import type {
+  SyncConflictPolicy,
+  SyncFileRules,
+  VaultConfigSyncRules,
+} from "@synch/sync-runtime/rules";
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import type { AuthReadiness } from "@synch/sync-client/auth";
 import type {
@@ -69,10 +73,7 @@ export interface SynchSettingsController {
   updateApiBaseUrl(value: string): Promise<void>;
   getSyncFileRules(): SyncFileRules;
   getVaultConfigSyncRules(): VaultConfigSyncRules;
-  updateSyncFileRule<K extends keyof SyncFileRules>(
-    key: K,
-    value: SyncFileRules[K],
-  ): Promise<void>;
+  updateSyncFileRule<K extends keyof SyncFileRules>(key: K, value: SyncFileRules[K]): Promise<void>;
   updateExcludedFolders(paths: string[]): Promise<void>;
   listSelectableExcludedFolderPaths(): string[];
   updateIncludedHiddenFolders(paths: string[]): Promise<void>;

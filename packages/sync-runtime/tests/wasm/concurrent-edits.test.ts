@@ -22,19 +22,31 @@ import { getLocalStateById, getRemoteStateById } from "../support/entries";
 const encode = (value: string) => new TextEncoder().encode(value);
 
 async function fixture(options: { remote?: string; path?: string; remotePath?: string } = {}) {
-  const { remote = "Remote title\n\noriginal line\n", path = "note.md", remotePath = path } = options;
+  const {
+    remote = "Remote title\n\noriginal line\n",
+    path = "note.md",
+    remotePath = path,
+  } = options;
   const base = "Title\n\noriginal line\n";
   const local = "Title\n\nlocal line\n";
   const store = createTestSyncStore();
   const adapter = createVaultAdapter({ [path]: base });
   const contentRuntime = createTestContentRuntime();
-  const deps = { contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY };
+  const deps = {
+    contentRuntime,
+    getSyncStore: () => store,
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+  };
   await store.upsertEntry(
     syncedEntry({ entryId: "note", path, revision: 2, blobId: "base", hash: await hashText(base) }),
   );
   await store.putBlob({
-    blobId: "base", hash: await hashText(base), encryptedBytes: await encryptTestBlob("base", encode(base)),
-    role: "remote", refEntryId: "note", cachedAt: 1,
+    blobId: "base",
+    hash: await hashText(base),
+    encryptedBytes: await encryptTestBlob("base", encode(base)),
+    role: "remote",
+    refEntryId: "note",
+    cachedAt: 1,
   });
   const commit = await remoteCommit({
     cursor: 90,
@@ -44,7 +56,9 @@ async function fixture(options: { remote?: string; path?: string; remotePath?: s
     path: remotePath,
     text: remote,
   });
-  const blobClient = createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encode(remote)) } });
+  const blobClient = createBlobClient({
+    blobs: { remote: await encryptTestBlob("remote", encode(remote)) },
+  });
   const createPull = (overrides: Partial<PullDeps> = {}) =>
     testPull({
       ...deps,
@@ -75,14 +89,22 @@ async function fixture(options: { remote?: string; path?: string; remotePath?: s
   };
 }
 
-async function expectMerged(test: Awaited<ReturnType<typeof fixture>>, body = "Remote title\n\nlocal line\n") {
+async function expectMerged(
+  test: Awaited<ReturnType<typeof fixture>>,
+  body = "Remote title\n\nlocal line\n",
+) {
   expect(test.adapter.text("note.md")).toBe(body);
   expect((await getRemoteStateById(test.store, "note"))?.revision).toBe(3);
   const pending = await test.store.getDirtyEntryMutation("note");
   expect(pending).toMatchObject({ baseRevision: 3, hash: await hashText(body) });
-  expect(await decryptSyncMetadata(TEST_VAULT_KEY, pending!.encryptedMetadata, {
-    entryId: "note", revision: 4, op: "upsert", blobId: pending!.blobId,
-  })).toEqual({ path: "note.md", hash: await hashText(body) });
+  expect(
+    await decryptSyncMetadata(TEST_VAULT_KEY, pending!.encryptedMetadata, {
+      entryId: "note",
+      revision: 4,
+      op: "upsert",
+      blobId: pending!.blobId,
+    }),
+  ).toEqual({ path: "note.md", hash: await hashText(body) });
 }
 
 describe("local edits overlapping remote sync", () => {
@@ -96,10 +118,10 @@ describe("local edits overlapping remote sync", () => {
     const pull = test.createPull({
       vaultAdapter: {
         ...adapter,
-        statKind: path => adapter.statKind(disk(path)),
-        exists: path => adapter.exists(disk(path)),
-        readBytes: path => adapter.readBytes(disk(path)),
-        getFileSize: path => adapter.getFileSize(disk(path)),
+        statKind: (path) => adapter.statKind(disk(path)),
+        exists: (path) => adapter.exists(disk(path)),
+        readBytes: (path) => adapter.readBytes(disk(path)),
+        getFileSize: (path) => adapter.getFileSize(disk(path)),
         areSameFilePaths: async (a, b) => disk(a) === disk(b),
         isOnlyChild,
         async writeText(path, body) {
@@ -111,7 +133,9 @@ describe("local edits overlapping remote sync", () => {
     await expect(pull.pullOnce(test.session())).rejects.toThrow("interrupted write");
     expect(isOnlyChild).toHaveBeenCalledWith(source);
     expect(await store.fileWriteJournal.get("note")).toMatchObject({
-      kind: "download", path: destination, localPath: source,
+      kind: "download",
+      path: destination,
+      localPath: source,
     });
     await pull.recoverPendingWrites();
     expect(await getLocalStateById(store, "note")).toMatchObject({ path: source });
@@ -125,7 +149,9 @@ describe("local edits overlapping remote sync", () => {
       blobClient: test.blobClient,
       getSyncToken: async () => createToken(),
       vaultKey: TEST_VAULT_KEY,
-      getRemoteVaultKey() { return this.vaultKey; },
+      getRemoteVaultKey() {
+        return this.vaultKey;
+      },
     };
     await test.adapter.writeText("note.md", test.local);
     await testPull(host).pullOnce(test.session());
@@ -141,26 +167,37 @@ describe("local edits overlapping remote sync", () => {
     const intent = (await test.store.fileWriteJournal.get("note"))!;
     if (intent.kind === "download") throw new Error("Expected a text merge");
     const staged = intent.staged!;
-    expect(new TextDecoder().decode(await decryptSyncBlob(TEST_VAULT_KEY,
-      decodeBase64(staged.sourceCiphertext), { blobId: staged.sourceBlobId }))).toBe(test.local);
-    expect(new TextDecoder().decode(await decryptSyncBlob(TEST_VAULT_KEY,
-      decodeBase64(staged.mergedCiphertext), { blobId: intent.mutation.blobId }))).toBe(merged);
+    expect(
+      new TextDecoder().decode(
+        await decryptSyncBlob(TEST_VAULT_KEY, decodeBase64(staged.sourceCiphertext), {
+          blobId: staged.sourceBlobId,
+        }),
+      ),
+    ).toBe(test.local);
+    expect(
+      new TextDecoder().decode(
+        await decryptSyncBlob(TEST_VAULT_KEY, decodeBase64(staged.mergedCiphertext), {
+          blobId: intent.mutation.blobId,
+        }),
+      ),
+    ).toBe(merged);
     expect(JSON.stringify(intent)).not.toContain("local line");
 
     const discardStagedWrite = vi.fn(async (_id: string) => {});
     let copyOperation: string | undefined;
-    const restart = () => test.createPull({
-      vaultAdapter: {
-        ...test.adapter,
-        async writeBytesIfAbsent(path, bytes, operationId) {
-          if (await test.adapter.exists(path)) return false;
-          await test.adapter.writeBinary(path, bytes);
-          copyOperation = operationId;
-          throw new Error("interrupted copy");
+    const restart = () =>
+      test.createPull({
+        vaultAdapter: {
+          ...test.adapter,
+          async writeBytesIfAbsent(path, bytes, operationId) {
+            if (await test.adapter.exists(path)) return false;
+            await test.adapter.writeBinary(path, bytes);
+            copyOperation = operationId;
+            throw new Error("interrupted copy");
+          },
+          discardStagedWrite,
         },
-        discardStagedWrite,
-      },
-    });
+      });
     await expect(restart().pullOnce(test.session())).rejects.toThrow("interrupted copy");
     expect(copyOperation).toEqual(expect.any(String));
     await restart().pullOnce(test.session());
@@ -171,10 +208,7 @@ describe("local edits overlapping remote sync", () => {
     expect(await test.store.fileWriteJournal.listEntryIds()).toEqual([]);
   });
 
-  async function interruptMergeWrite(
-    test: Awaited<ReturnType<typeof fixture>>,
-    merged: string,
-  ) {
+  async function interruptMergeWrite(test: Awaited<ReturnType<typeof fixture>>, merged: string) {
     await test.recordEdit();
     const partial = encode(merged).slice(0, 2);
     vi.spyOn(test.adapter, "writeText").mockImplementationOnce(async (path) => {

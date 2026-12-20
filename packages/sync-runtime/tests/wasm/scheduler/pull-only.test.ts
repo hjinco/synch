@@ -2,10 +2,13 @@ import { describe, expect, vi } from "bun:test";
 import { createRealtimeClient, it, observeSessions } from "./helpers";
 
 describe("SyncRuntime pull-only", () => {
-  it("passes the stored cursor and vault to the host and closes the pull-only socket", async ({ store, sync }) => {
+  it("passes the stored cursor and vault to the host and closes the pull-only socket", async ({
+    store,
+    sync,
+  }) => {
     await store.setCursor(4);
 
-    const { realtimeClient, sessions } = observeSessions(session => {
+    const { realtimeClient, sessions } = observeSessions((session) => {
       vi.spyOn(session, "listEntryStates");
       vi.spyOn(session, "commitMutations");
     }, 7);
@@ -25,7 +28,10 @@ describe("SyncRuntime pull-only", () => {
     expect(sessions[0].close).toHaveBeenCalledOnce();
   });
 
-  it("rejects incomplete host reads and preserves the original store error on retry", async ({ store, sync }) => {
+  it("rejects incomplete host reads and preserves the original store error on retry", async ({
+    store,
+    sync,
+  }) => {
     const runtime = await sync.create();
     const failure = new Error("store unavailable");
     vi.spyOn(store, "readEntries").mockResolvedValueOnce([[]]).mockRejectedValueOnce(failure);
@@ -40,7 +46,7 @@ describe("SyncRuntime pull-only", () => {
   it("preserves the JS session error from the opening callback", async ({ sync }) => {
     const error = new Error("session failed");
     const runtime = await sync.create({
-      realtimeClient: createRealtimeClient(callbacks => callbacks.onError(error)),
+      realtimeClient: createRealtimeClient((callbacks) => callbacks.onError(error)),
     });
     await expect(runtime.pullOnlyOnce()).rejects.toBe(error);
   });

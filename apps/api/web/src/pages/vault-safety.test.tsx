@@ -34,10 +34,7 @@ describe("vault safety", () => {
       wrap: { ciphertext: "encrypted" },
     };
     const rawKey = new Uint8Array([1, 2, 3]);
-    let finish!: (value: {
-      envelope: typeof envelope;
-      remoteVaultKey: Uint8Array;
-    }) => void;
+    let finish!: (value: { envelope: typeof envelope; remoteVaultKey: Uint8Array }) => void;
     cryptoMock.createPasswordWrappedRemoteVaultKey.mockReturnValue(
       new Promise((resolve) => {
         finish = resolve;
@@ -56,27 +53,18 @@ describe("vault safety", () => {
     );
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Vault name"), "Vault");
-    await user.type(
-      screen.getByLabelText("Vault password"),
-      "secret-vault-passphrase",
-    );
-    await user.type(
-      screen.getByLabelText("Confirm vault password"),
-      "secret-vault-passphrase",
-    );
+    await user.type(screen.getByLabelText("Vault password"), "secret-vault-passphrase");
+    await user.type(screen.getByLabelText("Confirm vault password"), "secret-vault-passphrase");
     await user.click(screen.getByRole("button", { name: "Create vault" }));
     expect(
-      (screen.getByRole("button", { name: "Creating..." }) as HTMLButtonElement)
-        .disabled,
+      (screen.getByRole("button", { name: "Creating..." }) as HTMLButtonElement).disabled,
     ).toBe(true);
     fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
     await user.keyboard("{Escape}");
     expect(close).not.toHaveBeenCalled();
     await act(async () => finish({ envelope, remoteVaultKey: rawKey }));
     await waitFor(() => expect(success).toHaveBeenCalledWith("Vault"));
-    expect(
-      cryptoMock.createPasswordWrappedRemoteVaultKey,
-    ).toHaveBeenCalledTimes(1);
+    expect(cryptoMock.createPasswordWrappedRemoteVaultKey).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(jsonBody(fetchMock.mock.calls[0][1]?.body)).toEqual({
       name: "Vault",
@@ -96,57 +84,60 @@ describe("vault safety", () => {
     );
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Vault name"), "Vault");
-    await user.type(
-      screen.getByLabelText("Vault password"),
-      "correct-passphrase",
-    );
-    await user.type(
-      screen.getByLabelText("Confirm vault password"),
-      "different-passphrase",
-    );
+    await user.type(screen.getByLabelText("Vault password"), "correct-passphrase");
+    await user.type(screen.getByLabelText("Confirm vault password"), "different-passphrase");
     await user.click(screen.getByRole("button", { name: "Create vault" }));
     await screen.findByText("Passwords do not match.");
-    expect(
-      cryptoMock.createPasswordWrappedRemoteVaultKey,
-    ).not.toHaveBeenCalled();
+    expect(cryptoMock.createPasswordWrappedRemoteVaultKey).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it.each(["deleted", "failed", "running", "queued"])("requires the exact vault name and reports the deletion result (%s)", async (result) => {
-    fetchMock
-      .mockResolvedValueOnce(json({ message: "Try again" }, 503))
-      .mockResolvedValueOnce(json({ vault: { deletionStatus: result } }, result === "deleted" ? 200 : 202));
-    const success = vi.fn();
-    render(
-      <DeleteVaultDialog
-        vault={{
-          id: "vault-1",
-          name: "My Vault",
-          organizationId: "org-1",
-          createdAt: "2026-01-01",
-        }}
-        t={await translator("vaults", "en")}
-        onClose={() => {}}
-        onSuccess={success}
-      />,
-    );
-    const button = screen.getByRole("button", {
-      name: "Delete permanently",
-    }) as HTMLButtonElement;
-    const input = screen.getByLabelText("Type the vault name to confirm");
-    const user = userEvent.setup();
-    await user.type(input, "My vault");
-    expect(button.disabled).toBe(true);
-    await user.clear(input);
-    await user.type(input, "My Vault");
-    await user.click(button);
-    await screen.findByText("Try again");
-    expect(button.disabled).toBe(false);
-    expect(success).not.toHaveBeenCalled();
-    await user.click(button);
-    await waitFor(() => expect(success).toHaveBeenCalledWith("My Vault", result));
-  });
+  it.each(["deleted", "failed", "running", "queued"])(
+    "requires the exact vault name and reports the deletion result (%s)",
+    async (result) => {
+      fetchMock
+        .mockResolvedValueOnce(json({ message: "Try again" }, 503))
+        .mockResolvedValueOnce(
+          json({ vault: { deletionStatus: result } }, result === "deleted" ? 200 : 202),
+        );
+      const success = vi.fn();
+      render(
+        <DeleteVaultDialog
+          vault={{
+            id: "vault-1",
+            name: "My Vault",
+            organizationId: "org-1",
+            createdAt: "2026-01-01",
+          }}
+          t={await translator("vaults", "en")}
+          onClose={() => {}}
+          onSuccess={success}
+        />,
+      );
+      const button = screen.getByRole("button", {
+        name: "Delete permanently",
+      }) as HTMLButtonElement;
+      const input = screen.getByLabelText("Type the vault name to confirm");
+      const user = userEvent.setup();
+      await user.type(input, "My vault");
+      expect(button.disabled).toBe(true);
+      await user.clear(input);
+      await user.type(input, "My Vault");
+      await user.click(button);
+      await screen.findByText("Try again");
+      expect(button.disabled).toBe(false);
+      expect(success).not.toHaveBeenCalled();
+      await user.click(button);
+      await waitFor(() => expect(success).toHaveBeenCalledWith("My Vault", result));
+    },
+  );
   it("shows completion when a retry removes a deleting vault", async () => {
-    const pending = { id: "v1", name: "Notes", organizationId: organization.id, createdAt: "2026-01-01", deletionStatus: "failed" };
+    const pending = {
+      id: "v1",
+      name: "Notes",
+      organizationId: organization.id,
+      createdAt: "2026-01-01",
+      deletionStatus: "failed",
+    };
     let vaults = [pending];
     fetchMock.mockImplementation(async (input) => {
       const url = requestUrl(input);
@@ -154,7 +145,14 @@ describe("vault safety", () => {
       if (url === "/v1/organizations") return json({ organizations: [organization] });
       return json({ vaults });
     });
-    render(<VaultsPage organizationId={organization.id} openOrganization={vi.fn()} t={await translator("vaults", "en")} locale="en" />);
+    render(
+      <VaultsPage
+        organizationId={organization.id}
+        openOrganization={vi.fn()}
+        t={await translator("vaults", "en")}
+        locale="en"
+      />,
+    );
     await screen.findByText("Notes");
     vaults = [];
     fireEvent.focus(window);
@@ -201,12 +199,20 @@ describe("vault safety", () => {
     await userEvent.click(queuedActions);
     expect(queuedActions.getAttribute("aria-expanded") === "true").toBe(false);
     await userEvent.click(screen.getByRole("button", { name: "Owner" }));
-    expect((await screen.findByRole("menuitemradio", { name: organization.name })).getAttribute("aria-checked")).toBe("true");
+    expect(
+      (await screen.findByRole("menuitemradio", { name: organization.name })).getAttribute(
+        "aria-checked",
+      ),
+    ).toBe("true");
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
     await userEvent.click(screen.getByRole("menuitemradio", { name: other.name }));
     const actions = await screen.findByLabelText("Actions for Other organization");
     expect(screen.queryByText("Visible")).toBeNull();
-    expect(fetchMock.mock.calls.some(([url]) => requestUrl(url).startsWith("/v1/vaults?organizationId=org-2&"))).toBe(true);
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        requestUrl(url).startsWith("/v1/vaults?organizationId=org-2&"),
+      ),
+    ).toBe(true);
     await userEvent.click(actions);
     await userEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     await screen.findByRole("dialog");
@@ -220,16 +226,22 @@ describe("vault safety", () => {
     await waitFor(() => expect(actions.getAttribute("aria-expanded")).toBe("false"));
     await waitFor(() => expect(document.activeElement).toBe(actions));
     cryptoMock.createPasswordWrappedRemoteVaultKey.mockResolvedValue({
-      envelope: { version: 1 }, remoteVaultKey: new Uint8Array([1, 2, 3]),
+      envelope: { version: 1 },
+      remoteVaultKey: new Uint8Array([1, 2, 3]),
     });
     await userEvent.click(screen.getByRole("button", { name: "Create vault" }));
     const dialog = within(screen.getByRole("dialog"));
     await userEvent.type(dialog.getByLabelText("Vault name"), "New team vault");
     await userEvent.type(dialog.getByLabelText("Vault password"), "secret-vault-passphrase");
-    await userEvent.type(dialog.getByLabelText("Confirm vault password"), "secret-vault-passphrase");
+    await userEvent.type(
+      dialog.getByLabelText("Confirm vault password"),
+      "secret-vault-passphrase",
+    );
     await userEvent.click(dialog.getByRole("button", { name: "Create vault" }));
     await waitFor(() => {
-      const creation = fetchMock.mock.calls.find(([url, init]) => url === "/v1/vaults" && init?.method === "POST");
+      const creation = fetchMock.mock.calls.find(
+        ([url, init]) => url === "/v1/vaults" && init?.method === "POST",
+      );
       expect(creation).toBeTruthy();
       expect(jsonBody(creation![1]?.body).organizationId).toBe("org-2");
     });

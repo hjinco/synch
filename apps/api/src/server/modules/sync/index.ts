@@ -2,9 +2,9 @@ export { JoseSyncTokenCodec } from "./access/codec";
 export { mapSyncAccessApplicationError } from "./access/error-mapper";
 export { syncAccessPublicError } from "./access/errors";
 export {
-	createRequestTokenVerifier,
-	readSyncTokenFromRequest,
-	selectSyncWebSocketProtocol,
+  createRequestTokenVerifier,
+  readSyncTokenFromRequest,
+  selectSyncWebSocketProtocol,
 } from "./access/request-auth";
 export { registerSyncAccessRoutes } from "./access/routes";
 export { IssueSyncTokenService, VerifySyncTokenService } from "./access/service";
@@ -33,10 +33,10 @@ export { readBlockBatch } from "./v3/block-batch";
 export { emptyBody } from "./v3/request";
 export type { UploadSource } from "./v3/upload-source";
 export type {
-	ClientControlMessage,
-	ClientSocketMessage,
-	CommitMutationsMessage,
-	CommitMutationPayload,
+  ClientControlMessage,
+  ClientSocketMessage,
+  CommitMutationsMessage,
+  CommitMutationPayload,
 } from "./websocket/requests";
 export type { ServerControlMessage } from "./websocket/responses";
 export { SocketBroadcaster } from "./websocket/socket-broadcaster";

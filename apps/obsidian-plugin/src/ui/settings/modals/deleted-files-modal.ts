@@ -33,16 +33,9 @@ export class DeletedFilesModal extends Modal {
         before: SynchDeletedFileCursor | null,
         limit: number,
       ) => Promise<SynchDeletedFilesPage>;
-      previewDeletedFile: (
-        entryId: string,
-        fallbackPath: string,
-      ) => Promise<SynchVersionPreview>;
-      restoreDeletedFiles: (
-        files: SynchDeletedFile[],
-      ) => Promise<SynchDeletedFilesRestoreResult>;
-      purgeDeletedFiles: (
-        files: SynchDeletedFile[],
-      ) => Promise<SynchDeletedFilesPurgeResult>;
+      previewDeletedFile: (entryId: string, fallbackPath: string) => Promise<SynchVersionPreview>;
+      restoreDeletedFiles: (files: SynchDeletedFile[]) => Promise<SynchDeletedFilesRestoreResult>;
+      purgeDeletedFiles: (files: SynchDeletedFile[]) => Promise<SynchDeletedFilesPurgeResult>;
     },
   ) {
     super(app);
@@ -67,20 +60,14 @@ export class DeletedFilesModal extends Modal {
     await this.loadDeletedFilesPage(this.nextBefore);
   }
 
-  private async loadDeletedFilesPage(
-    before: SynchDeletedFileCursor | null,
-  ): Promise<void> {
+  private async loadDeletedFilesPage(before: SynchDeletedFileCursor | null): Promise<void> {
     this.loading = true;
     this.error = null;
     this.render();
 
     try {
-      const page = await this.options.listDeletedFiles(
-        before,
-        DELETED_FILES_PAGE_SIZE,
-      );
-      this.deletedFiles =
-        before === null ? page.files : [...this.deletedFiles, ...page.files];
+      const page = await this.options.listDeletedFiles(before, DELETED_FILES_PAGE_SIZE);
+      this.deletedFiles = before === null ? page.files : [...this.deletedFiles, ...page.files];
       this.hasMore = page.hasMore;
       this.nextBefore = page.nextBefore;
       for (const entryId of this.selectedEntryIds) {
@@ -146,9 +133,7 @@ export class DeletedFilesModal extends Modal {
                   if (this.selectedEntryIds.has(file.entryId)) {
                     continue;
                   }
-                  if (
-                    this.selectedEntryIds.size >= MAX_DELETED_FILES_RESTORE_SELECTION
-                  ) {
+                  if (this.selectedEntryIds.size >= MAX_DELETED_FILES_RESTORE_SELECTION) {
                     this.showRestoreSelectionLimitNotice();
                     break;
                   }
@@ -181,13 +166,11 @@ export class DeletedFilesModal extends Modal {
     } else {
       for (const file of this.deletedFiles) {
         const previewing = this.previewingEntryId === file.entryId;
-        const setting = new Setting(listEl)
-          .setName(file.path)
-          .setDesc(
-            t("deleted.deletedAt", {
-              deletedAt: formatDeletedFileTimestamp(file.deletedAt),
-            }),
-          );
+        const setting = new Setting(listEl).setName(file.path).setDesc(
+          t("deleted.deletedAt", {
+            deletedAt: formatDeletedFileTimestamp(file.deletedAt),
+          }),
+        );
         setting.addButton((button) => {
           button
             .setButtonText(previewing ? t("preview.loading") : t("preview"))
@@ -202,15 +185,11 @@ export class DeletedFilesModal extends Modal {
             .setValue(selected)
             .setDisabled(
               this.loading ||
-                (!selected &&
-                  this.selectedEntryIds.size >=
-                    MAX_DELETED_FILES_RESTORE_SELECTION),
+                (!selected && this.selectedEntryIds.size >= MAX_DELETED_FILES_RESTORE_SELECTION),
             )
             .onChange((value) => {
               if (value) {
-                if (
-                  this.selectedEntryIds.size >= MAX_DELETED_FILES_RESTORE_SELECTION
-                ) {
+                if (this.selectedEntryIds.size >= MAX_DELETED_FILES_RESTORE_SELECTION) {
                   this.showRestoreSelectionLimitNotice();
                   this.render();
                   return;
@@ -239,9 +218,12 @@ export class DeletedFilesModal extends Modal {
 
     const selectedCount = this.selectedEntryIds.size;
     const actions = new Setting(footerEl).addButton((button) =>
-      button.setButtonText(t("refresh")).setDisabled(this.loading).onClick(() => {
-        void this.loadDeletedFiles();
-      }),
+      button
+        .setButtonText(t("refresh"))
+        .setDisabled(this.loading)
+        .onClick(() => {
+          void this.loadDeletedFiles();
+        }),
     );
     actions.settingEl.addClass("synch-deleted-files-actions");
     actions
@@ -304,9 +286,7 @@ export class DeletedFilesModal extends Modal {
 
     // A file may disappear from the refreshed list after server acceptance.
     // Keep its selected path with the local installation error.
-    const failures = new Map(
-      result.failures.map(({ entryId, message }) => [entryId, message]),
-    );
+    const failures = new Map(result.failures.map(({ entryId, message }) => [entryId, message]));
     const restoreErrors: string[] = [];
     for (const file of selectedFiles) {
       const reason = failures.get(file.entryId);
@@ -360,9 +340,7 @@ export class DeletedFilesModal extends Modal {
       return;
     }
 
-    const failedEntryIds = new Set(
-      result.failures.map((failure) => failure.entryId),
-    );
+    const failedEntryIds = new Set(result.failures.map((failure) => failure.entryId));
     for (const file of selectedFiles) {
       if (!failedEntryIds.has(file.entryId)) {
         this.selectedEntryIds.delete(file.entryId);
@@ -380,9 +358,7 @@ export class DeletedFilesModal extends Modal {
   }
 
   private showRestoreSelectionLimitNotice(): void {
-    new Notice(
-      t("deleted.restoreLimit", { count: MAX_DELETED_FILES_RESTORE_SELECTION }),
-    );
+    new Notice(t("deleted.restoreLimit", { count: MAX_DELETED_FILES_RESTORE_SELECTION }));
   }
 
   private async previewDeletedFile(file: SynchDeletedFile): Promise<void> {

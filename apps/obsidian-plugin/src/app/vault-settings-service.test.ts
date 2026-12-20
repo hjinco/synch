@@ -7,14 +7,24 @@ beforeEach(() => {
   vi.restoreAllMocks();
 });
 
-const vaults = { status: 200, json: { vaults: [
-  { id: "other-vault", name: "Other", organizationId: "personal" },
-  { id: "connected", name: "Work", organizationId: "shared" },
-] } };
-const organizations = { status: 200, json: { organizations: [
-  { id: "personal", name: "Personal", role: "owner" },
-  { id: "shared", name: "Shared", role: "member" },
-] } };
+const vaults = {
+  status: 200,
+  json: {
+    vaults: [
+      { id: "other-vault", name: "Other", organizationId: "personal" },
+      { id: "connected", name: "Work", organizationId: "shared" },
+    ],
+  },
+};
+const organizations = {
+  status: 200,
+  json: {
+    organizations: [
+      { id: "personal", name: "Personal", role: "owner" },
+      { id: "shared", name: "Shared", role: "member" },
+    ],
+  },
+};
 
 function fixture() {
   const context = {
@@ -64,22 +74,27 @@ it("fetches both lists in parallel, shares pending requests, and caches only the
   expect(refreshUi).toHaveBeenCalledTimes(1);
 });
 
-it.each(["token", "base", "vaultId"] as const)("discards late responses after a change in %s", async (key) => {
-  const response = Promise.withResolvers<unknown>();
-  mockLists(vaults, response.promise);
-  const { service, context, refreshUi } = fixture();
-  const pending = service.ensureVaultSettings();
-  context[key] = "other";
-  response.resolve(organizations);
-  await pending;
-  expect(service.getOrganizationRole()).toBeNull();
-  expect(service.getVaultName()).toBeUndefined();
-  expect(service.getOrganizationId()).toBeUndefined();
-  expect(refreshUi).not.toHaveBeenCalled();
-});
+it.each(["token", "base", "vaultId"] as const)(
+  "discards late responses after a change in %s",
+  async (key) => {
+    const response = Promise.withResolvers<unknown>();
+    mockLists(vaults, response.promise);
+    const { service, context, refreshUi } = fixture();
+    const pending = service.ensureVaultSettings();
+    context[key] = "other";
+    response.resolve(organizations);
+    await pending;
+    expect(service.getOrganizationRole()).toBeNull();
+    expect(service.getVaultName()).toBeUndefined();
+    expect(service.getOrganizationId()).toBeUndefined();
+    expect(refreshUi).not.toHaveBeenCalled();
+  },
+);
 
 it("hides management when role lookup fails and throttles retries", async () => {
-  const request = vi.fn(async () => { throw new Error("offline"); });
+  const request = vi.fn(async () => {
+    throw new Error("offline");
+  });
   setRequestUrlMock(request);
   const { service } = fixture();
   await service.ensureVaultSettings();
@@ -109,18 +124,21 @@ it("clears settings immediately on vault changes, disconnection, and sign-out", 
   expect(request).toHaveBeenCalledTimes(4);
 });
 
-it.each([404, 401, 403, 503])("distinguishes an unavailable organization API from HTTP %s", async (status) => {
-  const request = mockLists(vaults, { status, json: {} });
-  const { service, context } = fixture();
-  await service.ensureVaultSettings();
-  await service.ensureVaultSettings();
-  expect(service.getOrganizationRole()).toBeNull();
-  expect(service.isOrganizationRoleApiUnavailable()).toBe(status === 404);
-  expect(request).toHaveBeenCalledTimes(2);
+it.each([404, 401, 403, 503])(
+  "distinguishes an unavailable organization API from HTTP %s",
+  async (status) => {
+    const request = mockLists(vaults, { status, json: {} });
+    const { service, context } = fixture();
+    await service.ensureVaultSettings();
+    await service.ensureVaultSettings();
+    expect(service.getOrganizationRole()).toBeNull();
+    expect(service.isOrganizationRoleApiUnavailable()).toBe(status === 404);
+    expect(request).toHaveBeenCalledTimes(2);
 
-  context.token = "other-account";
-  expect(service.isOrganizationRoleApiUnavailable()).toBe(false);
-});
+    context.token = "other-account";
+    expect(service.isOrganizationRoleApiUnavailable()).toBe(false);
+  },
+);
 
 it("does not infer legacy management from a missing vault or failed vault lookup", async () => {
   const { service, context } = fixture();
@@ -136,7 +154,9 @@ it("does not infer legacy management from a missing vault or failed vault lookup
 
 it("clears the unavailable API state after a successful retry", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
-  onTestFinished(() => { now.mockRestore(); });
+  onTestFinished(() => {
+    now.mockRestore();
+  });
   mockLists(vaults, { status: 404, json: {} });
   const { service } = fixture();
   await service.ensureVaultSettings();

@@ -1,5 +1,15 @@
 import { constants } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DataAdapter, Stat } from "obsidian";
@@ -15,7 +25,12 @@ async function diskAdapter() {
   const info = async (name: string): Promise<Stat | null> => {
     try {
       const s = await stat(file(name));
-      return { type: s.isDirectory() ? "folder" : "file", size: s.size, ctime: s.ctimeMs, mtime: s.mtimeMs };
+      return {
+        type: s.isDirectory() ? "folder" : "file",
+        size: s.size,
+        ctime: s.ctimeMs,
+        mtime: s.mtimeMs,
+      };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
@@ -24,13 +39,15 @@ async function diskAdapter() {
   const adapter = createTestPlugin().app.vault.adapter;
   Object.assign(adapter, {
     stat: info,
-    exists: async name => (await info(name)) !== null,
-    mkdir: async name => { await mkdir(file(name)); },
-    readBinary: async name => Uint8Array.from(await readFile(file(name))).buffer,
+    exists: async (name) => (await info(name)) !== null,
+    mkdir: async (name) => {
+      await mkdir(file(name));
+    },
+    readBinary: async (name) => Uint8Array.from(await readFile(file(name))).buffer,
     writeBinary: (name, bytes) => writeFile(file(name), new Uint8Array(bytes)),
     copy: (from, to) => copyFile(file(from), file(to), constants.COPYFILE_EXCL),
     rename: (from, to) => rename(file(from), file(to)),
-    remove: name => rm(file(name)),
+    remove: (name) => rm(file(name)),
   } satisfies Partial<DataAdapter>);
   return { adapter, file };
 }
@@ -45,9 +62,13 @@ describe("on-device attachment checks", () => {
     const run = checkReplacements(adapter);
     expect(checkReplacements(adapter)).toBe(run);
     const results = await run;
-    expect(results.map(r => r.actual)).toEqual(["protected", "incoming", "original", "edited"]);
+    expect(results.map((r) => r.actual)).toEqual(["protected", "incoming", "original", "edited"]);
     expect(move).toHaveBeenCalledTimes(3);
-    expect(move.mock.calls.every(([from, to]) => from.startsWith(PROBES + "/live/") && to.startsWith(PROBES + "/"))).toBe(true);
+    expect(
+      move.mock.calls.every(
+        ([from, to]) => from.startsWith(PROBES + "/live/") && to.startsWith(PROBES + "/"),
+      ),
+    ).toBe(true);
     expect(await readFile(file(existing), "utf8")).toBe("untouched");
     expect((await readdir(file(PROBES))).sort()).toEqual(["live", "pre-existing.bin"]);
     expect(await readdir(file(PROBES + "/live"))).toEqual([]);
@@ -57,7 +78,7 @@ describe("on-device attachment checks", () => {
     const { adapter, file } = await diskAdapter();
     await writeFile(file(".synch"), "untouched");
     const results = await checkReplacements(adapter);
-    expect(results.every(r => r.actual === "error" && r.code === "INVALID_DIRECTORY")).toBe(true);
+    expect(results.every((r) => r.actual === "error" && r.code === "INVALID_DIRECTORY")).toBe(true);
     expect(await readFile(file(".synch"), "utf8")).toBe("untouched");
   });
 
@@ -73,7 +94,12 @@ describe("on-device attachment checks", () => {
       await adapter.writeBinary(to, Uint8Array.of(42).buffer);
     });
     const results = await checkReplacements(adapter);
-    expect(results[1]).toMatchObject({ check: "install", expected: "incoming", actual: "duplicate", step: "rename" });
+    expect(results[1]).toMatchObject({
+      check: "install",
+      expected: "incoming",
+      actual: "duplicate",
+      step: "rename",
+    });
     expect(new Uint8Array(await adapter.readBinary(changed))).toEqual(Uint8Array.of(42));
     expect(load).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
@@ -81,10 +107,17 @@ describe("on-device attachment checks", () => {
 
   it("reports failed cleanup and still cleans the other scratch files", async () => {
     const adapter = createTestPlugin().app.vault.adapter;
-    vi.spyOn(adapter, "remove").mockRejectedValueOnce(Object.assign(new Error("read-only"), { code: "EROFS" }));
+    vi.spyOn(adapter, "remove").mockRejectedValueOnce(
+      Object.assign(new Error("read-only"), { code: "EROFS" }),
+    );
     const results = await checkReplacements(adapter);
-    expect(results[0]).toMatchObject({ check: "collision", actual: "error", step: "cleanup", code: "EROFS" });
-    expect(results.slice(1).every(r => r.expected === r.actual)).toBe(true);
+    expect(results[0]).toMatchObject({
+      check: "collision",
+      actual: "error",
+      step: "cleanup",
+      code: "EROFS",
+    });
+    expect(results.slice(1).every((r) => r.expected === r.actual)).toBe(true);
     expect((await adapter.list(PROBES)).files).toEqual([]);
     expect((await adapter.list(PROBES + "/live")).files).toHaveLength(1);
   });

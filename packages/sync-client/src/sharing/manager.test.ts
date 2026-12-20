@@ -57,13 +57,9 @@ describe("recipient key verification", () => {
       read: async () => saved,
       write: async () => {},
     });
-    await expect(manager.recipientVerificationCode("vault")).rejects.toThrow(
-      "does not match",
-    );
+    await expect(manager.recipientVerificationCode("vault")).rejects.toThrow("does not match");
     saved = null;
-    await expect(manager.recipientVerificationCode("vault")).rejects.toThrow(
-      "this device",
-    );
+    await expect(manager.recipientVerificationCode("vault")).rejects.toThrow("this device");
     expect(client.getRequest).toHaveBeenCalledTimes(1);
   });
 });

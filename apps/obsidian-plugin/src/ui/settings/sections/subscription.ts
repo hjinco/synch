@@ -10,9 +10,7 @@ export function populateSubscriptionSetting(
   refresh: RefreshSettings,
 ): void {
   const status = controller.getSubscriptionStatus();
-  setting
-    .setName(t("subscription.label"))
-    .setDesc(formatSubscriptionDescription(status));
+  setting.setName(t("subscription.label")).setDesc(formatSubscriptionDescription(status));
 
   if (status.state === "failed") {
     setting.addButton((button) =>
@@ -44,9 +42,7 @@ export function populateSubscriptionSetting(
   );
 }
 
-function formatSubscriptionDescription(
-  status: SynchSubscriptionStatus,
-): string {
+function formatSubscriptionDescription(status: SynchSubscriptionStatus): string {
   if (status.state === "idle" || status.state === "checking") {
     return t("subscription.checking");
   }

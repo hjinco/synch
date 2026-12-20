@@ -22,10 +22,16 @@ describe("SyncVaultEventHandler", () => {
     plugin.registerEvent = mock.registerEvent;
     const readiness = new VaultEventReadiness(plugin);
     const vaultAdapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
-    const handleLocalChange = vi.fn<SyncChangeSourceContext["handleLocalChange"]>(async () => "queued");
+    const handleLocalChange = vi.fn<SyncChangeSourceContext["handleLocalChange"]>(
+      async () => "queued",
+    );
     const onError = vi.fn();
     new SyncVaultEventHandler({
-      plugin, readiness, vaultAdapter, handleLocalChange, onError,
+      plugin,
+      readiness,
+      vaultAdapter,
+      handleLocalChange,
+      onError,
       hasActiveRemoteVaultSession: () => true,
     }).register();
     const file = createFile("a.png");
@@ -36,7 +42,15 @@ describe("SyncVaultEventHandler", () => {
     await vaultAdapter.writeBinary(file.path, before);
     callbacks.rename?.(hidden, file.path);
     callbacks.delete?.(file);
-    expect(await vaultAdapter.replaceAttachment(id, file.path, await hashBytes(before), await hashBytes(after), after)).toBe(true);
+    expect(
+      await vaultAdapter.replaceAttachment(
+        id,
+        file.path,
+        await hashBytes(before),
+        await hashBytes(after),
+        after,
+      ),
+    ).toBe(true);
     await readiness.activate(new AbortController().signal);
     await vaultAdapter.finishReplacement(id);
     callbacks.rename?.(hidden, file.path);
@@ -51,7 +65,10 @@ describe("SyncVaultEventHandler", () => {
     const exists = vi.spyOn(plugin.app.vault.adapter, "exists");
     callbacks.delete?.(file);
     callbacks.create?.(createFile(file.path));
-    expect(handleLocalChange.mock.calls.map(([event]) => event.operation)).toEqual(["watch", "create"]);
+    expect(handleLocalChange.mock.calls.map(([event]) => event.operation)).toEqual([
+      "watch",
+      "create",
+    ]);
     expect(exists).not.toHaveBeenCalled();
     const [deleted] = handleLocalChange.mock.calls[0];
     if (deleted.operation !== "watch") throw new Error("Expected deferred delete");
@@ -67,9 +84,13 @@ describe("SyncVaultEventHandler", () => {
     await readiness.activate(signal.signal);
     const vaultAdapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
     const readFile = vi.spyOn(vaultAdapter, "readFile").mockResolvedValue(new Uint8Array());
-    const handleLocalChange = vi.fn<SyncChangeSourceContext["handleLocalChange"]>(async () => "queued");
+    const handleLocalChange = vi.fn<SyncChangeSourceContext["handleLocalChange"]>(
+      async () => "queued",
+    );
     new SyncVaultEventHandler({
-      readiness, plugin, handleLocalChange,
+      readiness,
+      plugin,
+      handleLocalChange,
       vaultAdapter,
       hasActiveRemoteVaultSession: () => true,
       onError: vi.fn(),
@@ -103,7 +124,10 @@ describe("SyncVaultEventHandler", () => {
     const handleLocalChange = vi.fn().mockResolvedValue("queued");
     let connected = false;
     new SyncVaultEventHandler({
-      plugin, readiness, vaultAdapter, handleLocalChange,
+      plugin,
+      readiness,
+      vaultAdapter,
+      handleLocalChange,
       hasActiveRemoteVaultSession: () => connected,
       onError: vi.fn(),
     }).register();
@@ -121,7 +145,9 @@ describe("SyncVaultEventHandler", () => {
     expect(rules).toHaveBeenCalledOnce();
     expect(filter).toHaveBeenCalledWith([".hidden/old.md", "note.md"]);
     expect(handleLocalChange.mock.calls[0][0]).toMatchObject({
-      operation: "rename", fromIncluded: false, file: expect.anything(),
+      operation: "rename",
+      fromIncluded: false,
+      file: expect.anything(),
     });
   });
 
@@ -137,12 +163,16 @@ describe("SyncVaultEventHandler", () => {
     const file = createFile(then);
     plugin.app.vault.getAbstractFileByPath = () => file;
     const vaultAdapter = new ObsidianSyncVaultAdapter(plugin, () => ({
-      ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["hidden"],
+      ...DEFAULT_SYNC_FILE_RULES,
+      excludedFolders: ["hidden"],
     }));
     const filter = vi.spyOn(vaultAdapter, "filterSyncPaths");
     const handleLocalChange = vi.fn().mockResolvedValue("queued");
     new SyncVaultEventHandler({
-      plugin, readiness, vaultAdapter, handleLocalChange,
+      plugin,
+      readiness,
+      vaultAdapter,
+      handleLocalChange,
       hasActiveRemoteVaultSession: () => true,
       onError: vi.fn(),
     }).register();
@@ -151,7 +181,9 @@ describe("SyncVaultEventHandler", () => {
     await readiness.activate(new AbortController().signal);
     expect(filter).toHaveBeenCalledWith(["old.md", then]);
     expect(handleLocalChange.mock.calls[0][0]).toMatchObject({
-      path: then, fromIncluded: true, file: included ? expect.anything() : null,
+      path: then,
+      fromIncluded: true,
+      file: included ? expect.anything() : null,
     });
   });
 
@@ -177,7 +209,11 @@ describe("SyncVaultEventHandler", () => {
     callbacks.rename?.(original, "original.md");
     await readiness.activate(new AbortController().signal);
     expect(handleLocalChange.mock.calls[0][0]).toEqual({
-      operation: "rename", oldPath: "original.md", path: "moved.md", fromIncluded: true, file: null,
+      operation: "rename",
+      oldPath: "original.md",
+      path: "moved.md",
+      fromIncluded: true,
+      file: null,
     });
     expect(readFile).not.toHaveBeenCalled();
   });
@@ -209,7 +245,8 @@ describe("SyncVaultEventHandler", () => {
       readiness,
       plugin,
       vaultAdapter: new ObsidianSyncVaultAdapter(plugin, () => ({
-        ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Skip"],
+        ...DEFAULT_SYNC_FILE_RULES,
+        excludedFolders: ["Skip"],
       })),
       handleLocalChange,
       hasActiveRemoteVaultSession: () => true,
@@ -227,9 +264,7 @@ describe("SyncVaultEventHandler", () => {
   });
 });
 
-function createPlugin(
-  callbacks: Partial<Record<VaultEventName, VaultEventCallback>>,
-): Plugin {
+function createPlugin(callbacks: Partial<Record<VaultEventName, VaultEventCallback>>): Plugin {
   return {
     registerEvent: vi.fn(),
     app: {

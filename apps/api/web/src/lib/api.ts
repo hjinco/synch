@@ -28,11 +28,7 @@ async function readJson(response: Response): Promise<unknown> {
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
-export function responseError(
-  value: unknown,
-  fallback: string,
-  status: number,
-): ApiError {
+export function responseError(value: unknown, fallback: string, status: number): ApiError {
   if (!record(value)) return new ApiError(fallback, status);
   const candidates = [
     value.message,
@@ -73,17 +69,16 @@ export async function request<T>(
   });
   const value = await readJson(response);
   options.signal?.throwIfAborted();
-  if (!response.ok || (options.expectedStatus !== undefined && response.status !== options.expectedStatus)) {
-    if (response.status === 401 && options.redirectUnauthorized !== false)
-      signIn(getLocale());
+  if (
+    !response.ok ||
+    (options.expectedStatus !== undefined && response.status !== options.expectedStatus)
+  ) {
+    if (response.status === 401 && options.redirectUnauthorized !== false) signIn(getLocale());
     throw responseError(value, options.fallback, response.status);
   }
   return value as T;
 }
-export async function getSession(
-  fallback: string,
-  signal?: AbortSignal,
-): Promise<Session | null> {
+export async function getSession(fallback: string, signal?: AbortSignal): Promise<Session | null> {
   try {
     return await request<Session | null>("/v1/auth/get-session", {
       fallback,
@@ -91,8 +86,7 @@ export async function getSession(
       redirectUnauthorized: false,
     });
   } catch (error) {
-    if (error instanceof ApiError && [401, 403].includes(error.status))
-      return null;
+    if (error instanceof ApiError && [401, 403].includes(error.status)) return null;
     throw error;
   }
 }

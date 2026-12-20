@@ -1,4 +1,8 @@
-import type { DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor } from "@synch/sync-runtime";
+import type {
+  DeletedEntryPageCursor,
+  EntryVersion,
+  EntryVersionPageCursor,
+} from "@synch/sync-runtime";
 
 export interface RestoreEntryVersionPayload {
   entryId: string;

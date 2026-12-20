@@ -3,23 +3,10 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { AppLink } from "@/components/app-link";
 import { useEffect, useState } from "react";
-import {
-  Brand,
-  BusyButton,
-  LoadingSkeleton,
-  Status,
-  type StatusValue,
-} from "../components/common";
+import { Brand, BusyButton, LoadingSkeleton, Status, type StatusValue } from "../components/common";
 import { ManagementHeader } from "../components/management-header";
 import { VaultIcon } from "../components/vault-icon";
-import {
-  ApiError,
-  errorMessage,
-  getSession,
-  request,
-  signOut,
-  type User,
-} from "../lib/api";
+import { ApiError, errorMessage, getSession, request, signOut, type User } from "../lib/api";
 import { localUrl, signIn } from "../lib/navigation";
 import { cn } from "@/lib/utils";
 import { fontWeights } from "@/lib/font-weight";
@@ -52,9 +39,7 @@ function statusBadgeColor(status: InvitationStatus) {
 
 export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
   const shape = useShape();
-  const [id] = useState(() =>
-    new URLSearchParams(location.search).get("invitationId"),
-  );
+  const [id] = useState(() => new URLSearchParams(location.search).get("invitationId"));
   const [user, setUser] = useState<User | null>(null);
   const [invitation, setInvitation] = useState<InvitationDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -169,11 +154,7 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
       <ManagementHeader title={t("title")} />
 
       <div className="grid max-w-2xl gap-3">
-        {loading ? (
-          <LoadingSkeleton rows={2} />
-        ) : (
-          <Status {...status} />
-        )}
+        {loading ? <LoadingSkeleton rows={2} /> : <Status {...status} />}
 
         {invitation && (
           <section id="detail" className="grid gap-3 border-t border-border pt-3">
@@ -187,10 +168,7 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
               >
                 {invitation.organizationName}
               </h2>
-              <Badge
-                variant="dot"
-                color={statusBadgeColor(invitation.status)}
-              >
+              <Badge variant="dot" color={statusBadgeColor(invitation.status)}>
                 {t(invitation.status)}
               </Badge>
             </div>
@@ -256,11 +234,7 @@ export function InvitationsPage({ t, locale }: PageProps<"invitations">) {
 
             {invitation.status === "accepted" && (
               <div className="flex items-center border-t border-border/60 pt-4">
-                <Button
-                  variant="primary"
-                  trailingIcon={ArrowUpRight}
-                  asChild
-                >
+                <Button variant="primary" trailingIcon={ArrowUpRight} asChild>
                   <AppLink
                     href={localUrl("/organizations", locale, {
                       organizationId: invitation.organizationId,

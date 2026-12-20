@@ -7,7 +7,10 @@ import frames from "../../../fixtures/realtime.json";
 import { createTestSyncStore } from "../../../support/memory/in-memory-sync-store";
 import { testPlatform } from "../../../support/platform";
 import { createSyncEngine } from "@synch/sync-runtime/testing";
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../../../src/transport/realtime/contracts";
+import {
+  SyncRealtimeConnectionError,
+  SyncRealtimeError,
+} from "../../../../src/transport/realtime/contracts";
 import {
   MockWebSocket,
   openRealtimeSession,
@@ -41,7 +44,9 @@ describe("SyncRealtimeClient connection health", () => {
   it("rejects an offline deployment lookup if the server changes during the read", async () => {
     let base = "https://example.org";
     const readDeployment = vi.fn(async () => "v2" as const);
-    const io = socketIO(testPlatform({ getApiBaseUrl: () => base, readDeployment }), { openSession: vi.fn() });
+    const io = socketIO(testPlatform({ getApiBaseUrl: () => base, readDeployment }), {
+      openSession: vi.fn(),
+    });
     expect(await io.localDeployment()).toEqual(["example.org", "v2"]);
     const pending = io.localDeployment();
     base = "https://api.synch.run";
@@ -57,9 +62,12 @@ describe("SyncRealtimeClient connection health", () => {
     await runtime.startAutoSync();
     sockets[0]!.emit("close", { code: 4406, reason: "" });
     await vi.advanceTimersByTimeAsync(120_000);
-    expect(onSyncTerminalStop).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      type: "update_required", error: expect.objectContaining({ code: "update_required" }),
-    }));
+    expect(onSyncTerminalStop).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "update_required",
+        error: expect.objectContaining({ code: "update_required" }),
+      }),
+    );
     expect(sockets).toHaveLength(1);
     await store.close();
   });
@@ -74,17 +82,24 @@ describe("SyncRealtimeClient connection health", () => {
     await expect(pending).rejects.toMatchObject({ code: "detach_failed" });
     expect(socket.closed).toBe(false);
     session.setPresenceWatch(["entry-1"]);
-    expect(socket.sentMessageAt(3)).toMatchObject({ type: "watch_presence", entryIds: ["entry-1"] });
+    expect(socket.sentMessageAt(3)).toMatchObject({
+      type: "watch_presence",
+      entryIds: ["entry-1"],
+    });
     session.stopAutoSync();
   });
 
   it("renews in place while a request and presence subscription are active", async () => {
     vi.useFakeTimers();
     const token = { vaultId: "vault-1", localVaultId: "local", expiresAt: 100, token: "fresh" };
-    const getSyncToken = vi.fn(async () => token).mockResolvedValueOnce({ ...token, token: "initial" });
+    const getSyncToken = vi
+      .fn(async () => token)
+      .mockResolvedValueOnce({ ...token, token: "initial" });
     const onPresenceCleared = vi.fn();
     const { socket, session, states, errors } = await openRealtimeSession({
-      getSyncToken, reauthenticateAfterMs: 840_000, callbacks: { onPresenceCleared },
+      getSyncToken,
+      reauthenticateAfterMs: 840_000,
+      callbacks: { onPresenceCleared },
     });
     const initialStates = [...states];
     await vi.advanceTimersByTimeAsync(839_999);
@@ -94,11 +109,22 @@ describe("SyncRealtimeClient connection health", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(getSyncToken).toHaveBeenLastCalledWith({ forceRefresh: true });
     const renewal = socket.sentMessageAt(2);
-    expect(renewal).toEqual({ type: "reauthenticate", requestId: expect.any(String), token: "fresh" });
-    socket.emitMessage({ type: "reauthenticated", requestId: renewal.requestId, reauthenticateAfterMs: 810_000 });
+    expect(renewal).toEqual({
+      type: "reauthenticate",
+      requestId: expect.any(String),
+      token: "fresh",
+    });
+    socket.emitMessage({
+      type: "reauthenticated",
+      requestId: renewal.requestId,
+      reauthenticateAfterMs: 810_000,
+    });
     socket.emitMessage({ type: "presence_cleared", presenceId: "peer" });
     expect(onPresenceCleared).toHaveBeenCalledOnce();
-    socket.emitMessage({ type: "local_vault_detached", requestId: socket.sentMessageAt(1).requestId });
+    socket.emitMessage({
+      type: "local_vault_detached",
+      requestId: socket.sentMessageAt(1).requestId,
+    });
     await expect(pending).resolves.toBeUndefined();
     await vi.advanceTimersByTimeAsync(810_000);
     expect(socket.sentMessageAt(3).type).toBe("reauthenticate");
@@ -113,12 +139,21 @@ describe("SyncRealtimeClient connection health", () => {
     vi.useFakeTimers();
     const token = { vaultId: "vault-1", localVaultId: "local", expiresAt: 100, token: "fresh" };
     let release!: (value: typeof token) => void;
-    const getSyncToken = vi.fn(async () => token)
+    const getSyncToken = vi
+      .fn(async () => token)
       .mockResolvedValueOnce(token)
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce({ ...token, localVaultId: "other" })
-      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
-    const { socket, session, errors } = await openRealtimeSession({ getSyncToken, reauthenticateAfterMs: 5000 });
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+    const { socket, session, errors } = await openRealtimeSession({
+      getSyncToken,
+      reauthenticateAfterMs: 5000,
+    });
     await vi.advanceTimersByTimeAsync(15_000);
     expect(getSyncToken).toHaveBeenCalledTimes(4);
     expect(socket.closed).toBe(false);
@@ -134,16 +169,28 @@ describe("SyncRealtimeClient connection health", () => {
     vi.useFakeTimers();
     const token = { vaultId: "vault-1", localVaultId: "local", expiresAt: 100, token: "fresh" };
     let release!: (value: typeof token) => void;
-    const getSyncToken = vi.fn(async () => token)
+    const getSyncToken = vi
+      .fn(async () => token)
       .mockResolvedValueOnce(token)
-      .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
     const { socket, session } = await openRealtimeSession({
-      getSyncToken, reauthenticateAfterMs: 5000, clientOptions: { requestTimeoutMs: 100 },
+      getSyncToken,
+      reauthenticateAfterMs: 5000,
+      clientOptions: { requestTimeoutMs: 100 },
     });
     await vi.advanceTimersByTimeAsync(10_100);
     const renewal = socket.sentMessageAt(1);
     expect(renewal).toMatchObject({ type: "reauthenticate", token: "fresh" });
-    socket.emitMessage({ type: "reauthenticated", requestId: renewal.requestId, reauthenticateAfterMs: 840_000 });
+    socket.emitMessage({
+      type: "reauthenticated",
+      requestId: renewal.requestId,
+      reauthenticateAfterMs: 840_000,
+    });
     release({ ...token, token: "stale" });
     await vi.advanceTimersByTimeAsync(5000);
     expect(socket.sent).toHaveLength(2);
@@ -161,11 +208,18 @@ describe("SyncRealtimeClient connection health", () => {
     });
     const store = createTestSyncStore();
     await store.setCursor(frames.hello.lastKnownCursor);
-    const runtime = createSyncEngine(testPlatform({
-      createWebSocket: create,
-      getApiBaseUrl: () => frames.apiBaseUrl,
-      getSyncToken: async () => ({ vaultId: frames.vaultId, token: frames.token, expiresAt: 100, localVaultId: "local" }),
-    }));
+    const runtime = createSyncEngine(
+      testPlatform({
+        createWebSocket: create,
+        getApiBaseUrl: () => frames.apiBaseUrl,
+        getSyncToken: async () => ({
+          vaultId: frames.vaultId,
+          token: frames.token,
+          expiresAt: 100,
+          localVaultId: "local",
+        }),
+      }),
+    );
     await runtime.attachVault(store, "vault-1");
     const opening = runtime.startAutoSync();
     await created.promise;
@@ -185,9 +239,12 @@ describe("SyncRealtimeClient connection health", () => {
     vi.useFakeTimers();
     const { socket, session } = await openRealtimeSession();
     const send = socket.send.bind(socket);
-    socket.send = data => {
+    socket.send = (data) => {
       send(data);
-      socket.emitMessage({ type: "local_vault_detached", requestId: socket.sentMessageAt(1).requestId });
+      socket.emitMessage({
+        type: "local_vault_detached",
+        requestId: socket.sentMessageAt(1).requestId,
+      });
     };
     await expect(session.detachLocalVaultFromServer()).resolves.toBeUndefined();
     expect(socket.sentMessageAt(1)).toMatchObject({ type: "detach_local_vault" });
@@ -202,21 +259,27 @@ describe("SyncRealtimeClient connection health", () => {
       callbacks: { onPresenceCleared: () => session.stopAutoSync() },
     });
     socket.send = () => socket.emitMessage({ type: "presence_cleared", presenceId: "peer" });
-    await expect(session.detachLocalVaultFromServer()).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
+    await expect(session.detachLocalVaultFromServer()).rejects.toBeInstanceOf(
+      SyncRealtimeConnectionError,
+    );
     expect(vi.getTimerCount()).toBe(0);
     session.notifyLocalChange();
     expect(session.hasInFlightSyncWork()).toBe(false);
   });
 
-  it.each(["connecting", "open"] as const)("preserves a replacement close before hello while %s", async phase => {
-    const socket = new MockWebSocket();
-    const { errors, states } = await openRealtimeSession({
-      socket, closeBeforeHello: { phase, code: 4409, reason: "replaced" },
-    });
-    expect(errors[0]).toMatchObject({ code: "local_vault_replaced" });
-    expect(states).not.toContain("live");
-    expect(socket.sent).toEqual([]);
-  });
+  it.each(["connecting", "open"] as const)(
+    "preserves a replacement close before hello while %s",
+    async (phase) => {
+      const socket = new MockWebSocket();
+      const { errors, states } = await openRealtimeSession({
+        socket,
+        closeBeforeHello: { phase, code: 4409, reason: "replaced" },
+      });
+      expect(errors[0]).toMatchObject({ code: "local_vault_replaced" });
+      expect(states).not.toContain("live");
+      expect(socket.sent).toEqual([]);
+    },
+  );
 
   it("keeps the server close code when a session error interrupts a heartbeat", async () => {
     vi.useFakeTimers();
@@ -228,7 +291,11 @@ describe("SyncRealtimeClient connection health", () => {
     await vi.advanceTimersByTimeAsync(10);
     const pending = session.detachLocalVaultFromServer();
     await waitForSentMessage(socket, 2);
-    socket.emitMessage({ type: "session_error", code: "local_vault_replaced", message: "replaced" });
+    socket.emitMessage({
+      type: "session_error",
+      code: "local_vault_replaced",
+      message: "replaced",
+    });
     await expect(pending).rejects.toMatchObject({ code: "local_vault_replaced" });
     socket.emit("close", { code: 4409, reason: "replaced" });
     expect(onError).toHaveBeenCalledOnce();
@@ -300,18 +367,25 @@ describe("SyncRealtimeClient connection health", () => {
     const store = createTestSyncStore();
     const errors = vi.fn();
     const sockets: MockWebSocket[] = [];
-    const runtime = createSyncEngine(testPlatform({
-      onSyncError: errors,
-      createWebSocket() {
-        const socket = new MockWebSocket();
-        sockets.push(socket);
-        socket.onSend = frame => {
-          if (frame.type === "hello") socket.emitMessage({ type: "session_error", code: "hello_failed", message: "try again" });
-        };
-        queueMicrotask(() => socket.emit("open", undefined));
-        return socket;
-      },
-    }));
+    const runtime = createSyncEngine(
+      testPlatform({
+        onSyncError: errors,
+        createWebSocket() {
+          const socket = new MockWebSocket();
+          sockets.push(socket);
+          socket.onSend = (frame) => {
+            if (frame.type === "hello")
+              socket.emitMessage({
+                type: "session_error",
+                code: "hello_failed",
+                message: "try again",
+              });
+          };
+          queueMicrotask(() => socket.emit("open", undefined));
+          return socket;
+        },
+      }),
+    );
     try {
       await runtime.attachVault(store, "vault-1");
       await runtime.startAutoSync();

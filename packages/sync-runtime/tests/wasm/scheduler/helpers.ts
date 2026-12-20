@@ -47,7 +47,7 @@ export const it = storeTest.extend<{ sync: ReturnType<typeof autoSyncFixture> }>
     try {
       await use(autoSyncFixture(store, (loop) => loops.push(loop)));
     } finally {
-      await Promise.all(loops.map(loop => loop.dispose()));
+      await Promise.all(loops.map((loop) => loop.dispose()));
     }
   },
 });

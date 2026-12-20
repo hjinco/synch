@@ -18,16 +18,18 @@ describe("formatSynchErrorNotice", () => {
       [{ kind: "password_mismatch" }, "vault.passwordMismatch"],
       [invalidPassword, "vault.passwordTooWeak"],
     ] as const) {
-      const notice = formatSynchErrorNotice(new RemoteVaultInputError(issue), "error.vaultCreation");
-      expect(notice).toBe(t("error.detail", { context: t("error.vaultCreation"), message: t(key) }));
+      const notice = formatSynchErrorNotice(
+        new RemoteVaultInputError(issue),
+        "error.vaultCreation",
+      );
+      expect(notice).toBe(
+        t("error.detail", { context: t("error.vaultCreation"), message: t(key) }),
+      );
     }
   });
 
   it("passes other errors through to the shared formatter", () => {
-    const passedThrough = formatSynchErrorNotice(
-      new Error("boom"),
-      "error.vaultCreation",
-    );
+    const passedThrough = formatSynchErrorNotice(new Error("boom"), "error.vaultCreation");
     expect(passedThrough).toBe(
       t("error.detail", {
         context: t("error.vaultCreation"),

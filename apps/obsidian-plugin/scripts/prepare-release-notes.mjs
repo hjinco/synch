@@ -73,13 +73,7 @@ async function annotateReleaseNoteBullets(noteSource, blameByLine, repositoryUrl
   return annotatedLines.join("\n");
 }
 
-function formatChangesetAttribution({
-  sha,
-  repositoryUrl,
-  githubLogin,
-  gitAuthor,
-  pullRequest,
-}) {
+function formatChangesetAttribution({ sha, repositoryUrl, githubLogin, gitAuthor, pullRequest }) {
   const parts = [];
 
   if (pullRequest) {

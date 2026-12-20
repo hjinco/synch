@@ -1,6 +1,11 @@
 import { App } from "obsidian";
 import { beforeEach, expect, it, vi } from "bun:test";
-import type { RemoteVaultSession, SharingManager, SharingVault, VaultKeyRequest } from "@synch/sync-client/remote";
+import type {
+  RemoteVaultSession,
+  SharingManager,
+  SharingVault,
+  VaultKeyRequest,
+} from "@synch/sync-client/remote";
 import {
   buttonTexts,
   findLatestButton,
@@ -15,14 +20,27 @@ import { SharingModal } from "./sharing-modal";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const request: VaultKeyRequest = {
-  id: "request", vaultId: "vault", userId: "me", accessVersion: 1,
-  publicKey: "server-key", purpose: "enrollment", status: "approved",
-  envelopeJson: null, approvedBy: "admin", createdAt: 1, expiresAt: 2,
+  id: "request",
+  vaultId: "vault",
+  userId: "me",
+  accessVersion: 1,
+  publicKey: "server-key",
+  purpose: "enrollment",
+  status: "approved",
+  envelopeJson: null,
+  approvedBy: "admin",
+  createdAt: 1,
+  expiresAt: 2,
 };
 function setup(connected = false) {
   const vault: SharingVault = {
-    id: "vault", name: "test", personal: false, canManage: true,
-    status: "active", shared: true, members: [],
+    id: "vault",
+    name: "test",
+    personal: false,
+    canManage: true,
+    status: "active",
+    shared: true,
+    members: [],
   };
   const organization = { name: "Team", sharing: { enabled: true }, vaults: [vault] };
   const manager = {
@@ -35,7 +53,19 @@ function setup(connected = false) {
     recipientVerificationCode: vi.fn(async () => "verified-local-code"),
     approve: vi.fn(async () => {}),
   };
-  const modal = new SharingModal(new App(), manager as unknown as SharingManager, () => connected ? { summary: { vaultId: vault.id }, remoteVaultKey: new Uint8Array(32) } as RemoteVaultSession : null, () => true, vi.fn());
+  const modal = new SharingModal(
+    new App(),
+    manager as unknown as SharingManager,
+    () =>
+      connected
+        ? ({
+            summary: { vaultId: vault.id },
+            remoteVaultKey: new Uint8Array(32),
+          } as RemoteVaultSession)
+        : null,
+    () => true,
+    vi.fn(),
+  );
   return { organization, manager, modal };
 }
 beforeEach(resetObsidianMocks);
@@ -44,7 +74,12 @@ it("shows approval and refresh spinners until their requests complete", async ()
   const { manager, modal } = setup(true);
   manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending" }]);
   let finishApproval!: () => void;
-  manager.approve.mockImplementation(() => new Promise((resolve) => { finishApproval = resolve; }));
+  manager.approve.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishApproval = resolve;
+      }),
+  );
   modal.open();
   await tick();
   const approve = findLatestButton(t("sharing.approve"))!;
@@ -54,15 +89,20 @@ it("shows approval and refresh spinners until their requests complete", async ()
   expect(approve.buttonEl.ariaBusy).toBe("true");
   expect(getNotices()).toHaveLength(0);
   let finishRefresh!: () => void;
-  manager.client.organizations.mockImplementation(() => new Promise((resolve) => {
-    finishRefresh = () => resolve([]);
-  }));
+  manager.client.organizations.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishRefresh = () => resolve([]);
+      }),
+  );
   finishApproval();
   await tick();
-  expect(getNotices()).toEqual([{
-    message: t("sharing.approved", { member: "member", vault: "test" }),
-    timeout: 6000,
-  }]);
+  expect(getNotices()).toEqual([
+    {
+      message: t("sharing.approved", { member: "member", vault: "test" }),
+      timeout: 6000,
+    },
+  ]);
   const refresh = findLatestButton(t("sharing.refresh"))!;
   expect(refresh.disabled).toBe(true);
   expect(refresh.buttonEl.classes).toContain("mod-loading");
@@ -94,7 +134,7 @@ it("shows connection status and an empty state without tabs", async () => {
   await tick();
   expect(getCreatedElementTexts()).toContain(t("sharing.noRequests"));
   expect(getCreatedElementTexts()).toContain(t("sharing.notConnected"));
-  const tabs = getCreatedElements().filter(element => element.attributes.role === "tab");
+  const tabs = getCreatedElements().filter((element) => element.attributes.role === "tab");
   expect(tabs).toHaveLength(0);
 });
 
@@ -114,7 +154,7 @@ it("keeps member approval available to connected administrators", async () => {
   manager.client.requests.mockResolvedValue([{ ...request, userId: "member", status: "pending" }]);
   modal.open();
   await tick();
-  expect(getTextComponents().map(input => input.placeholder)).toEqual([t("sharing.code")]);
+  expect(getTextComponents().map((input) => input.placeholder)).toEqual([t("sharing.code")]);
   expect(buttonTexts()).toContain(t("sharing.approve"));
   expect(getCreatedElementTexts()).not.toContain(t("sharing.noRequests"));
 });

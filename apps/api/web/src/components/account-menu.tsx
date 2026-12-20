@@ -1,11 +1,6 @@
 import type { OrganizationSummary } from "../lib/organizations";
 import { LogOut01, Trash01 } from "@untitledui/icons";
-import {
-  DropdownMenu,
-  DropdownContent,
-  DropdownTrigger,
-  DropdownLabel,
-} from "./ui/dropdown";
+import { DropdownMenu, DropdownContent, DropdownTrigger, DropdownLabel } from "./ui/dropdown";
 import { MenuItem } from "./ui/menu-item";
 import { Button } from "./ui/button";
 import { icons } from "../lib/icons";
@@ -32,9 +27,8 @@ export function AccountMenu({
   onDeletionOpenChange,
 }: {
   user: User;
-  t: AccountTranslator & ((
-    key: "signedIn" | "signOut" | "unableToSignOut" | "organization",
-  ) => string);
+  t: AccountTranslator &
+    ((key: "signedIn" | "signOut" | "unableToSignOut" | "organization") => string);
   locale: string;
   disabled?: boolean;
   organizations: OrganizationSummary[];
@@ -63,9 +57,7 @@ export function AccountMenu({
       await signOut(t("unableToSignOut"));
       signIn(locale);
     } catch (cause) {
-      setError(
-        cause instanceof ApiError ? cause.message : t("unableToSignOut"),
-      );
+      setError(cause instanceof ApiError ? cause.message : t("unableToSignOut"));
       setLoggingOut(false);
     }
   }
@@ -73,20 +65,15 @@ export function AccountMenu({
   const name = user.name || user.email || t("signedIn");
   const initial = Array.from(name.trim())[0]?.toLocaleUpperCase() || "?";
 
-  const choices = organizations.length === 1 && organizations[0].id === selectedId ? [] : organizations;
+  const choices =
+    organizations.length === 1 && organizations[0].id === selectedId ? [] : organizations;
   const checked = choices.findIndex((item) => item.id === selectedId);
 
   return (
     <div className="ms-auto grid min-w-0 justify-items-end gap-2">
       <DropdownMenu disabled={busy}>
         <DropdownTrigger
-          render={
-            <Button
-              variant="ghost"
-              aria-label={name}
-              trailingIcon={icons["chevron-down"]}
-            />
-          }
+          render={<Button variant="ghost" aria-label={name} trailingIcon={icons["chevron-down"]} />}
         >
           <span
             className={cn(
@@ -107,13 +94,9 @@ export function AccountMenu({
         >
           <DropdownLabel className="mb-2 grid gap-0.5">
             <span className="truncate">{name}</span>
-            {user.email && user.email !== name && (
-              <span className="truncate">{user.email}</span>
-            )}
+            {user.email && user.email !== name && <span className="truncate">{user.email}</span>}
           </DropdownLabel>
-          {choices.length > 0 && (
-            <DropdownLabel>{t("organization")}</DropdownLabel>
-          )}
+          {choices.length > 0 && <DropdownLabel>{t("organization")}</DropdownLabel>}
           {choices.map((item, index) => (
             <MenuItem
               key={item.id}
@@ -126,11 +109,7 @@ export function AccountMenu({
             />
           ))}
           {settings && (
-            <MenuItem
-              index={choices.length}
-              label={settings.label}
-              onSelect={settings.open}
-            />
+            <MenuItem index={choices.length} label={settings.label} onSelect={settings.open} />
           )}
           <MenuItem
             index={choices.length + (settings ? 1 : 0)}

@@ -7,13 +7,21 @@ import { createTestPlugin } from "./test-plugin";
 // The index and storage can change independently of a read already in flight.
 export function snapshotVault(mobile: boolean) {
   const original = { ...Platform };
-  Object.assign(Platform, { isMobile: mobile, isDesktop: !mobile, isMobileApp: mobile, isDesktopApp: !mobile });
+  Object.assign(Platform, {
+    isMobile: mobile,
+    isDesktop: !mobile,
+    isMobileApp: mobile,
+    isDesktopApp: !mobile,
+  });
   const plugin = createTestPlugin({ configDir: ".obsidian" });
   const vault = plugin.app.vault;
   const storage = vault.adapter;
   let config: ObsidianVaultConfigSource | undefined;
   const adapter = new ObsidianSyncVaultAdapter(
-    plugin, () => DEFAULT_SYNC_FILE_RULES, undefined, path => config?.isSyncablePath(path) ?? false,
+    plugin,
+    () => DEFAULT_SYNC_FILE_RULES,
+    undefined,
+    (path) => config?.isSyncablePath(path) ?? false,
   );
   const index = new Map<string, TFile>();
   let clock = 1;
@@ -26,10 +34,12 @@ export function snapshotVault(mobile: boolean) {
     index.set(path, file);
   }
   const stat = storage.stat.bind(storage);
-  storage.stat = async path => {
+  storage.stat = async (path) => {
     const current = await stat(path);
     const file = index.get(path);
-    return current && file ? { ...current, mtime: file.stat.mtime, ctime: file.stat.ctime } : current;
+    return current && file
+      ? { ...current, mtime: file.stat.mtime, ctime: file.stat.ctime }
+      : current;
   };
   vault.getFiles = () => [...index.values()];
   const reads: Array<{ api: "vault" | "adapter"; size: number }> = [];
@@ -51,25 +61,40 @@ export function snapshotVault(mobile: boolean) {
     await callback?.();
     return bytes;
   }
-  vault.readBinary = file => read("vault", file.path);
-  storage.readBinary = path => read("adapter", path);
+  vault.readBinary = (file) => read("vault", file.path);
+  storage.readBinary = (path) => read("adapter", path);
   let bypasses = 0;
   function forbidden(): never {
     bypasses++;
     throw new Error("Unexpected filesystem access");
   }
-  if (!mobile) Object.assign(storage, { getBasePath: forbidden, getFullPath: forbidden, readRange: forbidden });
+  if (!mobile)
+    Object.assign(storage, {
+      getBasePath: forbidden,
+      getFullPath: forbidden,
+      readRange: forbidden,
+    });
   Object.assign(adapter, { readBlock: forbidden });
   return {
-    plugin, adapter, reads,
+    plugin,
+    adapter,
+    reads,
     configSource(this: void, rules: () => VaultConfigSyncRules) {
       config = new ObsidianVaultConfigSource(plugin, rules);
       return config;
     },
-    get bypasses() { return bypasses; },
-    restore() { Object.assign(Platform, original); },
-    duringNextMove(callback: () => Promise<void>) { onMove = callback; },
-    duringNextRead(callback: () => Promise<void>) { onRead = callback; },
+    get bypasses() {
+      return bypasses;
+    },
+    restore() {
+      Object.assign(Platform, original);
+    },
+    duringNextMove(callback: () => Promise<void>) {
+      onMove = callback;
+    },
+    duringNextRead(callback: () => Promise<void>) {
+      onRead = callback;
+    },
     async save(path: string, bytes: Uint8Array, replace = false) {
       await adapter.writeBinary(path, bytes);
       indexFile(path, bytes.length, replace);

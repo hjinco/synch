@@ -2,15 +2,19 @@ export type Client = "node-wasm" | "rust-native";
 export const smokeIds = ["pull-notes-no-delay", "push-mixed-no-delay"];
 export type Runtime = "self-host" | "cloudflare";
 export const reconcileIds = [
-  "initial-notes-1k", "initial-notes-10k", "initial-notes-50k",
-  "initial-attachments", "initial-mixed", "reopen-unchanged-10k",
+  "initial-notes-1k",
+  "initial-notes-10k",
+  "initial-notes-50k",
+  "initial-attachments",
+  "initial-mixed",
+  "reopen-unchanged-10k",
 ] as const;
 export type ScanWidths = { hash: number; metadata: number };
 export type Scenario = {
   widths?: ScanWidths;
   id: string;
   version: 1;
-  fixture: typeof reconcileIds[number] | "bulk" | "notes" | "mixed" | "large" | "large-batch";
+  fixture: (typeof reconcileIds)[number] | "bulk" | "notes" | "mixed" | "large" | "large-batch";
   operation: "reconcile" | "pull" | "incremental" | "push";
   bandwidth?: import("./bandwidth").BandwidthStep[];
   pageDelayMs: number;
@@ -19,22 +23,59 @@ export type Scenario = {
   commitDelayMs: number;
   attachmentDelayMs: number;
 };
-const direct = { version: 1 as const, pageDelayMs: 0, downloadDelayMs: 0, uploadDelayMs: 0, commitDelayMs: 0, attachmentDelayMs: 0 };
+const direct = {
+  version: 1 as const,
+  pageDelayMs: 0,
+  downloadDelayMs: 0,
+  uploadDelayMs: 0,
+  commitDelayMs: 0,
+  attachmentDelayMs: 0,
+};
 export const scenarios: Scenario[] = [
   { ...direct, id: "initial-pull-1GiB", fixture: "bulk", operation: "pull" },
   { ...direct, id: "incremental-pull-64MiB", fixture: "bulk", operation: "incremental" },
   { ...direct, id: "queued-push-1GiB", fixture: "bulk", operation: "push" },
-  ...[0, 40, 120].map(ms => ({ ...direct, id: ms ? `pull-notes-page-${ms}ms` : "pull-notes-no-delay", fixture: "notes" as const, operation: "pull" as const, pageDelayMs: ms, downloadDelayMs: ms ? 5 : 0 })),
+  ...[0, 40, 120].map((ms) => ({
+    ...direct,
+    id: ms ? `pull-notes-page-${ms}ms` : "pull-notes-no-delay",
+    fixture: "notes" as const,
+    operation: "pull" as const,
+    pageDelayMs: ms,
+    downloadDelayMs: ms ? 5 : 0,
+  })),
   { ...direct, id: "push-mixed-no-delay", fixture: "mixed", operation: "push" },
-  { ...direct, id: "push-mixed-latency", fixture: "mixed", operation: "push", uploadDelayMs: 40, commitDelayMs: 40 },
-  { ...direct, id: "push-mixed-slow-attachment", fixture: "mixed", operation: "push", uploadDelayMs: 40, commitDelayMs: 40, attachmentDelayMs: 800 },
+  {
+    ...direct,
+    id: "push-mixed-latency",
+    fixture: "mixed",
+    operation: "push",
+    uploadDelayMs: 40,
+    commitDelayMs: 40,
+  },
+  {
+    ...direct,
+    id: "push-mixed-slow-attachment",
+    fixture: "mixed",
+    operation: "push",
+    uploadDelayMs: 40,
+    commitDelayMs: 40,
+    attachmentDelayMs: 800,
+  },
 ];
 for (const operation of ["pull", "push"] as const) {
   for (const varying of [false, true]) {
-    scenarios.push({ ...direct, id: `${operation}-mixed-bandwidth-${varying ? "drop" : "2MiB"}`,
-      fixture: "mixed", operation, uploadDelayMs: 40, downloadDelayMs: 40,
+    scenarios.push({
+      ...direct,
+      id: `${operation}-mixed-bandwidth-${varying ? "drop" : "2MiB"}`,
+      fixture: "mixed",
+      operation,
+      uploadDelayMs: 40,
+      downloadDelayMs: 40,
       bandwidth: varying
-        ? [{ afterMs: 0, bytesPerSecond: 2 * 1024 ** 2 }, { afterMs: 1_000, bytesPerSecond: 512 * 1024 }]
+        ? [
+            { afterMs: 0, bytesPerSecond: 2 * 1024 ** 2 },
+            { afterMs: 1_000, bytesPerSecond: 512 * 1024 },
+          ]
         : [{ afterMs: 0, bytesPerSecond: 2 * 1024 ** 2 }],
     });
   }
@@ -44,34 +85,63 @@ for (const fixture of ["large", "large-batch"] as const) {
     scenarios.push({ ...direct, id: `${operation}-${fixture}`, fixture, operation });
   }
 }
-export const directScenario = { ...direct, id: "setup", fixture: "notes", operation: "push" } satisfies Scenario;
+export const directScenario = {
+  ...direct,
+  id: "setup",
+  fixture: "notes",
+  operation: "push",
+} satisfies Scenario;
 export function isMemoryScenario(s: Scenario) {
   return s.fixture === "large" || s.fixture === "large-batch";
 }
 
-const reconcileScenarios: Scenario[] = reconcileIds.map(id => ({
-  ...direct, id, fixture: id, operation: "reconcile",
+const reconcileScenarios: Scenario[] = reconcileIds.map((id) => ({
+  ...direct,
+  id,
+  fixture: id,
+  operation: "reconcile",
 }));
 
 // Vary one concurrency limit at a time on the same 10k-file fixture.
 export const tuningScenarios: Scenario[] = [
-  ...[4, 8, 16, 32, 64].map(hash => ({ hash, metadata: 8 })),
-  ...[1, 2, 4, 16, 32].map(metadata => ({ hash: 8, metadata })),
-].map(widths => ({
-  ...direct, id: `tune-10k-h${widths.hash}-m${widths.metadata}`, fixture: "initial-notes-10k",
-  operation: "reconcile", widths,
+  ...[4, 8, 16, 32, 64].map((hash) => ({ hash, metadata: 8 })),
+  ...[1, 2, 4, 16, 32].map((metadata) => ({ hash: 8, metadata })),
+].map((widths) => ({
+  ...direct,
+  id: `tune-10k-h${widths.hash}-m${widths.metadata}`,
+  fixture: "initial-notes-10k",
+  operation: "reconcile",
+  widths,
 }));
 
 export function selectScenarios(suite: string, id?: string) {
-  if (suite !== "reconcile-tuning" && suite !== "reconcile" && suite !== "smoke" && suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
+  if (
+    suite !== "reconcile-tuning" &&
+    suite !== "reconcile" &&
+    suite !== "smoke" &&
+    suite !== "quick" &&
+    suite !== "full" &&
+    suite !== "bandwidth" &&
+    suite !== "memory"
+  )
+    throw new Error(`Unknown suite: ${suite}`);
   if (id) {
-    const selected = scenarios.find(s => s.id === id) ?? reconcileScenarios.find(s => s.id === id) ?? tuningScenarios.find(s => s.id === id);
+    const selected =
+      scenarios.find((s) => s.id === id) ??
+      reconcileScenarios.find((s) => s.id === id) ??
+      tuningScenarios.find((s) => s.id === id);
     if (!selected) throw new Error(`Unknown scenario: ${id}`);
     return [selected];
   }
   if (suite === "reconcile-tuning") return tuningScenarios;
   if (suite === "reconcile") return reconcileScenarios;
-  if (suite === "smoke") return scenarios.filter(s => smokeIds.includes(s.id));
+  if (suite === "smoke") return scenarios.filter((s) => smokeIds.includes(s.id));
   if (suite === "memory") return scenarios.filter(isMemoryScenario);
-  return scenarios.filter(s => !isMemoryScenario(s)).filter(s => suite === "full" || (suite === "bandwidth" ? !!s.bandwidth : s.fixture !== "bulk" && !s.bandwidth));
+  return scenarios
+    .filter((s) => !isMemoryScenario(s))
+    .filter(
+      (s) =>
+        suite === "full" ||
+        (suite === "bandwidth" ? !!s.bandwidth : s.fixture !== "bulk" && !s.bandwidth),
+    );
 }

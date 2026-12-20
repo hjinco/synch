@@ -51,11 +51,7 @@ export class SharingManager {
   async begin(vaultId: string): Promise<VaultKeyRequest> {
     const scope = this.scope(vaultId);
     let receiver = await this.secrets.read(scope);
-    if (
-      !receiver ||
-      receiver.expiresAt <= Date.now() ||
-      !isTransferPublicKey(receiver.publicKey)
-    ) {
+    if (!receiver || receiver.expiresAt <= Date.now() || !isTransferPublicKey(receiver.publicKey)) {
       receiver = {
         id: crypto.randomUUID(),
         ...createKeyTransferReceiver(),
@@ -64,17 +60,11 @@ export class SharingManager {
       // Persist before sending. A network error must not orphan the private key.
       await this.secrets.write(scope, receiver);
     }
-    const request = await this.client.start(
-      vaultId,
-      receiver.id,
-      receiver.publicKey,
-    );
+    const request = await this.client.start(vaultId, receiver.id, receiver.publicKey);
     verifyRecipient(request, vaultId, this.userId, receiver);
     if (isCanceledOrExpired(request)) {
       await this.secrets.write(scope, null);
-      throw new Error(
-        "The request expired or was canceled. Start a new request.",
-      );
+      throw new Error("The request expired or was canceled. Start a new request.");
     }
     return request;
   }
@@ -83,15 +73,11 @@ export class SharingManager {
     return this.begin(vaultId);
   }
   async verificationCode(request: VaultKeyRequest): Promise<string> {
-    return keyTransferVerificationCode(
-      request.publicKey,
-      transferContext(request),
-    );
+    return keyTransferVerificationCode(request.publicKey, transferContext(request));
   }
   async recipientVerificationCode(vaultId: string): Promise<string> {
     const request = await this.localRequest(vaultId);
-    if (!request || isCanceledOrExpired(request))
-      throw new Error(START_NEW_REQUEST);
+    if (!request || isCanceledOrExpired(request)) throw new Error(START_NEW_REQUEST);
     return this.verificationCode(request);
   }
   async approve(
@@ -117,32 +103,21 @@ export class SharingManager {
     );
     await this.client.approve(request, envelope);
   }
-  async receive(
-    vaultId: string,
-    password: string,
-    confirmPassword: string,
-  ): Promise<void> {
+  async receive(vaultId: string, password: string, confirmPassword: string): Promise<void> {
     validatePassword(password, confirmPassword);
     const scope = this.scope(vaultId);
     const receiver = await this.secrets.read(scope);
-    if (!receiver || receiver.expiresAt <= Date.now())
-      throw new Error(START_NEW_REQUEST);
+    if (!receiver || receiver.expiresAt <= Date.now()) throw new Error(START_NEW_REQUEST);
     const request = await this.client.getRequest(vaultId, receiver.id);
     verifyRecipient(request, vaultId, this.userId, receiver);
-    if (
-      request.expiresAt <= Date.now() ||
-      !["approved", "completed"].includes(request.status)
-    )
-      throw new Error(
-        "Administrator approval is still required, or the request expired.",
-      );
+    if (request.expiresAt <= Date.now() || !["approved", "completed"].includes(request.status))
+      throw new Error("Administrator approval is still required, or the request expired.");
     let key: Uint8Array;
     if (receiver.preparedEnvelope) {
-      key = await unwrapRemoteVaultKeyWithPassword(
-        password,
-        receiver.preparedEnvelope,
-        { vaultId, userId: this.userId },
-      );
+      key = await unwrapRemoteVaultKeyWithPassword(password, receiver.preparedEnvelope, {
+        vaultId,
+        userId: this.userId,
+      });
     } else {
       if (!request.envelopeJson || request.status !== "approved")
         throw new Error(START_NEW_REQUEST);
@@ -154,11 +129,9 @@ export class SharingManager {
     }
     try {
       if (!receiver.preparedEnvelope) {
-        receiver.preparedEnvelope = await wrapRemoteVaultKeyWithPassword(
-          password,
-          key,
-          { binding: { vaultId, userId: this.userId } },
-        );
+        receiver.preparedEnvelope = await wrapRemoteVaultKeyWithPassword(password, key, {
+          binding: { vaultId, userId: this.userId },
+        });
         await this.secrets.write(scope, receiver);
       }
       await this.client.complete(request, receiver.preparedEnvelope);

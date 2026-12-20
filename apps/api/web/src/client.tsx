@@ -8,6 +8,11 @@ if (auth !== undefined) {
 } else {
   const { StartClient } = await import("@tanstack/react-start/client");
   startTransition(() => {
-    hydrateRoot(document, <StrictMode><StartClient /></StrictMode>);
+    hydrateRoot(
+      document,
+      <StrictMode>
+        <StartClient />
+      </StrictMode>,
+    );
   });
 }

@@ -3,7 +3,11 @@ import type { SyncEngine } from "@synch/sync-runtime/testing";
 type AdmissionHost = Pick<SyncEngine, "enableAdmissionMetrics" | "admissionMetrics">;
 type AdmissionMetrics = NonNullable<ReturnType<SyncEngine["admissionMetrics"]>>;
 
-function copyTiming({ calls, waitMs, serviceMs }: NonNullable<AdmissionMetrics["stageTimings"]>["cpu"]) {
+function copyTiming({
+  calls,
+  waitMs,
+  serviceMs,
+}: NonNullable<AdmissionMetrics["stageTimings"]>["cpu"]) {
   return { calls, waitMs, serviceMs };
 }
 
@@ -126,9 +130,10 @@ export class SyncMetrics {
       fileAppliedP95Ms: percentile95(all),
       noteAppliedP95Ms: percentile95(notes),
       filesApplied: all.length,
-      notesAppliedBeforeAttachmentUploadCompleted: this.uploadCompletedMs === null
-        ? null
-        : notes.filter((time) => time < this.uploadCompletedMs!).length,
+      notesAppliedBeforeAttachmentUploadCompleted:
+        this.uploadCompletedMs === null
+          ? null
+          : notes.filter((time) => time < this.uploadCompletedMs!).length,
       uploadCompletedMs: this.uploadCompletedMs,
       uploadRequests: this.uploadRequests,
       uploadedBytes: this.uploadedBytes,
@@ -141,7 +146,9 @@ export class SyncMetrics {
     };
   }
 
-  private elapsed(): number { return this.now() - this.startedAt; }
+  private elapsed(): number {
+    return this.now() - this.startedAt;
+  }
   private sampleMemory(): void {
     const memory = process.memoryUsage();
     this.peakArrayBuffersBytes = Math.max(this.peakArrayBuffersBytes, memory.arrayBuffers);

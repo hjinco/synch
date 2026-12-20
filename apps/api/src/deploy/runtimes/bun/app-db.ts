@@ -4,7 +4,7 @@ import * as schema from "../../../server/db/d1";
 import type { AppDb } from "../../../server/db/client";
 
 export function createLibsqlDb(client: Client): AppDb {
-	return drizzleLibsql(client, {
-		schema,
-	});
+  return drizzleLibsql(client, {
+    schema,
+  });
 }

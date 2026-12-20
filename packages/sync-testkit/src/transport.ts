@@ -17,15 +17,22 @@ export function createTransport(hooks: TransportHooks = {}, timeoutMs = 120_000)
     async request(input) {
       await hooks.beforeRequest?.(input);
       const response = await fetch(input.url, {
-        method: input.method, headers: input.headers, body: input.body,
+        method: input.method,
+        headers: input.headers,
+        body: input.body,
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(timeoutMs)]),
       });
       const arrayBuffer = await response.arrayBuffer();
       hooks.response?.(input, response.status, arrayBuffer);
-      if (response.ok && input.url.includes("/blobs/")) return { status: response.status, arrayBuffer };
+      if (response.ok && input.url.includes("/blobs/"))
+        return { status: response.status, arrayBuffer };
       const text = new TextDecoder().decode(arrayBuffer);
       let json: unknown;
-      try { json = JSON.parse(text); } catch { /* Non-JSON errors remain readable. */ }
+      try {
+        json = JSON.parse(text);
+      } catch {
+        /* Non-JSON errors remain readable. */
+      }
       return { status: response.status, text, json, arrayBuffer };
     },
   };
@@ -35,7 +42,7 @@ export function createTransport(hooks: TransportHooks = {}, timeoutMs = 120_000)
       const socket = new WebSocket(url, protocols);
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
-      socket.on("message", bytes => {
+      socket.on("message", (bytes) => {
         if (!hooks.received) return;
         const data = Array.isArray(bytes) ? Buffer.concat(bytes) : bytes;
         hooks.received(new TextDecoder().decode(data));
@@ -47,9 +54,11 @@ export function createTransport(hooks: TransportHooks = {}, timeoutMs = 120_000)
         hooks.sent?.(text);
         const pending = hooks.beforeSend?.(text);
         if (pending) {
-          void pending.then(() => {
-            if (socket.readyState === WebSocket.OPEN) send(data, ...(args as []));
-          }).catch(error => socket.emit("error", error));
+          void pending
+            .then(() => {
+              if (socket.readyState === WebSocket.OPEN) send(data, ...(args as []));
+            })
+            .catch((error) => socket.emit("error", error));
         } else send(data, ...(args as []));
       };
       return socket as unknown as globalThis.WebSocket;

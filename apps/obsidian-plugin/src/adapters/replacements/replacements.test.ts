@@ -6,7 +6,12 @@ import { ObsidianSyncVaultAdapter } from "../vault-adapter";
 import { checkReplacements } from "./diagnostics";
 import { digest, PROBES } from "./files";
 import { ROOT } from "./host-files";
-import { isInternalDelete, recentlyReplaced, recoverReplacements, replaceAttachment } from "./index";
+import {
+  isInternalDelete,
+  recentlyReplaced,
+  recoverReplacements,
+  replaceAttachment,
+} from "./index";
 
 const path = "Media/test.mp4";
 const key = "synch.attachmentReplacements.v1";
@@ -28,14 +33,32 @@ async function setup() {
   const target = await hashBytes(incoming);
   const replace = () => host.replaceAttachment(id, path, expected, target, incoming);
   const finish = () => host.finishReplacement(id);
-  const copies = async () => Promise.all((await storage.list("Media")).files
-    .filter(candidate => candidate.includes(".sync-conflict-")).map(candidate => host.readBytes(candidate)));
+  const copies = async () =>
+    Promise.all(
+      (await storage.list("Media")).files
+        .filter((candidate) => candidate.includes(".sync-conflict-"))
+        .map((candidate) => host.readBytes(candidate)),
+    );
   const interrupt = async (phase: "prepared" | "publishing" | "installed") => {
     app.saveLocalStorage(key, [{ id, path, expected, target, phase, started: 1000 }]);
     await host.writeBinary(stage, incoming);
     await storage.rename(path, source);
   };
-  return { plugin, app, host, storage, id, source, stage, expected, target, replace, finish, copies, interrupt };
+  return {
+    plugin,
+    app,
+    host,
+    storage,
+    id,
+    source,
+    stage,
+    expected,
+    target,
+    replace,
+    finish,
+    copies,
+    interrupt,
+  };
 }
 
 describe("managed settings replacement", () => {
@@ -52,8 +75,19 @@ describe("managed settings replacement", () => {
       await rename(from, to);
       if (from === asset) enabled = false;
     });
-    expect(await replaceAttachment(t.app, t.id, asset, t.expected, t.target, incoming,
-      undefined, original.length, { config: true, allowed: () => enabled })).toBe(false);
+    expect(
+      await replaceAttachment(
+        t.app,
+        t.id,
+        asset,
+        t.expected,
+        t.target,
+        incoming,
+        undefined,
+        original.length,
+        { config: true, allowed: () => enabled },
+      ),
+    ).toBe(false);
     expect(enabled).toBe(false);
     expect(await t.host.readBytes(asset)).toEqual(original);
     expect(await t.host.interruptedWriteSize()).toBeNull();
@@ -63,8 +97,13 @@ describe("managed settings replacement", () => {
     const t = await setup();
     await t.interrupt("prepared");
     const previous = {
-      id: crypto.randomUUID(), path: ".previous/themes/image.bin", config: true,
-      expected: t.expected, target: t.target, phase: "prepared", started: 1000,
+      id: crypto.randomUUID(),
+      path: ".previous/themes/image.bin",
+      config: true,
+      expected: t.expected,
+      target: t.target,
+      phase: "prepared",
+      started: 1000,
     };
     t.app.saveLocalStorage(key, [...t.app.loadLocalStorage(key), previous]);
     const stat = vi.spyOn(t.storage, "stat");
@@ -75,33 +114,47 @@ describe("managed settings replacement", () => {
   });
 
   it.each(["Workspace.json", "plugins/SYNCH/data.json", "themes/.git/config"])(
-    "refuses private recovery paths even with a settings flag on %s", async relative => {
+    "refuses private recovery paths even with a settings flag on %s",
+    async (relative) => {
       const t = await setup();
       const record = {
-        id: t.id, config: true, path: t.app.vault.configDir + "/" + relative,
-        expected: t.expected, target: t.target, phase: "prepared", started: 1000,
+        id: t.id,
+        config: true,
+        path: t.app.vault.configDir + "/" + relative,
+        expected: t.expected,
+        target: t.target,
+        phase: "prepared",
+        started: 1000,
       };
       t.app.saveLocalStorage(key, [record]);
       const read = vi.spyOn(t.storage, "readBinary");
-      await expect(recoverReplacements(t.app)).rejects.toThrow("Invalid local attachment recovery record");
+      await expect(recoverReplacements(t.app)).rejects.toThrow(
+        "Invalid local attachment recovery record",
+      );
       expect(read).not.toHaveBeenCalled();
     },
   );
 });
 
 describe("attachment replacement", () => {
-  it.each(["stage", "capture"])("respects folder exclusions changed during %s", async phase => {
+  it.each(["stage", "capture"])("respects folder exclusions changed during %s", async (phase) => {
     const t = await setup();
-    const rules = { ...DEFAULT_SYNC_FILE_RULES, includeVideos: true, excludedFolders: [] as string[] };
+    const rules = {
+      ...DEFAULT_SYNC_FILE_RULES,
+      includeVideos: true,
+      excludedFolders: [] as string[],
+    };
     const host = new ObsidianSyncVaultAdapter(t.plugin, () => rules);
     const read = t.storage.readBinary.bind(t.storage);
-    vi.spyOn(t.storage, "readBinary").mockImplementation(async name => {
+    vi.spyOn(t.storage, "readBinary").mockImplementation(async (name) => {
       const bytes = await read(name);
       if (name === (phase === "stage" ? t.stage : t.source)) rules.excludedFolders = ["Media"];
       return bytes;
     });
     const rename = vi.spyOn(t.storage, "rename");
-    expect(await host.replaceBinaryIfUnchanged(path, t.expected, incoming, t.id, original.length)).toBe(false);
+    expect(
+      await host.replaceBinaryIfUnchanged(path, t.expected, incoming, t.id, original.length),
+    ).toBe(false);
     expect(rules.excludedFolders).toEqual(["Media"]);
     if (phase === "stage") expect(rename).not.toHaveBeenCalledWith(path, t.source);
     expect(await host.readBytes(path)).toEqual(original);
@@ -111,9 +164,18 @@ describe("attachment replacement", () => {
   it("keeps the original connection signal while hashing a replacement", async () => {
     const t = await setup();
     const controller = new AbortController();
-    const host = new ObsidianSyncVaultAdapter(t.plugin, () => ({ ...DEFAULT_SYNC_FILE_RULES, includeVideos: true }),
-      () => controller.signal.aborted ? null : controller.signal);
-    const replacement = host.replaceBinaryIfUnchanged(path, t.expected, incoming, t.id, original.length);
+    const host = new ObsidianSyncVaultAdapter(
+      t.plugin,
+      () => ({ ...DEFAULT_SYNC_FILE_RULES, includeVideos: true }),
+      () => (controller.signal.aborted ? null : controller.signal),
+    );
+    const replacement = host.replaceBinaryIfUnchanged(
+      path,
+      t.expected,
+      incoming,
+      t.id,
+      original.length,
+    );
     controller.abort();
     expect(await replacement).toBe(false);
     expect(await host.readBytes(path)).toEqual(original);
@@ -141,7 +203,9 @@ describe("attachment replacement", () => {
     const move = vi.spyOn(t.storage, "rename");
     const grown = new Uint8Array(original.length + 1);
     await t.host.writeBinary(path, grown);
-    expect(await t.host.replaceAttachment(t.id, path, t.expected, t.target, incoming, original.length)).toBe(false);
+    expect(
+      await t.host.replaceAttachment(t.id, path, t.expected, t.target, incoming, original.length),
+    ).toBe(false);
     expect(read).not.toHaveBeenCalledWith(path);
     expect(move).not.toHaveBeenCalledWith(path, t.source);
     expect(await t.host.readBytes(path)).toEqual(grown);
@@ -171,9 +235,16 @@ describe("attachment replacement", () => {
     expect(writes.mock.calls.every(([name]) => name.startsWith(".synch/"))).toBe(true);
     expect(await t.host.readBytes(t.source)).toEqual(original);
     expect(await t.host.readBytes(path)).toEqual(incoming);
-    expect(t.app.loadLocalStorage(key)).toEqual([{
-      id: t.id, path, expected: t.expected, target: t.target, phase: "installed", started: expect.any(Number),
-    }]);
+    expect(t.app.loadLocalStorage(key)).toEqual([
+      {
+        id: t.id,
+        path,
+        expected: t.expected,
+        target: t.target,
+        phase: "installed",
+        started: expect.any(Number),
+      },
+    ]);
     expect(recentlyReplaced(t.app, path)).toBe(true);
     await t.finish();
     await t.finish();
@@ -213,7 +284,7 @@ describe("attachment replacement", () => {
     const t = await setup();
     expect(await t.replace()).toBe(true);
     const remove = t.storage.remove.bind(t.storage);
-    vi.spyOn(t.storage, "remove").mockImplementation(async name => {
+    vi.spyOn(t.storage, "remove").mockImplementation(async (name) => {
       if (name === t.stage) await t.host.writeBinary(t.source, edit);
       await remove(name);
     });
@@ -228,13 +299,15 @@ describe("attachment replacement", () => {
     await t.replace();
     await t.host.writeBinary(t.source, edit);
     const remove = t.storage.remove.bind(t.storage);
-    const failure = vi.spyOn(t.storage, "remove").mockImplementation(async name => {
+    const failure = vi.spyOn(t.storage, "remove").mockImplementation(async (name) => {
       if (name === t.source) throw new Error("interrupted");
       await remove(name);
     });
     await expect(t.finish()).rejects.toThrow("interrupted");
     failure.mockRestore();
-    const occupied = (await t.storage.list("Media")).files.find(name => name.includes(".sync-conflict-"))!;
+    const occupied = (await t.storage.list("Media")).files.find((name) =>
+      name.includes(".sync-conflict-"),
+    )!;
     const larger = new Uint8Array(100);
     await t.host.writeBinary(occupied, larger);
     const read = vi.spyOn(t.storage, "readBinary");
@@ -249,7 +322,7 @@ describe("attachment replacement", () => {
     await t.replace();
     await t.host.writeBinary(t.source, edit);
     const remove = t.storage.remove.bind(t.storage);
-    const failure = vi.spyOn(t.storage, "remove").mockImplementation(async name => {
+    const failure = vi.spyOn(t.storage, "remove").mockImplementation(async (name) => {
       if (name === t.source) throw new Error("interrupted");
       await remove(name);
     });
@@ -349,7 +422,9 @@ describe("attachment replacement", () => {
       await rename(from, to);
       controller.abort();
     });
-    expect(await replaceAttachment(t.app, t.id, path, t.expected, t.target, incoming, controller.signal)).toBe(false);
+    expect(
+      await replaceAttachment(t.app, t.id, path, t.expected, t.target, incoming, controller.signal),
+    ).toBe(false);
     expect(await t.host.readBytes(path)).toEqual(original);
     expect((await t.storage.list(ROOT)).files).toEqual([]);
   });
@@ -385,9 +460,16 @@ describe("attachment replacement", () => {
   it("reclaims a partial stage after a restart when the verified download is available again", async () => {
     const t = await setup();
     await t.host.writeBinary(t.stage, incoming.slice(0, 2));
-    t.app.saveLocalStorage(key, [{
-      id: t.id, path, expected: t.expected, target: t.target, phase: "staging", started: 1000,
-    }]);
+    t.app.saveLocalStorage(key, [
+      {
+        id: t.id,
+        path,
+        expected: t.expected,
+        target: t.target,
+        phase: "staging",
+        started: 1000,
+      },
+    ]);
     await recoverReplacements(t.app);
     expect(await t.storage.exists(t.stage)).toBe(true);
     const retry = crypto.randomUUID();
@@ -401,21 +483,33 @@ describe("attachment replacement", () => {
   it.each([
     { revision: "same", next: incoming, unknown: edit },
     { revision: "newer", next: edit, unknown: incoming.slice(0, 2) },
-  ])("retries the $revision revision without deleting an unverified old stage", async ({ next, unknown }) => {
-    const t = await setup();
-    await t.host.writeBinary(t.stage, unknown);
-    t.app.saveLocalStorage(key, [{
-      id: t.id, path, expected: t.expected, target: t.target, phase: "staging", started: 1000,
-    }]);
-    await recoverReplacements(t.app);
-    const retry = crypto.randomUUID();
-    expect(await t.host.replaceAttachment(retry, path, t.expected, await hashBytes(next), next)).toBe(true);
-    await t.host.finishReplacement(retry);
-    await recoverReplacements(t.app);
-    expect(await t.host.readBytes(path)).toEqual(next);
-    expect(await t.host.readBytes(t.stage)).toEqual(unknown);
-    expect(t.app.loadLocalStorage(key)).toBeNull();
-  });
+  ])(
+    "retries the $revision revision without deleting an unverified old stage",
+    async ({ next, unknown }) => {
+      const t = await setup();
+      await t.host.writeBinary(t.stage, unknown);
+      t.app.saveLocalStorage(key, [
+        {
+          id: t.id,
+          path,
+          expected: t.expected,
+          target: t.target,
+          phase: "staging",
+          started: 1000,
+        },
+      ]);
+      await recoverReplacements(t.app);
+      const retry = crypto.randomUUID();
+      expect(
+        await t.host.replaceAttachment(retry, path, t.expected, await hashBytes(next), next),
+      ).toBe(true);
+      await t.host.finishReplacement(retry);
+      await recoverReplacements(t.app);
+      expect(await t.host.readBytes(path)).toEqual(next);
+      expect(await t.host.readBytes(t.stage)).toEqual(unknown);
+      expect(t.app.loadLocalStorage(key)).toBeNull();
+    },
+  );
 
   it("keeps the staging record when ownership cannot be verified", async () => {
     const t = await setup();
@@ -460,21 +554,34 @@ describe("attachment replacement", () => {
   it("does not capture when no-clobber copy or durable intent storage is unavailable", async () => {
     for (const broken of ["copy", "EEXIST", "ENOTSUP", "storage"]) {
       const t = await setup();
-      if (broken === "copy") vi.spyOn(t.storage, "copy").mockImplementation(async (from, to) => {
-        await t.host.writeBinary(to, await t.host.readBytes(from));
-      });
+      if (broken === "copy")
+        vi.spyOn(t.storage, "copy").mockImplementation(async (from, to) => {
+          await t.host.writeBinary(to, await t.host.readBytes(from));
+        });
       else if (broken !== "storage") {
-        vi.spyOn(t.storage, "copy").mockRejectedValue(Object.assign(new Error("unsupported"), { code: broken }));
+        vi.spyOn(t.storage, "copy").mockRejectedValue(
+          Object.assign(new Error("unsupported"), { code: broken }),
+        );
       } else vi.spyOn(t.app, "saveLocalStorage").mockImplementation(() => {});
       const rename = vi.spyOn(t.storage, "rename");
       await expect(t.replace()).rejects.toThrow();
-      const conditional = t.host.replaceBinaryIfUnchanged(path, t.expected, incoming, t.id, original.length);
+      const conditional = t.host.replaceBinaryIfUnchanged(
+        path,
+        t.expected,
+        incoming,
+        t.id,
+        original.length,
+      );
       if (broken === "storage") await expect(conditional).rejects.toThrow();
       else {
         expect(await conditional).toBe(false);
         const to = "Media/renamed.mp4";
-        expect(await t.host.moveVerifiedFile(path, to, t.expected, original.length, t.id)).toBe(false);
-        expect(await t.host.moveVerifiedFile(path, null, t.expected, original.length, t.id)).toBe(false);
+        expect(await t.host.moveVerifiedFile(path, to, t.expected, original.length, t.id)).toBe(
+          false,
+        );
+        expect(await t.host.moveVerifiedFile(path, null, t.expected, original.length, t.id)).toBe(
+          false,
+        );
         expect(await t.host.writeBytesIfAbsent(to, incoming, t.id)).toBe(false);
         expect(await t.storage.exists(to)).toBe(false);
       }
@@ -486,16 +593,32 @@ describe("attachment replacement", () => {
   it("rejects invalid or protected recovery paths without reading the staged file", async () => {
     const t = await setup();
     const read = vi.spyOn(t.storage, "readBinary");
-    for (const invalid of ["../outside", ".SYNCH/test.mp4", ".test-config/plugins/synch/data.json", "/absolute"]) {
-      t.app.saveLocalStorage(key, [{
-        id: t.id, path: invalid, expected: t.expected, target: t.target, phase: "prepared", started: 123,
-      }]);
+    for (const invalid of [
+      "../outside",
+      ".SYNCH/test.mp4",
+      ".test-config/plugins/synch/data.json",
+      "/absolute",
+    ]) {
+      t.app.saveLocalStorage(key, [
+        {
+          id: t.id,
+          path: invalid,
+          expected: t.expected,
+          target: t.target,
+          phase: "prepared",
+          started: 123,
+        },
+      ]);
       await expect(t.host.recoverInterruptedWrites()).rejects.toThrow("Invalid local");
     }
     expect(read).not.toHaveBeenCalled();
-    expect(shouldSyncPath(".SYNCH/source.bin", {
-      ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true, includedHiddenFolders: [".SYNCH"],
-    })).toBe(false);
+    expect(
+      shouldSyncPath(".SYNCH/source.bin", {
+        ...DEFAULT_SYNC_FILE_RULES,
+        includeOtherFiles: true,
+        includedHiddenFolders: [".SYNCH"],
+      }),
+    ).toBe(false);
   });
 
   it("runs diagnostics independently without opening a real pending operation", async () => {
@@ -505,10 +628,10 @@ describe("attachment replacement", () => {
     const read = vi.spyOn(t.storage, "readBinary");
     const rename = vi.spyOn(t.storage, "rename");
     const results = await checkReplacements(t.storage);
-    expect(results.map(r => r.check)).toEqual(["collision", "install", "recovery", "edit"]);
+    expect(results.map((r) => r.check)).toEqual(["collision", "install", "recovery", "edit"]);
     for (const result of results) expect(result.actual).toBe(result.expected);
     expect(read.mock.calls.every(([p]) => p.startsWith(PROBES + "/"))).toBe(true);
-    expect(rename.mock.calls.flat().every(p => p.startsWith(PROBES + "/"))).toBe(true);
+    expect(rename.mock.calls.flat().every((p) => p.startsWith(PROBES + "/"))).toBe(true);
     expect((await t.storage.list(PROBES)).files).toEqual([]);
     expect(t.app.loadLocalStorage(key)).toEqual(before);
     expect(await t.host.readBytes(t.source)).toEqual(original);

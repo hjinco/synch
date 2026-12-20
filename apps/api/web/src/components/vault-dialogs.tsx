@@ -60,9 +60,7 @@ export function CreateVaultDialog({
       }
       const validation = vaultCrypto.validateVaultPassword(password);
       if (!validation.ok) {
-        setError(
-          t(passwordErrors[validation.code], { count: validation.count ?? "" }),
-        );
+        setError(t(passwordErrors[validation.code], { count: validation.count ?? "" }));
         return;
       }
       if (password !== confirmation) {
@@ -93,12 +91,7 @@ export function CreateVaultDialog({
   }
 
   return (
-    <Modal
-      id="create-dialog"
-      title={t("createTitle")}
-      busy={busy}
-      onClose={onClose}
-    >
+    <Modal id="create-dialog" title={t("createTitle")} busy={busy} onClose={onClose}>
       <form
         onSubmit={(event) => {
           void submit(event);
@@ -113,9 +106,7 @@ export function CreateVaultDialog({
           </div>
           <div className="flex flex-col gap-3">
             <Field>
-              <FieldLabel htmlFor="create-name">
-                {t("createNameLabel")}
-              </FieldLabel>
+              <FieldLabel htmlFor="create-name">{t("createNameLabel")}</FieldLabel>
               <Input
                 id="create-name"
                 autoComplete="off"
@@ -129,9 +120,7 @@ export function CreateVaultDialog({
               />
             </Field>
             <Field>
-              <FieldLabel htmlFor="create-password">
-                {t("createPasswordLabel")}
-              </FieldLabel>
+              <FieldLabel htmlFor="create-password">{t("createPasswordLabel")}</FieldLabel>
               <Input
                 id="create-password"
                 aria-describedby="create-password-hint"
@@ -144,7 +133,10 @@ export function CreateVaultDialog({
                   setError("");
                 }}
               />
-              <p id="create-password-hint" className={cn(typeClass("caption", "compact"), "text-muted-foreground")}>
+              <p
+                id="create-password-hint"
+                className={cn(typeClass("caption", "compact"), "text-muted-foreground")}
+              >
                 {t("createPasswordHint")}
               </p>
             </Field>
@@ -168,12 +160,7 @@ export function CreateVaultDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button
-            type="button"
-            variant="tertiary"
-            disabled={busy}
-            onClick={onClose}
-          >
+          <Button type="button" variant="tertiary" disabled={busy} onClick={onClose}>
             {t("cancel")}
           </Button>
           <BusyButton
@@ -210,10 +197,13 @@ export function DeleteVaultDialog({
     setBusy(true);
     setError("");
     try {
-      const result = await request<{ vault: { deletionStatus: DeletionStatus } }>(`/v1/vaults/${encodeURIComponent(vault.id)}`, {
-        method: "DELETE",
-        fallback: t("unableToDeleteVault"),
-      });
+      const result = await request<{ vault: { deletionStatus: DeletionStatus } }>(
+        `/v1/vaults/${encodeURIComponent(vault.id)}`,
+        {
+          method: "DELETE",
+          fallback: t("unableToDeleteVault"),
+        },
+      );
       onSuccess(vault.name, result.vault.deletionStatus);
     } catch (error) {
       setError(error instanceof ApiError ? error.message : t("apiUnavailable"));
@@ -223,12 +213,7 @@ export function DeleteVaultDialog({
   }
 
   return (
-    <Modal
-      id="delete-dialog"
-      title={t("deleteTitle")}
-      busy={busy}
-      onClose={onClose}
-    >
+    <Modal id="delete-dialog" title={t("deleteTitle")} busy={busy} onClose={onClose}>
       <form
         onSubmit={(event) => {
           void submit(event);
@@ -239,9 +224,7 @@ export function DeleteVaultDialog({
             <DialogTitle>{t("deleteTitle")}</DialogTitle>
           </div>
           <Banner status="error" contrast="low" size="compact">
-            <BannerDescription>
-              {t("deleteCopy", { name: vault.name })}
-            </BannerDescription>
+            <BannerDescription>{t("deleteCopy", { name: vault.name })}</BannerDescription>
           </Banner>
           <Field>
             <FieldLabel htmlFor="confirm-name">{t("confirmLabel")}</FieldLabel>
@@ -257,12 +240,7 @@ export function DeleteVaultDialog({
           {error && <FieldError>{error}</FieldError>}
         </div>
         <DialogFooter>
-          <Button
-            type="button"
-            variant="tertiary"
-            disabled={busy}
-            onClick={onClose}
-          >
+          <Button type="button" variant="tertiary" disabled={busy} onClick={onClose}>
             {t("cancel")}
           </Button>
           <BusyButton

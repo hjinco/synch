@@ -59,8 +59,10 @@ const badgeVariants = cva(
       // default, 20px compact. The height is fixed rather than padded so the
       // trimmed label below can't shrink the badge.
       size: {
-        default: "h-6 px-2.5 text-[length:var(--fs-caption,12px)] leading-[var(--lh-caption,16px)] gap-1.5",
-        compact: "h-5 px-2 text-[length:var(--fs-caption-compact,11px)] leading-[var(--lh-caption-compact,14px)] gap-1",
+        default:
+          "h-6 px-2.5 text-[length:var(--fs-caption,12px)] leading-[var(--lh-caption,16px)] gap-1.5",
+        compact:
+          "h-5 px-2 text-[length:var(--fs-caption-compact,11px)] leading-[var(--lh-caption-compact,14px)] gap-1",
       },
     },
     // Ghost has nothing to pad away from, so its dot sits on the edge.
@@ -69,7 +71,7 @@ const badgeVariants = cva(
       variant: "solid",
       size: "default",
     },
-  }
+  },
 );
 
 type BadgeSizeCanonical = "default" | "compact";
@@ -86,7 +88,8 @@ const legacySizeAliases: Partial<Record<BadgeSize, BadgeSizeCanonical>> = {
 };
 
 interface BadgeProps
-  extends Omit<HTMLAttributes<HTMLSpanElement>, "color">,
+  extends
+    Omit<HTMLAttributes<HTMLSpanElement>, "color">,
     Omit<VariantProps<typeof badgeVariants>, "size"> {
   color?: BadgeColor;
   /** Omitted, the badge follows the surrounding SizeProvider. Legacy
@@ -96,16 +99,8 @@ interface BadgeProps
 
 const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
   (
-    {
-      className,
-      variant = "solid",
-      size: sizeProp,
-      color = "gray",
-      children,
-      style,
-      ...props
-    },
-    ref
+    { className, variant = "solid", size: sizeProp, color = "gray", children, style, ...props },
+    ref,
   ) => {
     // Corner radius comes from the shape context (rounded, pill or sharp), so
     // badges follow the rest of the app instead of hard-coding a radius.
@@ -114,7 +109,7 @@ const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
     // canonical ladder) > surrounding SizeProvider > default.
     const contextSize = useSizeVariant();
     const size: BadgeSizeCanonical = sizeProp
-      ? legacySizeAliases[sizeProp] ?? (sizeProp as BadgeSizeCanonical)
+      ? (legacySizeAliases[sizeProp] ?? (sizeProp as BadgeSizeCanonical))
       : contextSize === "compact"
         ? "compact"
         : "default";
@@ -162,10 +157,12 @@ const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
         {/* Clipped sideways only (overflow-x: clip keeps the trimmed
             label's descenders, which hidden would cut), so a squeezed badge
             ends in an ellipsis. */}
-        <span className="min-w-0 overflow-x-clip text-ellipsis [text-box:trim-both_cap_alphabetic]">{children}</span>
+        <span className="min-w-0 overflow-x-clip text-ellipsis [text-box:trim-both_cap_alphabetic]">
+          {children}
+        </span>
       </span>
     );
-  }
+  },
 );
 
 Badge.displayName = "Badge";

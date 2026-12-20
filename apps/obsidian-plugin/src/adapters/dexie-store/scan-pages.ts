@@ -13,8 +13,11 @@ export async function pageRanges(cache: SyncDexieDatabase["scanPages"]): Promise
   const ranges = await cache.toCollection().primaryKeys();
   let prior: string | undefined;
   for (const [last, after] of ranges) {
-    if (typeof last !== "string" || (after !== 0 && (typeof after !== "string" || after >= last)) ||
-        (prior !== undefined && (after === 0 || after < prior))) {
+    if (
+      typeof last !== "string" ||
+      (after !== 0 && (typeof after !== "string" || after >= last)) ||
+      (prior !== undefined && (after === 0 || after < prior))
+    ) {
       await cache.clear();
       return [];
     }
@@ -25,12 +28,15 @@ export async function pageRanges(cache: SyncDexieDatabase["scanPages"]): Promise
 
 /** Repeated writes into a hole must leave its neighbors intact. */
 export async function invalidatePages(
-  cache: SyncDexieDatabase["scanPages"], ranges: PageKey[], writes: EntryWrites,
+  cache: SyncDexieDatabase["scanPages"],
+  ranges: PageKey[],
+  writes: EntryWrites,
 ): Promise<void> {
   if (!ranges.length) return;
   const drop = new Set<PageKey>();
   const invalidate = (id: string) => {
-    let lo = 0, hi = ranges.length;
+    let lo = 0,
+      hi = ranges.length;
     while (lo < hi) {
       const mid = Math.floor((lo + hi) / 2);
       if (ranges[mid][0] < id) lo = mid + 1;
@@ -55,13 +61,18 @@ function incomplete(): Error {
 }
 
 async function readRange(
-  entries: SyncDexieDatabase["entries"], size: number, cursor: Cursor,
-  visit: (rows: EntryRecord[], after?: string) => void, through?: string,
+  entries: SyncDexieDatabase["entries"],
+  size: number,
+  cursor: Cursor,
+  visit: (rows: EntryRecord[], after?: string) => void,
+  through?: string,
 ): Promise<void> {
   const range = () => {
     const { after } = cursor;
     if (after === undefined) {
-      return through === undefined ? entries.toCollection() : entries.where(":id").belowOrEqual(through);
+      return through === undefined
+        ? entries.toCollection()
+        : entries.where(":id").belowOrEqual(through);
     }
     if (through === undefined) return entries.where(":id").above(after);
     return entries.where(":id").between(after, through, false, true);
@@ -72,12 +83,17 @@ async function readRange(
     const last = rows[rows.length - 1].entryId;
     const previous = cursor.after;
     cursor.seen += rows.length;
-    if (cursor.seen > cursor.total || typeof last !== "string" || (previous !== undefined && last <= previous)) {
+    if (
+      cursor.seen > cursor.total ||
+      typeof last !== "string" ||
+      (previous !== undefined && last <= previous)
+    ) {
       throw incomplete();
     }
     cursor.after = last;
     // Let IndexedDB fetch one page while Wasm decodes the current one.
-    const next = cursor.seen < cursor.total && rows.length === size && last !== through ? read() : null;
+    const next =
+      cursor.seen < cursor.total && rows.length === size && last !== through ? read() : null;
     try {
       visit(rows, previous);
     } catch (error) {
@@ -91,39 +107,49 @@ async function readRange(
 }
 
 export async function visitEntries(
-  db: SyncDexieDatabase, size: number, visit: (rows: EntryRecord[], total: number) => void,
+  db: SyncDexieDatabase,
+  size: number,
+  visit: (rows: EntryRecord[], total: number) => void,
 ): Promise<void> {
   await db.transaction("r", db.entries, async () => {
     const total = await db.entries.count();
     if (!total) return visit([], 0);
     const cursor = { seen: 0, total };
-    await readRange(db.entries, size, cursor, rows => visit(rows, total));
+    await readRange(db.entries, size, cursor, (rows) => visit(rows, total));
     if (cursor.seen !== total) throw incomplete();
   });
 }
 
 function quotaExceeded(error: unknown): boolean {
   if (error instanceof Dexie.BulkError) {
-    return error.failures.length > 0 && error.failures.every(failure => failure.name === "QuotaExceededError");
+    return (
+      error.failures.length > 0 &&
+      error.failures.every((failure) => failure.name === "QuotaExceededError")
+    );
   }
   return error instanceof Error && error.name === "QuotaExceededError";
 }
 
 export async function scanPages(
-  db: SyncDexieDatabase, size: number,
+  db: SyncDexieDatabase,
+  size: number,
   encode: Encoder,
   visit: (json: string, total: number) => void,
 ): Promise<void> {
   const { entries, metadata, scanPages: cache } = db;
   let saving = false;
   try {
-    await db.transaction("rw", entries, metadata, cache, async tx => {
+    await db.transaction("rw", entries, metadata, cache, async (tx) => {
       const [total, saved, keys] = await Promise.all([
-        entries.count(), metadata.get(METADATA_ID), pageRanges(cache),
+        entries.count(),
+        metadata.get(METADATA_ID),
+        pageRanges(cache),
       ]);
       // Check inside this transaction. A legacy instance may have reopened
       // the database and written entries since this store initialized.
-      const enabled = total >= size && saved?.progressSnapshotVersion === PROGRESS_SNAPSHOT_VERSION &&
+      const enabled =
+        total >= size &&
+        saved?.progressSnapshotVersion === PROGRESS_SNAPSHOT_VERSION &&
         !tx.idbtrans.objectStore("entries").indexNames.contains("pendingStatus");
       if (!enabled && keys.length) await cache.clear();
       if (total === 0) return visit("[]", 0);
@@ -142,7 +168,7 @@ export async function scanPages(
       };
       for (const key of enabled ? keys : []) {
         const page = await cache.get(key);
-        const parts = page && await restore(entries, page, key, size, encode);
+        const parts = page && (await restore(entries, page, key, size, encode));
         if (!page || !parts) {
           drop.push(key);
           continue;

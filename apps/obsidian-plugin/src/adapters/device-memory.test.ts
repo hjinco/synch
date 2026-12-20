@@ -3,7 +3,10 @@ import { Platform } from "obsidian";
 import { getSyncMemoryBudget } from "./device-memory";
 
 const original = { ...Platform };
-afterEach(() => { Object.assign(Platform, original); vi.unstubAllGlobals(); });
+afterEach(() => {
+  Object.assign(Platform, original);
+  vi.unstubAllGlobals();
+});
 
 describe("device RAM detection", () => {
   it("prefers Electron RAM on desktop and converts KiB to bytes", () => {
@@ -22,7 +25,13 @@ describe("device RAM detection", () => {
   });
   it("falls back when host RAM APIs are missing or throw", () => {
     Object.assign(Platform, { isDesktop: true, isMobile: false });
-    vi.stubGlobal("window", { process: { getSystemMemoryInfo: () => { throw new Error("unavailable"); } } });
+    vi.stubGlobal("window", {
+      process: {
+        getSystemMemoryInfo: () => {
+          throw new Error("unavailable");
+        },
+      },
+    });
     vi.stubGlobal("navigator", {});
     expect(getSyncMemoryBudget()).toBe(512 * 1024 ** 2);
     Object.assign(Platform, { isDesktop: false, isMobile: true });

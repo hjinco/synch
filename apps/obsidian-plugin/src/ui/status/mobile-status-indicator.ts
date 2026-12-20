@@ -45,9 +45,15 @@ export class SynchMobileStatusIndicator {
 
     const { state, hasStorageWarning } = updateStatusAttributes(this.indicator, this.state);
     const needsAttention = state === "attention_needed" || state === "update_required";
-    this.indicator.toggleClass("synch-mobile-status-indicator-hidden", !hasStorageWarning && !needsAttention);
+    this.indicator.toggleClass(
+      "synch-mobile-status-indicator-hidden",
+      !hasStorageWarning && !needsAttention,
+    );
     for (const alert of ["attention_needed", "update_required"] as const) {
-      this.indicator.toggleClass(getStatusBarStateClass(alert), !hasStorageWarning && state === alert);
+      this.indicator.toggleClass(
+        getStatusBarStateClass(alert),
+        !hasStorageWarning && state === alert,
+      );
     }
   }
 }

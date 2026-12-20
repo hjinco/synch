@@ -10,14 +10,17 @@ describe("ObsidianVaultConfigSource", () => {
     const plugin = createTestPlugin();
     const { adapter, configDir } = plugin.app.vault;
     const source = new ObsidianVaultConfigSource(plugin, () => ({
-      ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true,
+      ...DEFAULT_VAULT_CONFIG_SYNC_RULES,
+      enabled: true,
     }));
     await expect(source.listFiles()).resolves.toEqual([]);
     await adapter.mkdir(configDir);
     await adapter.write(`${configDir}/app.json`, "{}");
     const folder = await adapter.stat(configDir);
-    vi.spyOn(adapter, "stat").mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(folder).mockResolvedValueOnce(null);
+    vi.spyOn(adapter, "stat")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(folder)
+      .mockResolvedValueOnce(null);
     await expect(source.listFiles()).rejects.toBeInstanceOf(SyncStateChangedError);
     await expect(source.listFiles()).rejects.toBeInstanceOf(SyncStateChangedError);
     await expect(source.listFiles()).resolves.toHaveLength(1);
@@ -31,14 +34,8 @@ describe("ObsidianVaultConfigSource", () => {
     await plugin.app.vault.adapter.mkdir(`${configDir}/plugins/calendar`);
     await plugin.app.vault.adapter.write(`${configDir}/app.json`, "{}");
     await plugin.app.vault.adapter.write(`${configDir}/workspace.json`, "{}");
-    await plugin.app.vault.adapter.write(
-      `${configDir}/plugins/calendar/manifest.json`,
-      "{}",
-    );
-    await plugin.app.vault.adapter.write(
-      `${configDir}/plugins/calendar/data.json`,
-      "{}",
-    );
+    await plugin.app.vault.adapter.write(`${configDir}/plugins/calendar/manifest.json`, "{}");
+    await plugin.app.vault.adapter.write(`${configDir}/plugins/calendar/data.json`, "{}");
 
     const source = new ObsidianVaultConfigSource(plugin, () => ({
       ...DEFAULT_VAULT_CONFIG_SYNC_RULES,
@@ -56,7 +53,7 @@ describe("ObsidianVaultConfigSource", () => {
     expect(read).not.toHaveBeenCalled();
     const updated = '{"updated":true}';
     await plugin.app.vault.adapter.write(`${configDir}/app.json`, updated);
-    const app = files.find(file => file.path === `${configDir}/app.json`);
+    const app = files.find((file) => file.path === `${configDir}/app.json`);
     await expect(app?.readBytes()).resolves.toEqual(new TextEncoder().encode(updated));
   });
 });

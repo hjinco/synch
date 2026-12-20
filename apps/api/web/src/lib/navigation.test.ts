@@ -8,10 +8,7 @@ describe("authentication navigation", () => {
     const device =
       "http://localhost:3000/device?user_code=ABCD-EFGH&return_uri=obsidian%3A%2F%2Fsynch-device-login&lang=ko";
     expect(
-      authReturnTo(
-        "ko",
-        `http://localhost:3000/signin?return_to=${encodeURIComponent(device)}`,
-      ),
+      authReturnTo("ko", `http://localhost:3000/signin?return_to=${encodeURIComponent(device)}`),
     ).toBe(device);
   });
   it.each([
@@ -31,7 +28,11 @@ describe("authentication navigation", () => {
   it("keeps the device destination on the browser host when switching auth pages", () => {
     const browserOrigin = "http://127.0.0.1:8787";
     const device = browserOrigin + "/device?user_code=ABCD&lang=ko";
-    const link = authSwitchPath("/signup", "ko", "?" + new URLSearchParams({ callbackURL: device }));
+    const link = authSwitchPath(
+      "/signup",
+      "ko",
+      "?" + new URLSearchParams({ callbackURL: device }),
+    );
     expect(link.startsWith("/signup?")).toBe(true);
     expect(authReturnTo("ko", new URL(link, browserOrigin).href)).toBe(device);
   });
@@ -70,10 +71,6 @@ it("substitutes user-provided text literally", async () => {
 });
 
 it("keeps structured API error objects out of rendered messages", () => {
-  expect(
-    responseError({ error: { message: "Denied" } }, "Fallback", 403).message,
-  ).toBe("Denied");
-  expect(responseError({ error: { code: "x" } }, "Fallback", 400).message).toBe(
-    "Fallback",
-  );
+  expect(responseError({ error: { message: "Denied" } }, "Fallback", 403).message).toBe("Denied");
+  expect(responseError({ error: { code: "x" } }, "Fallback", 400).message).toBe("Fallback");
 });

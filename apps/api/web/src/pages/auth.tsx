@@ -6,12 +6,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import type { AuthProviders } from "../../../src/server/modules/auth/pages/data";
 import { useEffect, useState, type SubmitEvent } from "react";
-import {
-  BusyButton,
-  PageHeader,
-  Status,
-  type StatusValue,
-} from "../components/common";
+import { BusyButton, PageHeader, Status, type StatusValue } from "../components/common";
 import { ProviderIcon } from "../components/provider-icon";
 import { ApiError, getSession, request } from "../lib/api";
 import { authReturnTo, authSwitchPath, localUrl } from "../lib/navigation";
@@ -47,16 +42,18 @@ export function AuthPage({
   locale,
   providers,
   search = location.search,
-}: PageProps<"signin" | "signup"> & { mode: "signin" | "signup"; providers: AuthProviders; search?: string }) {
+}: PageProps<"signin" | "signup"> & {
+  mode: "signin" | "signup";
+  providers: AuthProviders;
+  search?: string;
+}) {
   const signup = mode === "signup";
-  const [lastLoginMethod, setLastLoginMethod] = useState<ReturnType<typeof readLastLoginMethod>>(null);
+  const [lastLoginMethod, setLastLoginMethod] =
+    useState<ReturnType<typeof readLastLoginMethod>>(null);
   const [interactive, setInteractive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<StatusValue>(() => ({
-    message: callbackErrorMessage(
-      t,
-      new URLSearchParams(search).get("error"),
-    ),
+    message: callbackErrorMessage(t, new URLSearchParams(search).get("error")),
     tone: "error",
   }));
   const [verificationEmail, setVerificationEmail] = useState("");
@@ -77,8 +74,7 @@ export function AuthPage({
     const controller = new AbortController();
     void getSession(t("requestFailed"), controller.signal)
       .then((session) => {
-        if (!controller.signal.aborted && session?.user)
-          location.assign(authReturnTo(locale));
+        if (!controller.signal.aborted && session?.user) location.assign(authReturnTo(locale));
       })
       .catch(() => {
         /* Explicit submission surfaces connectivity errors. */
@@ -88,10 +84,7 @@ export function AuthPage({
 
   useEffect(() => {
     if (!cooldown) return;
-    const timer = window.setTimeout(
-      () => setCooldown((value) => value - 1),
-      1000,
-    );
+    const timer = window.setTimeout(() => setCooldown((value) => value - 1), 1000);
     return () => window.clearTimeout(timer);
   }, [cooldown]);
 
@@ -105,9 +98,7 @@ export function AuthPage({
     event.preventDefault();
     if (busy || verificationEmail) return;
     const returnTo = authReturnTo(locale);
-    const body = Object.fromEntries(
-      new FormData(event.currentTarget).entries(),
-    );
+    const body = Object.fromEntries(new FormData(event.currentTarget).entries());
     const email = typeof body.email === "string" ? body.email : "";
     setBusy(true);
     setStatus({ message: t(signup ? "creatingAccount" : "loggingIn") });
@@ -133,8 +124,7 @@ export function AuthPage({
       if (error instanceof ApiError) {
         if (
           !signup &&
-          (error.code === "EMAIL_NOT_VERIFIED" ||
-            /verify|verified/i.test(error.message))
+          (error.code === "EMAIL_NOT_VERIFIED" || /verify|verified/i.test(error.message))
         )
           verify(email);
         else
@@ -161,22 +151,19 @@ export function AuthPage({
     setBusy(true);
     setStatus({ message: "" });
     try {
-      const result = await request<{ url: string }>(
-        "/v1/auth/sign-in/social",
-        {
-          method: "POST",
-          body: {
-            provider,
-            callbackURL: returnTo,
-            errorCallbackURL: localUrl(signup ? "/signup" : "/signin", locale, {
-              return_to: returnTo,
-            }),
-            disableRedirect: true,
-          },
-          redirectUnauthorized: false,
-          fallback: t("socialFailed"),
+      const result = await request<{ url: string }>("/v1/auth/sign-in/social", {
+        method: "POST",
+        body: {
+          provider,
+          callbackURL: returnTo,
+          errorCallbackURL: localUrl(signup ? "/signup" : "/signin", locale, {
+            return_to: returnTo,
+          }),
+          disableRedirect: true,
         },
-      );
+        redirectUnauthorized: false,
+        fallback: t("socialFailed"),
+      });
       if (!result?.url) throw new Error("Missing authorization URL");
       location.assign(result.url);
     } catch {
@@ -200,8 +187,7 @@ export function AuthPage({
       setCooldown(30);
     } catch (error) {
       setResendStatus({
-        message:
-          error instanceof ApiError ? error.message : t("apiUnavailable"),
+        message: error instanceof ApiError ? error.message : t("apiUnavailable"),
         tone: "error",
       });
     } finally {
@@ -212,10 +198,20 @@ export function AuthPage({
   const disabled = busy || Boolean(verificationEmail);
   const externalProviders = [];
   if (providers.google === true) {
-    externalProviders.push({ method: "google", id: "google", icon: GoogleIcon, label: t("continueWithGoogle") });
+    externalProviders.push({
+      method: "google",
+      id: "google",
+      icon: GoogleIcon,
+      label: t("continueWithGoogle"),
+    });
   }
   if (providers.github === true) {
-    externalProviders.push({ method: "github", id: "github", icon: GitHubIcon, label: t("continueWithGitHub") });
+    externalProviders.push({
+      method: "github",
+      id: "github",
+      icon: GitHubIcon,
+      label: t("continueWithGitHub"),
+    });
   }
   if (providers.oidc) {
     externalProviders.push({
@@ -232,9 +228,7 @@ export function AuthPage({
   const lastUsedBadge = (
     <>
       {" "}
-      <Badge color="accent">
-        {t("lastUsed")}
-      </Badge>
+      <Badge color="accent">{t("lastUsed")}</Badge>
     </>
   );
 
@@ -275,13 +269,7 @@ export function AuthPage({
         {emailAndPassword && signup && (
           <Field>
             <FieldLabel htmlFor="name">{t("name")}</FieldLabel>
-            <Input
-              id="name"
-              name="name"
-              required
-              autoComplete="name"
-              disabled={disabled}
-            />
+            <Input id="name" name="name" required autoComplete="name" disabled={disabled} />
           </Field>
         )}
         {emailAndPassword && (
@@ -313,11 +301,7 @@ export function AuthPage({
           </>
         )}
         {noSignInMethods && (
-          <Status
-            id="no-sign-in-methods"
-            message={t("noSignInMethods")}
-            tone="error"
-          />
+          <Status id="no-sign-in-methods" message={t("noSignInMethods")} tone="error" />
         )}
         <Status {...status} />
         {emailAndPassword && (
@@ -329,11 +313,7 @@ export function AuthPage({
             className="mt-1 w-full"
           >
             {t(
-              verificationEmail
-                ? signup
-                  ? "emailSent"
-                  : "verificationRequiredButton"
-                : "submit",
+              verificationEmail ? (signup ? "emailSent" : "verificationRequiredButton") : "submit",
             )}
           </BusyButton>
         )}
@@ -344,7 +324,8 @@ export function AuthPage({
               <BannerDescription>
                 {signup ? (
                   <>
-                    {t("sentPrefix")} <strong>{verificationEmail}</strong>{t("sentSuffix")}
+                    {t("sentPrefix")} <strong>{verificationEmail}</strong>
+                    {t("sentSuffix")}
                   </>
                 ) : (
                   t("checkInbox")

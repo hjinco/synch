@@ -1,7 +1,11 @@
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { testPlatform } from "../support/platform";
 import type { InMemoryVaultAdapter } from "../support/memory/in-memory-vault-adapter";
-import { createSyncEngine, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
+import {
+  createSyncEngine,
+  type SyncEngine,
+  type SyncEngineDeps,
+} from "@synch/sync-runtime/testing";
 import type { SyncChangeSource, SyncChangeSourceContext } from "@synch/sync-runtime";
 
 export { CONFIG_DIR } from "../support/platform";
@@ -36,9 +40,9 @@ export function createTestRuntime(
     throw new Error("http mock is not configured");
   };
   const changeSource = new TestSyncChangeSource();
-  const syncRuntime = createSyncEngine(testPlatform(
-    { changeSource, ...overrides }, vault, input => httpHandler(input),
-  ));
+  const syncRuntime = createSyncEngine(
+    testPlatform({ changeSource, ...overrides }, vault, (input) => httpHandler(input)),
+  );
 
   return {
     syncRuntime,

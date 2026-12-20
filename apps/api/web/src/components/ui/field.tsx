@@ -1,6 +1,15 @@
 "use client";
 
-import { forwardRef, useEffect, useId, useMemo, useRef, type HTMLAttributes, type LabelHTMLAttributes, type ReactNode } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  type HTMLAttributes,
+  type LabelHTMLAttributes,
+  type ReactNode,
+} from "react";
 import { cn } from "@/lib/utils";
 import { fontWeights } from "@/lib/font-weight";
 import { icons } from "@/lib/icons";
@@ -28,7 +37,8 @@ const orientationClasses: Record<FieldOrientation, string> = {
 
 // The control Field describes: a library control first, then any native one.
 // A hidden form mirror (aria-hidden) is never the control.
-const LIBRARY_CONTROL = "[data-slot=input], [data-slot=textarea], [data-slot=checkbox], [role=combobox]";
+const LIBRARY_CONTROL =
+  "[data-slot=input], [data-slot=textarea], [data-slot=checkbox], [role=combobox]";
 const NATIVE_CONTROL = "input:not([type=hidden]):not([aria-hidden=true]), textarea, select";
 
 /** Points the field's control at its own descriptions and errors, keeping
@@ -41,7 +51,7 @@ function linkDescriptions(root: HTMLElement) {
   const control = find(LIBRARY_CONTROL) ?? find(NATIVE_CONTROL);
   if (!control) return;
   const ids = Array.from(
-    root.querySelectorAll<HTMLElement>("[data-slot=field-description], [data-slot=field-error]")
+    root.querySelectorAll<HTMLElement>("[data-slot=field-description], [data-slot=field-error]"),
   )
     .filter(own)
     .map((el) => el.id)
@@ -94,12 +104,12 @@ const Field = forwardRef<HTMLDivElement, FieldProps>(
           // Side by side once the group is wide enough: the same ladder gap.
           orientation === "responsive" &&
             (sizeClasses.variant === "compact" ? "@md/field-group:gap-1" : "@md/field-group:gap-2"),
-          className
+          className,
         )}
         {...props}
       />
     );
-  }
+  },
 );
 Field.displayName = "Field";
 
@@ -129,7 +139,9 @@ const FieldLabel = forwardRef<HTMLLabelElement, LabelHTMLAttributes<HTMLLabelEle
             rounded: "has-[>[data-slot=field]]:rounded-xl",
             sharp: "has-[>[data-slot=field]]:rounded-[1px]",
           }[shape.variant],
-          sizeClasses.variant === "compact" ? "has-[>[data-slot=field]]:p-2.5" : "has-[>[data-slot=field]]:p-3",
+          sizeClasses.variant === "compact"
+            ? "has-[>[data-slot=field]]:p-2.5"
+            : "has-[>[data-slot=field]]:p-3",
           "has-[>[data-slot=field]]:transition-[background-color,border-color] has-[>[data-slot=field]]:duration-80 has-[>[data-slot=field]]:hover:bg-hover",
           // Hovering anywhere on the card, padding included, lights the box
           // the same way hovering its row does. A disabled box stays put and an
@@ -140,13 +152,13 @@ const FieldLabel = forwardRef<HTMLLabelElement, LabelHTMLAttributes<HTMLLabelEle
           // the control's own ring steps aside.
           "has-[>[data-slot=field]]:has-focus-visible:ring-1 has-[>[data-slot=field]]:has-focus-visible:ring-[color:var(--focus-ring,#6B97FF)]",
           "has-[>[data-slot=field]]:[&_[data-slot=checkbox]:focus-visible]:ring-0",
-          className
+          className,
         )}
         style={{ fontVariationSettings: fontWeights.normal, ...style }}
         {...props}
       />
     );
-  }
+  },
 );
 FieldLabel.displayName = "FieldLabel";
 
@@ -167,23 +179,23 @@ const FieldError = forwardRef<HTMLDivElement, FieldErrorProps>(
 
     const messages = useMemo(
       () => [...new Set((errors ?? []).map((e) => e?.message).filter((m): m is string => !!m))],
-      [errors]
+      [errors],
     );
 
     // `{cond && "msg"}` hands over false; only real content stands in for
     // the errors array.
     const hasChildren = children != null && children !== false && children !== "";
-    const content = hasChildren
-      ? children
-      : (messages.length > 1 ? (
-        <ul className="m-0 flex list-none flex-col gap-1 p-0">
-          {messages.map((m) => (
-            <li key={m}>{m}</li>
-          ))}
-        </ul>
-      ) : (
-        messages[0]
-      ));
+    const content = hasChildren ? (
+      children
+    ) : messages.length > 1 ? (
+      <ul className="m-0 flex list-none flex-col gap-1 p-0">
+        {messages.map((m) => (
+          <li key={m}>{m}</li>
+        ))}
+      </ul>
+    ) : (
+      messages[0]
+    );
 
     if (!content) return null;
 
@@ -197,18 +209,23 @@ const FieldError = forwardRef<HTMLDivElement, FieldErrorProps>(
           "flex items-start text-destructive",
           sizeClasses.gap,
           sizeClasses.type.caption,
-          className
+          className,
         )}
         style={{ fontVariationSettings: fontWeights.normal, ...style }}
         {...props}
       >
         {/* 14px glyph on a 16px line (12 on 14 compact): 1px down centers it
             on the first line, so a wrapped or listed message stays aligned. */}
-        <AlertIcon size={compact ? 12 : 14} strokeWidth={1.75} className="mt-px shrink-0" aria-hidden />
+        <AlertIcon
+          size={compact ? 12 : 14}
+          strokeWidth={1.75}
+          className="mt-px shrink-0"
+          aria-hidden
+        />
         <div className="min-w-0">{content}</div>
       </div>
     );
-  }
+  },
 );
 FieldError.displayName = "FieldError";
 

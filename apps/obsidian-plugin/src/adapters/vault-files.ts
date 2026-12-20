@@ -8,7 +8,12 @@ export async function readAdapterBytes(adapter: DataAdapter, path: string): Prom
 // Unindexed files have only a stored path. Indexed scans also check the live
 // TFile against the listed path to detect renames.
 export function adapterFile(adapter: DataAdapter, path: string, stat: Stat): SyncVaultFile {
-  return { path, mtime: stat.mtime, size: stat.size, readBytes: () => readAdapterBytes(adapter, path) };
+  return {
+    path,
+    mtime: stat.mtime,
+    size: stat.size,
+    readBytes: () => readAdapterBytes(adapter, path),
+  };
 }
 
 export async function scanAdapterFolder(
@@ -21,7 +26,7 @@ export async function scanAdapterFolder(
   },
 ): Promise<void> {
   const rootStat = await adapter.stat(root);
-  if (!rootStat && await adapter.exists(root)) throw new SyncStateChangedError();
+  if (!rootStat && (await adapter.exists(root))) throw new SyncStateChangedError();
   if (rootStat?.type !== "folder") return;
 
   async function visit(folder: string): Promise<void> {

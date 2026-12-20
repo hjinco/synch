@@ -53,7 +53,9 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   readonly fileWriteJournal: FileWriteJournal = {
     get: (id) => this.db.textMerges.get(id),
     listEntryIds: () => this.db.textMerges.toCollection().primaryKeys(),
-    put: async (intent) => { await this.db.textMerges.put(intent); },
+    put: async (intent) => {
+      await this.db.textMerges.put(intent);
+    },
     remove: (id) => this.db.textMerges.delete(id),
   };
 
@@ -68,23 +70,33 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
         return;
       }
       // The entry transaction below joins this one.
-      await this.db.transaction("rw", [entries, blobs, metadata, deferredFiles, uploadParts, scanPages], async () => {
-        await this.deferEntries(files);
-        await deferredFiles.bulkPut(files);
-      });
+      await this.db.transaction(
+        "rw",
+        [entries, blobs, metadata, deferredFiles, uploadParts, scanPages],
+        async () => {
+          await this.deferEntries(files);
+          await deferredFiles.bulkPut(files);
+        },
+      );
     },
     remove: (ids) => this.db.deferredFiles.bulkDelete(ids),
   };
 
   async initialize(): Promise<void> {
     await this.db.open();
-    await this.db.transaction("rw", this.db.entries, this.db.metadata, this.db.scanPages, async () => {
-      const saved = await this.readMetadata();
-      if (saved?.progressSnapshotVersion !== PROGRESS_SNAPSHOT_VERSION) {
-        await this.db.scanPages.clear();
-      }
-      await this.ensureProgressSnapshot(saved);
-    });
+    await this.db.transaction(
+      "rw",
+      this.db.entries,
+      this.db.metadata,
+      this.db.scanPages,
+      async () => {
+        const saved = await this.readMetadata();
+        if (saved?.progressSnapshotVersion !== PROGRESS_SNAPSHOT_VERSION) {
+          await this.db.scanPages.clear();
+        }
+        await this.ensureProgressSnapshot(saved);
+      },
+    );
   }
 
   async readLocalVaultId(): Promise<string> {
@@ -113,14 +125,17 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   }
 
   async readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]> {
-    if (lookups.length > 1 && lookups.every(lookup => lookup !== "all" && "id" in lookup)) {
+    if (lookups.length > 1 && lookups.every((lookup) => lookup !== "all" && "id" in lookup)) {
       // bulkGet preserves input order, duplicate keys and holes in one snapshot.
-      const rows = await this.db.entries.bulkGet(lookups.map(lookup => lookup.id));
-      return rows.map(row => row ? [row] : []);
+      const rows = await this.db.entries.bulkGet(lookups.map((lookup) => lookup.id));
+      return rows.map((row) => (row ? [row] : []));
     }
-    if (lookups.length > 2 && lookups.every(lookup =>
-      lookup !== "all" && ("localPath" in lookup || "remotePath" in lookup)
-    )) {
+    if (
+      lookups.length > 2 &&
+      lookups.every(
+        (lookup) => lookup !== "all" && ("localPath" in lookup || "remotePath" in lookup),
+      )
+    ) {
       // Resolve both unique indexes in one snapshot. IndexedDB returns keys
       // in index order, while Rust expects one group per lookup in input order.
       const { entries } = this.db;
@@ -130,14 +145,17 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
         if ("localPath" in lookup) local.push(lookup.localPath);
         else remote.push(lookup.remotePath);
       }
-      const [localRows, remoteRows] = await this.db.transaction("r", entries, () => Promise.all([
-        entries.where("localPathKey").anyOf(local).toArray(),
-        entries.where("remotePathKey").anyOf(remote).toArray(),
-      ]));
-      const byLocal = new Map(localRows.map(row => [row.localPathKey, row]));
-      const byRemote = new Map(remoteRows.map(row => [row.remotePathKey, row]));
-      return lookups.map(lookup => {
-        const row = "localPath" in lookup ? byLocal.get(lookup.localPath) : byRemote.get(lookup.remotePath);
+      const [localRows, remoteRows] = await this.db.transaction("r", entries, () =>
+        Promise.all([
+          entries.where("localPathKey").anyOf(local).toArray(),
+          entries.where("remotePathKey").anyOf(remote).toArray(),
+        ]),
+      );
+      const byLocal = new Map(localRows.map((row) => [row.localPathKey, row]));
+      const byRemote = new Map(remoteRows.map((row) => [row.remotePathKey, row]));
+      return lookups.map((lookup) => {
+        const row =
+          "localPath" in lookup ? byLocal.get(lookup.localPath) : byRemote.get(lookup.remotePath);
         return row ? [row] : [];
       });
     }
@@ -146,18 +164,29 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     return found;
   }
 
-  override async scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void, paired = false) {
+  override async scanEntries(
+    fields: EntryScanFields,
+    visit: (json: string, total: number) => void,
+    paired = false,
+  ) {
     if (fields !== "reconcile" || !paired) return super.scanEntries(fields, visit, paired);
-    await scanPages(this.db, EntryStore.pageSize, rows => this.encodePage(fields, rows, paired), visit);
+    await scanPages(
+      this.db,
+      EntryStore.pageSize,
+      (rows) => this.encodePage(fields, rows, paired),
+      visit,
+    );
   }
 
-  protected override async forEachEntryPage(visit: (page: EntryRecord[], total: number) => void): Promise<void> {
+  protected override async forEachEntryPage(
+    visit: (page: EntryRecord[], total: number) => void,
+  ): Promise<void> {
     await visitEntries(this.db, EntryStore.pageSize, visit);
   }
 
   private async recountProgress(): Promise<SyncProgressCounts> {
     const counts = { completedEntries: 0, totalEntries: 0 };
-    await this.forEachEntryPage(page => {
+    await this.forEachEntryPage((page) => {
       const delta = countEntryProgress(page);
       counts.completedEntries += delta.completedEntries;
       counts.totalEntries += delta.totalEntries;
@@ -169,47 +198,68 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     return (await this.db.uploadParts.get([entryId, mutation, part]))?.value ?? null;
   }
 
-  writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string) {
+  writeUploadPart(
+    entryId: string,
+    mutation: string,
+    part: string,
+    expected: string | null,
+    value: string,
+  ) {
     const { entries, uploadParts } = this.db;
     return this.db.transaction("rw", entries, uploadParts, async () => {
-      if ((await entries.get(entryId))?.pendingMutationId !== mutation ||
-          await this.readUploadPart(entryId, mutation, part) !== expected) return false;
+      if (
+        (await entries.get(entryId))?.pendingMutationId !== mutation ||
+        (await this.readUploadPart(entryId, mutation, part)) !== expected
+      )
+        return false;
       await uploadParts.put({ entryId, mutation, part, value });
       return true;
     });
   }
 
-  async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
+  async transactEntries(
+    reads: EntryReads,
+    decide: Parameters<SyncStore["transactEntries"]>[1],
+  ): Promise<boolean> {
     const { entries: table, blobs: contents, metadata, uploadParts, scanPages } = this.db;
-    return await this.db.transaction("rw", [table, contents, metadata, uploadParts, scanPages], async () => {
-      const [entries, blobs, ranges] = await Promise.all([
-        this.readEntries(reads.entries), reads.blobs.length ? contents.bulkGet(reads.blobs) : [],
-        pageRanges(scanPages),
-      ]);
-      const writes = decide(entries, blobs.map((blob) => blob?.hash ?? null));
-      if (!writes) return false;
-      for (const [entryId, mutation] of writes.retireUploads ?? []) {
-        await uploadParts.where("[entryId+mutation+part]").between(
-          [entryId, mutation, ""], [entryId, mutation, "\uffff"], true, true,
-        ).delete();
-      }
-      if (writes.remove.length) await table.bulkDelete(writes.remove);
-      await Promise.all([
-        invalidatePages(scanPages, ranges, writes),
-        writes.put.length ? table.bulkPut(writes.put.map(indexEntry)) : undefined,
-        writes.blobs.length ? contents.bulkPut(writes.blobs) : undefined,
-      ]);
-      await this.applyProgressDelta(writes.progress);
-      return true;
-    });
+    return await this.db.transaction(
+      "rw",
+      [table, contents, metadata, uploadParts, scanPages],
+      async () => {
+        const [entries, blobs, ranges] = await Promise.all([
+          this.readEntries(reads.entries),
+          reads.blobs.length ? contents.bulkGet(reads.blobs) : [],
+          pageRanges(scanPages),
+        ]);
+        const writes = decide(
+          entries,
+          blobs.map((blob) => blob?.hash ?? null),
+        );
+        if (!writes) return false;
+        for (const [entryId, mutation] of writes.retireUploads ?? []) {
+          await uploadParts
+            .where("[entryId+mutation+part]")
+            .between([entryId, mutation, ""], [entryId, mutation, "\uffff"], true, true)
+            .delete();
+        }
+        if (writes.remove.length) await table.bulkDelete(writes.remove);
+        await Promise.all([
+          invalidatePages(scanPages, ranges, writes),
+          writes.put.length ? table.bulkPut(writes.put.map(indexEntry)) : undefined,
+          writes.blobs.length ? contents.bulkPut(writes.blobs) : undefined,
+        ]);
+        await this.applyProgressDelta(writes.progress);
+        return true;
+      },
+    );
   }
 
   async countSyncProgress(): Promise<SyncProgressCounts> {
     const progress = cachedProgress(await this.readMetadata());
     if (progress) return progress;
 
-    return await this.db.transaction("rw", this.db.entries, this.db.metadata,
-      async () => this.ensureProgressSnapshot(await this.readMetadata()),
+    return await this.db.transaction("rw", this.db.entries, this.db.metadata, async () =>
+      this.ensureProgressSnapshot(await this.readMetadata()),
     );
   }
 
@@ -244,22 +294,26 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
 
   private async lookup(lookup: EntryLookup): Promise<EntryRecord[]> {
     const { entries } = this.db;
-    const one = (row: EntryRecord | undefined) => row ? [row] : [];
+    const one = (row: EntryRecord | undefined) => (row ? [row] : []);
     if (lookup === "all") return await entries.toArray();
     if ("installing" in lookup) {
       const { after, limit } = lookup.installing;
       return await entries.where("installingId").above(after).limit(limit).toArray();
     }
     if ("id" in lookup) return one(await entries.get(lookup.id));
-    if ("localPath" in lookup) return one(await entries.where("localPathKey").equals(lookup.localPath).first());
-    if ("remotePath" in lookup) return one(await entries.where("remotePathKey").equals(lookup.remotePath).first());
+    if ("localPath" in lookup)
+      return one(await entries.where("localPathKey").equals(lookup.localPath).first());
+    if ("remotePath" in lookup)
+      return one(await entries.where("remotePathKey").equals(lookup.remotePath).first());
     if ("mutationId" in lookup) {
       return one(await entries.where("pendingMutationId").equals(lookup.mutationId).first());
     }
     if ("blocked" in lookup) {
-      return await entries.where("[pendingStatus+pendingCreatedAt+entryId]")
+      return await entries
+        .where("[pendingStatus+pendingCreatedAt+entryId]")
         .between(["blocked"], ["blocked", []])
-        .filter(row => row.pendingBlockedReason === lookup.blocked).sortBy("entryId");
+        .filter((row) => row.pendingBlockedReason === lookup.blocked)
+        .sortBy("entryId");
     }
     const { limit, exclude } = lookup.pending;
     let collection = entries
@@ -274,13 +328,14 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   }
 
   private async ensureProgressSnapshot(
-    metadata: MetadataRecord | null, delta?: SyncProgressCounts,
+    metadata: MetadataRecord | null,
+    delta?: SyncProgressCounts,
   ): Promise<SyncProgressCounts> {
     const cached = cachedProgress(metadata, delta);
     if (cached && !delta) return cached;
 
     // Writes are already visible in this transaction. A recount includes the delta.
-    const progress = cached ?? await this.recountProgress();
+    const progress = cached ?? (await this.recountProgress());
     await this.saveMetadata(metadata, progress);
     return progress;
   }
@@ -297,13 +352,14 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
     connection: Pick<MetadataRecord, "remoteVaultId" | "lastPulledCursor"> | null = metadata,
   ): Promise<void> {
     // Never re-enable scan pages while an older instance might still write.
-    const snapshot = metadata?.progressSnapshotVersion === PROGRESS_SNAPSHOT_VERSION
-      ? { progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION, progress }
-      : {
-        progressSnapshotVersion: LEGACY_PROGRESS_SNAPSHOT_VERSION,
-        progressCompletedEntries: progress.completedEntries,
-        progressTotalEntries: progress.totalEntries,
-      };
+    const snapshot =
+      metadata?.progressSnapshotVersion === PROGRESS_SNAPSHOT_VERSION
+        ? { progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION, progress }
+        : {
+            progressSnapshotVersion: LEGACY_PROGRESS_SNAPSHOT_VERSION,
+            progressCompletedEntries: progress.completedEntries,
+            progressTotalEntries: progress.totalEntries,
+          };
     await this.db.metadata.put({
       id: METADATA_ID,
       remoteVaultId: connection?.remoteVaultId ?? null,
@@ -321,25 +377,44 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   ): Promise<void> {
     await this.db.transaction("rw", this.db.entries, this.db.metadata, async () => {
       const saved = await this.readMetadata();
-      const progress = cachedProgress(saved) ?? await this.recountProgress();
+      const progress = cachedProgress(saved) ?? (await this.recountProgress());
       await this.saveMetadata(saved, progress, metadata);
     });
   }
 }
 
-function validProgress(completed: number | undefined, total: number | undefined): SyncProgressCounts | null {
-  if (completed === undefined || total === undefined ||
-      !Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
-      completed < 0 || completed > total) return null;
+function validProgress(
+  completed: number | undefined,
+  total: number | undefined,
+): SyncProgressCounts | null {
+  if (
+    completed === undefined ||
+    total === undefined ||
+    !Number.isSafeInteger(completed) ||
+    !Number.isSafeInteger(total) ||
+    completed < 0 ||
+    completed > total
+  )
+    return null;
   return { completedEntries: completed, totalEntries: total };
 }
 
-function cachedProgress(metadata: MetadataRecord | null, delta?: SyncProgressCounts): SyncProgressCounts | null {
-  if (metadata?.progressSnapshotVersion !== PROGRESS_SNAPSHOT_VERSION &&
-      metadata?.progressSnapshotVersion !== LEGACY_PROGRESS_SNAPSHOT_VERSION) return null;
-  const current = metadata.progressSnapshotVersion === PROGRESS_SNAPSHOT_VERSION
-    ? validProgress(metadata.progress?.completedEntries, metadata.progress?.totalEntries)
-    : validProgress(metadata.progressCompletedEntries, metadata.progressTotalEntries);
+function cachedProgress(
+  metadata: MetadataRecord | null,
+  delta?: SyncProgressCounts,
+): SyncProgressCounts | null {
+  if (
+    metadata?.progressSnapshotVersion !== PROGRESS_SNAPSHOT_VERSION &&
+    metadata?.progressSnapshotVersion !== LEGACY_PROGRESS_SNAPSHOT_VERSION
+  )
+    return null;
+  const current =
+    metadata.progressSnapshotVersion === PROGRESS_SNAPSHOT_VERSION
+      ? validProgress(metadata.progress?.completedEntries, metadata.progress?.totalEntries)
+      : validProgress(metadata.progressCompletedEntries, metadata.progressTotalEntries);
   if (!current || !delta) return current;
-  return validProgress(current.completedEntries + delta.completedEntries, current.totalEntries + delta.totalEntries);
+  return validProgress(
+    current.completedEntries + delta.completedEntries,
+    current.totalEntries + delta.totalEntries,
+  );
 }

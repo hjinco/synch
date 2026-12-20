@@ -51,7 +51,9 @@ describe("SyncRuntime retry flow", () => {
     expect(states[states.length - 1]).toBe("live");
   });
 
-  it("stops instead of reconnecting when the active remote vault becomes unavailable", async ({ sync }) => {
+  it("stops instead of reconnecting when the active remote vault becomes unavailable", async ({
+    sync,
+  }) => {
     useTestTimers();
 
     const onRemoteVaultUnavailable = vi.fn();
@@ -70,7 +72,9 @@ describe("SyncRuntime retry flow", () => {
     });
   });
 
-  it("reconnects when a non-unavailable close reason mentions the local vault", async ({ sync }) => {
+  it("reconnects when a non-unavailable close reason mentions the local vault", async ({
+    sync,
+  }) => {
     useTestTimers();
 
     const onRemoteVaultUnavailable = vi.fn();
@@ -88,17 +92,21 @@ describe("SyncRuntime retry flow", () => {
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
   });
 
-  it.for([1013, 4403])("maps repair close code %i to the pause callback", async (code, { sync }) => {
-    const onRemoteVaultUnavailable = vi.fn();
-    const onTerminalStop = vi.fn();
-    const loop = await sync.create({ onRemoteVaultUnavailable, onTerminalStop });
-    await loop.startAutoSync();
-    sync.callbacks[0]!.onClose({ code, reason: "sync paused for vault repair" });
-    expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({
-      type: "sync_paused", error: expect.any(Error),
-    });
-    expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
-  });
+  it.for([1013, 4403])(
+    "maps repair close code %i to the pause callback",
+    async (code, { sync }) => {
+      const onRemoteVaultUnavailable = vi.fn();
+      const onTerminalStop = vi.fn();
+      const loop = await sync.create({ onRemoteVaultUnavailable, onTerminalStop });
+      await loop.startAutoSync();
+      sync.callbacks[0]!.onClose({ code, reason: "sync paused for vault repair" });
+      expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({
+        type: "sync_paused",
+        error: expect.any(Error),
+      });
+      expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("server pause terminal handling", () => {
@@ -108,17 +116,22 @@ describe("server pause terminal handling", () => {
     new SyncRealtimeError("sync_paused", "paused"),
   ];
 
-  it.for(errors)("passes the original token error to the pause callback", async (error, { sync }) => {
-    const onTerminalStop = vi.fn();
-    const onRemoteVaultUnavailable = vi.fn();
-    const loop = await sync.create({
-      getSyncToken: async () => { throw error; },
-      onTerminalStop,
-      onRemoteVaultUnavailable,
-    });
-    await loop.startAutoSync();
-    expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
-    expect(onTerminalStop.mock.calls[0]![0].error).toBe(error);
-    expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
-  });
+  it.for(errors)(
+    "passes the original token error to the pause callback",
+    async (error, { sync }) => {
+      const onTerminalStop = vi.fn();
+      const onRemoteVaultUnavailable = vi.fn();
+      const loop = await sync.create({
+        getSyncToken: async () => {
+          throw error;
+        },
+        onTerminalStop,
+        onRemoteVaultUnavailable,
+      });
+      await loop.startAutoSync();
+      expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
+      expect(onTerminalStop.mock.calls[0]![0].error).toBe(error);
+      expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -33,9 +33,7 @@ export class SynchPluginSessionStore {
     return this.storedRemoteVaultKeySecret;
   }
 
-  async saveStoredRemoteVaultKeySecret(
-    vault: StoredRemoteVaultKeySecret | null,
-  ): Promise<void> {
+  async saveStoredRemoteVaultKeySecret(vault: StoredRemoteVaultKeySecret | null): Promise<void> {
     this.storedRemoteVaultKeySecret = vault;
     if (vault) {
       await writeStoredRemoteVaultKeySecret(this.deps.plugin, vault);

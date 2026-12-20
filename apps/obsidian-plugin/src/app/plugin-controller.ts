@@ -18,10 +18,7 @@ import { SynchVaultSettingsService } from "./vault-settings-service";
 import { SynchSubscriptionService } from "./subscription-service";
 import { SynchPluginUpdateService } from "./update-service";
 import { defaultHttpClient } from "../adapters/http";
-import {
-  openExternalUrl,
-  SYNCH_DEVICE_LOGIN_RETURN_URI,
-} from "../adapters/external-browser";
+import { openExternalUrl, SYNCH_DEVICE_LOGIN_RETURN_URI } from "../adapters/external-browser";
 import { AuthClient, AuthManager, type AuthReadiness } from "@synch/sync-client/auth";
 import {
   RemoteVaultClient,
@@ -52,7 +49,10 @@ import { SynchConflictController } from "../ui/conflicts/conflict-controller";
 import type { ConflictAction } from "../ui/conflicts/conflict-files";
 import type { ConflictPreview } from "../ui/conflicts/conflict-preview";
 import type { SynchUiEvent } from "../ui/ui-events";
-import type { HistoryRequestSource, VersionHistoryViewState } from "../ui/version-history/version-history-view";
+import type {
+  HistoryRequestSource,
+  VersionHistoryViewState,
+} from "../ui/version-history/version-history-view";
 import type {
   SynchDeletedFile,
   SynchDeletedFileCursor,
@@ -140,12 +140,9 @@ export class SynchPluginController implements SynchSettingsController {
     },
     getLocale: () => getSynchLocale(),
     deviceLoginReturnUri: SYNCH_DEVICE_LOGIN_RETURN_URI,
-    openExternalUrl: (url) =>
-      openExternalUrl(url, { redirectLocalhost: true }),
+    openExternalUrl: (url) => openExternalUrl(url, { redirectLocalhost: true }),
     notify: (event) => {
-      new Notice(
-        formatAuthNotice(event, this.authManager.getAuthStatus()),
-      );
+      new Notice(formatAuthNotice(event, this.authManager.getAuthStatus()));
     },
   });
   private readonly remoteVaultManager = new RemoteVaultManager({
@@ -154,8 +151,7 @@ export class SynchPluginController implements SynchSettingsController {
     hasAuthenticatedSession: () => this.authManager.hasAuthenticatedSession(),
     getStoredRemoteVaultId: () => this.sessionStore.getStoredRemoteVaultId(),
     getCachedVaultName: () => this.vaultSettingsService.getVaultName(),
-    getStoredRemoteVaultKeySecret: () =>
-      this.sessionStore.getStoredRemoteVaultKeySecret(),
+    getStoredRemoteVaultKeySecret: () => this.sessionStore.getStoredRemoteVaultKeySecret(),
     saveStoredRemoteVaultKeySecret: async (vault) => {
       this.readinessCoordinator.connectionChanged("vault");
       this.vaultSettingsService.clear();
@@ -268,7 +264,8 @@ export class SynchPluginController implements SynchSettingsController {
     tokens: this.syncTokenManager,
     sync: this.syncController,
     readiness: this.readinessCoordinator,
-    canStartSync: () => this.isSyncEnabled() && this.hasConnectedRemoteVault() && !this.updateService.isSyncBlocked(),
+    canStartSync: () =>
+      this.isSyncEnabled() && this.hasConnectedRemoteVault() && !this.updateService.isSyncBlocked(),
     notifyError: (error) => this.notifyError(error, "error.vaultRestore"),
     refreshUi: () => this.refreshUi(),
   });
@@ -429,7 +426,9 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   getAuthStatusLabel(): string {
-    return this.startup.isPending ? t("loading") : formatAuthStatusLabel(this.authManager.getAuthStatus());
+    return this.startup.isPending
+      ? t("loading")
+      : formatAuthStatusLabel(this.authManager.getAuthStatus());
   }
 
   getAuthReadiness(): AuthReadiness | { state: "checking" } {
@@ -449,9 +448,7 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   getRemoteVaultStatusLabel(): string {
-    return formatRemoteVaultStatusLabel(
-      this.remoteVaultManager.getRemoteVaultStatus(),
-    );
+    return formatRemoteVaultStatusLabel(this.remoteVaultManager.getRemoteVaultStatus());
   }
 
   async showRemoteVaultStatus(): Promise<void> {
@@ -462,12 +459,16 @@ export class SynchPluginController implements SynchSettingsController {
       const token = this.authManager.getAuthSessionToken();
       try {
         const vaults = await this.remoteVaultManager.listRemoteVaults();
-        name = vaults.find(vault => vault.id === session.summary.vaultId)?.name;
+        name = vaults.find((vault) => vault.id === session.summary.vaultId)?.name;
       } catch {
         // The local connection is still useful when the server is offline.
       }
-      if (signal.aborted || token !== this.authManager.getAuthSessionToken() ||
-          session !== this.remoteVaultManager.getActiveSession()) return;
+      if (
+        signal.aborted ||
+        token !== this.authManager.getAuthSessionToken() ||
+        session !== this.remoteVaultManager.getActiveSession()
+      )
+        return;
     }
     new Notice(name ? t("vault.loaded", { label: name }) : this.getRemoteVaultStatusLabel());
   }
@@ -543,7 +544,7 @@ export class SynchPluginController implements SynchSettingsController {
       return;
     }
 
-    if (!await this.waitForStartup() || request !== this.syncEnabledRequest) return;
+    if (!(await this.waitForStartup()) || request !== this.syncEnabledRequest) return;
     if (this.updateService.isSyncBlocked()) {
       new Notice(this.updateService.getSyncBlockedMessage());
       this.syncController.stopAutoSyncAndMarkNotReady();
@@ -556,16 +557,20 @@ export class SynchPluginController implements SynchSettingsController {
       const apiBaseUrl = this.getApiBaseUrl();
       const sessionToken = this.authManager.getAuthSessionToken();
       const signal = this.readinessCoordinator.connectionSignal;
-      const isCurrent = () => !signal.aborted && request === this.syncEnabledRequest &&
-        apiBaseUrl === this.getApiBaseUrl() && sessionToken === this.authManager.getAuthSessionToken() &&
+      const isCurrent = () =>
+        !signal.aborted &&
+        request === this.syncEnabledRequest &&
+        apiBaseUrl === this.getApiBaseUrl() &&
+        sessionToken === this.authManager.getAuthSessionToken() &&
         vaultId === this.connectedVaultId();
       try {
         const connection = await this.syncController.readStoredConnection();
         if (!isCurrent() || connection?.remoteVaultId !== vaultId) return;
-        await new SyncAccessClient(defaultHttpClient).issueSyncToken(
-          apiBaseUrl, sessionToken,
-          { vaultId, localVaultId: connection.localVaultId, resumeSync: true },
-        );
+        await new SyncAccessClient(defaultHttpClient).issueSyncToken(apiBaseUrl, sessionToken, {
+          vaultId,
+          localVaultId: connection.localVaultId,
+          resumeSync: true,
+        });
       } catch (error) {
         if (!isCurrent()) return;
         if (isRemoteVaultUnavailableError(error)) {
@@ -684,7 +689,11 @@ export class SynchPluginController implements SynchSettingsController {
     const source = this.settingsStore.getSnapshot().fileRules;
     const configDir = this.configDir();
     if (this.cachedFileRules?.source !== source || this.cachedFileRules.configDir !== configDir) {
-      this.cachedFileRules = { source, configDir, normalized: normalizeSyncFileRules(source, configDir) };
+      this.cachedFileRules = {
+        source,
+        configDir,
+        normalized: normalizeSyncFileRules(source, configDir),
+      };
     }
     return this.cachedFileRules.normalized;
   }
@@ -822,11 +831,19 @@ export class SynchPluginController implements SynchSettingsController {
   private async createVaultAccessContext() {
     const apiBaseUrl = this.getApiBaseUrl();
     const token = this.authManager.getAuthSessionToken();
-    const isCurrentAccount = () => this.getApiBaseUrl() === apiBaseUrl && this.authManager.getAuthSessionToken() === token;
-    const user = await new AuthClient(defaultHttpClient, "synch-obsidian-plugin").getAuthenticatedUser(apiBaseUrl, token);
+    const isCurrentAccount = () =>
+      this.getApiBaseUrl() === apiBaseUrl && this.authManager.getAuthSessionToken() === token;
+    const user = await new AuthClient(
+      defaultHttpClient,
+      "synch-obsidian-plugin",
+    ).getAuthenticatedUser(apiBaseUrl, token);
     if (!isCurrentAccount()) throw new Error(t("sharing.accountChanged"));
     if (!user) throw new Error("Sign in before managing vault access.");
-    const manager = new SharingManager(new SharingClient(defaultHttpClient, apiBaseUrl, token), user.userId, new ObsidianKeyReceiverStore(this.plugin));
+    const manager = new SharingManager(
+      new SharingClient(defaultHttpClient, apiBaseUrl, token),
+      user.userId,
+      new ObsidianKeyReceiverStore(this.plugin),
+    );
     return { manager, isCurrentAccount };
   }
 
@@ -834,14 +851,22 @@ export class SynchPluginController implements SynchSettingsController {
     try {
       const { manager, isCurrentAccount } = await this.createVaultAccessContext();
       const apiBaseUrl = manager.client.apiBaseUrl;
-      new SharingModal(this.plugin.app, manager, () => this.remoteVaultManager.getActiveSession(), isCurrentAccount, () => {
-        const url = new URL("/organizations", apiBaseUrl);
-        const organizationId = this.vaultSettingsService.getOrganizationId();
-        if (organizationId) url.searchParams.set("organizationId", organizationId);
-        url.searchParams.set("lang", getSynchLocale());
-        openExternalUrl(url.toString());
-      }).open();
-    } catch (error) { this.notifyError(error, "error.vaultConnection"); }
+      new SharingModal(
+        this.plugin.app,
+        manager,
+        () => this.remoteVaultManager.getActiveSession(),
+        isCurrentAccount,
+        () => {
+          const url = new URL("/organizations", apiBaseUrl);
+          const organizationId = this.vaultSettingsService.getOrganizationId();
+          if (organizationId) url.searchParams.set("organizationId", organizationId);
+          url.searchParams.set("lang", getSynchLocale());
+          openExternalUrl(url.toString());
+        },
+      ).open();
+    } catch (error) {
+      this.notifyError(error, "error.vaultConnection");
+    }
   }
 
   openRemoteVaultManagementPage(): void {
@@ -876,13 +901,15 @@ export class SynchPluginController implements SynchSettingsController {
     return await this.conflictController.listConflicts();
   }
 
-  async previewConflict(
-    copyPath: string,
-  ): Promise<ConflictPreview> {
+  async previewConflict(copyPath: string): Promise<ConflictPreview> {
     return await this.conflictController.previewConflict(copyPath);
   }
 
-  async resolveConflict(copyPath: string, action: ConflictAction, preview: ConflictPreview): Promise<void> {
+  async resolveConflict(
+    copyPath: string,
+    action: ConflictAction,
+    preview: ConflictPreview,
+  ): Promise<void> {
     await this.conflictController.resolveConflict(copyPath, action, preview);
   }
 
@@ -917,25 +944,15 @@ export class SynchPluginController implements SynchSettingsController {
     return await this.syncController.listBlockedSyncFiles();
   }
 
-  async previewDeletedFile(
-    entryId: string,
-    fallbackPath: string,
-  ): Promise<SynchVersionPreview> {
-    return await this.versionHistoryController.previewDeletedFile(
-      entryId,
-      fallbackPath,
-    );
+  async previewDeletedFile(entryId: string, fallbackPath: string): Promise<SynchVersionPreview> {
+    return await this.versionHistoryController.previewDeletedFile(entryId, fallbackPath);
   }
 
-  async restoreDeletedFiles(
-    files: SynchDeletedFile[],
-  ): Promise<SynchDeletedFilesRestoreResult> {
+  async restoreDeletedFiles(files: SynchDeletedFile[]): Promise<SynchDeletedFilesRestoreResult> {
     return await this.versionHistoryController.restoreDeletedFiles(files);
   }
 
-  async purgeDeletedFiles(
-    files: SynchDeletedFile[],
-  ): Promise<SynchDeletedFilesPurgeResult> {
+  async purgeDeletedFiles(files: SynchDeletedFile[]): Promise<SynchDeletedFilesPurgeResult> {
     return await this.versionHistoryController.purgeDeletedFiles(files);
   }
 
@@ -993,9 +1010,7 @@ export class SynchPluginController implements SynchSettingsController {
 
   private async updateSyncFileRules(changes: Partial<SyncFileRules>): Promise<void> {
     await this.syncController.updateDeviceFileRules(async (onChange) => {
-      const changed = await this.settingsStore.updateFileRules(
-        changes, this.configDir(), onChange,
-      );
+      const changed = await this.settingsStore.updateFileRules(changes, this.configDir(), onChange);
       if (!changed) return false;
       if (this.isSyncEnabled()) return true;
       this.syncController.stopAutoSyncAndMarkPaused();
@@ -1023,10 +1038,7 @@ export class SynchPluginController implements SynchSettingsController {
     return this.remoteVaultManager.getActiveSession() !== null;
   }
 
-  private async collectSelectableHiddenFolders(
-    folder: string,
-    result: string[],
-  ): Promise<void> {
+  private async collectSelectableHiddenFolders(folder: string, result: string[]): Promise<void> {
     let listed: { folders: string[] };
     try {
       listed = await this.plugin.app.vault.adapter.list(folder);
@@ -1036,10 +1048,7 @@ export class SynchPluginController implements SynchSettingsController {
 
     for (const child of listed.folders) {
       const normalized = normalizeVaultPath(child);
-      if (
-        !normalized ||
-        isReservedSyncPath(normalized, this.configDir())
-      ) {
+      if (!normalized || isReservedSyncPath(normalized, this.configDir())) {
         continue;
       }
 
@@ -1056,9 +1065,7 @@ export class SynchPluginController implements SynchSettingsController {
   }
 }
 
-function getErrorContextKeyForPhase(
-  phase: SyncFailurePhase,
-): SynchErrorContextKey {
+function getErrorContextKeyForPhase(phase: SyncFailurePhase): SynchErrorContextKey {
   switch (phase) {
     case "store_initialization":
       return "error.localSyncStoreInitialization";

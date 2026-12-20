@@ -1,11 +1,6 @@
 import type { SyncProgressCounts } from "../store/records";
 
-export type SyncDiagnosticSource =
-  | "startup"
-  | "manual"
-  | "periodic"
-  | "local_change"
-  | "reconnect";
+export type SyncDiagnosticSource = "startup" | "manual" | "periodic" | "local_change" | "reconnect";
 
 export type SyncFailurePhase =
   | "store_initialization"
@@ -18,10 +13,7 @@ export type SyncFailurePhase =
   | "local_state_reset"
   | "hidden_folder_scan";
 
-export type SyncDiagnosticConnectionState =
-  | "connecting"
-  | "live"
-  | "reconnecting";
+export type SyncDiagnosticConnectionState = "connecting" | "live" | "reconnecting";
 
 export type SyncDiagnosticErrorClassification =
   | "offline"
@@ -29,16 +21,19 @@ export type SyncDiagnosticErrorClassification =
   | "storage_quota_exceeded"
   | "unexpected";
 
-export type SyncDiagnosticFileOperation =
-  | "create"
-  | "modify"
-  | "rename"
-  | "delete"
-  | "upsert";
+export type SyncDiagnosticFileOperation = "create" | "modify" | "rename" | "delete" | "upsert";
 
 export type SyncDiagnosticFileDirection = "upload" | "download";
 
-export type TransferStage = "download" | "decrypt" | "verify" | "write" | "read" | "encrypt" | "upload" | "commit";
+export type TransferStage =
+  | "download"
+  | "decrypt"
+  | "verify"
+  | "write"
+  | "read"
+  | "encrypt"
+  | "upload"
+  | "commit";
 
 export type SyncDiagnosticEvent =
   | { type: "session_started"; pluginVersion: string }

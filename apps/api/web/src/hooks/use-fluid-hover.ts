@@ -190,12 +190,7 @@ export function pickNearest({
       const top = containerRect.top + (border.y + r.top - scroll.y) * scaleY;
       const width = r.width * scaleX;
       const height = r.height * scaleY;
-      if (
-        point.x >= left &&
-        point.x <= left + width &&
-        point.y >= top &&
-        point.y <= top + height
-      ) {
+      if (point.x >= left && point.x <= left + width && point.y >= top && point.y <= top + height) {
         containingIndex = index;
       }
       const distance = Math.hypot(point.x - (left + width / 2), point.y - (top + height / 2));
@@ -266,8 +261,7 @@ function resolveActivator(element: HTMLElement): HTMLElement {
   return element.querySelector<HTMLElement>(ACTIVATOR_SELECTOR) ?? element;
 }
 
-const useIsoLayoutEffect =
-  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /**
  * How many frames the coalesced remeasure retries while the registered items
@@ -291,9 +285,15 @@ function distanceToRect(r: DOMRect, point: { x: number; y: number }) {
 
 export function useFluidHover<T extends HTMLElement>(
   containerRef: RefObject<T | null>,
-  options: UseFluidHoverOptions = {}
+  options: UseFluidHoverOptions = {},
 ): UseFluidHoverReturn {
-  const { axis = "y", isItemDisabled, gapClick = true, nearest = false, followScroll = false } = options;
+  const {
+    axis = "y",
+    isItemDisabled,
+    gapClick = true,
+    nearest = false,
+    followScroll = false,
+  } = options;
   const gapClickMaxDistance =
     typeof gapClick === "object" ? (gapClick.maxDistance ?? Infinity) : Infinity;
   const itemsRef = useRef(new Map<number, HTMLElement>());
@@ -313,7 +313,7 @@ export function useFluidHover<T extends HTMLElement>(
       },
       get: () => activeIndexRef.current,
     }),
-    []
+    [],
   );
   useIsoLayoutEffect(() => {
     activeIndexRef.current = activeIndex;
@@ -373,9 +373,7 @@ export function useFluidHover<T extends HTMLElement>(
       // incomplete. A boxless element is the only case: `position: fixed`
       // items also have no offsetParent but do have a size.
       const hasLayoutBox =
-        element.offsetParent !== null ||
-        element.offsetWidth > 0 ||
-        element.offsetHeight > 0;
+        element.offsetParent !== null || element.offsetWidth > 0 || element.offsetHeight > 0;
       if (!hasLayoutBox) {
         everyItemHasLayout = false;
         return;
@@ -455,7 +453,7 @@ export function useFluidHover<T extends HTMLElement>(
       };
       attempt(attempts);
     },
-    [runMeasurement]
+    [runMeasurement],
   );
 
   const remeasure = useCallback(() => {
@@ -474,9 +472,7 @@ export function useFluidHover<T extends HTMLElement>(
   const itemRoRef = useRef<ResizeObserver | null>(null);
   const getItemRo = useCallback(() => {
     if (itemRoRef.current === null && typeof ResizeObserver !== "undefined") {
-      itemRoRef.current = new ResizeObserver(() =>
-        scheduleMeasurement(measurementAttempts)
-      );
+      itemRoRef.current = new ResizeObserver(() => scheduleMeasurement(measurementAttempts));
     }
     return itemRoRef.current;
   }, [scheduleMeasurement]);
@@ -500,7 +496,7 @@ export function useFluidHover<T extends HTMLElement>(
         // only moved index hands the highlight to the row now under it.
         if (index === activeIndexRef.current) {
           setActiveIndex((current) =>
-            current === index && !itemsRef.current.has(index) ? null : current
+            current === index && !itemsRef.current.has(index) ? null : current,
           );
         }
       }
@@ -510,7 +506,7 @@ export function useFluidHover<T extends HTMLElement>(
       // container's children swap.
       remeasure();
     },
-    [remeasure, getItemRo]
+    [remeasure, getItemRo],
   );
 
   // The lit item, when the point sits in the seam between it and another
@@ -532,7 +528,7 @@ export function useFluidHover<T extends HTMLElement>(
       }
       return null;
     },
-    [isItemDisabled]
+    [isItemDisabled],
   );
 
   // The item at a point: the one under it, or with `nearest` the closest.
@@ -575,7 +571,7 @@ export function useFluidHover<T extends HTMLElement>(
       }
       return next;
     },
-    [axis, isItemDisabled, nearest, seamHold]
+    [axis, isItemDisabled, nearest, seamHold],
   );
 
   // Where the pointer last moved inside the container, while the highlight
@@ -617,7 +613,7 @@ export function useFluidHover<T extends HTMLElement>(
         setActiveIndex(next);
       });
     },
-    [containerRef, itemAt]
+    [containerRef, itemAt],
   );
 
   // Hover is what sits under the pointer, moved or not: when the items
@@ -680,10 +676,13 @@ export function useFluidHover<T extends HTMLElement>(
   // Set from outside (the keyboard, focus), the highlight is no longer the
   // pointer's: a scroll that follows (the focused row brought into view)
   // must not hand it back to the item under a pointer at rest.
-  const setActiveIndexFromOutside = useCallback<Dispatch<SetStateAction<number | null>>>((value) => {
-    pointRef.current = null;
-    setActiveIndex(value);
-  }, []);
+  const setActiveIndexFromOutside = useCallback<Dispatch<SetStateAction<number | null>>>(
+    (value) => {
+      pointRef.current = null;
+      setActiveIndex(value);
+    },
+    [],
+  );
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
@@ -704,7 +703,7 @@ export function useFluidHover<T extends HTMLElement>(
       // A control that sits between the rows (a search field at the top of
       // a menu, a footer button) keeps its own click too.
       const control = (target as Element).closest?.(
-        "input, textarea, select, button, a, summary, [contenteditable], [role='textbox'], [role='searchbox'], [role='button']"
+        "input, textarea, select, button, a, summary, [contenteditable], [role='textbox'], [role='searchbox'], [role='button']",
       );
       if (control) return;
       if (gapClick === false) return;
@@ -726,7 +725,7 @@ export function useFluidHover<T extends HTMLElement>(
       // wrapping it, if any) run exactly as if the pointer had been inside.
       resolveActivator(element).click();
     },
-    [isItemDisabled, gapClick, gapClickMaxDistance, nearest, seamHold]
+    [isItemDisabled, gapClick, gapClickMaxDistance, nearest, seamHold],
   );
 
   // Remeasure when the container resizes — a reflow moves items even though
@@ -788,12 +787,12 @@ const subscribeNever = () => () => {};
  */
 export function useFluidHoverSelect<T>(
   store: FluidHoverActiveStore | null | undefined,
-  select: (activeIndex: number | null) => T
+  select: (activeIndex: number | null) => T,
 ): T {
   return useSyncExternalStore(
     store?.subscribe ?? subscribeNever,
     () => select(store ? store.get() : null),
-    () => select(null)
+    () => select(null),
   );
 }
 
@@ -807,7 +806,7 @@ export function useFluidHoverSelect<T>(
 export function useRegisterFluidHoverItem(
   registerItem: ((index: number, element: HTMLElement | null) => void) | undefined,
   index: number | undefined,
-  ref: RefObject<HTMLElement | null>
+  ref: RefObject<HTMLElement | null>,
 ) {
   // Before paint, so a list that measures in its own layout effect (a Table
   // snapping its fills as rows open) already sees every item at its new

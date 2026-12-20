@@ -22,19 +22,32 @@ async function queryEntries<T>(tables: SyncEntryTables, input: EntryQueryInput):
   return query(tables, input) as Promise<T>;
 }
 
-async function runEntryOp(tables: SyncEntryTables, op: EntryOp, blobs: readonly (CachedSyncBlobRow | null)[] = []) {
+async function runEntryOp(
+  tables: SyncEntryTables,
+  op: EntryOp,
+  blobs: readonly (CachedSyncBlobRow | null)[] = [],
+) {
   return run(tables, op, blobs);
 }
 
-export async function applyRemoteState(tables: SyncEntryTables, entry: RemoteSyncEntryRow): Promise<void> {
+export async function applyRemoteState(
+  tables: SyncEntryTables,
+  entry: RemoteSyncEntryRow,
+): Promise<void> {
   await runEntryOp(tables, { applyRemote: entry });
 }
 
-export async function applyLocalState(tables: SyncEntryTables, entry: LocalSyncEntryRow): Promise<void> {
+export async function applyLocalState(
+  tables: SyncEntryTables,
+  entry: LocalSyncEntryRow,
+): Promise<void> {
   await runEntryOp(tables, { applyLocal: entry });
 }
 
-export function getRemoteStateById(tables: SyncEntryTables, entryId: string): Promise<RemoteSyncEntryRow | null> {
+export function getRemoteStateById(
+  tables: SyncEntryTables,
+  entryId: string,
+): Promise<RemoteSyncEntryRow | null> {
   return queryEntries(tables, { remote: entryId });
 }
 
@@ -42,11 +55,17 @@ export async function clearRemoteState(tables: SyncEntryTables, entryId: string)
   await runEntryOp(tables, { clearRemote: entryId });
 }
 
-export function getLocalStateById(tables: SyncEntryTables, entryId: string): Promise<LocalSyncEntryRow | null> {
+export function getLocalStateById(
+  tables: SyncEntryTables,
+  entryId: string,
+): Promise<LocalSyncEntryRow | null> {
   return queryEntries(tables, { local: entryId });
 }
 
-export function getLocalStateByPath(tables: SyncEntryTables, path: string): Promise<LocalSyncEntryRow | null> {
+export function getLocalStateByPath(
+  tables: SyncEntryTables,
+  path: string,
+): Promise<LocalSyncEntryRow | null> {
   return queryEntries(tables, { localAt: path });
 }
 
@@ -59,16 +78,24 @@ export async function deleteEntry(tables: SyncEntryTables, entryId: string): Pro
 }
 
 export async function markEntryDirty(
-  tables: SyncEntryTables, mutation: PendingMutationRow, options: MarkEntryDirtyOptions = {},
+  tables: SyncEntryTables,
+  mutation: PendingMutationRow,
+  options: MarkEntryDirtyOptions = {},
 ): Promise<void> {
   await runEntryOp(tables, { markDirty: { mutation, requireBaseBlob: !!options.requireBaseBlob } });
 }
 
-export function getRemoteStateByPath(tables: SyncEntryTables, path: string): Promise<RemoteSyncEntryRow | null> {
+export function getRemoteStateByPath(
+  tables: SyncEntryTables,
+  path: string,
+): Promise<RemoteSyncEntryRow | null> {
   return queryEntries(tables, { remoteAt: path });
 }
 
-export function getEntryStateById(tables: SyncEntryTables, entryId: string): Promise<SyncEntryStateRow | null> {
+export function getEntryStateById(
+  tables: SyncEntryTables,
+  entryId: string,
+): Promise<SyncEntryStateRow | null> {
   return queryEntries(tables, { state: entryId });
 }
 
@@ -84,17 +111,24 @@ export async function getOrCreateEntryId(tables: SyncEntryTables, path: string):
 /** Queues or replaces the entry's pending mutation. */
 export const replaceDirtyEntry = markEntryDirty;
 
-export async function clearDirtyEntryByMutationId(tables: SyncEntryTables, mutationId: string): Promise<void> {
+export async function clearDirtyEntryByMutationId(
+  tables: SyncEntryTables,
+  mutationId: string,
+): Promise<void> {
   await runEntryOp(tables, { clearMutation: mutationId });
 }
 
 export async function applyReconcileEntryUpdates(
-  tables: SyncEntryTables, updates: SyncReconcileEntryUpdate[],
+  tables: SyncEntryTables,
+  updates: SyncReconcileEntryUpdate[],
 ): Promise<void> {
   if (updates.length) await runEntryOp(tables, { reconcile: updates });
 }
 
-export function readPushEntries(tables: SyncEntryTables, ids: string[]): Promise<(SyncEntryStateRow | null)[]> {
+export function readPushEntries(
+  tables: SyncEntryTables,
+  ids: string[],
+): Promise<(SyncEntryStateRow | null)[]> {
   return queryEntries(tables, { states: ids });
 }
 
@@ -105,7 +139,14 @@ export interface PushEntryWrite {
 }
 
 /** Atomically checks every snapshot and writes the entries and blobs. False without writing on mismatch. */
-export function commitPushEntries(tables: SyncEntryTables, writes: readonly PushEntryWrite[]): Promise<boolean> {
+export function commitPushEntries(
+  tables: SyncEntryTables,
+  writes: readonly PushEntryWrite[],
+): Promise<boolean> {
   const op = writes.map(({ expected, next, blob }) => ({ expected, next, blob: !!blob }));
-  return runEntryOp(tables, { commitPush: op }, writes.map(write => write.blob));
+  return runEntryOp(
+    tables,
+    { commitPush: op },
+    writes.map((write) => write.blob),
+  );
 }

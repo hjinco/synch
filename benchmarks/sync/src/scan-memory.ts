@@ -25,16 +25,23 @@ try {
     rss = Math.max(rss, usage.rss);
   };
   const timer = setInterval(sample, 1);
-  const hash = await runtime.hashFile(size, () => fs.readFile(path)).finally(() => clearInterval(timer));
+  const hash = await runtime
+    .hashFile(size, () => fs.readFile(path))
+    .finally(() => clearInterval(timer));
   sample();
 
   // Verify outside the measured interval using a separate filesystem stream.
   const check = crypto.createHash("sha256");
   for await (const part of createReadStream(path)) check.update(part);
   if (check.digest("hex") !== hash) throw new Error("File digest mismatch");
-  console.log(JSON.stringify({
-    size, verified: true, additionalArrayBuffers: buffers - initial.arrayBuffers, additionalRss: rss - initial.rss,
-  }));
+  console.log(
+    JSON.stringify({
+      size,
+      verified: true,
+      additionalArrayBuffers: buffers - initial.arrayBuffers,
+      additionalRss: rss - initial.rss,
+    }),
+  );
 } finally {
   await runtime.dispose();
   await fs.rm(directory, { recursive: true, force: true });

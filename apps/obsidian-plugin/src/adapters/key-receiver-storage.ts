@@ -1,8 +1,5 @@
 import type { Plugin } from "obsidian";
-import type {
-  KeyReceiverStore,
-  StoredKeyReceiver,
-} from "@synch/sync-client/remote";
+import type { KeyReceiverStore, StoredKeyReceiver } from "@synch/sync-client/remote";
 import { getOrCreateSecretScopeId } from "./secret-scope";
 
 /** Request private keys belong in Obsidian's secret storage, never plugin data.json. */
@@ -18,9 +15,7 @@ export class ObsidianKeyReceiverStore implements KeyReceiverStore {
     const digest = new Uint8Array(
       await crypto.subtle.digest("SHA-256", new TextEncoder().encode(namespace)),
     );
-    return Array.from(digest, (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
+    return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
   async read(scope: string): Promise<StoredKeyReceiver | null> {
     const name = await this.name(scope);

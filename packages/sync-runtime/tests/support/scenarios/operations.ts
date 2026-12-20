@@ -5,7 +5,12 @@ import { createTestContentRuntime } from "../fixtures/content-runtime";
 import { createToken, TEST_VAULT_KEY } from "../fixtures/sync";
 import { testSession } from "../remote/realtime-session";
 import { SyncRealtimeError } from "../../../src/transport/realtime/contracts";
-import { type CommitAcceptedResult, type CommitMutationPayload, type CommitMutationsResult, type SyncRealtimeSession } from "../remote/session-contracts";
+import {
+  type CommitAcceptedResult,
+  type CommitMutationPayload,
+  type CommitMutationsResult,
+  type SyncRealtimeSession,
+} from "../remote/session-contracts";
 
 export function localFile(path: string, bytes: Uint8Array) {
   return { path, mtime: 10, size: bytes.byteLength, readBytes: async () => bytes };
@@ -45,7 +50,11 @@ export function createPushSession(
         try {
           const accepted = await commitMutation(mutation);
           cursor = Math.max(cursor, accepted.cursor);
-          results.push({ status: "accepted" as const, mutationId: mutation.mutationId, ...accepted });
+          results.push({
+            status: "accepted" as const,
+            mutationId: mutation.mutationId,
+            ...accepted,
+          });
         } catch (error) {
           if (!(error instanceof SyncRealtimeError)) {
             throw error;
@@ -88,12 +97,21 @@ export function createPushService(
 }
 
 // Reconnect the same runtime so Rust retains staged blob IDs between attempts.
-export async function pushAcrossReconnects(service: ReturnType<typeof testPush>, session: SyncRealtimeSession) {
+export async function pushAcrossReconnects(
+  service: ReturnType<typeof testPush>,
+  session: SyncRealtimeSession,
+) {
   let failure: { error: unknown } | undefined;
   const loop = await service.openLoop(session, {
-    onError: error => { failure = { error }; },
-    onRetryScheduled: () => { failure ??= { error: new Error("Unexpected sync retry") }; },
-    onTerminalStop: reason => { failure ??= { error: new Error(reason.type) }; },
+    onError: (error) => {
+      failure = { error };
+    },
+    onRetryScheduled: () => {
+      failure ??= { error: new Error("Unexpected sync retry") };
+    },
+    onTerminalStop: (reason) => {
+      failure ??= { error: new Error(reason.type) };
+    },
   });
   onTestFinished(() => loop.dispose());
   return async () => {

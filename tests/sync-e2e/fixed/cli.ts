@@ -7,34 +7,63 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished } from "bun:test";
 
-const bin = fileURLToPath(new URL(`../../../target/fixed-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
+const bin = fileURLToPath(
+  new URL(
+    `../../../target/fixed-e2e/release/synch${process.platform === "win32" ? ".exe" : ""}`,
+    import.meta.url,
+  ),
+);
 const MiB = 1024 ** 2;
 
-export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: string, upgrade = false) {
+export async function cli(
+  baseUrl: string,
+  sessionToken: string,
+  remoteVaultId: string,
+  upgrade = false,
+) {
   const root = await mkdtemp(join(tmpdir(), "synch-fixed-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const data = join(root, "state");
   const vault = join(root, "vault");
   await mkdir(data, { mode: 0o700 });
   await mkdir(vault);
-  await writeFile(join(data, "credentials.json"), JSON.stringify({ apiBaseUrl: baseUrl, sessionToken }), { mode: 0o600 });
+  await writeFile(
+    join(data, "credentials.json"),
+    JSON.stringify({ apiBaseUrl: baseUrl, sessionToken }),
+    { mode: 0o600 },
+  );
 
   let stderr = "";
-  type Faults = { offlineScan?: boolean; cancel?: boolean; diskFull?: "open" | "append" | "install"; expectedError?: string };
-  async function command(args: string[], { offlineScan, cancel, diskFull, expectedError }: Faults = {}) {
+  type Faults = {
+    offlineScan?: boolean;
+    cancel?: boolean;
+    diskFull?: "open" | "append" | "install";
+    expectedError?: string;
+  };
+  async function command(
+    args: string[],
+    { offlineScan, cancel, diskFull, expectedError }: Faults = {},
+  ) {
     const child = spawn(bin, ["--vault", vault, ...args], {
       env: {
-        ...process.env, SYNCH_DATA_DIR: data, SYNCH_API_URL: baseUrl,
+        ...process.env,
+        SYNCH_DATA_DIR: data,
+        SYNCH_API_URL: baseUrl,
         SYNCH_TEST_OFFLINE_SCAN: offlineScan ? "1" : undefined,
         SYNCH_TEST_GRACE: upgrade ? "1" : undefined,
-        SYNCH_TEST_CANCEL: cancel ? "1" : undefined, SYNCH_TEST_DISK_FULL: diskFull,
+        SYNCH_TEST_CANCEL: cancel ? "1" : undefined,
+        SYNCH_TEST_DISK_FULL: diskFull,
       },
       timeout: 40_000,
     });
     let output = "";
     let error = "";
-    child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
-    child.stderr.on("data", (chunk: Buffer) => { error += chunk.toString(); });
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      error += chunk.toString();
+    });
     const done = new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", resolve);
@@ -59,7 +88,9 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
   await command(["vault", "connect", "--vault-id", remoteVaultId]);
   const file = join(vault, "large.png");
   return {
-    get stderr() { return stderr; },
+    get stderr() {
+      return stderr;
+    },
     async seed() {
       const hash = createHash("sha256");
       const stream = await open(file, "wx");
@@ -69,7 +100,9 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
           await stream.writeFile(chunk);
           hash.update(chunk);
         }
-      } finally { await stream.close(); }
+      } finally {
+        await stream.close();
+      }
       await writeFile(join(vault, "note.md"), "independent");
       return hash.digest("hex");
     },
@@ -91,7 +124,9 @@ export async function cli(baseUrl: string, sessionToken: string, remoteVaultId: 
       return report(await command(["sync"], { expectedError }));
     },
     async offlineScan() {
-      return report(await command(["sync"], { offlineScan: true, expectedError: "Stopped before connecting" }));
+      return report(
+        await command(["sync"], { offlineScan: true, expectedError: "Stopped before connecting" }),
+      );
     },
     async pull(expectedError?: string) {
       const output = await command(["pull"], { expectedError });

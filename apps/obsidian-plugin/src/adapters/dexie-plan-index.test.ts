@@ -15,21 +15,23 @@ describe("DexieSyncStore", () => {
     ]);
     const withIndex = store.withPlanIndex?.bind(store);
     if (!withIndex) throw new Error("Missing disk index");
-    await withIndex(async index => {
+    await withIndex(async (index) => {
       await checkPlanIndex(index);
-      await withIndex(async separate => {
+      await withIndex(async (separate) => {
         expect(await separate.isEmpty()).toBe(true);
         await checkPlanScan(separate);
         expect(await index.isEmpty()).toBe(false);
       });
     });
     expect(await db.planObjects.count()).toBe(0);
-    const closed = await withIndex(async index => index);
+    const closed = await withIndex(async (index) => index);
     await expect(closed.find("stale")).rejects.toThrow("Expired plan");
-    await expect(withIndex(async index => {
-      await index.reserve([{ id: "page" }]);
-      throw new Error("cancelled");
-    })).rejects.toThrow("cancelled");
+    await expect(
+      withIndex(async (index) => {
+        await index.reserve([{ id: "page" }]);
+        throw new Error("cancelled");
+      }),
+    ).rejects.toThrow("cancelled");
     expect(await db.planObjects.count()).toBe(0);
   });
 
@@ -39,17 +41,21 @@ describe("DexieSyncStore", () => {
     if (!withIndex) throw new Error("Missing disk index");
     let time = Date.now();
     const now = vi.spyOn(Date, "now").mockImplementation(() => time);
-    onTestFinished(() => { now.mockRestore(); });
+    onTestFinished(() => {
+      now.mockRestore();
+    });
     const hour = 60 * 60 * 1000;
     const block = { id: "verified", fingerprint: "existing", verified: true };
-    await withIndex(async active => {
+    await withIndex(async (active) => {
       await active.reserve([block]);
-      await withIndex(async idle => {
+      await withIndex(async (idle) => {
         for (let i = 0; i < 25; i++) {
           time += hour;
           expect(await active.find(block.fingerprint)).toEqual(block);
         }
-        await withIndex(async next => { expect(await next.isEmpty()).toBe(true); });
+        await withIndex(async (next) => {
+          expect(await next.isEmpty()).toBe(true);
+        });
         await expect(idle.isEmpty()).rejects.toThrow("Expired plan index");
         expect(await active.find(block.fingerprint)).toEqual(block);
         await active.reserve([{ id: "new-manifest" }]);

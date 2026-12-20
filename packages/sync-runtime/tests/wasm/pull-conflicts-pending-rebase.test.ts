@@ -13,19 +13,28 @@ it.for([undefined, "prefer-remote"] as const)(
     const remote = Uint8Array.of(0, 8, 254, 3);
     const vault = createVaultAdapter({ [path]: local });
     await seedPendingEdit(store, Uint8Array.of(0, 1, 2, 3), await hashBytes(local), {
-      entryId: "file", path, createdAt: Date.UTC(2024, 1, 29, 23, 59, 59),
+      entryId: "file",
+      path,
+      createdAt: Date.UTC(2024, 1, 29, 23, 59, 59),
     });
     const { errors, conflict } = await syncPage(
-      store, vault, 3,
+      store,
+      vault,
+      3,
       [{ entryId: "file", path, revision: 3, blobId: "remote", hash: await hashBytes(remote) }],
       { binary: { remote }, policy },
     );
     expect(errors).toEqual([]);
     const conflictPath = policy === "prefer-remote" ? null : vault.conflictPaths()[0];
     if (!policy) expect(conflictPath).toBe("Folder/image.sync-conflict-20240229-235959.png");
-    expect(conflict).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      entryId: "file", reason: "local_pending_mutation", originalPath: path, conflictPath,
-    }));
+    expect(conflict).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        entryId: "file",
+        reason: "local_pending_mutation",
+        originalPath: path,
+        conflictPath,
+      }),
+    );
   },
 );
 
@@ -48,7 +57,9 @@ it("falls back on dense edits without retaining large line buffers in Wasm", asy
   expect(vault.text("Folder/note.md")).toBe(remote);
 });
 
-it("preserves the original when an editor saves and undoes an edit during conflict preparation", async ({ store }) => {
+it("preserves the original when an editor saves and undoes an edit during conflict preparation", async ({
+  store,
+}) => {
   const path = "Folder/image.png";
   const vault = createVaultAdapter({ [path]: "local" });
   await seedPendingEdit(store, "base", await hashText("local"), { entryId: "file", path });
@@ -73,7 +84,9 @@ it("preserves the original when an editor saves and undoes an edit during confli
       return bytes;
     },
   };
-  const { errors } = await syncPage(store, adapter, 3, [{ entryId: "file", path, revision: 3, blobId: "remote", text: "remote" }]);
+  const { errors } = await syncPage(store, adapter, 3, [
+    { entryId: "file", path, revision: 3, blobId: "remote", text: "remote" },
+  ]);
   expect(edited).toBe(true);
   expect(undo).toBe(false);
   expect(errors).toEqual([]);

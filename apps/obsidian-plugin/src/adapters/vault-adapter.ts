@@ -1,6 +1,10 @@
 import { hashBytes } from "@synch/sync-runtime/content";
 import {
-  type SyncFileRules, filterSyncPaths, isForbiddenVaultPath, isSyncableVaultPath, vaultPathAliasKey,
+  type SyncFileRules,
+  filterSyncPaths,
+  isForbiddenVaultPath,
+  isSyncableVaultPath,
+  vaultPathAliasKey,
 } from "@synch/sync-runtime/rules";
 import type { Plugin, TFile } from "obsidian";
 
@@ -13,7 +17,12 @@ import {
   type SyncVaultFile,
 } from "@synch/sync-runtime/vault";
 import { adapterFile, readAdapterBytes, scanAdapterFolder } from "./vault-files";
-import { finishReplacement, recoverReplacements, recoverySize, replaceAttachment } from "./replacements";
+import {
+  finishReplacement,
+  recoverReplacements,
+  recoverySize,
+  replaceAttachment,
+} from "./replacements";
 import { moveVerified } from "./verified-move";
 import { supportsProtectedCopy } from "./replacements/host-files";
 import { copyIfAbsent } from "./replacements/files";
@@ -30,8 +39,10 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
   private allowed(path: string): boolean {
     const dir = vaultPathAliasKey(this.configDir());
     const key = vaultPathAliasKey(path);
-    return !key.startsWith(dir + "/") ||
-      (!isForbiddenVaultPath(key, dir) && this.syncConfig?.(path) === true);
+    return (
+      !key.startsWith(dir + "/") ||
+      (!isForbiddenVaultPath(key, dir) && this.syncConfig?.(path) === true)
+    );
   }
 
   // Desktop and mobile share the stat-checked readBinary path, even if
@@ -39,15 +50,21 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
   get blockReader() {
     const storage = this.plugin.app.vault.adapter;
     return typeof storage.stat === "function" && typeof storage.readBinary === "function"
-      ? "snapshot" as const : undefined;
+      ? ("snapshot" as const)
+      : undefined;
   }
 
   get blockWrites() {
     const storage = this.plugin.app.vault.adapter;
-    const create = this.blockReader !== undefined && typeof storage.copy === "function"
-      && typeof storage.writeBinary === "function" && typeof storage.remove === "function"
-      && typeof storage.exists === "function" && typeof storage.mkdir === "function";
-    const capture = create && typeof storage.rename === "function" && typeof storage.list === "function";
+    const create =
+      this.blockReader !== undefined &&
+      typeof storage.copy === "function" &&
+      typeof storage.writeBinary === "function" &&
+      typeof storage.remove === "function" &&
+      typeof storage.exists === "function" &&
+      typeof storage.mkdir === "function";
+    const capture =
+      create && typeof storage.rename === "function" && typeof storage.list === "function";
     return {
       create,
       replaceText: typeof storage.process === "function",
@@ -73,7 +90,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     const byPath = new Map<string, SyncVaultFile>();
     // Snapshot names and stats before yielding. A live TFile can be renamed
     // while the next group is waiting to be filtered.
-    const files = this.plugin.app.vault.getFiles().map(file => {
+    const files = this.plugin.app.vault.getFiles().map((file) => {
       const { path, stat } = file;
       return {
         path,
@@ -86,7 +103,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     const batchSize = 500;
     for (let offset = 0; offset < files.length; offset += batchSize) {
       if (offset > 0) await yieldIfNeeded();
-      const paths = files.slice(offset, offset + batchSize).map(file => file.path);
+      const paths = files.slice(offset, offset + batchSize).map((file) => file.path);
       const included = this.filterSyncPaths(paths);
       for (let i = 0; i < paths.length; i++) {
         if (included[i]) byPath.set(paths[i], files[offset + i]);
@@ -95,9 +112,9 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
     for (const folder of this.getSyncFileRules().includedHiddenFolders) {
       await scanAdapterFolder(this.plugin.app.vault.adapter, folder, {
-        includeFolder: path => this.isScannableFolder(path),
-        includeFile: path => this.isSyncablePath(path),
-        onFile: file => {
+        includeFolder: (path) => this.isScannableFolder(path),
+        includeFile: (path) => this.isSyncablePath(path),
+        onFile: (file) => {
           if (!byPath.has(file.path)) byPath.set(file.path, file);
         },
       });
@@ -142,7 +159,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async lookupFile(path: string): Promise<SyncVaultFile | null> {
     const stat = await this.statPath(path);
-    if (!stat && await this.exists(path)) {
+    if (!stat && (await this.exists(path))) {
       throw new Error(`Cannot confirm vault file deletion: ${path}`);
     }
     if (stat?.type !== "file") return null;
@@ -165,13 +182,14 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
         parent = requested;
         continue;
       }
-      if (allowMissing && !await adapter.exists(requested)) {
+      if (allowMissing && !(await adapter.exists(requested))) {
         return [parent, ...parts.slice(index)].filter(Boolean).join("/");
       }
       const listed = await adapter.list(parent);
-      const siblings = index === parts.length - 1 ? [...listed.files, ...listed.folders] : listed.folders;
+      const siblings =
+        index === parts.length - 1 ? [...listed.files, ...listed.folders] : listed.folders;
       const key = vaultPathAliasKey(requested);
-      const matches = siblings.filter(candidate => vaultPathAliasKey(candidate) === key);
+      const matches = siblings.filter((candidate) => vaultPathAliasKey(candidate) === key);
       if (matches.length !== 1) throw new Error(`Cannot resolve vault file spelling: ${path}`);
       parent = matches[0];
     }
@@ -186,8 +204,13 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     try {
       return await this.plugin.app.vault.adapter.stat(path);
     } catch (error) {
-      if (typeof error === "object" && error !== null && "code" in error &&
-          (error.code === "ENOENT" || error.code === "ENOTDIR")) return null;
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error.code === "ENOENT" || error.code === "ENOTDIR")
+      )
+        return null;
       throw error;
     }
   }
@@ -200,14 +223,17 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     if (first === second) return true;
     if (vaultPathAliasKey(first) !== vaultPathAliasKey(second)) return false;
     const adapter = this.plugin.app.vault.adapter;
-    if (!await adapter.exists(first) || !await adapter.exists(second)) return false;
+    if (!(await adapter.exists(first)) || !(await adapter.exists(second))) return false;
     const left = first.split("/");
     const right = second.split("/");
     for (let index = 0; index < left.length; index++) {
       if (left[index] === right[index]) continue;
       // Obsidian's sensitive check compares the basename in its parent directory.
-      if (await adapter.exists(left.slice(0, index + 1).join("/"), true) &&
-          await adapter.exists(right.slice(0, index + 1).join("/"), true)) return false;
+      if (
+        (await adapter.exists(left.slice(0, index + 1).join("/"), true)) &&
+        (await adapter.exists(right.slice(0, index + 1).join("/"), true))
+      )
+        return false;
     }
     return true;
   }
@@ -225,7 +251,8 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       await adapter.mkdir(path);
     } catch (error) {
       // Sibling downloads can both observe a missing parent before either creates it.
-      if (await this.statKind(path) !== "folder" || await this.storedPath(path, false) !== path) throw error;
+      if ((await this.statKind(path)) !== "folder" || (await this.storedPath(path, false)) !== path)
+        throw error;
     }
   }
 
@@ -234,14 +261,24 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
   }
 
   canCompareTextForWrite(expected: string | Uint8Array): boolean {
-    const text = typeof expected === "string" ? expected : new TextDecoder("utf-8", { ignoreBOM: true }).decode(expected);
+    const text =
+      typeof expected === "string"
+        ? expected
+        : new TextDecoder("utf-8", { ignoreBOM: true }).decode(expected);
     // process() decodes malformed bytes to U+FFFD, so it cannot distinguish
     // those bytes from a literal replacement character in a valid note.
     return !text.includes("\uFFFD");
   }
 
-  async writeTextIfUnchanged(path: string, expected: string | Uint8Array, replacement: string): Promise<boolean> {
-    const expectedText = typeof expected === "string" ? expected : new TextDecoder("utf-8", { ignoreBOM: true }).decode(expected);
+  async writeTextIfUnchanged(
+    path: string,
+    expected: string | Uint8Array,
+    replacement: string,
+  ): Promise<boolean> {
+    const expectedText =
+      typeof expected === "string"
+        ? expected
+        : new TextDecoder("utf-8", { ignoreBOM: true }).decode(expected);
     if (!this.canCompareTextForWrite(expectedText)) return false;
     const changed = new Error("Vault file changed during merge.");
     try {
@@ -251,7 +288,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       });
       return true;
     } catch (error) {
-      if (error === changed || await this.statKind(path) !== "file") return false;
+      if (error === changed || (await this.statKind(path)) !== "file") return false;
       throw error;
     }
   }
@@ -261,7 +298,11 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
   }
 
   async replaceBinaryIfUnchanged(
-    path: string, expected: string, bytes: Uint8Array, id: string, limit: number,
+    path: string,
+    expected: string,
+    bytes: Uint8Array,
+    id: string,
+    limit: number,
   ): Promise<boolean> {
     const signal = this.connection?.() ?? undefined;
     const config = path.startsWith(this.configDir() + "/");
@@ -270,14 +311,38 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       : () => this.isSyncablePath(path);
     if (signal?.aborted || !allowed()) return false;
     const installed = await replaceAttachment(
-      this.plugin.app, id, path, expected, await hashBytes(bytes), bytes, signal, limit, { config, allowed },
+      this.plugin.app,
+      id,
+      path,
+      expected,
+      await hashBytes(bytes),
+      bytes,
+      signal,
+      limit,
+      { config, allowed },
     );
     if (installed) await this.finishReplacement(id, Math.max(limit, bytes.length));
     return installed;
   }
 
-  replaceAttachment(id: string, path: string, expected: string, target: string, bytes: Uint8Array, sourceLimit?: number): Promise<boolean> {
-    return replaceAttachment(this.plugin.app, id, path, expected, target, bytes, this.connection?.() ?? undefined, sourceLimit);
+  replaceAttachment(
+    id: string,
+    path: string,
+    expected: string,
+    target: string,
+    bytes: Uint8Array,
+    sourceLimit?: number,
+  ): Promise<boolean> {
+    return replaceAttachment(
+      this.plugin.app,
+      id,
+      path,
+      expected,
+      target,
+      bytes,
+      this.connection?.() ?? undefined,
+      sourceLimit,
+    );
   }
 
   finishReplacement(id: string, limit?: number): Promise<void> {
@@ -294,25 +359,37 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async writeBytesIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter;
-    if (!await supportsProtectedCopy(adapter)) return false;
+    if (!(await supportsProtectedCopy(adapter))) return false;
     const scratch = this.stagedWritePath(operationId);
     if (await adapter.exists(scratch)) return false;
     let written = false;
     const ownsScratch = async () => {
       const before = await adapter.stat(scratch);
-      if (before?.type !== "file" || !Number.isSafeInteger(before.size) || before.size < 0
-          || before.size > bytes.length || (written && before.size !== bytes.length)) return false;
+      if (
+        before?.type !== "file" ||
+        !Number.isSafeInteger(before.size) ||
+        before.size < 0 ||
+        before.size > bytes.length ||
+        (written && before.size !== bytes.length)
+      )
+        return false;
       const current = new Uint8Array(await adapter.readBinary(scratch));
       const after = await adapter.stat(scratch);
-      if (current.length !== before.size || after?.type !== "file" || before.size !== after.size
-          || before.ctime !== after.ctime || before.mtime !== after.mtime) return false;
+      if (
+        current.length !== before.size ||
+        after?.type !== "file" ||
+        before.size !== after.size ||
+        before.ctime !== after.ctime ||
+        before.mtime !== after.mtime
+      )
+        return false;
       for (let i = 0; i < current.length; i++) if (current[i] !== bytes[i]) return false;
       return true;
     };
     try {
       await this.writeBinary(scratch, bytes);
       written = true;
-      if (!await ownsScratch() || !this.allowed(path)) return false;
+      if (!(await ownsScratch()) || !this.allowed(path)) return false;
       return await copyIfAbsent(adapter, scratch, path);
     } finally {
       // A failed write can leave a prefix. A later edit or a replaced file
@@ -332,10 +409,25 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     return `${dir}/.synch-write-${encodeURIComponent(operationId)}.tmp`;
   }
 
-  async moveVerifiedFile(from: string, to: string | null, hash: string, limit: number, operation: string): Promise<boolean> {
-    if (this.isProtectedVaultPath(from) || (to !== null && this.isProtectedVaultPath(to))) return false;
-    return moveVerified(this.plugin.app.vault.adapter, from, to, hash, limit, operation, this.connection?.(),
-      () => this.allowed(from) && (to === null || this.allowed(to)));
+  async moveVerifiedFile(
+    from: string,
+    to: string | null,
+    hash: string,
+    limit: number,
+    operation: string,
+  ): Promise<boolean> {
+    if (this.isProtectedVaultPath(from) || (to !== null && this.isProtectedVaultPath(to)))
+      return false;
+    return moveVerified(
+      this.plugin.app.vault.adapter,
+      from,
+      to,
+      hash,
+      limit,
+      operation,
+      this.connection?.(),
+      () => this.allowed(from) && (to === null || this.allowed(to)),
+    );
   }
 
   async rename(oldPath: string, newPath: string): Promise<void> {

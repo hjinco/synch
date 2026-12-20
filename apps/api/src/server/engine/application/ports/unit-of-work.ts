@@ -10,27 +10,25 @@ import type { BlobGcQueries } from "./blob-gc-queries";
 import type { MaintenanceJobStore } from "./maintenance";
 
 export interface CoordinatorStores {
-	maintenance: MaintenanceJobStore;
-	entries: EntryStore;
-	versions: EntryVersionStore;
-	blobs: BlobStore;
-	objects: V3ObjectStore;
-	uploads: UploadStore;
-	leases: LeaseStore;
-	receipts: ReceiptStore;
-	blobReferences: BlobReferenceStore;
-	state: CoordinatorStateStore;
-	connections: LocalVaultConnectionStore;
-	gc: BlobGcQueries;
+  maintenance: MaintenanceJobStore;
+  entries: EntryStore;
+  versions: EntryVersionStore;
+  blobs: BlobStore;
+  objects: V3ObjectStore;
+  uploads: UploadStore;
+  leases: LeaseStore;
+  receipts: ReceiptStore;
+  blobReferences: BlobReferenceStore;
+  state: CoordinatorStateStore;
+  connections: LocalVaultConnectionStore;
+  gc: BlobGcQueries;
 }
 /** Transaction callbacks must be synchronous; object storage I/O belongs outside them. */
 export interface CoordinatorUnitOfWork<
-	K extends keyof CoordinatorStores = keyof CoordinatorStores,
+  K extends keyof CoordinatorStores = keyof CoordinatorStores,
 > {
-	readonly stores: Pick<CoordinatorStores, K>;
-	run<T>(
-		operation: (
-			stores: Pick<CoordinatorStores, K>,
-		) => T extends PromiseLike<unknown> ? never : T,
-	): T;
+  readonly stores: Pick<CoordinatorStores, K>;
+  run<T>(
+    operation: (stores: Pick<CoordinatorStores, K>) => T extends PromiseLike<unknown> ? never : T,
+  ): T;
 }

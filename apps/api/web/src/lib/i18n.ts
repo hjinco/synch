@@ -4,7 +4,8 @@ import english from "../locales/en.json";
 export type Page = Exclude<keyof typeof english, "account">;
 type AccountKey = keyof typeof english.account;
 export type MessageKey<P extends Page> = P extends Page
-  ? (keyof (typeof english)[P] & string) | (P extends "vaults" | "organizations" ? AccountKey : never)
+  ? | (keyof (typeof english)[P] & string)
+    | (P extends "vaults" | "organizations" ? AccountKey : never)
   : never;
 export type Translator<P extends Page> = (
   key: MessageKey<P>,
@@ -33,11 +34,8 @@ export function normalizeLocale(candidate: string | null | undefined): string {
   if (!candidate) return "";
   try {
     const locale = new Intl.Locale(candidate);
-    if (locale.language === "zh")
-      return locale.maximize().script === "Hant" ? "zh-tw" : "zh-cn";
-    return ["en", "ko", "ja", "de"].includes(locale.language)
-      ? locale.language
-      : "";
+    if (locale.language === "zh") return locale.maximize().script === "Hant" ? "zh-tw" : "zh-cn";
+    return ["en", "ko", "ja", "de"].includes(locale.language) ? locale.language : "";
   } catch {
     return "";
   }
@@ -82,7 +80,10 @@ export async function pageMessages<P extends Page>(
   return messages;
 }
 
-export function pageTranslator<P extends Page>(page: P, messages: Record<string, string>): Translator<P> {
+export function pageTranslator<P extends Page>(
+  page: P,
+  messages: Record<string, string>,
+): Translator<P> {
   const fallback = catalog(page, english);
   return (key, params = {}) => {
     const template = messages[key] || fallback[key] || key;

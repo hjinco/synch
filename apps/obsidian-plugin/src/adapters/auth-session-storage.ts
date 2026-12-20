@@ -13,8 +13,7 @@ export async function migrateLegacyAuthSessionToken(plugin: Plugin): Promise<voi
   try {
     const secretScopeId = getOrCreateSecretScopeId(plugin);
     const scopedSecretName = sessionTokenSecretName(secretScopeId);
-    const scopedToken =
-      plugin.app.secretStorage.getSecret(scopedSecretName)?.trim() ?? "";
+    const scopedToken = plugin.app.secretStorage.getSecret(scopedSecretName)?.trim() ?? "";
     if (scopedToken) {
       plugin.app.secretStorage.setSecret(LEGACY_SESSION_TOKEN_SECRET, "");
       return;
@@ -41,9 +40,7 @@ export class ObsidianAuthSessionTokenStore implements AuthSessionTokenStore {
     try {
       const secretScopeId = getOrCreateSecretScopeId(this.plugin);
       return (
-        this.plugin.app.secretStorage
-          .getSecret(sessionTokenSecretName(secretScopeId))
-          ?.trim() ?? ""
+        this.plugin.app.secretStorage.getSecret(sessionTokenSecretName(secretScopeId))?.trim() ?? ""
       );
     } catch {
       return "";
@@ -52,19 +49,13 @@ export class ObsidianAuthSessionTokenStore implements AuthSessionTokenStore {
 
   async write(token: string): Promise<void> {
     const secretScopeId = getOrCreateSecretScopeId(this.plugin);
-    this.plugin.app.secretStorage.setSecret(
-      sessionTokenSecretName(secretScopeId),
-      token.trim(),
-    );
+    this.plugin.app.secretStorage.setSecret(sessionTokenSecretName(secretScopeId), token.trim());
     this.plugin.app.secretStorage.setSecret(LEGACY_SESSION_TOKEN_SECRET, "");
   }
 
   async clear(): Promise<void> {
     const secretScopeId = getOrCreateSecretScopeId(this.plugin);
-    this.plugin.app.secretStorage.setSecret(
-      sessionTokenSecretName(secretScopeId),
-      "",
-    );
+    this.plugin.app.secretStorage.setSecret(sessionTokenSecretName(secretScopeId), "");
     this.plugin.app.secretStorage.setSecret(LEGACY_SESSION_TOKEN_SECRET, "");
   }
 }

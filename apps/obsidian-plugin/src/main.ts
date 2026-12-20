@@ -1,5 +1,14 @@
 import { initializeSyncRuntime } from "@synch/sync-runtime";
-import { Notice, Platform, Plugin, PluginSettingTab, type SettingDefinitionItem, setIcon, TFile, type TAbstractFile } from "obsidian";
+import {
+  Notice,
+  Platform,
+  Plugin,
+  PluginSettingTab,
+  type SettingDefinitionItem,
+  setIcon,
+  TFile,
+  type TAbstractFile,
+} from "obsidian";
 
 import { t } from "./i18n";
 import { registerSynchAccountCommands, registerSynchCommands } from "./ui/commands";
@@ -13,10 +22,7 @@ import {
   SYNCH_VERSION_HISTORY_VIEW_TYPE,
   SynchVersionHistoryView,
 } from "./ui/version-history/version-history-view";
-import {
-  SYNCH_CONFLICT_VIEW_TYPE,
-  SynchConflictView,
-} from "./ui/conflicts/conflict-view";
+import { SYNCH_CONFLICT_VIEW_TYPE, SynchConflictView } from "./ui/conflicts/conflict-view";
 import { SynchSettingTab } from "./ui/settings/settings-tab";
 
 const QUIT_IN_FLIGHT_SYNC_GRACE_MS = 3_000;
@@ -24,9 +30,7 @@ const QUIT_IN_FLIGHT_SYNC_GRACE_MS = 3_000;
 // The normal settings and diagnostic formatters both depend on WebAssembly.
 class StartupFailureTab extends PluginSettingTab {
   getSettingDefinitions(): SettingDefinitionItem[] {
-    return [
-      { name: t("sync.label"), desc: t("sync.runtimeUnavailable") },
-    ];
+    return [{ name: t("sync.label"), desc: t("sync.runtimeUnavailable") }];
   }
 }
 
@@ -63,28 +67,34 @@ export default class SynchPlugin extends Plugin {
     // View types are app registrations and belong in the synchronous part of
     // `onload`, before the first `await`, so a leaf restored from the saved
     // workspace can resolve its view while local settings load.
-    this.registerView(
-      SYNCH_CONFLICT_VIEW_TYPE,
-      (leaf) => new SynchConflictView(leaf, controller),
-    );
+    this.registerView(SYNCH_CONFLICT_VIEW_TYPE, (leaf) => new SynchConflictView(leaf, controller));
     this.registerView(
       SYNCH_VERSION_HISTORY_VIEW_TYPE,
       (leaf) => new SynchVersionHistoryView(leaf, controller),
     );
 
-    const layoutReady = new Promise<void>((resolve) => this.app.workspace.onLayoutReady(() => {
-      if (this.controller === controller) controller.registerVaultEvents();
-      resolve();
-    }));
+    const layoutReady = new Promise<void>((resolve) =>
+      this.app.workspace.onLayoutReady(() => {
+        if (this.controller === controller) controller.registerVaultEvents();
+        resolve();
+      }),
+    );
     await controller.initialize(layoutReady);
     if (this.controller !== controller) return;
 
     // Record connectivity changes even while the layout and authentication are pending.
     this.registerDomEvent(window, "online", () => controller.queueAutoSyncResume());
 
-    if (controller.isSyncEnabled() && controller.hasConnectedRemoteVault() && controller.getSyncState() !== "update_required") {
+    if (
+      controller.isSyncEnabled() &&
+      controller.hasConnectedRemoteVault() &&
+      controller.getSyncState() !== "update_required"
+    ) {
       this.startupSyncNotice = new Notice(t("sync.state.syncing"), 0);
-      const spinner = this.startupSyncNotice.messageEl.createSpan({ cls: "synch-sync-spinner", prepend: true });
+      const spinner = this.startupSyncNotice.messageEl.createSpan({
+        cls: "synch-sync-spinner",
+        prepend: true,
+      });
       spinner.setAttribute("aria-hidden", "true");
       setIcon(spinner, "loader-circle");
     }
@@ -136,7 +146,7 @@ export default class SynchPlugin extends Plugin {
 
   private async startSync(controller: SynchPluginController): Promise<void> {
     try {
-      if (!await controller.waitForStartup()) return;
+      if (!(await controller.waitForStartup())) return;
       registerSynchAccountCommands(this, controller);
       this.registerConnectivityEvents(controller);
       await controller.startInitialSync();
@@ -204,9 +214,9 @@ export default class SynchPlugin extends Plugin {
    */
   private registerConflictViewEvents(controller: SynchPluginController): void {
     const refresh = (file: TAbstractFile, oldPath?: string) => {
-      controller.refreshConflictViews(file instanceof TFile
-        ? [file.path, ...(oldPath ? [oldPath] : [])]
-        : undefined);
+      controller.refreshConflictViews(
+        file instanceof TFile ? [file.path, ...(oldPath ? [oldPath] : [])] : undefined,
+      );
     };
     this.registerEvent(this.app.vault.on("create", refresh));
     this.registerEvent(this.app.vault.on("delete", refresh));
@@ -237,7 +247,11 @@ export default class SynchPlugin extends Plugin {
       this.blockedFileDecorator?.queueRefresh();
     }
     if (event.type === "sync-status-changed") {
-      if (this.waitingForStartupTransfer && this.controller && !this.hasActiveStartupTransfer(this.controller)) {
+      if (
+        this.waitingForStartupTransfer &&
+        this.controller &&
+        !this.hasActiveStartupTransfer(this.controller)
+      ) {
         this.hideStartupSyncNotice();
       }
       void this.openFilePresence?.syncSession();

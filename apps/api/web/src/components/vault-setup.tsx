@@ -25,11 +25,7 @@ export function VaultSetup({
     <section aria-label={t("setupSteps")} className="grid gap-5">
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <Button variant="primary" leadingIcon={Download01} asChild>
-          <a
-            href="https://community.obsidian.md/plugins/synch"
-            target="_blank"
-            rel="noreferrer"
-          >
+          <a href="https://community.obsidian.md/plugins/synch" target="_blank" rel="noreferrer">
             {t("setupInstall")}
           </a>
         </Button>

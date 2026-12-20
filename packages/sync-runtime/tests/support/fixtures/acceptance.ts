@@ -44,12 +44,15 @@ export async function pushWithConcurrentEdit(
       undefined,
       (session) => {
         session.commitMutations = async (batch) => {
-          if (batch.length !== 1 || batch[0].entryId !== entryId) throw new Error("Unexpected test batch");
+          if (batch.length !== 1 || batch[0].entryId !== entryId)
+            throw new Error("Unexpected test batch");
           await duringCommit();
           before = await getEntryStateById(store, entryId);
           return {
             cursor: 2,
-            results: [{ status: "accepted", mutationId: batch[0].mutationId, entryId, revision, cursor: 2 }],
+            results: [
+              { status: "accepted", mutationId: batch[0].mutationId, entryId, revision, cursor: 2 },
+            ],
           };
         };
       },

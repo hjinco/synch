@@ -72,12 +72,13 @@ export class SynchRemoteVaultController {
           ...context,
           listLegacyVaults: () => this.deps.remoteVaultManager.listRemoteVaults(),
           hasExistingFiles: () => hasExistingVaultFiles(this.deps.plugin.app),
-          bootstrap: (input, beforeActivate) => this.deps.remoteVaultManager.bootstrapRemoteVault(input, async () => {
-            if (this.deps.hasConnectedRemoteVault()) {
-              throw new Error("Disconnect the current vault before connecting another one.");
-            }
-            await beforeActivate();
-          }),
+          bootstrap: (input, beforeActivate) =>
+            this.deps.remoteVaultManager.bootstrapRemoteVault(input, async () => {
+              if (this.deps.hasConnectedRemoteVault()) {
+                throw new Error("Disconnect the current vault before connecting another one.");
+              }
+              await beforeActivate();
+            }),
         }),
         this.deps.getStoredRemoteVaultId(),
       );

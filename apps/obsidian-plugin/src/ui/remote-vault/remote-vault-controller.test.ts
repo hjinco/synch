@@ -69,23 +69,43 @@ function connectionFixture(role: "owner" | "member", files: string[]) {
       adapter: { list: async () => ({ files: [], folders: [] }) },
     },
   });
-  const bootstrap = vi.fn(async (_input, beforeActivate) => { await beforeActivate(); });
+  const bootstrap = vi.fn(async (_input, beforeActivate) => {
+    await beforeActivate();
+  });
   const deps: SynchRemoteVaultControllerDeps = {
     plugin,
     remoteVaultManager: { bootstrapRemoteVault: bootstrap } as unknown as RemoteVaultPort,
     syncController: {} as RemoteVaultSyncPort,
-    clearSyncTokenState: vi.fn(), getApiBaseUrl: () => "https://api.synch.run",
+    clearSyncTokenState: vi.fn(),
+    getApiBaseUrl: () => "https://api.synch.run",
     getStoredRemoteVaultId: () => null,
     createVaultAccessContext: vi.fn(async () => ({
-      manager: { client: { organizations: async () => [{
-        name: "Team", sharing: { enabled: true },
-        vaults: [{ id: "vault", name: "Notes", personal: role === "owner", canManage: role === "owner", status: "active", shared: role !== "owner" }],
-      }] } } as unknown as SharingManager,
+      manager: {
+        client: {
+          organizations: async () => [
+            {
+              name: "Team",
+              sharing: { enabled: true },
+              vaults: [
+                {
+                  id: "vault",
+                  name: "Notes",
+                  personal: role === "owner",
+                  canManage: role === "owner",
+                  status: "active",
+                  shared: role !== "owner",
+                },
+              ],
+            },
+          ],
+        },
+      } as unknown as SharingManager,
       isCurrentAccount: () => true,
     })),
     hasConnectedRemoteVault: () => false,
     initializeSyncStoreForActiveRemoteVault: vi.fn(async () => {}),
-    ensureAutoSyncState: vi.fn(async () => {}), resetSyncConnection: vi.fn(async () => {}),
+    ensureAutoSyncState: vi.fn(async () => {}),
+    resetSyncConnection: vi.fn(async () => {}),
     notifyError: vi.fn(),
   };
   return { controller: new SynchRemoteVaultController(deps), deps, bootstrap };

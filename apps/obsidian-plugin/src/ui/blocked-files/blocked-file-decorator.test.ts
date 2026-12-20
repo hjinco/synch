@@ -3,10 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { Plugin } from "obsidian";
 import { t } from "../../i18n";
 
-import {
-  decorateFileExplorerElement,
-  SynchBlockedFileDecorator,
-} from "./blocked-file-decorator";
+import { decorateFileExplorerElement, SynchBlockedFileDecorator } from "./blocked-file-decorator";
 
 const incompatibleFile = { path: "bad:name.md", reason: "incompatible_path" as const };
 const blocked = new Set([incompatibleFile.path]);
@@ -52,7 +49,9 @@ describe("Synch incompatible path decorator", () => {
     const cleanupCallbacks: Array<() => void> = [];
     const decorator = new SynchBlockedFileDecorator(
       {
-        app: { workspace: { on: () => ({}), getLeavesOfType: () => [{ view: { containerEl: root } }] } },
+        app: {
+          workspace: { on: () => ({}), getLeavesOfType: () => [{ view: { containerEl: root } }] },
+        },
         register: (callback: () => void) => {
           cleanupCallbacks.push(callback);
         },

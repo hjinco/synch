@@ -13,7 +13,9 @@ it("passes both authenticated revisions to the JS rollback callback", async ({ s
   const path = "Folder/note.md";
   const hash = await hashText("current");
   await store.setCursor(4);
-  await store.upsertEntry(syncedEntry({ entryId: "note", path, revision: 5, blobId: "current", hash }));
+  await store.upsertEntry(
+    syncedEntry({ entryId: "note", path, revision: 5, blobId: "current", hash }),
+  );
   const vault = createVaultAdapter({ [path]: "current" });
   const { rollback, errors } = await syncPage(store, vault, 5, [
     { entryId: "note", revision: 2, blobId: "old", path, text: "old" },
@@ -30,9 +32,16 @@ it("passes both authenticated revisions to the JS rollback callback", async ({ s
 
 it("passes pending owner IDs from the vault error back to the scheduler", async () => {
   const content = createTestContentRuntime();
-  const host = createRuntimeHost(testPlatform(), content, {
-    async openSession() { throw new Error("Unexpected connection"); },
-  }, async () => {});
+  const host = createRuntimeHost(
+    testPlatform(),
+    content,
+    {
+      async openSession() {
+        throw new Error("Unexpected connection");
+      },
+    },
+    async () => {},
+  );
   try {
     const error = host.vault.waiting(["owner", "other"]);
     expect(error).toBeInstanceOf(RecoveryPendingDependenciesError);

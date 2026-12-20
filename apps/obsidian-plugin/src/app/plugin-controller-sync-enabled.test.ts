@@ -3,10 +3,7 @@ import { ApiRequestError } from "@synch/sync-client/http";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
-import {
-  getNotices,
-  resetObsidianMocks,
-} from "../test-stubs/obsidian";
+import { getNotices, resetObsidianMocks } from "../test-stubs/obsidian";
 
 import { SyncController } from "./sync-controller";
 import { SYNCH_SETTINGS_KEY } from "../settings/schema";
@@ -32,8 +29,12 @@ describe("SynchPluginController sync enabled setting", () => {
     const plugin = createPluginWithSettings({
       syncEnabled: false,
     });
-    const ensureAutoSyncState = vi.spyOn(controllerPrototype, "ensureAutoSyncState").mockResolvedValue();
-    const stopAutoSyncAndMarkPaused = vi.spyOn(controllerPrototype, "stopAutoSyncAndMarkPaused").mockImplementation(() => {});
+    const ensureAutoSyncState = vi
+      .spyOn(controllerPrototype, "ensureAutoSyncState")
+      .mockResolvedValue();
+    const stopAutoSyncAndMarkPaused = vi
+      .spyOn(controllerPrototype, "stopAutoSyncAndMarkPaused")
+      .mockImplementation(() => {});
     const controller = await startPluginController(plugin);
 
     await controller.ensureAutoSyncState();
@@ -53,8 +54,9 @@ describe("SynchPluginController sync enabled setting", () => {
     try {
       await controller.ensureAutoSyncState();
       expect(controller.getServerCompatibilityStatus()).toEqual({ state: "idle" });
-      expect(request.mock.calls.map(([input]) => new URL((input as { url: string }).url).pathname))
-        .toEqual(["/v1/auth/get-session"]);
+      expect(
+        request.mock.calls.map(([input]) => new URL((input as { url: string }).url).pathname),
+      ).toEqual(["/v1/auth/get-session"]);
     } finally {
       await controller.stop();
     }
@@ -67,7 +69,9 @@ describe("SynchPluginController sync enabled setting", () => {
     mockOnlineReadinessRequests();
     mockStoredConnection();
     vi.spyOn(controllerPrototype, "initializeStore").mockResolvedValue();
-    const ensureAutoSyncState = vi.spyOn(controllerPrototype, "ensureAutoSyncState").mockResolvedValue();
+    const ensureAutoSyncState = vi
+      .spyOn(controllerPrototype, "ensureAutoSyncState")
+      .mockResolvedValue();
     const refreshUi = vi.fn();
     const controller = await startPluginController(plugin, { refreshUi });
 
@@ -75,7 +79,8 @@ describe("SynchPluginController sync enabled setting", () => {
     await controller.setSyncEnabled(true);
 
     expect(issueToken).toHaveBeenCalledWith(
-      "http://127.0.0.1:8787", "stored-token",
+      "http://127.0.0.1:8787",
+      "stored-token",
       expect.objectContaining({ vaultId: "vault-1", resumeSync: true }),
     );
     expect(ensureAutoSyncState).toHaveBeenCalledTimes(1);
@@ -106,25 +111,30 @@ describe("SynchPluginController sync enabled setting", () => {
     }
   });
 
-  it.each([403, 404])("preserves the paused connection on a proxy HTTP %s during resume", async status => {
-    const plugin = await createConnectedPlugin({ syncEnabled: false });
-    mockStoredConnection();
-    vi.spyOn(controllerPrototype, "initializeStore").mockResolvedValue();
-    const reset = vi.spyOn(controllerPrototype, "resetLocalSyncState").mockResolvedValue();
-    mockRequests({
-      "/v1/auth/get-session": sessionResponse,
-      "/v1/sync/token": () => ({ status, text: "<html>Proxy error</html>" }),
-    });
-    const controller = await startPluginController(plugin);
-    try {
-      await controller.ensureAutoSyncState();
-      await controller.setSyncEnabled(true);
-      expect(controller.isSyncEnabled()).toBe(false);
-      expect(controller.hasConnectedRemoteVault()).toBe(true);
-      expect(await readStoredRemoteVaultKeySecret(plugin)).not.toBeNull();
-      expect(reset).not.toHaveBeenCalled();
-    } finally { await controller.stop(); }
-  });
+  it.each([403, 404])(
+    "preserves the paused connection on a proxy HTTP %s during resume",
+    async (status) => {
+      const plugin = await createConnectedPlugin({ syncEnabled: false });
+      mockStoredConnection();
+      vi.spyOn(controllerPrototype, "initializeStore").mockResolvedValue();
+      const reset = vi.spyOn(controllerPrototype, "resetLocalSyncState").mockResolvedValue();
+      mockRequests({
+        "/v1/auth/get-session": sessionResponse,
+        "/v1/sync/token": () => ({ status, text: "<html>Proxy error</html>" }),
+      });
+      const controller = await startPluginController(plugin);
+      try {
+        await controller.ensureAutoSyncState();
+        await controller.setSyncEnabled(true);
+        expect(controller.isSyncEnabled()).toBe(false);
+        expect(controller.hasConnectedRemoteVault()).toBe(true);
+        expect(await readStoredRemoteVaultKeySecret(plugin)).not.toBeNull();
+        expect(reset).not.toHaveBeenCalled();
+      } finally {
+        await controller.stop();
+      }
+    },
+  );
 
   it("keeps sync disabled and preserves the vault when server resume fails", async () => {
     const plugin = await createConnectedPlugin({ syncEnabled: false });
@@ -133,7 +143,9 @@ describe("SynchPluginController sync enabled setting", () => {
     const ensure = vi.spyOn(controllerPrototype, "ensureAutoSyncState").mockResolvedValue();
     const controller = await startPluginController(plugin);
     const key = await readStoredRemoteVaultKeySecret(plugin);
-    vi.spyOn(SyncAccessClient.prototype, "issueSyncToken").mockRejectedValue(new ApiRequestError(503, "sync_paused", "repair required"));
+    vi.spyOn(SyncAccessClient.prototype, "issueSyncToken").mockRejectedValue(
+      new ApiRequestError(503, "sync_paused", "repair required"),
+    );
     await controller.setSyncEnabled(true);
     expect(controller.isSyncEnabled()).toBe(false);
     expect(ensure).not.toHaveBeenCalled();
@@ -145,7 +157,9 @@ describe("SynchPluginController sync enabled setting", () => {
     const plugin = createPluginWithSettings({
       syncEnabled: true,
     });
-    const stopAutoSyncAndMarkPaused = vi.spyOn(controllerPrototype, "stopAutoSyncAndMarkPaused").mockImplementation(() => {});
+    const stopAutoSyncAndMarkPaused = vi
+      .spyOn(controllerPrototype, "stopAutoSyncAndMarkPaused")
+      .mockImplementation(() => {});
     const refreshUi = vi.fn();
     const controller = await startPluginController(plugin, { refreshUi });
 
@@ -160,7 +174,9 @@ describe("SynchPluginController sync enabled setting", () => {
 
   it("stops immediately, stays paused after a write failure and retries without resuming", async () => {
     const plugin = createPluginWithSettings();
-    const stop = vi.spyOn(controllerPrototype, "stopAutoSyncAndMarkPaused").mockImplementation(() => {});
+    const stop = vi
+      .spyOn(controllerPrototype, "stopAutoSyncAndMarkPaused")
+      .mockImplementation(() => {});
     const start = vi.spyOn(controllerPrototype, "ensureAutoSyncState").mockResolvedValue();
     const controller = await startPluginController(plugin);
     const write = Promise.withResolvers<void>();

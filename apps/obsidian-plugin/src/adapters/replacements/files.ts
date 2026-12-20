@@ -15,16 +15,24 @@ export class StorageCheckError extends Error {
   }
 }
 
-export async function copyIfAbsent(adapter: DataAdapter, source: string, destination: string): Promise<boolean> {
+export async function copyIfAbsent(
+  adapter: DataAdapter,
+  source: string,
+  destination: string,
+): Promise<boolean> {
   try {
     // DataAdapter.copy rejects an existing destination. rename has no such contract.
     await adapter.copy(source, destination);
     return true;
   } catch (error) {
     // An arbitrary I/O error can mean a partial write, even if the path now exists.
-    if (typeof error === "object" && error !== null &&
-        (("code" in error && error.code === "EEXIST") ||
-          ("message" in error && error.message === "Destination file already exists!"))) return false;
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      (("code" in error && error.code === "EEXIST") ||
+        ("message" in error && error.message === "Destination file already exists!"))
+    )
+      return false;
     throw error;
   }
 }
@@ -33,23 +41,38 @@ export async function ensureDirectory(adapter: DataAdapter, root: string): Promi
   let path = "";
   for (const component of root.split("/")) {
     path = path ? path + "/" + component : component;
-    if (!await adapter.exists(path)) await adapter.mkdir(path);
-    if (!await adapter.exists(path, true) || (await adapter.stat(path))?.type !== "folder") {
+    if (!(await adapter.exists(path))) await adapter.mkdir(path);
+    if (!(await adapter.exists(path, true)) || (await adapter.stat(path))?.type !== "folder") {
       throw new StorageCheckError("INVALID_DIRECTORY");
     }
   }
 }
 
-export async function digest(adapter: DataAdapter, path: string, limit = Infinity): Promise<string | null> {
+export async function digest(
+  adapter: DataAdapter,
+  path: string,
+  limit = Infinity,
+): Promise<string | null> {
   const before = await adapter.stat(path);
-  if (!before && !await adapter.exists(path)) return null;
-  if (before?.type !== "file" || !Number.isSafeInteger(before.size) || before.size < 0 || before.size > limit) throw new StorageCheckError("FILE_CHANGED");
+  if (!before && !(await adapter.exists(path))) return null;
+  if (
+    before?.type !== "file" ||
+    !Number.isSafeInteger(before.size) ||
+    before.size < 0 ||
+    before.size > limit
+  )
+    throw new StorageCheckError("FILE_CHANGED");
   const bytes = new Uint8Array(await adapter.readBinary(path));
   if (bytes.length !== before.size) throw new StorageCheckError("FILE_CHANGED");
   const hash = await hashBytes(bytes);
   const after = await adapter.stat(path);
-  if (after?.type !== "file" || before.size !== after.size ||
-      before.mtime !== after.mtime || before.ctime !== after.ctime) throw new StorageCheckError("FILE_CHANGED");
+  if (
+    after?.type !== "file" ||
+    before.size !== after.size ||
+    before.mtime !== after.mtime ||
+    before.ctime !== after.ctime
+  )
+    throw new StorageCheckError("FILE_CHANGED");
   return hash;
 }
 
@@ -112,7 +135,10 @@ class ProbeFiles {
   }
 }
 
-export async function withProbes<T>(adapter: DataAdapter, run: (files: ProbeFiles) => Promise<T>): Promise<T> {
+export async function withProbes<T>(
+  adapter: DataAdapter,
+  run: (files: ProbeFiles) => Promise<T>,
+): Promise<T> {
   const files = new ProbeFiles(adapter);
   await files.prepare();
   try {
@@ -122,26 +148,36 @@ export async function withProbes<T>(adapter: DataAdapter, run: (files: ProbeFile
   }
 }
 
-export type CopyObservation = "protected" | "unavailable" | "overwritten" | "accepted" | "unexpected";
+export type CopyObservation =
+  | "protected"
+  | "unavailable"
+  | "overwritten"
+  | "accepted"
+  | "unexpected";
 
 export function checkCopy(adapter: DataAdapter): Promise<CopyObservation> {
-  return withProbes(adapter, async files => {
+  return withProbes(adapter, async (files) => {
     const { live, stage, source } = files;
     const first = await files.write(stage, crypto.getRandomValues(new Uint8Array(32)));
     const second = await files.write(live, crypto.getRandomValues(new Uint8Array(32)));
     // A provider that rejects every copy cannot restore a moved original.
     let copied: boolean;
     try {
-      if (!await copyIfAbsent(adapter, stage, source)) return "unavailable";
-      if (await files.read(source) !== first) return "unexpected";
+      if (!(await copyIfAbsent(adapter, stage, source))) return "unavailable";
+      if ((await files.read(source)) !== first) return "unexpected";
       copied = await copyIfAbsent(adapter, stage, live);
     } catch (error) {
-      if (typeof error === "object" && error !== null && "code" in error
-        && (error.code === "ENOTSUP" || error.code === "EOPNOTSUPP" || error.code === "ENOSYS")) return "unavailable";
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error.code === "ENOTSUP" || error.code === "EOPNOTSUPP" || error.code === "ENOSYS")
+      )
+        return "unavailable";
       throw error;
     }
-    if (await files.read(live) !== second) return "overwritten";
-    if (await files.read(stage) !== first) return "unexpected";
+    if ((await files.read(live)) !== second) return "overwritten";
+    if ((await files.read(stage)) !== first) return "unexpected";
     return copied ? "accepted" : "protected";
   });
 }

@@ -3,11 +3,12 @@ import type { PolarProductIdEnv } from "../../../server/modules/billing/managed"
 import type { SubscriptionPolicyRefreshMessage } from "../../../server/modules/subscription";
 import type { VaultRetentionEmailMessage } from "../../../server/modules/vault";
 
-export type ManagedEnv = CloudflareRuntimeEnv & PolarProductIdEnv & {
-	ADMIN_TOKEN?: string;
-	POLAR_ACCESS_TOKEN?: string;
-	POLAR_WEBHOOK_SECRET?: string;
-	POLAR_SANDBOX?: string;
-	POLICY_REFRESH_QUEUE?: Queue<SubscriptionPolicyRefreshMessage>;
-	RETENTION_NOTIFICATION_QUEUE?: Queue<VaultRetentionEmailMessage>;
-};
+export type ManagedEnv = CloudflareRuntimeEnv &
+  PolarProductIdEnv & {
+    ADMIN_TOKEN?: string;
+    POLAR_ACCESS_TOKEN?: string;
+    POLAR_WEBHOOK_SECRET?: string;
+    POLAR_SANDBOX?: string;
+    POLICY_REFRESH_QUEUE?: Queue<SubscriptionPolicyRefreshMessage>;
+    RETENTION_NOTIFICATION_QUEUE?: Queue<VaultRetentionEmailMessage>;
+  };

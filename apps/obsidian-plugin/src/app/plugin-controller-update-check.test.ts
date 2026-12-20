@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
-import {
-  resetObsidianMocks,
-  setRequestUrlMock,
-} from "../test-stubs/obsidian";
+import { resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
 
 import { createPluginWithSettings, startPluginController } from "./__tests__/readiness-helpers";
 

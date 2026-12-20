@@ -138,11 +138,19 @@ export class SynchPluginUpdateService {
 
     const currentVersion = this.deps.getPluginVersion();
     if (error.code === "update_required") {
-      this.serverCompatibilityStatus = { state: "update_required", currentVersion, message: t("plugin.latestAvailable") };
+      this.serverCompatibilityStatus = {
+        state: "update_required",
+        currentVersion,
+        message: t("plugin.latestAvailable"),
+      };
     } else {
       const selfHosted = getServerDeployment(this.deps.getApiBaseUrl()) === "self_hosted";
       this.serverCompatibilityStatus = selfHosted
-        ? { state: "server_update_required", currentVersion, message: t("plugin.serverUpdateRequired") }
+        ? {
+            state: "server_update_required",
+            currentVersion,
+            message: t("plugin.serverUpdateRequired"),
+          }
         : { state: "sync_unavailable", currentVersion, message: t("sync.unavailable") };
     }
     this.deps.onSyncBlocked();

@@ -1,23 +1,25 @@
 export type VaultPolicySnapshot = {
-	storageLimitBytes: number;
+  storageLimitBytes: number;
 };
 
 export type StorageStatusSnapshot = {
-	storageUsedBytes: number;
-	storageLimitBytes: number;
+  storageUsedBytes: number;
+  storageLimitBytes: number;
 };
 
 export type VaultStateLimits = VaultPolicySnapshot & {
-	versionHistoryRetentionDays: number;
+  versionHistoryRetentionDays: number;
 };
 
 export function publicLimits({ storageLimitBytes }: VaultStateLimits): VaultPolicySnapshot {
-	return { storageLimitBytes };
+  return { storageLimitBytes };
 }
 
 export type SyncPauseState = { pausedAt: number; reason: string };
 
 export function equalLimits(a: VaultStateLimits, b: VaultStateLimits) {
-	return a.storageLimitBytes === b.storageLimitBytes &&
-		a.versionHistoryRetentionDays === b.versionHistoryRetentionDays;
+  return (
+    a.storageLimitBytes === b.storageLimitBytes &&
+    a.versionHistoryRetentionDays === b.versionHistoryRetentionDays
+  );
 }

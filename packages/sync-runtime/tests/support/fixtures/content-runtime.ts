@@ -12,7 +12,9 @@ afterEach(async () => {
 });
 
 /** Standalone service tests own and release their content runtime. */
-export function createTestContentRuntime(options: SyncContentRuntimeOptions = {}): SyncContentRuntime {
+export function createTestContentRuntime(
+  options: SyncContentRuntimeOptions = {},
+): SyncContentRuntime {
   const runtime = new SyncContentRuntime(options);
   runtimes.add(runtime);
   return runtime;

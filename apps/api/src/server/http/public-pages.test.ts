@@ -34,43 +34,34 @@ describe("built API public pages", () => {
   it("rewrites only UI routes to the shell on Cloudflare", async () => {
     const redirects = await readFile(new URL("_redirects", publicDir), "utf8");
     expect(redirects.trim().split("\n").sort()).toEqual(
-      ["device", "vaults", "organizations", "invitations", "o/:organizationId/vaults"].flatMap((page) => [`/${page} /_shell 200`, `/${page}/ /_shell 200`]).sort(),
+      ["device", "vaults", "organizations", "invitations", "o/:organizationId/vaults"]
+        .flatMap((page) => [`/${page} /_shell 200`, `/${page}/ /_shell 200`])
+        .sort(),
     );
   });
 });
 
 describe("API page translation catalogs", () => {
   it("keeps every locale's keys and interpolation parameters in sync with English", async () => {
-    const english: Catalog = JSON.parse(
-      await readFile(new URL("en.json", localesDir), "utf8"),
-    );
+    const english: Catalog = JSON.parse(await readFile(new URL("en.json", localesDir), "utf8"));
     expect(Object.keys(english).sort()).toEqual([...sections].sort());
     const locales = (await readdir(localesDir)).filter(
       (name) => name.endsWith(".json") && name !== "en.json",
     );
-    expect(locales.sort()).toEqual([
-      "de.json",
-      "ja.json",
-      "ko.json",
-      "zh-cn.json",
-      "zh-tw.json",
-    ]);
+    expect(locales.sort()).toEqual(["de.json", "ja.json", "ko.json", "zh-cn.json", "zh-tw.json"]);
     const parameters = (message: string) =>
       [...message.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
     for (const locale of locales) {
-      const catalog: Catalog = JSON.parse(
-        await readFile(new URL(locale, localesDir), "utf8"),
-      );
+      const catalog: Catalog = JSON.parse(await readFile(new URL(locale, localesDir), "utf8"));
       expect(Object.keys(catalog).sort(), locale).toEqual([...sections].sort());
       for (const page of sections) {
         expect(Object.keys(catalog[page]).sort(), `${locale}:${page}`).toEqual(
           Object.keys(english[page]).sort(),
         );
         for (const [key, message] of Object.entries(english[page])) {
-          expect(
-            parameters(catalog[page][key]),
-            `${locale}:${page}:${key}`,
-          ).toEqual(parameters(message));
+          expect(parameters(catalog[page][key]), `${locale}:${page}:${key}`).toEqual(
+            parameters(message),
+          );
         }
       }
     }

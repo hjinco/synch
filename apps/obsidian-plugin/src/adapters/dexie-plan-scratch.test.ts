@@ -44,7 +44,9 @@ describe("DexieSyncStore", () => {
     const mixed = new Dexie.BulkError("mixed", { 0: quota, 1: new Error("conflict") });
     const insert = vi.spyOn(db.planObjects, "bulkAdd");
     insert.mockRejectedValueOnce(new Dexie.BulkError("full", { 0: quota }));
-    await expect(scratch.reserve([{ id: "first" }])).rejects.toMatchObject({ name: "QuotaExceededError" });
+    await expect(scratch.reserve([{ id: "first" }])).rejects.toMatchObject({
+      name: "QuotaExceededError",
+    });
     insert.mockRejectedValueOnce(mixed);
     await expect(scratch.reserve([{ id: "next" }])).rejects.toMatchObject({ name: "BulkError" });
     await scratch.close();

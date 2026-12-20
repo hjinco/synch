@@ -2,7 +2,9 @@ import { expect, vi } from "bun:test";
 import { useTestTimers } from "../../support/clock/timers";
 import { it, observeSessions } from "./helpers";
 
-it("forwards policy and presence callbacks and resets host state on disconnect", async ({ sync }) => {
+it("forwards policy and presence callbacks and resets host state on disconnect", async ({
+  sync,
+}) => {
   const storage = vi.fn();
   const availability = vi.fn();
   const reset = vi.fn();
@@ -28,12 +30,19 @@ it("forwards policy and presence callbacks and resets host state on disconnect",
   expect(reset).toHaveBeenCalledOnce();
 });
 
-it("forwards the original JS subscription error and restores the watch on reconnect", async ({ sync }) => {
+it("forwards the original JS subscription error and restores the watch on reconnect", async ({
+  sync,
+}) => {
   useTestTimers();
   const error = new Error("watch failed");
   const onError = vi.fn();
-  const { realtimeClient, sessions } = observeSessions(session => {
-    session.watchPresence = sessions.length === 0 ? () => { throw error; } : vi.fn();
+  const { realtimeClient, sessions } = observeSessions((session) => {
+    session.watchPresence =
+      sessions.length === 0
+        ? () => {
+            throw error;
+          }
+        : vi.fn();
   });
   const runtime = await sync.create({ realtimeClient, onError });
   runtime.setPresenceWatch([]);

@@ -7,7 +7,11 @@ describe("SyncRuntime local changes", () => {
     const onStorageStatusChange = vi.fn();
 
     const onSyncDeferred = vi.fn();
-    const autoLoop = await sync.create({ shouldDeferSyncWork: () => true, onSyncDeferred, onStorageStatusChange });
+    const autoLoop = await sync.create({
+      shouldDeferSyncWork: () => true,
+      onSyncDeferred,
+      onStorageStatusChange,
+    });
 
     autoLoop.setStorageStatusWatching(true);
     await autoLoop.startAutoSync();
@@ -15,7 +19,10 @@ describe("SyncRuntime local changes", () => {
     autoLoop.notifyLocalChange();
     expect(onSyncDeferred).toHaveBeenCalledOnce();
     // The negotiated policy wins over a stale limit in a usage update.
-    expect(onStorageStatusChange).toHaveBeenLastCalledWith({ storageUsedBytes: 123, storageLimitBytes: 100_000_000 });
+    expect(onStorageStatusChange).toHaveBeenLastCalledWith({
+      storageUsedBytes: 123,
+      storageLimitBytes: 100_000_000,
+    });
   });
 });
 

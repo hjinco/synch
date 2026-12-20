@@ -49,9 +49,8 @@ export class ConflictPreviewModal extends Modal {
     if (preview.originalFile && isImagePath(conflict.originalPath)) {
       this.renderImages(contentEl);
     } else if (preview.original !== null && preview.copy !== null) {
-      const hint = preview.merged === null
-        ? t("conflict.mergeUnavailable")
-        : t("conflict.mergeAvailable");
+      const hint =
+        preview.merged === null ? t("conflict.mergeUnavailable") : t("conflict.mergeAvailable");
       contentEl.createDiv({ cls: "synch-conflict-modal-hint", text: hint });
       renderLineDiff(contentEl, preview.original, preview.copy, {
         removed: t("conflict.diffLegendOriginal"),
@@ -112,19 +111,39 @@ export class ConflictPreviewModal extends Modal {
     const { preview } = this.options;
     const grid = contentEl.createDiv({ cls: "synch-conflict-image-compare" });
     if (preview.originalFile) {
-      this.renderImage(grid, preview.originalFile, t("conflict.diffLegendOriginal"), "synch-preview-diff-legend-removed");
+      this.renderImage(
+        grid,
+        preview.originalFile,
+        t("conflict.diffLegendOriginal"),
+        "synch-preview-diff-legend-removed",
+      );
     }
-    this.renderImage(grid, preview.copyFile, t("conflict.diffLegendCopy"), "synch-preview-diff-legend-added");
+    this.renderImage(
+      grid,
+      preview.copyFile,
+      t("conflict.diffLegendCopy"),
+      "synch-preview-diff-legend-added",
+    );
   }
 
-  private renderImage(container: HTMLElement, snapshot: ConflictFileSnapshot, label: string, legendClass: string): void {
+  private renderImage(
+    container: HTMLElement,
+    snapshot: ConflictFileSnapshot,
+    label: string,
+    legendClass: string,
+  ): void {
     const figure = container.createDiv({ cls: "synch-conflict-image-side" });
     figure.createSpan({ cls: legendClass, text: label });
     const frame = figure.createDiv({ cls: "synch-preview-content synch-preview-image" });
     const extension = snapshot.path.split(".").pop()?.toLowerCase() ?? "";
-    const mimeType = extension === "svg" ? "image/svg+xml"
-      : extension === "jpg" ? "image/jpeg"
-        : extension === "ico" ? "image/x-icon" : `image/${extension}`;
+    const mimeType =
+      extension === "svg"
+        ? "image/svg+xml"
+        : extension === "jpg"
+          ? "image/jpeg"
+          : extension === "ico"
+            ? "image/x-icon"
+            : `image/${extension}`;
     const url = URL.createObjectURL(new Blob([toArrayBuffer(snapshot.bytes)], { type: mimeType }));
     this.imageUrls.push(url);
     frame.createEl("img", { attr: { alt: snapshot.path, src: url } });
@@ -133,9 +152,17 @@ export class ConflictPreviewModal extends Modal {
   private renderCopyOnly(contentEl: HTMLElement): void {
     const { preview } = this.options;
     if (isImagePath(preview.copyFile.path)) {
-      this.renderImage(contentEl, preview.copyFile, t("conflict.diffLegendCopy"), "synch-preview-diff-legend-added");
+      this.renderImage(
+        contentEl,
+        preview.copyFile,
+        t("conflict.diffLegendCopy"),
+        "synch-preview-diff-legend-added",
+      );
     } else if (preview.copy !== null) {
-      contentEl.createEl("pre", { cls: "synch-preview-content synch-preview-raw", text: preview.copy });
+      contentEl.createEl("pre", {
+        cls: "synch-preview-content synch-preview-raw",
+        text: preview.copy,
+      });
     } else {
       contentEl.createDiv({ cls: "synch-conflict-modal-hint", text: t("conflict.binaryNotice") });
     }

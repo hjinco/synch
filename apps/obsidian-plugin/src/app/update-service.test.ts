@@ -7,7 +7,9 @@ import { SynchPluginUpdateService } from "./update-service";
 const deadline = "2027-01-15";
 const base = "https://upgrade.example.org";
 
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function setup(url = base, grace = true) {
   vi.spyOn(runtime, "serverUpgradeDeadline").mockReturnValue(grace ? deadline : undefined);
@@ -29,7 +31,8 @@ it("restores a self-hosted notice offline, then clears it when the same server u
   expect(service.clearServerBlock()).toBe(false);
   service.confirmServer(base, "v2");
   expect(service.getServerCompatibilityStatus()).toMatchObject({
-    state: "server_update_recommended", message: t("plugin.serverUpdateRecommended", { deadline }),
+    state: "server_update_recommended",
+    message: t("plugin.serverUpdateRecommended", { deadline }),
   });
   expect(service.isSyncBlocked()).toBe(false);
   expect(refreshUi).toHaveBeenCalledOnce();
@@ -56,17 +59,25 @@ it.each(["https://api.synch.run", "https://preview.api.synch.run"])(
   (url) => {
     const { service, notify, onSyncBlocked } = setup(url);
     vi.spyOn(runtime, "minimumApiVersion").mockReturnValue("2026.12.15");
-    const failure = new runtime.SyncRealtimeError("server_update_required", "Update the Synch server to 2026.12.15");
+    const failure = new runtime.SyncRealtimeError(
+      "server_update_required",
+      "Update the Synch server to 2026.12.15",
+    );
     expect(service.handleCompatibilityError(failure)).toBe(true);
     expect(service.isSyncBlocked()).toBe(true);
     expect(service.getServerCompatibilityStatus()).toMatchObject({
-      state: "sync_unavailable", message: t("sync.unavailable"),
+      state: "sync_unavailable",
+      message: t("sync.unavailable"),
     });
     expect(notify).toHaveBeenCalledWith(t("sync.unavailable"), 0);
     expect(onSyncBlocked).toHaveBeenCalledOnce();
     expect(service.clearServerBlock()).toBe(true);
     expect(service.isSyncBlocked()).toBe(false);
-    expect(service.handleCompatibilityError(new runtime.SyncRealtimeError("update_required", "Update client"))).toBe(true);
+    expect(
+      service.handleCompatibilityError(
+        new runtime.SyncRealtimeError("update_required", "Update client"),
+      ),
+    ).toBe(true);
     expect(service.clearServerBlock()).toBe(false);
     expect(service.getServerCompatibilityStatus()).toMatchObject({ state: "update_required" });
   },

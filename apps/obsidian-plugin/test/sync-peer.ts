@@ -11,32 +11,58 @@ export function createPeer(cursor = 0, apiVersion = "2026.12.13") {
     constructor() {
       super();
       sockets.push(this);
-      this.onSend = frame => {
+      this.onSend = (frame) => {
         if (frame.type === "hello") {
           helloSent.resolve();
-          void hello.promise.then(() => this.emitMessage({
-            type: "hello_ack", apiVersion, requestId: frame.requestId, cursor,
-            policy: { storageLimitBytes: 1000000 },
-            storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
-          }));
+          void hello.promise.then(() =>
+            this.emitMessage({
+              type: "hello_ack",
+              apiVersion,
+              requestId: frame.requestId,
+              cursor,
+              policy: { storageLimitBytes: 1000000 },
+              storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
+            }),
+          );
         } else if (frame.type === "list_entry_states") {
           pageRequested.resolve();
-          void page.promise.then(() => this.emitMessage({
-            type: "entry_states_listed", requestId: frame.requestId, targetCursor: cursor,
-            entries: [], hasMore: false, nextAfter: null,
-          }));
+          void page.promise.then(() =>
+            this.emitMessage({
+              type: "entry_states_listed",
+              requestId: frame.requestId,
+              targetCursor: cursor,
+              entries: [],
+              hasMore: false,
+              nextAfter: null,
+            }),
+          );
         } else if (frame.type === "commit_mutations" && Array.isArray(frame.mutations)) {
           const results = frame.mutations.map(({ mutationId, entryId, baseRevision }) => ({
-            status: "accepted", mutationId, entryId, revision: baseRevision + 1, cursor: ++cursor,
+            status: "accepted",
+            mutationId,
+            entryId,
+            revision: baseRevision + 1,
+            cursor: ++cursor,
           }));
-          queueMicrotask(() => this.emitMessage({
-            type: "commit_mutations_committed", requestId: frame.requestId, cursor, results,
-          }));
+          queueMicrotask(() =>
+            this.emitMessage({
+              type: "commit_mutations_committed",
+              requestId: frame.requestId,
+              cursor,
+              results,
+            }),
+          );
         }
       };
       queueMicrotask(() => this.emit("open", undefined));
     }
   }
   vi.stubGlobal("WebSocket", PeerSocket);
-  return { sockets, hello, page, helloSent: helloSent.promise, pageRequested: pageRequested.promise };
+  return {
+    sockets,
+    hello,
+    page,
+    helloSent: helloSent.promise,
+    pageRequested: pageRequested.promise,
+  };
 }

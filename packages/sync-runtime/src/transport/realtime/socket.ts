@@ -48,13 +48,15 @@ export function socketTransport(
   let interval: ReturnType<typeof setInterval> | undefined;
   const message = (event: SyncSocketEvents["message"]) => session.receive(event.data);
   const error = () => session.failedConnection();
-  const close = (event: SyncSocketEvents["close"]) => session.disconnected(event.code, event.reason);
+  const close = (event: SyncSocketEvents["close"]) =>
+    session.disconnected(event.code, event.reason);
   return {
     errors,
     connect(listener, abort) {
       session = listener;
       signal = abort;
-      if (signal.aborted) throw new SyncRealtimeConnectionError("sync websocket connection canceled");
+      if (signal.aborted)
+        throw new SyncRealtimeConnectionError("sync websocket connection canceled");
       const opened = create();
       socket = opened;
       return waitForOpen(opened, vaultId, signal, cancel, () => {
@@ -70,7 +72,10 @@ export function socketTransport(
         socket.send(JSON.stringify(frame));
       } catch (cause) {
         if (cause instanceof SyncRealtimeConnectionError) throw cause;
-        throw new SyncRealtimeConnectionError(cause instanceof Error ? cause.message : String(cause), { cause });
+        throw new SyncRealtimeConnectionError(
+          cause instanceof Error ? cause.message : String(cause),
+          { cause },
+        );
       }
     },
     start() {
@@ -89,7 +94,8 @@ export function socketTransport(
       };
       let timer = clock.setTimeout(() => {
         // Leave time for a retry even when the token request stalls.
-        if (options.requestTimeoutMs > 0) timer = clock.setTimeout(finish, options.requestTimeoutMs);
+        if (options.requestTimeoutMs > 0)
+          timer = clock.setTimeout(finish, options.requestTimeoutMs);
         void renewToken().then(finish, () => finish());
       }, delayMs);
       const cancelAttempt = () => {
@@ -113,7 +119,9 @@ export function socketTransport(
       socket.removeEventListener("error", error);
       socket.removeEventListener("close", close);
     },
-    disconnect() { if (socket) closeSocket(socket); },
+    disconnect() {
+      if (socket) closeSocket(socket);
+    },
   };
 }
 
@@ -147,7 +155,11 @@ function waitForOpen(
         attach();
         resolve();
       } catch (error) {
-        reject(error instanceof Error ? error : new SyncRealtimeConnectionError(String(error), { cause: error }));
+        reject(
+          error instanceof Error
+            ? error
+            : new SyncRealtimeConnectionError(String(error), { cause: error }),
+        );
       }
     };
     const onError = () => {

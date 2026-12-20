@@ -5,10 +5,7 @@ import { createState, createStatusPlugin } from "./__tests__/status-helpers";
 import { getStorageDisplayState as resolveStorageDisplayState } from "../../adapters/storage-warning";
 import { t } from "../../i18n";
 import { SynchMobileStatusIndicator } from "./mobile-status-indicator";
-import type {
-  SynchStorageStatus,
-  SynchSyncState,
-} from "../contracts";
+import type { SynchStorageStatus, SynchSyncState } from "../contracts";
 
 function renderIndicator(state: ReturnType<typeof createState>) {
   const plugin = createStatusPlugin();
@@ -51,7 +48,12 @@ describe("SynchMobileStatusIndicator", () => {
 
   it("shows when more storage is needed after the quota is exceeded", () => {
     const { item } = renderIndicator(
-      createState("paused", 0, { storageUsedBytes: 101, storageLimitBytes: 100 }, "needs_more_storage"),
+      createState(
+        "paused",
+        0,
+        { storageUsedBytes: 101, storageLimitBytes: 100 },
+        "needs_more_storage",
+      ),
     );
 
     expect(item.classList).toContain("synch-status-storage-needs-more");
@@ -118,7 +120,7 @@ describe("SynchMobileStatusIndicator", () => {
     const { item, indicator } = renderIndicator({
       getSyncState: () => "attention_needed",
       getSyncPercent: () => ++percent,
-      getStorageDisplayState: () => storageWarning ? "needs_more_storage" : "normal",
+      getStorageDisplayState: () => (storageWarning ? "needs_more_storage" : "normal"),
     });
     expect(item.getAttribute("data-synch-sync-percent")).toBe("1");
     storageWarning = true;

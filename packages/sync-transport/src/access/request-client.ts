@@ -1,4 +1,9 @@
-import { stripTrailingSlash, type HttpClient, type HttpRequestInput, type HttpResponseLike } from "../http/request";
+import {
+  stripTrailingSlash,
+  type HttpClient,
+  type HttpRequestInput,
+  type HttpResponseLike,
+} from "../http/request";
 import type { SyncTokenResponse } from "./token";
 
 export interface SyncRequestDeps {
@@ -26,7 +31,7 @@ export interface SyncAccess {
 export function createSyncAccess(deps: SyncRequestDeps): SyncAccess {
   return {
     getApiBaseUrl: () => deps.getApiBaseUrl(),
-    getSyncToken: options => {
+    getSyncToken: (options) => {
       if (options?.forceRefresh) deps.invalidateSyncToken();
       return deps.getSyncToken();
     },

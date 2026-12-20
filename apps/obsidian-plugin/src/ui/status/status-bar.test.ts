@@ -3,20 +3,10 @@ import { describe, expect, it } from "bun:test";
 import { createState, createStatusPlugin } from "./__tests__/status-helpers";
 
 import { t } from "../../i18n";
-import {
-  getStatusBarIcon,
-  getStatusBarStateClass,
-  SynchStatusBar,
-} from "./status-bar";
-import type {
-  SynchSyncState,
-} from "../contracts";
+import { getStatusBarIcon, getStatusBarStateClass, SynchStatusBar } from "./status-bar";
+import type { SynchSyncState } from "../contracts";
 
-function expectElementState(
-  item: HTMLElement,
-  syncState: SynchSyncState,
-  percent: number,
-): void {
+function expectElementState(item: HTMLElement, syncState: SynchSyncState, percent: number): void {
   expect(item.classList).toContain("synch-status-bar");
   expect(item.classList).toContain(getStatusBarStateClass(syncState));
   expect(item.hasAttribute("title")).toBe(false);
@@ -74,7 +64,7 @@ describe("SynchStatusBar", () => {
     const bar = new SynchStatusBar(plugin, {
       getSyncState: () => "syncing",
       getSyncPercent: () => ++percent,
-      getStorageDisplayState: () => warning ? "near_limit" : "normal",
+      getStorageDisplayState: () => (warning ? "near_limit" : "normal"),
     });
     bar.initialize();
     const item = plugin.addedStatusBarItems[0];
@@ -112,7 +102,10 @@ describe("SynchStatusBar", () => {
   );
 
   it("shows a storage warning without changing the sync state", () => {
-    const plugin = renderStatusBar("up_to_date", 100, { storageUsedBytes: 95, storageLimitBytes: 100 });
+    const plugin = renderStatusBar("up_to_date", 100, {
+      storageUsedBytes: 95,
+      storageLimitBytes: 100,
+    });
 
     const item = plugin.addedStatusBarItems[0];
     expect(item.classList).toContain("synch-status-up-to-date");

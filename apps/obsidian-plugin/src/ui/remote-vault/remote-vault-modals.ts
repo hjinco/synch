@@ -2,9 +2,7 @@ import { App, Modal, Setting } from "obsidian";
 
 import { formatVaultPasswordValidationError, t } from "../../i18n";
 import { submitOnEnter } from "../keyboard";
-import type {
-  CreateRemoteVaultInput,
-} from "@synch/sync-client/remote";
+import type { CreateRemoteVaultInput } from "@synch/sync-client/remote";
 import { validateVaultPassword } from "@synch/vault-crypto";
 
 export async function openCreateRemoteVaultModal(
@@ -25,7 +23,11 @@ class CreateRemoteVaultModal extends Modal {
   private confirmPassword = "";
   private submitting = false;
 
-  constructor(app: App, initialVaultName: string, private readonly organizations: { id: string; name: string }[]) {
+  constructor(
+    app: App,
+    initialVaultName: string,
+    private readonly organizations: { id: string; name: string }[],
+  ) {
     super(app);
     this.vaultName = initialVaultName;
     this.organizationId = organizations[0]?.id;
@@ -85,10 +87,13 @@ class CreateRemoteVaultModal extends Modal {
       text: t("vault.createHint"),
     });
 
-    if (this.organizations.length > 0) new Setting(contentEl).setName(t("sharing.organization")).addDropdown(dropdown => {
-      for (const org of this.organizations) dropdown.addOption(org.id, org.name);
-      dropdown.setValue(this.organizationId ?? "").onChange(value => { this.organizationId = value; });
-    });
+    if (this.organizations.length > 0)
+      new Setting(contentEl).setName(t("sharing.organization")).addDropdown((dropdown) => {
+        for (const org of this.organizations) dropdown.addOption(org.id, org.name);
+        dropdown.setValue(this.organizationId ?? "").onChange((value) => {
+          this.organizationId = value;
+        });
+      });
 
     new Setting(contentEl)
       .setName(t("vault.name"))
@@ -124,13 +129,11 @@ class CreateRemoteVaultModal extends Modal {
       .addText((text) => {
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "new-password";
-        text
-          .setPlaceholder(t("vault.passwordConfirmPlaceholder"))
-          .onChange((value) => {
-            this.confirmPassword = value;
-            updatePasswordError();
-            updateCreateButtonState();
-          });
+        text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => {
+          this.confirmPassword = value;
+          updatePasswordError();
+          updateCreateButtonState();
+        });
         submitOnEnter(text.inputEl, submitCreate);
       });
 
@@ -225,10 +228,13 @@ class ConfirmCreateRemoteVaultBackupModal extends Modal {
         });
       })
       .addButton((button) => {
-        button.setButtonText(t("vault.backupConfirm")).setCta().onClick(() => {
-          this.confirmed = true;
-          this.close();
-        });
+        button
+          .setButtonText(t("vault.backupConfirm"))
+          .setCta()
+          .onClick(() => {
+            this.confirmed = true;
+            this.close();
+          });
       });
   }
 

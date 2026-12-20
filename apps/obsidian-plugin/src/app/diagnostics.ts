@@ -16,7 +16,10 @@ export interface DiagnosticSuite {
 
 export const diagnosticSuites: readonly DiagnosticSuite[] = [replacementDiagnostics];
 
-export async function runDiagnostics(app: App, suites: readonly DiagnosticSuite[]): Promise<DiagnosticResult[]> {
+export async function runDiagnostics(
+  app: App,
+  suites: readonly DiagnosticSuite[],
+): Promise<DiagnosticResult[]> {
   const results: DiagnosticResult[] = [];
   // Run sequentially so checks that share resources cannot interfere with each other.
   for (const suite of suites) {
@@ -26,7 +29,11 @@ export async function runDiagnostics(app: App, suites: readonly DiagnosticSuite[
         results.push({ ...check, name: `${suite.name} / ${check.name}` });
       }
     } catch {
-      results.push({ name: suite.name, expected: "Completed", actual: "Could not complete checks" });
+      results.push({
+        name: suite.name,
+        expected: "Completed",
+        actual: "Could not complete checks",
+      });
     }
   }
   return results;

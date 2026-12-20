@@ -1,5 +1,8 @@
 import { onTestFinished, vi } from "bun:test";
-import { type SyncConflictPolicy, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
+import {
+  type SyncConflictPolicy,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+} from "@synch/sync-runtime/rules";
 import { encryptedBlobs, remotePage, type createVaultAdapter } from "../support/scenarios/pull";
 import type { SyncRealtimeSession } from "../support/remote/session-contracts";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
@@ -76,17 +79,23 @@ export async function syncPage(
     if (change.blobId && change.text !== undefined) blobs[change.blobId] = change.text;
   }
   const session = await remotePage(cursor, changes);
-  return syncOnce(store, vault, blobs, {
-    ...session,
-    serverCursor: cursor,
-    async listEntryStates(request) {
-      if (request.sinceCursor < cursor) return session.listEntryStates(request);
-      return {
-        targetCursor: request.sinceCursor,
-        hasMore: false,
-        nextAfter: null,
-        entries: [],
-      };
+  return syncOnce(
+    store,
+    vault,
+    blobs,
+    {
+      ...session,
+      serverCursor: cursor,
+      async listEntryStates(request) {
+        if (request.sinceCursor < cursor) return session.listEntryStates(request);
+        return {
+          targetCursor: request.sinceCursor,
+          hasMore: false,
+          nextAfter: null,
+          entries: [],
+        };
+      },
     },
-  }, { policy });
+    { policy },
+  );
 }

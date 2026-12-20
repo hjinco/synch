@@ -21,7 +21,6 @@ interface FolderSelectionModalLabels {
   inherited: (parent: string) => string;
 }
 
-
 class FolderSelectionModal extends Modal {
   private readonly selectedFolders: Set<string>;
 
@@ -46,12 +45,12 @@ class FolderSelectionModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     new Setting(contentEl).setName(this.options.labels.header).setHeading();
-    contentEl.createEl('p', {
+    contentEl.createEl("p", {
       text: this.options.labels.selectHint,
     });
 
     if (this.options.availableFolders.length === 0) {
-      contentEl.createEl('p', {
+      contentEl.createEl("p", {
         text: this.options.labels.availableEmpty,
       });
     } else {
@@ -78,17 +77,20 @@ class FolderSelectionModal extends Modal {
 
     new Setting(contentEl)
       .addButton((button) =>
-        button.setButtonText(t('cancel')).onClick(() => {
+        button.setButtonText(t("cancel")).onClick(() => {
           this.close();
         }),
       )
       .addButton((button) =>
-        button.setButtonText(t('done')).setCta().onClick(() => {
-          void this.options.onSubmit(
-            [...this.selectedFolders].sort((a, b) => a.localeCompare(b)),
-          );
-          this.close();
-        }),
+        button
+          .setButtonText(t("done"))
+          .setCta()
+          .onClick(() => {
+            void this.options.onSubmit(
+              [...this.selectedFolders].sort((a, b) => a.localeCompare(b)),
+            );
+            this.close();
+          }),
       );
   }
 

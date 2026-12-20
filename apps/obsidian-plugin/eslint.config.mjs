@@ -23,7 +23,14 @@ export default defineConfig([
     },
   },
   globalIgnores([
-    "**/*.js", "**/*.mjs", "**/*.mts", "**/*.json", "**/*.test.ts",
-    "**/test-stubs/**", "**/test-support/**", "**/__tests__/**", "**/test/**",
+    "**/*.js",
+    "**/*.mjs",
+    "**/*.mts",
+    "**/*.json",
+    "**/*.test.ts",
+    "**/test-stubs/**",
+    "**/test-support/**",
+    "**/__tests__/**",
+    "**/test/**",
   ]),
 ]);

@@ -1,6 +1,8 @@
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+} from "@synch/sync-runtime/rules";
 import { describe, expect, it } from "bun:test";
-
 
 import { normalizeSynchPluginSettings } from "./schema";
 
@@ -8,7 +10,10 @@ describe("normalizeSynchPluginSettings", () => {
   const defaultApiBaseUrl = "https://api.synch.test";
 
   function normalize(overrides: Record<string, unknown>) {
-    return normalizeSynchPluginSettings({ fileRules: DEFAULT_SYNC_FILE_RULES, ...overrides }, defaultApiBaseUrl);
+    return normalizeSynchPluginSettings(
+      { fileRules: DEFAULT_SYNC_FILE_RULES, ...overrides },
+      defaultApiBaseUrl,
+    );
   }
 
   it.each([undefined, null, "invalid", true, {}, "conflict-copy"])(
@@ -19,7 +24,9 @@ describe("normalizeSynchPluginSettings", () => {
   );
 
   it("restores the explicit remote conflict policy", () => {
-    expect(normalizeSynchPluginSettings({ conflictPolicy: "prefer-remote" }).conflictPolicy).toBe("prefer-remote");
+    expect(normalizeSynchPluginSettings({ conflictPolicy: "prefer-remote" }).conflictPolicy).toBe(
+      "prefer-remote",
+    );
     expect(normalizeSynchPluginSettings(null).conflictPolicy).toBe("conflict-copy");
   });
 
@@ -33,7 +40,9 @@ describe("normalizeSynchPluginSettings", () => {
   });
 
   it("trims whitespace and trailing slashes from the API base URL", () => {
-    expect(normalize({ apiBaseUrl: " https://api.synch.test/// " }).apiBaseUrl).toBe("https://api.synch.test");
+    expect(normalize({ apiBaseUrl: " https://api.synch.test/// " }).apiBaseUrl).toBe(
+      "https://api.synch.test",
+    );
   });
 
   it("defaults invalid and non-http API base URLs", () => {
@@ -43,29 +52,47 @@ describe("normalizeSynchPluginSettings", () => {
   });
 
   it("defaults API base URLs with query strings or fragments", () => {
-    expect(normalize({ apiBaseUrl: "https://api.synch.test?env=dev" }).apiBaseUrl).toBe(defaultApiBaseUrl);
+    expect(normalize({ apiBaseUrl: "https://api.synch.test?env=dev" }).apiBaseUrl).toBe(
+      defaultApiBaseUrl,
+    );
 
-    expect(normalize({ apiBaseUrl: "https://api.synch.test#dev" }).apiBaseUrl).toBe(defaultApiBaseUrl);
+    expect(normalize({ apiBaseUrl: "https://api.synch.test#dev" }).apiBaseUrl).toBe(
+      defaultApiBaseUrl,
+    );
   });
 
   it("normalizes the persisted sync enabled flag", () => {
-    expect(normalize({ apiBaseUrl: defaultApiBaseUrl, syncEnabled: false }).syncEnabled).toBe(false);
+    expect(normalize({ apiBaseUrl: defaultApiBaseUrl, syncEnabled: false }).syncEnabled).toBe(
+      false,
+    );
 
-    expect(normalize({ apiBaseUrl: defaultApiBaseUrl, syncEnabled: "false" }).syncEnabled).toBe(true);
+    expect(normalize({ apiBaseUrl: defaultApiBaseUrl, syncEnabled: "false" }).syncEnabled).toBe(
+      true,
+    );
   });
 
   it("normalizes vault configuration sync settings", () => {
     expect(
       normalize({
         apiBaseUrl: defaultApiBaseUrl,
-        vaultConfigSync: { enabled: true, configDir: ".obsidian-mobile", communityPluginFiles: true },
+        vaultConfigSync: {
+          enabled: true,
+          configDir: ".obsidian-mobile",
+          communityPluginFiles: true,
+        },
       }).vaultConfigSync,
     ).toEqual({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true, communityPluginFiles: true });
   });
 
   it("accepts supported sync intervals and defaults invalid values to realtime", () => {
-    for (const [syncIntervalMs, expected] of [[180_000, 180_000], [30 * 60_000, 30 * 60_000], [42_000, 0]]) {
-      expect(normalizeSynchPluginSettings({ syncIntervalMs }, defaultApiBaseUrl).syncIntervalMs).toBe(expected);
+    for (const [syncIntervalMs, expected] of [
+      [180_000, 180_000],
+      [30 * 60_000, 30 * 60_000],
+      [42_000, 0],
+    ]) {
+      expect(
+        normalizeSynchPluginSettings({ syncIntervalMs }, defaultApiBaseUrl).syncIntervalMs,
+      ).toBe(expected);
     }
   });
 });

@@ -12,14 +12,14 @@ import { createCommit } from "../../src/server/engine/application/entries/commit
 import { SyncCoordinatorApplicationError } from "../../src/server/engine/application/errors";
 import { CoordinatorHealthStore } from "../../src/server/engine/adapters/sqlite/health-store";
 import {
-	openExclusiveSqliteConnection,
-	SqliteCoordinatorStorageHandle,
+  openExclusiveSqliteConnection,
+  SqliteCoordinatorStorageHandle,
 } from "../../src/deploy/runtimes/bun/storage-handle";
 import { SqliteCoordinatorStorage } from "../../src/deploy/runtimes/bun/storage-lifecycle";
 
 export const DEFAULT_TEST_LIMITS: VaultStateLimits = {
-	storageLimitBytes: 1_000_000_000,
-	versionHistoryRetentionDays: 1,
+  storageLimitBytes: 1_000_000_000,
+  versionHistoryRetentionDays: 1,
 };
 
 const openConnections: Array<{ sqlite: Database; dir: string }> = [];
@@ -34,93 +34,91 @@ let migratedSchema: Buffer | undefined;
  * `afterEach` to release the file handle and temp directory.
  */
 export async function createSqliteCoordinator(
-	vaultId = testId("vault-1"),
-	limits: VaultStateLimits = DEFAULT_TEST_LIMITS,
+  vaultId = testId("vault-1"),
+  limits: VaultStateLimits = DEFAULT_TEST_LIMITS,
 ) {
-	const dir = mkdtempSync(path.join(tmpdir(), "synch-sqlite-test-"));
-	const filePath = path.join(dir, "vault.sqlite");
-	// Copy only the empty, migrated database. Every fixture still opens its
-	// own file, acquires the production lock and seeds its own vault state.
-	if (migratedSchema) writeFileSync(filePath, migratedSchema);
-	const sqlite = openExclusiveSqliteConnection(filePath);
-	openConnections.push({ sqlite, dir });
+  const dir = mkdtempSync(path.join(tmpdir(), "synch-sqlite-test-"));
+  const filePath = path.join(dir, "vault.sqlite");
+  // Copy only the empty, migrated database. Every fixture still opens its
+  // own file, acquires the production lock and seeds its own vault state.
+  if (migratedSchema) writeFileSync(filePath, migratedSchema);
+  const sqlite = openExclusiveSqliteConnection(filePath);
+  openConnections.push({ sqlite, dir });
 
-	const lifecycle = new SqliteCoordinatorStorage(sqlite);
-	if (!migratedSchema) {
-		await lifecycle.migrate();
-		migratedSchema = sqlite.serialize();
-	}
+  const lifecycle = new SqliteCoordinatorStorage(sqlite);
+  if (!migratedSchema) {
+    await lifecycle.migrate();
+    migratedSchema = sqlite.serialize();
+  }
 
-	const handle = new SqliteCoordinatorStorageHandle(sqlite);
-	const unitOfWork = new SqliteCoordinatorUnitOfWork(handle);
-	const {
-		state: cursorStore,
-		blobs: blobStore,
-		gc: blobGcStore,
-		entries: entryStore,
-		versions: historyStore,
-		connections,
-	} = unitOfWork.stores;
-	cursorStore.ensureVaultState(vaultId, limits);
-	const commit = createCommit({
-		blobLocks: new BlobOperationLocks(),
-		unitOfWork,
-		requireSessionAccess: () => {
-			if (cursorStore.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
-		},
-		blobExists: async () => true,
-		now: systemRuntime.now,
-		newId: systemRuntime.newId,
-		reportError: systemRuntime.reportError,
-		ensureMaintenanceArmed: async () => {},
-	});
+  const handle = new SqliteCoordinatorStorageHandle(sqlite);
+  const unitOfWork = new SqliteCoordinatorUnitOfWork(handle);
+  const {
+    state: cursorStore,
+    blobs: blobStore,
+    gc: blobGcStore,
+    entries: entryStore,
+    versions: historyStore,
+    connections,
+  } = unitOfWork.stores;
+  cursorStore.ensureVaultState(vaultId, limits);
+  const commit = createCommit({
+    blobLocks: new BlobOperationLocks(),
+    unitOfWork,
+    requireSessionAccess: () => {
+      if (cursorStore.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
+    },
+    blobExists: async () => true,
+    now: systemRuntime.now,
+    newId: systemRuntime.newId,
+    reportError: systemRuntime.reportError,
+    ensureMaintenanceArmed: async () => {},
+  });
 
-	return {
-		vaultId,
-		sqlite,
-		handle,
-		lifecycle,
-		cursorStore,
-		blobStore,
-		blobGcStore,
-		connections,
-		entryStore,
-		historyStore,
-		commitEntries: commit,
-		unitOfWork,
-		healthStore: new CoordinatorHealthStore(handle, { count: () => 0 }),
-	};
+  return {
+    vaultId,
+    sqlite,
+    handle,
+    lifecycle,
+    cursorStore,
+    blobStore,
+    blobGcStore,
+    connections,
+    entryStore,
+    historyStore,
+    commitEntries: commit,
+    unitOfWork,
+    healthStore: new CoordinatorHealthStore(handle, { count: () => 0 }),
+  };
 }
 
 export function closeAllTestSqliteCoordinators(): void {
-	while (openConnections.length > 0) {
-		const connection = openConnections.pop();
-		if (!connection) {
-			continue;
-		}
-		try {
-			connection.sqlite.close(true);
-		} catch {
-			// already closed by the test itself; ignore
-		}
-		rmSync(connection.dir, { recursive: true, force: true });
-	}
+  while (openConnections.length > 0) {
+    const connection = openConnections.pop();
+    if (!connection) {
+      continue;
+    }
+    try {
+      connection.sqlite.close(true);
+    } catch {
+      // already closed by the test itself; ignore
+    }
+    rmSync(connection.dir, { recursive: true, force: true });
+  }
 }
 
-export function testSession(
-	overrides: Partial<SocketSession> = {},
-): SocketSession {
-	return {
-		userId: "user-1",
-		vaultId: testId("vault-1"),
-		localVaultId: testId("local-vault-1"),
-		displayName: "User",
-		sid: "sid-1",
-		authExpiresAt: Number.MAX_SAFE_INTEGER,
-		wantsStorageStatus: false,
-		wantsPresence: false,
-		presenceEntryId: null,
-		presenceWatchEntryIds: [],
-		...overrides,
-	};
+export function testSession(overrides: Partial<SocketSession> = {}): SocketSession {
+  return {
+    userId: "user-1",
+    vaultId: testId("vault-1"),
+    localVaultId: testId("local-vault-1"),
+    displayName: "User",
+    sid: "sid-1",
+    authExpiresAt: Number.MAX_SAFE_INTEGER,
+    wantsStorageStatus: false,
+    wantsPresence: false,
+    presenceEntryId: null,
+    presenceWatchEntryIds: [],
+    ...overrides,
+  };
 }

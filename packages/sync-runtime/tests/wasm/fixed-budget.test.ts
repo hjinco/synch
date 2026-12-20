@@ -1,4 +1,8 @@
-import { createBytesInFlightBudget, createFixedBudget, createSyncEngine } from "@synch/sync-runtime/testing";
+import {
+  createBytesInFlightBudget,
+  createFixedBudget,
+  createSyncEngine,
+} from "@synch/sync-runtime/testing";
 import { expect, it, vi } from "bun:test";
 import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { testPlatform } from "../support/platform";
@@ -32,10 +36,16 @@ it("rejects invalid caps before clamping, including non-finite values across the
 it("reads host and caller limits from accessors once when creating the budget", () => {
   let reads = 0;
   class Host {
-    get bytes() { reads++; return 16; }
+    get bytes() {
+      reads++;
+      return 16;
+    }
   }
   class Caller {
-    get cpuJobs() { reads++; return 1; }
+    get cpuJobs() {
+      reads++;
+      return 1;
+    }
   }
   const budget = createFixedBudget(false, undefined, new Host(), new Caller());
   try {
@@ -53,7 +63,9 @@ it("rejects an incompatible borrower without changing the existing budget", asyn
   try {
     for (const maxBytesInFlight of [7, 8.1, Infinity, NaN]) {
       expect(() => createTestContentRuntime({ byteBudget, maxBytesInFlight })).toThrow(TypeError);
-      expect(() => createSyncEngine(testPlatform({ contentRuntime, maxBytesInFlight }))).toThrow(TypeError);
+      expect(() => createSyncEngine(testPlatform({ contentRuntime, maxBytesInFlight }))).toThrow(
+        TypeError,
+      );
     }
     expect(byteBudget.limit).toBe(8);
     await contentRuntime.hashFile(8, async () => new Uint8Array(8));
@@ -78,8 +90,14 @@ it("shares one fixed queue across engines, including a consumer created at full 
   try {
     expect(budget.limit).toBe(10);
     expect(budget.fixedLimits).toEqual({
-      bytes: 10, protectedBytes: 2, initialBlocks: 1, maxBlocks: 1,
-      lookahead: 8, cpuJobs: 2, diskReads: 1, httpRequests: 3,
+      bytes: 10,
+      protectedBytes: 2,
+      initialBlocks: 1,
+      maxBlocks: 1,
+      lookahead: 8,
+      cpuJobs: 2,
+      diskReads: 1,
+      httpRequests: 3,
     });
     await expect(second.hashFile(11, read)).rejects.toThrow("exceeds");
     const pending = second.hashFile(1, read);
@@ -94,10 +112,18 @@ it("shares one fixed queue across engines, including a consumer created at full 
     await second.hashFile(1, read);
     expect(read).toHaveBeenCalledTimes(2);
     expect(peer.admissionMetrics()).toMatchObject({
-      peakChargedBytes: 10, admissionGrants: 3, admissionWaits: 1,
+      peakChargedBytes: 10,
+      admissionGrants: 3,
+      admissionWaits: 1,
       scheduling: {
-        peakCpuJobs: 1, peakDiskReads: 1, peakHttpRequests: 0, peakBulkHttpRequests: 0,
-        peakBulkPayloads: 0, peakProtectedPayloads: 0, peakWaitingPayloads: 0, targetChanges: 0,
+        peakCpuJobs: 1,
+        peakDiskReads: 1,
+        peakHttpRequests: 0,
+        peakBulkHttpRequests: 0,
+        peakBulkPayloads: 0,
+        peakProtectedPayloads: 0,
+        peakWaitingPayloads: 0,
+        targetChanges: 0,
       },
     });
   } finally {

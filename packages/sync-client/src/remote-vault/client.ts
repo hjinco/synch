@@ -1,8 +1,5 @@
 import { requestAuthenticatedJson } from "../http/authenticated-json";
-import {
-  stripTrailingSlash,
-  type HttpClient,
-} from "@synch/sync-transport/http";
+import { stripTrailingSlash, type HttpClient } from "@synch/sync-transport/http";
 import { remoteVaultUnavailableFromApiError } from "@synch/sync-transport/access";
 import { SharingClient } from "../sharing/client";
 import type {
@@ -26,7 +23,10 @@ export class RemoteVaultClient {
     });
   }
 
-  async listOrganizations(apiBaseUrl: string, sessionToken: string): Promise<{ id: string; name: string; role: string }[]> {
+  async listOrganizations(
+    apiBaseUrl: string,
+    sessionToken: string,
+  ): Promise<{ id: string; name: string; role: string }[]> {
     return new SharingClient(this.httpClient, apiBaseUrl, sessionToken).organizationSummaries();
   }
 

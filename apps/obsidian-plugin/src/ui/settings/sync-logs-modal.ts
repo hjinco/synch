@@ -75,11 +75,10 @@ export class SyncLogsModal extends Modal {
           .setButtonText(t("diagnostics.copy"))
           .setCta()
           .onClick(async () => {
-            await copyReport(
-              this.options.getSyncLogs().text,
-              currentTextArea,
-              { copied: t("diagnostics.copied"), copyFailed: t("diagnostics.copyFailed") },
-            );
+            await copyReport(this.options.getSyncLogs().text, currentTextArea, {
+              copied: t("diagnostics.copied"),
+              copyFailed: t("diagnostics.copyFailed"),
+            });
           }),
       );
     }

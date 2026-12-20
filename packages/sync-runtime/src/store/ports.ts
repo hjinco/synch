@@ -35,7 +35,10 @@ export interface SyncCursorStore {
 export interface SyncMutationStore {
   getDirtyEntryMutation(entryId: string): Promise<PendingMutationRow | null>;
   /** Exclude owned entries before applying the limit, preserving queue order. */
-  listDirtyEntries(limit?: number, excludedEntryIds?: ReadonlySet<string>): Promise<PendingMutationRow[]>;
+  listDirtyEntries(
+    limit?: number,
+    excludedEntryIds?: ReadonlySet<string>,
+  ): Promise<PendingMutationRow[]>;
 }
 
 /** How a store finds records. Each lookup yields zero or more records. */
@@ -88,12 +91,21 @@ export type EntryOp =
   | { defer: DeferredSyncFile[] };
 
 export type EntryQueryInput =
-  | { remote: string } | { remoteAt: string } | "remotes"
-  | { local: string } | { localAt: string } | "locals"
-  | { entry: string } | { entryAt: string } | "entries"
-  | { state: string } | { states: string[] }
-  | { dirty: string } | { pending: { limit: number | null; exclude: string[] } }
-  | "reconcileStates" | "progress";
+  | { remote: string }
+  | { remoteAt: string }
+  | "remotes"
+  | { local: string }
+  | { localAt: string }
+  | "locals"
+  | { entry: string }
+  | { entryAt: string }
+  | "entries"
+  | { state: string }
+  | { states: string[] }
+  | { dirty: string }
+  | { pending: { limit: number | null; exclude: string[] } }
+  | "reconcileStates"
+  | "progress";
 
 export type EntryScanFields = "reconcile" | "local" | "remote" | "remotePaths";
 
@@ -104,7 +116,11 @@ export interface SyncEntryTables {
    * Call visit synchronously for each page, including one empty page for an empty snapshot.
    * A compatible Wasm reader can opt into paired local/remote rows for reconciliation.
    * Stores may always send ordinary record arrays. */
-  scanEntries(fields: EntryScanFields, visit: (json: string, total: number) => void, paired?: boolean): Promise<void>;
+  scanEntries(
+    fields: EntryScanFields,
+    visit: (json: string, total: number) => void,
+    paired?: boolean,
+  ): Promise<void>;
   /**
    * Atomically read the records and blob hashes, call `decide` synchronously and apply its writes.
    * Rows follow the order of `reads`. A missing blob is `null`. Throwing from `decide` aborts.
@@ -163,7 +179,8 @@ export interface PlanScratch extends PlanIndex {
 }
 
 export interface SyncStore
-  extends SyncConnectionStore,
+  extends
+    SyncConnectionStore,
     SyncEntryStore,
     SyncCursorStore,
     SyncMutationStore,
@@ -172,7 +189,13 @@ export interface SyncStore
     SyncStoreLifecycle {
   /** Bounded per-mutation records. Entry replacement must retire the old journal atomically. */
   readUploadPart(entryId: string, mutation: string, part: string): Promise<string | null>;
-  writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string): Promise<boolean>;
+  writeUploadPart(
+    entryId: string,
+    mutation: string,
+    part: string,
+    expected: string | null,
+    value: string,
+  ): Promise<boolean>;
   openPlanScratch?(): Promise<PlanScratch>;
   withPlanIndex?<T>(work: (index: PlanIndex) => Promise<T>): Promise<T>;
   readonly fileWriteJournal: FileWriteJournal;

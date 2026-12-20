@@ -6,7 +6,11 @@ import type { SyncRealtimeSession } from "./session-contracts";
 import { encryptTestMetadata } from "../fixtures/sync";
 import { hashText, encryptedBlobs } from "./blob-client";
 
-type TestChangePage = { cursor: number; hasMore: boolean; commits: ReturnType<typeof createCommit>[] };
+type TestChangePage = {
+  cursor: number;
+  hasMore: boolean;
+  commits: ReturnType<typeof createCommit>[];
+};
 
 export function createCommit(
   overrides: Partial<{
@@ -43,7 +47,9 @@ export function encryptRemoteMetadata({
   return encryptTestMetadata({ ...file, op: deleted ? "delete" : "upsert" });
 }
 
-export function createRealtimeSession(input: { pages: Array<TestChangePage | Error> }): SyncRealtimeSession {
+export function createRealtimeSession(input: {
+  pages: Array<TestChangePage | Error>;
+}): SyncRealtimeSession {
   let pageIndex = 0;
 
   return testSession({

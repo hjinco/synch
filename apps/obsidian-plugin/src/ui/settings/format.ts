@@ -1,11 +1,7 @@
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { t } from "../../i18n";
 import { formatSyncStatusLabel } from "../../i18n/sync-status";
-import type {
-  SynchStorageDisplayState,
-  SynchStorageStatus,
-  SynchSyncState,
-} from "../contracts";
+import type { SynchStorageDisplayState, SynchStorageStatus, SynchSyncState } from "../contracts";
 import { getStorageDisplayState as resolveStorageDisplayState } from "../../adapters/storage-warning";
 
 export function shouldShowSyncSpinner(state: SynchSyncState): boolean {
@@ -43,9 +39,7 @@ export function formatStorageDescription(
   return usage;
 }
 
-function formatStorageUsage(
-  storageStatus: SynchStorageStatus,
-): string {
+function formatStorageUsage(storageStatus: SynchStorageStatus): string {
   if (storageStatus.storageLimitBytes <= 0) {
     return formatBytes(storageStatus.storageUsedBytes);
   }
@@ -56,9 +50,7 @@ function formatStorageUsage(
   ].join(" ");
 }
 
-export function getStoragePercent(
-  storageStatus: SynchStorageStatus,
-): number {
+export function getStoragePercent(storageStatus: SynchStorageStatus): number {
   if (storageStatus.storageLimitBytes <= 0) {
     return 0;
   }

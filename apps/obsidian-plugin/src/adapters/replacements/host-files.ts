@@ -12,7 +12,9 @@ export function isReplacementPath(path: string): boolean {
   if (!operationId.test(name.slice(0, 36))) return false;
   const suffix = name.slice(36);
   if (parent === PROBES + "/live") return suffix === ".bin";
-  return suffix === ".source" || suffix === ".incoming" || (parent === ROOT && suffix === ".partial");
+  return (
+    suffix === ".source" || suffix === ".incoming" || (parent === ROOT && suffix === ".partial")
+  );
 }
 
 // Concurrent downloads on one vault share a single probe. Retry I/O failures.
@@ -21,14 +23,16 @@ const checked = new WeakMap<DataAdapter, Promise<boolean>>();
 export function supportsProtectedCopy(adapter: DataAdapter): Promise<boolean> {
   const existing = checked.get(adapter);
   if (existing) return existing;
-  const result = checkCopy(adapter).then(observation => observation === "protected").catch(error => {
-    checked.delete(adapter);
-    throw error;
-  });
+  const result = checkCopy(adapter)
+    .then((observation) => observation === "protected")
+    .catch((error) => {
+      checked.delete(adapter);
+      throw error;
+    });
   checked.set(adapter, result);
   return result;
 }
 
 export async function requireCopy(adapter: DataAdapter): Promise<void> {
-  if (!await supportsProtectedCopy(adapter)) throw new Error("Storage cannot safely copy a file");
+  if (!(await supportsProtectedCopy(adapter))) throw new Error("Storage cannot safely copy a file");
 }

@@ -19,7 +19,11 @@ import { t } from "../../i18n";
 import type { SynchSettingsController } from "./controller";
 import type { SynchSyncState } from "../contracts";
 
-import { openSettingsTab, openConnectedSettingsTab, nextTask } from "./__tests__/settings-tab-helpers";
+import {
+  openSettingsTab,
+  openConnectedSettingsTab,
+  nextTask,
+} from "./__tests__/settings-tab-helpers";
 
 function openStorageSettings(storage: ReturnType<SynchSettingsController["getStorageStatus"]>) {
   openConnectedSettingsTab({
@@ -65,31 +69,31 @@ describe("SynchSettingTab sync status", () => {
   it.each([
     ["creating", "createRemoteVaultFromPrompt", "vault.create"],
     ["connecting", "connectRemoteVaultFromPrompt", "vault.connect"],
-  ] as const)("refreshes settings after %s a vault from the sync section", async (_, method, label) => {
-    let hasConnectedRemoteVault = false;
-    const connectVault = vi.fn(async () => {
-      hasConnectedRemoteVault = true;
-    });
-    openSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => hasConnectedRemoteVault,
-      [method]: connectVault,
-    });
+  ] as const)(
+    "refreshes settings after %s a vault from the sync section",
+    async (_, method, label) => {
+      let hasConnectedRemoteVault = false;
+      const connectVault = vi.fn(async () => {
+        hasConnectedRemoteVault = true;
+      });
+      openSettingsTab({
+        hasAuthenticatedSession: () => true,
+        hasConnectedRemoteVault: () => hasConnectedRemoteVault,
+        [method]: connectVault,
+      });
 
-    await findButton(t(label))?.click();
+      await findButton(t(label))?.click();
 
-    expect(connectVault).toHaveBeenCalledTimes(1);
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
-    expect(buttonTexts()).toContain(t("sync.disconnect"));
-  });
+      expect(connectVault).toHaveBeenCalledTimes(1);
+      expect(getSettingNames()).not.toContain(t("vault.setting"));
+      expect(buttonTexts()).toContain(t("sync.disconnect"));
+    },
+  );
 
   it("places authentication below sync after sign-in", () => {
     openSettingsTab({ hasAuthenticatedSession: () => true, isDeviceLoginInProgress: () => false });
 
-    expect(getSettingNames()).toEqual([
-      t("sync.label"),
-      t("authentication"),
-    ]);
+    expect(getSettingNames()).toEqual([t("sync.label"), t("authentication")]);
   });
 
   it("shows sync progress when entries are syncing", () => {
@@ -99,9 +103,7 @@ describe("SynchSettingTab sync status", () => {
       getSyncProgress: () => ({ completedEntries: 42, totalEntries: 113 }),
     });
 
-    expect(getSettingDescriptions()[0]).toBe(
-      `${t("sync.state.syncing")} 37% - 42 / 113`,
-    );
+    expect(getSettingDescriptions()[0]).toBe(`${t("sync.state.syncing")} 37% - 42 / 113`);
     expect(getProgressBarComponents().map(({ value }) => value)).toEqual([0]);
     expect(getSyncSpinnerElements()).toEqual([
       expect.objectContaining({
@@ -191,12 +193,17 @@ describe("SynchSettingTab sync status", () => {
 
   it("offers conflict policies and persists changes through the controller", async () => {
     const setConflictPolicy = vi.fn(async () => {});
-    const tab = openConnectedSettingsTab({ getConflictPolicy: () => "prefer-remote", setConflictPolicy });
+    const tab = openConnectedSettingsTab({
+      getConflictPolicy: () => "prefer-remote",
+      setConflictPolicy,
+    });
 
     expect(getSettingNames()).toContain(t("sync.conflictPolicy"));
-    const dropdown = getDropdownComponents().find((control) => control.options.has("prefer-remote"));
+    const dropdown = getDropdownComponents().find((control) =>
+      control.options.has("prefer-remote"),
+    );
     expect(dropdown?.value).toBe("prefer-remote");
-    expect([...dropdown?.options.entries() ?? []]).toEqual([
+    expect([...(dropdown?.options.entries() ?? [])]).toEqual([
       ["conflict-copy", t("sync.conflictPolicyCopy")],
       ["prefer-remote", t("sync.conflictPolicyRemote")],
     ]);
@@ -211,12 +218,15 @@ describe("SynchSettingTab sync status", () => {
     openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, setSyncIntervalMs });
 
     expect(getSettingNames().slice(-4)).toEqual([
-      t("sync.frequency"), t("sync.conflictPolicy"), t("diagnostics.header"), t("checks.title"),
+      t("sync.frequency"),
+      t("sync.conflictPolicy"),
+      t("diagnostics.header"),
+      t("checks.title"),
     ]);
     expect(buttonTexts().slice(-2)).toEqual([t("diagnostics.open"), t("checks.run")]);
     const dropdown = getDropdownComponents()[0];
     expect(dropdown?.value).toBe("180000");
-    expect([...dropdown?.options.entries() ?? []]).toContainEqual([
+    expect([...(dropdown?.options.entries() ?? [])]).toContainEqual([
       "0",
       t("sync.frequencyRealtime"),
     ]);
@@ -228,11 +238,15 @@ describe("SynchSettingTab sync status", () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     vi.useFakeTimers();
-    onTestFinished(() => { vi.useRealTimers(); });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     let logText = "Synch sync diagnostics\nentry";
     let logCount = 1;
     const logListeners = new Set<() => void>();
-    const notifyLogChanged = () => { for (const listener of logListeners) listener(); };
+    const notifyLogChanged = () => {
+      for (const listener of logListeners) listener();
+    };
     const clearSyncLogs = vi.fn(() => {
       logCount = 0;
       logText = "Synch sync diagnostics";
@@ -244,7 +258,9 @@ describe("SynchSettingTab sync status", () => {
       clearSyncLogs,
       subscribeSyncLogs: (listener) => {
         logListeners.add(listener);
-        return () => { logListeners.delete(listener); };
+        return () => {
+          logListeners.delete(listener);
+        };
       },
     });
     expect(getSyncLogs).not.toHaveBeenCalled();
@@ -293,9 +309,7 @@ describe("SynchSettingTab sync status", () => {
   it("hides manual sync while realtime sync is selected", () => {
     openConnectedSettingsTab({ getSyncIntervalMs: () => 0 });
 
-    expect(
-      getButtonComponents().some((button) => button.text === t("sync.now")),
-    ).toBe(false);
+    expect(getButtonComponents().some((button) => button.text === t("sync.now"))).toBe(false);
   });
 
   it("shows a warning tooltip for incompatible paths", async () => {
@@ -312,9 +326,7 @@ describe("SynchSettingTab sync status", () => {
     });
     await nextTask();
 
-    expect(getSettingDescriptions()[0]).toBe(
-      `${t("sync.state.up_to_date")} 99% - 4000 / 4001`,
-    );
+    expect(getSettingDescriptions()[0]).toBe(`${t("sync.state.up_to_date")} 99% - 4000 / 4001`);
     expect(getBlockedFileWarningElements()).toEqual([
       expect.objectContaining({
         attributes: expect.objectContaining({
@@ -342,7 +354,8 @@ describe("SynchSettingTab sync status", () => {
 
     blockedFiles = [
       {
-        path: "a:b.md", reason: "incompatible_path",
+        path: "a:b.md",
+        reason: "incompatible_path",
       },
     ];
     tab.refreshBlockedFileWarning();
@@ -381,16 +394,16 @@ describe("SynchSettingTab sync status", () => {
 
     expect(getButtonComponents()[0]?.text).toBe(t("sync.disconnect"));
     expect(getButtonComponents()[1]?.text).toBe(t("sync.start"));
-    expect(getSettingDescriptions()[0]).toBe(
-      `${t("sync.state.paused")} - 12 / 12`,
-    );
+    expect(getSettingDescriptions()[0]).toBe(`${t("sync.state.paused")} - 12 / 12`);
     await getButtonComponents()[1]?.click();
     expect(setSyncEnabled).toHaveBeenCalledWith(true);
     expect(getExtraButtonComponents()).toEqual([]);
   });
 
   it("can retry saving a pause without starting sync", async () => {
-    const setSyncEnabled = vi.fn(async (_enabled: boolean) => {}).mockRejectedValueOnce(new Error("disk full"));
+    const setSyncEnabled = vi
+      .fn(async (_enabled: boolean) => {})
+      .mockRejectedValueOnce(new Error("disk full"));
     openConnectedSettingsTab({
       getSyncState: () => "paused",
       isSyncEnabled: () => false,
@@ -416,13 +429,9 @@ describe("SynchSettingTab sync status", () => {
     openStorageSettings({ storageUsedBytes: 24_300_000, storageLimitBytes: 50_000_000 });
 
     expect(getSettingNames().slice(0, 2)).toEqual([t("sync.label"), t("storage.label")]);
-    expect(getSettingDescriptions()[0]).toBe(
-      `${t("sync.state.up_to_date")} 100% - 12 / 12`,
-    );
+    expect(getSettingDescriptions()[0]).toBe(`${t("sync.state.up_to_date")} 100% - 12 / 12`);
     expect(getSettingDescriptions()[1]).toBe("24.3 MB / 50 MB (49%)");
-    expect(getProgressBarComponents().map(({ value }) => value)).toEqual([
-      49,
-    ]);
+    expect(getProgressBarComponents().map(({ value }) => value)).toEqual([49]);
     expect(getSettingClasses()[2]).not.toContain("synch-storage-warning");
   });
 
@@ -438,9 +447,7 @@ describe("SynchSettingTab sync status", () => {
     openStorageSettings({ storageUsedBytes: 95, storageLimitBytes: 100 });
 
     const warningDescription = getSettingDescriptions()[1];
-    expect(warningDescription).toBe(
-      t("storage.warning", { usage: "95 B / 100 B (95%)" }),
-    );
+    expect(warningDescription).toBe(t("storage.warning", { usage: "95 B / 100 B (95%)" }));
     expect(warningDescription).toContain("95 B / 100 B (95%)");
     expect(getProgressBarComponents()[0]?.value).toBe(95);
     expect(getSettingClasses()[1]).toContain("synch-storage-warning");
@@ -472,9 +479,7 @@ describe("SynchSettingTab sync status", () => {
     openStorageSettings({ storageUsedBytes: 24_300_000, storageLimitBytes: 0 });
 
     expect(getSettingNames().slice(0, 2)).toEqual([t("sync.label"), t("storage.label")]);
-    expect(getSettingDescriptions()[0]).toBe(
-      `${t("sync.state.up_to_date")} 100% - 12 / 12`,
-    );
+    expect(getSettingDescriptions()[0]).toBe(`${t("sync.state.up_to_date")} 100% - 12 / 12`);
     expect(getSettingDescriptions()[1]).toBe("24.3 MB");
     expect(getProgressBarComponents()[0]?.value).toBe(0);
     expect(getSettingClasses()[2]).not.toContain("synch-storage-warning");
@@ -484,20 +489,14 @@ describe("SynchSettingTab sync status", () => {
     openStorageSettings(null);
 
     expect(getSettingNames().slice(0, 2)).toEqual([t("sync.label"), t("storage.label")]);
-    expect(getSettingDescriptions()[0]).toBe(
-      `${t("sync.state.up_to_date")} 100% - 12 / 12`,
-    );
+    expect(getSettingDescriptions()[0]).toBe(`${t("sync.state.up_to_date")} 100% - 12 / 12`);
     expect(getSettingDescriptions()[1]).toBe(t("storage.checking"));
-    expect(getProgressBarComponents().map(({ value }) => value)).toEqual([
-      0,
-    ]);
+    expect(getProgressBarComponents().map(({ value }) => value)).toEqual([0]);
   });
 });
 
 function getSyncSpinnerElements() {
-  return getCreatedElements().filter((element) =>
-    element.classes.includes("synch-sync-spinner"),
-  );
+  return getCreatedElements().filter((element) => element.classes.includes("synch-sync-spinner"));
 }
 
 function getBlockedFileWarningElements() {

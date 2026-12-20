@@ -8,7 +8,10 @@ interface StartupCoordinatorDeps {
   auth: Pick<AuthManager, "initialize" | "getReadiness">;
   tokens: Pick<SyncTokenManager, "prefetchToken">;
   sync: Pick<SyncController, "handleStartupTokenError" | "markOffline">;
-  readiness: Pick<SynchReadinessCoordinator, "connectionSignal" | "ensureAutoSyncState" | "queueAutoSyncResume">;
+  readiness: Pick<
+    SynchReadinessCoordinator,
+    "connectionSignal" | "ensureAutoSyncState" | "queueAutoSyncResume"
+  >;
   canStartSync(): boolean;
   notifyError(error: unknown): void;
   refreshUi(): void;
@@ -60,7 +63,11 @@ export class SynchStartupCoordinator {
     // A failed request already determined readiness. Only retry on a new
     // connectivity event (including one during layout) or explicit sync.
     const { auth, sync, readiness } = this.deps;
-    if (this.deps.canStartSync() && !this.onlineDuringStartup && auth.getReadiness().state === "pending_network") {
+    if (
+      this.deps.canStartSync() &&
+      !this.onlineDuringStartup &&
+      auth.getReadiness().state === "pending_network"
+    ) {
       sync.markOffline();
       return;
     }
@@ -70,9 +77,10 @@ export class SynchStartupCoordinator {
   private async prepare(layoutReady: Promise<void>, localVaultId?: string): Promise<void> {
     const { auth, readiness, tokens, sync } = this.deps;
     const connection = readiness.connectionSignal;
-    const verifySession = localVaultId && this.deps.canStartSync()
-      ? () => tokens.prefetchToken(localVaultId)
-      : undefined;
+    const verifySession =
+      localVaultId && this.deps.canStartSync()
+        ? () => tokens.prefetchToken(localVaultId)
+        : undefined;
     // An unexpected authentication error must not let manual sync bypass the file index.
     const [layout, authentication] = await Promise.allSettled([
       layoutReady,

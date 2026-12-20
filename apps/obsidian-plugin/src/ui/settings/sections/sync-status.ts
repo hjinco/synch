@@ -2,7 +2,12 @@ import { Notice, setIcon, setTooltip, Setting } from "obsidian";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";
 import type { SynchBlockedSyncFile, SynchStorageDisplayState } from "../../contracts";
-import { formatStorageDescription, formatSyncDescription, getStoragePercent, shouldShowSyncSpinner } from "../format";
+import {
+  formatStorageDescription,
+  formatSyncDescription,
+  getStoragePercent,
+  shouldShowSyncSpinner,
+} from "../format";
 import {
   BlockedFileWarningControls,
   ProgressBarControl,
@@ -136,12 +141,8 @@ export function populateStorageStatusSetting(
     refreshStorageStatus(): void {
       const nextStorageStatus = controller.getStorageStatus();
       const nextStorageDisplayState = controller.getStorageDisplayState();
-      storageSetting.setDesc(
-        formatStorageDescription(nextStorageStatus, nextStorageDisplayState),
-      );
-      storageProgressBar?.setValue(
-        nextStorageStatus ? getStoragePercent(nextStorageStatus) : 0,
-      );
+      storageSetting.setDesc(formatStorageDescription(nextStorageStatus, nextStorageDisplayState));
+      storageProgressBar?.setValue(nextStorageStatus ? getStoragePercent(nextStorageStatus) : 0);
       applyStorageDisplayState(storageSetting, nextStorageDisplayState);
     },
   };
@@ -160,7 +161,6 @@ function applyStorageDisplayState(
     storageDisplayState === "needs_more_storage",
   );
 }
-
 
 function createBlockedFileWarningControls(
   syncSetting: Setting,

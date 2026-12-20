@@ -29,7 +29,9 @@ export const Empty: Story = {
     await expect(canvas.getByRole("link", { name: "Get Synch for Obsidian" })).toBeVisible();
     await expect(canvas.getByText(/sign in with alex@example.com/)).toBeVisible();
     await expect(canvas.queryByRole("region", { name: "Design studio" })).not.toBeInTheDocument();
-    await expect(canvas.queryByRole("button", { name: "Create on the web instead" })).not.toBeInTheDocument();
+    await expect(
+      canvas.queryByRole("button", { name: "Create on the web instead" }),
+    ).not.toBeInTheDocument();
   },
 };
 export const EmptyMobile: Story = {
@@ -74,36 +76,69 @@ export const DeleteDialog: Story = {
 };
 
 export const NoManagedOrganization: Story = {
-  parameters: { msw: { handlers: [json("/v1/organizations", {
-    organizations: [{ id: "member-only", name: "Shared team", role: "member" }],
-  })] } },
+  parameters: {
+    msw: {
+      handlers: [
+        json("/v1/organizations", {
+          organizations: [{ id: "member-only", name: "Shared team", role: "member" }],
+        }),
+      ],
+    },
+  },
 };
 export const LongNames: Story = {
-  parameters: { msw: { handlers: [json("/v1/vaults", {
-    vaults: [{ ...vaults[0], name: "Research-archive-and-shared-project-documentation-with-a-very-long-unbroken-name" }],
-  })] } },
+  parameters: {
+    msw: {
+      handlers: [
+        json("/v1/vaults", {
+          vaults: [
+            {
+              ...vaults[0],
+              name: "Research-archive-and-shared-project-documentation-with-a-very-long-unbroken-name",
+            },
+          ],
+        }),
+      ],
+    },
+  },
 };
 export const Mobile: Story = {
   ...DeletionStates,
   globals: { viewport: { value: "mobile", isRotated: false } },
 };
 
-const secondOrganization = { ...organization, id: "team", name: "Product team", role: "admin" as const };
+const secondOrganization = {
+  ...organization,
+  id: "team",
+  name: "Product team",
+  role: "admin" as const,
+};
 const emptyOrganization = { ...organization, id: "archive", name: "Archive" };
 export const MultipleOrganizations: Story = {
   parameters: {
-    msw: { handlers: [
-      json("/v1/organizations", { organizations: [organization, secondOrganization, emptyOrganization] }),
-      json("/v1/organizations/team", secondOrganization),
-      json("/v1/organizations/archive", emptyOrganization),
-      json("/v1/vaults", { vaults: [...vaults, { ...vaults[0], id: "team-notes", name: "Team notes", organizationId: "team" }] }),
-    ] },
+    msw: {
+      handlers: [
+        json("/v1/organizations", {
+          organizations: [organization, secondOrganization, emptyOrganization],
+        }),
+        json("/v1/organizations/team", secondOrganization),
+        json("/v1/organizations/archive", emptyOrganization),
+        json("/v1/vaults", {
+          vaults: [
+            ...vaults,
+            { ...vaults[0], id: "team-notes", name: "Team notes", organizationId: "team" },
+          ],
+        }),
+      ],
+    },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await canvas.findByText("Personal notes");
     await userEvent.click(canvas.getByLabelText("Alex Morgan"));
-    await userEvent.click(await within(document.body).findByRole("menuitemradio", { name: "Product team" }));
+    await userEvent.click(
+      await within(document.body).findByRole("menuitemradio", { name: "Product team" }),
+    );
     await canvas.findByText("Team notes");
     await expect(canvas.queryByText("Personal notes")).not.toBeInTheDocument();
     await expect(canvas.queryByRole("combobox")).not.toBeInTheDocument();

@@ -3,11 +3,7 @@ import { setIcon, type Plugin } from "obsidian";
 
 import { t } from "../../i18n";
 import { formatSyncStatusLabel } from "../../i18n/sync-status";
-import type {
-  AppWithSettings,
-  SynchStorageDisplayState,
-  SynchSyncState,
-} from "../contracts";
+import type { AppWithSettings, SynchStorageDisplayState, SynchSyncState } from "../contracts";
 
 export interface SynchStatusBarState {
   getSyncState(): SynchSyncState;
@@ -88,11 +84,12 @@ export function updateStatusAttributes(element: HTMLElement, source: SynchStatus
   const percent = source.getSyncPercent();
   const storage = source.getStorageDisplayState();
   const hasStorageWarning = storage !== "normal";
-  const label = storage === "needs_more_storage"
-    ? t("storage.needsMore")
-    : hasStorageWarning
-      ? t("status.storageAlmostFull")
-      : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
+  const label =
+    storage === "needs_more_storage"
+      ? t("storage.needsMore")
+      : hasStorageWarning
+        ? t("status.storageAlmostFull")
+        : formatSyncStatusLabel(state, percent, source.getSyncProgress?.());
 
   element.toggleClass("synch-status-storage-warning", storage === "near_limit");
   element.toggleClass("synch-status-storage-needs-more", storage === "needs_more_storage");

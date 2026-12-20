@@ -2,7 +2,11 @@ import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { ConflictFileWriter } from "../../src/host/conflict";
 import type { SyncContentRuntimeDeps } from "@synch/sync-runtime/content";
 import type { SyncDiagnosticEvent, SyncDiagnostics } from "@synch/sync-runtime/diagnostics";
-import type { PushConflictEvent, PullConflictEvent, PullRollbackEvent } from "../../src/host/events";
+import type {
+  PushConflictEvent,
+  PullConflictEvent,
+  PullRollbackEvent,
+} from "../../src/host/events";
 import type { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import type { SyncConflictPolicy } from "@synch/sync-runtime/rules";
 import type { SyncVaultAccess, SyncVaultFile } from "@synch/sync-runtime/vault";
@@ -30,15 +34,26 @@ function fileEvents(deps: Dependencies) {
           break;
         case "file_sync_completed":
           if (event.revision === undefined) throw new Error("Missing file revision");
-          deps.onFileSyncCompleted?.({ operation: event.operation, path: event.path, revision: event.revision });
+          deps.onFileSyncCompleted?.({
+            operation: event.operation,
+            path: event.path,
+            revision: event.revision,
+          });
           break;
         case "file_sync_failed":
-          if (event.operation !== "upsert" && event.operation !== "delete") throw new Error("Unexpected file operation");
-          deps.onFileSyncFailed?.({ operation: event.operation, path: event.path, reason: event.reason });
+          if (event.operation !== "upsert" && event.operation !== "delete")
+            throw new Error("Unexpected file operation");
+          deps.onFileSyncFailed?.({
+            operation: event.operation,
+            path: event.path,
+            reason: event.reason,
+          });
           break;
       }
     },
-    async flush() { await deps.diagnostics?.flush?.(); },
+    async flush() {
+      await deps.diagnostics?.flush?.();
+    },
   };
 }
 
@@ -77,7 +92,7 @@ export function uploadFixture(deps: PushDeps) {
     ...(writer && { exists: (path: string) => writer.exists(path) }),
     authorize: async () => (await deps.getSyncToken()).vaultId,
     blobs: deps.blobClient,
-    conflict: event => deps.onConflict?.(event),
+    conflict: (event) => deps.onConflict?.(event),
     concurrency: deps.prepareConcurrency,
     now: () => (deps.now ?? Date.now)(),
   } satisfies TestVault;
@@ -97,7 +112,7 @@ export function downloadFixture(deps: PullDeps) {
       if (!("reason" in event)) throw new Error("Unexpected upload conflict during pull");
       deps.onConflict?.(event);
     },
-    rollback: event => deps.onRollbackDetected?.(event),
+    rollback: (event) => deps.onRollbackDetected?.(event),
     policy: () => deps.getConflictPolicy?.(),
     now: () => (deps.now ?? Date.now)(),
     concurrency: deps.prepareConcurrency,

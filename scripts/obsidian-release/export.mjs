@@ -45,7 +45,8 @@ if (endpoint.protocol !== "https:" || endpoint.origin !== apiBaseUrl) {
 }
 
 const commit = execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], {
-  cwd: root, encoding: "utf8",
+  cwd: root,
+  encoding: "utf8",
 }).trim();
 
 // Do not let the caller's workspace binaries or vault destination affect either build.
@@ -157,7 +158,10 @@ function exportWorkspace(original, source) {
   // The plugin source archive omits the native executable. Retain the locked
   // versions of shared crates while pruning CLI-only packages from Cargo.lock.
   const cargoManifest = join(source, "Cargo.toml");
-  writeFileSync(cargoManifest, readFileSync(cargoManifest, "utf8").replace(/^    "apps\/cli",\n/m, ""));
+  writeFileSync(
+    cargoManifest,
+    readFileSync(cargoManifest, "utf8").replace(/^    "apps\/cli",\n/m, ""),
+  );
   execFileSync("cargo", ["update", "--workspace"], { cwd: source, env, stdio: "inherit" });
 
   const manifest = readJson(join(source, "manifest.json"));
@@ -178,15 +182,22 @@ function exportWorkspace(original, source) {
   };
   writeJson(join(source, "package.json"), workspace);
   writeJson(join(source, "release-source.json"), { commit, apiBaseUrl });
-  writeFileSync(join(source, ".gitignore"), "target/\nnode_modules/\ndist/\n.env\n/main.js\n/styles.css\n");
+  writeFileSync(
+    join(source, ".gitignore"),
+    "target/\nnode_modules/\ndist/\n.env\n/main.js\n/styles.css\n",
+  );
 }
 
 function buildOriginal(original) {
   execFileSync("pnpm", ["--filter", ".", "--filter", filter, "install", "--frozen-lockfile"], {
-    cwd: original, stdio: "inherit", env,
+    cwd: original,
+    stdio: "inherit",
+    env,
   });
   execFileSync("pnpm", ["build:plugin"], {
-    cwd: original, stdio: "inherit", env: { ...env, API_BASE_URL: apiBaseUrl },
+    cwd: original,
+    stdio: "inherit",
+    env: { ...env, API_BASE_URL: apiBaseUrl },
   });
 }
 
@@ -199,7 +210,11 @@ function buildExport(source, verification) {
   execFileSync("pnpm", ["build:wasm"], options);
   for (const path of wasmModules) {
     for (const file of [path, path.replace(/\.js$/, ".d.ts")]) {
-      assert.equal(sha256(join(verification, file)), sha256(join(source, file)), `Wasm build differs for ${file}`);
+      assert.equal(
+        sha256(join(verification, file)),
+        sha256(join(source, file)),
+        `Wasm build differs for ${file}`,
+      );
     }
   }
 }

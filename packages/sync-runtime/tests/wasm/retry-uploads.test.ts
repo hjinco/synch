@@ -6,7 +6,13 @@ import { queueMutation } from "../support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";
 import { SyncRealtimeError } from "../../src/transport/realtime/contracts";
 import type { SyncStore } from "@synch/sync-runtime/store";
-import { createPushService, createPushSession, pushAcrossReconnects, readFiles, TEST_VAULT_KEY } from "../support/scenarios/operations";
+import {
+  createPushService,
+  createPushSession,
+  pushAcrossReconnects,
+  readFiles,
+  TEST_VAULT_KEY,
+} from "../support/scenarios/operations";
 
 describe("Push retry uploads", () => {
   it("passes retained ciphertext through Wasm across reconnects", async ({ store }) => {
@@ -14,7 +20,9 @@ describe("Push retry uploads", () => {
     const runtime = createTestContentRuntime({ maxBytesInFlight: 4096 });
     const uploadBlob = vi.fn(async (_vault: string, _id: string, _bytes: Uint8Array) => {});
     const service = createPushService(store, {
-      contentRuntime: runtime, fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
+      contentRuntime: runtime,
+      fileReader: { readBytes: async () => bytes },
+      blobClient: { uploadBlob },
     });
     const offline = new Error("offline");
     const commit = vi.fn(accept).mockRejectedValueOnce(offline);
@@ -28,7 +36,9 @@ describe("Push retry uploads", () => {
     const base = await store.getBlob(blobId);
     if (!base) throw new Error("Missing merge base");
     expect(base.encryptedBytes).toEqual(uploadBlob.mock.calls[1]![2]);
-    await expect(decryptSyncBlob(TEST_VAULT_KEY, base.encryptedBytes, { blobId })).resolves.toEqual(bytes);
+    await expect(decryptSyncBlob(TEST_VAULT_KEY, base.encryptedBytes, { blobId })).resolves.toEqual(
+      bytes,
+    );
   });
 
   it("surfaces the store error if a commit cannot be saved through Wasm", async ({ store }) => {

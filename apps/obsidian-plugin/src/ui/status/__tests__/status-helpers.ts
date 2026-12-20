@@ -16,7 +16,9 @@ export function createStatusPlugin() {
     },
   });
   return Object.assign(plugin, {
-    addedStatusBarItems, cleanupCallbacks, openedSettings,
+    addedStatusBarItems,
+    cleanupCallbacks,
+    openedSettings,
     addStatusBarItem: () => {
       const item = createEl("div");
       addedStatusBarItems.push(item);
@@ -29,8 +31,10 @@ export function createStatusPlugin() {
 }
 
 export function createState(
-  syncState: SynchSyncState, percent: number,
-  storage: SynchStorageStatus | null = null, display?: SynchStorageDisplayState,
+  syncState: SynchSyncState,
+  percent: number,
+  storage: SynchStorageStatus | null = null,
+  display?: SynchStorageDisplayState,
 ): SynchStatusBarState {
   return {
     getSyncState: () => syncState,

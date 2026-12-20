@@ -12,21 +12,21 @@ import { createSyncAccessFeature } from "./sync-access";
 import { createVaultService } from "./vault";
 
 export type ApiApplicationDependencies = {
-	db: AppDb;
-	blobStorage: BlobObjectStorage;
-	coordinator: CoordinatorClient;
-	policyReader: SubscriptionPolicyReader;
-	authPlugins?: AuthPlugin[];
-	routes?: AppDependencies["routes"];
+  db: AppDb;
+  blobStorage: BlobObjectStorage;
+  coordinator: CoordinatorClient;
+  policyReader: SubscriptionPolicyReader;
+  authPlugins?: AuthPlugin[];
+  routes?: AppDependencies["routes"];
 };
 
 export type ApiApplicationConfig = {
-	corsOrigin: string;
-	auth: AuthFeatureConfig;
-	syncTokenSecret: string;
-	adminToken?: string;
-	syncTokenTtlSeconds?: number;
-	billingBaseUrl?: string;
+  corsOrigin: string;
+  auth: AuthFeatureConfig;
+  syncTokenSecret: string;
+  adminToken?: string;
+  syncTokenTtlSeconds?: number;
+  billingBaseUrl?: string;
 };
 
 /**
@@ -35,65 +35,67 @@ export type ApiApplicationConfig = {
  * configuration; repository and service wiring stays identical everywhere.
  */
 export function createApiApplication(
-	deps: ApiApplicationDependencies,
-	config: ApiApplicationConfig,
+  deps: ApiApplicationDependencies,
+  config: ApiApplicationConfig,
 ) {
-	const { coordinator } = deps;
-	const vaultService = createVaultService(deps);
-	const authFeature = createAuthFeature(deps.db, config.auth, deps.authPlugins ?? []);
-	const sharingFeature = createSharingFeature({
-		db: deps.db,
-		policyReader: deps.policyReader,
-		invalidator: coordinator,
-	}, {
-		baseURL: config.auth.baseURL,
-		billingBaseURL: config.billingBaseUrl,
-		requireVerifiedEmail:
-			config.auth.emailVerification === "required" && !config.auth.devMode,
-		allowedEmails: config.auth.allowedEmails,
-		email: config.auth.email,
-		emailFrom: config.auth.emailFrom,
-	});
-	const syncAccessFeature = createSyncAccessFeature({
-		vaultService,
-		accessReader: (userId, vaultId) => sharingFeature.access.require(userId, vaultId),
-		accessVerifier: async (claims, token) =>
-			coordinator.authorizeSync(claims.vaultId, token, claims),
-		coordinator,
-		syncTokenSecret: config.syncTokenSecret,
-		syncTokenTtlSeconds: config.syncTokenTtlSeconds,
-	});
-	const blobTransfer = new BlobTransferService(
-		syncAccessFeature.tokenVerifier,
-		new BlobCoordinatorAdapter(coordinator),
-		deps.blobStorage,
-		{ blobObjectKey },
-	);
-	return {
-		flushSharingRefreshes: () => sharingFeature.service.flushRefreshes(),
-		app: createApp(
-			{
-				sharing: sharingFeature.service,
-				account: createAccountService(deps.db, coordinator, config.billingBaseUrl),
-				clearSessionCookies: authFeature.clearSessionCookies,
-				authHttpHandler: authFeature.authHttpHandler,
-				sessionReader: authFeature.sessionReader,
-				syncTokenIssuer: syncAccessFeature.tokenIssuer,
-				syncTokenRequestVerifier: syncAccessFeature.requestTokenVerifier,
-				transferVerifier: syncAccessFeature.transferVerifier,
-				uploadBlob: blobTransfer,
-				downloadBlob: blobTransfer,
-				vaultService,
-				coordinatorClient: coordinator,
-				routes: deps.routes,
-			},
-			{
-				corsOrigin: config.corsOrigin,
-				authBaseUrl: config.auth.baseURL,
-				authProviders: authFeature.providers,
-				adminToken: config.adminToken,
-			},
-		),
-		syncTokenVerifier: syncAccessFeature.tokenVerifier,
-	};
+  const { coordinator } = deps;
+  const vaultService = createVaultService(deps);
+  const authFeature = createAuthFeature(deps.db, config.auth, deps.authPlugins ?? []);
+  const sharingFeature = createSharingFeature(
+    {
+      db: deps.db,
+      policyReader: deps.policyReader,
+      invalidator: coordinator,
+    },
+    {
+      baseURL: config.auth.baseURL,
+      billingBaseURL: config.billingBaseUrl,
+      requireVerifiedEmail: config.auth.emailVerification === "required" && !config.auth.devMode,
+      allowedEmails: config.auth.allowedEmails,
+      email: config.auth.email,
+      emailFrom: config.auth.emailFrom,
+    },
+  );
+  const syncAccessFeature = createSyncAccessFeature({
+    vaultService,
+    accessReader: (userId, vaultId) => sharingFeature.access.require(userId, vaultId),
+    accessVerifier: async (claims, token) =>
+      coordinator.authorizeSync(claims.vaultId, token, claims),
+    coordinator,
+    syncTokenSecret: config.syncTokenSecret,
+    syncTokenTtlSeconds: config.syncTokenTtlSeconds,
+  });
+  const blobTransfer = new BlobTransferService(
+    syncAccessFeature.tokenVerifier,
+    new BlobCoordinatorAdapter(coordinator),
+    deps.blobStorage,
+    { blobObjectKey },
+  );
+  return {
+    flushSharingRefreshes: () => sharingFeature.service.flushRefreshes(),
+    app: createApp(
+      {
+        sharing: sharingFeature.service,
+        account: createAccountService(deps.db, coordinator, config.billingBaseUrl),
+        clearSessionCookies: authFeature.clearSessionCookies,
+        authHttpHandler: authFeature.authHttpHandler,
+        sessionReader: authFeature.sessionReader,
+        syncTokenIssuer: syncAccessFeature.tokenIssuer,
+        syncTokenRequestVerifier: syncAccessFeature.requestTokenVerifier,
+        transferVerifier: syncAccessFeature.transferVerifier,
+        uploadBlob: blobTransfer,
+        downloadBlob: blobTransfer,
+        vaultService,
+        coordinatorClient: coordinator,
+        routes: deps.routes,
+      },
+      {
+        corsOrigin: config.corsOrigin,
+        authBaseUrl: config.auth.baseURL,
+        authProviders: authFeature.providers,
+        adminToken: config.adminToken,
+      },
+    ),
+    syncTokenVerifier: syncAccessFeature.tokenVerifier,
+  };
 }

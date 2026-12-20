@@ -9,10 +9,7 @@ export function getStorageDisplayState(
   status: StorageWarningStatus | null,
   needsMoreStorage = false,
 ): "normal" | "near_limit" | "needs_more_storage" {
-  if (
-    needsMoreStorage ||
-    (status !== null && isStorageFullStatus(status))
-  ) {
+  if (needsMoreStorage || (status !== null && isStorageFullStatus(status))) {
     return "needs_more_storage";
   }
 
@@ -27,9 +24,7 @@ export function getStorageUsageRatio(status: StorageWarningStatus): number | nul
   return status.storageUsedBytes / status.storageLimitBytes;
 }
 
-export function isStorageWarningStatus(
-  status: StorageWarningStatus | null,
-): boolean {
+export function isStorageWarningStatus(status: StorageWarningStatus | null): boolean {
   if (!status) {
     return false;
   }

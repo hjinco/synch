@@ -14,7 +14,13 @@ export interface ChangedFile {
 export type LocalChangeEvent =
   | { operation: "create" | "modify"; path: string; file: ChangedFile }
   | { operation: "delete"; path: string }
-  | { operation: "rename"; oldPath: string; path: string; fromIncluded: boolean; file: ChangedFile | null }
+  | {
+      operation: "rename";
+      oldPath: string;
+      path: string;
+      fromIncluded: boolean;
+      file: ChangedFile | null;
+    }
   // A path watcher must inspect the filesystem in event order. Null skips the event.
   | { operation: "watch"; path: string; inspect(): Promise<ChangedFile | "missing" | null> };
 
@@ -27,7 +33,7 @@ type ScanIO = LocalReader & {
   fileCount(config: boolean): number;
   files(config: boolean, offset: number, count: number): Promise<Listed[]>;
   lookup(path: string): Promise<Listed | null>;
-}
+};
 export interface ScanResult {
   filesScanned: number;
   filesQueuedForUpsert: number;
@@ -56,7 +62,7 @@ function taskYield(intervalMs: number) {
   let last = performance.now();
   return async () => {
     if (typeof MessageChannel === "undefined" || performance.now() - last < intervalMs) return;
-    await new Promise<void>(resolve => {
+    await new Promise<void>((resolve) => {
       const { port1, port2 } = new MessageChannel();
       port1.onmessage = () => {
         port1.close();
@@ -78,14 +84,19 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
     scanEvents: deps.diagnostics,
     async list(): Promise<ScanIO> {
       const listed = await scanner.listFiles();
-      const config = await configFiles?.() ?? [];
+      const config = (await configFiles?.()) ?? [];
       const yieldIfNeeded = taskYield(8);
       // Each lookup may return a different receiver for the same spelling.
       // Keep the exact handle Rust selects until hashing completes.
       const handles: SyncVaultFile[] = [];
       const snapshots: Listed[] = [];
       const describe = (file: SyncVaultFile) => {
-        const snapshot = { path: wasmPath(file.path), mtime: file.mtime, size: file.size, handle: handles.length };
+        const snapshot = {
+          path: wasmPath(file.path),
+          mtime: file.mtime,
+          size: file.size,
+          handle: handles.length,
+        };
         handles.push(file);
         snapshots.push(snapshot);
         return snapshot;
@@ -95,7 +106,7 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
       return {
         canSnapshot: !!blockReader(scanner),
         yieldIfNeeded,
-        fileCount: config => (config ? settings : vaultFiles).length,
+        fileCount: (config) => (config ? settings : vaultFiles).length,
         async files(config, offset, count) {
           await yieldIfNeeded();
           return (config ? settings : vaultFiles).slice(offset, offset + count);
@@ -105,9 +116,18 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
           return file ? describe(file) : null;
         },
         async hashListed(handle, limit) {
-          const file = handles[handle], snapshot = snapshots[handle];
-          if (file.size !== snapshot.size || file.mtime !== snapshot.mtime) throw new SyncStateChangedError();
-          const result = await hashVaultFile(deps.contentRuntime, scanner, snapshot.path, () => file.readBytes(), snapshot, limit);
+          const file = handles[handle],
+            snapshot = snapshots[handle];
+          if (file.size !== snapshot.size || file.mtime !== snapshot.mtime)
+            throw new SyncStateChangedError();
+          const result = await hashVaultFile(
+            deps.contentRuntime,
+            scanner,
+            snapshot.path,
+            () => file.readBytes(),
+            snapshot,
+            limit,
+          );
           return result.hash;
         },
       };
@@ -129,14 +149,25 @@ export function openEvent(
       const current = refresh ? await refresh() : file.stat;
       if (current === null) throw new SyncStateChangedError();
       const before = current && { size: current.size, mtime: current.mtime, ctime: current.ctime };
-      if (snapshot && (!refresh || !before || !Number.isSafeInteger(before.size) || before.size < 0)) return null;
+      if (
+        snapshot &&
+        (!refresh || !before || !Number.isSafeInteger(before.size) || before.size < 0)
+      )
+        return null;
       if (before && before.size > reserved) return { required: before.size };
       const bytes = await file.readBytes();
       if (refresh && bytes.length > reserved) return { required: bytes.length };
       if (snapshot && bytes.buffer.byteLength > reserved) return null;
-      const result = before && refresh
-        ? await hashSnapshot(contentRuntime, bytes, before, refresh, () => new SyncStateChangedError())
-        : await contentRuntime.hashAndReturnBytes(bytes);
+      const result =
+        before && refresh
+          ? await hashSnapshot(
+              contentRuntime,
+              bytes,
+              before,
+              refresh,
+              () => new SyncStateChangedError(),
+            )
+          : await contentRuntime.hashAndReturnBytes(bytes);
       const stat = before && { size: before.size, mtime: before.mtime };
       return { hash: result.hash, stat };
     },

@@ -40,7 +40,9 @@ it("deduplicates even forced requests and expires the cache from completion", as
 
 it("throttles failures and allows a forced retry after a synchronous loader error", async () => {
   const { cache, onSuccess, onError } = fixture();
-  const load = vi.fn((): Promise<string> => { throw new Error("offline"); });
+  const load = vi.fn((): Promise<string> => {
+    throw new Error("offline");
+  });
   await cache.run(load, onSuccess, onError);
   await cache.run(load, onSuccess, onError);
   expect(load).toHaveBeenCalledTimes(1);
@@ -50,40 +52,46 @@ it("throttles failures and allows a forced retry after a synchronous loader erro
   expect(onSuccess).not.toHaveBeenCalled();
 });
 
-it.each(["success", "failure"])("discards a late %s when context changes without another read", async (outcome) => {
-  const { cache, context, onSuccess, onError, onSettled } = fixture();
-  const result = Promise.withResolvers<string>();
-  const pending = cache.run(() => result.promise, onSuccess, onError);
-  context.key = "account-b";
-  if (outcome === "success") result.resolve("old");
-  else result.reject(new Error("old"));
-  await pending;
-  expect(onSuccess).not.toHaveBeenCalled();
-  expect(onError).not.toHaveBeenCalled();
-  expect(onSettled).not.toHaveBeenCalled();
-});
-
-it.each(["invalidate", "switch-away-and-back"])("keeps the newer request pending after %s", async (action) => {
-  const { cache, context, onSuccess, onError, onSettled } = fixture();
-  const old = Promise.withResolvers<string>();
-  const current = Promise.withResolvers<string>();
-  const previous = cache.run(() => old.promise, onSuccess, onError);
-  if (action === "invalidate") cache.invalidate();
-  else {
+it.each(["success", "failure"])(
+  "discards a late %s when context changes without another read",
+  async (outcome) => {
+    const { cache, context, onSuccess, onError, onSettled } = fixture();
+    const result = Promise.withResolvers<string>();
+    const pending = cache.run(() => result.promise, onSuccess, onError);
     context.key = "account-b";
-    cache.syncContext();
-    context.key = "account-a";
-  }
-  const load = vi.fn(() => current.promise);
-  const pending = cache.run(load, onSuccess, onError);
-  old.resolve("old");
-  await previous;
-  expect(onSuccess).not.toHaveBeenCalled();
-  expect(onSettled).not.toHaveBeenCalled();
-  expect(cache.run(load, onSuccess, onError)).toBe(pending);
-  expect(load).toHaveBeenCalledTimes(1);
-  current.resolve("current");
-  await pending;
-  expect(onSuccess).toHaveBeenCalledExactlyOnceWith("current");
-  expect(onSettled).toHaveBeenCalledTimes(1);
-});
+    if (outcome === "success") result.resolve("old");
+    else result.reject(new Error("old"));
+    await pending;
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSettled).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["invalidate", "switch-away-and-back"])(
+  "keeps the newer request pending after %s",
+  async (action) => {
+    const { cache, context, onSuccess, onError, onSettled } = fixture();
+    const old = Promise.withResolvers<string>();
+    const current = Promise.withResolvers<string>();
+    const previous = cache.run(() => old.promise, onSuccess, onError);
+    if (action === "invalidate") cache.invalidate();
+    else {
+      context.key = "account-b";
+      cache.syncContext();
+      context.key = "account-a";
+    }
+    const load = vi.fn(() => current.promise);
+    const pending = cache.run(load, onSuccess, onError);
+    old.resolve("old");
+    await previous;
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onSettled).not.toHaveBeenCalled();
+    expect(cache.run(load, onSuccess, onError)).toBe(pending);
+    expect(load).toHaveBeenCalledTimes(1);
+    current.resolve("current");
+    await pending;
+    expect(onSuccess).toHaveBeenCalledExactlyOnceWith("current");
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  },
+);

@@ -79,7 +79,6 @@ export interface DropdownContextValue {
    *  primitive. Absent in the inline Dropdown panel, where MenuItem renders
    *  its own ARIA menuitem div. */
   renderMenuItem?: (opts: MenuItemRenderOptions) => ReactElement;
-
 }
 
 export const DropdownContext = createContext<DropdownContextValue | null>(null);
@@ -99,7 +98,7 @@ export function useDropdown() {
 export function useControllableOpen(
   openProp: boolean | undefined,
   defaultOpen: boolean,
-  onOpenChange?: (open: boolean) => void
+  onOpenChange?: (open: boolean) => void,
 ) {
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const open = openProp !== undefined ? openProp : internalOpen;
@@ -108,7 +107,7 @@ export function useControllableOpen(
       if (openProp === undefined) setInternalOpen(next);
       onOpenChange?.(next);
     },
-    [openProp, onOpenChange]
+    [openProp, onOpenChange],
   );
   return [open, setOpen] as const;
 }
@@ -157,18 +156,12 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
       onClick,
       ...props
     },
-    ref
+    ref,
   ) => {
     const shape = usePopupShape();
     const internalRef = useRef<HTMLDivElement>(null);
-    const {
-      registerItem,
-      activeStore,
-      checkedIndex,
-      multiple,
-      checkedIndices,
-      renderMenuItem,
-    } = useDropdown();
+    const { registerItem, activeStore, checkedIndex, multiple, checkedIndices, renderMenuItem } =
+      useDropdown();
     const isCheckbox = !!multiple && typeof checked === "boolean";
 
     useRegisterFluidHoverItem(registerItem, index, internalRef);
@@ -196,16 +189,13 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
       // compresses rows to fit instead of scrolling.
       `relative z-10 flex ${sizeClasses.control} shrink-0 items-center ${sizeClasses.gap} ${shape.item} ${sizeClasses.itemPx} cursor-pointer outline-none`,
       disabled && "opacity-50 pointer-events-none",
-      className
+      className,
     );
 
     const content = (
       <>
         {leading && (
-          <span
-            className="flex shrink-0 items-center"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <span className="flex shrink-0 items-center" onClick={(e) => e.stopPropagation()}>
             {leading}
           </span>
         )}
@@ -225,7 +215,7 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
                     : "text-destructive/80"
                   : isActive || checked
                     ? "text-foreground"
-                    : "text-muted-foreground"
+                    : "text-muted-foreground",
               )}
             />
           </span>
@@ -253,12 +243,10 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
                   : "text-destructive/80"
                 : isActive || checked
                   ? "text-foreground"
-                  : "text-muted-foreground"
+                  : "text-muted-foreground",
             )}
             style={{
-              fontVariationSettings: checked
-                ? fontWeights.semibold
-                : fontWeights.normal,
+              fontVariationSettings: checked ? fontWeights.semibold : fontWeights.normal,
             }}
           >
             {label}
@@ -341,9 +329,7 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
         ref={mergeRef}
         data-fluid-hover-index={index}
         // Disabled items are never the roving tab stop.
-        tabIndex={
-          !disabled && index === (checkedIndex ?? checkedIndices?.[0] ?? 0) ? 0 : -1
-        }
+        tabIndex={!disabled && index === (checkedIndex ?? checkedIndices?.[0] ?? 0) ? 0 : -1}
         role={
           isCheckbox
             ? "menuitemcheckbox"
@@ -368,7 +354,7 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
         {content}
       </div>
     );
-  }
+  },
 );
 
 MenuItem.displayName = "MenuItem";

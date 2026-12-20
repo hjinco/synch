@@ -46,10 +46,7 @@ export class SynchOpenFilePresence implements PresenceRelay {
   private watchDirty = false;
   private rosterGeneration = 0;
   private watchedEntryIds = new Set<string>();
-  private readonly peerRequestTokens = new Map<
-    string,
-    { token: symbol; entryId: string }
-  >();
+  private readonly peerRequestTokens = new Map<string, { token: symbol; entryId: string }>();
   private started = false;
 
   constructor(
@@ -161,7 +158,12 @@ export class SynchOpenFilePresence implements PresenceRelay {
     // discard its result and collect the latest open paths once more.
     const refresh: Promise<void> = Promise.resolve().then(async () => {
       try {
-        while (this.watchRefresh === refresh && this.watchDirty && this.started && this.shouldRun()) {
+        while (
+          this.watchRefresh === refresh &&
+          this.watchDirty &&
+          this.started &&
+          this.shouldRun()
+        ) {
           this.watchDirty = false;
           const workspace = this.plugin.app.workspace as unknown as PresenceWorkspace;
           const paths = collectOpenMarkdownPresencePaths(workspace);
@@ -300,7 +302,8 @@ export class SynchOpenFilePresence implements PresenceRelay {
       if (next.size === 100) break;
     }
     const ids = [...next];
-    const changed = next.size !== this.watchedEntryIds.size || ids.some(id => !this.watchedEntryIds.has(id));
+    const changed =
+      next.size !== this.watchedEntryIds.size || ids.some((id) => !this.watchedEntryIds.has(id));
     if (changed) {
       this.watchedEntryIds = next;
       for (const [presenceId, peer] of this.roster) {
@@ -332,15 +335,13 @@ export class SynchOpenFilePresence implements PresenceRelay {
     token: symbol,
   ): Promise<void> {
     const path = await this.host.getPresencePath(update.entryId);
-    if (rosterGeneration !== this.rosterGeneration ||
-        this.peerRequestTokens.get(update.presenceId)?.token !== token) return;
-    this.peerRequestTokens.delete(update.presenceId);
     if (
-      !path ||
-      !this.started ||
-      !this.shouldRun() ||
-      !this.watchedEntryIds.has(update.entryId)
-    ) {
+      rosterGeneration !== this.rosterGeneration ||
+      this.peerRequestTokens.get(update.presenceId)?.token !== token
+    )
+      return;
+    this.peerRequestTokens.delete(update.presenceId);
+    if (!path || !this.started || !this.shouldRun() || !this.watchedEntryIds.has(update.entryId)) {
       return;
     }
 
@@ -382,10 +383,10 @@ export class SynchOpenFilePresence implements PresenceRelay {
       const peers = peersOnPath(this.roster.values(), path);
       for (const peer of peers) {
         const position = peer.selection.head;
-          const color = colorForPresenceId(peer.presenceId);
-          carets.push({
-            presenceId: peer.presenceId,
-            label: presencePeerLabel(peer),
+        const color = colorForPresenceId(peer.presenceId);
+        carets.push({
+          presenceId: peer.presenceId,
+          label: presencePeerLabel(peer),
           color,
           line: position.line,
           ch: position.ch,

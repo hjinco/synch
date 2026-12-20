@@ -7,10 +7,14 @@ export type ManifestRead = { rootId: string; readId: string };
 type ReadCursor = { rootId: string; parentId: string; batch: number };
 export type MemberQuery = ManifestRead & { parentId?: string; after?: ReadCursor };
 export type ObjectQuery =
-	| (RevisionRef & { objectId: string; readId?: never; pageId?: never })
-	| (ManifestRead & { objectId: string; pageId?: string; entryId?: never; revision?: never });
+  | (RevisionRef & { objectId: string; readId?: never; pageId?: never })
+  | (ManifestRead & { objectId: string; pageId?: string; entryId?: never; revision?: never });
 
 export function validRevision(ref: RevisionRef) {
-	return canonicalId(ref.entryId) && canonicalId(ref.rootId) &&
-		Number.isSafeInteger(ref.revision) && ref.revision > 0;
+  return (
+    canonicalId(ref.entryId) &&
+    canonicalId(ref.rootId) &&
+    Number.isSafeInteger(ref.revision) &&
+    ref.revision > 0
+  );
 }

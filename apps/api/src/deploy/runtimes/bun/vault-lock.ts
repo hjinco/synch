@@ -11,27 +11,27 @@
  * *within* one running process.
  */
 export class VaultLockRegistry {
-	private readonly tails = new Map<string, Promise<void>>();
+  private readonly tails = new Map<string, Promise<void>>();
 
-	async run<T>(vaultId: string, fn: () => Promise<T> | T): Promise<T> {
-		const previousTail = this.tails.get(vaultId) ?? Promise.resolve();
-		let releaseNext: () => void = () => {};
-		const ourTail = previousTail.then(
-			() =>
-				new Promise<void>((resolve) => {
-					releaseNext = resolve;
-				}),
-		);
-		this.tails.set(vaultId, ourTail);
+  async run<T>(vaultId: string, fn: () => Promise<T> | T): Promise<T> {
+    const previousTail = this.tails.get(vaultId) ?? Promise.resolve();
+    let releaseNext: () => void = () => {};
+    const ourTail = previousTail.then(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseNext = resolve;
+        }),
+    );
+    this.tails.set(vaultId, ourTail);
 
-		await previousTail;
-		try {
-			return await fn();
-		} finally {
-			releaseNext();
-			if (this.tails.get(vaultId) === ourTail) {
-				this.tails.delete(vaultId);
-			}
-		}
-	}
+    await previousTail;
+    try {
+      return await fn();
+    } finally {
+      releaseNext();
+      if (this.tails.get(vaultId) === ourTail) {
+        this.tails.delete(vaultId);
+      }
+    }
+  }
 }

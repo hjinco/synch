@@ -29,8 +29,12 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
   readonly fileWriteJournal: FileWriteJournal = {
     get: async (id) => structuredClone(this.writeIntents.get(id)),
     listEntryIds: async () => [...this.writeIntents.keys()],
-    put: async (intent) => { this.writeIntents.set(intent.entryId, structuredClone(intent)); },
-    remove: async (id) => { this.writeIntents.delete(id); },
+    put: async (intent) => {
+      this.writeIntents.set(intent.entryId, structuredClone(intent));
+    },
+    remove: async (id) => {
+      this.writeIntents.delete(id);
+    },
   };
   readonly deferredFiles: DeferredSyncFileStore = {
     get: async (id) => this.deferred.get(id),
@@ -40,10 +44,15 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
       if (!preserveSource) await this.deferEntries(files);
       for (const file of files) this.deferred.set(file.entryId, { ...file });
     },
-    remove: async (ids) => { for (const id of ids) this.deferred.delete(id); },
+    remove: async (ids) => {
+      for (const id of ids) this.deferred.delete(id);
+    },
   };
 
-  constructor(private readonly localVaultId: string = crypto.randomUUID(), remoteVaultId: string | null = "vault-1") {
+  constructor(
+    private readonly localVaultId: string = crypto.randomUUID(),
+    remoteVaultId: string | null = "vault-1",
+  ) {
     super();
     if (remoteVaultId === null) return;
     this.connection = {
@@ -87,16 +96,29 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
     return this.uploads.get(JSON.stringify([entryId, mutation]))?.get(part) ?? null;
   }
 
-  async writeUploadPart(entryId: string, mutation: string, part: string, expected: string | null, value: string) {
+  async writeUploadPart(
+    entryId: string,
+    mutation: string,
+    part: string,
+    expected: string | null,
+    value: string,
+  ) {
     const key = JSON.stringify([entryId, mutation]);
     const rows = this.uploads.get(key) ?? new Map<string, string>();
-    if (this.entries.get(entryId)?.pendingMutationId !== mutation || (rows.get(part) ?? null) !== expected) return false;
+    if (
+      this.entries.get(entryId)?.pendingMutationId !== mutation ||
+      (rows.get(part) ?? null) !== expected
+    )
+      return false;
     rows.set(part, value);
     this.uploads.set(key, rows);
     return true;
   }
 
-  async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
+  async transactEntries(
+    reads: EntryReads,
+    decide: Parameters<SyncStore["transactEntries"]>[1],
+  ): Promise<boolean> {
     const writes = decide(
       reads.entries.map((lookup) => this.lookup(lookup)),
       reads.blobs.map((id) => this.blobs.get(id)?.hash ?? null),
@@ -135,29 +157,47 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
 
   private lookup(lookup: EntryLookup): EntryRecord[] {
     const rows = [...this.entries.values()];
-    const where = (match: (row: EntryRecord) => boolean) => rows.filter(match).map((row) => structuredClone(row));
+    const where = (match: (row: EntryRecord) => boolean) =>
+      rows.filter(match).map((row) => structuredClone(row));
     if (lookup === "all") return where(() => true);
     if ("installing" in lookup) {
       const { after, limit } = lookup.installing;
-      return where(row => row.entryId > after && row.remoteKnown && row.remoteV3 != null && row.remoteRevision > row.baseRevision)
-        .sort((a, b) => a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0).slice(0, limit);
+      return where(
+        (row) =>
+          row.entryId > after &&
+          row.remoteKnown &&
+          row.remoteV3 != null &&
+          row.remoteRevision > row.baseRevision,
+      )
+        .sort((a, b) => (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0))
+        .slice(0, limit);
     }
     if ("id" in lookup) return where((row) => row.entryId === lookup.id);
     if ("localPath" in lookup) return where((row) => row.localPathKey === lookup.localPath);
     if ("remotePath" in lookup) return where((row) => row.remotePathKey === lookup.remotePath);
-    if ("mutationId" in lookup) return where((row) => row.pendingMutationId === lookup.mutationId).slice(0, 1);
+    if ("mutationId" in lookup)
+      return where((row) => row.pendingMutationId === lookup.mutationId).slice(0, 1);
     if ("blocked" in lookup) {
-      return where((row) => row.pendingStatus === "blocked" && row.pendingBlockedReason === lookup.blocked);
+      return where(
+        (row) => row.pendingStatus === "blocked" && row.pendingBlockedReason === lookup.blocked,
+      );
     }
     const { limit, exclude } = lookup.pending;
-    const pending = where((row) => !exclude.includes(row.entryId) && row.pendingStatus === "pending")
-      .sort((a, b) => (a.pendingCreatedAt ?? 0) - (b.pendingCreatedAt ?? 0) ||
-        (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0));
+    const pending = where(
+      (row) => !exclude.includes(row.entryId) && row.pendingStatus === "pending",
+    ).sort(
+      (a, b) =>
+        (a.pendingCreatedAt ?? 0) - (b.pendingCreatedAt ?? 0) ||
+        (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0),
+    );
     return limit === null ? pending : pending.slice(0, limit);
   }
 }
 
-export function createTestSyncStore(localVaultId?: string, remoteVaultId?: string | null): InMemorySyncStore {
+export function createTestSyncStore(
+  localVaultId?: string,
+  remoteVaultId?: string | null,
+): InMemorySyncStore {
   return new InMemorySyncStore(localVaultId, remoteVaultId);
 }
 
