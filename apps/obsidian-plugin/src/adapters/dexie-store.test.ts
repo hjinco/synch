@@ -227,6 +227,29 @@ describe("DexieSyncStore", () => {
     expect((await db.entries.get("1000"))?.remotePath).toBe("new.md");
   });
 
+  it("preserves a visitor failure while the next page is in flight and allows a fresh scan", async () => {
+    const store = await openTestStore();
+    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
+    onTestFinished(() => db.close());
+    const rows = Array.from({ length: 501 }, (_, i) => createEmptyEntryRecord(String(i)));
+    await db.entries.bulkPut(rows);
+    const failure = new Error("invalid scan page");
+    const reads = vi.spyOn(IDBObjectStore.prototype, "getAll");
+    try {
+      const visit = vi.fn(() => {
+        expect(reads).toHaveBeenCalledTimes(2);
+        throw failure;
+      });
+      await expect(store.scanEntries("reconcile", visit)).rejects.toBe(failure);
+      expect(visit).toHaveBeenCalledOnce();
+    } finally {
+      reads.mockRestore();
+    }
+    const pages: number[] = [];
+    await store.scanEntries("reconcile", json => { pages.push(JSON.parse(json).length); });
+    expect(pages).toEqual([500, 1]);
+  });
+
   it("matches renames and deletions only after every entry page has been decoded", async () => {
     const store = await openTestStore();
     const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));

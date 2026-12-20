@@ -139,21 +139,30 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
   protected override async forEachEntryPage(visit: (page: EntryRecord[], total: number) => void): Promise<void> {
     const { entries } = this.db;
     await this.db.transaction("r", entries, async () => {
-      const total = await entries.count();
+      let [total, page] = await Promise.all([
+        entries.count(), entries.limit(EntryStore.pageSize).toArray(),
+      ]);
       if (total === 0) return visit([], 0);
       let after: string | undefined;
       let seen = 0;
       while (seen < total) {
-        const query = after === undefined ? entries.toCollection() : entries.where(":id").above(after);
-        const page: EntryRecord[] = await query.limit(EntryStore.pageSize).toArray();
         const last = page[page.length - 1]?.entryId;
-        if (typeof last !== "string" || (after !== undefined && last <= after)) {
+        seen += page.length;
+        if (seen > total || typeof last !== "string" || (after !== undefined && last <= after)) {
           throw new Error("Incomplete sync entry snapshot.");
         }
-        // Let Dexie issue the next request before the transaction can auto-commit.
-        visit(page, total);
         after = last;
-        seen += page.length;
+        // Let IndexedDB fetch one page while Wasm decodes the current one.
+        if (seen === total) return visit(page, total);
+        const next = entries.where(":id").above(after).limit(EntryStore.pageSize).toArray();
+        try {
+          visit(page, total);
+        } catch (error) {
+          // The failed visitor aborts the transaction, including this read.
+          void next.catch(() => undefined);
+          throw error;
+        }
+        page = await next;
       }
     });
   }
