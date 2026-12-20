@@ -2,7 +2,6 @@ use super::*;
 use application::{ApplicationHost, AuxiliaryHost, CommandHost, Handshake, SessionHost};
 use std::time::Duration;
 use sync_runtime::{
-    push::blocked::Changes,
     realtime::Storage,
     scheduler::{
         connection::{Host, Listener, ListenerHost},
@@ -101,11 +100,6 @@ impl Host for Run {
     fn reset_presence(&self) -> Result<()> {
         Ok(())
     }
-    async fn unblock(&self, s: &Socket, c: &Changes) -> Result<()> {
-        self.engine
-            .unblock(self, s, c, |store| (store.clone(), s.file_limit()))
-            .await
-    }
     fn notify_blocked(&self) -> Result<()> {
         Ok(())
     }
@@ -144,10 +138,6 @@ impl ListenerHost for Run {
     }
     fn update_storage(&self, _: &Storage) -> Result<()> {
         Ok(())
-    }
-    fn apply_policy(&self) {
-        let run = self.clone();
-        self.spawn(async move { run.engine.apply_policy(&run).await })
     }
     fn presence(&self, _: &serde_json::Value) -> Result<()> {
         Ok(())

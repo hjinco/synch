@@ -127,24 +127,25 @@ describe("blob integration", () => {
 		expect(missing.status).toBe(404);
 	});
 
-	it("rejects uploads above the free plan file size limit", async () => {
+	it("accepts a file over 3 MB within the free plan storage quota", async () => {
 		const primary = await signUpAndCreateVault();
 		const freePolicy = getSubscriptionPlanPolicy("free");
 		await initializeCoordinatorState(primary.vaultId, freePolicy.limits);
 		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, testId("size-limit-device"));
 		const blobId = crypto.randomUUID();
-		const payload = new TextEncoder().encode("small body");
+		const payload = new Uint8Array(3_000_001);
 
-		const rejected = await apiRequest(`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`, {
+		const uploaded = await apiRequest(`/v1/vaults/${encodeURIComponent(primary.vaultId)}/blobs/${blobId}`, {
 			method: "PUT",
 			headers: {
 				authorization: `Bearer ${token.token}`,
-				"x-blob-size": String(freePolicy.limits.maxFileSizeBytes + 1),
+				"x-blob-size": String(payload.byteLength),
 			},
 			body: payload,
 		});
 
-		expect(rejected.status).toBe(413);
+		expect(uploaded.status).toBe(201);
+		expect((await env.SYNC_BLOBS.head(primary.vaultId + "/" + blobId))?.size).toBe(payload.byteLength);
 	});
 
 	it("rejects uploads whose declared size does not match R2's stored size", async () => {

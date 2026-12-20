@@ -55,7 +55,6 @@ export class CoordinatorStateStore {
 				vaultId,
 				currentCursor: 0,
 				storageLimitBytes: initialLimits.storageLimitBytes,
-				maxFileSizeBytes: initialLimits.maxFileSizeBytes,
 				versionHistoryRetentionDays: initialLimits.versionHistoryRetentionDays,
 			})
 			.run();
@@ -122,13 +121,11 @@ export class CoordinatorStateStore {
 		const row = this.handle
 			.exec<{
 				storage_limit_bytes: number;
-				max_file_size_bytes: number;
 				version_history_retention_days: number;
 			}>(
 				`
 				SELECT
 					storage_limit_bytes,
-					max_file_size_bytes,
 					version_history_retention_days
 				FROM coordinator_state
 				WHERE id = 1
@@ -140,7 +137,6 @@ export class CoordinatorStateStore {
 		}
 		return {
 			storageLimitBytes: Number(row.storage_limit_bytes),
-			maxFileSizeBytes: Number(row.max_file_size_bytes),
 			versionHistoryRetentionDays: Number(row.version_history_retention_days),
 		};
 	}
@@ -159,12 +155,10 @@ export class CoordinatorStateStore {
 			UPDATE coordinator_state
 			SET
 				storage_limit_bytes = ?,
-				max_file_size_bytes = ?,
 				version_history_retention_days = ?
 			WHERE id = 1
 			`,
 			limits.storageLimitBytes,
-			limits.maxFileSizeBytes,
 			limits.versionHistoryRetentionDays,
 		);
 		return true;
@@ -176,7 +170,6 @@ export class CoordinatorStateStore {
 			vaultId: state.vaultId,
 			syncPausedAt: state.syncPausedAt,
 			syncPauseReason: state.syncPauseReason,
-			maxFileSizeBytes: state.maxFileSizeBytes,
 			storageUsedBytes: state.storageUsedBytes,
 			storageLimitBytes: state.storageLimitBytes,
 			currentCursor: state.currentCursor,

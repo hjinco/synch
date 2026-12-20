@@ -32,7 +32,7 @@ export async function verifyV3Migration(handle: CoordinatorStorageHandle, lifecy
 	await lifecycle.migrate();
 	await lifecycle.migrate();
 	expect(db.select().from(schema.coordinatorState).get()).toMatchObject({
-		currentCursor: 7, storageUsedBytes: 45, storageLimitBytes: 1000, maxFileSizeBytes: 500, usageEpoch: 0,
+		currentCursor: 7, storageUsedBytes: 45, storageLimitBytes: 1000, usageEpoch: 0,
 	});
 	expect(handle.exec("SELECT state, kind FROM blobs WHERE state = 'unknown'").one())
 		.toEqual({ state: "unknown", kind: "whole" });

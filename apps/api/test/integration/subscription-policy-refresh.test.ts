@@ -62,7 +62,6 @@ describe("subscription policy refresh integration", () => {
 
 		await expect(readVaultPolicyState(primary.vaultId)).resolves.toEqual({
 			storageLimitBytes: starterPolicy.limits.storageLimitBytes,
-			maxFileSizeBytes: starterPolicy.limits.maxFileSizeBytes,
 			versionHistoryRetentionDays:
 				starterPolicy.limits.versionHistoryRetentionDays,
 		});
@@ -75,7 +74,6 @@ async function readVaultPolicyState(
 	vaultId: string,
 ): Promise<{
 	storageLimitBytes: number;
-	maxFileSizeBytes: number;
 	versionHistoryRetentionDays: number;
 }> {
 	const stub = env.SYNC_COORDINATOR.getByName(vaultId);
@@ -83,13 +81,11 @@ async function readVaultPolicyState(
 		const row = state.storage.sql
 			.exec<{
 				storage_limit_bytes: number;
-				max_file_size_bytes: number;
 				version_history_retention_days: number;
 			}>(
 				`
 				SELECT
 					storage_limit_bytes,
-					max_file_size_bytes,
 					version_history_retention_days
 				FROM coordinator_state
 				WHERE id = 1
@@ -103,7 +99,6 @@ async function readVaultPolicyState(
 
 		return {
 			storageLimitBytes: Number(row.storage_limit_bytes),
-			maxFileSizeBytes: Number(row.max_file_size_bytes),
 			versionHistoryRetentionDays: Number(row.version_history_retention_days),
 		};
 	});

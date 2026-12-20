@@ -298,29 +298,15 @@ describe("SynchSettingTab sync status", () => {
     ).toBe(false);
   });
 
-  it("shows a file size warning tooltip when files are blocked by sync limits", async () => {
+  it("shows a warning tooltip for incompatible paths", async () => {
     openConnectedSettingsTab({
       getSyncState: () => "up_to_date",
       getSyncPercent: () => 99,
       getSyncProgress: () => ({ completedEntries: 4000, totalEntries: 4001 }),
       listBlockedSyncFiles: vi.fn<SynchSettingsController["listBlockedSyncFiles"]>(async () => [
         {
-          path: "large.bin",
-          reason: "file_too_large",
-          encryptedSizeBytes: 12_400_000,
-          maxFileSizeBytes: 10_000_000,
-        },
-        {
-          path: "larger.bin",
-          reason: "file_too_large",
-          encryptedSizeBytes: 22_400_000,
-          maxFileSizeBytes: 10_000_000,
-        },
-        {
           path: "notes/a:b.md",
           reason: "incompatible_path",
-          encryptedSizeBytes: null,
-          maxFileSizeBytes: null,
         },
       ]),
     });
@@ -329,12 +315,12 @@ describe("SynchSettingTab sync status", () => {
     expect(getSettingDescriptions()[0]).toBe(
       `${t("sync.state.up_to_date")} 99% - 4000 / 4001`,
     );
-    expect(getFileSizeWarningElements()).toEqual([
+    expect(getBlockedFileWarningElements()).toEqual([
       expect.objectContaining({
         attributes: expect.objectContaining({
           "aria-hidden": "true",
           "data-icon": "triangle-alert",
-          "data-tooltip": `${t("sync.fileSizeBlocked", { count: 2 })} ${t("sync.incompatiblePathBlockedCount", { count: 1 })}`,
+          "data-tooltip": t("sync.incompatiblePathBlockedCount", { count: 1 }),
           "data-tooltip-delay": "1",
           "data-tooltip-placement": "right",
         }),
@@ -342,7 +328,7 @@ describe("SynchSettingTab sync status", () => {
     ]);
   });
 
-  it("refreshes the file size warning without rerendering the settings tab", async () => {
+  it("refreshes the path warning without rerendering the settings tab", async () => {
     let blockedFiles: Awaited<ReturnType<SynchSettingsController["listBlockedSyncFiles"]>> = [];
     const tab = openConnectedSettingsTab({
       getSyncState: () => "up_to_date",
@@ -350,25 +336,23 @@ describe("SynchSettingTab sync status", () => {
     });
     await nextTask();
 
-    expect(getFileSizeWarningElements()).toEqual([]);
+    expect(getBlockedFileWarningElements()).toEqual([]);
     const settingNamesAfterDisplay = getSettingNames();
     const settingDescriptionsAfterDisplay = getSettingDescriptions();
 
     blockedFiles = [
       {
-        path: "large.bin",
-        encryptedSizeBytes: 12_400_000,
-        maxFileSizeBytes: 10_000_000,
+        path: "a:b.md", reason: "incompatible_path",
       },
     ];
-    tab.refreshFileSizeBlockedWarning();
+    tab.refreshBlockedFileWarning();
     await nextTask();
 
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
-    expect(getFileSizeWarningElements()).toEqual([
+    expect(getBlockedFileWarningElements()).toEqual([
       expect.objectContaining({
         attributes: expect.objectContaining({
-          "data-tooltip": t("sync.fileSizeBlocked", { count: 1 }),
+          "data-tooltip": t("sync.incompatiblePathBlockedCount", { count: 1 }),
         }),
       }),
     ]);
@@ -376,14 +360,14 @@ describe("SynchSettingTab sync status", () => {
 
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
     expect(getSettingDescriptions()).toEqual(settingDescriptionsAfterDisplay);
-    expect(getFileSizeWarningElements()).toHaveLength(1);
+    expect(getBlockedFileWarningElements()).toHaveLength(1);
 
     blockedFiles = [];
-    tab.refreshFileSizeBlockedWarning();
+    tab.refreshBlockedFileWarning();
     await nextTask();
 
     expect(getSettingNames()).toEqual(settingNamesAfterDisplay);
-    expect(getFileSizeWarningElements()).toEqual([]);
+    expect(getBlockedFileWarningElements()).toEqual([]);
   });
 
   it("shows a start button while sync is disabled", async () => {
@@ -516,8 +500,8 @@ function getSyncSpinnerElements() {
   );
 }
 
-function getFileSizeWarningElements() {
+function getBlockedFileWarningElements() {
   return getCreatedElements().filter((element) =>
-    element.classes.includes("synch-sync-file-size-warning-icon"),
+    element.classes.includes("synch-sync-blocked-file-warning-icon"),
   );
 }

@@ -3,7 +3,6 @@ import { describe, expect, vi } from "bun:test";
 import { it } from "../support/memory/store-test";
 import { queueMutation, queueNewFile } from "../support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";
-import { encryptedSyncBlobSize } from "../support/crypto";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import {
   createPushService,
@@ -12,23 +11,37 @@ import {
 } from "../support/scenarios/operations";
 
 describe("Push drain: basic queue", () => {
-  it("records a blocked file when the host returns HTTP 413 without a code", async ({ store }) => {
+  it("uploads and commits a file above the former 3 MB cap", async ({ store }) => {
+    const bytes = new Uint8Array(3_000_001);
+    await queueNewFile(store, "large", bytes);
+    const session = createPushSession(async mutation => ({
+      cursor: 1, entryId: mutation.entryId, revision: mutation.baseRevision + 1,
+    }));
+    const uploadBlob = vi.fn(async () => {});
+    const onBlockedSyncFilesChange = vi.fn();
+    await createPushService(store, {
+      fileReader: readFiles({ "Folder/large.md": bytes }), blobClient: { uploadBlob }, onBlockedSyncFilesChange,
+    }).pushNow(session);
+    expect(uploadBlob).toHaveBeenCalledOnce();
+    expect(onBlockedSyncFilesChange).not.toHaveBeenCalled();
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getEntryById("entry-large")).toMatchObject({ revision: 1 });
+  });
+
+  it("keeps the edit pending when the host returns HTTP 413 without a code", async ({ store }) => {
     const bytes = encodeUtf8("server rejected body");
     await queueNewFile(store, "upload", bytes);
     const session = createPushSession(async () => { throw new Error("Unexpected commit"); });
-    session.maxFileSizeBytes = 0;
-    const uploadBlob = vi.fn(async () => { throw new SyncBlobUploadError(413, "", "payload too large"); });
+    const failure = new SyncBlobUploadError(413, "", "payload too large");
+    const uploadBlob = vi.fn(async () => { throw failure; });
     const onBlockedSyncFilesChange = vi.fn();
-    await createPushService(store, {
+    const service = createPushService(store, {
       fileReader: readFiles({ "Folder/upload.md": bytes }), blobClient: { uploadBlob }, onBlockedSyncFilesChange,
-    }).pushNow(session);
-    expect(uploadBlob).toHaveBeenCalledOnce();
-    expect(onBlockedSyncFilesChange).toHaveBeenCalledOnce();
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getDirtyEntryMutation("entry-upload")).toMatchObject({
-      status: "blocked", blockedReason: "file_too_large",
-      blockedEncryptedSizeBytes: encryptedSyncBlobSize(bytes.length), blockedMaxFileSizeBytes: null,
     });
+    await expect(service.pushNow(session)).rejects.toBe(failure);
+    expect(uploadBlob).toHaveBeenCalledOnce();
+    expect(onBlockedSyncFilesChange).not.toHaveBeenCalled();
+    expect(await store.listDirtyEntries()).toMatchObject([{ entryId: "entry-upload" }]);
   });
 
   it("preserves the original JS error when the blocked files callback also throws", async ({ store }) => {

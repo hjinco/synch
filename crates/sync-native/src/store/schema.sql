@@ -27,8 +27,6 @@ CREATE TABLE entries (
     pending_op TEXT CHECK(pending_op IN ('upsert','delete')),
     pending_status TEXT CHECK(pending_status IN ('pending','blocked')),
     pending_blocked_reason TEXT,
-    pending_blocked_encrypted_size_bytes INTEGER,
-    pending_blocked_max_file_size_bytes INTEGER,
     pending_base_revision INTEGER,
     pending_base_blob_id TEXT,
     pending_base_hash TEXT,

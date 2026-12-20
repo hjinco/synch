@@ -58,11 +58,6 @@ pub trait Host: Clock + errors::FailureHost<Self::Error> {
     fn storage(&self, socket: Option<&Self::Socket>) -> Result<(), Self::Error>;
     fn availability(&self, enabled: bool) -> Result<(), Self::Error>;
     fn reset_presence(&self) -> Result<(), Self::Error>;
-    async fn unblock(
-        &self,
-        socket: &Self::Socket,
-        changes: &crate::push::blocked::Changes,
-    ) -> Result<(), Self::Error>;
     fn notify_blocked(&self) -> Result<(), Self::Error>;
     async fn newly_included(&self) -> Result<bool, Self::Error>;
     fn scheduled(&self) -> Result<(), Self::Error>;
@@ -228,7 +223,7 @@ impl<S: Socket> Connections<S> {
                 let _barrier = attempt.done.reserve();
                 self.attempt.replace(Some(attempt.clone()));
                 let _clear = ClearAttempt(self);
-                // Handshake and policy initialization can hold a full scan.
+                // Handshake and rule initialization can hold a full scan.
                 // Keep that state off the stack of every history and sync
                 // caller, allocating only when we actually open a socket.
                 let result = ops
@@ -413,34 +408,6 @@ impl<S: Socket> Connections<S> {
         ops.timers.set(io, Timer::Reconnect, None);
         self.ensure(ops, io).await
     }
-    pub async fn policy<H: Host<Socket = S, Error = S::Error>>(
-        &self,
-        ops: &Scheduler,
-        io: &H,
-    ) -> Result<bool, S::Error> {
-        let Some(bound) = self.session.borrow().clone().filter(|s| s.store.current()) else {
-            return Ok(false);
-        };
-        let run = ops.schedule.borrow().status().generation;
-        let session = Attached {
-            timers: &ops.timers,
-            links: self,
-            io,
-            socket: bound.socket,
-            store: bound.store,
-            epoch: self.epoch.get(),
-        };
-        let update = lifecycle::policy(&ops.schedule, run, &session).await;
-        if let Err(error) = update.result
-            && self.current(ops, run, session.epoch)
-            && session.store.current()
-        {
-            self.report(io, session.epoch, &error)?;
-        }
-        Ok(update.push
-            && ops.schedule.borrow().is_current(run)
-            && session.store.check(connection_changed::<H>).is_ok())
-    }
 }
 
 enum Reset {
@@ -479,27 +446,6 @@ impl<H: Host> lifecycle::Session for Attached<'_, H> {
         self.timers.cancel(Timer::Reconnect);
         self.links.restore(self.io, &self.socket)?;
         self.store.check(connection_changed::<H>)
-    }
-    async fn unblock(&self, current: impl Fn() -> bool) -> lifecycle::PolicyUpdate<H::Error> {
-        let changes = crate::push::blocked::Changes::default();
-        let result = async {
-            self.store.check(connection_changed::<H>)?;
-            self.io.unblock(&self.socket, &changes).await
-        }
-        .await;
-        let result = changes.finish(result, || {
-            self.store.check(connection_changed::<H>)?;
-            if current() {
-                self.io.notify_blocked()?;
-            }
-            Ok(())
-        });
-        // A notification can synchronously replace the store.
-        let attached = self.store.check(connection_changed::<H>);
-        lifecycle::PolicyUpdate {
-            push: changes.needs_push() && attached.is_ok(),
-            result: result.and(attached),
-        }
     }
     async fn newly_included(&self) -> Result<bool, H::Error> {
         self.store

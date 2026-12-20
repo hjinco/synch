@@ -56,7 +56,7 @@ fn only_server_rejections_change_upload_outcomes() {
     for (failure, expected, success) in [
         (rejected(409, "exists"), Ok(Uploaded::Ready), true),
         (rejected(413, "quota_exceeded"), Ok(Uploaded::Quota), false),
-        (rejected(413, "size"), Ok(Uploaded::TooLarge), false),
+        (rejected(413, "size"), Err("server"), false),
         (rejected(503, "busy"), Err("server"), false),
         (Host("host"), Err("host"), false),
     ] {

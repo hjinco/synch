@@ -5,7 +5,6 @@ use super::{Outcome, UploadFailure};
 pub enum Uploaded {
     Ready,
     Quota,
-    TooLarge,
 }
 
 /// Only a server response can confirm a duplicate or reject a file. Host
@@ -25,7 +24,6 @@ pub fn classify_upload<E>(
             // The blob already exists. No new bytes count toward throughput.
             (409, _) => Ok(Outcome::Transferred(Uploaded::Ready, 0)),
             (413, "quota_exceeded") => Ok(Outcome::Rejected(Uploaded::Quota, error)),
-            (413, _) => Ok(Outcome::Rejected(Uploaded::TooLarge, error)),
             _ => Err(error),
         },
     }
@@ -61,16 +59,13 @@ mod tests {
     }
 
     #[test]
-    fn quota_and_size_are_distinct_rejections_only_for_413() {
+    fn only_explicit_quota_rejections_pause_uploads() {
         assert_eq!(
             rejection(413, "quota_exceeded"),
             Ok(Outcome::Rejected(Uploaded::Quota, "server"))
         );
         for code in ["", "file_too_large", "unknown"] {
-            assert_eq!(
-                rejection(413, code),
-                Ok(Outcome::Rejected(Uploaded::TooLarge, "server"))
-            );
+            assert_eq!(rejection(413, code), Err("server"));
         }
         for status in [401, 429, 503] {
             assert_eq!(rejection(status, "quota_exceeded"), Err("server"));

@@ -227,7 +227,7 @@ export class SynchPluginController implements SynchSettingsController {
       this.emitUiEvent({ type: "storage-status-changed" });
     },
     onBlockedSyncFilesChange: () => {
-      this.emitUiEvent({ type: "file-size-blocked-changed" });
+      this.emitUiEvent({ type: "blocked-file-changed" });
     },
     compatibility: this.updateService,
     onSyncPaused: () => this.pauseAfterSyncError(),

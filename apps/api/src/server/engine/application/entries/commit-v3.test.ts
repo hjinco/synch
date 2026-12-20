@@ -306,7 +306,7 @@ it("rechecks access for publication queued behind quota cleanup", async () => {
 		runtime, readAccess: async () => ({ suspended: false, grants: [{ userId: author.userId, accessVersion: 2 }] }),
 	});
 	await engine.vault.applyPolicy(author.vaultId, {
-		storageLimitBytes: 128, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+		storageLimitBytes: 128, versionHistoryRetentionDays: 1,
 	});
 	const file = await sealUpload(engine.uploads, author, uploadPlan("pending"));
 	const discarded = uploadPlan("discarded");

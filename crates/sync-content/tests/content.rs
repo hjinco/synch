@@ -259,13 +259,12 @@ impl<'a> Source<'a> {
         }
         Ok(())
     }
-    fn prepare(&self, hash: &str, limit: u64, mode: Mode<'_>) -> Result<Prepared<Vec<u8>>, String> {
+    fn prepare(&self, hash: &str, mode: Mode<'_>) -> Result<Prepared<Vec<u8>>, String> {
         let request = upload::Request {
             source: upload::ContentSource {
                 read: async || self.read(PATH).await.map(upload::SourceData::Bytes),
                 expected_hash: hash,
             },
-            file_limit: upload::V2FileLimit::from_policy(limit),
             mode,
         };
         run(upload::prepare(self, request, self, &()))
@@ -346,7 +345,7 @@ impl upload::Host for Source<'_> {
 }
 
 #[test]
-fn empty_and_binary_files_round_trip_between_independent_hosts_at_the_exact_limit() {
+fn empty_and_binary_files_round_trip_between_independent_hosts() {
     for body in [b"".as_slice(), &[0, 255, 1, 128], "동기화\n".as_bytes()] {
         let source = Source::new(body);
         let hash = digest(body);
@@ -358,7 +357,7 @@ fn empty_and_binary_files_round_trip_between_independent_hosts_at_the_exact_limi
         };
         let envelope = run(source.cipher.encrypt_metadata(&meta, &context)).unwrap();
         let Prepared::Encrypted(blob) = source
-            .prepare(&hash, expected.stored().0, Mode::Encrypt { blob_id: ID })
+            .prepare(&hash, Mode::Encrypt { blob_id: ID })
             .unwrap()
         else {
             panic!("a matching file must produce ciphertext")
@@ -389,14 +388,14 @@ fn empty_and_binary_files_round_trip_between_independent_hosts_at_the_exact_limi
 }
 
 #[test]
-fn both_modes_report_edits_before_size_and_never_encrypt_an_oversized_file() {
+fn both_modes_report_edits_without_encrypting_changed_bytes() {
     let body = b"changed";
     let hash = digest(body);
     let actual = WholeV2Sizes::for_upload(LogicalBytes(body.len() as f64));
     for mode in [Mode::VerifyOnly, Mode::Encrypt { blob_id: ID }] {
         let source = Source::new(body);
         assert_eq!(
-            source.prepare("old", 1, mode),
+            source.prepare("old", mode),
             Ok(Prepared::Changed {
                 hash: hash.clone(),
                 sizes: actual.clone()
@@ -404,39 +403,16 @@ fn both_modes_report_edits_before_size_and_never_encrypt_an_oversized_file() {
         );
         source.assert_stages(&[("read", true), ("verify", false)]);
     }
-    for mode in [Mode::VerifyOnly, Mode::Encrypt { blob_id: ID }] {
-        let source = Source::new(body);
-        assert_eq!(
-            source.prepare(&hash, actual.stored().0 - 1, mode),
-            Ok(Prepared::TooLarge {
-                stored_bytes: actual.stored()
-            })
-        );
-        source.assert_stages(&[("read", true), ("verify", true)]);
-    }
 }
 
 #[test]
 fn reuse_still_reads_and_hashes_the_source_without_sealing_it() {
     let source = Source::new(b"existing");
     assert_eq!(
-        source.prepare(&digest(source.body), 0, Mode::VerifyOnly),
+        source.prepare(&digest(source.body), Mode::VerifyOnly),
         Ok(Prepared::Verified)
     );
     source.assert_stages(&[("read", true), ("verify", true)]);
-}
-
-#[test]
-fn a_plan_cap_only_limits_the_stored_v2_envelope() {
-    let capped = upload::V2FileLimit::from_policy(100);
-    assert_eq!(capped.exceeded_by(StoredBytes(100)), None);
-    assert_eq!(capped.exceeded_by(StoredBytes(101)), Some(100));
-    assert!(!capped.allows_retry(None));
-    assert!(capped.allows_retry(Some(StoredBytes(100))));
-    assert!(!capped.allows_retry(Some(StoredBytes(101))));
-    let unlimited = upload::V2FileLimit::from_policy(0);
-    assert!(unlimited.allows_retry(None));
-    assert_eq!(unlimited.exceeded_by(StoredBytes(u64::MAX)), None);
 }
 
 #[test]
@@ -444,7 +420,7 @@ fn streamed_verification_has_the_same_change_and_size_checks_without_a_whole_buf
     let mut host = Source::new(b"unused");
     host.fail = Some("hash");
     let hash = digest(b"abc");
-    let verify = |expected: &str, len, limit, mode| {
+    let verify = |expected: &str, len, mode| {
         let request = upload::Request {
             source: upload::ContentSource {
                 read: async || {
@@ -455,41 +431,23 @@ fn streamed_verification_has_the_same_change_and_size_checks_without_a_whole_buf
                 },
                 expected_hash: expected,
             },
-            file_limit: upload::V2FileLimit::from_policy(limit),
             mode,
         };
         run(upload::prepare(&host, request, &host, &()))
     };
     let sizes = WholeV2Sizes::for_upload(LogicalBytes(3.));
-    assert_eq!(
-        verify(&hash, 3, sizes.stored().0, Mode::VerifyOnly),
-        Ok(Prepared::Verified)
-    );
+    assert_eq!(verify(&hash, 3, Mode::VerifyOnly), Ok(Prepared::Verified));
     assert_eq!(host.observed.get(), Some(3.));
     assert_eq!(host.charged.get(), 0.);
     assert_eq!(
-        verify(&hash, 3, 1, Mode::VerifyOnly),
-        Ok(Prepared::TooLarge {
-            stored_bytes: sizes.stored()
-        })
-    );
-    assert_eq!(
-        verify("old", 3, 1, Mode::VerifyOnly),
+        verify("old", 3, Mode::VerifyOnly),
         Ok(Prepared::Changed {
             hash: hash.clone(),
             sizes
         })
     );
-    assert!(
-        verify(
-            &hash,
-            sync_platform::MAX_SAFE_INTEGER + 1,
-            0,
-            Mode::VerifyOnly
-        )
-        .is_err()
-    );
-    assert!(verify(&hash, 3, 0, Mode::Encrypt { blob_id: ID }).is_err());
+    assert!(verify(&hash, sync_platform::MAX_SAFE_INTEGER + 1, Mode::VerifyOnly).is_err());
+    assert!(verify(&hash, 3, Mode::Encrypt { blob_id: ID }).is_err());
 }
 
 #[test]
@@ -507,7 +465,7 @@ fn host_failures_stop_the_pipeline_and_close_only_admitted_stages() {
         let mut source = Source::new(b"data");
         source.fail = Some(step);
         assert_eq!(
-            source.prepare(&digest(source.body), 0, Mode::Encrypt { blob_id: ID }),
+            source.prepare(&digest(source.body), Mode::Encrypt { blob_id: ID }),
             Err(step.into())
         );
         source.assert_stages(stages);
@@ -526,7 +484,6 @@ fn upload_charges_the_callers_grant_until_explicit_release() {
             read: async || source.read(PATH).await.map(upload::SourceData::Bytes),
             expected_hash: &hash,
         },
-        file_limit: upload::V2FileLimit::from_policy(0),
         mode: Mode::Encrypt { blob_id: ID },
     };
     let limit = WholeV2Sizes::for_upload(LogicalBytes(source.body.len() as f64))
@@ -565,7 +522,6 @@ fn denied_read_does_not_invoke_the_source() {
             },
             expected_hash: "unused",
         },
-        file_limit: upload::V2FileLimit::from_policy(0),
         mode: Mode::VerifyOnly,
     };
     assert_eq!(
@@ -589,7 +545,6 @@ fn upload_reads_only_the_selected_source_and_rechecks_it_before_reuse() {
                 read: async || reader.read(PATH).await.map(upload::SourceData::Bytes),
                 expected_hash: &hash,
             },
-            file_limit: upload::V2FileLimit::from_policy(0),
             mode: Mode::VerifyOnly,
         };
         run(upload::prepare(&host, request, &host, &()))

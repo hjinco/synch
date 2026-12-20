@@ -818,7 +818,7 @@ fn typed_scan_matches_the_host_projection() {
     .unwrap();
     let mut blocked = mutation("b");
     blocked["status"] = json!("blocked");
-    blocked["blockedReason"] = json!("file_too_large");
+    blocked["blockedReason"] = json!("incompatible_path");
     apply(&store, json!({"markDirty":{"mutation":blocked}})).unwrap();
     // The scanner consumes a narrower projection than the stored snapshot.
     let expected: Vec<Entry> =

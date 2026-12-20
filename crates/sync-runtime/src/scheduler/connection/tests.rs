@@ -21,7 +21,6 @@ struct Device {
     cursor_gate: Gate,
     open_gate: Gate,
     init_gate: Gate,
-    unblocked: Cell<bool>,
     unsupported: Cell<bool>,
 
     missing_hello: Cell<bool>,
@@ -201,18 +200,12 @@ impl Host for Rc<Device> {
         self.record("reset");
         Ok(())
     }
-    async fn unblock(&self, _: &Self, changes: &crate::push::blocked::Changes) -> Result {
-        self.init_gate.wait().await;
-        if self.unblocked.get() {
-            changes.record();
-        }
-        Ok(())
-    }
     fn notify_blocked(&self) -> Result {
         self.record("blocked");
         Ok(())
     }
     async fn newly_included(&self) -> Result<bool> {
+        self.init_gate.wait().await;
         Ok(false)
     }
     fn scheduled(&self) -> Result {
@@ -531,7 +524,6 @@ fn stop_during_authentication_discards_credentials_even_if_restarted() {
 fn late_initialization_cannot_publish_a_stopped_session_or_queue_uploads() {
     let (ops, links, io) = setup();
     io.init_gate.close();
-    io.unblocked.set(true);
     let mut opening = std::pin::pin!(links.ensure(&ops, &io));
     assert!(opening.as_mut().now_or_never().is_none());
     assert_eq!(io.take(), ["connecting", "token", "open"]);
@@ -543,40 +535,6 @@ fn late_initialization_cannot_publish_a_stopped_session_or_queue_uploads() {
     let state = ops.schedule.borrow().status();
     assert!(!state.active && !state.pending_push);
     assert!(links.session().is_none());
-}
-
-#[test]
-fn switching_stores_during_unblock_neither_notifies_nor_schedules_the_replacement() {
-    let (ops, links, io) = setup();
-    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
-    io.take();
-    io.init_gate.close();
-    io.unblocked.set(true);
-    let mut policy = std::pin::pin!(links.policy(&ops, &io));
-    assert!(policy.as_mut().now_or_never().is_none());
-    ops.change_store();
-    io.init_gate.open();
-    assert!(!policy.now_or_never().unwrap().unwrap());
-    assert!(!ops.schedule.borrow().status().pending_push);
-    assert!(!io.take().iter().any(|event| event == "blocked"));
-}
-
-#[test]
-fn late_policy_update_cannot_schedule_uploads_for_a_replacement() {
-    let (ops, links, io) = setup();
-    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
-    io.init_gate.close();
-    let mut policy = std::pin::pin!(links.policy(&ops, &io));
-    assert!(policy.as_mut().now_or_never().is_none());
-    ops.schedule.borrow_mut().stop();
-    links.stop(&io).unwrap();
-    ops.schedule.borrow_mut().start().unwrap();
-    io.init_gate.open();
-    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
-    io.unblocked.set(true);
-    assert!(!policy.now_or_never().unwrap().unwrap());
-    let state = ops.schedule.borrow().status();
-    assert!(state.active && !state.pending_push);
 }
 
 #[test]
@@ -744,9 +702,6 @@ impl ListenerHost for Rc<Device> {
         self.record("storage");
         self.replace_if_requested("storage")
     }
-    fn apply_policy(&self) {
-        self.record("policy");
-    }
     fn presence(&self, _: &serde_json::Value) -> Result {
         self.send("presence")
     }
@@ -811,7 +766,7 @@ fn policy_skips_unwatched_storage_and_rechecks_after_notification() {
     io.links.change(&io, Change::Storage(true)).unwrap();
     io.replace_on.set(Some("storage"));
     io.listener().notify(policy()).unwrap();
-    assert_eq!(io.take(), ["policy", "storage", "abort", "reset"]);
+    assert_eq!(io.take(), ["storage", "abort", "reset"]);
 }
 
 #[derive(Default)]
@@ -896,10 +851,7 @@ fn policy_notifications_follow_the_current_storage_subscription() {
             .unwrap();
     }
     assert_eq!(io.storage_attached.take(), [true, false]);
-    assert_eq!(
-        io.take(),
-        ["storage", "storage", "policy", "unwatch storage", "policy"]
-    );
+    assert_eq!(io.take(), ["storage", "storage", "unwatch storage"]);
     io.links.stop(&io).unwrap();
 }
 

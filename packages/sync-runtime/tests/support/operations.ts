@@ -62,7 +62,6 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
   const vault = { ...uploadFixture(deps), ...(deps.scan && listing(deps.scan)) };
   function openLoop(session: SyncRealtimeSession, hooks: Hooks) {
     return sessionLoop(deps.getSyncStore(), () => ({
-      maxFileSizeBytes: session.maxFileSizeBytes,
       storageLimitBytes: session.storageLimitBytes,
       storageUsedBytes: session.storageUsedBytes,
       commitMutations: batch => session.commitMutations(batch),
@@ -84,7 +83,7 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
 export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
   const vault = { ...downloadFixture(deps), ...(deps.scan && listing(deps.scan)) };
   const pipeline = { ...testSelection(deps), vault, contentRuntime: deps.contentRuntime };
-  type Session = Pick<SyncRealtimeSession, "listEntryStates"> & { maxFileSizeBytes?: number };
+  type Session = Pick<SyncRealtimeSession, "listEntryStates">;
 
   function openLoop(session: Session, hooks: Hooks, host: Pipeline = pipeline) {
     return sessionLoop(deps.getSyncStore(), () => session, host, { ...hooks, setSyncProgress: deps.setSyncProgress, onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange });

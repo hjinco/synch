@@ -315,7 +315,6 @@ function rpcErrorStatus(code: string): 400 | 403 | 404 | 409 | 413 {
 			return 403;
 		case "not_found":
 			return 404;
-		case "file_too_large":
 		case "quota_exceeded":
 			return 413;
 		default:

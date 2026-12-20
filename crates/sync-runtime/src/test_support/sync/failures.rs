@@ -12,9 +12,7 @@ fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
         if blocked {
             let mut dirty = v.disk.state("a")["dirty"].clone();
             dirty["status"] = json!("blocked");
-            dirty["blockedReason"] = json!("file_too_large");
-            dirty["blockedEncryptedSizeBytes"] = json!(2048);
-            dirty["blockedMaxFileSizeBytes"] = json!(1024);
+            dirty["blockedReason"] = json!("incompatible_path");
             apply(&v.disk.tables, json!({"markDirty":{"mutation":dirty}})).unwrap();
         }
         let before = v.disk.state("a");

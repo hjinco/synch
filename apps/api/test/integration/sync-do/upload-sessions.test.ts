@@ -17,7 +17,7 @@ function withVault(test: (handle: DurableObjectCoordinatorStorageHandle, vaultId
 	return runInDurableObject(env.SYNC_COORDINATOR.getByName(vaultId), async (_instance, state) => {
 		const handle = new DurableObjectCoordinatorStorageHandle(state.storage);
 		restoredSessions(handle, () => 100).stores.state.ensureVaultState(vaultId, {
-			storageLimitBytes: 100_000, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+			storageLimitBytes: 100_000, versionHistoryRetentionDays: 1,
 		});
 		await test(handle, vaultId);
 	});

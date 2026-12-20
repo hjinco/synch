@@ -57,7 +57,7 @@ export class Device {
   private bandwidth: SharedBandwidth | undefined;
   private profile: Scenario = directScenario;
   cursor = 0;
-  policy: { storageLimitBytes: number; maxFileSizeBytes: number } | undefined;
+  policy: { storageLimitBytes: number } | undefined;
   downloadRequests = 0;
   downloadedBytes = 0;
   pageRequests = 0;
@@ -75,8 +75,8 @@ export class Device {
       }
     },
     received: text => {
-      const message = JSON.parse(text) as { type: string; policy: { storageLimitBytes: number; maxFileSizeBytes: number }; cursor?: number; targetCursor?: number; results?: { status: string; entryId: string }[] };
-      if (message.type === "hello_ack") this.policy = message.policy;
+      const message = JSON.parse(text) as { type: string; policy: { storageLimitBytes: number }; cursor?: number; targetCursor?: number; results?: { status: string; entryId: string }[] };
+      if (message.type === "hello_ack") this.policy = { storageLimitBytes: message.policy.storageLimitBytes };
       if (typeof message.cursor === "number") this.cursor = Math.max(this.cursor, message.cursor);
       if (typeof message.targetCursor === "number") this.cursor = Math.max(this.cursor, message.targetCursor);
       if (this.measuring && message.type === "commit_mutations_committed" && message.results?.some((r: { status: string }) => r.status === "accepted")) this.metrics.commitAcknowledged(message.results.some(r => r.status === "accepted" && this.noteIds.has(r.entryId)));

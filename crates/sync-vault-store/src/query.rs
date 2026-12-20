@@ -31,7 +31,6 @@ pub enum Query {
         limit: Option<u32>,
         exclude: Vec<String>,
     },
-    Blocked(String),
     ReconcileStates,
     Progress,
 }
@@ -51,7 +50,6 @@ impl Query {
                 limit: *limit,
                 exclude: exclude.clone(),
             }],
-            Self::Blocked(reason) => vec![Lookup::Blocked(reason.clone())],
             Self::Remotes
             | Self::Locals
             | Self::Entries
@@ -82,7 +80,7 @@ impl Query {
                 rows.map(|found| found.into_iter().next().map(|r| r.state()))
                     .collect::<Vec<_>>(),
             ),
-            Self::Pending { .. } | Self::Blocked(_) => json(
+            Self::Pending { .. } => json(
                 all(rows)
                     .iter()
                     .filter_map(Record::pending)

@@ -23,7 +23,7 @@ import {
   createDexieSyncStore,
   readDexieSyncStoreConnection,
 } from "./dexie-store";
-import { applyLocalState, applyRemoteState, clearDirtyEntryByMutationId, clearRemoteState, deleteEntry, getEntryStateById, getOrCreateEntryId, getRemoteStateById, listEntries, markEntryDirty, replaceDirtyEntry, unblockDirtyEntriesByReason } from "@synch/sync-runtime/testing";
+import { applyLocalState, applyRemoteState, clearDirtyEntryByMutationId, clearRemoteState, deleteEntry, getEntryStateById, getOrCreateEntryId, getRemoteStateById, listEntries, markEntryDirty, replaceDirtyEntry } from "@synch/sync-runtime/testing";
 
 function connection(localVaultId: string, lastPulledCursor = 0) {
   return { localVaultId, remoteVaultId: "remote-vault-1", lastPulledCursor };
@@ -449,6 +449,38 @@ describe("DexieSyncStore", () => {
     expect(await db.entries.orderBy("installingId").primaryKeys()).toEqual([entryId]);
   });
 
+  it("requeues legacy size blocks on upgrade while preserving incompatible paths", async () => {
+    const plugin = createPlugin();
+    const name = syncStoreDbName(getOrCreateLocalVaultId(plugin));
+    const old = new Dexie(name);
+    old.version(8).stores({
+      entries: "&entryId,&remotePathKey,&localPathKey,pendingMutationId,[pendingStatus+pendingCreatedAt+entryId],installingId",
+    });
+    const reasons = [null, "file_too_large", "incompatible_path"];
+    await old.table("entries").bulkPut(reasons.map((pendingBlockedReason, index) => ({
+      ...createEmptyEntryRecord(String(index)), dirty: true, pendingMutationId: "edit-" + index,
+      pendingOp: "upsert", pendingStatus: "blocked", pendingBlockedReason,
+      pendingEncryptedMetadata: "ciphertext", pendingCreatedAt: index, pendingBaseRevision: 1,
+      pendingBlockedEncryptedSizeBytes: 100, pendingBlockedMaxFileSizeBytes: 50,
+    })));
+    old.close();
+
+    const db = new SyncDexieDatabase(name);
+    try {
+      const rows = await db.entries.toArray();
+      expect(rows.map(row => row.pendingStatus)).toEqual(["pending", "pending", "blocked"]);
+      expect(rows.map(row => row.pendingBlockedReason)).toEqual([null, null, "incompatible_path"]);
+      expect(rows.map(row => row.pendingMutationId)).toEqual(["edit-0", "edit-1", "edit-2"]);
+      for (const row of rows.slice(0, 2)) {
+        expect(row.pendingEncryptedMetadata).toBe("ciphertext");
+        expect(row).not.toHaveProperty("pendingBlockedMaxFileSizeBytes");
+        expect(row).not.toHaveProperty("pendingBlockedEncryptedSizeBytes");
+      }
+    } finally {
+      await db.delete();
+    }
+  });
+
   it("preserves the v1 checkpoint and persists deferred files independently of applied revisions", async () => {
     const plugin = createPlugin();
     const old = new Dexie(syncStoreDbName(getOrCreateLocalVaultId(plugin)));
@@ -464,7 +496,7 @@ describe("DexieSyncStore", () => {
     await old.table("blobs").put({ ...blob, role: "base", refEntryId: "note" });
     await old.table("entries").put({
       ...createEmptyEntryRecord("note"), dirty: true, pendingMutationId: "edit", pendingOp: "delete",
-      pendingStatus: "blocked", pendingBlockedReason: "file_too_large", pendingBaseRevision: 1,
+      pendingStatus: "blocked", pendingBaseRevision: 1,
       pendingCreatedAt: 2, pendingEncryptedMetadata: "ciphertext",
     });
     old.close();
@@ -473,11 +505,6 @@ describe("DexieSyncStore", () => {
     expect(await store.getCursor()).toBe(12);
     expect(await store.countSyncProgress()).toEqual({ completedEntries: 0, totalEntries: 1 });
     expect(await store.getBlob(blob.blobId)).toEqual(blob);
-    expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toMatchObject([
-      { mutationId: "edit" },
-    ]);
-    await unblockDirtyEntriesByReason(store, "file_too_large");
-    expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toEqual([]);
     expect(await store.listDirtyEntries()).toMatchObject([{ mutationId: "edit" }]);
     const file = { entryId: "pdf", path: "report.pdf", revision: 3 };
     await store.deferredFiles?.put([file]);

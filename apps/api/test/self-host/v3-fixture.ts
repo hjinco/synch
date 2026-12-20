@@ -23,7 +23,7 @@ export async function setup(storage?: BlobObjectStorage) {
 	async function setQuota(storageLimitBytes: number) {
 		const coordinator = new CoordinatorClient(runtime.coordinatorNamespace);
 		const response = await coordinator.applyVaultPolicy(vault.vaultId, {
-			syncedVaults: 1, storageLimitBytes, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+			syncedVaults: 1, storageLimitBytes, versionHistoryRetentionDays: 1,
 		});
 		expect(await response.json()).toMatchObject({ applied: true });
 	}

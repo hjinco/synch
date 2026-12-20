@@ -20,7 +20,7 @@ async function directFixture(kind: "whole" | "block", size = 64) {
 	const { entryId, mutationId, root: { blobId: rootId } } = plan;
 	if (kind === "whole") {
 		await f.engine.vault.applyPolicy(author.vaultId, {
-			maxFileSizeBytes: 0, storageLimitBytes: 0, versionHistoryRetentionDays: 1,
+			storageLimitBytes: 0, versionHistoryRetentionDays: 1,
 		});
 		await f.upload(rootId, size);
 		await entries.commit(author, { mutations: [{

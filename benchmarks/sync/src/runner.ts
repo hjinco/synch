@@ -84,8 +84,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
       sample.policy = session.policy;
       // Account for authenticated-encryption overhead and incremental history conservatively.
       const bytesNeeded = fixture.bytes * (scenario.operation === "incremental" ? 2 : 1) + fixture.entries.length * 1024;
-      if ((session.policy.storageLimitBytes > 0 && bytesNeeded > session.policy.storageLimitBytes) ||
-          (session.policy.maxFileSizeBytes > 0 && fixture.entries.some(e => e.size + 1024 > session.policy.maxFileSizeBytes))) throw new Error("Fixture exceeds advertised server policy");
+      if (session.policy.storageLimitBytes > 0 && bytesNeeded > session.policy.storageLimitBytes) throw new Error("Fixture exceeds advertised server policy");
       return worker;
     };
     let seed: Worker | undefined;

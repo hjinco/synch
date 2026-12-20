@@ -39,7 +39,6 @@ describe("refreshStoredVaultPolicy", () => {
 		await sqlite.lifecycle.purgeVaultState();
 		const limits: VaultStateLimits = {
 			storageLimitBytes: 0,
-			maxFileSizeBytes: 0,
 			versionHistoryRetentionDays: 90,
 		};
 

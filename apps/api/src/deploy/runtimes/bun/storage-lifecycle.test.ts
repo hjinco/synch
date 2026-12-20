@@ -75,7 +75,6 @@ describe("sqlite backend: storage lifecycle", () => {
 		// schema must still exist so the vault can be re-provisioned
 		cursorStore.ensureVaultState(testId("vault-1"), {
 			storageLimitBytes: 1,
-			maxFileSizeBytes: 1,
 			versionHistoryRetentionDays: 1,
 		});
 		expect(cursorStore.readVaultId()).toBe(testId("vault-1"));

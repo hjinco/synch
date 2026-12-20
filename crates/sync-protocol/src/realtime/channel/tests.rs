@@ -471,14 +471,13 @@ fn policy_received_before_open_resumes_survives_session_start() {
         .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
         .unwrap();
     let update = serde_json::json!({
-        "policy": {"storageLimitBytes":60,"maxFileSizeBytes":20},
+        "policy": {"storageLimitBytes":60},
         "storageStatus":{"storageUsedBytes":10,"storageLimitBytes":50}
     });
     channel
         .receive("policy_updated", None, &update, || update.clone())
         .unwrap();
     assert_eq!(opening.now_or_never(), Some(Ok(())));
-    assert_eq!(channel.file_limit(), 20);
     assert_eq!(
         channel.capabilities().unwrap().deployment,
         Deployment::SelfHosted

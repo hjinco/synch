@@ -126,7 +126,7 @@
   width: 1.25rem;
 }
 
-.synch-file-size-blocked-icon {
+.synch-blocked-file-icon {
   color: var(--text-warning);
   display: inline-flex;
   height: 1em;
@@ -136,12 +136,12 @@
   width: 1em;
 }
 
-.synch-file-size-blocked-icon svg {
+.synch-blocked-file-icon svg {
   height: 1em;
   width: 1em;
 }
 
-.synch-sync-file-size-warning-icon {
+.synch-sync-blocked-file-warning-icon {
   color: var(--text-warning);
   display: inline-flex;
   height: 1em;
@@ -150,7 +150,7 @@
   width: 1em;
 }
 
-.synch-sync-file-size-warning-icon svg {
+.synch-sync-blocked-file-warning-icon svg {
   height: 1em;
   width: 1em;
 }

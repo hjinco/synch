@@ -89,7 +89,6 @@ pub trait Session: TransferHost<Store: crate::application::pull::PullStore> {
         check()?;
         let queue = Queue {
             read_only: false,
-            blocked: Default::default(),
             events: engine.event_gate(),
             blocks: bound.blocks(host, vault),
             store: &bound.store,
@@ -328,7 +327,6 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
     // The current key provider exposes only the original vault key.
     let queue = Queue {
         read_only: matches!(work, Drain::Replica(_)),
-        blocked: Default::default(),
         events: engine.event_gate(),
         blocks: bound.blocks(host, vault),
         store: &bound.store,
@@ -336,36 +334,30 @@ pub(in crate::application) async fn drain<R: Session + ?Sized>(
         check: &check,
         report: &|progress| engine.report_progress(run.progress(), activity, progress),
     };
-    let result = async {
-        match work {
-            Drain::Push {
-                generation,
-                priority,
-            } => {
-                return queue
-                    .push(priority, || policy.should_yield(generation))
-                    .await;
-            }
-            Drain::Pull(PullMode::Recover(ids)) => queue.pull(Some(ids)).await?,
-            Drain::Pull(PullMode::Scheduled) => {
-                queue.pull(None).await?;
-                check()?;
-                if engine.core.pending_config(&files)? {
-                    let rules = files.current_rules()?;
-                    engine
-                        .core
-                        .after_pull(&rules.rules, async |ids| {
-                            queue.restore_settings(&ids, true).await.map(drop)
-                        })
-                        .await?;
-                }
-            }
-            Drain::Pull(PullMode::History) | Drain::Replica(_) => queue.pull(None).await?,
+    match work {
+        Drain::Push {
+            generation,
+            priority,
+        } => {
+            return queue
+                .push(priority, || policy.should_yield(generation))
+                .await;
         }
-        Ok(PushResult::default())
+        Drain::Pull(PullMode::Recover(ids)) => queue.pull(Some(ids)).await?,
+        Drain::Pull(PullMode::Scheduled) => {
+            queue.pull(None).await?;
+            check()?;
+            if engine.core.pending_config(&files)? {
+                let rules = files.current_rules()?;
+                engine
+                    .core
+                    .after_pull(&rules.rules, async |ids| {
+                        queue.restore_settings(&ids, true).await.map(drop)
+                    })
+                    .await?;
+            }
+        }
+        Drain::Pull(PullMode::History) | Drain::Replica(_) => queue.pull(None).await?,
     }
-    .await;
-    queue.blocked.finish(result, || {
-        bound.watch.call(R::Store::changed, || run.notify_blocked())
-    })
+    Ok(PushResult::default())
 }

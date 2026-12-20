@@ -145,11 +145,11 @@ export class CoordinatorClient {
 	}
 
 	applyVaultPolicy(vaultId: string, limits: SubscriptionPlanPolicy["limits"]) {
-		const { storageLimitBytes, maxFileSizeBytes, versionHistoryRetentionDays } = limits;
+		const { storageLimitBytes, versionHistoryRetentionDays } = limits;
 		return this.request(vaultId, "policy", {
 			method: "PUT",
 			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ limits: { storageLimitBytes, maxFileSizeBytes, versionHistoryRetentionDays } }),
+			body: JSON.stringify({ limits: { storageLimitBytes, versionHistoryRetentionDays } }),
 		});
 	}
 

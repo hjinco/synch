@@ -146,7 +146,6 @@ export function stageBlobRecord(
 		existing: blob,
 		isPinned: blob ? isBlobPinned(stores.blobReferences.read(blobId, now)) : false,
 		storage: session,
-		maxFileSizeBytes: session.maxFileSizeBytes,
 	});
 	if (decision.kind === "sync_paused") stores.state.pauseSync(now, decision.reason);
 	if (decision.kind === "staged") {
@@ -165,12 +164,6 @@ function throwBlobStageError(
 	decision: Extract<BlobStageDecision, { kind: "rejected" }>,
 ): never {
 	switch (decision.code) {
-		case "file_too_large":
-			throw new SyncCoordinatorApplicationError("file_too_large", {
-				message: `blob exceeds maximum file size of ${decision.maxFileSizeBytes} bytes`,
-				maxFileSizeBytes: decision.maxFileSizeBytes,
-				sizeBytes: decision.sizeBytes,
-			});
 		case "blob_already_live":
 			throw new SyncCoordinatorApplicationError("blob_already_live", {
 				message: `blob ${blobId} is already live`,

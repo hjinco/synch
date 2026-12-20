@@ -9,7 +9,7 @@ function report(): Report {
     source: { commit: "b".repeat(40), dirtyHash: null, lockfile: "c".repeat(64) }, environment: { node: "v24" },
     options: { iterations: 1, warmup: 0, isolation: "fresh-process/prepared-session" },
     scenarios: [{ scenario: scenarios[0], samples: [{ rehearsal: false, status: "passed", error: null, preparationMs: 10, verificationMs: 5,
-      fixture: { fingerprint: "d".repeat(64), files: 1, bytes: 100, changedBytes: 100 }, policy: { storageLimitBytes: 0, maxFileSizeBytes: 0 },
+      fixture: { fingerprint: "d".repeat(64), files: 1, bytes: 100, changedBytes: 100 }, policy: { storageLimitBytes: 0 },
       metrics: { ...new SyncMetrics().snapshot(), totalMs: 100, pageRequests: 1, downloadRequests: 1, downloadedBytes: 100 },
     }] }],
   };

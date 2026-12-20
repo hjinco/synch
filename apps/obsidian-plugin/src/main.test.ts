@@ -39,14 +39,14 @@ it("refreshes status indicators only for sync and storage events", () => {
   const mobile = vi.fn();
   Object.assign(plugin, {
     settingsTab: { handleUiEvent },
-    fileSizeBlockedDecorator: { queueRefresh },
+    blockedFileDecorator: { queueRefresh },
     openFilePresence: { syncSession },
     statusBar: { refresh: desktop },
     mobileStatusIndicator: { refresh: mobile },
   });
 
-  plugin["handleUiEvent"]({ type: "file-size-blocked-changed" });
-  expect(handleUiEvent).toHaveBeenCalledWith({ type: "file-size-blocked-changed" });
+  plugin["handleUiEvent"]({ type: "blocked-file-changed" });
+  expect(handleUiEvent).toHaveBeenCalledWith({ type: "blocked-file-changed" });
   expect(queueRefresh).toHaveBeenCalledOnce();
   expect(desktop).not.toHaveBeenCalled();
   expect(mobile).not.toHaveBeenCalled();
@@ -103,7 +103,7 @@ async function loadPlugin({
     }
   }
 
-  const peer = createPeer(cursor, undefined, apiVersion);
+  const peer = createPeer(cursor, apiVersion);
   const auth = Promise.withResolvers<unknown>();
   const noticeHidden = Promise.withResolvers<void>();
   const hide = Notice.prototype.hide;
@@ -338,7 +338,7 @@ it.each([undefined, "2026.12.12"])("syncs without a server minimum for hello_ack
     const socket = app.peer.sockets[0]!;
     socket.emitMessage({
       type: "hello_ack", requestId: socket.sentMessageAt(0).requestId, apiVersion, cursor: 1,
-      policy: { storageLimitBytes: 1000000, maxFileSizeBytes: 100000 },
+      policy: { storageLimitBytes: 1000000 },
       storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
     });
     await app.peer.pageRequested;

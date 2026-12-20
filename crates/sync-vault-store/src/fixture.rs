@@ -81,14 +81,6 @@ impl<F> Memory<F> {
                 record.pending_status == Some(Status::Pending)
                     && !exclude.contains(&record.entry_id)
             }
-            Lookup::SizeBlocked { exclude, .. } => {
-                record.pending_status == Some(Status::Blocked)
-                    && record
-                        .pending_blocked_reason
-                        .as_deref()
-                        .is_none_or(|r| r == "file_too_large")
-                    && !exclude.contains(&record.entry_id)
-            }
             Lookup::Blocked(reason) => {
                 record.pending_status == Some(Status::Blocked)
                     && record.pending_blocked_reason.as_ref() == Some(reason)
@@ -105,7 +97,6 @@ impl<F> Memory<F> {
                 return found;
             }
             Lookup::Pending { limit, .. } => *limit,
-            Lookup::SizeBlocked { limit, .. } => Some(*limit),
             _ => return found,
         };
         found.sort_by(|a, b| {

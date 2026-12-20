@@ -36,9 +36,6 @@ export interface SyncMutationStore {
   getDirtyEntryMutation(entryId: string): Promise<PendingMutationRow | null>;
   /** Exclude owned entries before applying the limit, preserving queue order. */
   listDirtyEntries(limit?: number, excludedEntryIds?: ReadonlySet<string>): Promise<PendingMutationRow[]>;
-  listBlockedDirtyEntriesByReason(
-    reason: PendingMutationBlockedReason,
-  ): Promise<PendingMutationRow[]>;
 }
 
 /** How a store finds records. Each lookup yields zero or more records. */
@@ -53,8 +50,6 @@ export type EntryLookup =
   | { installing: { after: string; limit: number } }
   /** Status "pending", ordered by `pendingCreatedAt` and entry ID. Skip `exclude`, then apply `limit`. */
   | { pending: { limit: number | null; exclude: string[] } }
-  /** Page v2 size warnings in pending order, including records that predate reasons. */
-  | { sizeBlocked: { limit: number; exclude: string[] } }
   /** Status "blocked" with this `pendingBlockedReason`. */
   | { blocked: PendingMutationBlockedReason }
   | "all";
@@ -88,7 +83,6 @@ export type EntryOp =
   | { upsert: { entry: SyncEntryRow; localPath: string | null } }
   | { delete: string }
   | { markDirty: { mutation: PendingMutationRow; requireBaseBlob: boolean } }
-  | { unblock: PendingMutationBlockedReason }
   | { clearMutation: string }
   | { markClean: string }
   | { defer: DeferredSyncFile[] };
@@ -99,7 +93,6 @@ export type EntryQueryInput =
   | { entry: string } | { entryAt: string } | "entries"
   | { state: string } | { states: string[] }
   | { dirty: string } | { pending: { limit: number | null; exclude: string[] } }
-  | { blocked: PendingMutationBlockedReason }
   | "reconcileStates" | "progress";
 
 export type EntryScanFields = "reconcile" | "local" | "remote" | "remotePaths";

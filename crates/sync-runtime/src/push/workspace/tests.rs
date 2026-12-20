@@ -2,17 +2,15 @@ use super::*;
 use crate::local_fixture::{Log, Logged, Result, row};
 use crate::test_support::run_immediate as run;
 use crate::{
-    blob::{LogicalBytes, StoredBytes, WholeV2Sizes},
+    blob::{LogicalBytes, WholeV2Sizes},
     push::{
-        blocked::UploadBlock,
+        blocked::Reason,
         commit::Action,
         v2::{Staged, admission::UploadResult, prepare::Input},
     },
 };
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use sync_content::upload::V2FileLimit;
-use sync_vault_store::Stat;
 
 fn input(op: Operation) -> Input {
     serde_json::from_value(
@@ -53,7 +51,7 @@ impl Vault {
             ..Default::default()
         }
     }
-    fn work(&self, limit: u64) -> Workspace<'_, Self, Self, Self, Self, Self, V2FileLimit> {
+    fn work(&self) -> Workspace<'_, Self, Self, Self, Self, Self> {
         Workspace {
             policy: self,
             writer: self,
@@ -61,7 +59,6 @@ impl Vault {
             owners: self,
             store: self,
             files: self,
-            limits: V2FileLimit::from_policy(limit),
         }
     }
     fn assert_locked(&self) {
@@ -200,90 +197,18 @@ impl Files for Vault {
 }
 
 #[test]
-fn blocks_only_a_current_mutation_and_keeps_unlimited_server_rejections() {
-    let v = Vault::pending();
+fn blocks_only_a_current_mutation() {
     let file = input(Operation::Upsert);
-    let too_large = UploadBlock::FileTooLarge {
-        stored_bytes: StoredBytes(99),
-    };
-    assert!(run(v.work(0).block(file.request(), too_large)).unwrap());
-    assert_eq!(
-        v.writes.borrow()[0],
-        json!({"status":"blocked","blockedReason":"file_too_large","blockedEncryptedSizeBytes":99,"blockedMaxFileSizeBytes":null})
-    );
     let path = Vault::pending();
-    let incompatible = UploadBlock::IncompatiblePath;
-    assert!(run(path.work(1).block(file.request(), incompatible)).unwrap());
+    let incompatible = Reason::IncompatiblePath;
+    assert!(run(path.work().block(file.request(), incompatible)).unwrap());
     assert_eq!(
         path.writes.borrow()[0],
-        json!({"status":"blocked","blockedReason":"incompatible_path","blockedEncryptedSizeBytes":null,"blockedMaxFileSizeBytes":null})
+        json!({"status":"blocked","blockedReason":"incompatible_path"})
     );
     let stale = Vault::default();
-    assert!(!run(stale.work(1).block(file.request(), incompatible)).unwrap());
+    assert!(!run(stale.work().block(file.request(), incompatible)).unwrap());
     assert!(stale.writes.borrow().is_empty());
-}
-
-#[test]
-fn oversized_shortcut_requires_matching_live_hash_path_and_stat() {
-    let file = input(Operation::Upsert);
-    let stat = Stat {
-        mtime: 10.25,
-        size: 5.,
-    };
-    let stored = WholeV2Sizes::for_upload(LogicalBytes(stat.size)).stored();
-    let live = row("a", "A.md", None);
-    for (local, expected) in [
-        (Some(live.clone()), Some(stored)),
-        (None, None),
-        (
-            Some(Row {
-                deleted: true,
-                ..live.clone()
-            }),
-            None,
-        ),
-        (
-            Some(Row {
-                path: Some("other".into()),
-                ..live.clone()
-            }),
-            None,
-        ),
-        (
-            Some(Row {
-                hash: Some("old".into()),
-                ..live.clone()
-            }),
-            None,
-        ),
-        (
-            Some(Row {
-                local_mtime: Some(10.251),
-                ..live.clone()
-            }),
-            None,
-        ),
-        (
-            Some(Row {
-                local_size: Some(4.),
-                ..live
-            }),
-            None,
-        ),
-    ] {
-        let v = Vault {
-            local,
-            ..Vault::default()
-        };
-        assert_eq!(
-            run(v.work(stored.0 - 1).oversized(&file, stat, stored)),
-            Ok(expected)
-        );
-        assert_eq!(
-            run(v.work(stored.0).oversized(&file, stat, stored)),
-            Ok(None)
-        );
-    }
 }
 
 #[test]
@@ -295,11 +220,11 @@ fn remote_exclusion_clears_only_the_matching_local_edit() {
     };
     let file = input(Operation::Upsert);
     assert!(matches!(
-        run(v.work(0).open(&file, true)),
+        run(v.work().open(&file, true)),
         Ok(Open::Deferred)
     ));
     v.current.get_mut()[0].base_revision += 1;
-    assert!(matches!(run(v.work(0).open(&file, true)), Ok(Open::Retry)));
+    assert!(matches!(run(v.work().open(&file, true)), Ok(Open::Retry)));
     assert_eq!(*v.log.calls.borrow(), ["clear m", "local a"]);
 }
 
@@ -311,17 +236,13 @@ fn changed() -> UploadResult {
 }
 #[test]
 fn replacement_uses_current_remote_or_queued_base_and_preserves_local_spelling() {
-    for (remote, limit, revision) in [
-        (Some(row("a", "A.md", Some(4))), 41, 4),
-        (None, 42, 2),
-        (None, 0, 2),
-    ] {
+    for (remote, revision) in [(Some(row("a", "A.md", Some(4))), 4), (None, 2)] {
         let v = Vault {
             remote,
             ..Vault::pending()
         };
         let released = Cell::new(false);
-        let result = run(v.work(limit).stage(
+        let result = run(v.work().stage(
             &input(Operation::Upsert),
             async { Ok(changed()) },
             |_| panic!("changed upload must not publish"),
@@ -329,10 +250,7 @@ fn replacement_uses_current_remote_or_queued_base_and_preserves_local_spelling()
         ))
         .unwrap();
         assert!(released.get());
-        assert_eq!(
-            matches!(result, Staged::Blocked(Reason::FileTooLarge)),
-            limit == 41
-        );
+        assert!(matches!(result, Staged::Retry));
         let updates = v.log.updates.borrow();
         let u = &updates[0];
         assert_eq!(u["local"]["path"], "a.md");
@@ -340,10 +258,6 @@ fn replacement_uses_current_remote_or_queued_base_and_preserves_local_spelling()
         assert_eq!(u["dirty"]["baseRevision"], revision);
         assert_eq!(u["dirty"]["baseBlobId"], "blob-a");
         assert_eq!(u["dirty"]["baseHash"], "same");
-        assert_eq!(
-            u["dirty"]["blockedEncryptedSizeBytes"],
-            if limit == 41 { json!(42) } else { Value::Null }
-        );
         assert_eq!(v.log.seals.borrow()[0][0], "A.md");
     }
 }
@@ -357,7 +271,7 @@ fn edit_during_upload_releases_memory_without_overwriting_the_newer_file() {
         Ok(changed())
     };
     assert!(matches!(
-        run(v.work(0).stage(
+        run(v.work().stage(
             &input(Operation::Upsert),
             upload,
             |_| panic!("stale upload must not publish"),
@@ -372,7 +286,7 @@ fn edit_during_upload_releases_memory_without_overwriting_the_newer_file() {
 fn failed_delete_lookup_can_retry_but_a_superseded_delete_cannot_dispatch() {
     let mut v = Vault::pending();
     let file = input(Operation::Delete);
-    let verify = |v: &Vault| run(v.work(0).verify(&[&file])).map(|(reasons, _)| reasons);
+    let verify = |v: &Vault| run(v.work().verify(&[&file])).map(|(reasons, _)| reasons);
     v.on_lookup = Some(|_, _| Err("disk"));
     assert_eq!(verify(&v), Err("disk"));
     v.on_lookup = None;
@@ -404,7 +318,7 @@ fn later_lookup_rechecks_selection_and_invalidates_earlier_delete_on_path_change
         }
         Ok(())
     });
-    let (reasons, _) = run(v.work(0).verify(&[&a, &b])).unwrap();
+    let (reasons, _) = run(v.work().verify(&[&a, &b])).unwrap();
     assert_eq!(reasons, [Some(Deferral::Excluded), None]);
     v.excluded_path.set(None);
     v.on_lookup = Some(|v, path| {
@@ -413,7 +327,7 @@ fn later_lookup_rechecks_selection_and_invalidates_earlier_delete_on_path_change
         }
         Ok(())
     });
-    assert_eq!(run(v.work(0).verify(&[&a, &b])).err(), Some("stale"));
+    assert_eq!(run(v.work().verify(&[&a, &b])).err(), Some("stale"));
 }
 
 #[test]
@@ -424,18 +338,18 @@ fn delete_aliases_are_loaded_only_on_an_exact_miss_and_only_for_one_batch() {
     };
     let file = input(Operation::Delete);
     assert_eq!(
-        run(v.work(0).verify(&[&file, &file])).unwrap().0,
+        run(v.work().verify(&[&file, &file])).unwrap().0,
         [None, None]
     );
     assert_eq!(v.listings.get(), 1);
     v.owner = Some(row("other", "b.md", None));
     assert_eq!(
-        run(v.work(0).verify(&[&file])).unwrap().0,
+        run(v.work().verify(&[&file])).unwrap().0,
         [Some(Deferral::Restored)]
     );
     assert_eq!(v.listings.get(), 2);
     v.owner = Some(row("other", "A.md", None));
-    assert_eq!(run(v.work(0).verify(&[&file])).unwrap().0, [None]);
+    assert_eq!(run(v.work().verify(&[&file])).unwrap().0, [None]);
     assert_eq!(v.listings.get(), 2);
 }
 
@@ -446,7 +360,7 @@ fn delete_verification_watches_the_other_owners_exact_spelling_until_send() {
         ..Vault::pending()
     };
     let file = input(Operation::Delete);
-    let (reasons, dispatch) = run(v.work(0).verify(&[&file])).unwrap();
+    let (reasons, dispatch) = run(v.work().verify(&[&file])).unwrap();
     assert_eq!(reasons, [None]);
     assert!(dispatch.current());
     let _pending = v.state.request(resources("other", Some("a.md")), None);
@@ -467,7 +381,7 @@ fn replacement_authenticates_new_ids_and_only_retargets_the_same_live_object() {
         local.blob_id = Some(blob.into());
         local.deleted = deleted;
         assert_eq!(
-            run(v.work(0).repair(
+            run(v.work().repair(
                 &input(Operation::Upsert),
                 &ServerRejection::default(),
                 Action::Replace
@@ -497,16 +411,13 @@ fn invalidated_work_cannot_block_replace_or_discard_an_edit() {
         ..Vault::pending()
     };
     let file = input(Operation::Upsert);
-    let too_large = UploadBlock::FileTooLarge {
-        stored_bytes: StoredBytes(42),
-    };
     assert_eq!(
-        run(v.work(0).block(&file.request, too_large)),
+        run(v.work().block(&file.request, Reason::IncompatiblePath)),
         Err("changed")
     );
     for action in [Action::Replace, Action::Copy] {
         assert_eq!(
-            run(v.work(0).repair(&file, &ServerRejection::default(), action)),
+            run(v.work().repair(&file, &ServerRejection::default(), action)),
             Err("changed")
         );
     }
@@ -523,21 +434,21 @@ fn conflict_copy_must_succeed_before_clearing_the_edit_or_notifying() {
     let file = input(Operation::Upsert);
     assert_eq!(
         run(v
-            .work(0)
+            .work()
             .repair(&file, &ServerRejection::default(), Action::Copy)),
         Err("disk")
     );
     v.fail_copy = false;
     assert_eq!(
         run(v
-            .work(0)
+            .work()
             .repair(&file, &ServerRejection::default(), Action::Copy)),
         Ok(true)
     );
     v.current.get_mut().clear();
     assert_eq!(
         run(v
-            .work(0)
+            .work()
             .repair(&file, &ServerRejection::default(), Action::Copy)),
         Err("rejected")
     );
@@ -548,7 +459,7 @@ fn conflict_copy_must_succeed_before_clearing_the_edit_or_notifying() {
 }
 
 #[test]
-fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
+fn changed_content_is_requeued_with_its_actual_size() {
     use crate::push::{
         v2::payload::{
             self,
@@ -560,10 +471,6 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
         let v = Vault::pending();
         let file = input(Operation::Upsert);
         let host = fake(body);
-        let size = WholeV2Sizes::for_upload(LogicalBytes(body.len() as f64))
-            .stored()
-            .0;
-        let limit = size - 1;
         let request = payload::Request {
             path: file.path(),
             identity: file.request().mutation.identity().unwrap(),
@@ -572,7 +479,6 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
                 bytes: Some(LogicalBytes(5.)),
                 mtime: None,
             },
-            file_limit: V2FileLimit::from_policy(limit),
         };
         let upload = run(payload::Upload::reserve(&host, request, ())).unwrap();
         let uploads = Uploads::default();
@@ -583,13 +489,13 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
                 .map_err(|_| "upload failed")
         };
         assert!(matches!(
-            run(v.work(limit).stage(
+            run(v.work().stage(
                 &file,
                 stage,
                 |_| panic!("changed upload must not publish"),
                 || upload.release()
             )),
-            Ok(Staged::Blocked(Reason::FileTooLarge))
+            Ok(Staged::Retry)
         ));
         assert_eq!(host.attempts.get(), 0);
         let updates = v.log.updates.borrow();
@@ -600,9 +506,7 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
         assert_eq!(local["localSize"], body.len() as f64);
         assert!(local["localMtime"].is_null());
         assert_eq!(dirty["hash"], sha(body));
-        assert_eq!(dirty["blockedEncryptedSizeBytes"], size);
-        assert_eq!(dirty["blockedMaxFileSizeBytes"], limit);
-        assert_eq!(dirty["blockedReason"], "file_too_large");
+        assert!(dirty.get("blockedReason").is_none());
         assert_eq!(v.log.seals.borrow()[0][1], sha(body));
     }
 }
@@ -611,7 +515,7 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
 fn a_path_writer_after_delete_verification_invalidates_dispatch_even_if_it_already_finished() {
     let v = Vault::pending();
     let file = input(Operation::Delete);
-    let (reasons, dispatch) = run(v.work(0).verify(&[&file])).unwrap();
+    let (reasons, dispatch) = run(v.work().verify(&[&file])).unwrap();
     assert_eq!(reasons, [None]);
     assert!(dispatch.current());
     let keys = Resources {
@@ -629,7 +533,7 @@ fn failed_replacement_seal_leaves_the_pending_edit_and_local_reference_alone() {
     let v = Vault::pending();
     v.log.fail.set(true);
     assert_eq!(
-        run(v.work(0).repair(
+        run(v.work().repair(
             &input(Operation::Upsert),
             &ServerRejection::default(),
             Action::Replace

@@ -328,7 +328,7 @@ it("does not let an impossible metadata request suppress a viable multi-pass pay
 		activity, runtime, collect, hasWork: () => used > 0,
 		state: {
 			readStorageUsedBytes: () => used,
-			readVaultLimits: () => ({ storageLimitBytes: 1000, versionHistoryRetentionDays: 1, maxFileSizeBytes: 0 }),
+			readVaultLimits: () => ({ storageLimitBytes: 1000, versionHistoryRetentionDays: 1 }),
 		},
 	});
 	const invalid = () => request(1001, { maximumUsedBytes: 900, usedBytes: () => used });

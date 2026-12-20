@@ -29,12 +29,17 @@ export type DeletedEntriesPurgedMessage = Reply<
 	Pick<Awaited<ReturnType<Entries["purge"]>>, "results">
 >;
 
+// Released clients require this wire field and interpret zero as unlimited.
+export function socketPolicy(policy: VaultPolicySnapshot) {
+	return { ...policy, maxFileSizeBytes: 0 } as const;
+}
+
 export type HelloAckMessage = {
 	type: "hello_ack";
 	apiVersion: string;
 	requestId: string;
 	cursor: number;
-	policy: VaultPolicySnapshot;
+	policy: ReturnType<typeof socketPolicy>;
 	storageStatus: StorageStatusSnapshot;
 	objectLimits: typeof V3_OBJECT_LIMITS;
 	blockPutBatch: typeof BLOCK_PUT_BATCH;
@@ -57,7 +62,7 @@ export type StorageStatusUpdatedMessage = {
 export type PolicyUpdatedMessage = {
 	type: "policy_updated";
 	objectLimits: typeof V3_OBJECT_LIMITS;
-	policy: VaultPolicySnapshot;
+	policy: ReturnType<typeof socketPolicy>;
 	storageStatus: StorageStatusSnapshot;
 };
 

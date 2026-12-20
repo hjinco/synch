@@ -2,11 +2,12 @@ import metadata from "../../../../../metadata.json";
 import { requiresClientUpdate, requiresSessionUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
 import { fileFailure, SOCKET_FILES } from "../v3/socket-files";
 import type { ClientSocketMessage } from "./requests";
-import type {
-	CommitMutationsResult,
-	RestoreEntryVersionResult,
-	RestoreEntryVersionsResult,
-	ServerControlMessage,
+import {
+	socketPolicy,
+	type CommitMutationsResult,
+	type RestoreEntryVersionResult,
+	type RestoreEntryVersionsResult,
+	type ServerControlMessage,
 } from "./responses";
 import type { CoordinatorApi } from "../coordinator-api";
 import type { SocketGateway } from "./socket-gateway";
@@ -170,6 +171,7 @@ export class CoordinatorControlMessageHandler
 					});
 					this.socketService.sendSocketMessage(connectionId, {
 						type: "hello_ack", apiVersion: metadata.version, requestId: parsed.requestId, presenceSupported: true, ...snapshot,
+						policy: socketPolicy(snapshot.policy),
 						objectLimits: V3_OBJECT_LIMITS,
 						blockPutBatch: BLOCK_PUT_BATCH, blockGetBatch: BLOCK_GET_BATCH, socketFiles: SOCKET_FILES,
 						reauthenticateAfterMs: this.services.reauthenticateAfterMs(session),

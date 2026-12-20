@@ -17,7 +17,7 @@ it("forwards policy and presence callbacks and resets host state on disconnect",
 
   const peer = sync.callbacks[0]!;
   const status = { storageUsedBytes: 50, storageLimitBytes: 200 };
-  peer.onPolicyUpdated({ storageLimitBytes: 200, maxFileSizeBytes: 100 }, status);
+  peer.onPolicyUpdated({ storageLimitBytes: 200 }, status);
   expect(storage).toHaveBeenLastCalledWith(status);
   peer.onPresenceAvailabilityChanged(true);
   expect(availability).toHaveBeenLastCalledWith(true);

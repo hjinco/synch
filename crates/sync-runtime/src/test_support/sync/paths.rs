@@ -952,7 +952,7 @@ fn incompatible_remote_warning_clears_once_on_rename_or_delete() {
         assert!(v.disk.state("a")["dirty"].is_null());
         assert_eq!(
             json!(warnings()),
-            json!([{"path":path,"reason":"incompatible_path","encryptedSizeBytes":null,"maxFileSizeBytes":null}])
+            json!([{"path":path,"reason":"incompatible_path"}])
         );
         assert_eq!(v.trace.change_notices.get(), 1);
         v.pull().unwrap();

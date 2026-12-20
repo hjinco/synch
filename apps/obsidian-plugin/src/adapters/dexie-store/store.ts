@@ -261,16 +261,10 @@ export class DexieSyncStore extends EntryStore implements SyncStore {
         .between(["blocked"], ["blocked", []])
         .filter(row => row.pendingBlockedReason === lookup.blocked).sortBy("entryId");
     }
-    const blocked = "sizeBlocked" in lookup;
-    const { limit, exclude } = blocked ? lookup.sizeBlocked : lookup.pending;
-    const status = blocked ? "blocked" : "pending";
+    const { limit, exclude } = lookup.pending;
     let collection = entries
       .where("[pendingStatus+pendingCreatedAt+entryId]")
-      .between([status, MIN_PENDING_CREATED_AT, ""], [status, [], []]);
-    if (blocked) {
-      collection = collection.filter((row) =>
-        row.pendingBlockedReason == null || row.pendingBlockedReason === "file_too_large");
-    }
+      .between(["pending", MIN_PENDING_CREATED_AT, ""], ["pending", [], []]);
     if (exclude.length) {
       const excluded = new Set(exclude);
       collection = collection.filter((row) => !excluded.has(row.entryId));

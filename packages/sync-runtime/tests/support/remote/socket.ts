@@ -53,7 +53,7 @@ export async function openRealtimeSession(
       requestId: hello.requestId,
       cursor: 0,
       reauthenticateAfterMs: input.reauthenticateAfterMs,
-      policy: { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 },
+      policy: { storageLimitBytes: 100_000_000 },
       presenceSupported: true,
       storageStatus: {
         storageUsedBytes: 24_300_000,
@@ -156,7 +156,7 @@ export async function wireRuntime(store: SyncStore, overrides: Parameters<typeof
       socket.onSend = frame => {
         if (frame.type === "hello") socket.emitMessage({
           type: "hello_ack", requestId: frame.requestId, cursor: frame.lastKnownCursor,
-          policy: { storageLimitBytes: 1000000, maxFileSizeBytes: 300000 },
+          policy: { storageLimitBytes: 1000000 },
           storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
           presenceSupported: true,
         });

@@ -19,8 +19,6 @@ use sync_vault_store::{Mutation, Op, Row, Update};
 pub(super) struct Status {
     pub status: sync_vault_store::Status,
     pub blocked_reason: Reason,
-    pub blocked_encrypted_size_bytes: Option<u64>,
-    pub blocked_max_file_size_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -35,8 +33,6 @@ impl Status {
     pub(super) fn apply(self, row: &mut Mutation) {
         row.status = Some(self.status);
         row.blocked_reason = Some(self.blocked_reason.as_str().into());
-        row.blocked_encrypted_size_bytes = self.blocked_encrypted_size_bytes;
-        row.blocked_max_file_size_bytes = self.blocked_max_file_size_bytes;
     }
 }
 
@@ -112,14 +108,13 @@ pub trait FilePolicy<E> {
     /// Recheck the operation after waiting for locks or host I/O, before a new write.
     fn check_push(&self) -> Result<(), E>;
 }
-pub(super) struct Workspace<'a, S: Entries, O, V, W, P, L> {
+pub(super) struct Workspace<'a, S: Entries, O, V, W, P> {
     pub policy: &'a P,
     pub writer: &'a W,
     pub state: &'a Coordinator,
     pub owners: &'a O,
     pub store: &'a S,
     pub files: &'a V,
-    pub limits: L,
 }
 
 /// Only the authenticated path and mutation identity participate in local
@@ -220,8 +215,7 @@ impl<
     V: Files<Error = S::Error>,
     W: Writer<Error = S::Error>,
     P: FilePolicy<S::Error>,
-    L,
-> Workspace<'_, S, O, V, W, P, L>
+> Workspace<'_, S, O, V, W, P>
 {
     pub async fn open<I: CheckedFile + Clone>(
         &self,

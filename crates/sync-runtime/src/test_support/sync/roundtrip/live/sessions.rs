@@ -1,21 +1,11 @@
 use super::*;
 
-async fn blocked(a: &Device) -> String {
-    a.live.limit.set(Some(1));
-    a.edit(PATH, "waiting").await;
-    a.push().await.unwrap();
-    let id = a.entry_id(PATH).await;
-    assert_eq!(a.disk().state(&id)["dirty"]["status"], "blocked");
-    id
-}
-
 #[test]
-fn manual_sync_joins_initialization_and_waits_for_the_unblocked_upload() {
+fn manual_sync_joins_initialization_and_waits_for_the_pending_upload() {
     async {
         let (a, b) = pair();
-        blocked(&a).await;
+        a.edit(PATH, "waiting").await;
         a.live.events.take();
-        a.live.limit.set(None);
         a.live.deferred.set(true);
         a.live.initializing.close();
         let mut start = Box::pin(a.engine.start(&a));
@@ -31,92 +21,6 @@ fn manual_sync_joins_initialization_and_waits_for_the_unblocked_upload() {
         assert!(a.vault.mutations().await.unwrap().is_empty());
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("waiting"));
-    }
-    .now_or_never()
-    .unwrap()
-}
-
-#[test]
-fn reconnect_keeps_an_unblock_saved_by_the_previous_socket() {
-    for policy in [false, true] {
-        async {
-            let (a, b) = pair();
-            let id = blocked(&a).await;
-            if policy {
-                a.engine.start(&a).await.unwrap();
-                a.finish_connection().await.unwrap();
-                assert_eq!(a.disk().state(&id)["dirty"]["status"], "blocked");
-            }
-            a.live.limit.set(None);
-            a.live.unblock.close();
-            let mut update = Box::pin(async {
-                if policy {
-                    a.engine.apply_policy(&a).await.unwrap();
-                } else {
-                    a.engine.start(&a).await.unwrap();
-                }
-            });
-            assert!(update.as_mut().now_or_never().is_none());
-            assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
-            let old = a.engine.links.session().unwrap();
-            a.engine
-                .links
-                .disconnected(&a.engine.core.scheduler, &a)
-                .unwrap();
-            let mut resume = Box::pin(a.engine.resume(&a));
-            let pending = resume
-                .as_mut()
-                .now_or_never()
-                .transpose()
-                .unwrap()
-                .is_none();
-            a.live.unblock.open();
-            update.await;
-            if pending {
-                resume.await.unwrap();
-            }
-            a.finish_connection().await.unwrap();
-            a.engine.resume(&a).await.unwrap();
-            assert_eq!(old.closed.get(), 1);
-            assert_eq!(a.live.opens.get(), 2);
-            assert_eq!(a.remote.uploads.get(), 1);
-            assert_eq!(
-                a.live
-                    .events
-                    .borrow()
-                    .iter()
-                    .filter(|e| *e == "unblocked")
-                    .count(),
-                1
-            );
-            assert!(a.vault.mutations().await.unwrap().is_empty());
-            b.pull(PullMode::Scheduled).await.unwrap();
-            assert_eq!(b.disk().text(PATH).as_deref(), Some("waiting"));
-        }
-        .now_or_never()
-        .unwrap()
-    }
-}
-
-#[test]
-fn failed_initialization_closes_the_socket_then_retries_only_the_unblocked_push() {
-    async {
-        let (a, _) = pair();
-        blocked(&a).await;
-        a.live.limit.set(None);
-        a.live.fail_unblock.set(true);
-        a.engine.start(&a).await.unwrap();
-        assert_eq!(a.live.errors.take(), ["unblock failed"]);
-        assert_eq!(
-            a.live.last_socket.borrow().as_ref().unwrap().closed.get(),
-            1
-        );
-        assert!(a.engine.links.session().is_none());
-        a.fire_reconnect().await;
-        assert_eq!(a.live.opens.get(), 2);
-        assert_eq!(a.remote.uploads.get(), 1);
-        assert!(!a.live.events.borrow().iter().any(|e| e == "pull"));
-        assert!(a.vault.mutations().await.unwrap().is_empty());
     }
     .now_or_never()
     .unwrap()
@@ -818,36 +722,6 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
 }
 
 #[test]
-fn failed_unblock_notification_still_uploads_released_files_once() {
-    for live in [false, true] {
-        crate::test_support::run_ready(async {
-            let (a, b) = pair();
-            blocked(&a).await;
-            assert_eq!(a.live.notices.get(), 1);
-            if live {
-                a.start_connected().await.unwrap();
-            }
-            assert_eq!(a.live.notices.get(), 1);
-            a.live.limit.set(None);
-            a.live.fail_notice.set(true);
-            if live {
-                a.engine.apply_policy(&a).await.unwrap();
-            } else {
-                a.engine.start(&a).await.unwrap();
-                a.fire_reconnect().await;
-            }
-            assert_eq!(a.live.errors.take(), ["notification failed"]);
-            assert_eq!(a.remote.uploads.get(), 1);
-            assert!(a.vault.mutations().await.unwrap().is_empty());
-            a.engine.apply_policy(&a).await.unwrap();
-            assert_eq!(a.live.notices.get(), 2);
-            b.pull(PullMode::Scheduled).await.unwrap();
-            assert_eq!(b.disk().text(PATH).as_deref(), Some("waiting"));
-        });
-    }
-}
-
-#[test]
 fn resume_from_connecting_joins_the_pending_handshake() {
     async {
         let a = Rc::new(pair().0);
@@ -859,28 +733,6 @@ fn resume_from_connecting_joins_the_pending_handshake() {
     }
     .now_or_never()
     .expect("joined handshake stalled")
-}
-
-#[test]
-fn live_limit_change_releases_the_same_mutation_before_deferred_upload() {
-    async {
-        let (a, _) = pair();
-        let id = blocked(&a).await;
-        let original = a.disk().state(&id)["dirty"]["mutationId"].clone();
-        a.live.deferred.set(true);
-        a.start_connected().await.unwrap();
-        a.live.notices.set(0);
-        a.live.limit.set(Some(1_000_000));
-        a.engine.apply_policy(&a).await.unwrap();
-        assert_eq!(a.live.notices.get(), 1);
-        assert_eq!(a.remote.uploads.get(), 0);
-        let pending = a.vault.mutations().await.unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].mutation_id, original);
-        assert_ne!(a.disk().state(&id)["dirty"]["status"], "blocked");
-    }
-    .now_or_never()
-    .unwrap()
 }
 
 #[test]

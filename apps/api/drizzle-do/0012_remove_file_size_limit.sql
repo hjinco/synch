@@ -1,0 +1,1 @@
+ALTER TABLE `coordinator_state` DROP COLUMN `max_file_size_bytes`;

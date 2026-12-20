@@ -19,8 +19,8 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		await namespace.closeAll();
 		const db = new Database(path.join(dataDir, "vaults", testId("restored") + ".sqlite"));
 		try {
-			db.prepare(`INSERT INTO coordinator_state (id, vault_id, storage_limit_bytes, max_file_size_bytes)
-				VALUES (1, unhex(?, '-'), 0, 0)`).run(testId("original"));
+			db.prepare(`INSERT INTO coordinator_state (id, vault_id, storage_limit_bytes)
+				VALUES (1, unhex(?, '-'), 0)`).run(testId("original"));
 		} finally {
 			db.close(true);
 		}

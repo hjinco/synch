@@ -53,22 +53,18 @@ describe("sqlite backend: blob staging", () => {
 		});
 	});
 
-	it("rejects a blob larger than the configured max file size", async () => {
+	it("allows one blob to use the full vault quota", async () => {
 		const { unitOfWork } = await createSqliteCoordinator(testId("vault-1"), {
 			storageLimitBytes: 1_000_000_000,
-			maxFileSizeBytes: 10,
 			versionHistoryRetentionDays: 1,
 		});
 
-		await expect(stage(unitOfWork, testId("blob-1"), 11, 100, 200)).rejects.toThrow(
-			SyncCoordinatorApplicationError,
-		);
+		await expect(stage(unitOfWork, testId("blob-1"), 1_000_000_000, 100, 200)).resolves.toEqual({ status: "staged" });
 	});
 
 	it("rejects a blob that would exceed the vault storage quota", async () => {
 		const { unitOfWork } = await createSqliteCoordinator(testId("vault-1"), {
 			storageLimitBytes: 1_000,
-			maxFileSizeBytes: 10_000_000,
 			versionHistoryRetentionDays: 1,
 		});
 
@@ -81,7 +77,6 @@ describe("sqlite backend: blob staging", () => {
 		const { unitOfWork, blobStore, healthStore } =
 			await createSqliteCoordinator(testId("vault-1"), {
 				storageLimitBytes: 1_000,
-				maxFileSizeBytes: 10_000_000,
 				versionHistoryRetentionDays: 1,
 			});
 

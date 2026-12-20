@@ -16,7 +16,7 @@ export type Sample = {
   preparationPhasesMs?: PreparationTimings;
   metrics: Metrics | null; error: string | null;
   fixture: { fingerprint: string; files: number; bytes: number; changedBytes: number } | null;
-  policy: { storageLimitBytes: number; maxFileSizeBytes: number } | null;
+  policy: { storageLimitBytes: number } | null;
 };
 export type Report = {
   schemaVersion: 1; kind: "run"; runtime: Runtime; definition: string;
@@ -126,7 +126,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
       }
       if (sample.policy !== null) {
         const policy = record(sample.policy);
-        if (![policy.storageLimitBytes, policy.maxFileSizeBytes].every(nonnegative)) fail();
+        if (!nonnegative(policy.storageLimitBytes)) fail();
       }
       if (reconcile && sample.policy !== null) fail();
       if (sample.status === "passed" && (!sample.metrics || !sample.fixture || (!reconcile && !sample.policy))) fail();

@@ -119,7 +119,6 @@ impl Uploads {
                 }
                 UploadResult::Ready(Verified::Reuse(proof)) => UploadResult::Ready(proof),
                 UploadResult::Quota => UploadResult::Quota,
-                UploadResult::TooLarge { stored_bytes } => UploadResult::TooLarge { stored_bytes },
                 UploadResult::Changed { hash, sizes } => UploadResult::Changed { hash, sizes },
             },
         )

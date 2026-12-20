@@ -301,7 +301,7 @@ describe("self-hosted Bun runtime: end-to-end sync", () => {
 		await sendHello(ws, "hello");
 		const coordinator = new CoordinatorClient(runtime.coordinatorNamespace);
 		const policy = await coordinator.applyVaultPolicy(vaultId, {
-			syncedVaults: 1, storageLimitBytes: 4, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+			syncedVaults: 1, storageLimitBytes: 4, versionHistoryRetentionDays: 1,
 		});
 		expect(await policy.json()).toMatchObject({ applied: true });
 		await uploadBlob(baseUrl, token, vaultId, testId("blob-1"), "body");

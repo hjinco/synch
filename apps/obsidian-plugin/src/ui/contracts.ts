@@ -40,9 +40,7 @@ export type SynchStorageDisplayState =
 
 export interface SynchBlockedSyncFile {
   path: string;
-  reason?: "file_too_large" | "incompatible_path";
-  encryptedSizeBytes: number | null;
-  maxFileSizeBytes: number | null;
+  reason: "incompatible_path";
 }
 
 export type SynchCommunityPluginUpdateStatus =

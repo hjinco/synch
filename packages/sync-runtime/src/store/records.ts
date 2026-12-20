@@ -37,12 +37,10 @@ export interface CachedSyncBlobRow {
 
 export type SyncBlobRole = "base" | "remote" | "local-cache";
 
-export type PendingMutationBlockedReason = "file_too_large" | "incompatible_path";
+export type PendingMutationBlockedReason = "incompatible_path";
 
 export interface SyncBlockedSyncFile {
   path: string;
-  encryptedSizeBytes: number | null;
-  maxFileSizeBytes: number | null;
   reason: PendingMutationBlockedReason;
 }
 
@@ -54,8 +52,6 @@ export interface PendingMutationRow {
   op: MutationOp;
   status?: "pending" | "blocked";
   blockedReason?: PendingMutationBlockedReason | null;
-  blockedEncryptedSizeBytes?: number | null;
-  blockedMaxFileSizeBytes?: number | null;
   baseRevision: number;
   baseBlobId?: string | null;
   baseHash?: string | null;

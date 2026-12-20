@@ -3,7 +3,7 @@ import { Notice, Platform, Plugin, PluginSettingTab, type SettingDefinitionItem,
 
 import { t } from "./i18n";
 import { registerSynchAccountCommands, registerSynchCommands } from "./ui/commands";
-import { SynchFileSizeBlockedDecorator } from "./ui/file-size/file-size-blocked-decorator";
+import { SynchBlockedFileDecorator } from "./ui/blocked-files/blocked-file-decorator";
 import { SynchOpenFilePresence } from "./ui/presence/open-file-presence";
 import { SynchMobileStatusIndicator } from "./ui/status/mobile-status-indicator";
 import { SynchPluginController } from "./app/plugin-controller";
@@ -34,7 +34,7 @@ export default class SynchPlugin extends Plugin {
   private controller: SynchPluginController | null = null;
   private startupSyncNotice: Notice | null = null;
   private waitingForStartupTransfer = false;
-  private fileSizeBlockedDecorator: SynchFileSizeBlockedDecorator | null = null;
+  private blockedFileDecorator: SynchBlockedFileDecorator | null = null;
   private openFilePresence: SynchOpenFilePresence | null = null;
   private mobileStatusIndicator: SynchMobileStatusIndicator | null = null;
   private statusBar: SynchStatusBar | null = null;
@@ -105,8 +105,8 @@ export default class SynchPlugin extends Plugin {
       this.statusBar = new SynchStatusBar(this, controller);
       this.statusBar.initialize();
     }
-    this.fileSizeBlockedDecorator = new SynchFileSizeBlockedDecorator(this, controller);
-    this.fileSizeBlockedDecorator.initialize();
+    this.blockedFileDecorator = new SynchBlockedFileDecorator(this, controller);
+    this.blockedFileDecorator.initialize();
     this.openFilePresence = new SynchOpenFilePresence(this, controller);
     this.openFilePresence.initialize();
 
@@ -122,7 +122,7 @@ export default class SynchPlugin extends Plugin {
       this.registerConflictViewEvents(controller);
       void this.startSync(controller);
       void controller.ensureVersionHistoryPane();
-      void this.fileSizeBlockedDecorator?.refresh();
+      void this.blockedFileDecorator?.refresh();
       void this.openFilePresence?.syncSession();
     });
   }
@@ -233,8 +233,8 @@ export default class SynchPlugin extends Plugin {
     if (event.type === "sync-status-changed" || event.type === "storage-status-changed") {
       this.refreshStatusIndicators();
     }
-    if (event.type === "file-size-blocked-changed") {
-      this.fileSizeBlockedDecorator?.queueRefresh();
+    if (event.type === "blocked-file-changed") {
+      this.blockedFileDecorator?.queueRefresh();
     }
     if (event.type === "sync-status-changed") {
       if (this.waitingForStartupTransfer && this.controller && !this.hasActiveStartupTransfer(this.controller)) {

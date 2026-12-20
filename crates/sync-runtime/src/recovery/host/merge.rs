@@ -76,8 +76,6 @@ pub(crate) async fn commit_merge<E>(
         op: Operation::Upsert,
         status: None,
         blocked_reason: None,
-        blocked_encrypted_size_bytes: None,
-        blocked_max_file_size_bytes: None,
         base_revision: m.base_revision,
         base_blob_id: Some(m.base_blob_id.clone()),
         base_hash: Some(m.base_hash.clone()),

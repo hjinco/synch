@@ -379,7 +379,7 @@ describe("coordinator websocket control messages", () => {
 			reauthenticateAfterMs: expect.any(Number),
 			policy: {
 				storageLimitBytes: DEFAULT_TEST_LIMITS.storageLimitBytes,
-				maxFileSizeBytes: 10_000_000,
+				maxFileSizeBytes: 0,
 			},
 			storageStatus: {
 				storageUsedBytes: 0,
@@ -774,9 +774,9 @@ describe("coordinator websocket control messages", () => {
 		const socket = socketServiceMock();
 		const { engine, upload } = await createTestEngine({ socketGateway: socket, blobGracePeriodMs: 1 });
 		const service = createCoordinatorApi(engine);
-		await service.applyVaultPolicy(author.vaultId, { ...DEFAULT_TEST_LIMITS, maxFileSizeBytes: 0, storageLimitBytes: 0 });
+		await service.applyVaultPolicy(author.vaultId, { ...DEFAULT_TEST_LIMITS, storageLimitBytes: 0 });
 		expect(socket.broadcastPolicyUpdated).toHaveBeenCalledWith({
-			policy: { maxFileSizeBytes: 0, storageLimitBytes: 0 },
+			policy: { storageLimitBytes: 0 },
 			storageStatus: { storageUsedBytes: 0, storageLimitBytes: 0 },
 		});
 		await upload(testId("unlimited"), 50_000_000);

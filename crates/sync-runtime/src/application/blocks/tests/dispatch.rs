@@ -110,7 +110,7 @@ fn mismatched_upload_binding_defers_before_reading_markers() {
 }
 
 #[test]
-fn a_size_blocked_v2_edit_still_needs_upgrade_while_v3_stays_blocked() {
+fn v2_path_blocks_still_require_upgrade_before_refresh() {
     let (mut state, row) = create(None);
     let decision = |s: &StateRow| {
         decide(s, id(1), &row, "other", |_| {
@@ -120,9 +120,7 @@ fn a_size_blocked_v2_edit_still_needs_upgrade_while_v3_stays_blocked() {
     };
     state.dirty.as_mut().unwrap().blocked = Some(BlockedRow {
         status: Status::Blocked,
-        blocked_reason: Some("file_too_large".into()),
-        blocked_encrypted_size_bytes: Some(200),
-        blocked_max_file_size_bytes: Some(100),
+        blocked_reason: Some("incompatible_path".into()),
     });
     assert_eq!(decision(&state), Decision::Continue);
 

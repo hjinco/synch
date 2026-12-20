@@ -164,8 +164,8 @@ impl TransferHost for Run {
             id,
         )
     }
-    fn upload_limits(&self, socket: &Socket) -> (u64, Option<usize>) {
-        (socket.file_limit(), None)
+    fn upload_workers(&self) -> Option<usize> {
+        None
     }
     async fn upload_vault(&self) -> Result<String> {
         self.access.token().await?;

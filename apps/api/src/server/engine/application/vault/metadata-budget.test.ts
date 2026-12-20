@@ -215,7 +215,7 @@ it("adds the still-undeclared blocks of earlier root batches to the page forecas
 it.each([0, 64])("runs the same bounded GC pause for metadata pressure with payload quota %i", async limit => {
 	const f = await fixture();
 	await f.engine.vault.applyPolicy(author.vaultId, {
-		storageLimitBytes: limit, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+		storageLimitBytes: limit, versionHistoryRetentionDays: 1,
 	});
 	const discarded = uploadPlan("discarded");
 	await f.uploads.begin(author, discarded);

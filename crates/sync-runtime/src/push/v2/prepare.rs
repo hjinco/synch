@@ -1,5 +1,5 @@
 use crate::push::acceptance::Acknowledgement;
-use crate::push::blocked::UploadBlock;
+use crate::push::blocked::Reason;
 use crate::{Operation, rules};
 use serde::Deserialize;
 use sync_content::{ContentIdentity, MissingContent};
@@ -51,7 +51,7 @@ impl Input {
 #[derive(Debug, PartialEq)]
 pub(in crate::push) enum Action<'a> {
     Delete,
-    Block(UploadBlock),
+    Block(Reason),
     Upload(UploadPlan<'a>),
 }
 
@@ -76,7 +76,7 @@ pub(in crate::push) fn inspect(input: &Input) -> Result<Action<'_>, String> {
         return Ok(Action::Delete);
     }
     if !rules::portable(&input.path) {
-        return Ok(Action::Block(UploadBlock::IncompatiblePath));
+        return Ok(Action::Block(Reason::IncompatiblePath));
     }
     let id = &input.request.mutation_id;
     let identity = mutation.identity().map_err(|missing| {

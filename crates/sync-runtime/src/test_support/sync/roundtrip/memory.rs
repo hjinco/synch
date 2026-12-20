@@ -183,9 +183,6 @@ fn recovery_waits_for_exclusive_memory_before_loading_the_journal_once() {
     run_ready(async {
         let a = limited(1024.);
         let body = "a".repeat(5 * 1024 * 1024);
-        a.live
-            .limit
-            .set(Some(crate::crypto::encrypted_blob_size(body.len()) as u64));
         a.edit("picture.bin", &body).await;
         assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
         let b = Device::with_budget("receiver", &a.remote, Some(1024.));

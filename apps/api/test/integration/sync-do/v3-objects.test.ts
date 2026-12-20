@@ -21,7 +21,7 @@ function withObjectStore(test: (fixture: ReturnType<typeof objectFixture> & {
 		const fixture = objectFixture(handle, clock);
 		const { work } = fixture;
 		work.stores.state.ensureVaultState(vaultId, {
-			storageLimitBytes: 100_000, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+			storageLimitBytes: 100_000, versionHistoryRetentionDays: 1,
 		});
 		const collect = (now: number) => {
 			const claims = work.run(stores => {

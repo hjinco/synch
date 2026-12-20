@@ -19,7 +19,7 @@ it("bounds Durable SQLite rows for 100 uploads, metadata edits and receipt retri
 		let now = 100;
 		const { stores, uploads, commitV3 } = restoredSessions(handle, () => now);
 		stores.state.ensureVaultState(vaultId, {
-			storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 10_000_000, versionHistoryRetentionDays: 1,
+			storageLimitBytes: 1_000_000_000, versionHistoryRetentionDays: 1,
 		});
 
 		const exec = vi.spyOn(state.storage.sql, "exec");

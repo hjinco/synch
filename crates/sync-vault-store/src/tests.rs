@@ -120,8 +120,6 @@ fn typed_reconciliation_matches_the_persisted_update_format() {
     let blocked = Blocked {
         status: Status::Blocked,
         blocked_reason: BlockedReason::IncompatiblePath,
-        blocked_encrypted_size_bytes: 21,
-        blocked_max_file_size_bytes: 30,
     };
     check(change(false, Some(edit(Some(blocked)))));
     check(Update {
@@ -203,35 +201,6 @@ fn reconciliation_uses_the_same_precedence_for_base_reads_and_writes() {
             }
         }
     }
-}
-
-#[test]
-fn blocked_mutations_default_their_reason_and_unblock_by_reason() {
-    let store = Memory::default();
-    let mut blocked = mutation("a");
-    blocked["status"] = json!("blocked");
-    blocked["blockedEncryptedSizeBytes"] = json!(9);
-    apply(&store, json!({"markDirty": {"mutation": blocked}})).unwrap();
-    let row = store.get("a").unwrap();
-    assert_eq!(
-        row.pending_blocked_reason.as_deref(),
-        Some("file_too_large")
-    );
-    assert_eq!(row.pending_blocked_encrypted_size_bytes, Some(9));
-    assert!(!block_on(has_pending(&store)).unwrap());
-    assert!(block_on(has_local_changes(&store)).unwrap());
-    let listed = ask(&store, json!({"blocked": "file_too_large"}));
-    assert_eq!(listed[0]["status"], "blocked");
-    assert_eq!(listed[0]["blockedMaxFileSizeBytes"], Value::Null);
-    assert!(apply(&store, json!({"unblock": "incompatible_path"})).unwrap());
-    assert_eq!(
-        store.get("a").unwrap().pending_status,
-        Some(Status::Blocked)
-    );
-    apply(&store, json!({"unblock": "file_too_large"})).unwrap();
-    assert!(block_on(has_pending(&store)).unwrap());
-    let pending = ask(&store, json!({"dirty": "a"}));
-    assert!(pending.get("status").is_none() && pending.get("blockedReason").is_none());
 }
 
 #[test]
@@ -643,9 +612,7 @@ fn stored_and_host_push_evidence_make_the_same_conditional_write() {
     apply(&store, json!({"applyLocal": local("a", "a.md")})).unwrap();
     let mut pending = mutation("a");
     pending["status"] = json!("blocked");
-    pending["blockedReason"] = json!("file_too_large");
-    pending["blockedEncryptedSizeBytes"] = json!(143);
-    pending["blockedMaxFileSizeBytes"] = json!(100);
+    pending["blockedReason"] = json!("incompatible_path");
     pending.as_object_mut().unwrap().remove("baseHash");
     apply(&store, json!({"markDirty": {"mutation": pending}})).unwrap();
     let state = store.get("a").unwrap().state();
@@ -678,7 +645,7 @@ fn stored_and_host_push_evidence_make_the_same_conditional_write() {
         .insert("legacy".into(), json!([7]));
     for still_current in [true, false] {
         if !still_current {
-            pending["blockedMaxFileSizeBytes"] = json!(120);
+            pending["status"] = json!("pending");
             apply(&store, json!({"markDirty": {"mutation": pending}})).unwrap();
         }
         let rows = vec![vec![store.get("a").unwrap()]];
@@ -724,13 +691,8 @@ fn typed_reads_match_wire_queries_for_renames_and_pending_edits() {
     check(&store, read::pending(), json!({"pending":{"exclude":[]}}));
     let mut blocked = mutation("b");
     blocked["status"] = json!("blocked");
-    blocked["blockedReason"] = json!("file_too_large");
+    blocked["blockedReason"] = json!("incompatible_path");
     apply(&store, json!({"markDirty":{"mutation":blocked}})).unwrap();
-    check(
-        &store,
-        read::blocked(BlockedReason::FileTooLarge),
-        json!({"blocked":"file_too_large"}),
-    );
     check(&store, read::ReconcileStates, json!("reconcileStates"));
 }
 

@@ -42,7 +42,6 @@ impl Fault {
 #[serde(rename_all = "camelCase")]
 pub struct Policy {
     pub storage_limit_bytes: u64,
-    pub max_file_size_bytes: u64,
 }
 #[derive(Default, Clone, Copy, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -204,7 +203,6 @@ impl<T> Session<T> {
             }
             Policy {
                 storage_limit_bytes: bytes(&p["storageLimitBytes"])?,
-                max_file_size_bytes: bytes(&p["maxFileSizeBytes"])?,
             }
         } else {
             self.policy

@@ -110,27 +110,21 @@ pub enum Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockedReason {
-    FileTooLarge,
     IncompatiblePath,
 }
 
 impl BlockedReason {
-    /// Lookup order also determines the order of local warnings.
-    pub const ALL: [Self; 2] = [Self::FileTooLarge, Self::IncompatiblePath];
-
-    /// Older blocked mutations predate path checks and carry no reason.
-    pub(crate) const LEGACY: Self = Self::FileTooLarge;
+    pub const ALL: [Self; 1] = [Self::IncompatiblePath];
 
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::FileTooLarge => "file_too_large",
             Self::IncompatiblePath => "incompatible_path",
         }
     }
 
     pub fn from_stored(value: Option<&str>) -> Result<Self, String> {
         let Some(value) = value else {
-            return Ok(Self::LEGACY);
+            return Err("Missing block reason".into());
         };
         Self::ALL
             .into_iter()
@@ -144,8 +138,6 @@ impl BlockedReason {
 pub struct Blocked {
     pub status: Status,
     pub blocked_reason: BlockedReason,
-    pub blocked_encrypted_size_bytes: u64,
-    pub blocked_max_file_size_bytes: u64,
 }
 
 #[derive(Serialize, Default, Debug)]

@@ -102,9 +102,7 @@ fn failed_rebase_restores_the_full_mutation_then_replays_the_installed_merge() {
             if blocked {
                 let mut mutation = b.disk().state(&id)["dirty"].clone();
                 mutation["status"] = json!("blocked");
-                mutation["blockedReason"] = json!("file_too_large");
-                mutation["blockedEncryptedSizeBytes"] = json!(1024);
-                mutation["blockedMaxFileSizeBytes"] = json!(512);
+                mutation["blockedReason"] = json!("incompatible_path");
                 store::fixture::apply(
                     b.disk().tables(),
                     json!({"markDirty":{"mutation":mutation}}),

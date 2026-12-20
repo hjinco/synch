@@ -48,8 +48,6 @@ export interface EntryRecord {
   pendingOp: PendingMutationOp | null;
   pendingStatus: PendingMutationStatus | null;
   pendingBlockedReason: PendingMutationBlockedReason | null;
-  pendingBlockedEncryptedSizeBytes: number | null;
-  pendingBlockedMaxFileSizeBytes: number | null;
   pendingBaseRevision: number | null;
   pendingBaseV3?: RevisionInfo;
   pendingBaseBlobId: string | null;

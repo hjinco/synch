@@ -2,12 +2,12 @@
 //! The content layer reads and verifies the live file on every attempt.
 use std::cell::RefCell;
 pub use sync_content::upload::Host as ContentHost;
-use sync_content::upload::{self, Mode, Prepared, V2FileLimit};
+use sync_content::upload::{self, Mode, Prepared};
 use sync_platform::Bytes;
 use sync_resources::memory::Reservation;
 
 use super::uploads::{PublicationProof, ReadyContent, Transfer};
-use crate::blob::{LogicalBytes, StoredBytes, WholeV2Sizes};
+use crate::blob::{LogicalBytes, WholeV2Sizes};
 use crate::push::v2::admission::UploadResult;
 pub use crate::transfer::Uploaded;
 
@@ -92,7 +92,6 @@ pub(in crate::push) struct Request<'a> {
     pub identity: sync_content::ContentIdentity<'a>,
     pub metadata: &'a str,
     pub source: SourceInfo,
-    pub file_limit: V2FileLimit,
 }
 
 /// One file's upload. It holds the reservation until released.
@@ -103,7 +102,6 @@ pub(in crate::push) struct Upload<H: Host> {
     blob_id: String,
     hash: String,
     metadata: String,
-    file_limit: V2FileLimit,
     pub transfer: H::Transfer,
     bytes: RefCell<Option<H::Bytes>>,
     reservation: H::Reservation,
@@ -125,7 +123,6 @@ impl<H: Host> Upload<H> {
             blob_id: request.identity.blob_id().into(),
             hash: request.identity.hash().into(),
             metadata: request.metadata.into(),
-            file_limit: request.file_limit,
             reservation,
             transfer,
             bytes: RefCell::default(),
@@ -189,7 +186,6 @@ impl<H: Host> Transfer for Upload<H> {
                 },
                 expected_hash: &self.hash,
             },
-            file_limit: self.file_limit,
             mode,
         };
         match upload::prepare(&self.host, request, &self.reservation, &self.transfer).await? {
@@ -199,7 +195,6 @@ impl<H: Host> Transfer for Upload<H> {
             }
             Prepared::Verified => Ok(UploadResult::Ready(())),
             Prepared::Changed { hash, sizes } => Ok(UploadResult::Changed { hash, sizes }),
-            Prepared::TooLarge { stored_bytes } => Ok(UploadResult::TooLarge { stored_bytes }),
         }
     }
     async fn upload(&self) -> Result<UploadResult, H::Error> {
@@ -209,7 +204,6 @@ impl<H: Host> Transfer for Upload<H> {
             .borrow()
             .clone()
             .ok_or_else(|| H::invalid("Upload needs a verified encrypted payload."))?;
-        let stored_bytes = StoredBytes(bytes.len() as u64);
         Ok(
             match self
                 .host
@@ -218,7 +212,6 @@ impl<H: Host> Transfer for Upload<H> {
             {
                 Uploaded::Ready => UploadResult::Ready(()),
                 Uploaded::Quota => UploadResult::Quota,
-                Uploaded::TooLarge => UploadResult::TooLarge { stored_bytes },
             },
         )
     }

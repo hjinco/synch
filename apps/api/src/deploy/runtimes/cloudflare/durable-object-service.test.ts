@@ -125,12 +125,12 @@ describe("CoordinatorSocketService", () => {
 		const other = testSocket(testSession({ wantsStorageStatus: false }));
 		const service = new CoordinatorSocketService(testDurableObjectState([watcher, other]));
 		const storageStatus = { storageUsedBytes: 10, storageLimitBytes: 100 };
-		const policy = { storageLimitBytes: 100, maxFileSizeBytes: 50 };
+		const policy = { storageLimitBytes: 100 };
 
 		service.broadcastStorageStatus({ storageStatus });
 		service.broadcastPolicyUpdated({ policy, storageStatus });
 
-		const updated = { type: "policy_updated", policy, storageStatus, objectLimits: V3_OBJECT_LIMITS };
+		const updated = { type: "policy_updated", policy: { ...policy, maxFileSizeBytes: 0 }, storageStatus, objectLimits: V3_OBJECT_LIMITS };
 		expect(watcher.send.mock.calls.map(([frame]) => JSON.parse(frame))).toEqual([
 			{ type: "storage_status_updated", storageStatus }, updated,
 		]);

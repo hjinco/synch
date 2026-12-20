@@ -97,7 +97,7 @@ it("rechecks revoked access after a quota wait and does not charge the queued se
 		readAccess: async () => ({ suspended: false, grants: [{ userId: author.userId, accessVersion: 2 }] }),
 	});
 	await engine.vault.applyPolicy(author.vaultId, {
-		storageLimitBytes: 64, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+		storageLimitBytes: 64, versionHistoryRetentionDays: 1,
 	});
 	const old = uploadPlan("old");
 	await engine.uploads.begin(author, old);

@@ -26,7 +26,6 @@ export type CoordinatorSocketHandshake = {
 
 const policyLimitsSchema = z.object({
 	storageLimitBytes: z.number().int().nonnegative(),
-	maxFileSizeBytes: z.number().int().nonnegative(),
 	versionHistoryRetentionDays: z.number().int().nonnegative(),
 });
 

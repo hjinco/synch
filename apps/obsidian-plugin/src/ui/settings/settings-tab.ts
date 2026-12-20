@@ -57,12 +57,12 @@ export class SynchSettingTab extends PluginSettingTab {
     this.update();
   }
 
-  refreshFileSizeBlockedWarning(): void {
-    this.syncRowControls?.refreshFileSizeBlockedWarning();
+  refreshBlockedFileWarning(): void {
+    this.syncRowControls?.refreshBlockedFileWarning();
   }
 
   /**
-   * These events only affect in-place widgets (sync status, storage, file size warnings).
+   * These events only affect in-place widgets (sync status, storage, path warnings).
    * When the corresponding controls are not rendered — settings closed, or
    * the section is absent — the event is dropped: the widgets read fresh
    * state on the next render, and none of these events change the setting
@@ -77,8 +77,8 @@ export class SynchSettingTab extends PluginSettingTab {
       case "storage-status-changed":
         this.storageRowControls?.refreshStorageStatus();
         return;
-      case "file-size-blocked-changed":
-        this.refreshFileSizeBlockedWarning();
+      case "blocked-file-changed":
+        this.refreshBlockedFileWarning();
         return;
     }
   }

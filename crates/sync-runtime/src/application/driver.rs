@@ -51,7 +51,7 @@ pub trait TransferHost: Host {
         socket: &Self::Socket,
         activity: u64,
     ) -> (impl Borrow<Self::Workspace>, pull::Options);
-    fn upload_limits(&self, socket: &Self::Socket) -> (u64, Option<usize>);
+    fn upload_workers(&self) -> Option<usize>;
     async fn upload_vault(&self) -> Result<String, Self::Error>;
     fn open_upload<'a>(
         &'a self,
@@ -165,14 +165,13 @@ impl<H: blocks::Session + Control<Error = <H as Host>::Error>> scheduler::Driver
                     ))
                     .await;
                 }
-                let (max_file_size_bytes, workers) = self.upload_limits(socket);
+                let workers = self.upload_workers();
                 engine
                     .push(
                         &self.files(),
                         session.attachment.clone(),
                         adapter::Batch {
                             protocol,
-                            max_file_size_bytes,
                             report: &|snapshot| {
                                 engine.report_progress(self.progress(), id, snapshot)
                             },

@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createLifecycle } from "./lifecycle";
 
-const limits = { storageLimitBytes: 100, maxFileSizeBytes: 10, versionHistoryRetentionDays: 7 };
+const limits = { storageLimitBytes: 100, versionHistoryRetentionDays: 7 };
 
 function fixture() {
 	return {

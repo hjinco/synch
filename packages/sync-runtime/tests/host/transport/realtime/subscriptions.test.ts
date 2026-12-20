@@ -8,7 +8,7 @@ describe("Realtime subscriptions", () => {
     const { socket, session } = await openRealtimeSession({
       afterHello: socket => socket.emitMessage({
         type: "policy_updated",
-        policy: { storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 3_000_000 },
+        policy: { storageLimitBytes: 1_000_000_000 },
         storageStatus: { storageUsedBytes: 10, storageLimitBytes: 50 },
       }),
       callbacks: {

@@ -533,9 +533,7 @@ describe("SyncController", () => {
       .mockResolvedValue([
         {
           path: "large.md",
-          reason: "file_too_large",
-          encryptedSizeBytes: 12_400_000,
-          maxFileSizeBytes: 10_000_000,
+          reason: "incompatible_path",
         },
       ]);
     const controller = createController({ hasActiveRemoteVaultSession: () => false });

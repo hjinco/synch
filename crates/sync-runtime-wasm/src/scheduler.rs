@@ -199,9 +199,9 @@ impl sync_runtime::application::TransferHost for Run {
     ) {
         self.open_pull(store, policy, socket, activity)
     }
-    fn upload_limits(&self, socket: &Socket) -> (u64, Option<usize>) {
+    fn upload_workers(&self) -> Option<usize> {
         let io: &crate::push::PushHost = self.vault.as_ref();
-        (socket.file_limit(), io.workers())
+        io.workers()
     }
     async fn upload_vault(&self) -> Result<String, JsValue> {
         let io: &crate::push::PushHost = self.vault.as_ref();

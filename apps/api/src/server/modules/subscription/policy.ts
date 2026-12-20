@@ -18,7 +18,6 @@ export type SubscriptionPlanPolicy = {
 	limits: {
 		syncedVaults: number;
 		storageLimitBytes: number;
-		maxFileSizeBytes: number;
 		versionHistoryRetentionDays: number;
 	};
 	features: {
@@ -49,7 +48,6 @@ export const SUBSCRIPTION_PLAN_POLICIES = {
 		limits: {
 			syncedVaults: 1,
 			storageLimitBytes: 30 * BYTES_PER_MB,
-			maxFileSizeBytes: 3 * BYTES_PER_MB,
 			versionHistoryRetentionDays: 1,
 		},
 		features: {
@@ -64,7 +62,6 @@ export const SUBSCRIPTION_PLAN_POLICIES = {
 		limits: {
 			syncedVaults: 1,
 			storageLimitBytes: BYTES_PER_GB,
-			maxFileSizeBytes: 5 * BYTES_PER_MB,
 			versionHistoryRetentionDays: 30,
 		},
 		features: {
@@ -78,7 +75,6 @@ export const SUBSCRIPTION_PLAN_POLICIES = {
 		limits: {
 			syncedVaults: 3,
 			storageLimitBytes: 5 * BYTES_PER_GB,
-			maxFileSizeBytes: 100 * BYTES_PER_MB,
 			versionHistoryRetentionDays: 365,
 		},
 		features: { snapshots: true, storageUpgrade: false },
@@ -89,7 +85,6 @@ export const SUBSCRIPTION_PLAN_POLICIES = {
 		limits: {
 			syncedVaults: 0,
 			storageLimitBytes: 0,
-			maxFileSizeBytes: 0,
 			versionHistoryRetentionDays: 1,
 		},
 		features: {
@@ -112,7 +107,6 @@ export function applySubscriptionPlanLimitOverrides(
 		limits: {
 			syncedVaults: overrides.syncedVaults ?? policy.limits.syncedVaults,
 			storageLimitBytes: policy.limits.storageLimitBytes,
-			maxFileSizeBytes: policy.limits.maxFileSizeBytes,
 			versionHistoryRetentionDays: policy.limits.versionHistoryRetentionDays,
 		},
 	};

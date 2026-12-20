@@ -19,7 +19,6 @@ import { SqliteCoordinatorStorage } from "../../src/deploy/runtimes/bun/storage-
 
 export const DEFAULT_TEST_LIMITS: VaultStateLimits = {
 	storageLimitBytes: 1_000_000_000,
-	maxFileSizeBytes: 10_000_000,
 	versionHistoryRetentionDays: 1,
 };
 

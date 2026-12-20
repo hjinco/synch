@@ -54,24 +54,6 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       expect(mixed.find(row => row.entryId === file.entryId)).toMatchObject(clean);
     });
 
-    it("pages only size warnings in queue order after exclusions", async () => {
-      const store = await open();
-      await applyReconcileEntryUpdates(store, ["path", "early", "b", "a"].map((entryId, index) => ({
-        entryId,
-        dirty: {
-          entryId, op: "upsert", mutationId: entryId, baseRevision: 0, blobId: entryId,
-          hash: "hash", encryptedMetadata: "opaque", createdAt: Math.min(2, index),
-          status: "blocked", blockedReason: index === 0 ? "incompatible_path" : "file_too_large",
-        },
-      })));
-      const rows = await store.readEntries([
-        { sizeBlocked: { limit: 2, exclude: [] } },
-        { sizeBlocked: { limit: 1, exclude: ["early", "a"] } },
-        { pending: { limit: 1, exclude: [] } },
-      ]);
-      expect(rows.map(page => page.map(row => row.entryId))).toEqual([["early", "a"], ["b"], []]);
-    });
-
     it("keeps both sides of concurrent entry updates", async () => {
       const store = await open();
       await Promise.all([applyRemoteState(store, remote), applyLocalState(store, local)]);

@@ -21,7 +21,6 @@ const DOMAIN_STATUS: Record<string, 400 | 403 | 404 | 409 | 413 | 503 | 504 | 50
 	object_write_failed: 503,
 	storage_timeout: 504,
 	sync_state_uninitialized: 409,
-	file_too_large: 413,
 	quota_exceeded: 413,
 	blob_already_live: 409,
 	blob_size_changed: 409,

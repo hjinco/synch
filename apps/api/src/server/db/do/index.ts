@@ -142,7 +142,6 @@ export const coordinatorState = sqliteTable("coordinator_state", {
 	currentCursor: integer("current_cursor").notNull().default(0),
 	storageUsedBytes: integer("storage_used_bytes").notNull().default(0),
 	storageLimitBytes: integer("storage_limit_bytes").notNull(),
-	maxFileSizeBytes: integer("max_file_size_bytes").notNull(),
 	versionHistoryRetentionDays: integer("version_history_retention_days")
 		.notNull()
 		.default(1),
