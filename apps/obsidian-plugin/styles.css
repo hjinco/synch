@@ -551,6 +551,12 @@
   overflow-wrap: anywhere;
 }
 
+.synch-connect h2[tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--background-modifier-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-s);
+}
+
 /* Override Obsidian 1.13 modal row chrome, not other plugin settings. */
 .modal.synch-connect-modal .synch-connect .setting-item:not(.setting-item-heading) {
   border: 0;
@@ -963,6 +969,13 @@
 .synch-conflict-row-name:hover {
   color: var(--text-accent);
   text-decoration: underline;
+}
+
+.synch-conflict-row-name:focus-visible,
+.synch-conflict-refresh:focus-visible {
+  outline: 2px solid var(--background-modifier-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-s);
 }
 
 .synch-conflict-row.is-missing-original .synch-conflict-row-name {
