@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "f2ea752a-49e0-4175-ae9e-f37a9d733e69",
+  "id": "e49bd8cd-8dc4-4df6-ac9b-96c9941cddc5",
   "prevId": "afc9ba8f-a9ba-4c75-ac10-f72dfa41f5b3",
   "tables": {
     "blobs": {
@@ -135,7 +135,8 @@
             "io_until",
             "blob_id"
           ],
-          "isUnique": false
+          "isUnique": false,
+          "where": "\"blobs\".\"state\" = 'pending_delete' AND \"blobs\".\"io_until\" IS NULL"
         },
         "idx_blobs_state_kind_uploaded": {
           "name": "idx_blobs_state_kind_uploaded",

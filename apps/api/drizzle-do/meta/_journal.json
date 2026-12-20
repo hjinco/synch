@@ -96,7 +96,7 @@
     {
       "idx": 13,
       "version": "6",
-      "when": 1797802063695,
+      "when": 1797804725667,
       "tag": "0013_health_snapshot_covering_indexes",
       "breakpoints": true
     }

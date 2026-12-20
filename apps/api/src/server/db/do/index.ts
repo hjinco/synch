@@ -135,12 +135,9 @@ export const blobs = sqliteTable(
 		index("idx_blobs_pending_io").on(table.ioUntil, table.blobId)
 			.where(sql`${table.ioUntil} IS NOT NULL`),
 		index("idx_blobs_state_delete_after").on(table.state, table.deleteAfter),
-		index("idx_blobs_state_delete_after_cov").on(
-			table.state,
-			table.deleteAfter,
-			table.ioUntil,
-			table.blobId,
-		),
+		index("idx_blobs_state_delete_after_cov")
+			.on(table.state, table.deleteAfter, table.ioUntil, table.blobId)
+			.where(sql`${table.state} = 'pending_delete' AND ${table.ioUntil} IS NULL`),
 		index("idx_blobs_state_kind_uploaded").on(
 			table.state,
 			table.kind,
