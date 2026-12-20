@@ -11,6 +11,7 @@
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-border: var(--border);
+  --color-control-border: var(--control-border);
   --color-accent: var(--hover);
   --color-destructive: var(--destructive);
 }
@@ -22,6 +23,7 @@
   --muted: rgb(255 255 255 / 0.06);
   --muted-foreground: #ababab;
   --border: rgb(255 255 255 / 0.11);
+  --control-border: rgb(255 255 255 / 0.38);
   --accent: var(--hover);
   --destructive: #ff8983;
 }

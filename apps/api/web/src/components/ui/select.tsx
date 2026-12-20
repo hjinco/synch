@@ -242,7 +242,7 @@ const triggerVariants = cva(
       variant: {
         bordered:
           // Held while its list is open: the pointer has left for the list.
-          "border border-border bg-transparent text-foreground hover:bg-hover data-[popup-open]:bg-active",
+          "border border-control-border bg-transparent text-foreground hover:bg-hover data-[popup-open]:bg-active",
         borderless:
           "border border-transparent bg-transparent text-foreground hover:bg-hover data-[popup-open]:bg-active",
       },
@@ -294,7 +294,7 @@ const SelectTrigger = forwardRef<HTMLButtonElement, SelectTriggerProps>(
             sizeClasses.gap,
             compact ? "min-w-[128px]" : "min-w-[160px]",
             shape.input,
-            error && "border-destructive/50 hover:border-destructive/50",
+            error && "border-destructive/80 hover:border-destructive/80",
             className
           )}
           {...props}
