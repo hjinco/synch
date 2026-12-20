@@ -13,6 +13,8 @@ export const zhTw = {
     "vault.usePassword": "使用我的密碼",
     "vault.accessApproved": "存取已獲核准。請設定自己的密碼以連線。",
     "vault.copyCode": "複製驗證碼",
+    "vault.codeCopied": "驗證碼已複製到剪貼簿。",
+    "vault.codeCopyFailed": "無法複製驗證碼。請選取驗證碼後手動複製。",
     "vault.checkApproval": "檢查核准",
     "vault.requestHelp": "需要新請求？",
     "vault.invitedNeedsEmpty": "受邀 vault 只能連線至空的本機 vault。請建立新的 Obsidian vault，在其中啟用 Synch 後重新連線。",

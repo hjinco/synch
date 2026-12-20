@@ -13,6 +13,8 @@ export const ja = {
     "vault.usePassword": "自分のパスワードで接続",
     "vault.accessApproved": "アクセスが承認されました。接続用のパスワードを設定してください。",
     "vault.copyCode": "コードをコピー",
+    "vault.codeCopied": "確認コードをクリップボードにコピーしました。",
+    "vault.codeCopyFailed": "確認コードをコピーできませんでした。コードを選択して手動でコピーしてください。",
     "vault.checkApproval": "承認を確認",
     "vault.requestHelp": "新しい申請が必要ですか？",
     "vault.invitedNeedsEmpty": "招待されたvaultは空のローカルvaultにのみ接続できます。新しいObsidian vaultを作成し、Synchを有効にして接続してください。",

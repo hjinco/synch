@@ -218,6 +218,10 @@
   overflow: hidden;
 }
 
+.synch-deleted-files-modal [hidden] {
+  display: none;
+}
+
 .synch-deleted-files-header,
 .synch-deleted-files-footer {
   flex: 0 0 auto;

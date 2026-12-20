@@ -199,6 +199,83 @@ describe("SynchVersionHistoryController", () => {
       text: "old body\n",
     });
   });
+
+  it("shows loading state on the active preview button, blocks duplicate requests, and restores on completion", async () => {
+    resetObsidianMocks();
+    const version1: SynchEntryVersion = {
+      versionId: "version-1", sourceRevision: 1, op: "upsert", hasBlob: true, reason: "auto", capturedAt: 1,
+    };
+    const version2: SynchEntryVersion = {
+      versionId: "version-2", sourceRevision: 2, op: "upsert", hasBlob: true, reason: "manual", capturedAt: 2,
+    };
+    let resolvePreview!: (preview: {
+      status: "text";
+      path: string;
+      reason: "auto";
+      capturedAt: number;
+      text: string;
+    }) => void;
+    const previewActiveFileVersion = vi.fn<VersionHistoryViewController["previewActiveFileVersion"]>(
+      () => new Promise((resolve) => { resolvePreview = resolve; }),
+    );
+    const view = new SynchVersionHistoryView(createLeaf("history"), {
+      listActiveFileVersions: async () => ({
+        status: "ready",
+        path: "note.md",
+        dirty: false,
+        versions: [version1, version2],
+        hasMore: false,
+        nextBefore: null,
+      }),
+      previewActiveFileVersion,
+      restoreActiveFileVersion: vi.fn<VersionHistoryViewController["restoreActiveFileVersion"]>(),
+    });
+
+    await view.onOpen();
+
+    const previewButton1 = view["previewButtons"].get(version1.versionId) as unknown as {
+      text: string;
+      disabled: boolean;
+    };
+    const previewButton2 = view["previewButtons"].get(version2.versionId) as unknown as {
+      text: string;
+      disabled: boolean;
+    };
+    expect(previewButton1.text).toBe(t("preview"));
+    expect(previewButton1.disabled).toBe(false);
+
+    const firstPreview = view["previewVersion"](version1);
+    expect(previewButton1.text).toBe(t("preview.loading"));
+    expect(previewButton1.disabled).toBe(true);
+    expect(previewButton2.text).toBe(t("preview"));
+
+    // Duplicate click on the same or another row is blocked while previewing.
+    await view["previewVersion"](version1);
+    await view["previewVersion"](version2);
+    expect(previewActiveFileVersion).toHaveBeenCalledTimes(1);
+
+    resolvePreview({
+      status: "text",
+      path: "note.md",
+      reason: "auto",
+      capturedAt: 1,
+      text: "body",
+    });
+    await firstPreview;
+
+    expect(previewButton1.text).toBe(t("preview"));
+    expect(previewButton1.disabled).toBe(false);
+
+    // Restores button label and shows notice if preview fails.
+    previewActiveFileVersion.mockRejectedValueOnce(new Error("decryption failed"));
+    await view["previewVersion"](version2);
+    expect(previewButton2.text).toBe(t("preview"));
+    expect(previewButton2.disabled).toBe(false);
+    expect(getNotices()).toContainEqual({
+      message: t("version.previewFailed", { message: "decryption failed" }),
+      timeout: undefined,
+    });
+  });
 });
 
 async function previewTextVersion(cachedRead: ReturnType<typeof vi.fn>) {

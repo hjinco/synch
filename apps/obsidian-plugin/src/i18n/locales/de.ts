@@ -13,6 +13,8 @@ export const de = {
     "vault.usePassword": "Mit meinem Passwort verbinden",
     "vault.accessApproved": "Zugriff genehmigt. Lege dein eigenes Passwort fest, um dich zu verbinden.",
     "vault.copyCode": "Code kopieren",
+    "vault.codeCopied": "Bestätigungscode in die Zwischenablage kopiert.",
+    "vault.codeCopyFailed": "Bestätigungscode konnte nicht kopiert werden. Markiere den Code und kopiere ihn manuell.",
     "vault.checkApproval": "Genehmigung prüfen",
     "vault.requestHelp": "Neue Anfrage nötig?",
     "vault.invitedNeedsEmpty": "Eingeladene Vaults können nur mit einem leeren lokalen Vault verbunden werden. Erstelle einen neuen Obsidian-Vault, aktiviere dort Synch und verbinde ihn erneut.",
