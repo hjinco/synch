@@ -17,6 +17,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 
 ## Changed
 
+- When you reopen a connected vault with sync enabled, Synch verifies your session and requests a sync token in one step while Obsidian loads the workspace. It loads vault management details when you open Synch settings.
 - Removed the descriptions under Sync diagnostics and Plugin diagnostics in settings.
 - After a restart, Synch uses the last confirmed server version to scan files and queue offline edits before reconnecting.
 - If Synch settings show a server update notice, sync still works. Follow the guide in settings to update your self-hosted server by **January 15, 2027**. Plugin releases after that date pause sync until you update the server. Local edits are preserved.
@@ -40,6 +41,7 @@ These features are available on Synch Cloud and on self-hosted servers running *
 
 ## Fixed
 
+- Synch keeps the vault connected if a proxy returns a generic 403 or 404 error when requesting a sync token.
 - If a server issue pauses sync, disconnecting the vault now lets you create or connect a vault again in settings.
 - Stopping sync now takes effect immediately, even if Obsidian cannot save the setting. You can retry saving the pause without restarting sync. Other settings can also be saved again after a failed write.
 - Synch discards delayed updates to your cursor when the active note’s sync ID changes.

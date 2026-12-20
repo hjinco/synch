@@ -22,6 +22,43 @@ describe("SyncTokenManager", () => {
     });
   });
 
+  it("prefetches before the store opens and verifies the attached local ID before reuse", async () => {
+    const getLocalVaultId = vi.fn(async () => "local-vault-1");
+    const issueSyncToken = vi.fn<SyncAccessClientLike["issueSyncToken"]>(async (_url, _token, input) => ({
+      ...input, token: "sync-token", expiresAt: 1_120,
+    }));
+    const manager = createManager({ getLocalVaultId, syncAccessClient: { issueSyncToken } });
+    const early = await manager.getTokenForActiveRemoteVault("local-vault-1");
+    expect(getLocalVaultId).not.toHaveBeenCalled();
+    expect(await manager.getTokenForActiveRemoteVault()).toBe(early);
+    expect(issueSyncToken).toHaveBeenCalledOnce();
+    getLocalVaultId.mockResolvedValue("local-vault-2");
+    expect((await manager.getTokenForActiveRemoteVault()).localVaultId).toBe("local-vault-2");
+    expect(issueSyncToken).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([{ token: " " }, { expiresAt: 999 }, { expiresAt: NaN }, { vaultId: "wrong" }, { localVaultId: "wrong" }])(
+    "refuses to verify or cache an invalid response %o", async invalid => {
+      const token = { vaultId: "vault-1", localVaultId: "local-vault-1", token: "valid", expiresAt: 1_120 };
+      const issueSyncToken = vi.fn().mockResolvedValueOnce({ ...token, ...invalid }).mockResolvedValue(token);
+      const manager = createManager({ syncAccessClient: { issueSyncToken } });
+      await expect(manager.getTokenForActiveRemoteVault("local-vault-1")).rejects.toThrow("Invalid sync token");
+      expect(await manager.getTokenForActiveRemoteVault()).toEqual(token);
+      expect(issueSyncToken).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("leaves fresh transport authorization to the server when the device clock is ahead", async () => {
+    const issueSyncToken = vi.fn<SyncAccessClientLike["issueSyncToken"]>(async (_url, _token, input) => ({
+      ...input, token: "fresh", expiresAt: 1_120,
+    }));
+    const manager = createManager({ now: () => 1_300_000, syncAccessClient: { issueSyncToken } });
+    await expect(manager.getTokenForActiveRemoteVault("local-vault-1")).rejects.toThrow("Invalid sync token");
+    expect((await manager.getTokenForActiveRemoteVault()).token).toBe("fresh");
+    expect((await manager.getTokenForActiveRemoteVault()).token).toBe("fresh");
+    expect(issueSyncToken).toHaveBeenCalledTimes(3);
+  });
+
   it("reuses a cached token before expiry", async () => {
     const issueSyncToken = vi.fn(async (): Promise<SyncTokenResponse> => ({
       token: "sync-token-1",
@@ -107,6 +144,79 @@ describe("SyncTokenManager", () => {
     manager.clear();
     await manager.getTokenForActiveRemoteVault();
 
+    expect(issueSyncToken).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["apiBaseUrl", "sessionToken"] as const)("does not reuse a token after %s changes", async key => {
+    const context = { apiBaseUrl: "https://first.example", sessionToken: "first" };
+    const issueSyncToken = vi.fn<SyncAccessClientLike["issueSyncToken"]>(async (_url, _session, input) => ({
+      ...input, token: "token", expiresAt: 1_120,
+    }));
+    const manager = createManager({
+      getApiBaseUrl: () => context.apiBaseUrl,
+      getAuthSessionToken: () => context.sessionToken,
+      syncAccessClient: { issueSyncToken },
+    });
+    await manager.getTokenForActiveRemoteVault();
+    context[key] = key === "apiBaseUrl" ? "https://second.example" : "second";
+    await manager.getTokenForActiveRemoteVault();
+    expect(issueSyncToken).toHaveBeenCalledTimes(2);
+    expect(issueSyncToken).toHaveBeenLastCalledWith(context.apiBaseUrl, context.sessionToken, expect.anything());
+  });
+
+  it("does not send a session to a server selected during the local ID read", async () => {
+    let apiBaseUrl = "https://first.example";
+    const issueSyncToken = vi.fn();
+    const manager = createManager({ getApiBaseUrl: () => apiBaseUrl, syncAccessClient: { issueSyncToken } });
+    const pending = manager.getTokenForActiveRemoteVault();
+    apiBaseUrl = "https://second.example";
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(issueSyncToken).not.toHaveBeenCalled();
+  });
+
+  it.each(["issued", "denied"])("ignores a late %s response for another account", async result => {
+    let session = "first";
+    const manager = createManager({
+      getAuthSessionToken: () => session,
+      syncAccessClient: {
+        async issueSyncToken(_url, _session, input) {
+          session = "second";
+          if (result === "denied") throw new Error("access denied");
+          return { ...input, token: "token", expiresAt: 1_120 };
+        },
+      },
+    });
+    await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("keeps the new cache when issuance finishes after a clear", async () => {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<SyncTokenResponse>();
+    const token = { vaultId: "vault-1", localVaultId: "local-vault-1", token: "fresh", expiresAt: 1_120 };
+    const issueSyncToken = vi.fn().mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    }).mockResolvedValue(token);
+    const manager = createManager({ syncAccessClient: { issueSyncToken } });
+    const original = manager.getTokenForActiveRemoteVault();
+    await started.promise;
+    manager.clear();
+    await manager.getTokenForActiveRemoteVault();
+    pending.resolve({ ...token, token: "stale" });
+    await original;
+    expect(await manager.getTokenForActiveRemoteVault()).toBe(token);
+    expect(issueSyncToken).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips a token invalidated while reading the local ID", async () => {
+    const issueSyncToken = vi.fn<SyncAccessClientLike["issueSyncToken"]>(async (_url, _session, input) => ({
+      ...input, token: "token", expiresAt: 1_120,
+    }));
+    const manager = createManager({ syncAccessClient: { issueSyncToken } });
+    const first = await manager.getTokenForActiveRemoteVault();
+    const second = manager.getTokenForActiveRemoteVault();
+    manager.clear();
+    expect(await second).not.toBe(first);
     expect(issueSyncToken).toHaveBeenCalledTimes(2);
   });
 

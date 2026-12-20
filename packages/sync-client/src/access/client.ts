@@ -1,5 +1,6 @@
 import { requestAuthenticatedJson } from "../http/authenticated-json";
 import {
+  ApiRequestError,
   stripTrailingSlash,
   type HttpClient,
 } from "@synch/sync-transport/http";
@@ -22,7 +23,14 @@ export class SyncAccessClient {
         body: input,
       });
     } catch (error) {
-      throw remoteVaultUnavailableFromApiError(error, input.vaultId) ?? error;
+      // A proxy can reject the token endpoint while the account is still valid.
+      // Only an explicit vault denial may trigger key and store removal.
+      if (error instanceof ApiRequestError &&
+          ((error.status === 403 && (error.code === "forbidden" || error.code === "vault_access_denied")) ||
+           (error.status === 404 && error.code === "not_found"))) {
+        throw remoteVaultUnavailableFromApiError(error, input.vaultId) ?? error;
+      }
+      throw error;
     }
   }
 }

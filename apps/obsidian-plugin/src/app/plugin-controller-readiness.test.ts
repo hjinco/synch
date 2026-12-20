@@ -23,7 +23,7 @@ import {
   mockOnlineReadinessRequests,
   mockRequests,
   sessionResponse,
-  bootstrapResponse,
+  syncTokenResponse,
   storedConnection,
 } from "./__tests__/readiness-helpers";
 
@@ -48,7 +48,7 @@ describe("SynchPluginController readiness reconciliation", () => {
 
   it("migrates legacy credentials before authenticating and restoring the vault", async () => {
     const plugin = await createConnectedPlugin({}, { legacySecrets: true });
-    mockOnlineReadinessRequests();
+    const request = mockOnlineReadinessRequests();
     mockStoredConnection();
     vi.spyOn(syncRuntime, "initializeStore").mockResolvedValue();
     const controller = await startPluginController(plugin);
@@ -60,12 +60,51 @@ describe("SynchPluginController readiness reconciliation", () => {
 
     await controller.ensureAutoSyncState();
 
-    expect(controller.getAuthStatusLabel()).toBe(
-      t("auth.signedIn", { name: "user@example.com" }),
-    );
+    expect(controller.getAuthStatusLabel()).toBe(t("auth.signedInDevice"));
+    expect(request).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      url: "http://127.0.0.1:8787/v1/sync/token",
+      headers: expect.objectContaining({ authorization: "Bearer stored-token" }),
+    }));
     expect(controller.getRemoteVaultStatusLabel()).toBe(
-      t("vault.loaded", { label: "Recovered" }),
+      t("vault.loaded", { label: "vault-1" }),
     );
+  });
+
+  it.each([401, 403])("retains the stored vault when HTTP %s is followed by a rejected login", async status => {
+    const plugin = await createConnectedPlugin();
+    const { initializeStore, startSync } = mockStoredVaultStartup();
+    const request = mockRequests({
+      "/v1/sync/token": () => ({ status, json: { error: status === 401 ? "unauthorized" : "forbidden" } }),
+      "/v1/auth/get-session": () => ({ status: 200, json: { user: null } }),
+    });
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      expect(request.mock.calls.map(([input]) => new URL((input as { url: string }).url).pathname))
+        .toEqual(["/v1/sync/token", "/v1/auth/get-session"]);
+      expect(controller.getAuthReadiness().state).toBe("rejected");
+      expect(controller.hasConnectedRemoteVault()).toBe(true);
+      expect(await readStoredRemoteVaultKeySecret(plugin)).not.toBeNull();
+      expect(initializeStore).not.toHaveBeenCalled();
+      expect(startSync).not.toHaveBeenCalled();
+    } finally { await controller.stop(); }
+  });
+
+  it("falls back to session lookup and retries the token after a transient failure", async () => {
+    const plugin = await createConnectedPlugin();
+    mockStoredVaultStartup();
+    vi.spyOn(syncRuntime, "readLocalVaultId").mockResolvedValue("local-vault-1");
+    const issue = vi.fn().mockReturnValueOnce({ status: 401, json: { error: "unauthorized" } })
+      .mockReturnValue(syncTokenResponse());
+    mockRequests({ "/v1/sync/token": issue, "/v1/auth/get-session": sessionResponse });
+    const controller = await startPluginController(plugin);
+    try {
+      expect(controller.getAuthReadiness().state).toBe("verified");
+      await controller.ensureAutoSyncState();
+      expect((await controller.getSyncTokenForActiveRemoteVault()).token).toBe("sync-token");
+      expect(issue).toHaveBeenCalledTimes(2);
+    } finally { await controller.stop(); }
   });
 
   it("keeps a restored history pane offline while paused and loads it when sync is enabled", async () => {
@@ -77,8 +116,9 @@ describe("SynchPluginController readiness reconciliation", () => {
       vault: { configDir: ".obsidian", getFiles: () => [file] },
     });
     const store = await createDexieSyncStore(plugin);
+    const localVaultId = await store.readLocalVaultId();
     try {
-      await store.writeSyncConnection({ ...storedConnection(), localVaultId: await store.readLocalVaultId() });
+      await store.writeSyncConnection({ ...storedConnection(), localVaultId });
       await store.upsertEntry({
         entryId: "entry-1", path: file.path, revision: 1, blobId: "blob", hash: "hash",
         deleted: false, localMtime: 1, localSize: 2, updatedAt: 1,
@@ -86,7 +126,7 @@ describe("SynchPluginController readiness reconciliation", () => {
     } finally {
       await store.close();
     }
-    mockOnlineReadinessRequests();
+    mockOnlineReadinessRequests(localVaultId);
     const pageRequested = Promise.withResolvers<void>();
     const sendPage = Promise.withResolvers<void>();
     const openSocket = vi.fn();
@@ -194,9 +234,8 @@ describe("SynchPluginController readiness reconciliation", () => {
     );
     expect(controller.getAuthStatusLabel()).toContain("user@example.com");
     expect(controller.getRemoteVaultStatusLabel()).toBe(
-      t("vault.loaded", { label: "Recovered" }),
+      t("vault.loaded", { label: "vault-1" }),
     );
-    expect(controller.getRemoteVaultStatusLabel()).toContain("Recovered");
     expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(stopAutoSyncAndMarkPaused).toHaveBeenCalledTimes(1);
     expect(startSync).not.toHaveBeenCalled();
@@ -220,7 +259,7 @@ describe("SynchPluginController readiness reconciliation", () => {
     let offline = true;
     const plugin = await createConnectedPlugin();
     mockRequests(
-      { "/v1/auth/get-session": sessionResponse, "/v1/vaults/vault-1/bootstrap": bootstrapResponse },
+      { "/v1/auth/get-session": sessionResponse },
       () => offline,
     );
     const { initializeStore, startSync } = mockStoredVaultStartup();
@@ -237,9 +276,8 @@ describe("SynchPluginController readiness reconciliation", () => {
     );
     expect(controller.getAuthStatusLabel()).toContain("user@example.com");
     expect(controller.getRemoteVaultStatusLabel()).toBe(
-      t("vault.loaded", { label: "Recovered" }),
+      t("vault.loaded", { label: "vault-1" }),
     );
-    expect(controller.getRemoteVaultStatusLabel()).toContain("Recovered");
     expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(startSync).toHaveBeenCalledTimes(1);
   });
@@ -265,8 +303,7 @@ describe("SynchPluginController readiness reconciliation", () => {
     const events: string[] = [];
     const plugin = await createConnectedPlugin();
     mockRequests({
-      "/v1/auth/get-session": sessionResponse,
-      "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
+      "/v1/sync/token": syncTokenResponse,
       "/v1/auth/sign-out": () => {
         events.push("sign-out");
         return { status: 200, json: {} };
@@ -288,37 +325,84 @@ describe("SynchPluginController readiness reconciliation", () => {
     expect(controller.hasConnectedRemoteVault()).toBe(false);
   });
 
-  it("disconnects locally when the stored remote vault is no longer available", async () => {
+  it("looks up the connected name only on demand and reuses settings data", async () => {
     const plugin = await createConnectedPlugin();
-    mockRequests({
-      "/v1/auth/get-session": sessionResponse,
-      "/v1/vaults/vault-1/bootstrap": () => ({
-        status: 404,
-        json: { error: "not_found", message: "vault not found" },
-      }),
+    const request = mockRequests({
+      "/v1/sync/token": syncTokenResponse,
+      "/v1/vaults": () => ({ status: 200, json: { vaults: [
+        { id: "other", name: "Other", organizationId: "personal" },
+        { id: "vault-1", name: "Work", organizationId: "team" },
+      ] } }),
+      "/v1/organizations": () => ({ status: 200, json: { organizations: [{ id: "team", role: "admin" }] } }),
     });
-    mockStoredConnection();
-    const resetLocalSyncState = vi.spyOn(syncRuntime, "resetLocalSyncState").mockResolvedValue();
-    const startSync = vi.spyOn(syncRuntime, "ensureAutoSyncState").mockResolvedValue();
+    mockStoredVaultStartup();
     const controller = await startPluginController(plugin);
-    await controller.ensureAutoSyncState();
+    try {
+      await controller.ensureAutoSyncState();
+      expect(request).toHaveBeenCalledOnce();
+      await controller.showRemoteVaultStatus();
+      expect(getNotices().at(-1)?.message).toBe(t("vault.loaded", { label: "Work" }));
+      expect(request).toHaveBeenCalledTimes(2);
+      await controller.ensureOrganizationRoleCheck();
+      expect(controller.getOrganizationRole()).toBe("admin");
+      request.mockClear();
+      await controller.showRemoteVaultStatus();
+      expect(request).not.toHaveBeenCalled();
+      expect(getNotices().at(-1)?.message).toBe(t("vault.loaded", { label: "Work" }));
+    } finally {
+      await controller.stop();
+    }
+  });
 
-    expect(controller.hasConnectedRemoteVault()).toBe(false);
-    expect(controller.getRemoteVaultStatusLabel()).toBe(t("vault.notConfigured"));
-    expect(controller.getSyncState()).toBe("not_ready");
-    expect(resetLocalSyncState).toHaveBeenCalledTimes(1);
-    expect(startSync).not.toHaveBeenCalled();
-    expect(getNotices()).toContainEqual({
-      message: t("vault.remoteRemoved"),
-      timeout: undefined,
+  it("keeps the saved connection when the status lookup fails", async () => {
+    const plugin = await createConnectedPlugin();
+    mockStoredVaultStartup();
+    mockRequests({
+      "/v1/sync/token": syncTokenResponse,
+      "/v1/vaults": () => ({ status: 403, json: { error: "forbidden" } }),
     });
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      await controller.showRemoteVaultStatus();
+      expect(getNotices().at(-1)?.message).toBe(t("vault.loaded", { label: "vault-1" }));
+      expect(controller.hasConnectedRemoteVault()).toBe(true);
+      expect(await readStoredRemoteVaultKeySecret(plugin)).not.toBeNull();
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it("ignores a vault name returned after disconnect", async () => {
+    const plugin = await createConnectedPlugin();
+    mockStoredVaultStartup();
+    vi.spyOn(syncRuntime, "detachLocalVaultFromServer").mockResolvedValue();
+    vi.spyOn(syncRuntime, "resetLocalSyncState").mockResolvedValue();
+    const reply = Promise.withResolvers<unknown>();
+    const started = Promise.withResolvers<void>();
+    mockRequests({
+      "/v1/sync/token": syncTokenResponse,
+      "/v1/vaults": () => { started.resolve(); return reply.promise; },
+    });
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      const pending = controller.showRemoteVaultStatus();
+      await started.promise;
+      await controller.disconnectRemoteVault();
+      const notices = [...getNotices()];
+      reply.resolve({ status: 200, json: { vaults: [{ id: "vault-1", name: "Old" }] } });
+      await pending;
+      expect(getNotices()).toEqual(notices);
+    } finally {
+      await controller.stop();
+    }
   });
 
   it("disconnects locally when sync token issuance can no longer access the active vault", async () => {
     const plugin = await createConnectedPlugin();
     mockRequests({
       "/v1/auth/get-session": sessionResponse,
-      "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
       "/v1/sync/token": () => ({ status: 403, json: { error: "forbidden", message: "vault access denied" } }),
     });
     mockStoredConnection();
@@ -328,9 +412,8 @@ describe("SynchPluginController readiness reconciliation", () => {
     const resetLocalSyncState = vi.spyOn(syncRuntime, "resetLocalSyncState").mockResolvedValue();
     const controller = await startPluginController(plugin);
     await controller.ensureAutoSyncState();
-    await expect(controller.getSyncTokenForActiveRemoteVault()).rejects.toThrow(
-      "vault access denied",
-    );
+    expect(syncRuntime.initializeStore).not.toHaveBeenCalled();
+    expect(syncRuntime.ensureAutoSyncState).not.toHaveBeenCalled();
 
     expect(controller.hasConnectedRemoteVault()).toBe(false);
     expect(controller.getSyncState()).toBe("not_ready");

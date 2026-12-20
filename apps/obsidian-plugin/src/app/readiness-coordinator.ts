@@ -201,14 +201,7 @@ export class SynchReadinessCoordinator {
   private async restoreAndOpenStore(signal: AbortSignal): Promise<boolean> {
     const { remoteVaultManager, syncController, sessionStore } = this.deps;
     if (signal.aborted) return false;
-    try {
-      await remoteVaultManager.restoreStoredSessionIfNeeded(signal);
-    } catch (error) {
-      if (signal.aborted) return false;
-      if (!isRemoteVaultUnavailableError(error)) throw error;
-      await this.disconnectUnavailableRemoteVault(error);
-      return false;
-    }
+    remoteVaultManager.restoreStoredSessionIfNeeded();
     const vaultId = remoteVaultManager.getRemoteVaultId();
     if (signal.aborted || !vaultId) return false;
 

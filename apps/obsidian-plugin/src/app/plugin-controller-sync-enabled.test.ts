@@ -18,7 +18,6 @@ import {
   mockOnlineReadinessRequests,
   mockRequests,
   sessionResponse,
-  bootstrapResponse,
 } from "./__tests__/readiness-helpers";
 
 const controllerPrototype = SyncController.prototype;
@@ -49,14 +48,13 @@ describe("SynchPluginController sync enabled setting", () => {
     vi.spyOn(controllerPrototype, "initializeStore").mockResolvedValue();
     const request = mockRequests({
       "/v1/auth/get-session": sessionResponse,
-      "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
     });
     const controller = await startPluginController(plugin);
     try {
       await controller.ensureAutoSyncState();
       expect(controller.getServerCompatibilityStatus()).toEqual({ state: "idle" });
       expect(request.mock.calls.map(([input]) => new URL((input as { url: string }).url).pathname))
-        .toEqual(["/v1/auth/get-session", "/v1/vaults/vault-1/bootstrap"]);
+        .toEqual(["/v1/auth/get-session"]);
     } finally {
       await controller.stop();
     }
@@ -85,6 +83,47 @@ describe("SynchPluginController sync enabled setting", () => {
     expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({
       syncEnabled: true,
     });
+  });
+
+  it("disconnects a revoked paused vault when resume checks access", async () => {
+    const plugin = await createConnectedPlugin({ syncEnabled: false });
+    mockStoredConnection();
+    vi.spyOn(controllerPrototype, "initializeStore").mockResolvedValue();
+    vi.spyOn(controllerPrototype, "resetLocalSyncState").mockResolvedValue();
+    mockRequests({
+      "/v1/auth/get-session": sessionResponse,
+      "/v1/sync/token": () => ({ status: 403, json: { error: "forbidden" } }),
+    });
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      await controller.setSyncEnabled(true);
+      expect(controller.hasConnectedRemoteVault()).toBe(false);
+      expect(controller.isSyncEnabled()).toBe(false);
+      expect(await readStoredRemoteVaultKeySecret(plugin)).toBeNull();
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it.each([403, 404])("preserves the paused connection on a proxy HTTP %s during resume", async status => {
+    const plugin = await createConnectedPlugin({ syncEnabled: false });
+    mockStoredConnection();
+    vi.spyOn(controllerPrototype, "initializeStore").mockResolvedValue();
+    const reset = vi.spyOn(controllerPrototype, "resetLocalSyncState").mockResolvedValue();
+    mockRequests({
+      "/v1/auth/get-session": sessionResponse,
+      "/v1/sync/token": () => ({ status, text: "<html>Proxy error</html>" }),
+    });
+    const controller = await startPluginController(plugin);
+    try {
+      await controller.ensureAutoSyncState();
+      await controller.setSyncEnabled(true);
+      expect(controller.isSyncEnabled()).toBe(false);
+      expect(controller.hasConnectedRemoteVault()).toBe(true);
+      expect(await readStoredRemoteVaultKeySecret(plugin)).not.toBeNull();
+      expect(reset).not.toHaveBeenCalled();
+    } finally { await controller.stop(); }
   });
 
   it("keeps sync disabled and preserves the vault when server resume fails", async () => {

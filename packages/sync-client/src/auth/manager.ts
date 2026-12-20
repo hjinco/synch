@@ -49,16 +49,34 @@ export class AuthManager {
     this.authClient = deps.authClient;
   }
 
-  async initialize(): Promise<void> {
+  // A successful authenticated request can verify a saved session before its
+  // display name is needed. A rejected request may only concern the resource.
+  async initialize(verifySession?: () => Promise<void>, signal?: AbortSignal): Promise<void> {
     this.authSessionToken = await this.deps.sessionTokenStore.read();
-    if (this.status.state === "signed_in") {
-      this.status = { state: "not_signed_in" };
-    }
-    if (!this.authSessionToken) {
-      return;
-    }
+    this.status = { state: "not_signed_in" };
+    if (!this.authSessionToken || signal?.aborted) return;
 
+    if (verifySession && !detectOffline(this.deps.isOffline)) {
+      const token = this.authSessionToken;
+      try {
+        await verifySession();
+        if (!signal?.aborted && token === this.authSessionToken) {
+          this.status = { state: "signed_in", displayName: "" };
+        }
+        return;
+      } catch (error) {
+        if (signal?.aborted || token !== this.authSessionToken) return;
+        if (isOfflineLikeError(error, this.deps.isOffline)) {
+          this.status = { state: "pending_network" };
+          return;
+        }
+      }
+    }
     await this.refreshReadiness();
+  }
+
+  async ensureDisplayName(): Promise<void> {
+    if (this.status.state === "signed_in" && !this.status.displayName) await this.refreshIdentity();
   }
 
   getAuthSessionToken(): string {
@@ -279,25 +297,40 @@ export class AuthManager {
     });
   }
 
-  private async refreshIdentity(): Promise<void> {
-    try {
-      const session = await this.authClient.getAuthenticatedUser(
-        this.deps.getApiBaseUrl(),
-        this.authSessionToken,
-      );
-      if (!session) {
-        this.status = { state: "needs_relogin" };
-        return;
-      }
+  // Manual sync and an online event can both retry the same startup check.
+  private identityRequest?: { status: AuthStatus; done: Promise<void> };
 
-      this.applyVerifiedSession(session);
+  private async refreshIdentity(): Promise<void> {
+    const status = this.status;
+    if (this.identityRequest?.status === status) return this.identityRequest.done;
+    const done = this.loadIdentity(status);
+    this.identityRequest = { status, done };
+    try {
+      await done;
+    } finally {
+      if (this.identityRequest?.done === done) this.identityRequest = undefined;
+    }
+  }
+
+  private async loadIdentity(status: AuthStatus): Promise<void> {
+    const displayOnly = status.state === "signed_in";
+    let session: AuthenticatedUserSession | null;
+    try {
+      session = await this.authClient.getAuthenticatedUser(this.deps.getApiBaseUrl(), this.authSessionToken);
     } catch (error) {
+      if (status !== this.status || displayOnly) return;
       this.status = isOfflineLikeError(error, this.deps.isOffline)
         ? { state: "pending_network" }
         : { state: "needs_relogin" };
-    } finally {
       this.deps.refreshUi();
+      return;
     }
+    if (status !== this.status) return;
+    // A display-only lookup must not change readiness or trigger empty-name render loops.
+    if (displayOnly && !session?.email && !session?.name) return;
+    if (session) this.applyVerifiedSession(session);
+    else this.status = { state: "needs_relogin" };
+    this.deps.refreshUi();
   }
 
   private applyVerifiedSession(session: AuthenticatedUserSession): void {

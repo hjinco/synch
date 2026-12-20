@@ -1,10 +1,10 @@
-import { Notice, type Plugin } from "obsidian";
+import type { Plugin } from "obsidian";
 
 import { t } from "../i18n";
 
 export interface SynchCommandController {
-  getAuthStatusLabel(): string;
-  getRemoteVaultStatusLabel(): string;
+  showAuthStatus(): Promise<void>;
+  showRemoteVaultStatus(): Promise<void>;
   beginDeviceLogin(): Promise<void>;
   signOutDevice(): Promise<void>;
   createRemoteVaultFromPrompt(): Promise<void>;
@@ -27,12 +27,12 @@ export function registerSynchCommands(
   plugin.addCommand({
     id: "show-auth-status",
     name: t("auth.showStatus"),
-    callback: () => { new Notice(controller.getAuthStatusLabel()); },
+    callback: () => controller.showAuthStatus(),
   });
   plugin.addCommand({
     id: "show-vault-status",
     name: t("vault.showStatus"),
-    callback: () => { new Notice(controller.getRemoteVaultStatusLabel()); },
+    callback: () => controller.showRemoteVaultStatus(),
   });
   plugin.addCommand({
     id: "open-version-history",

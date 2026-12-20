@@ -45,6 +45,59 @@ describe("AuthManager", () => {
     expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: "user@example.com" });
   });
 
+  it("does not start verification with no stored session or an offline device", async () => {
+    const verify = vi.fn(async () => {});
+    const getAuthenticatedUser = vi.fn(async () => testUser);
+    const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser }, isOffline: () => true });
+    await manager.initialize(verify);
+    expect(manager.getReadiness().state).toBe("anonymous");
+    await sessionTokenStore.write("stored-token");
+    await manager.initialize(verify);
+    expect(manager.getReadiness().state).toBe("pending_network");
+    expect(verify).not.toHaveBeenCalled();
+    expect(getAuthenticatedUser).not.toHaveBeenCalled();
+  });
+
+  it("verifies once and ignores a delayed display name after sign-out", async () => {
+    await sessionTokenStore.write("stored-token");
+    const pending = Promise.withResolvers<typeof testUser>();
+    const getAuthenticatedUser = vi.fn(() => pending.promise);
+    const manager = createManager({
+      sessionTokenStore, authClient: { getAuthenticatedUser, signOut: async () => {} },
+    });
+    const verify = vi.fn(async () => {});
+    await manager.initialize(verify);
+    await manager.refreshReadiness();
+    expect(manager.getReadiness().state).toBe("verified");
+    expect(verify).toHaveBeenCalledOnce();
+    expect(getAuthenticatedUser).not.toHaveBeenCalled();
+    const requests = [manager.ensureDisplayName(), manager.ensureDisplayName()];
+    expect(getAuthenticatedUser).toHaveBeenCalledOnce();
+    await manager.signOutDevice();
+    pending.resolve(testUser);
+    await Promise.all(requests);
+    expect(manager.getReadiness().state).toBe("anonymous");
+    expect(manager.getAuthStatus()).toEqual({ state: "not_signed_in" });
+  });
+
+  it("keeps a verified session when the optional display lookup fails", async () => {
+    await sessionTokenStore.write("stored-token");
+    const getAuthenticatedUser = vi.fn(async () => { throw new Error("Failed to fetch"); });
+    const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
+    await manager.initialize(async () => {});
+    await manager.ensureDisplayName();
+    expect(manager.getAuthStatus()).toEqual({ state: "signed_in", displayName: "" });
+  });
+
+  it("does not start a second lookup after a network failure", async () => {
+    await sessionTokenStore.write("stored-token");
+    const getAuthenticatedUser = vi.fn(async () => testUser);
+    const manager = createManager({ sessionTokenStore, authClient: { getAuthenticatedUser } });
+    await manager.initialize(async () => { throw new Error("Failed to fetch"); });
+    expect(manager.getReadiness().state).toBe("pending_network");
+    expect(getAuthenticatedUser).not.toHaveBeenCalled();
+  });
+
   it("keeps a stored token and asks for sign-in again when the server does not return a session", async () => {
     await sessionTokenStore.write("stale-token");
     const manager = createManager({
@@ -113,6 +166,22 @@ describe("AuthManager", () => {
     expect(getAuthenticatedUser).not.toHaveBeenCalled();
     expect(manager.getReadiness()).toEqual({ state: "pending_network", token: "offline-token" });
     expect(manager.getAuthStatus()).toEqual({ state: "pending_network" });
+  });
+
+  it("shares reconnect and manual session checks and ignores completion after sign-out", async () => {
+    await sessionTokenStore.write("saved");
+    const reply = Promise.withResolvers<typeof testUser>();
+    const getAuthenticatedUser = vi.fn(() => reply.promise);
+    const manager = createManager({
+      sessionTokenStore, authClient: { getAuthenticatedUser, signOut: async () => {} },
+    });
+    await manager.initialize(async () => { throw new Error("Failed to fetch"); });
+    const pending = Promise.all([manager.refreshReadiness(), manager.refreshReadiness()]);
+    expect(getAuthenticatedUser).toHaveBeenCalledOnce();
+    await manager.signOutDevice();
+    reply.resolve(testUser);
+    expect(await pending).toEqual([{ state: "anonymous" }, { state: "anonymous" }]);
+    expect(manager.hasAuthenticatedSession()).toBe(false);
   });
 
   it("verifies a pending offline token when readiness refresh succeeds", async () => {

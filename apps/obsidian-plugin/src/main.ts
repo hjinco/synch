@@ -79,6 +79,9 @@ export default class SynchPlugin extends Plugin {
     await controller.initialize(layoutReady);
     if (this.controller !== controller) return;
 
+    // Record connectivity changes even while the layout and authentication are pending.
+    this.registerDomEvent(window, "online", () => controller.queueAutoSyncResume());
+
     if (controller.isSyncEnabled() && controller.hasConnectedRemoteVault() && controller.getSyncState() !== "update_required") {
       this.startupSyncNotice = new Notice(t("sync.state.syncing"), 0);
       const spinner = this.startupSyncNotice.messageEl.createSpan({ cls: "synch-sync-spinner", prepend: true });
@@ -136,7 +139,7 @@ export default class SynchPlugin extends Plugin {
       if (!await controller.waitForStartup()) return;
       registerSynchAccountCommands(this, controller);
       this.registerConnectivityEvents(controller);
-      await controller.ensureAutoSyncState();
+      await controller.startInitialSync();
       // Realtime startup can return while the opening remote pull is still running.
       if (this.controller === controller && this.startupSyncNotice) {
         this.waitingForStartupTransfer = this.hasActiveStartupTransfer(controller);
@@ -177,7 +180,6 @@ export default class SynchPlugin extends Plugin {
       controller.queueAutoSyncResume();
     };
 
-    this.registerDomEvent(window, "online", resume);
     this.registerDomEvent(window, "focus", resume);
     this.registerDomEvent(activeDocument, "visibilitychange", () => {
       if (activeDocument.visibilityState === "visible") {

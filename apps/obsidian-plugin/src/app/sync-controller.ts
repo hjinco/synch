@@ -467,6 +467,13 @@ export class SyncController {
     });
   }
 
+  async handleStartupTokenError(error: unknown): Promise<void> {
+    // Transient failures and 401s can retry through the normal transport.
+    if (isSyncPausedError(error) || isRemoteVaultUnavailableError(error)) {
+      await this.handleSyncError(error, "auto_sync_initialization");
+    }
+  }
+
   private async handleSyncError(
     error: unknown,
     phase: SyncFailurePhase,

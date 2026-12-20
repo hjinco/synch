@@ -1,13 +1,13 @@
 import { TFile } from "obsidian";
 import { afterEach, expect, it, vi } from "bun:test";
-import { createDexieSyncStore } from "../adapters/dexie-store";
+import { createDexieSyncStore, readDexieSyncStoreConnection } from "../adapters/dexie-store";
 import { readStoredRemoteVaultKeySecret } from "../adapters/remote-vault-device-storage";
 import { t } from "../i18n";
 import { SYNCH_SETTINGS_KEY } from "../settings/schema";
 import { createPeer } from "../../test/sync-peer";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { getNotices, resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
-import { bootstrapResponse, createConnectedPlugin, sessionResponse, startPluginController, storedConnection } from "./__tests__/readiness-helpers";
+import { createConnectedPlugin, sessionResponse, startPluginController, storedConnection } from "./__tests__/readiness-helpers";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -17,6 +17,7 @@ afterEach(() => {
 async function openVault(options: {
   note?: string;
   maxFileSizeBytes?: number;
+  failPauseSave?: boolean;
   tokenFailure?: { status: number; json: { error: string } };
   upload?: () => { status: number; json?: { error: string } };
 } = {}) {
@@ -48,7 +49,6 @@ async function openVault(options: {
     const path = new URL(url).pathname;
     switch (path) {
       case "/v1/auth/get-session": return sessionResponse();
-      case "/v1/vaults/vault-1/bootstrap": return bootstrapResponse();
       case "/v1/sync/token": return tokenRequests();
     }
     if (method === "PUT" && path.startsWith("/v1/vaults/vault-1/blobs/") && options.upload) return options.upload();
@@ -57,9 +57,49 @@ async function openVault(options: {
   const peer = createPeer(0, options.maxFileSizeBytes);
   const refreshUi = vi.fn();
   const emitUiEvent = vi.fn();
+  if (options.failPauseSave) vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
   const controller = await startPluginController(plugin, { refreshUi, emitUiEvent });
   return { plugin, controller, peer, tokenRequests, refreshUi, emitUiEvent };
 }
+
+it.each([403, 404])("disconnects on HTTP %s at first sync without opening a socket or changing the note", async status => {
+  const { controller, plugin, peer, tokenRequests } = await openVault({
+    note: "local edit",
+    tokenFailure: { status, json: { error: status === 403 ? "forbidden" : "not_found" } },
+  });
+  try {
+    await controller.ensureAutoSyncState();
+    expect(tokenRequests).toHaveBeenCalledOnce();
+    expect(peer.sockets).toHaveLength(0);
+    expect(controller.hasConnectedRemoteVault()).toBe(false);
+    expect(await readStoredRemoteVaultKeySecret(plugin)).toBeNull();
+    expect(await plugin.app.vault.adapter.read("note.md")).toBe("local edit");
+    expect(getNotices().map(n => n.message)).toContain(
+      t(status === 403 ? "vault.remoteAccessUnavailable" : "vault.remoteRemoved"),
+    );
+  } finally { await controller.stop(); }
+});
+
+it.each([403, 404])("keeps the key and local store on a proxy HTTP %s at startup and runtime", async status => {
+  const { controller, plugin, peer, tokenRequests } = await openVault({
+    note: "local edit", tokenFailure: { status, json: { error: "proxy_error" } },
+  });
+  try {
+    const connection = await readDexieSyncStoreConnection(plugin);
+    expect(connection?.remoteVaultId).toBe("vault-1");
+    expect(tokenRequests).toHaveBeenCalledOnce();
+    tokenRequests.mockClear();
+    await controller.ensureAutoSyncState();
+    expect(tokenRequests).toHaveBeenCalled();
+    expect(peer.sockets).toHaveLength(0);
+    expect(controller.hasConnectedRemoteVault()).toBe(true);
+    expect(await readStoredRemoteVaultKeySecret(plugin)).not.toBeNull();
+    expect(await readDexieSyncStoreConnection(plugin)).toEqual(connection);
+    expect(await plugin.app.vault.adapter.read("note.md")).toBe("local edit");
+  } finally {
+    await controller.stop();
+  }
+});
 
 it("silently persists disabled sync after the server pauses sync and keeps the vault key", async () => {
   const { controller, plugin, tokenRequests, peer } = await openVault({
@@ -68,7 +108,7 @@ it("silently persists disabled sync after the server pauses sync and keeps the v
   try {
     const key = await readStoredRemoteVaultKeySecret(plugin);
     expect(key).toBeTruthy();
-    const notices = getNotices();
+    expect(getNotices()).toEqual([]);
     await controller.ensureAutoSyncState();
     expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false });
     expect(controller.isSyncEnabled()).toBe(false);
@@ -77,19 +117,17 @@ it("silently persists disabled sync after the server pauses sync and keeps the v
     await controller.ensureAutoSyncState();
     expect(tokenRequests).not.toHaveBeenCalled();
     expect(peer.sockets).toHaveLength(0);
-    expect(getNotices()).toEqual(notices);
+    expect(getNotices()).toEqual([]);
   } finally { await controller.stop(); }
 });
 
 it("stays paused after a server pause fails to save and allows retrying the write", async () => {
   const { controller, plugin, tokenRequests, peer } = await openVault({
+    failPauseSave: true,
     tokenFailure: { status: 503, json: { error: "sync_paused" } },
   });
   try {
-    vi.spyOn(plugin, "saveData").mockRejectedValueOnce(new Error("disk full"));
     await controller.ensureAutoSyncState();
-    // The runtime reports the server pause without awaiting the settings write.
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(controller.isSyncEnabled()).toBe(false);
     expect(controller.hasUnsavedPause()).toBe(true);
     expect(getNotices().map(({ message }) => message)).toContain(t("sync.pauseSaveFailed"));
