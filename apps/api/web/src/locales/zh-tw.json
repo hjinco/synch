@@ -161,6 +161,8 @@
     "createNameLabel": "Vault 名稱",
     "createPasswordLabel": "Vault 密碼",
     "createConfirmPasswordLabel": "確認 vault 密碼",
+    "showPassword": "顯示密碼",
+    "hidePassword": "隱藏密碼",
     "createPasswordHint": "請妥善保管密碼。遺失後，須由仍持有 vault 金鑰的其他 vault 管理員批准才能復原。",
     "createConfirm": "建立 vault",
     "creating": "建立中...",

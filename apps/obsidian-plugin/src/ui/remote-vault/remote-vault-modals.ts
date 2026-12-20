@@ -7,6 +7,7 @@ import {
   type FormErrorRegion,
 } from "../accessible-form";
 import { submitOnEnter } from "../keyboard";
+import { addPasswordRevealToggle } from "./password-field";
 import type {
   CreateRemoteVaultInput,
 } from "@synch/sync-client/remote";
@@ -117,10 +118,12 @@ class CreateRemoteVaultModal extends Modal {
     });
 
     const passwordControls: HTMLInputElement[] = [];
+    let passwordInputEl!: HTMLInputElement;
     const passwordSetting = new Setting(contentEl)
       .setName(t("vault.password"))
       .setDesc(t("vault.passwordDescCreate"));
     passwordSetting.addText((text) => {
+      passwordInputEl = text.inputEl;
       passwordControls.push(text.inputEl);
       text.inputEl.type = "password";
       text.inputEl.autocomplete = "new-password";
@@ -132,11 +135,14 @@ class CreateRemoteVaultModal extends Modal {
       });
       submitOnEnter(text.inputEl, submitCreate);
     });
+    addPasswordRevealToggle(passwordSetting, passwordInputEl);
 
+    let confirmPasswordInputEl!: HTMLInputElement;
     const confirmPasswordSetting = new Setting(contentEl)
       .setName(t("vault.confirmPassword"))
       .setDesc(t("vault.confirmPasswordDesc"));
     confirmPasswordSetting.addText((text) => {
+      confirmPasswordInputEl = text.inputEl;
       passwordControls.push(text.inputEl);
       text.inputEl.type = "password";
       text.inputEl.autocomplete = "new-password";
@@ -150,6 +156,7 @@ class CreateRemoteVaultModal extends Modal {
         });
       submitOnEnter(text.inputEl, submitCreate);
     });
+    addPasswordRevealToggle(confirmPasswordSetting, confirmPasswordInputEl);
 
     passwordError = createFormErrorRegion(contentEl, {
       cls: "synch-modal-error",

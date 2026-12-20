@@ -7,6 +7,7 @@ import {
   getButtonComponents,
   getCreatedElementTexts,
   getCreatedElements,
+  getExtraButtonComponents,
   getNotices,
   getOpenModals,
   getSettings,
@@ -279,5 +280,65 @@ describe("connect vault onboarding", () => {
     await button(t("vault.copyCode")).click();
     expect(getNotices()).toHaveLength(2);
     expect(getNotices()[1]).toEqual({ message: t("vault.codeCopyFailed"), timeout: undefined });
+  });
+
+  it("toggles password visibility and ARIA state in active and enrollment password forms", async () => {
+    const { selectTeamVault, flow } = setup();
+    await selectTeamVault();
+
+    const activeInput = getTextComponents().at(-1)!;
+    const activeToggle = getExtraButtonComponents().at(-1)!;
+    expect(activeInput.inputEl.type).toBe("password");
+    expect(activeToggle.icon).toBe("eye");
+    expect(activeToggle.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+    expect(activeToggle.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.showPassword"));
+
+    await activeToggle.click();
+    expect(activeInput.inputEl.type).toBe("text");
+    expect(activeToggle.icon).toBe("eye-off");
+    expect(activeToggle.extraSettingsEl.getAttribute("aria-pressed")).toBe("true");
+    expect(activeToggle.extraSettingsEl.getAttribute("aria-label")).toBe(t("vault.hidePassword"));
+
+    await activeToggle.click();
+    expect(activeInput.inputEl.type).toBe("password");
+    expect(activeToggle.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+
+    getOpenModals().at(-1)?.close();
+    resetObsidianMocks();
+
+    const enrollment = setup("pending_key");
+    enrollment.flow.localRequest.mockResolvedValue({ status: "approved", expiresAt: Date.now() + 60_000 } as VaultKeyRequest);
+    await enrollment.selectTeamVault();
+
+    const [passwordInput, confirmInput] = getTextComponents().slice(-2);
+    const [passwordToggle, confirmToggle] = getExtraButtonComponents().slice(-2);
+    expect(passwordInput?.inputEl.type).toBe("password");
+    expect(confirmInput?.inputEl.type).toBe("password");
+    expect(passwordToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("false");
+
+    await confirmToggle?.click();
+    expect(passwordInput?.inputEl.type).toBe("password");
+    expect(confirmInput?.inputEl.type).toBe("text");
+    expect(confirmToggle?.icon).toBe("eye-off");
+    expect(confirmToggle?.extraSettingsEl.getAttribute("aria-pressed")).toBe("true");
+    expect(flow.connect).not.toHaveBeenCalled();
+  });
+
+  it("renders a primary Create vault action in the empty state and hands off on click", async () => {
+    const { flow } = setup();
+    flow.list.mockResolvedValue([]);
+    const onCreateVault = vi.fn();
+
+    const result = openConnectVaultModal(new App(), flow as unknown as ConnectVaultFlow, null, onCreateVault);
+    await tick();
+
+    expect(getCreatedElementTexts()).toContain(t("vault.noVaults"));
+    const createButton = button(t("vault.create"));
+    expect(createButton).toBeDefined();
+
+    await createButton.click();
+    expect(onCreateVault).toHaveBeenCalledOnce();
+    await expect(result).resolves.toBe(false);
   });
 });

@@ -1202,9 +1202,22 @@ button.synch-status-bar-button:focus-visible {
   margin: 0;
 }
 
-.synch-connect-field input {
+.synch-connect-field .setting-item-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: 100%;
+}
+
+.synch-connect-field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
   min-height: 40px;
+}
+
+.synch-password-toggle {
+  flex-shrink: 0;
 }
 
 .synch-connect .synch-connect-primary {
@@ -1265,6 +1278,11 @@ button.synch-status-bar-button:focus-visible {
 
 @media (pointer: coarse) {
   .synch-connect button {
+    min-height: 44px;
+  }
+
+  .synch-connect .synch-password-toggle {
+    min-width: 44px;
     min-height: 44px;
   }
 }

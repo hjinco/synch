@@ -9,18 +9,21 @@ import { submitOnEnter } from "../keyboard";
 import { LiveRegionAnnouncer } from "../live-region";
 import { focusScreenEntry, isFocusInside } from "../focus";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
+import { addPasswordRevealToggle } from "./password-field";
 
 export function openConnectVaultModal(
   app: App,
   flow: ConnectVaultFlow,
   preferredVaultId: string | null,
+  onCreateVault?: () => void,
 ): Promise<boolean> {
-  return new ConnectVaultModal(app, flow, preferredVaultId).openAndWait();
+  return new ConnectVaultModal(app, flow, preferredVaultId, onCreateVault).openAndWait();
 }
 
 export class ConnectVaultModal extends Modal {
   private resolve: ((connected: boolean) => void) | null = null;
   private connected = false;
+  private createRequested = false;
   private busy = false;
   private closed = false;
   private controls: ButtonComponent[] = [];
@@ -31,7 +34,12 @@ export class ConnectVaultModal extends Modal {
   private screenTransitionPending = false;
   private hadFocusBeforeTransition = false;
 
-  constructor(app: App, private readonly flow: ConnectVaultFlow, private readonly preferredId: string | null) {
+  constructor(
+    app: App,
+    private readonly flow: ConnectVaultFlow,
+    private readonly preferredId: string | null,
+    private readonly onCreateVault?: () => void,
+  ) {
     super(app);
   }
 
@@ -63,6 +71,9 @@ export class ConnectVaultModal extends Modal {
     this.announcer?.destroy();
     this.announcer = null;
     this.contentEl.empty();
+    if (this.createRequested) {
+      this.onCreateVault?.();
+    }
     this.resolve?.(this.connected);
     this.resolve = null;
   }
@@ -84,7 +95,7 @@ export class ConnectVaultModal extends Modal {
     return control;
   }
 
-  private primary(label: string, action: () => Promise<void>): ButtonComponent {
+  private primary(label: string, action: () => Promise<void> | void): ButtonComponent {
     return this.addButton(this.row("synch-connect-primary"), label, action, true);
   }
 
@@ -134,7 +145,7 @@ export class ConnectVaultModal extends Modal {
       if (button) button.buttonEl.ariaBusy = "false";
       this.busy = false;
       this.controls.forEach((button) => { button.setDisabled(false); });
-      if (this.connected) {
+      if (this.connected || this.createRequested) {
         this.close();
       } else if (!this.closed) {
         this.finishScreenTransition();
@@ -184,7 +195,14 @@ export class ConnectVaultModal extends Modal {
         arrow.setAttribute("aria-hidden", "true");
       }
     }
-    if (!items.length) this.bodyEl.createEl("p", { text: t("vault.noVaults"), cls: "synch-connect-hint" });
+    if (!items.length) {
+      this.bodyEl.createEl("p", { text: t("vault.noVaults"), cls: "synch-connect-hint" });
+      if (this.onCreateVault) {
+        this.primary(t("vault.create"), () => {
+          this.createRequested = true;
+        });
+      }
+    }
     if (!this.busy) {
       this.finishScreenTransition();
     }
@@ -287,25 +305,31 @@ export class ConnectVaultModal extends Modal {
       await this.flow.connect(vaultId, password, enrollment ? confirmation : undefined);
       this.connected = true;
     };
+    let passwordInputEl!: HTMLInputElement;
     const passwordRow = this.row("synch-connect-field")
       .setName(t(enrollment ? "sharing.setPassword" : "vault.password"));
     passwordRow.addText((text) => {
+      passwordInputEl = text.inputEl;
       text.inputEl.type = "password";
       text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
       labelSettingControl(passwordRow, text.inputEl);
       text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
       submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
     });
+    addPasswordRevealToggle(passwordRow, passwordInputEl);
     if (enrollment) {
+      let confirmInputEl!: HTMLInputElement;
       const confirmRow = this.row("synch-connect-field")
         .setName(t("vault.confirmPassword"));
       confirmRow.addText((text) => {
+        confirmInputEl = text.inputEl;
         text.inputEl.type = "password";
         text.inputEl.autocomplete = "new-password";
         labelSettingControl(confirmRow, text.inputEl);
         text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => { confirmation = value; });
         submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
       });
+      addPasswordRevealToggle(confirmRow, confirmInputEl);
     }
     submitButton = this.primary(t(enrollment ? "vault.saveAndConnect" : "vault.connect"), submit);
   }

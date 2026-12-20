@@ -161,6 +161,8 @@
     "createNameLabel": "Vault-Name",
     "createPasswordLabel": "Vault-Passwort",
     "createConfirmPasswordLabel": "Vault-Passwort (Bestätigung)",
+    "showPassword": "Passwort anzeigen",
+    "hidePassword": "Passwort ausblenden",
     "createPasswordHint": "Bewahre dieses Passwort sicher auf. Bei Verlust muss ein anderer Vault-Administrator, der den Vault-Schlüssel noch besitzt, die Wiederherstellung genehmigen.",
     "createConfirm": "Vault erstellen",
     "creating": "Wird erstellt...",
