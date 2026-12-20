@@ -181,7 +181,7 @@ impl<H: Host, T: Tables<Error: Into<H::Error>>, S: PullStore<Error = H::Error>> 
             content_ref: old.v3.as_ref().and_then(|v| v.content_ref),
         };
         Ok(matches!(
-            Box::pin(self.resolve_inner(
+            Box::pin(self.plan_and_apply(
                 state.clone(),
                 revision,
                 old.clone(),

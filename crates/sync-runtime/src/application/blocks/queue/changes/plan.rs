@@ -1,6 +1,7 @@
 //! Decide what happens to the entry before reserving content or locking paths.
 //! A name and the bytes stored under it can change independently.
-use super::*;
+use super::{Action, Incoming, dispatch, pricing, revision};
+use sync_vault_store::{RemoteRow, StateRow};
 
 pub(super) enum Plan {
     Finish(Action),
@@ -150,4 +151,20 @@ pub(super) fn plan_change(
         ));
     }
     Ok(Plan::Move)
+}
+
+impl Plan {
+    /// If only this device renamed the file, install at its chosen name
+    /// and queue a rename of the authenticated revision.
+    pub(super) fn keeps_local_name(&self, base: &str, source: &str, target: &str) -> bool {
+        matches!(self, Self::KeepName | Self::ReplaceMoved) && base == target && source != base
+    }
+
+    pub(super) fn replaces_content(&self, deleted: bool) -> bool {
+        !deleted
+            && matches!(
+                self,
+                Self::Conflict(_) | Self::ReplaceMoved | Self::Acknowledge { same: false }
+            )
+    }
 }

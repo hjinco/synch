@@ -229,6 +229,100 @@ fn same_destination_conflict_replays_after_the_remote_copy_is_visible() {
 }
 
 #[test]
+fn cancelling_a_conflict_after_publication_releases_every_path_and_reservation() {
+    use futures_util::FutureExt;
+
+    let (a, b) = pair();
+    a.change(Some((TO, b"theirs")));
+    assert_eq!(push(&a), 1);
+    b.change(Some((TO, b"mine")));
+    let copy = b
+        .state()
+        .conflict_path_for(a.state().remote.as_ref().unwrap())
+        .unwrap();
+    let locked = |path: &str| {
+        let resources = Resources {
+            entries: vec![],
+            paths: vec![path.to_owned()],
+        };
+        b.0.coordinator
+            .acquire(&resources, &[])
+            .now_or_never()
+            .is_none()
+    };
+    b.0.tables.faults.pause(Point::BeforeEntryCommit, 2);
+    let queue = b.queue();
+    b.0.server.page(34, true);
+    let mut work = Box::pin(queue.pull(None));
+    assert!(work.as_mut().now_or_never().is_none());
+    b.0.tables.faults.assert_paused(Point::BeforeEntryCommit);
+    assert_eq!(b.writer().files.borrow()[TO], b"theirs");
+    assert_eq!(b.writer().files.borrow()[&copy], b"mine");
+    for path in [PATH, TO, &copy] {
+        assert!(b.0.events.contains(path));
+        assert!(locked(path));
+    }
+    assert!(!locked(OTHER));
+    drop(work);
+    b.0.tables.faults.resume();
+    assert!(b.0.events.is_empty());
+    assert_eq!(b.budget().usage().reserved, 0.);
+    for path in [PATH, TO, &copy] {
+        assert!(!locked(path));
+    }
+    assert_eq!(b.0.cursor.get(), 33);
+    pull(&b).unwrap();
+    assert_eq!(b.0.cursor.get(), 34);
+    assert_eq!(b.writer().files.borrow().len(), 2);
+    assert_eq!(b.writer().files.borrow()[TO], b"theirs");
+    assert_eq!(b.writer().files.borrow()[&copy], b"mine");
+    assert_eq!(push(&b), 1);
+}
+
+#[test]
+fn cancelling_a_rename_over_a_local_deletion_keeps_the_journal_and_vacancy() {
+    use futures_util::FutureExt;
+
+    let (a, b) = pair();
+    b.change(None);
+    a.change(Some((TO, b"replacement")));
+    assert_eq!(push(&a), 1);
+    // The incoming bytes have been verified, but the replacement has not
+    // been published. Cancellation must preserve both sides of the journal.
+    b.0.tables.faults.pause(Point::EntryStored, 1);
+    b.0.server.page(34, true);
+    let queue = b.queue();
+    let mut work = Box::pin(queue.pull(None));
+    assert!(work.as_mut().now_or_never().is_none());
+    b.0.tables.faults.assert_paused(Point::EntryStored);
+    assert!(b.0.events.contains(PATH) && b.0.events.contains(TO));
+    assert!(b.budget().usage().reserved > 0.);
+    assert!(b.writer().files.borrow().is_empty());
+    let journal = b.state();
+    assert_eq!(journal.base.revision, 1);
+    assert_eq!(journal.remote.as_ref().unwrap().revision, 2);
+    assert_eq!(journal.dirty.as_ref().unwrap().op, Operation::Delete);
+    drop(work);
+    b.0.tables.faults.resume();
+    assert!(b.0.events.is_empty());
+    assert_eq!(b.budget().usage().reserved, 0.);
+
+    let next = stale::restart(&b);
+    next.write_at(TO, b"new occupant");
+    pull(&next).unwrap();
+    assert_eq!(next.writer().files.borrow()[TO], b"new occupant");
+    assert_eq!(next.state(), journal);
+    assert_eq!(next.0.cursor.get(), 33);
+    next.writer().files.borrow_mut().remove(TO);
+    pull(&next).unwrap();
+    assert_eq!(next.writer().files.borrow()[TO], b"replacement");
+    assert!(!next.writer().files.borrow().contains_key(PATH));
+    assert_eq!(next.state().base.path.as_deref(), Some(TO));
+    assert_eq!(next.0.cursor.get(), 34);
+    assert!(next.state().dirty.is_none());
+}
+
+#[test]
 fn a_late_occupant_is_neither_replaced_nor_uploaded_as_a_second_owner() {
     use futures_util::FutureExt;
     let (a, b) = pair();
