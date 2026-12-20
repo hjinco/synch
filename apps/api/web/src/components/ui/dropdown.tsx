@@ -423,8 +423,8 @@ const DropdownContent = forwardRef<HTMLDivElement, DropdownContentProps>(
                   const indexAttr = (e.target as HTMLElement)
                     .closest("[data-fluid-hover-index]")
                     ?.getAttribute("data-fluid-hover-index");
-                  // Keyboard navigation moves the hover background only — no
-                  // ring: in a menu the highlighted row is the focus indicator.
+                  // Keyboard navigation moves the hover background alongside the
+                  // item's CSS :focus-visible inset outline.
                   if (indexAttr != null) {
                     setActiveIndex(Number(indexAttr));
                   } else if (e.target !== e.currentTarget) {

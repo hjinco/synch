@@ -22,12 +22,12 @@ const buttonVariants = cva(
     // whitespace-nowrap: a label never breaks onto 2 lines. It also makes
     // the label the button's narrowest width, so a tight row moves the
     // button (or overflows) instead of squeezing it.
-    "group relative isolate inline-flex items-center justify-center outline-none cursor-pointer select-none whitespace-nowrap",
+    "group relative isolate inline-flex items-center justify-center cursor-pointer select-none whitespace-nowrap",
     "transition-colors duration-80",
     // A loading button is disabled too, but stays at full strength: aria-busy
     // marks it as working, not unavailable.
     "disabled:not-aria-busy:opacity-50 disabled:pointer-events-none",
-    "focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]",
+    "focus-visible:outline-2 focus-visible:outline-[color:var(--focus-ring,#6B97FF)] focus-visible:outline-offset-2",
   ],
   {
     variants: {
