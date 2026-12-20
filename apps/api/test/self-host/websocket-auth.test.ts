@@ -43,12 +43,14 @@ describe("self-hosted Node runtime: WebSocket upgrade authentication", () => {
 			const socket = await connectSocket(baseUrl, vaultId, token);
 			onTestFinished(() => socket.terminate());
 			const messages: unknown[] = [];
-			socket.on("message", message => messages.push(message));
+			socket.on("message", message => messages.push(JSON.parse(message.toString())));
 			const closed = new Promise<{ code: number; reason: string }>(resolve =>
 				socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
 			socket.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0, ...client }));
 			expect(await closed).toEqual({ code: 4406, reason: "update_required" });
-			expect(messages).toEqual([]);
+			expect(messages).toEqual("clientType" in client ? [] : [
+				expect.objectContaining({ type: "session_error", code: "sync_paused" }),
+			]);
 		}
 	});
 

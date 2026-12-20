@@ -44,10 +44,14 @@ const reauthenticateMessageSchema = z.object({
 	token: nonEmptyString,
 });
 
-const helloMessageSchema = z.object({
+export const legacyHelloMessageSchema = z.strictObject({
 	type: z.literal("hello"),
 	requestId: nonEmptyString,
 	lastKnownCursor: nonNegativeInteger,
+});
+
+const helloMessageSchema = z.object({
+	...legacyHelloMessageSchema.shape,
 	clientType: z.enum(CLIENT_KINDS),
 	clientVersion: z.string().refine(isStrictSemver),
 });

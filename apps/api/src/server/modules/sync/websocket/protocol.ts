@@ -2,7 +2,7 @@ import type { ZodError } from "zod";
 import { UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
 import type { SocketGateway } from "./socket-gateway";
 import type { SessionErrorMessage } from "./responses";
-import { clientControlMessageSchema } from "./requests";
+import { clientControlMessageSchema, legacyHelloMessageSchema } from "./requests";
 import { decodeBlockCommit, invalidFileRequest } from "../v3/socket-files";
 
 export function parseClientControlMessage(value: unknown) {
@@ -30,7 +30,7 @@ export function decodeSocketMessage(frame: string | null | ArrayBuffer) {
 	const parsed = parseClientControlMessage(value);
 	if (parsed.success) return parsed.data;
 	if (parsed.error.issues.some(({ path }) => path[0] === "clientType" || path[0] === "clientVersion")) {
-		return { type: "update_required" } as const;
+		return { type: "update_required", legacyHello: legacyHelloMessageSchema.safeParse(value).success } as const;
 	}
 	if (value && typeof value === "object" && "type" in value &&
 		(value.type === "get_object" || value.type === "put_block_commit")) return invalidFileRequest(value, value.type);
@@ -38,13 +38,22 @@ export function decodeSocketMessage(frame: string | null | ArrayBuffer) {
 }
 
 export function decodeSocketRequest(
-	gateway: Pick<SocketGateway, "closeSocket" | "sendSocketMessage">,
+	gateway: Pick<SocketGateway, "closeSocket" | "sendSocketMessage" | "readSocketSession">,
 	connectionId: string,
 	frame: string | null | ArrayBuffer,
 ) {
 	const parsed = decodeSocketMessage(frame);
 	switch (parsed.type) {
 		case "update_required":
+			// Legacy plugins retry 4406 indefinitely. Only pause an unidentified
+			// client on its initial hello, since it persists the pause locally.
+			if (parsed.legacyHello && gateway.readSocketSession(connectionId)?.helloPending) {
+				gateway.sendSocketMessage(connectionId, {
+					type: "session_error",
+					code: "sync_paused",
+					message: "Please update Synch to continue syncing.",
+				});
+			}
 			gateway.closeSocket(connectionId, UPDATE_REQUIRED_CLOSE_CODE, "update_required");
 			return null;
 		case "session_error":

@@ -3,11 +3,10 @@ import { runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { CoordinatorSocketService } from "../../../src/deploy/runtimes/cloudflare/durable-object-service";
 import { apiRequest, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
-import { testId } from "../../helpers/uuid";
 
-async function openSocket() {
-	const { sessionCookie, vaultId } = await signUpAndCreateVault();
-	const { token } = await issueSyncToken(sessionCookie, vaultId, testId("version-policy"));
+async function openSocket(vault?: Awaited<ReturnType<typeof signUpAndCreateVault>>) {
+	const { sessionCookie, vaultId } = vault ?? await signUpAndCreateVault();
+	const { token } = await issueSyncToken(sessionCookie, vaultId, crypto.randomUUID());
 	const response = await apiRequest(`/v1/vaults/${vaultId}/socket`, {
 		headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": `synch.v1, synch.auth.${token}` },
 	});
@@ -23,8 +22,38 @@ async function openSocket() {
 
 const hello = { type: "hello", requestId: "hello", lastKnownCursor: 0 };
 
+async function request(socket: WebSocket, message: object) {
+	const reply = new Promise<MessageEvent>(resolve => socket.addEventListener("message", resolve, { once: true }));
+	socket.send(JSON.stringify(message));
+	return JSON.parse(String((await reply).data));
+}
+
+it("pauses only the legacy connection before closing it, leaving the vault available", async () => {
+	const vault = await signUpAndCreateVault();
+	const current = await openSocket(vault);
+	expect(await request(current.socket, { ...hello, clientType: "obsidian-plugin", clientVersion: "0.8.0" }))
+		.toMatchObject({ type: "hello_ack" });
+
+	const legacy = await openSocket(vault);
+	const messages: unknown[] = [];
+	legacy.socket.addEventListener("message", event => {
+		messages.push(JSON.parse(String(event.data)));
+	});
+	legacy.socket.send(JSON.stringify({ ...hello, lastKnownCursor: 5 }));
+	expect(await legacy.closed).toMatchObject({ code: 4406, reason: "update_required" });
+	expect(messages).toEqual([{
+		type: "session_error", code: "sync_paused", message: "Please update Synch to continue syncing.",
+	}]);
+
+	expect(await request(current.socket, { type: "list_deleted_entries", requestId: "list", before: null, limit: 1 }))
+		.toMatchObject({ type: "deleted_entries_listed", requestId: "list" });
+	current.socket.close();
+});
+
 it.each([
-	{},
+	{ requestId: "" },
+	{ lastKnownCursor: -1 },
+	{ clientType: null, clientVersion: null },
 	{ clientType: "obsidian-plugin" },
 	{ clientVersion: "0.8.0" },
 	{ clientType: "unknown", clientVersion: "0.8.0" },
@@ -34,7 +63,7 @@ it.each([
 ])("rejects an unsupported or unidentified client before hello_ack: %j", async fields => {
 	const { socket, closed } = await openSocket();
 	const messages: unknown[] = [];
-	socket.addEventListener("message", event => messages.push(event.data));
+	socket.addEventListener("message", event => { messages.push(event.data); });
 	socket.send(JSON.stringify({ ...hello, ...fields }));
 	expect(await closed).toMatchObject({ code: 4406, reason: "update_required" });
 	expect(messages).toEqual([]);
@@ -45,11 +74,12 @@ it.each([
 	["obsidian-plugin", "0.8.0"],
 ])("accepts the minimum %s version and requires identity on every hello", async (clientType, clientVersion) => {
 	const { socket, closed } = await openSocket();
-	const reply = new Promise<MessageEvent>(resolve => socket.addEventListener("message", resolve, { once: true }));
-	socket.send(JSON.stringify({ ...hello, clientType, clientVersion }));
-	expect(JSON.parse(String((await reply).data))).toMatchObject({ type: "hello_ack" });
+	expect(await request(socket, { ...hello, clientType, clientVersion })).toMatchObject({ type: "hello_ack" });
+	const messages: unknown[] = [];
+	socket.addEventListener("message", event => { messages.push(event.data); });
 	socket.send(JSON.stringify(hello));
 	expect(await closed).toMatchObject({ code: 4406, reason: "update_required" });
+	expect(messages).toEqual([]);
 });
 
 it("requires hello before accepting sync requests", async () => {
@@ -64,9 +94,8 @@ it.each([
 	{ type: "obsidian-plugin", version: "invalid" },
 ])("rechecks the attached client on wake: %j", async client => {
 	const { socket, closed, vaultId } = await openSocket();
-	const reply = new Promise<MessageEvent>(resolve => socket.addEventListener("message", resolve, { once: true }));
-	socket.send(JSON.stringify({ ...hello, clientType: "cli", clientVersion: "99.0.0" }));
-	expect(JSON.parse(String((await reply).data))).toMatchObject({ type: "hello_ack" });
+	expect(await request(socket, { ...hello, clientType: "cli", clientVersion: "99.0.0" }))
+		.toMatchObject({ type: "hello_ack" });
 	await runInDurableObject(env.SYNC_COORDINATOR.getByName(vaultId), async (_, state) => {
 		const [server] = state.getWebSockets();
 		const original = server.deserializeAttachment();
